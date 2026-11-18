@@ -12,6 +12,8 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
+import { verifyStewardship } from '../_lib/verify-stewardship';
+import type { IncomingDelegation } from '../_lib/verify-delegation';
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -51,19 +53,33 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // from there). Reconcile-from-source, not a second mechanism (ADR-0013).
   const { readRelationshipsDoc } = await import('../lib/relationships-doc');
   const doc = await readRelationshipsDoc(env, person, token);
-  const stewardOrgs: Array<{ org: string; orgName: string }> = [];
+  // CANDIDATES ONLY. Both sources are the person's OWN writes (their vault doc, their `related:<person>:<org>` link), so
+  // naming an organization there proves nothing: anyone signed in could write a steward link to any organization and
+  // read its member roster here. Each candidate is kept only once its org→person STEWARDSHIP wire verifies on chain
+  // (verifyStewardship: the org's ERC-1271 signature, the oversight shape, unrevoked) — the person cannot forge that.
+  const candidates: Array<{ org: string; orgName: string; wires: unknown[] }> = [];
+  const linkWire = async (org: string): Promise<unknown> => {
+    const raw = await env.AUTH_CODES.get(`related:${person}:${org.toLowerCase()}`);
+    return raw ? (JSON.parse(raw) as { stewardshipDelegation?: unknown }).stewardshipDelegation ?? null : null;
+  };
   if (doc?.orgs) {
     for (const [org, e] of Object.entries(doc.orgs)) {
-      if (e.relationship !== 'member') stewardOrgs.push({ org, orgName: e.orgName ?? '' });
+      if (e.relationship !== 'member') candidates.push({ org, orgName: e.orgName ?? '', wires: [...(Array.isArray(e.delegations) ? e.delegations : []), await linkWire(org)].filter(Boolean) });
     }
   } else {
     const orgIdx = JSON.parse((await env.AUTH_CODES.get(`related-idx:${person}`)) ?? '[]') as string[];
     for (const org of orgIdx) {
       const linkRaw = await env.AUTH_CODES.get(`related:${person}:${org}`);
-      const link = linkRaw ? (JSON.parse(linkRaw) as { orgName?: string; relationship?: string }) : null;
-      if (link?.relationship !== 'member') stewardOrgs.push({ org, orgName: link?.orgName ?? '' });
+      const link = linkRaw ? (JSON.parse(linkRaw) as { orgName?: string; relationship?: string; stewardshipDelegation?: unknown }) : null;
+      if (link?.relationship !== 'member') candidates.push({ org, orgName: link?.orgName ?? '', wires: link?.stewardshipDelegation ? [link.stewardshipDelegation] : [] });
     }
   }
+  const stewards = async (c: { org: string; wires: unknown[] }): Promise<boolean> => {
+    for (const w of c.wires) if (await verifyStewardship(env, c.org, person, w as IncomingDelegation).catch(() => false)) return true;
+    return false;
+  };
+  const verified = await Promise.all(candidates.map(stewards));
+  const stewardOrgs = candidates.filter((_, i) => verified[i]).map(({ org, orgName }) => ({ org, orgName }));
   const received: Array<Record<string, unknown>> = [];
   for (const { org, orgName } of stewardOrgs) {
     const grants = JSON.parse((await env.AUTH_CODES.get(`delegated-idx:${org}`)) ?? '[]') as Array<Record<string, unknown>>;
