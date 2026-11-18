@@ -323,6 +323,7 @@ export { HuddleRoomDO } from './huddle-room-do.js';
 export { PresenceDO } from './presence-do.js';
 export { ProviderMeterDO } from './provider-meter-do.js';
 export { ExperimentDO } from './experiment-do.js';
+import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env {
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
@@ -750,6 +751,9 @@ export interface Env {
   /** Expected `aud` of custody sessions — demo-sso's own client_id (the
    *  Personal Trust Home). Pinned by the gate. */
   DEMO_SSO_AUD?: string;
+  /** Comma list of addresses `/custody/oidc/bootstrap-org` may mint an `org -> grantOrg` broker grant to
+   *  (src/broker-grant-gate.ts). Unset or empty: none — any `grantOrg` other than the delegate is refused. */
+  BROKER_GRANT_ORGS?: string;
   /** Shared secret authenticating the broker → /custody/google/resolve
    *  server-to-server call (the broker can't hold the master, so it asks
    *  demo-a2a to derive SA_expected during the OIDC callback). Constant-time
@@ -9079,6 +9083,13 @@ app.post('/custody/oidc/bootstrap-org', async (c) => {
   if (!nameLater && !/^0x[0-9a-fA-F]{64}$/.test(body.node ?? '')) return c.json({ ok: false, error: 'bad_node' }, 400);
   if (!/^0x[0-9a-fA-F]{40}$/.test(body.delegate)) return c.json({ ok: false, error: 'bad_delegate' }, 400);
   if (body.grantOrg && !/^0x[0-9a-fA-F]{40}$/.test(body.grantOrg)) return c.json({ ok: false, error: 'bad_grantOrg' }, 400);
+  // The broker grant names an address that can act for the new organization: only one this deployment lists
+  // (BROKER_GRANT_ORGS). Checked before the session or any key is touched.
+  const broker = brokerGrantVerdict(c.env.BROKER_GRANT_ORGS, body.grantOrg, body.delegate);
+  if (!broker.ok) {
+    console.warn(JSON.stringify({ evt: 'bootstrap-org.grant_org_refused', grantOrg: String(body.grantOrg).toLowerCase() }));
+    return c.json({ ok: false, error: broker.error }, 403);
+  }
 
   const gate = await verifyCustodySession(body.session, gateCfg);
   if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status as 400);
@@ -9106,8 +9117,8 @@ app.post('/custody/oidc/bootstrap-org', async (c) => {
     const siteGrant = buildOrgGrant(c.env, orgSA, body.delegate);
     const approveCalls: Array<{ to: Address; value: bigint; data: Hex }> = [orgApproveHashCall(c.env, siteGrant.digest, 0n, orgSA)]; // deployed in this batch: epoch 0
     let brokerGrant: ReturnType<typeof buildOrgGrant> | undefined;
-    if (body.grantOrg && body.grantOrg.toLowerCase() !== body.delegate.toLowerCase()) {
-      brokerGrant = buildOrgGrant(c.env, orgSA, body.grantOrg);
+    if (broker.grantOrg) {
+      brokerGrant = buildOrgGrant(c.env, orgSA, broker.grantOrg);
       approveCalls.push(orgApproveHashCall(c.env, brokerGrant.digest, 0n, orgSA));
     }
     const stewardship = buildOrgGrant(c.env, orgSA, person);
