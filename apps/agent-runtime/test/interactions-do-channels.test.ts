@@ -139,6 +139,47 @@ beforeEach(async () => {
 
 afterEach(() => restoreFetch());
 
+// THE ORGANIZATION'S SIDE of a membership (2026-11-18): `org.recordMembership` needs the org's member-access grant to the
+// member (or their stewardship). The suites below are about what the record SAYS, so they present a marked grant that
+// this stub admits; every other wire still goes to the real `hasMemberAccess` (its own gate tests cover it), and the
+// refusals are pinned in 'org.recordMembership needs the organization's side'.
+const MAD = { delegator: ORG, delegate: MEMBER, authority: `0x${'0'.repeat(64)}`, caveats: [], salt: '1', signature: '0xmember-access-for-tests' };
+beforeEach(() => {
+  const d = doInstance as unknown as { hasMemberAccess: (p: string, s: string, w: unknown) => Promise<boolean> };
+  const real = d.hasMemberAccess.bind(doInstance);
+  d.hasMemberAccess = async (p, sa, wire) => {
+    const x = wire as { signature?: string; delegator?: string; delegate?: string } | undefined;
+    if (x?.signature === MAD.signature) return x.delegator?.toLowerCase() === p.toLowerCase() && x.delegate?.toLowerCase() === sa.toLowerCase();
+    return real(p, sa, wire);
+  };
+});
+
+describe("org.recordMembership needs the organization's side", () => {
+  const record = { memberAgent: MEMBER, organizationAgent: ORG, roleAssignment: { materializedByDelegation: { delegate: ORG, delegator: MEMBER } } };
+  it("REFUSES the member's own delegation alone, and writes nothing", async () => {
+    seedListing('Alice', MEMBER);
+    const r = await call('org.recordMembership', MEMBER, { record });
+    expect(r.status).toBe(403);
+    expect(((await r.json()) as { code?: string }).code).toBe('not_admitted');
+    expect(w.records.has(`org.membership:member:${MEMBER}`)).toBe(false);
+  });
+  it('REFUSES a member-access grant made out to someone else, or one that does not verify', async () => {
+    seedListing('Alice', MEMBER);
+    expect((await call('org.recordMembership', MEMBER, { record, memberAccess: { ...MAD, delegate: OUTSIDER } })).status).toBe(403);
+    // Any other wire goes through the REAL gate: one with no record scope is not member-access, and is refused.
+    expect((await call('org.recordMembership', MEMBER, { record, memberAccess: { ...MAD, signature: `0x${'ab'.repeat(65)}` } })).status).toBe(403);
+    expect(w.records.has(`org.membership:member:${MEMBER}`)).toBe(false);
+  });
+  it("records with the organization's grant, or with the member's verified stewardship", async () => {
+    seedListing('Alice', MEMBER);
+    expect((await call('org.recordMembership', MEMBER, { record, memberAccess: MAD })).status).toBe(200);
+    w.records.delete(`org.membership:member:${MEMBER}`);
+    (doInstance as unknown as { isSteward: (p: string, s: string, w: unknown) => Promise<boolean> }).isSteward = async (_p, _s, wire) => (wire as { signature?: string } | undefined)?.signature === '0xstewardship';
+    expect((await call('org.recordMembership', MEMBER, { record, stewardship: { signature: '0xforged' } })).status).toBe(403);
+    expect((await call('org.recordMembership', MEMBER, { record, stewardship: { signature: '0xstewardship' } })).status).toBe(200);
+  });
+});
+
 function seedListing(displayName: string, subject: string) {
   const rows = (w.records.get('directory.data') as unknown[]) ?? [];
   w.records.set('directory.data', [...rows, {
@@ -313,7 +354,7 @@ describe('the injected seam is an injection point, not a bypass', () => {
 describe('the Welcome topic narrates arrivals', () => {
   it('recording a membership posts a "joined" line, authored by the organization', async () => {
     seedListing('Alice', MEMBER);
-    const r = await call('org.recordMembership', MEMBER, {
+    const r = await call('org.recordMembership', MEMBER, { memberAccess: MAD,
       record: {
         memberAgent: MEMBER, organizationAgent: ORG,
         roleAssignment: { materializedByDelegation: { delegate: ORG, delegator: MEMBER } },
@@ -341,7 +382,7 @@ describe('org.endMembership', () => {
   const record = { memberAgent: MEMBER, organizationAgent: ORG, roleAssignment: { materializedByDelegation: { delegate: ORG, delegator: MEMBER } } };
   it('the member ends their own; the record is kept and stamped', async () => {
     seedListing('Alice', MEMBER);
-    expect((await call('org.recordMembership', MEMBER, { record })).status).toBe(200);
+    expect((await call('org.recordMembership', MEMBER, { memberAccess: MAD, record })).status).toBe(200);
     const r = await call('org.endMembership', MEMBER, { member: MEMBER });
     expect(r.status).toBe(200);
     const kept = w.records.get(`org.membership:member:${MEMBER}`) as { endedAt?: string; endReason?: string; memberAgent: string };
@@ -351,7 +392,7 @@ describe('org.endMembership', () => {
   });
   it('a stranger cannot end somebody else\'s membership', async () => {
     seedListing('Alice', MEMBER);
-    await call('org.recordMembership', MEMBER, { record });
+    await call('org.recordMembership', MEMBER, { memberAccess: MAD, record });
     const r = await call('org.endMembership', OUTSIDER, { member: MEMBER });
     expect(r.status).toBe(403);
     expect((w.records.get(`org.membership:member:${MEMBER}`) as { endedAt?: string }).endedAt).toBeUndefined();
@@ -377,7 +418,7 @@ describe('a role on a membership (spec 427)', () => {
   it('records the role ON THE INVITATION, whatever the member sent', async () => {
     seedListing('Alice', MEMBER);
     invited(offer);
-    const r = await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { assignedRole: 'member', materializedByDelegation: wire, householdRole: 'parent' } } });
+    const r = await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { assignedRole: 'member', materializedByDelegation: wire, householdRole: 'parent' } } });
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ ok: true, role: 'field-worker', roleName: 'Field worker', roleFrom: 'invitation' });
     const ra = stored().roleAssignment;
@@ -389,7 +430,7 @@ describe('a role on a membership (spec 427)', () => {
   it('with no role offered, a member is a member', async () => {
     seedListing('Alice', MEMBER);
     invited();
-    const r = await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    const r = await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     expect(r.status).toBe(200);
     expect(stored().roleAssignment.assignedRole).toBe('member');
     expect(stored().roleAssignment.roleDefinitionId).toBeUndefined();
@@ -398,13 +439,13 @@ describe('a role on a membership (spec 427)', () => {
   it('REFUSES a role the organization did not offer — and writes nothing', async () => {
     seedListing('Alice', MEMBER);
     invited(offer);
-    const r = await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { assignedRole: 'team-lead', roleDefinitionId: lead.roleDefinitionId, materializedByDelegation: wire } } });
+    const r = await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { assignedRole: 'team-lead', roleDefinitionId: lead.roleDefinitionId, materializedByDelegation: wire } } });
     expect(r.status).toBe(403);
     expect(((await r.json()) as { code: string }).code).toBe('role_not_offered');
     expect(w.records.has(`org.membership:member:${MEMBER}`)).toBe(false);
     // …and with no invitation at all, a claimed role is the same refusal.
     w.records.delete(`org.invite:agent:${MEMBER}`);
-    const r2 = await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { assignedRole: 'field-worker', materializedByDelegation: wire } } });
+    const r2 = await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { assignedRole: 'field-worker', materializedByDelegation: wire } } });
     expect(r2.status).toBe(403);
   });
 
@@ -413,7 +454,7 @@ describe('a role on a membership (spec 427)', () => {
     // `org-role.test.ts` — so this only pins that a stored offer the object cannot parse offers NO role.
     seedListing('Alice', MEMBER);
     invited({ ...offer, delegation: { delegate: MEMBER } });
-    const r = await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    const r = await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     expect(r.status).toBe(200);
     expect(stored().roleAssignment.assignedRole).toBe('member');
   });
@@ -421,7 +462,7 @@ describe('a role on a membership (spec 427)', () => {
   it('the member reads their OWN record, without the delegation; nobody reads another\'s', async () => {
     seedListing('Alice', MEMBER);
     invited(offer);
-    await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     const mine = (await (await call('org.membership.mine', MEMBER)).json()) as { membership: { roleAssignment: Record<string, unknown> } | null; offer: { name: string; skillPackRefs: unknown[] } | null; ended: boolean };
     expect(mine.membership?.roleAssignment.assignedRole).toBe('field-worker');
     expect(mine.membership?.roleAssignment.materializedByDelegation).toBeUndefined();
@@ -435,7 +476,7 @@ describe('a role on a membership (spec 427)', () => {
   it('a member cannot set a role — their own or anybody\'s', async () => {
     seedListing('Alice', MEMBER);
     invited(offer);
-    await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     expect((await call('org.setMemberRole', MEMBER, { member: MEMBER, orgRole: lead })).status).toBe(403);
     expect((await call('org.setMemberRole', OUTSIDER, { member: MEMBER, orgRole: lead, stewardship: { delegator: ORG, delegate: OUTSIDER, caveats: [], salt: '1', signature: '0xdead' } })).status).toBe(403);
     expect(stored().roleAssignment.assignedRole).toBe('field-worker');
@@ -444,7 +485,7 @@ describe('a role on a membership (spec 427)', () => {
   it('a steward changes the role: the delegation is kept, and a re-run of the join does not undo it', async () => {
     seedListing('Alice', MEMBER);
     invited(offer);
-    await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire, kinRelation: 'spouse' } } });
+    await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire, kinRelation: 'spouse' } } });
     // The steward gate is `isSteward` (wire shape + chain liveness), covered by the gate tests; here it is admitted.
     (doInstance as unknown as { isSteward: () => Promise<boolean> }).isSteward = async () => true;
     const bad = await call('org.setMemberRole', STEWARD, { member: MEMBER, orgRole: { ...lead, tools: ['x'] } });
@@ -455,7 +496,7 @@ describe('a role on a membership (spec 427)', () => {
     expect(stored().roleAssignment).toMatchObject({ assignedRole: 'team-lead', accessRole: 'community-steward', assignedBy: STEWARD, materializedByDelegation: wire, kinRelation: 'spouse' });
     expect(stored().roleAssignment.roleSetAt).toBeTruthy();
     // The join again (an idempotent ceremony): the steward's role stands over the invitation's.
-    const again = await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    const again = await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     expect(await again.json()).toMatchObject({ role: 'team-lead', roleFrom: 'steward' });
     expect(stored().roleAssignment.assignedRole).toBe('team-lead');
     // `orgRole: null` is the plain member again.
@@ -469,7 +510,7 @@ describe('a role on a membership (spec 427)', () => {
     seedListing('Alice', MEMBER);
     seedListing('Olive', OUTSIDER);
     invited(offer);
-    await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     const body = (await (await call('directory.list', MEMBER)).json()) as { listings: Array<{ listing: { subject: string; orgRole?: string }; role?: { assignedRole: string; roleName?: string } }> };
     const alice = body.listings.find((l) => l.listing.subject === caip(MEMBER));
     const olive = body.listings.find((l) => l.listing.subject === caip(OUTSIDER));
@@ -484,7 +525,7 @@ describe('a role on a membership (spec 427)', () => {
     (doInstance as unknown as { isSteward: () => Promise<boolean> }).isSteward = async () => true;
     expect((await call('org.setMemberRole', STEWARD, { member: MEMBER, orgRole: lead })).status).toBe(404);
     seedListing('Alice', MEMBER);
-    await call('org.recordMembership', MEMBER, { record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
+    await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
     await call('org.endMembership', MEMBER, { member: MEMBER });
     expect((await call('org.setMemberRole', STEWARD, { member: MEMBER, orgRole: lead })).status).toBe(409);
     const mine = (await (await call('org.membership.mine', MEMBER)).json()) as { ended: boolean };

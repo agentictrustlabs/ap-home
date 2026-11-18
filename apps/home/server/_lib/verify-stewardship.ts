@@ -34,6 +34,11 @@ export async function verifyStewardship(
   // (`chainStewardshipCheck` over the ontology's OVERSIGHT_DELEGATION): every caveat is allowedTargets ·
   // timestamp · value, the targets are the governance contracts `siteCaveats` mints and nothing else.
   if (!(await isOversightShape({ org, person, wire }))) return false;
+  return liveAndSignedByOrg(env, wire);
+}
+
+/** ERC-1271 (the delegator signed) + timestamp window + unrevoked on chain. Fail-closed. */
+async function liveAndSignedByOrg(env: { RPC_URL?: string }, wire: IncomingDelegation): Promise<boolean> {
   // ERC-1271 (org signed) + timestamp window.
   const v = await verifyDelegation(env, wire);
   if (!v.ok) return false;
@@ -50,4 +55,21 @@ export async function verifyStewardship(
   } catch {
     return false; // fail-closed on chain-read failure
   }
+}
+
+/**
+ * True iff `wire` is a live org→member grant the ORGANIZATION signed (its member-access grant, handed to an invitee by
+ * an invitation): delegator = org, delegate = member, ERC-1271 by the org, inside its time window, unrevoked. This is the
+ * organization's side of a membership; the member's own member→org delegation is only theirs. Fail-closed.
+ */
+export async function verifyOrgGrantToMember(
+  env: { RPC_URL?: string },
+  org: string,
+  member: string,
+  wire: IncomingDelegation | null | undefined,
+): Promise<boolean> {
+  if (!wire?.signature || !Array.isArray(wire.caveats)) return false;
+  if (wire.delegator?.toLowerCase() !== org.toLowerCase()) return false;
+  if (wire.delegate?.toLowerCase() !== member.toLowerCase()) return false;
+  return liveAndSignedByOrg(env, wire);
 }

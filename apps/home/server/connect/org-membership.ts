@@ -7,7 +7,9 @@
 //      panel shows a DELEGATING member whose record can be read over the grant (spec 247).
 //
 // Gates, fail-closed: the session must BE the delegator (the member consents for themselves only),
-// and the delegation's delegate must BE the org — a grant for anyone else is rejected, never fixed up.
+// and the delegation's delegate must BE the org — a grant for anyone else is rejected, never fixed up —
+// AND the organization must have admitted them: its member-access grant to them, or their stewardship, verified
+// on chain. Without that side nothing is written.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
@@ -17,6 +19,8 @@ import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { orgVault } from '../lib/org-vault';
 import { notAnOrganization, workspaceCheck } from '../lib/workspace-governor';
 import { parseRoleOffer, roleSlugOf, type RoleOfferV1 } from '../../src/lib/org-role';
+import { verifyOrgGrantToMember, verifyStewardship } from '../_lib/verify-stewardship';
+import type { IncomingDelegation } from '../_lib/verify-delegation';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
@@ -102,7 +106,22 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       if (rec) facets = { ...(typeof rec.kin === 'string' ? { kin: rec.kin } : {}), ...(typeof rec.role === 'string' ? { role: rec.role } : {}) };
     } catch { /* unreachable — membership still records; the grant can be re-looked-up later */ }
   }
-  const madValid = !!mad && (mad.delegator ?? '').toLowerCase() === org && (mad.delegate ?? '').toLowerCase() === person && !!mad.signature;
+  // THE ORGANIZATION'S SIDE (2026-11-18). Everything above is the MEMBER's: their session, their own member→org
+  // delegation. On that alone anyone signed in could write themselves onto any organization's roster (`delegated-idx`) and
+  // its own membership record. So a membership needs the organization to have admitted this person, proved on chain:
+  //   · its member-access grant to them (org→member, ERC-1271 by the org, live) — posted from an email redeem, found on
+  //     its invitation record, or kept on their link from an earlier join; or
+  //   · their stewardship of it (the creator recording themselves as its first member, a steward's self-add).
+  // The same two the organization's object requires for a self-published listing (SEC-H1). Neither → nothing is written.
+  const existingRaw = await env.AUTH_CODES.get(`related:${person}:${org}`);
+  const existingLink = existingRaw ? (JSON.parse(existingRaw) as { memberAccessDelegation?: unknown; stewardshipDelegation?: unknown }) : null;
+  if (!mad && existingLink?.memberAccessDelegation) mad = existingLink.memberAccessDelegation as unknown as typeof mad;
+  const madValid = !!mad && (await verifyOrgGrantToMember(env, org, person, mad as IncomingDelegation).catch(() => false));
+  const stewardship = madValid ? null : (existingLink?.stewardshipDelegation as IncomingDelegation | undefined) ?? null;
+  const stewards = !madValid && !!stewardship && (await verifyStewardship(env, org, person, stewardship).catch(() => false));
+  if (!madValid && !stewards) {
+    return json({ error: 'this organization has not admitted you — an invitation (its member-access grant) or stewardship is required', code: 'not_admitted' }, 403);
+  }
 
   // 1. Member-side link: merge into the existing related link (steward links keep their relationship);
   //    create a member-shaped one when the listing projection hasn't landed yet.
@@ -172,6 +191,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     const { callInteractions } = await import('./channels');
     const r = await callInteractions(env, org, 'org.recordMembership', {
       session: token,
+      // The organization's side, for its object to re-verify (it refuses a membership without one).
+      ...(madValid ? { memberAccess: mad } : { stewardship }),
       record: {
         type: 'ap.org.membership.v1',
         memberAgent: person,

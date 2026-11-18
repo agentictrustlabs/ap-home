@@ -4943,6 +4943,17 @@ export class InteractionsDO {
         if (String(wire.delegator ?? '').toLowerCase() !== member) {
           return json({ error: 'the membership delegation must be granted BY the member it records' }, 403);
         }
+        // THE ORGANIZATION'S SIDE (2026-11-18). Everything checked above is the MEMBER's: their session and their own
+        // member->org delegation. On that alone anyone signed in could write themselves into any organization's membership
+        // record. The organization must have admitted them: its member-access grant to them (from an invitation), or their
+        // stewardship of it (the creator's first membership, a steward's self-add) - the same two a self-published listing
+        // needs (SEC-H1), presented by the caller and re-verified here on chain.
+        const admitted =
+          (await this.hasMemberAccess(principal, sessionSa, body.memberAccess as IncomingDelegation | undefined)) ||
+          (await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined));
+        if (!admitted) {
+          return json({ ok: false, code: 'not_admitted', error: 'this organization has not admitted you - its member-access grant (an invitation) or your stewardship is required' }, 403);
+        }
         const governor = governorOf(await this.readDoc<unknown>(grant, WORKSPACE_GOVERNOR_RECORD, null).catch(() => null));
         if (governor && governor !== principal) {
           return json({ ok: false, code: 'not_an_organization', error: `this is a workspace agent, and a workspace holds no members — membership is recorded on the organization that governs it (${governor})`, governedBy: governor }, 409);
