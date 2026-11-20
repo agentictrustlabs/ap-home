@@ -7,6 +7,7 @@ import { CATALOG_RECORD } from './catalog-codec.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
+import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
 import {
   withDelegation,
   McpAuthError,
@@ -773,6 +774,12 @@ interface Variables {
 }
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
+// No chain-gateway key in any response (src/secret-scrub.ts; ported from global-church/gcid 76a3b81f). First, so it
+// wraps every route and every error handler's answer.
+app.use('*', async (c, next) => {
+  await next();
+  c.res = await scrubResponse(c.res, gatewaySecrets(c.env as unknown as Record<string, unknown>));
+});
 
 app.get('/health', (c) =>
   // `catalogDoor` — the paged Library index's tools (`get_catalog_records` / `catalog_commit`) are served here. The
@@ -2073,7 +2080,9 @@ app.post('/custody/vault-key/bind', async (c) => {
     if (!res.ok) return c.json({ ok: false, error: 'authorization_invalid', reason: res.reason }, 401);
     return c.json({ ok: true, owner, kmsKeyRef, server_id: vaultServerId(c.env) });
   } catch (e) {
-    return c.json({ ok: false, error: 'bind_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
+    // A fixed answer: the error text can carry the RPC URL with its gateway key.
+    console.error('[vault-key] bind failed:', e instanceof Error ? e.message : String(e));
+    return c.json({ ok: false, error: 'bind_failed', detail: 'the vault key could not be bound; try again' }, 500);
   }
 });
 

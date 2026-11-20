@@ -86,6 +86,7 @@ import { chainFor, chainIdOf } from './chain';
 import { isInteractionsOp } from './interactions-op.js';
 import { rpcProxyCheck } from './rpc-proxy.js';
 import { accountDeployedFor } from './deploy-landed.js';
+import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
 import {
   AgentAccountClient,
   buildExecuteBatchCallData,
@@ -1009,6 +1010,12 @@ export function laneFor(env: object, host: string): typeof fetch | null {
 }
 
 const app = new Hono<{ Bindings: Env }>();
+// Paul Martel's security pass (2026-11-20): no chain-gateway key in any response (src/secret-scrub.ts). First, so it
+// wraps every route and every error handler's answer.
+app.use('*', async (c, next) => {
+  await next();
+  c.res = await scrubResponse(c.res, gatewaySecrets(c.env as unknown as Record<string, unknown>));
+});
 
 /**
  * CORS — exact-allowlist with credentials (audit P1-1).
