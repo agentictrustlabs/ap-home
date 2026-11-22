@@ -33,7 +33,7 @@ import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import { cachingDekWrapper } from './dek-cache';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
-import { getVaultKeyBindingRow, putVaultKeyBindingRow, type VaultKeyBindingRow } from './db.js';
+import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, type VaultKeyBindingRow } from './db.js';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
 import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI } from '@agenticprimitives/chain-state-viem';
@@ -59,6 +59,8 @@ export interface VaultKeyEnv extends AkcsEnv {
   GCP_SERVICE_ACCOUNT_JSON?: string;
   /** DEV ONLY — see {@link localKekEnabled}. */
   DEMO_VAULT_LOCAL_KEK_SECRET?: string;
+  /** This vault's own key address (the delegate a VaultKeyAuthorization must name). Set on generation 4. */
+  VAULT_KEY_SERVER_DELEGATE?: string;
 }
 
 // ─── DEV-ONLY local per-person KEKs ─────────────────────────────────────────────────────────────
@@ -419,6 +421,14 @@ export async function verifyAndStoreBinding(
   if (signed.classificationCeiling !== input.classificationCeiling) return { ok: false, reason: 'classification ceiling is not the one signed' };
   if (!input.allowedResources.every((r) => signed.resources.includes(r))) return { ok: false, reason: 'a resource is outside the signed scope' };
   if (!input.ops.every((o) => signed.ops.includes(o))) return { ok: false, reason: 'an op is outside the signed scope' };
+  // THE AUTHORIZATION MUST NAME THIS VAULT'S KEY (Paul Martel, advisory PR #2 gap (a), 2026-11-20). Otherwise an
+  // authorization the owner signed for another server's key could be bound here. Enforced wherever the estate has set
+  // its key address (generation 4); production's generation-3 vault predates it and binds as before until then.
+  const serverKey = (env.VAULT_KEY_SERVER_DELEGATE ?? '').trim().toLowerCase();
+  if (/^0x[0-9a-f]{40}$/.test(serverKey) && !/^0x0{40}$/.test(serverKey)) {
+    const delegate = String((input.authorization as { delegate?: unknown }).delegate ?? '').toLowerCase();
+    if (delegate !== serverKey) return { ok: false, reason: "the authorization's delegate is not this vault's key" };
+  }
   // The expiry is NOT in the signed terms (the authorization carries one caveat and no time bound), so it cannot be
   // compared with anything. Bound it instead: a real date, in the future, at most MAX_BINDING_DAYS out.
   const until = Date.parse(input.expiresAt);
@@ -460,7 +470,22 @@ export async function verifyAndStoreBinding(
     console.warn(`[vault-key] bind REFUSED for ${String(input.owner).toLowerCase()}: ${verdict.reason}`);
     return { ok: false, reason: verdict.reason };
   }
-  console.log(`[vault-key] bind for ${String(input.owner).toLowerCase()} pin=${authorizationHash.slice(0, 16)} ops=${input.ops.join('+')} until=${input.expiresAt}`);
+  // NO REPLAY OF A STORED AUTHORIZATION (Paul Martel, advisory PR #2 gap (b)). The expiry is not signed, and the upsert
+  // clears revoked_at, so re-sending the same signed authorization could revive a revoked binding or extend it without
+  // end. A revoked authorization cannot be bound again (the owner signs a new one); the same live authorization keeps
+  // the expiry it already has, or an earlier one. (Authorizations carry a random salt, so an OLDER, different one can
+  // not be told apart from a newer one without keeping every hash; that stays open.)
+  let expiresAt = input.expiresAt;
+  const prior = await getAnyVaultKeyBindingRow(env.DB, input.owner, vaultServerId(env));
+  if (prior && prior.authorization_hash === authorizationHash) {
+    if (prior.revoked_at) {
+      console.warn(`[vault-key] bind REFUSED for ${String(input.owner).toLowerCase()}: a revoked authorization was sent again`);
+      return { ok: false, reason: 'this authorization was revoked; sign a new one' };
+    }
+    const priorUntil = Date.parse(prior.expires_at);
+    if (Number.isFinite(priorUntil) && priorUntil < until) expiresAt = prior.expires_at;
+  }
+  console.log(`[vault-key] bind for ${String(input.owner).toLowerCase()} pin=${authorizationHash.slice(0, 16)} ops=${input.ops.join('+')} until=${expiresAt}`);
 
   await putVaultKeyBindingRow(env.DB, {
     owner_address: input.owner,
@@ -470,7 +495,7 @@ export async function verifyAndStoreBinding(
     allowed_resources: JSON.stringify(input.allowedResources),
     classification_ceiling: input.classificationCeiling,
     ops: JSON.stringify(input.ops),
-    expires_at: input.expiresAt,
+    expires_at: expiresAt,
     authorization_json: JSON.stringify(wire),
     authorization_hash: authorizationHash,
   });

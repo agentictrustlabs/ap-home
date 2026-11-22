@@ -454,6 +454,20 @@ export async function getVaultKeyBindingRow(
   );
 }
 
+/** The stored binding for an owner on this server, revoked or not (the bind route's replay checks), or null. */
+export async function getAnyVaultKeyBindingRow(
+  db: D1Database,
+  owner: string,
+  serverId: string,
+): Promise<VaultKeyBindingRow | null> {
+  return (
+    (await db
+      .prepare('SELECT * FROM vault_key_bindings WHERE owner_address = ? AND server_id = ?')
+      .bind(owner.toLowerCase(), serverId)
+      .first<VaultKeyBindingRow>()) ?? null
+  );
+}
+
 /** Upsert a vault-key binding (created by the connected-custodian ceremony, P5). */
 export async function putVaultKeyBindingRow(
   db: D1Database,

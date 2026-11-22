@@ -1,0 +1,76 @@
+// Paul Martel's advisory PR #2 gaps that apply to GCID (2026-11-20): (a) the authorization must name THIS vault's key;
+// (b) a stored authorization cannot be replayed to revive a revoked binding or to push its expiry later.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildVaultKeyUseCaveat } from '@agenticprimitives/delegation';
+import { canonicalize, sha256Hex } from '@agenticprimitives/key-authorization';
+import { verifyAndStoreBinding, type VaultKeyEnv } from '../src/vault-key';
+
+const OWNER = '0x6239a50bf724eae48e2d86af5df21ba294c27330';
+const KEY = '0x0000000000000000000000000000000000000abc';
+const grant = { vaultId: 'vault-1', kmsKeyRef: 'kek-1', resources: ['vault:profile'], classificationCeiling: 'confidential', ops: ['read'], noSubdelegation: true };
+const authorization = (over: Record<string, unknown> = {}) => ({
+  delegator: OWNER, delegate: KEY, authority: '0x' + '00'.repeat(32),
+  caveats: [buildVaultKeyUseCaveat(grant)], salt: 12345n, signature: '0xc0ffee', ...over,
+}) as never;
+const days = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+const input = (over: Record<string, unknown> = {}) => ({
+  owner: OWNER, vaultId: 'vault-1', kmsKeyRef: 'kek-1', allowedResources: ['vault:profile'], classificationCeiling: 'confidential',
+  ops: ['read'] as ('read' | 'write')[], expiresAt: days(30), authorization: authorization(), ...over,
+});
+async function hashOf(auth: Record<string, unknown>): Promise<string> {
+  return (await sha256Hex(canonicalize({ ...auth, salt: String(auth.salt) } as never))) as string;
+}
+
+function world(prior: Record<string, unknown> | null, serverKey?: string) {
+  const puts: unknown[][] = [];
+  const DB = { prepare: () => ({ bind: (...a: unknown[]) => ({ run: async () => { puts.push(a); return { success: true }; }, first: async () => prior, all: async () => ({ results: [] }) }) }) };
+  vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
+    const req = JSON.parse(init?.body ?? '{}');
+    const one = (r: { id: number; method: string }) => ({ jsonrpc: '2.0', id: r.id, result: r.method === 'eth_chainId' ? '0x6e1f' : '0x' + '1'.padStart(64, '0') });
+    return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
+  });
+  const env = {
+    DB, RPC_URL: 'https://rpc.example.test', CHAIN_ID: '28191', DELEGATION_MANAGER: '0x' + '11'.repeat(20),
+    UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '22'.repeat(20), VAULT_SERVER_ID: 'home-vault-test', ...(serverKey ? { VAULT_KEY_SERVER_DELEGATE: serverKey } : {}),
+  } as unknown as VaultKeyEnv;
+  return { env, puts };
+}
+afterEach(() => vi.unstubAllGlobals());
+
+describe('(a) the authorization names this vault', () => {
+  it('refuses an authorization signed for another server key', async () => {
+    const w = world(null, '0x' + 'de'.repeat(20));
+    expect(await verifyAndStoreBinding(w.env, input())).toEqual({ ok: false, reason: "the authorization's delegate is not this vault's key" });
+    expect(w.puts).toHaveLength(0);
+  });
+  it('binds when the delegate is this vault (any case)', async () => {
+    const w = world(null, KEY.toUpperCase().replace('0X', '0x'));
+    expect(await verifyAndStoreBinding(w.env, input())).toEqual({ ok: true });
+  });
+  it('is not enforced where the vault key is not configured (generation 3)', async () => {
+    const w = world(null);
+    expect(await verifyAndStoreBinding(w.env, input())).toEqual({ ok: true });
+  });
+});
+
+describe('(b) no replay of a stored authorization', () => {
+  it('refuses to revive a revoked binding with the same authorization', async () => {
+    const h = await hashOf(authorization() as never);
+    const w = world({ authorization_hash: h, revoked_at: '2026-11-20 00:00:00', expires_at: days(10) });
+    expect(await verifyAndStoreBinding(w.env, input())).toEqual({ ok: false, reason: 'this authorization was revoked; sign a new one' });
+    expect(w.puts).toHaveLength(0);
+  });
+  it('keeps the stored expiry when the same authorization is sent with a later one', async () => {
+    const h = await hashOf(authorization() as never);
+    const stored = days(10);
+    const w = world({ authorization_hash: h, revoked_at: null, expires_at: stored });
+    expect(await verifyAndStoreBinding(w.env, input({ expiresAt: days(300) }))).toEqual({ ok: true });
+    expect(w.puts[0]).toContain(stored);
+  });
+  it('a NEW signed authorization replaces a revoked one', async () => {
+    const w = world({ authorization_hash: 'something-else', revoked_at: '2026-11-20 00:00:00', expires_at: days(10) });
+    const later = days(60);
+    expect(await verifyAndStoreBinding(w.env, input({ expiresAt: later, authorization: authorization({ salt: 999n }) }))).toEqual({ ok: true });
+    expect(w.puts[0]).toContain(later);
+  });
+});
