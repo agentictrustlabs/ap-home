@@ -18,6 +18,7 @@ import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient } from '../_lib/oidc-registry';
 import { ensureOrgMemberLink } from './membership';
+import { isMarkedMember, linkMaySteward } from '../_lib/steward-record';
 import { orgVault } from '../lib/org-vault';
 
 function cors(request: Request): Record<string, string> {
@@ -85,7 +86,23 @@ export async function stewardWireFor(
   const raw = await env.AUTH_CODES.get(`related:${person}:${org}`);
   const link = raw ? (JSON.parse(raw) as { relationship?: string; stewardshipDelegation?: unknown }) : null;
   /*
-    THE WIRE DECIDES, NOT THE WORD.
+    A MEMBER NEVER PRESENTS STEWARDSHIP (gcid #37, 2026-11-24) — this reverses the 2026-09 note below.
+
+    "The wire decides" assumed only a steward could ever hold an org-signed wire of the stewardship shape. Not so: a
+    workspace member's invitation hands them a `workspace → member` SITE grant, and a site grant has exactly the
+    stewardship caveat shape (the DO's `isSteward` and `verifyStewardship` both accept it). Presented from here it made
+    every member of a workspace its steward at the DO. So the word on the link now counts — and, because the person
+    writes their own link, so does the server's own record that they joined as a member (`steward-record.ts`), which
+    deleting and rewriting the link does not remove.
+
+    The one-way door the note describes is closed differently: stewardship is restored by the co-manager ceremony
+    (`co-manager.ts` accept), which the server verifies and which writes `relationship: 'steward'` and clears the mark.
+  */
+  if (link && !linkMaySteward(link)) return null;
+  // Read only when there is a wire to hand out, so a visitor's poll pays nothing extra.
+  const markedMember = (): Promise<boolean> => isMarkedMember(env.AUTH_CODES, person, org);
+  /*
+    (2026-09, superseded above for member links) THE WIRE DECIDES, NOT THE WORD.
 
     This used to require `relationship !== 'member'` as well as the wire, and refused outright on an
     explicit member link. Two things were wrong with that:
@@ -106,7 +123,7 @@ export async function stewardWireFor(
     A member link with no wire still returns null, which is the honest answer — it just comes from the
     wire's absence rather than from the word.
   */
-  if (link?.stewardshipDelegation) return link.stewardshipDelegation;
+  if (link?.stewardshipDelegation) return (await markedMember()) ? null : link.stewardshipDelegation;
 
   // SELF-HEAL FROM THE AUTHORITATIVE DOC (spec 323 W1 — the person's `relationships.data` in their
   // own vault is the source; this KV is its projection). The projection is written by several
@@ -144,6 +161,8 @@ export async function stewardWireFor(
     if (entry.relationship === 'member') return null;
     const wire = Array.isArray(entry.delegations) ? entry.delegations[0] ?? null : null;
     if (!wire) return null;
+    // The doc is the person's own: a member the server saw join is never healed into a steward from it (gcid #37).
+    if (await markedMember()) return null;
     await env.AUTH_CODES.put(`related:${person}:${org}`, JSON.stringify({
       ...(link ?? {}),
       orgAgent: org,

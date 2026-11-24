@@ -10,8 +10,7 @@
 import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
-import { verifyStewardship } from '../_lib/verify-stewardship';
-import type { IncomingDelegation } from '../_lib/verify-delegation';
+import { verifiedStewardship } from '../_lib/steward-record';
 import { sendEmail, inviteEmail, emailSendingEnabled } from '../_lib/email-sender';
 import { emailHash } from '../../src/lib/kv-indexer';
 import { orgVault } from '../lib/org-vault';
@@ -112,11 +111,11 @@ export async function stewardControl(
 ): Promise<{ person: string; stewardship: unknown; session: string } | null> {
   const caller = await callerFromInviteAuth(env, request);
   if (!caller) return null;
-  const raw = await env.AUTH_CODES.get(`related:${caller.person}:${org.toLowerCase()}`);
-  const link = raw ? (JSON.parse(raw) as { stewardshipDelegation?: IncomingDelegation }) : null;
-  if (!(await verifyStewardship(env, org.toLowerCase(), caller.person, link?.stewardshipDelegation))) return null;
+  // gcid #37: never from a member's link, nor for a person the server saw join as a member (steward-record.ts).
+  const stewardship = await verifiedStewardship(env, caller.person, org);
+  if (!stewardship) return null;
   const auth = request.headers.get('authorization') ?? '';
-  return { person: caller.person, stewardship: link?.stewardshipDelegation, session: auth.startsWith('Bearer ') ? auth.slice(7) : '' };
+  return { person: caller.person, stewardship, session: auth.startsWith('Bearer ') ? auth.slice(7) : '' };
 }
 
 async function stewardsOrg(env: FnContext['env'], person: string, org: string): Promise<boolean> {
@@ -125,9 +124,8 @@ async function stewardsOrg(env: FnContext['env'], person: string, org: string): 
   // the person's vault relationships.data); we re-verify it against the chain (ERC-1271 by the org +
   // unrevoked + stewardship caveat shape), so a fabricated link can't confer control. A member (who
   // only holds a member-access grant, no stewardship wire) fails closed.
-  const raw = await env.AUTH_CODES.get(`related:${person}:${org.toLowerCase()}`);
-  const link = raw ? (JSON.parse(raw) as { stewardshipDelegation?: IncomingDelegation }) : null;
-  return verifyStewardship(env, org.toLowerCase(), person, link?.stewardshipDelegation);
+  // gcid #37: and only from a link that may carry stewardship (not a member's; steward-record.ts).
+  return !!(await verifiedStewardship(env, person, org));
 }
 
 /** An invite can name where the invitee continues once they've joined (Field Workspace, a tracker).

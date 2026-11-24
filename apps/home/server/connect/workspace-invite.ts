@@ -16,6 +16,7 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
+import { markMember } from '../_lib/steward-record';
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -93,6 +94,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       );
     }
     await env.AUTH_CODES.delete(key(person));
+    // The invitation's site grant has the stewardship caveat shape, and from here on the member holds it. Record, where
+    // no client writes, that they came in as a member — so no link of their own can later present it as stewardship
+    // (gcid #37, steward-record.ts). Written before the grant is handed over.
+    await markMember(env.AUTH_CODES, person, workspace, 'workspace-invite:claim');
     return jsonCors({ ok: true, invite: JSON.parse(raw) }, request);
   }
 

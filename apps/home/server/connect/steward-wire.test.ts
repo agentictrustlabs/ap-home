@@ -1,17 +1,11 @@
 /**
- * `stewardWireFor` — the wire decides, not the relationship word.
+ * `stewardWireFor` — the steward's wire, from a link that may carry one.
  *
- * WHAT THESE PIN, and why the second one is the load-bearing case:
- *
- * The lookup used to require `relationship !== 'member'` in addition to the wire. That was not a
- * check — `relationship` is a display label on a KV projection, while the delegation is re-verified
- * in full by the org's DO downstream (org-signed, unrevoked, stewardship caveat shape). Worse, it was
- * a ONE-WAY DOOR: `/connect/related-orgs` makes the word sticky (`member` can never go back to
- * `steward`), so a link demoted to member could not regain library access even after a valid
- * stewardship wire was re-issued to it. Withdrawing stewardship has to be reversible by re-granting.
- *
- * Withdrawal still works, and works the way it should: remove the WIRE (an explicit
- * `stewardshipDelegation: null` on the link), not the label.
+ * Until 2026-11-24 this pinned "the wire decides, not the word": a member link holding a stewardship-shaped wire
+ * returned it. That was the hole in gcid #37: a workspace member's invitation hands them a `workspace → member` site
+ * grant with exactly the stewardship caveat shape, so a member who put it on their link was the workspace's steward at
+ * the DO. Now a member link never yields a wire, nor does any link of a person the server saw join as a member
+ * (`member-mark:`). Stewardship comes back through the co-manager ceremony, which clears the mark.
  */
 import { describe, it, expect } from 'vitest';
 
@@ -22,10 +16,11 @@ const ORG = '0xe26157068af46629691e2ab19726bf61476e6b6c';
 const WIRE = { delegator: ORG, delegate: PERSON, caveats: [] };
 
 /** Only `AUTH_CODES.get` is reached on the KV path; `bearer` is omitted so no reconcile is attempted. */
-const envWith = (link: unknown) =>
+const envWith = (link: unknown, marked = false) =>
   ({
     AUTH_CODES: {
       async get(k: string) {
+        if (k === `member-mark:${PERSON}:${ORG}`) return marked ? '{"via":"test"}' : null;
         return k === `related:${PERSON}:${ORG}` && link ? JSON.stringify(link) : null;
       },
       async put() {},
@@ -38,18 +33,22 @@ describe('stewardWireFor', () => {
     expect(await stewardWireFor(env, PERSON, ORG)).toEqual(WIRE);
   });
 
-  /*
-    THE REGRESSION THIS FILE EXISTS FOR. A link whose word says `member` while it still holds a live
-    stewardship wire is the state a demote-then-restore leaves behind, because the word cannot travel
-    back. It must resolve on the wire.
-  */
-  it('returns the wire even when the relationship word says member', async () => {
-    const env = envWith({ relationship: 'member', stewardshipDelegation: WIRE });
-    expect(await stewardWireFor(env, PERSON, ORG)).toEqual(WIRE);
+  it('returns the wire for a legacy creator link (no relationship word)', async () => {
+    expect(await stewardWireFor(envWith({ stewardshipDelegation: WIRE }), PERSON, ORG)).toEqual(WIRE);
   });
 
-  it('returns null when the wire is gone — withdrawal is removing the grant, not relabelling it', async () => {
-    const env = envWith({ relationship: 'member', stewardshipDelegation: null });
+  it('never returns a wire from a member link (gcid #37)', async () => {
+    const env = envWith({ relationship: 'member', stewardshipDelegation: WIRE });
+    expect(await stewardWireFor(env, PERSON, ORG)).toBeNull();
+  });
+
+  it('never returns a wire for a person the server saw join as a member, whatever their link says (gcid #37)', async () => {
+    const env = envWith({ relationship: 'steward', stewardshipDelegation: WIRE }, true);
+    expect(await stewardWireFor(env, PERSON, ORG)).toBeNull();
+  });
+
+  it('returns null when the wire is gone', async () => {
+    const env = envWith({ relationship: 'steward', stewardshipDelegation: null });
     expect(await stewardWireFor(env, PERSON, ORG)).toBeNull();
   });
 

@@ -16,6 +16,7 @@ import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient } from '../_lib/oidc-registry';
 import { orgCommonNameFields, sanitizeOrgProfileProjection } from '../../src/lib/org-profile';
+import { isMarkedMember, linkMaySteward, markMember } from '../_lib/steward-record';
 
 /** The `aud` of a JWT without verifying it (only used to pick which expectedAud to verify against). */
 function unverifiedAud(token: string): string | null {
@@ -110,6 +111,9 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     for (const [org, entry] of Object.entries(doc?.orgs ?? {})) {
       if (idx.some((a) => a.toLowerCase() === org.toLowerCase())) continue;
       const wire = Array.isArray(entry.delegations) ? entry.delegations[0] ?? null : null;
+      // The doc is the person's own, so its word cannot promote anybody: a person the server saw join this agent as a
+      // member gets no stewardship slot from it, whatever the entry says (gcid #37).
+      const mayHoldStewardship = !(await isMarkedMember(env.AUTH_CODES, person, org));
       await env.AUTH_CODES.put(`related:${person}:${org}`, JSON.stringify({
         orgAgent: org,
         orgName: entry.orgName ?? org,
@@ -119,12 +123,12 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
         proofHash: null,
         // A persona's wire is stewardship-SHAPED (agent → custodian read), because that is the only
         // credential a second person agent of yours ever mints for you — so 'self' lands in the same slot.
-        ...((entry.relationship === 'steward' || entry.relationship === 'self') && wire ? { stewardshipDelegation: wire } : {}),
+        ...((entry.relationship === 'steward' || entry.relationship === 'self') && wire && mayHoldStewardship ? { stewardshipDelegation: wire } : {}),
         ...(entry.relationship === 'member' && wire ? { memberAccessDelegation: wire } : {}),
         // spec 323 W1-tail — faithful tree shape from the vault (kind/parent), not a flattened default.
         kind: entry.kind ?? 'org',
         parent: entry.parent ?? person,
-        relationship: entry.relationship,
+        relationship: mayHoldStewardship ? entry.relationship : 'member',
         createdAt: Date.parse(entry.updatedAt) || Date.now(),
       }));
       idx.push(org);
@@ -172,7 +176,9 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       // spec 246 person↔org read delegations: membership = person→org (org reads its
       // member); stewardship = org→person (person reads/oversees the org).
       membershipDelegation: link.membershipDelegation ?? null,
-      stewardshipDelegation: link.stewardshipDelegation ?? null,
+      // Never on a member's row (gcid #37): a relying app (Gather's listing write) and Home's own screens treat this
+      // slot as "manages the organization". Marked members are cleared just below the loop.
+      stewardshipDelegation: linkMaySteward(l) ? (link.stewardshipDelegation ?? null) : null,
       // The org → app-service-agent Operational Intent grant. Returned because the ceremony is the
       // only moment it is MINTED, and a credential that cannot be read back afterwards is one the
       // agent it was granted to can never present.
@@ -213,6 +219,14 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       ...orgCommonNameFields(link.orgName, l.orgProfile),
     });
   }
+  // gcid #37 — a person the server saw join an agent as a member presents no stewardship of it, whatever their own link
+  // says. Only rows still carrying a grant are looked up (a steward's handful), in parallel.
+  await Promise.all(orgs.map(async (o) => {
+    if (o.stewardshipDelegation && (await isMarkedMember(env.AUTH_CODES, person, String(o.orgAgent)))) {
+      o.stewardshipDelegation = null;
+      o.relationship = 'member';
+    }
+  }));
   // Bounded, PARALLEL name heal: at most NAME_HEAL_PER_REQUEST on-chain reverseResolves per request, concurrent, so a
   // busy account's hot read never serializes them. The rest heal on later loads as the projection converges.
   if (toHeal.length > 0) {
@@ -662,6 +676,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // after a timeout should not be told it failed.
   if (body?.remove === true) {
     const had = await env.AUTH_CODES.get(`related:${person}:${org}`);
+    // A member's link goes, the server's record that they joined as a member stays: deleting a member link and writing a
+    // fresh "steward" one must not turn the invitation's site grant into stewardship (gcid #37).
+    try {
+      if (had && !linkMaySteward(JSON.parse(had) as { relationship?: string })) await markMember(env.AUTH_CODES, person, org, 'related-orgs:remove');
+    } catch { /* an unparseable link carries nothing to mark */ }
     await env.AUTH_CODES.delete(`related:${person}:${org}`);
     const idxNow = JSON.parse((await env.AUTH_CODES.get(`related-idx:${person}`)) ?? '[]') as string[];
     const pruned = idxNow.filter((a) => a.toLowerCase() !== org);
@@ -699,6 +718,19 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (body?.status !== undefined && !['active', 'inactive', 'deleted'].includes(String(body.status))) {
     return jsonCors({ error: 'status must be one of active | inactive | deleted' }, request, 400);
   }
+  // ── A MEMBER NEVER CARRIES STEWARDSHIP (gcid #37) ────────────────────────────────────────────────────────────
+  // This route writes the caller's OWN link, so what it stores is the caller's say-so. A workspace member holds a
+  // `workspace → member` site grant with the stewardship caveat shape; written here as `stewardshipDelegation` it
+  // verified as stewardship everywhere (GCID Admin on the operator workspace included). So:
+  //   - a member link is recorded server-side (`steward-record.ts`); the record outlives the link;
+  //   - a member link, or a person so recorded, may not be given a stewardship grant here. Only the co-manager
+  //     ceremony, which the server verifies, makes a member a steward.
+  // Creators are unaffected: their org is new to them, so nothing is recorded and their grant is stored as before.
+  // `null` (withdrawing a grant) is always allowed.
+  if (relationship === 'member') await markMember(env.AUTH_CODES, person, org, 'related-orgs:member-link');
+  if (body?.stewardshipDelegation != null && (relationship === 'member' || (await isMarkedMember(env.AUTH_CODES, person, org)))) {
+    return jsonCors({ error: 'a member’s link cannot carry a stewardship grant — a steward of this organization makes you a co-manager instead' }, request, 403);
+  }
   const link = {
     ...existing,
     orgAgent: org,
@@ -707,7 +739,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     requestedBy: pick(body?.requestedBy, existing.requestedBy, ''),
     siteDelegation: pick(body?.siteDelegation, existing.siteDelegation, null),
     // spec 246 — persist the read delegations (previously dropped on this path).
-    stewardshipDelegation: pick(body?.stewardshipDelegation, existing.stewardshipDelegation, null),
+    // A member link keeps none — not even one stored before 2026-10-02, when the join wrote its site grant here.
+    stewardshipDelegation: relationship === 'member' ? null : pick(body?.stewardshipDelegation, existing.stewardshipDelegation, null),
     membershipDelegation: pick(body?.membershipDelegation, existing.membershipDelegation, null),
     proofHash: pick(body?.proofHash, existing.proofHash, null),
     // spec 271 (W0a) — persist the VALIDATED recoverable custody descriptor (NEW-RAG-1). Stored in

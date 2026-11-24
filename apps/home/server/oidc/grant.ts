@@ -30,6 +30,7 @@ import { idTokenTtl } from '../_lib/session-ttl';
 import { nameClaimForIdToken } from '../../src/lib/new-member';
 import { orgCommonNameFields, sanitizeOrgProfileProjection } from '../../src/lib/org-profile';
 import { isPaymentTemplate } from '../../src/whitelabel/config';
+import { isMarkedMember, linkMaySteward } from '../_lib/steward-record';
 import { isRememberedTemplate, termsFor } from '../../src/lib/consent-terms';
 import { resolveClient } from '../_lib/oidc-registry';
 import { nextAppGrantRow, readRows } from './app-grant-row';
@@ -249,6 +250,13 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     }
     const org = orgPayload.orgAgent.toLowerCase();
     const existing = JSON.parse((await env.AUTH_CODES.get(`related:${person}:${org}`)) ?? '{}') as Record<string, unknown>;
+    // A MEMBER IS NOT MADE A STEWARD HERE (gcid #37). The org payload is the ceremony page's say-so; a member's
+    // workspace site grant has the stewardship shape. On a member link, or for a person the server saw join as a
+    // member, a stewardship grant in the payload is dropped (the rest of the ceremony stands, as for the broker wire).
+    const memberLink = !linkMaySteward({ relationship: existing.relationship ?? 'steward' }) || (await isMarkedMember(env.AUTH_CODES, person, org));
+    if (memberLink && orgPayload.stewardshipDelegation != null) {
+      console.warn(`[oidc/grant] dropped a stewardship grant on ${person}'s member link to ${org}`);
+    }
     const link = {
       ...existing,
       orgAgent: orgPayload.orgAgent,
@@ -264,7 +272,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // member) + stewardship (org→person, person reads/oversees the org).
       // MERGE: a workspace-create already wrote the stewardship wire; do not null it.
       membershipDelegation: orgPayload.membershipDelegation ?? existing.membershipDelegation ?? null,
-      stewardshipDelegation: orgPayload.stewardshipDelegation ?? existing.stewardshipDelegation ?? null,
+      stewardshipDelegation: memberLink ? null : (orgPayload.stewardshipDelegation ?? existing.stewardshipDelegation ?? null),
       // The org → app-service-agent Operational Intent grant, when the app declared a service SA.
       // Persisted here because the ceremony is the only moment it exists: minted into the deploy
       // batch, handed back once, and otherwise lost.

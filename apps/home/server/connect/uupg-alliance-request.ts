@@ -10,8 +10,7 @@ import type { FnContext } from '../_lib/server-broker';
 import { getServer, ownIssuer } from '../_lib/server-broker';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient } from '../_lib/oidc-registry';
-import { verifyStewardship } from '../_lib/verify-stewardship';
-import type { IncomingDelegation } from '../_lib/verify-delegation';
+import { stewardWireOf, verifiedStewardship } from '../_lib/steward-record';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
@@ -81,15 +80,12 @@ async function callerSa({ request, env }: FnContext): Promise<string | null> {
 /** The caller's stewardship delegation for an org, if they have one — the artifact that authorizes
  *  acting for it, as opposed to the shared secret that merely proved which server called. */
 async function stewardshipFor(env: FnContext['env'], person: string, org: string): Promise<unknown | undefined> {
-  const raw = await env.AUTH_CODES.get(`related:${person.toLowerCase()}:${org.toLowerCase()}`);
-  const link = raw ? (JSON.parse(raw) as { stewardshipDelegation?: unknown }) : null;
-  return link?.stewardshipDelegation ?? undefined;
+  // gcid #37: never a member's link, nor a person the server saw join as a member (steward-record.ts).
+  return stewardWireOf(env.AUTH_CODES, person, org);
 }
 
 async function controlsOrgForPerson(env: FnContext['env'], person: string, org: string): Promise<boolean> {
-  const raw = await env.AUTH_CODES.get(`related:${person.toLowerCase()}:${org.toLowerCase()}`);
-  const link = raw ? (JSON.parse(raw) as { stewardshipDelegation?: IncomingDelegation }) : null;
-  return verifyStewardship(env, org.toLowerCase(), person.toLowerCase(), link?.stewardshipDelegation);
+  return !!(await verifiedStewardship(env, person, org));
 }
 
 /**

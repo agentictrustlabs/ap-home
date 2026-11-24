@@ -53,6 +53,25 @@ describe('/oidc/grant — the org link belongs to the person who signed', () => 
     expect(store.has('oidc:code-1')).toBe(false);
   });
 
+  // gcid #37: the org payload is the ceremony page's say-so, and a workspace member's site grant has the stewardship shape.
+  it('keeps no stewardship grant on a member link, or for a person the server saw join as a member', async () => {
+    const SITE = { delegator: ORG, delegate: PERSON, signature: '0xsite' };
+    store.set(`related:${PERSON}:${ORG}`, JSON.stringify({ orgAgent: ORG, relationship: 'member', siteDelegation: SITE }));
+    expect((await post({ orgAgent: ORG, person: PERSON, stewardshipDelegation: SITE })).status).toBe(200);
+    expect(JSON.parse(store.get(`related:${PERSON}:${ORG}`)!).stewardshipDelegation).toBeNull();
+
+    store.set(`related:${PERSON}:${ORG}`, JSON.stringify({ orgAgent: ORG }));
+    store.set(`member-mark:${PERSON}:${ORG}`, JSON.stringify({ via: 'workspace-invite:claim' }));
+    expect((await post({ orgAgent: ORG, person: PERSON, stewardshipDelegation: SITE })).status).toBe(200);
+    expect(JSON.parse(store.get(`related:${PERSON}:${ORG}`)!).stewardshipDelegation).toBeNull();
+  });
+
+  it('stores a creator’s stewardship grant as before', async () => {
+    const GRANT = { delegator: ORG, delegate: PERSON, signature: '0x03' };
+    expect((await post({ orgAgent: ORG, person: PERSON, stewardshipDelegation: GRANT })).status).toBe(200);
+    expect(JSON.parse(store.get(`related:${PERSON}:${ORG}`)!).stewardshipDelegation).toEqual(GRANT);
+  });
+
   it('writes the link for the delegator, whatever the case of the address', async () => {
     const r = await post({ orgAgent: ORG, orgName: 'mine.org', person: PERSON.toUpperCase().replace('0X', '0x') });
     expect(r.status).toBe(200);
