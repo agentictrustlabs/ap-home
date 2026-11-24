@@ -157,6 +157,12 @@ export function buildNav(
     groups.push({ items: [{ id: 'members', label: 'Members', href: href('members'), Icon: UserIcon, status: 'live' }] });
   }
 
+  // Spec 400 W2 (B4) — Grants: every grant the organization issued, revoke here. Revoking is the STEWARD'S act, so the
+  // steward gets the row too (it was only on the member branch above, which left the one person who can act without a link).
+  if (active.kind === 'org') {
+    groups.push({ items: [{ id: 'grants', label: 'Grants', href: href('grants'), Icon: ShieldIcon, status: 'live' }] });
+  }
+
   // ── Work (§2.1b): a participation surface beside the band, not inside it — the four stay four. ────
   //    Not a persona's: `MyWorkView` is the connected person's work across the organizations SHE belongs to,
   //    and a persona belongs to none yet.

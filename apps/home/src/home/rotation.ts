@@ -25,7 +25,7 @@ import { loadPasskey, storePasskey, clearPasskey, type DemoPasskey } from '../li
 import { registerPasskeyCredentialRef, rotateCredential, rotationAvailability, readCustodyMode, readKeptModules, type KeptModules, type SignHash } from '../connect-client';
 import type { DelegationWire } from '../lib/delegation';
 import { actWireWords } from '../lib/act-as-me';
-import { auditGrantsThroughHarness, type GrantRow } from './grants-harness';
+import { auditGrants, type GrantRow } from './grants-harness';
 import { ensureCsrfToken, csrfHeaders } from '../csrf';
 import { readPersonRecord } from '../profile-store';
 
@@ -57,7 +57,7 @@ const digestOf = (w: DelegationWire): Hex => hashDelegation({ ...w, salt: BigInt
 export async function reviewedList(input: { person: Address; session: { token: string } }): Promise<{ ok: true; wires: ReviewedWire[]; warnings: string[]; /** The "kept modules" section (spec 445, generation 4): what this rotation will re-affirm besides the wires. */ keptModules: KeptModules } | { ok: false; error: string }> {
   const warnings: string[] = [];
   const byDigest = new Map<string, ReviewedWire>();
-  const audit = await auditGrantsThroughHarness({ person: input.person, session: input.session });
+  const audit = await auditGrants({ person: input.person, session: input.session });
   if (!audit.ok) return { ok: false, error: `the reviewed list could not be read from your agent: ${audit.error}` };
   for (const g of audit.audit.grants as Array<GrantRow & { signed?: 'approved-digest' | 'key' }>) {
     if (g.revoked) continue;

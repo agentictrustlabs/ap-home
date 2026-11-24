@@ -176,6 +176,13 @@ describe('Members is a main-nav item for workspaces that coordinate people', () 
     expect(labelsFor(SVC_SCOPE, false)).not.toContain('Members');
   });
 
+  it('an organization\'s STEWARD gets Grants (revoking is the steward\'s act), linking to the org\'s grants screen', () => {
+    const grants = buildNav(whitelabel, {}, ORG_SCOPE, 'steward', undefined, true).flatMap((g) => g.items).find((i) => i.id === 'grants');
+    expect(grants?.label).toBe('Grants');
+    expect(grants?.href).toMatch(/\/org\/[^/]+\/grants$/);
+    expect(labelsFor(SVC_SCOPE, true)).not.toContain('Grants');
+  });
+
   it('a person never has one — a person is not a workspace with a roster', () => {
     expect(labelsFor(PERSON, true)).not.toContain('Members');
   });

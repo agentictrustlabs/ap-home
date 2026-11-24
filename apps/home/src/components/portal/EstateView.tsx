@@ -10,7 +10,7 @@ import { useSession } from '../../context/session';
 import { useManagedAgents } from './ManagedAgents';
 import { FleetLines } from './FleetLines';
 import { PageHead, Section, List, Row, Empty, ErrorNote, Note, Button, Chip, Mono, Meta, SkeletonRows } from '../../ui';
-import { auditGrantsThroughHarness } from '../../home/grants-harness';
+import { auditGrants } from '../../home/grants-harness';
 import { agentBudget, type AgentBudgetView, type BudgetDay } from '../../home/ask';
 
 interface Facts { playbook?: { archetypeId: string; archetypeVersion: string; digest: string } | null; grants?: number | null; budget?: AgentBudgetView | null; days?: BudgetDay[]; error?: string }
@@ -62,7 +62,7 @@ export function EstateView() {
     const token = session.token;
     const [playbook, grants, budget] = await Promise.all([
       readPlaybook(token, agent).catch(() => null),
-      auditGrantsThroughHarness({ person: agentAddress as Address, session: { token }, subject: agent }).then((r) => (r.ok ? r.audit.grants.filter((g) => !g.revoked).length : null)).catch(() => null),
+      auditGrants({ person: agentAddress as Address, session: { token }, subject: agent }).then((r) => (r.ok ? r.audit.grants.filter((g) => !g.revoked).length : null)).catch(() => null),
       agentBudget({ token }, agent).catch(() => ({ ok: false as const, error: 'unreadable' })),
     ]);
     setFacts((f) => ({ ...f, [agent.toLowerCase()]: { playbook, grants, ...(budget.ok ? { budget: budget.budget, days: budget.days } : { budget: null, days: [], error: budget.error }) } }));

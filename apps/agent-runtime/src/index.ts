@@ -187,6 +187,7 @@ const IS_REVOKED_ABI_FOR_STANDING = [{ type: 'function', name: 'isRevoked', stat
 import { askVocabulary, commandFieldsFor, waitingOn, ACCESS_LIST_CAPABILITY, PROFILE_READ_CAPABILITY, HOUSEHOLD_READ_CAPABILITY, CAPABILITY_WORDS, type PlannerTraceV1 } from './harness-run.js';
 import { beatEntry, friendsPresence, livePresence, presencePort } from './presence.js';
 import { expectedDeliversOfGold, harnessEnforcers, standingAbsentKey } from './harness-run.js';
+import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
 import { submitUntilRun } from './chain-settle.js';
 /** EntryPoint v0.7 `getNonce(sender, key)` — whether a userOp's nonce has been used. */
@@ -6029,6 +6030,31 @@ app.post('/harness/ask', async (c) => {
   } catch (e) {
     return c.json({ ok: false, error: 'ask_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
+});
+
+// Spec 400 W2 (B4) — THE GRANTS SCREEN, read without the Ask (grants-direct.ts). The Ask door refuses on an estate
+// with no harness agent (HARNESS_AGENT_SA unset — Global.Church, by design), and neither this read nor an owner's
+// on-chain revocation needs one. Session-only (a Home session, not an app's delegation); the subject is the asker's
+// own agent or one they steward, judged on chain by `readableVaults`. `harness` tells the screen whether the Ask's
+// own acts (a revoke that is not an on-chain grant — an account at a company) are available on this estate.
+app.post('/grants/audit', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { session?: string; subject?: string } | null;
+  if (!body?.session) return c.json({ ok: false, error: 'session required' }, 400);
+  const who = await verifyHomeSession(body.session, c.env);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  const subject = typeof body.subject === 'string' && body.subject.trim() ? body.subject.trim() : undefined;
+  const r = await grantsAuditFor(harnessDeps(c.env, buildAuditSink(c.env)), who.sa as Address, subject);
+  if (!r.ok) return c.json({ ok: false, error: r.error }, r.status);
+  return c.json({ ok: true, audit: r.value, harness: !!c.env.HARNESS_AGENT_SA });
+});
+app.post('/grants/wire', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { session?: string; subject?: string; digest?: string } | null;
+  if (!body?.session) return c.json({ ok: false, error: 'session required' }, 400);
+  const who = await verifyHomeSession(body.session, c.env);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  const r = await grantWireForRevoke(harnessDeps(c.env, buildAuditSink(c.env)), who.sa as Address, String(body.subject ?? ''), String(body.digest ?? ''));
+  if (!r.ok) return c.json({ ok: false, error: r.error }, r.status);
+  return c.json({ ok: true, wire: r.value.wire, hash: r.value.hash, source: r.value.source });
 });
 
 app.post('/harness/run', async (c) => {

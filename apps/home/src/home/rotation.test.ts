@@ -24,7 +24,7 @@ const audit = { subject: PERSON, why: 'self', count: 2, total: 3, grants: [
 ] };
 
 const fetchLog: Array<{ url: string; body?: unknown }> = [];
-vi.mock('./grants-harness', () => ({ auditGrantsThroughHarness: async () => ({ ok: true, audit }) }));
+vi.mock('./grants-harness', () => ({ auditGrants: async () => ({ ok: true, audit }) }));
 vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}) }));
 const rotateCalls: unknown[] = [];
 vi.mock('../connect-client', () => ({
