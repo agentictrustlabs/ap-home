@@ -15,11 +15,14 @@ import { askCommand } from '../../home/ask-command';
 import { auditGrants, readGrantWire, type GrantsAudit, type GrantRow } from '../../home/grants-harness';
 import { revokeGrantedDelegation } from '../../connect-client';
 import { signHashFor, type Via } from '../../home/onboarding';
+import { orgAppReadGrants, type WiredGrantRow } from '../../home/org-app-grants';
 
 const KIND_WORDS: Record<string, string> = { app: 'app', member: 'member', friend: 'friend', service: 'service', runtime: 'runtime', coach: 'coach', plane: 'plane', 'account-at-company': 'account at a company' };
 
 /** An on-chain grant (its digest is a delegation hash) — revoked by its issuer's own account, no Ask involved. */
 const onChain = (g: GrantRow) => /^0x[0-9a-f]{64}$/i.test(g.digest);
+/** Who holds it: an app's row names the app (its workspace agent's address is in the digest's wire); others the agent. */
+const holderOf = (g: GrantRow) => (g.kind === 'app' && g.holderName ? g.holderName : /^0x[0-9a-f]{40}$/i.test(g.holder) ? <AgentName address={g.holder} /> : g.holderName ?? g.holder);
 
 export function GrantsPanel({ subject }: { subject?: string }) {
   const { session, agentAddress } = useSession();
@@ -32,8 +35,16 @@ export function GrantsPanel({ subject }: { subject?: string }) {
     if (!session || !agentAddress) return;
     setBusy(true); setError(null);
     const r = await auditGrants({ person: agentAddress as Address, session: { token: session.token }, ...(subject ? { subject } : {}) });
+    // An ORGANIZATION's app read grants minted at connect (Gather's listing read, whitelabel `org_read_grant`) live on
+    // the steward's org link in this Home, not on the org's object — read beside the audit, merged by digest.
+    const linked = r.ok && r.audit.why === 'stewardship' ? await orgAppReadGrants(session.token, r.audit.subject) : null;
     setBusy(false);
-    if (r.ok) { setAudit(r.audit); setHarness(r.harness); } else setError(r.error);
+    if (!r.ok) { setError(r.error); return; }
+    const have = new Set(r.audit.grants.map((g) => g.digest.toLowerCase()));
+    const grants = [...(linked?.ok ? linked.rows.filter((g) => !have.has(g.digest.toLowerCase())) : []), ...r.audit.grants];
+    setAudit({ ...r.audit, grants, total: grants.length, count: grants.filter((g) => !g.revoked).length });
+    setHarness(r.harness);
+    if (linked && !linked.ok) setError(`The app grants this organization made when it connected could not be read: ${linked.error}`);
   }, [session, agentAddress, subject]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -51,7 +62,9 @@ export function GrantsPanel({ subject }: { subject?: string }) {
     if (!window.confirm(`Revoke the ${KIND_WORDS[g.kind] ?? g.kind} grant ${g.holderName ?? g.holder} holds? It takes effect on chain immediately — refused everywhere, not only here.`)) return;
     setBusy(true); setError(null);
     try {
-      const w = await readGrantWire({ session: { token: session.token }, subject: audit.subject, digest: g.digest });
+      // A row read from the org link carries its wire; any other is fetched from the org's object by digest.
+      const carried = (g as Partial<WiredGrantRow>).wire;
+      const w = carried ? { ok: true as const, wire: carried } : await readGrantWire({ session: { token: session.token }, subject: audit.subject, digest: g.digest });
       if (!w.ok) { setError(`The grant was not revoked: ${w.error}`); return; }
       const via = (session.via ?? 'passkey').toLowerCase() as Via;
       const r = await revokeGrantedDelegation(w.wire, await signHashFor(via, w.wire.delegator, { token: session.token }));
@@ -74,7 +87,7 @@ export function GrantsPanel({ subject }: { subject?: string }) {
           live.length === 0 ? <Empty title="No live grants">{audit.note ?? 'This agent has issued no grant its records can enumerate.'}</Empty> : (
             <List>
               {live.map((g) => (
-                <Row key={g.digest} title={<span><Chip>{KIND_WORDS[g.kind] ?? g.kind}</Chip> {/^0x[0-9a-f]{40}$/i.test(g.holder) ? <AgentName address={g.holder} /> : g.holderName ?? g.holder}</span>}
+                <Row key={g.digest} title={<span><Chip>{KIND_WORDS[g.kind] ?? g.kind}</Chip> {holderOf(g)}</span>}
                   meta={<span>{g.what}{g.issuedAt ? ` · since ${new Date(g.issuedAt).toLocaleDateString()}` : ''}</span>}
                   side={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Mono title={g.digest}>{g.digest.slice(0, 14)}…</Mono>{onChain(g) || harness
                     ? <Button size="sm" variant="danger" onClick={() => void revoke(g)} disabled={busy}>Revoke</Button>
@@ -87,7 +100,7 @@ export function GrantsPanel({ subject }: { subject?: string }) {
         <Section title="Revoked" count={gone.length}>
           <List>
             {gone.map((g) => (
-              <Row key={g.digest} title={<span><Chip tone="warn">{KIND_WORDS[g.kind] ?? g.kind}</Chip> {/^0x[0-9a-f]{40}$/i.test(g.holder) ? <AgentName address={g.holder} /> : g.holderName ?? g.holder}</span>} meta={<span>{g.what} · revoked on chain</span>} side={<Mono title={g.digest}>{g.digest.slice(0, 14)}…</Mono>} />
+              <Row key={g.digest} title={<span><Chip tone="warn">{KIND_WORDS[g.kind] ?? g.kind}</Chip> {holderOf(g)}</span>} meta={<span>{g.what} · revoked on chain</span>} side={<Mono title={g.digest}>{g.digest.slice(0, 14)}…</Mono>} />
             ))}
           </List>
         </Section>

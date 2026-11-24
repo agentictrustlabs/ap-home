@@ -2124,7 +2124,7 @@ async function readRelatedOrgsFor(token: string, forAgent: string): Promise<Rela
   return body;
 }
 
-async function readRelatedOrgs(token: string): Promise<RelatedOrgsBody> {
+export async function readRelatedOrgs(token: string): Promise<RelatedOrgsBody> {
   const fresh = relatedOrgsCache;
   if (fresh && fresh.token === token && Date.now() - fresh.at < RELATED_ORGS_TTL_MS) return fresh.body;
   const flying = relatedOrgsInFlight;
