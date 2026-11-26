@@ -1,31 +1,47 @@
-// POST /connect/org-invite/redeem — magic-link onboarding (spec 315 invite).
+// POST /connect/org-invite/redeem — collect an email invitation's grant (spec 315 invite).
 //
-//   body: { token }  → { ok, status:'issued', token(session), org }  |  { status:'needs-otp' }
+//   body: { token, org }
+//   no session                      → { status:'needs-otp', org }
+//   session of the invited home     → { ok, status:'granted', org, memberAccessDelegation, relationshipOffer? }
+//   session of any other home       → { status:'not-invited', org }
 //
-// Clicking the unique token WE emailed to the invitee's inbox proves inbox possession — the standard
-// magic-link signal, equivalent in strength to an emailed OTP. So we treat the invited email as VALIDATED
-// and bootstrap their KMS-custodied home straight from the invite (email-bootstrap, spec 235 §5), with no
-// OTP round-trip and no re-typing. Blast-zone (spec 315): the raw email was never stored — we bootstrap
-// from the SHA-256 the org vault holds against this token (sub = emailHash), so no PII is needed or exposed.
+// THIS ROUTE NEVER MINTS A SESSION (GC audit 2026-11-25, C-1; closes security audit H-02 for good).
 //
-// The home is minted custody-grade (kind:'oidc', id='email#<hash>') exactly as the OTP path — the email
-// FACET stays login-grade; C_sub (KMS), not the email, is the on-chain custodian. If the org didn't enable
-// vault tracking (no stored emailHash), we return `needs-otp` and the client falls back to the OTP card.
-import { mintAgentSession } from '@agenticprimitives/connect';
-import { oidcFacetId } from '@agenticprimitives/connect-auth/google';
-import type { CredentialPrincipal } from '@agenticprimitives/types';
-import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
-import { resolveKmsAgent } from '../_lib/kms-resolve';
-import { readEmailFacetByHash, recordEmailFacetByHash, readRotation } from '../../src/lib/kv-indexer';
+// It used to treat the link as proof of the inbox and mint a custody-grade session for the account derived from
+// the record's `emailHash`. But the record lives in the ORG's vault and any steward of that org writes it — with
+// an `emailHash` of their choosing (the runtime's `invite.token` / `invite.put` take a steward's data as given,
+// and a person is a steward of their own principal). So a signed-in person could write an invitation naming a
+// victim's email hash, redeem it, and hold a session the key service signs for as the victim. The 2026-11-04 fix
+// stopped ANONYMOUS writes of the record; a steward's write was still trusted here.
+//
+// A record an org's steward can write proves what the ORG says, never who the caller is. So the invitee proves
+// the inbox the way every email sign-in does — the emailed code — and then presents that session here. The only
+// thing this route hands over is the steward's pre-signed org→invitee grant, and only to the session whose
+// account is the grant's delegate. Handing it over confers nothing by itself: the organization's interactions
+// object re-verifies delegator, delegate, signature and revocation on chain when it is presented.
+import { importJwks } from '@agenticprimitives/connect';
+import { verifySession } from '../_lib/home-session';
+import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
+import { invitedAgentFromGrant } from '../../src/lib/email-invite-home';
 import { orgVault } from '../lib/org-vault';
 
-const EMAIL_ISS = 'email'; // matches email-verify.ts — the issuer namespace for email-subject KMS custody
-
-const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' };
+const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
   new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', ...cors } });
 
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
+
+/** The signed-in person's account, from a Home session this Home issued — or null. */
+async function personFrom(request: Request, env: FnContext['env']): Promise<string | null> {
+  const auth = request.headers.get('authorization') ?? '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (!token) return null;
+  const { jwks } = await getServer(env);
+  const keys = await importJwks(jwks);
+  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) });
+  if (!v.ok) return null;
+  return (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() || null;
+}
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const body = (await request.json().catch(() => null)) as { token?: string; org?: string } | null;
@@ -34,71 +50,36 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!/^[a-f0-9]{40,80}$/.test(token)) return json({ error: 'invalid token' }, 400);
   if (!/^0x[0-9a-f]{40}$/.test(org)) return json({ error: 'invite link missing its organization' }, 400);
 
-  // spec 323 W2.3 — the single invite record lives in the ORG VAULT (delegation-gated, KEK-encrypted);
-  // the org rides the self-describing link. No demo-sso-next KV pointer. The invited email's hash binds
-  // the bootstrap to the invited address; without it (or if unreachable) the invitee verifies via OTP.
-  let emailHash: string | null = null;
-  let memberAccessDelegation: unknown = null; // spec 321 W2 — the steward's pre-signed org→invitee grant
-  let relationshipOffer: unknown = null; // spec 410 §8 — the organization's side of the membership credential
-  let inviteRec: Record<string, unknown> | null = null;
-  try {
-    const vault = await orgVault(env, org);
-    const rec = vault ? ((await vault.get(`org.invite:${token}`)) as ({ emailHash?: string; expiresAt?: number; status?: string; memberAccessDelegation?: unknown } & Record<string, unknown>) | null) : null;
-    if (!rec) return json({ error: 'this invitation has expired or was already used' }, 404);
-    if (typeof rec.expiresAt === 'number' && rec.expiresAt < Date.now()) return json({ error: 'this invitation has expired' }, 404);
-    emailHash = rec.emailHash ?? null;
-    memberAccessDelegation = rec.memberAccessDelegation ?? null;
-    relationshipOffer = rec.relationshipOffer ?? null;
-    inviteRec = rec;
-  } catch { /* vault unreachable — fall through to needs-otp */ }
-  if (!emailHash) return json({ status: 'needs-otp', org });
+  // No session: the link alone opens nothing. The invitee verifies the email by code, then calls again.
+  const person = await personFrom(request, env);
+  if (!person) return json({ status: 'needs-otp', org });
 
-  // email-bootstrap: derive the per-subject KMS home (iss='email', sub=emailHash) and mint a custody session.
-  const rotation = await readRotation(env.AUTH_CODES, EMAIL_ISS, emailHash);
-  const kms = await resolveKmsAgent(env, EMAIL_ISS, emailHash, rotation);
-  if (!kms.ok) return json({ status: 'needs-otp', org, detail: kms.reason });
-
-  // An email already LINKED to another home (a passkey home, via Security) is that home's — the invite
-  // link must never re-point it, and must never confer custody over it. The invitee proves the inbox with
-  // a code instead, and email-verify applies the link rules (security audit H-02, 2026-11-04).
-  const facet = await readEmailFacetByHash(env.AUTH_CODES, emailHash);
-  if (facet && facet.toLowerCase() !== kms.agentId.toLowerCase()) return json({ status: 'needs-otp', org });
-
-  await recordEmailFacetByHash(env.AUTH_CODES, emailHash, kms.agentId);
-
-  const { signer } = await getServer(env);
-  const principal: CredentialPrincipal = {
-    kind: 'oidc',
-    id: oidcFacetId(EMAIL_ISS, emailHash),
-    assurance: 'onchain-confirmed',
-    role: 'custody-grade',
+  type InviteRecord = { expiresAt?: number; status?: string; memberAccessDelegation?: { delegate?: string }; relationshipOffer?: unknown };
+  const read = async (): Promise<InviteRecord | null | 'unreachable'> => {
+    try {
+      const vault = await orgVault(env, org);
+      return vault ? ((await vault.get(`org.invite:${token}`)) as InviteRecord | null) : null;
+    } catch {
+      return 'unreachable';
+    }
   };
-  const sessionToken = await mintAgentSession(
-    {
-      sub: kms.agentId,
-      principal,
-      assurance: 'onchain-confirmed',
-      aud: env.DEMO_SSO_AUD ?? 'demo-sso',
-      iss: resolveOrigin(request, env),
-      ttlSeconds: 3600,
-      rotation,
-    },
-    signer,
-  );
+  const rec = await read();
+  if (rec === 'unreachable') return json({ error: 'this invitation could not be read just now; try again' }, 502);
+  if (!rec) return json({ error: 'this invitation has expired or was already used' }, 404);
+  if (typeof rec.expiresAt === 'number' && rec.expiresAt < Date.now()) return json({ error: 'this invitation has expired' }, 404);
+  if (rec.status === 'declined') return json({ error: 'this invitation was declined' }, 409);
 
-  // Best-effort: mark the org's tracking record redeemed (who accepted). The invite is deterministic +
-  // idempotent — re-clicking derives the SAME home — so we DON'T consume the KV token here, and we
-  // MERGE rather than replace: expiry, the pre-signed grant and the app `returnUrl` must survive a
-  // re-click, or the second visit loses the journey it was part of.
+  // The grant names one account. Only that account's own session collects it.
+  const invited = invitedAgentFromGrant(rec.memberAccessDelegation);
+  if (!invited || invited !== person) return json({ status: 'not-invited', org });
+
+  // Best-effort: mark the org's tracking record redeemed (who accepted). Only the status fields: the runtime
+  // refuses anything else from a token holder (H-02). The invitation stays readable so a second visit works.
   try {
     const vault = await orgVault(env, org);
-    // Only the status fields: the runtime refuses anything else from a token holder (H-02).
-    void inviteRec;
-    if (vault) await vault.set(`org.invite:${token}`, { status: 'redeemed', agent: kms.agentId, redeemedAt: Date.now() });
+    if (vault) await vault.set(`org.invite:${token}`, { status: 'redeemed', agent: person, redeemedAt: Date.now() });
   } catch { /* tracking is best-effort */ }
 
-  // spec 321 W2: hand the invitee the steward's pre-signed member-access grant. Counterfactual by
-  // construction — its delegate is the address derived from this SAME (iss='email', sub) pair, so it
-  // matches the home just resolved; the client still checks delegate == its person before recording.
-  return json({ ok: true, status: 'issued', token: sessionToken, org, memberAccessDelegation, ...(relationshipOffer ? { relationshipOffer } : {}) });
+  const relationshipOffer = rec.relationshipOffer ?? null;
+  return json({ ok: true, status: 'granted', org, memberAccessDelegation: rec.memberAccessDelegation, ...(relationshipOffer ? { relationshipOffer } : {}) });
 };

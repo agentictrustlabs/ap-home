@@ -9,7 +9,7 @@ import { useSession } from '../../../src/context/session';
 import { issueDirectoryListing } from '../../../src/home/directory';
 import { orgHref } from '../../../src/lib/workspace';
 import { EmailAuthCard } from '../../../src/components/portal/EmailAuthCard';
-import { secureHomeNoName, activateVault, signHashFor, resolveVia } from '../../../src/home/onboarding';
+import { signHashFor, resolveVia } from '../../../src/home/onboarding';
 import { recordOrgMembership } from '../../../src/lib/org-membership';
 import type { RelationshipOfferV1 } from '../../../src/home/ask-record';
 import { emailInviteNeedsSignOut } from '../../../src/lib/email-invite-home';
@@ -60,7 +60,7 @@ async function claimJoinName(
 
 export default function InviteRedeemPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params);
-  const { session, profile, agentAddress, agentName, openSession, signOut, phase } = useSession();
+  const { session, profile, agentAddress, agentName, signOut, phase } = useSession();
   const [invite, setInvite] = useState<{
     org: string;
     orgName: string;
@@ -148,22 +148,37 @@ export default function InviteRedeemPage({ params }: { params: Promise<{ token: 
       const via = resolveVia(profile?.credential, session.via);
       const sign = await signHashFor(via, agentAddress as Address, { token: session.token });
       const name = displayName.trim() || (agentName ? agentName.split('.')[0]! : 'Member');
-      const publicName = await claimJoinName(agentAddress as Address, sign, name);
+      // THE GRANT IS COLLECTED BY THE SESSION, never by the link (GC audit 2026-11-25, C-1). The server hands
+      // the steward's pre-signed grant only to the session whose account the grant names — the home the invited
+      // email signs in to. Any other home gets none and joins through the organization's own records, as before.
+      const gr = await fetch('/connect/org-invite/redeem', {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ token, org: invite.org }),
+      });
+      const gd = (await gr.json().catch(() => ({}))) as { status?: string; error?: unknown; memberAccessDelegation?: { delegate?: string } | null; relationshipOffer?: RelationshipOfferV1 | null };
+      if (!gr.ok) throw new Error(asMsg(gd.error, `the invitation could not be opened (${gr.status})`));
+      const grant = gd.status === 'granted' && gd.memberAccessDelegation ? gd.memberAccessDelegation : null;
+      // NAMELESS BY DESIGN for the invited email's own home: the typed name is how this ORGANIZATION knows
+      // them (the listing's displayName), never a public handle claimed from a word typed into a join box.
+      // A home that already holds a public name keeps it; `claimName` reports it and claims nothing new.
+      const publicName = grant && !agentName ? '' : await claimJoinName(agentAddress as Address, sign, name);
       const listing = await issueDirectoryListing(agentAddress as Address, sign, {
         communityId: invite.org.toLowerCase(),
         displayName: name,
       });
       const res = await fetch('/connect/directory', {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
-        body: JSON.stringify({ action: 'publish', listing }),
+        // PRESENT THE GRANT WE WERE JUST HANDED. Publishing without it makes the server look the grant up in a
+        // record `recordOrgMembership` writes on the NEXT line, so the join could only work on a second attempt.
+        body: JSON.stringify({ action: 'publish', listing, ...(grant ? { memberAccess: grant } : {}) }),
       });
       const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: unknown };
       if (!res.ok || !body.ok) throw new Error(asMsg(body.error, `join failed (${res.status})`));
-      await recordOrgMembership(agentAddress as Address, invite.org.toLowerCase(), sign, session.token, null, name);
+      await recordOrgMembership(agentAddress as Address, invite.org.toLowerCase(), sign, session.token, grant, name, grant ? (gd.relationshipOffer ?? null) : null);
       await provisionCommunityMessaging({
         person: agentAddress as Address,
         org: invite.org.toLowerCase(),
-        named: true, // claimJoinName just claimed (or confirmed) their public name
+        ...(publicName || agentName ? { named: true } : {}), // only a home that holds a public name
         extra: invite.invitedBy && /^0x[0-9a-f]{40}$/.test(invite.invitedBy) ? [invite.invitedBy as Address] : [],
         via,
         token: session.token,
@@ -172,65 +187,10 @@ export default function InviteRedeemPage({ params }: { params: Promise<{ token: 
     } catch (e) { setErr(asMsg(e, 'could not join')); } finally { setBusy(false); }
   };
 
-  // Magic-link accept (anonymous invitee, no prior home): clicking the emailed link proves inbox
-  // possession, so the server bootstraps a KMS-custodied home bound to the invited email — no OTP, no app.
-  // We then secure it on-chain, publish the invitee's self-signed join listing, and open the session. If
-  // the org kept no email hash for this token, the server returns `needs-otp` → fall back to the code card.
-  const redeemWithLink = async () => {
-    if (!invite) return;
-    setBusy(true); setErr(null);
-    try {
-      const r = await fetch('/connect/org-invite/redeem', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token, org: invite?.org }),
-      });
-      const d = (await r.json().catch(() => ({}))) as { ok?: boolean; status?: string; token?: string; error?: unknown; memberAccessDelegation?: { delegate?: string } | null; relationshipOffer?: RelationshipOfferV1 | null };
-      if (r.ok && d.status === 'needs-otp') { setOtpFallback(true); return; }
-      if (!r.ok || !d.ok || !d.token) throw new Error(asMsg(d.error, 'could not accept the invitation'));
-      const res = await secureHomeNoName({ token: d.token });
-      if (!res.ok) throw new Error(res.error);
-      // Open the session NOW, not after the join writes. The messaging provision below installs the
-      // wire through calls that authenticate with the STORED session (`homeBearer()` reads
-      // localStorage, not a parameter) — opened last, every one of them threw 'no home session'
-      // into the non-fatal catch, and the invitee arrived with no wire at all: the send back to
-      // the person who invited them was refused as the very first thing they tried.
-      await openSession(d.token, 'email', false);
-      void activateVault(res.home.address, 'email', { token: d.token }); // spec 278 — best-effort vault
-      // Fresh email-bootstrapped home → KMS via; signs server-side with the session token (no device prompt).
-      const sign = await signHashFor('email', res.home.address, { token: d.token });
-      // NAMELESS BY DESIGN. The typed name is how this ORGANIZATION knows them — the directory
-      // listing's displayName — never a public handle. A public name is its own ceremony the person
-      // runs later at their Home if they want one; claiming one here would spend a global,
-      // transferable identifier on a word typed into a join box.
-      const name = displayName.trim() || 'Member';
-      const listing = await issueDirectoryListing(res.home.address, sign, {
-        communityId: invite.org.toLowerCase(),
-        displayName: name,
-      });
-      const pub = await fetch('/connect/directory', {
-        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${d.token}` },
-        // PRESENT THE GRANT WE WERE JUST HANDED. The org authorized this join when the steward signed
-        // it; redeem returned it two lines ago. Publishing without it made the server look the grant
-        // up in a record `recordOrgMembership` writes on the NEXT line — so the join could only ever
-        // have worked on a second attempt, and the invite was already marked redeemed by then.
-        body: JSON.stringify({ action: 'publish', listing, ...(d.memberAccessDelegation ? { memberAccess: d.memberAccessDelegation } : {}) }),
-      });
-      const pj = (await pub.json().catch(() => ({}))) as { ok?: boolean; error?: unknown };
-      if (!pub.ok || !pj.ok) throw new Error(asMsg(pj.error, `join failed (${pub.status})`));
-      await recordOrgMembership(res.home.address, invite.org.toLowerCase(), sign, d.token, d.memberAccessDelegation, name, d.relationshipOffer ?? null); // KMS-signed — no device prompt
-      // A nameless member's reach is exactly the scope-class rule: co-members of this org (the org-SA
-      // class, resolved live at the gate) plus the person who invited them. No registry class — they
-      // hold no public name for the named-to-named scope to stand on.
-      await provisionCommunityMessaging({
-        person: res.home.address,
-        org: invite.org.toLowerCase(),
-        extra: invite.invitedBy && /^0x[0-9a-f]{40}$/.test(invite.invitedBy) ? [invite.invitedBy as Address] : [],
-        via: 'email',
-        token: d.token,
-      }).catch((e) => { console.warn('[invite] community messaging provision failed (non-fatal):', e); });
-      goOn(invite.org.toLowerCase(), res.home.address, name, d.token);
-    } catch (e) { setErr(asMsg(e, 'could not join')); } finally { setBusy(false); }
-  };
+  // An anonymous invitee proves the inbox with an emailed code, like every email sign-in (GC audit 2026-11-25,
+  // C-1). The link used to mint a session by itself; a link is written by the inviting organization, so it can
+  // say who is invited but never prove who clicked. Once signed in, the Accept button above collects the grant.
+  const redeemWithLink = () => { setErr(null); setOtpFallback(true); };
 
   return (
     <div className="onboarding-screen">
@@ -311,7 +271,7 @@ export default function InviteRedeemPage({ params }: { params: Promise<{ token: 
                 <>
                   {/* One-click: the emailed link is the email-validation proof (magic link) → the server
                       bootstraps a KMS home bound to the invited email and this handler joins the org. */}
-                  <BusyButton busy={busy} busyLabel="Setting up your home…" onClick={() => void redeemWithLink()}>
+                  <BusyButton busy={busy} busyLabel="Setting up your home…" onClick={() => redeemWithLink()}>
                     {inviteAcceptLabel(invite.orgName, invite.appName)}
                   </BusyButton>
                   <a className="btn-ghost" href={`/?invite=${encodeURIComponent(token)}`} style={{ display: 'block', marginTop: '.7rem' }}>

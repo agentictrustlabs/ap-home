@@ -149,11 +149,11 @@ describe('every place a Home session is minted', () => {
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : p.endsWith('.ts') && !p.endsWith('.test.ts') ? [p] : []; });
   const root = join(__dirname, '..');
   // Sessions minted where the server checked no credential: possessing a forwarded link, or naming a seeded demo account.
-  const NOT_A_CREDENTIAL = ['org-invite-redeem.ts', 'demo-accounts.ts'];
+  const NOT_A_CREDENTIAL = ['demo-accounts.ts']; // org-invite-redeem.ts minted from a link until 2026-11-25 (GC audit C-1); it mints nothing now
   it('answers through withRecognition where the server checked a credential, and nowhere else', () => {
     const all = files(root);
     const minters = all.filter((f) => /\bmintAgentSession\s*\(/.test(readFileSync(f, 'utf8')));
-    expect(minters.length).toBeGreaterThanOrEqual(10);
+    expect(minters.length).toBeGreaterThanOrEqual(9);
     const checked = minters.filter((f) => !NOT_A_CREDENTIAL.some((n) => f.endsWith(n)));
     const callers = all.filter((f) => !f.endsWith('recognition.ts') && /\bwithRecognition\(/.test(readFileSync(f, 'utf8')));
     expect(callers.sort()).toEqual(checked.sort()); // never minted from a token, a link, or a name
