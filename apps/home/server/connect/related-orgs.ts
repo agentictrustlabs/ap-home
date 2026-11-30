@@ -16,7 +16,9 @@ import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient } from '../_lib/oidc-registry';
 import { orgCommonNameFields, sanitizeOrgProfileProjection } from '../../src/lib/org-profile';
-import { isMarkedMember, linkMaySteward, markMember } from '../_lib/steward-record';
+import { isMarkedMember, linkMaySteward, markMember, verifiedStewardship } from '../_lib/steward-record';
+import { verifyOrgGrantToMember } from '../_lib/verify-stewardship';
+import type { IncomingDelegation } from '../_lib/verify-delegation';
 
 /** The `aud` of a JWT without verifying it (only used to pick which expectedAud to verify against). */
 function unverifiedAud(token: string): string | null {
@@ -44,6 +46,20 @@ function cors(request: Request): Record<string, string> {
 }
 function jsonCors(body: unknown, request: Request, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...cors(request) } });
+}
+
+/**
+ * Did the ORGANIZATION admit this person? True when one of the grants on the person's link is org → person and
+ * verifies on chain as signed by the organization and unrevoked. The three fields are the ones a join stores an
+ * organization-signed grant in: its member-access grant (/connect/org-membership), the invitation's site grant and
+ * the invitation's record-covering wire (the workspace join). Fail-closed: an unreadable chain is "no".
+ */
+async function orgAdmitted(env: FnContext['env'], org: string, person: string, link: Record<string, unknown>): Promise<boolean> {
+  for (const wire of [link.memberAccessDelegation, link.membershipDelegation, link.siteDelegation]) {
+    if (!wire || typeof wire !== 'object') continue;
+    if (await verifyOrgGrantToMember(env, org, person, wire as IncomingDelegation).catch(() => false)) return true;
+  }
+  return false;
 }
 
 export const onRequestOptions = async ({ request }: FnContext): Promise<Response> =>
@@ -524,6 +540,17 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
         return jsonCors({ error: 'parent is not an agent you control' }, request, 401);
       }
     }
+    // ── THE THREE WRITES BELOW CHANGE THE ORGANIZATION'S OWN RECORDS, SO THE ORGANIZATION'S SIDE IS CHECKED (gcid #60) ──
+    // `org-teams:<org>`, `org-workspace:<org>` and `org-localname:<org>` are keyed by the organization and served
+    // to OTHER people: its members, its stewards, anyone shown its name. They used to be gated on the caller's own
+    // link saying "steward", and a person writes their own link through this very route. So any signed-in person
+    // could replace or drop an organization's teams, its workspace row and its private name.
+    // Now the caller's stewardship must VERIFY: the grant on their link is signed by the organization (ERC-1271),
+    // has the oversight shape, and is unrevoked on chain (`verifiedStewardship`: the same check /connect/org-contact
+    // and /connect/received-delegations make, and never from a member's link, gcid #37). A chain that cannot be read
+    // is a refusal. Asked once per request, and only when one of the three is being written.
+    let stewardVerdict: boolean | undefined;
+    const stewardsOrg = async (): Promise<boolean> => (stewardVerdict ??= !!(await verifiedStewardship(env, person, org).catch(() => null)));
     // Spec 424 §2.3 — the org→governed-workspace projection. The person stewards the governor (`org`) it keys on
     // (they just created the pair, or they run the backfill under their session); the workspace→org content grant
     // rides in and is re-verified at the workspace vault by the field runtime — this write authorizes nothing.
@@ -533,11 +560,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (gt) {
       const team = String(gt.team ?? '').toLowerCase();
       if (!/^0x[0-9a-f]{40}$/.test(team)) return jsonCors({ error: 'governedTeam.team (0x…40) required' }, request, 400);
-      const stewardLinkRaw = await env.AUTH_CODES.get(`related:${person}:${org}`);
-      const stewardLink = stewardLinkRaw ? (JSON.parse(stewardLinkRaw) as { relationship?: string }) : null;
-      if (!stewardLink || (stewardLink.relationship ?? 'steward') === 'member') {
-        return jsonCors({ error: 'you do not steward the organization this team belongs to' }, request, 403);
-      }
+      if (!(await stewardsOrg())) return jsonCors({ error: 'you do not steward the organization this team belongs to', code: 'not_steward' }, request, 403);
       const key = `org-teams:${org}`;
       const cur = JSON.parse((await env.AUTH_CODES.get(key)) ?? 'null') as { governor?: string; teams?: Record<string, { teamName?: string; grant?: unknown; createdAt?: number }> } | null;
       const teams = { ...(cur?.teams ?? {}) };
@@ -550,14 +573,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (gw) {
       const ws = String(gw.workspace ?? '').toLowerCase();
       if (!/^0x[0-9a-f]{40}$/.test(ws)) return jsonCors({ error: 'governedWorkspace.workspace (0x…40) required' }, request, 400);
-      // The caller must STEWARD the governor this projection keys on — not merely hold a home session. The grant it
-      // carries is re-verified at the workspace vault downstream, so a bogus projection authorizes nothing; this
-      // check keeps a stranger from surfacing a fake workspace row to the org's members (resolution hygiene).
-      const stewardLinkRaw = await env.AUTH_CODES.get(`related:${person}:${org}`);
-      const stewardLink = stewardLinkRaw ? (JSON.parse(stewardLinkRaw) as { relationship?: string }) : null;
-      if (!stewardLink || (stewardLink.relationship ?? 'steward') === 'member') {
-        return jsonCors({ error: 'you do not steward the organization that governs this workspace' }, request, 403);
-      }
+      // The caller must STEWARD the governor this projection keys on, verified on chain (`stewardsOrg` above) — not
+      // merely hold a home session or a link that says so. The grant it carries is re-verified at the workspace vault
+      // downstream, so a bogus projection authorizes nothing; this check keeps a stranger from surfacing a fake
+      // workspace row to the org's members.
+      if (!(await stewardsOrg())) return jsonCors({ error: 'you do not steward the organization that governs this workspace', code: 'not_steward' }, request, 403);
       await env.AUTH_CODES.put(`org-workspace:${org}`, JSON.stringify({
         workspace: ws, workspaceName: String(gw.workspaceName ?? ''), governor: org, grant: gw.grant ?? null, createdAt: Date.now(),
       }));
@@ -565,17 +585,15 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     }
     // The org's PRIVATE/LOCAL name projection (`org-localname:<org>`) — the name the owner gave an agent that
     // never claimed a public name, so a member who holds it sees a name rather than an address. The caller must
-    // steward the agent it names (same check as the governed-workspace write). `isLocal:false` records that the
+    // steward the agent it names, verified on chain (same check as the governed-workspace write). The portal posts
+    // this right after it creates an organization: the creator's link already holds the stewardship grant the new
+    // organization signed, so that post verifies. `isLocal:false` records that the
     // agent DOES have a public name (so a surface shows it without the `*`); default true.
     const ln = body?.orgLocalName;
     if (ln) {
       const name = String(ln.name ?? '').trim();
       if (!name) return jsonCors({ error: 'orgLocalName.name required' }, request, 400);
-      const stewardLinkRaw = await env.AUTH_CODES.get(`related:${person}:${org}`);
-      const stewardLink = stewardLinkRaw ? (JSON.parse(stewardLinkRaw) as { relationship?: string }) : null;
-      if (!stewardLink || (stewardLink.relationship ?? 'steward') === 'member') {
-        return jsonCors({ error: 'you do not steward this agent' }, request, 403);
-      }
+      if (!(await stewardsOrg())) return jsonCors({ error: 'you do not steward this agent', code: 'not_steward' }, request, 403);
       await env.AUTH_CODES.put(`org-localname:${org}`, JSON.stringify({ name, isLocal: ln.isLocal !== false, at: Date.now() }));
       return jsonCors({ ok: true, orgLocalName: name }, request);
     }
@@ -769,7 +787,15 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // NOT FOR A GOVERNED WORKSPACE (2026-10-02): a workspace agent has no roster — its members are the governing
   // organization's, projected onto `delegated-idx:<governor>` by the join's own membership write. The wire on
   // this link is the member's READ of the workspace's records and stays on the link; it is not a roster row.
-  if (relationship === 'member' && link.membershipDelegation && !(link as { governor?: string }).governor) {
+  //
+  // ONLY WITH THE ORGANIZATION'S SIDE (gcid #60). Everything on this link is the caller's say-so, and a steward is
+  // served these rows as the organization's invited members (received-delegations, the roster, the recipient
+  // picker). Before this, any signed-in person could put themselves on any organization's list. As on
+  // /connect/org-membership since 2026-11-18, a row is written only when the organization admitted this person: a
+  // grant on the link that the ORGANIZATION signed to them (org → person, ERC-1271, in its window, unrevoked on
+  // chain). The person's own member → org delegation has the wrong delegator and never counts. Without it the
+  // caller's own link is still written, as above; the organization's list is left alone.
+  if (relationship === 'member' && link.membershipDelegation && !(link as { governor?: string }).governor && (await orgAdmitted(env, org, person, link))) {
     const dKey = `delegated-idx:${org}`;
     const dIdx = JSON.parse((await env.AUTH_CODES.get(dKey)) ?? '[]') as Array<{ orgAgent: string; orgName: string; displayName?: string; delegation: unknown }>;
     if (!dIdx.some((x) => x.orgAgent.toLowerCase() === person)) {
