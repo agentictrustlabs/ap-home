@@ -170,7 +170,7 @@ import { CHURCH_DESCRIBE, CHURCH_DESCRIBE_SKILL, churchDescription } from './chu
 import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
 import type { AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { chainStewardshipCheck, deriveStanding, governingSubjectOf, governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
-import { oversightCheckInputs, oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
+import { NO_HARNESS_AGENT, oversightCheckInputs, oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
 import { clubTurn, CLUB_RECORDS } from './card-room-club.js';
 import { charteredAgentsReader, charteredOwnerReader } from './chartered-agents.js';
 import { relationshipRows } from '@agenticprimitives/context';
@@ -5138,7 +5138,7 @@ app.post('/harness/ask', async (c) => {
       if (refusal) throw new Error('The participant commitment no longer verifies: ' + refusal);
     } catch (e) { return c.json({ok: false, error: 'faith_collaboration_refused', detail: e instanceof Error ? e.message : String(e)}, 403); }
   }
-  if (!c.env.HARNESS_AGENT_SA) return c.json({ ok: false, error: 'HARNESS_AGENT_SA not configured' }, 503);
+  if (!c.env.HARNESS_AGENT_SA) return c.json({ ok: false, code: NO_HARNESS_AGENT, error: 'HARNESS_AGENT_SA not configured' }, 503);
   // P1.4 — THE AGENT'S BUDGET, at the door: a FRESH ask (not a resume) against the steward's declared limits and the
   // day's counters, before a model is called or a step runs. Over ⇒ said, 429; never a silent degrade.
   // STARTED HERE, JUDGED BEFORE THE RUN. The declared budget is a record of the addressee's that changes once in a

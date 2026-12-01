@@ -100,3 +100,7 @@ export const INTERACTIONS_APP_SCOPES: ReadonlyArray<RecordScopeSpec> = [
 // Spec 445 (audit RUNC-1) — the oversight wire's targets, shared by the code that mints it and the code that
 // recognises it. Pure; the recogniser is the `@ap-home/shared/oversight-check` subpath (server-side only).
 export * from './oversight-targets';
+
+/** The code `/harness/ask` answers (503) on an estate that runs no harness agent (Global.Church, by design). A screen
+ *  whose record is already written may finish on exactly this; any other refusal is a failure. */
+export const NO_HARNESS_AGENT = 'no_harness_agent';
