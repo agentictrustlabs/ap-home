@@ -22,7 +22,8 @@ import { onRequestPost } from './session-token';
 
 const post = (token: string, client_id: string) =>
   onRequestPost({ request: new Request(`${ISS}/connect/session-token`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ client_id }) }), env: { DEMO_SSO_AUD: 'demo-sso' } } as never);
-const audOf = (jwt: string) => JSON.parse(atob(jwt.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))).aud;
+const claimsOf = (jwt: string) => JSON.parse(atob(jwt.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { aud: string; exp: number };
+const audOf = (jwt: string) => claimsOf(jwt).aud;
 
 describe('/connect/session-token', () => {
   it('REFUSES to turn one app’s token into another app’s', async () => {
@@ -47,5 +48,27 @@ describe('/connect/session-token', () => {
     const appToken = await mintIdToken({ iss: ISS, sub: SUB, aud: 'gather-app', ttlSeconds: 600 }, signer);
     expect((await post(appToken, 'nobody')).status).toBe(400);
     expect((await post('not-a-jwt', 'gather-app')).status).toBe(401);
+  });
+  // gcid #53: an app's token renewed itself here without end. A renewal now ends when the token it came from ends.
+  it('a renewal never outlives the app token it came from', async () => {
+    const appToken = await mintIdToken({ iss: ISS, sub: SUB, aud: 'gather-app', ttlSeconds: 600, nonce: 'n' }, signer);
+    const r = await post(appToken, 'gather-app');
+    const out = (await r.json()) as { id_token: string; expires_in: number };
+    expect(out.expires_in).toBeLessThanOrEqual(600);
+    expect(claimsOf(out.id_token).exp).toBeLessThanOrEqual(claimsOf(appToken).exp);
+  });
+  it('a chain of renewals ends with the original sign-in', async () => {
+    let token = await mintIdToken({ iss: ISS, sub: SUB, aud: 'gather-app', ttlSeconds: 120, nonce: 'n' }, signer);
+    const end = claimsOf(token).exp;
+    for (let i = 0; i < 5; i++) {
+      const out = (await (await post(token, 'gather-app')).json()) as { id_token: string };
+      token = out.id_token;
+      expect(claimsOf(token).exp).toBeLessThanOrEqual(end);
+    }
+  });
+  it('the person’s Home session still mints the full hour', async () => {
+    const home = await mintAgentSession({ sub: SUB, principal: { kind: 'passkey', id: 'p', assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 120 }, signer);
+    const out = (await (await post(home, 'gather-app')).json()) as { expires_in: number };
+    expect(out.expires_in).toBe(3600);
   });
 });

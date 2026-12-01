@@ -29,14 +29,17 @@ const json = (b: unknown, s = 200): Response =>
 
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
-function unverifiedAud(token: string): string | null {
+function payloadOf(token: string): { aud?: unknown; exp?: unknown } | null {
   try {
     const seg = token.split('.')[1] ?? '';
-    const aud = JSON.parse(atob(seg.replace(/-/g, '+').replace(/_/g, '/'))).aud;
-    return typeof aud === 'string' ? aud : null;
+    return JSON.parse(atob(seg.replace(/-/g, '+').replace(/_/g, '/'))) as { aud?: unknown; exp?: unknown };
   } catch {
     return null;
   }
+}
+function unverifiedAud(token: string): string | null {
+  const aud = payloadOf(token)?.aud;
+  return typeof aud === 'string' ? aud : null;
 }
 
 /** The address a CAIP-10 subject names, lower-cased, or '' when it is not one. */
@@ -59,6 +62,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const keys = await importJwks(jwks);
   const iss = ownIssuer(request, env);
   let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss });
+  // When the bearer is an APP's token, what is minted here may not outlive it (GC audit, gcid #53). Without this an app
+  // could trade its token for a fresh one-hour token, then trade that one, without end — so a token anyone copied, or an
+  // app the person told the Home to forget, stayed signed in as the person for as long as it kept renewing. Capped, a
+  // chain of renewals ends when the sign-in it started from ends. An app that exchanges its ORIGINAL sign-in token (Family
+  // Field's home-adapter) is unaffected: that token's own expiry is already when its session ends.
+  let notAfter: number | null = null;
   if (!v.ok) {
     const aud = unverifiedAud(token);
     if (aud && (await resolveClient(env, aud))) {
@@ -71,6 +80,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // AN APP'S TOKEN MINTS FOR THAT APP ONLY. A token for another app comes from the person's own Home session (the
       // first reading above). Checked only once the token has verified, so an unverifiable token is still 401.
       if (v.ok && aud !== clientId) return json({ error: 'an app’s token can be renewed for that app only; a token for another app needs the person’s Home session' }, 403);
+      // Read only after the token verified (signature, issuer, audience, expiry), so the expiry is ours, not the caller's.
+      const exp = payloadOf(token)?.exp;
+      if (v.ok) notAfter = typeof exp === 'number' && Number.isFinite(exp) ? exp : 0;
     }
   }
   if (!v.ok) return json({ error: 'session not verified' }, 401);
@@ -90,9 +102,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   } catch {
     agentName = undefined;
   }
+  const ttl = notAfter === null ? ID_TOKEN_TTL : Math.min(ID_TOKEN_TTL, notAfter - Math.floor(Date.now() / 1000));
+  if (ttl <= 0) return json({ error: 'session not verified' }, 401);
   const idToken = await mintIdToken(
-    { iss: resolveOrigin(request, env), sub: sub as Parameters<typeof mintIdToken>[0]['sub'], aud: clientId, ttlSeconds: ID_TOKEN_TTL, ...(agentName ? { agentName } : {}) },
+    { iss: resolveOrigin(request, env), sub: sub as Parameters<typeof mintIdToken>[0]['sub'], aud: clientId, ttlSeconds: ttl, ...(agentName ? { agentName } : {}) },
     signer,
   );
-  return json({ id_token: idToken, expires_in: ID_TOKEN_TTL, sub, aud: clientId });
+  return json({ id_token: idToken, expires_in: ttl, sub, aud: clientId });
 };
