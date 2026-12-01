@@ -2,6 +2,7 @@ import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommi
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
 import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read.js';
+import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps } from './credential-issuer-deps.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
@@ -638,6 +639,8 @@ export interface Env {
    * is in dev/accept-all mode (local anvil only).
    */
   PAYMASTER_VERIFYING_SIGNER?: string;
+  /** This estate's CustodyPolicy contract: the only target the custody relay routes send to (GC audit 2026-11-25, H-2). */
+  CUSTODY_POLICY?: string;
 
   // Secrets (.dev.vars / wrangler secret put)
   SESSION_JWT_SECRETS: string;
@@ -1200,8 +1203,10 @@ app.use('*', async (c, next) => {
     return c.json({ error: 'csrf required' }, 403);
   }
   // Build allowed origins from ALLOWED_ORIGINS env (the same list SIWE
-  // uses). Localhost variants always permitted for dev.
-  const allowed = ['http://127.0.0.1:5173', 'http://localhost:5173'];
+  // uses). The localhost variants are for a development stack that sets no list: allowed ALWAYS, anyone could send
+  // `Origin: http://localhost:5173` to /auth/csrf on a deployed estate and be minted a token (GC audit 2026-11-25,
+  // H-1). A deployment that names its origins gets exactly those.
+  const allowed: string[] = (c.env.ALLOWED_ORIGINS ?? '').trim() ? [] : ['http://127.0.0.1:5173', 'http://localhost:5173'];
   for (const o of (c.env.ALLOWED_ORIGINS ?? '').split(',')) {
     const t = o.trim();
     if (t) allowed.push(t);
@@ -4384,12 +4389,19 @@ app.post('/harness/authorize', async (c) => {
     // Sent until it has RUN: a receipt without our op may be a replaced send whose approval never ran (chain-settle.ts).
     const opNonce = BigInt(body.userOp.nonce!);
     const pubN = createPublicClient({ transport: http(c.env.RPC_URL!) });
-    const sent = await submitUntilRun({
-      submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount)).receipt,
-      judge: (r) => detectInnerOpFailure(r as never, { sender: delegator }),
-      nonceNow: async () => (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [delegator, opNonce >> 64n] })) as bigint,
-      opNonce,
-    });
+    let sent: Awaited<ReturnType<typeof submitUntilRun>>;
+    try {
+      sent = await submitUntilRun({
+        submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount)).receipt,
+        judge: (r) => detectInnerOpFailure(r as never, { sender: delegator }),
+        nonceNow: async () => (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [delegator, opNonce >> 64n] })) as bigint,
+        opNonce,
+      });
+    } catch (e) {
+      // The client built this op: over the fee ceiling or naming another paymaster, nothing was sent (userop-fee-cap.ts).
+      if (e instanceof UserOpFeeCapError) return c.json({ ok: false, error: 'fee_cap', reason: e.reason }, 400);
+      throw e;
+    }
     const receipt = (sent.receipt ?? { transactionHash: '0x' }) as { transactionHash: Hex };
     const inner = sent.inner as ReturnType<typeof detectInnerOpFailure>;
     if (sent.ran === 'not-run') return c.json({ ok: false, error: `your approval did not reach the chain (sent ${sent.attempts} times${sent.error ? `; ${sent.error.slice(0, 160)}` : `; tx ${receipt.transactionHash}`}) — nothing was approved, so try again` }, 503);
@@ -6586,12 +6598,22 @@ app.get('/paymaster/status', async (c) => {
 });
 
 function accountClient(env: Env): AgentAccountClient {
-  return new AgentAccountClient({
+  const client = new AgentAccountClient({
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
     factory: env.AGENT_ACCOUNT_FACTORY as Address,
   });
+  // THE ONE SUBMIT PATH, BEHIND THE CEILING (userop-fee-cap.ts; ported from global-church/gcid 30bc1213, 8860fd0f,
+  // b9fe6f1a). Every op this Worker submits goes through these two methods, whichever route built it, so none can
+  // skip it: the op must name this estate's PAYMASTER, and its client-chosen fees must sit under the ceiling over the
+  // chain's base fee. Over it, `UserOpFeeCapError` is thrown and nothing is sent; the base fee is read only then.
+  const readBaseFee = async () => (await createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) }).getBlock()).baseFeePerGas ?? null;
+  const deploy = client.submitDeployUserOp.bind(client);
+  const call = client.submitCallUserOp.bind(client);
+  client.submitDeployUserOp = feeCappedSend(deploy, env as never, readBaseFee) as typeof client.submitDeployUserOp;
+  client.submitCallUserOp = feeCappedSend(call, env as never, readBaseFee) as typeof client.submitCallUserOp;
+  return client;
 }
 
 /**
@@ -10309,6 +10331,11 @@ app.post('/session/custody-schedule', async (c) => {
     let quorumSigs: Hex;
     try {
       custodyPolicy = parseAddress('custodyPolicy', body.custodyPolicy);
+      // THE TARGET IS OURS (GC audit 2026-11-25, H-2): the body's address was the relay transaction's target, so a
+      // caller could have the relay key call any contract they named. It must be this estate's CustodyPolicy.
+      const ours = (c.env.CUSTODY_POLICY ?? '').toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(ours) || /^0x0{40}$/.test(ours)) return c.json({ ok: false, error: 'custody_policy_not_configured' }, 503);
+      if (custodyPolicy.toLowerCase() !== ours) return c.json({ ok: false, error: 'custody_policy_mismatch' }, 400);
       account = parseAddress('account', body.account);
       action = parseUint48('action', body.action);
       if (action > 255) throw new BadInputError('action', 'action exceeds uint8');
@@ -10350,6 +10377,11 @@ app.post('/session/custody-apply', async (c) => {
     let quorumSigs: Hex;
     try {
       custodyPolicy = parseAddress('custodyPolicy', body.custodyPolicy);
+      // THE TARGET IS OURS (GC audit 2026-11-25, H-2): the body's address was the relay transaction's target, so a
+      // caller could have the relay key call any contract they named. It must be this estate's CustodyPolicy.
+      const ours = (c.env.CUSTODY_POLICY ?? '').toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(ours) || /^0x0{40}$/.test(ours)) return c.json({ ok: false, error: 'custody_policy_not_configured' }, 503);
+      if (custodyPolicy.toLowerCase() !== ours) return c.json({ ok: false, error: 'custody_policy_mismatch' }, 400);
       account = parseAddress('account', body.account);
       changeId = parseUint256Decimal('changeId', body.changeId);
       quorumSigs = parseHex('quorumSigs', body.quorumSigs, { maxBytes: 32768 });

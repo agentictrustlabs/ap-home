@@ -5,6 +5,7 @@
 // few seconds before it is refused; any other signature is answered by its first read (a key signature does not
 // become valid later, so waiting would only delay a refusal).
 import type { Hex } from 'viem';
+import { UserOpFeeCapError } from './userop-fee-cap.js';
 
 export const APPROVED_HASH_SENTINEL = '0x03';
 export const SETTLE_TRIES = 5;
@@ -56,7 +57,12 @@ export async function submitUntilRun<R>(input: {
     const limit = input.sendTimeoutMs ?? SEND_TIMEOUT_MS;
     const timedOut = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no receipt in ${Math.round(limit / 1000)} s`)), limit); });
     try { const r = await Promise.race([input.submit(), timedOut]); return { receipt: r, inner: input.judge(r) }; }
-    catch (e) { error = e instanceof Error ? e.message : String(e); return { receipt: null, inner: { ok: false, matched: false } }; }
+    catch (e) {
+      // Over the fee ceiling (userop-fee-cap.ts): refused before anything was sent, and the same op would be refused
+      // again, so it is a final answer for the caller, never an unknown to resend.
+      if (e instanceof UserOpFeeCapError) throw e;
+      error = e instanceof Error ? e.message : String(e); return { receipt: null, inner: { ok: false, matched: false } };
+    }
     finally { clearTimeout(timer); }
   };
   let { receipt, inner } = await send();
