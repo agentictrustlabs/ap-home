@@ -53,7 +53,6 @@ describe('/connect/session-token', () => {
     expect((await post(appToken, 'nobody')).status).toBe(400);
     expect((await post('not-a-jwt', 'gather-app')).status).toBe(401);
   });
-  // gcid #53: an app's token renewed itself here without end. A renewal now ends when the token it came from ends.
   it('a renewal never outlives the app token it came from', async () => {
     const appToken = await mintIdToken({ iss: ISS, sub: SUB, aud: 'family-field', ttlSeconds: 600, nonce: 'n' }, signer);
     const r = await post(appToken, 'family-field');

@@ -62,11 +62,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const keys = await importJwks(jwks);
   const iss = ownIssuer(request, env);
   let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss });
-  // When the bearer is an APP's token, what is minted here may not outlive it (GC audit, gcid #53). Without this an app
-  // could trade its token for a fresh one-hour token, then trade that one, without end — so a token anyone copied, or an
-  // app the person told the Home to forget, stayed signed in as the person for as long as it kept renewing. Capped, a
-  // chain of renewals ends when the sign-in it started from ends. An app that exchanges its ORIGINAL sign-in token (Family
-  // Field's home-adapter) is unaffected: that token's own expiry is already when its session ends.
+  // A token minted from an app's token expires no later than the token presented.
   let notAfter: number | null = null;
   if (!v.ok) {
     const aud = unverifiedAud(token);
