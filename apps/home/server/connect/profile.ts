@@ -13,7 +13,7 @@ export const onRequestOptions = async ({ request }: FnContext): Promise<Response
 
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: headers(request) });
-  const me = await personFromBearer(request, env);
+  const me = await personFromBearer(request, env, { apps: 'listed', route: 'profile' });
   if (!me) return json({ error: 'Sign in to read your Home profile.' }, 401);
   // No caller-selected subject, even when a query parameter names someone else.
   const base = (env as { A2A_CUSTODY_URL?: string }).A2A_CUSTODY_URL?.replace(/\/$/, '');

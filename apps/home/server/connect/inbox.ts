@@ -19,7 +19,7 @@ import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { InteractionMandateV1, InteractionTransitionType } from '@agenticprimitives/fabric/interactions';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
-import { verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
+import { appMayBear, unverifiedAudOf, verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
@@ -62,6 +62,8 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<stri
   // the person SA. Org inboxes stay gated by resolveInboxOwner's on-chain relationships-doc steward check,
   // so an id_token only ever reaches the person's own inbox + orgs they actually steward. No new grant is
   // needed: the interactions plane was provisioned at onboarding/org-create.
+  // Only an app whose curated entry lists the inbox (`home_api_bearer`): the inbox is the person's own.
+  if (!appMayBear(unverifiedAudOf(token), 'inbox')) return null;
   const idv = await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
   return idv;
 }

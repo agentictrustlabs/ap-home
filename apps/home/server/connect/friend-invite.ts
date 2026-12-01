@@ -136,7 +136,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const body = (await request.json().catch(() => null)) as {
     contextOrg?: string; email?: string; note?: string; fromName?: string; token?: string; claim?: boolean; cancel?: boolean; resend?: boolean;
   } | null;
-  const me = await personFromBearer(request, env);
+  const me = await personFromBearer(request, env, { apps: 'listed', route: 'friend-invite' });
   if (!me) return jsonCors({ error: 'sign in to invite a friend' }, request, 401);
   const kv = env.AUTH_CODES;
   const now = Date.now();
@@ -226,7 +226,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const token = (new URL(request.url).searchParams.get('token') ?? '').trim();
   // No token: the signed-in inviter's own list.
   if (!token) {
-    const me = await personFromBearer(request, env);
+    const me = await personFromBearer(request, env, { apps: 'listed', route: 'friend-invite' });
     if (!me) return jsonCors({ error: 'sign in to see your invitations' }, request, 401);
     return jsonCors({ ok: true, sent: keptSent(await readSent(env.AUTH_CODES, me.person), Date.now()) }, request);
   }
@@ -237,7 +237,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   if (!stash.acceptedBy && stash.expiresAt < Date.now()) return jsonCors({ error: 'this invitation has expired' }, request, 404);
   // Signed in: whether this account is the one the invitation was sent to (its verified email), so the page asks for
   // that email first rather than accepting as whoever is signed in on this browser.
-  const viewer = request.headers.get('authorization') ? await personFromBearer(request, env).catch(() => null) : null;
+  const viewer = request.headers.get('authorization') ? await personFromBearer(request, env, { apps: 'listed', route: 'friend-invite' }).catch(() => null) : null;
   const forYou = viewer
     ? (stash.acceptedBy ? stash.acceptedBy === viewer.person : await ownsInvitedEmail(env.AUTH_CODES, stash.emailHash, viewer.person))
     : null;

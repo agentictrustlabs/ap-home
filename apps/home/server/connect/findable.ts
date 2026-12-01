@@ -21,13 +21,13 @@ export const onRequestOptions = async ({ request }: FnContext): Promise<Response
   new Response(null, { status: 204, headers: cors(request) });
 
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
-  const me = await personFromBearer(request, env);
+  const me = await personFromBearer(request, env, { apps: 'listed', route: 'findable' });
   if (!me) return jsonCors({ error: 'sign in first' }, request, 401);
   return jsonCors({ ok: true, email: await isFindableByEmail(env.AUTH_CODES, me.person) }, request);
 };
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
-  const me = await personFromBearer(request, env);
+  const me = await personFromBearer(request, env, { apps: 'listed', route: 'findable' });
   if (!me) return jsonCors({ error: 'sign in first' }, request, 401);
   const body = (await request.json().catch(() => null)) as { email?: unknown } | null;
   if (typeof body?.email !== 'boolean') return jsonCors({ error: 'email: true or false' }, request, 400);

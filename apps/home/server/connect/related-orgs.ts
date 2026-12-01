@@ -10,7 +10,7 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { buildCustodyDescriptor, relatedAgentWriteContentHash, hashRelatedAgentWriteChallenge, hashRelatedAgentWriteChallengeV3, checkRelatedAgentWriteChallengeVersion, type CustodyDescriptor } from '@agenticprimitives/related-agents';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
+import { appMayBear, verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
@@ -89,7 +89,8 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       // `agent-session+jwt` since spec 445 ING-4 and refused every one of them (Field, Game Night: 401). Verify it as
       // what it is: our signature, our issuer, a registered client as audience.
       v = await verifySession(token, { keys, expectedAud: aud, expectedIss: ownIssuer(request, env) });
-      const sa = v.ok ? null : await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
+      // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`, person-bearer `appMayBear`).
+      const sa = v.ok || !appMayBear(aud, 'related-orgs') ? null : await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
       if (sa) v = { ok: true, session: { ...(v as { session?: object }).session, sub: sa } } as unknown as typeof v;
     }
   }

@@ -5,7 +5,7 @@
 // `org.applications` document through the InteractionsDO bridge.
 import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { bearerNonce } from '../_lib/person-bearer';
+import { appMayBear, bearerNonce } from '../_lib/person-bearer';
 import type { FnContext } from '../_lib/server-broker';
 import { getServer, ownIssuer } from '../_lib/server-broker';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
@@ -71,6 +71,8 @@ async function callerSa({ request, env }: FnContext): Promise<string | null> {
     nonce = bearerNonce(payload);
   } catch { return null; }
   if (!iss || !ownIssuer(request, env)(iss) || !aud || !(await resolveClient(env, aud))) return null;
+  // Made AS a steward of an organization: only an app whose curated entry lists this route (`home_api_bearer`).
+  if (!appMayBear(aud, 'uupg-alliance-request')) return null;
   const idv = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce: nonce /* bearerNonce: the relying app checked it at sign-in (spec 445 D5) */ });
   if (!idv.ok) return null;
   const sub = (idv.claims.canonical_agent_id ?? idv.claims.sub ?? '') as string;

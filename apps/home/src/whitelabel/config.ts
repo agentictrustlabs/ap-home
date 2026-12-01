@@ -157,6 +157,8 @@ const faithImpact: WhiteLabelConfig = {
     // key-vault key as the workspace's DELEGATE (never its identity).
     {
       client_id: 'coach-assist-ws',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'channels'],
       remembered_consent: 'on',
       name: 'coach-assist-ws',
       redirect_uris: ['https://coach-assist-ws-web-coach-assist.richardpedersen3.workers.dev/'],
@@ -172,6 +174,8 @@ const faithImpact: WhiteLabelConfig = {
     // key-vault key as the workspace's DELEGATE (never its identity).
     {
       client_id: 'ws-pilot2',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'channels'],
       remembered_consent: 'on',
       name: 'ws-pilot2',
       redirect_uris: ['https://ws-pilot2-web-faithnet.richardpedersen3.workers.dev/'],
@@ -261,6 +265,8 @@ const faithImpact: WhiteLabelConfig = {
       // change that. `site-login` is the ONLY template it may request, which is the template that asserts
       // who someone is and carries no authority to act for them.
       client_id: 'town-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['org-invite'],
       remembered_consent: 'on',
       name: 'The town',
       // EXACT MATCH (CN-1). The town's own host first; the workers.dev host is what a preview deploy serves.
@@ -324,6 +330,8 @@ const faithImpact: WhiteLabelConfig = {
     },
     {
       client_id: 'skills-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'library', 'channels', 'app-invite'],
       remembered_consent: 'on',
       name: 'Skills',
       // EXACT MATCH (CN-1) — a redirect_uri that is not listed here is refused, so the app's own
@@ -388,6 +396,8 @@ const faithImpact: WhiteLabelConfig = {
     // origin at /developer instead of editing this file.
     {
       client_id: 'commons-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'inbox'],
       remembered_consent: 'on',
       name: 'Commons',
       // The deployed starter, plus `wrangler dev` on 8799. Exact match (CN-1), so the trailing
@@ -413,6 +423,8 @@ const faithImpact: WhiteLabelConfig = {
     // app cannot mint it, which is the point.
     {
       client_id: 'engage-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'library'],
       remembered_consent: 'on',
       name: 'Engage',
       // A redirect_uri is exact-match (CN-1) and is where this broker HANDS OVER an authorization
@@ -458,6 +470,9 @@ const faithImpact: WhiteLabelConfig = {
     // receives Ask, payment, or operational authority through the shared login-only delegate.
     ...(['family-field', 'family-field-join'] as const).map(client_id => ({
       client_id,
+      // The Home routes Family Field calls with its OWN id_token (packages/home-adapter: the API-token exchange, the family's
+      // organizations, friend invites, the profile and household stewards). Every other route refuses it.
+      home_api_bearer: ['session-token', 'related-orgs', 'friend-invite', 'profile', 'household-stewards'] as const,
       remembered_consent: 'on' as const,
       name: client_id === 'family-field' ? 'Family Field' : 'Family Field · join your family',
       redirect_uris: ['https://ap-family.faithnet.io/', 'https://family-field.tiledfacet64.chatgpt.site/', 'http://127.0.0.1:5189/', 'http://localhost:5189/'],
@@ -484,6 +499,8 @@ const faithImpact: WhiteLabelConfig = {
     // shared `delegate` below.
     {
       client_id: 'field-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'library', 'app-invite'],
       remembered_consent: 'on',
       name: 'Field',
       redirect_uris: [
@@ -550,6 +567,8 @@ const faithImpact: WhiteLabelConfig = {
     // in as `skills-app`, whose list also carries the workbench's URI.
     {
       client_id: 'isl-workbench',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['app-invite'],
       remembered_consent: 'on',
       name: 'ISL evaluation workbench',
       redirect_uris: [
@@ -581,6 +600,8 @@ const faithImpact: WhiteLabelConfig = {
     // served at /api/ask-delegate); `ask-as-me` lets the gateway ask the person's agent on their behalf.
     {
       client_id: 'isl-publishing',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'library'],
       remembered_consent: 'on',
       name: 'ISL Publishing',
       redirect_uris: [
@@ -603,6 +624,8 @@ const faithImpact: WhiteLabelConfig = {
     // CLI's own registration step lands.
     {
       client_id: 'ws-pilot',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'channels'],
       remembered_consent: 'on',
       name: 'Workspace pilot',
       redirect_uris: [
@@ -632,6 +655,8 @@ const faithImpact: WhiteLabelConfig = {
     // custodied by the Gather org's custodian, who runs the ceremony from Home against a2aBase.
     {
       client_id: 'gather-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'app-invite'],
       remembered_consent: 'on',
       // Gather's own brand is two words, and the enroll screen shows this verbatim as
       // "Continue to <name>".
@@ -756,6 +781,8 @@ const faithImpact: WhiteLabelConfig = {
       // localhost:5173 is the Vite dev server: the ceremony cannot run against a dev build without a
       // registered http redirect, and the registry allows plain http on localhost only.
       client_id: 'pokernight',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs'],
       name: 'Game Night',
       redirect_uris: ['https://gamenight.faithnet.io/', 'https://poker.faithnet.io/', 'http://localhost:5173/'],
       // `profile` — the scope that lets this app receive the player's HUMAN name (what they are
@@ -950,6 +977,8 @@ const faithImpact: WhiteLabelConfig = {
     // only; `profile` so the greeting can use the member's name. Same shared relying delegate as the other demo apps.
     {
       client_id: 'seed-bible-reader',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['friend-invite', 'findable'],
       name: 'Seed Bible Reader',
       redirect_uris: [
         'https://seed-reader.faithnet.io/',
@@ -1053,6 +1082,8 @@ const faithImpact: WhiteLabelConfig = {
     // exact-match redirect_uri (CN-1) by `src/lib/oidc-clients.ts`.
     {
       client_id: 'uupg-tracker',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['uupg-alliance-request', 'inbox', 'org-invite'],
       remembered_consent: 'on',
       name: 'UUPG+ Tracker',
       redirect_uris: [
@@ -1083,6 +1114,8 @@ const faithImpact: WhiteLabelConfig = {
     // creates or picks it here (chooser mode) and engage reads who belongs to it from /connect/related-orgs.
     {
       client_id: 'gc-engage',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs'],
       name: 'Global.Church Engage',
       redirect_uris: [
         'https://engage.global.church/api/auth/callback',
@@ -1105,6 +1138,8 @@ const faithImpact: WhiteLabelConfig = {
     // organization they hold, and reads its members from the Home.
     {
       client_id: 'gc-platform',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs'],
       name: 'Global.Church Platform',
       redirect_uris: [
         'https://platform.global.church/api/auth/callback',
@@ -1141,6 +1176,8 @@ const faithImpact: WhiteLabelConfig = {
     // needs a deliberate wildcard-host extension for this client before subdomain routing goes live.
     {
       client_id: 'org-site',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['inbox'],
       remembered_consent: 'on',
       name: 'Organization Site',
       redirect_uris: ['https://uupg-org.richardpedersen3.workers.dev/', 'https://org.richardpedersen3.workers.dev/', 'http://127.0.0.1:8798/', 'http://localhost:8798/'],
@@ -1155,6 +1192,8 @@ const faithImpact: WhiteLabelConfig = {
     // for now; replace when the portal mints its own service SA.
     {
       client_id: 'newcity-portal',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'inbox'],
       remembered_consent: 'on',
       name: 'New City AI Portal',
       redirect_uris: [
@@ -1189,6 +1228,8 @@ const faithImpact: WhiteLabelConfig = {
     // FIRST on purpose: the front-channel sign-out takes the first https URI per client.
     {
       client_id: 'source-publishing',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs', 'library'],
       remembered_consent: 'on',
       name: 'Source Publishing',
       redirect_uris: [
@@ -1246,6 +1287,8 @@ const faithImpact: WhiteLabelConfig = {
     // this Home to sign. Login-grade; it reads as the person and signs nothing.
     {
       client_id: 'naming-app',
+      // The Home routes this app calls with its OWN id_token (person-bearer `appMayBear`); every other route refuses it.
+      home_api_bearer: ['related-orgs'],
       remembered_consent: 'on',
       name: 'Names',
       redirect_uris: [

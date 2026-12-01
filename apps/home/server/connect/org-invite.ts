@@ -9,6 +9,8 @@
 // gated SendGrid sender (log-only until configured).
 import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
+import { appMayBear } from '../_lib/person-bearer';
+import type { HomeApiBearerRoute } from '../../src/whitelabel/schema';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { verifiedStewardship } from '../_lib/steward-record';
 import { sendEmail, inviteEmail, emailSendingEnabled } from '../_lib/email-sender';
@@ -46,7 +48,12 @@ export type InviteCaller = { person: string; clientId: string | null };
  *  token, and the mailer only sends a link on an origin registered for that very client. A login token is accepted
  *  only while fresh (`iat` within `maxLoginTokenAgeSec`, default one hour) and still unexpired, signature, iss and
  *  aud verified as for any other. */
-export interface InviteAuthOptions { acceptLoginToken?: boolean; maxLoginTokenAgeSec?: number }
+export interface InviteAuthOptions {
+  acceptLoginToken?: boolean;
+  maxLoginTokenAgeSec?: number;
+  /** The route an app's token must be listed for (`home_api_bearer`). Default `org-invite`. */
+  appRoute?: HomeApiBearerRoute;
+}
 
 export async function callerFromInviteAuth(env: FnContext['env'], request: Request, opts: InviteAuthOptions = {}): Promise<InviteCaller | null> {
   const auth = request.headers.get('authorization') ?? '';
@@ -71,6 +78,9 @@ export async function callerFromInviteAuth(env: FnContext['env'], request: Reque
     iat = typeof payload.iat === 'number' ? payload.iat : undefined;
   } catch { return null; }
   if (!iss || !issOk(iss) || !aud || !(await resolveClient(env, aud))) return null;
+  // An org-membership route is an act of the organization's steward: an app's token performs it only when the app's
+  // curated entry lists the route (`home_api_bearer`; `org-invite` unless the caller names another, e.g. the mailer).
+  if (!appMayBear(aud, opts.appRoute ?? 'org-invite')) return null;
   // D5 by default: an id_token as an API bearer must carry no nonce. A caller that opted in (the app-invite mailer)
   // also takes a fresh LOGIN token, verified against the nonce it carries. Never a stale one.
   let expectedNonce: string | null = null;

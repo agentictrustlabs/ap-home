@@ -86,7 +86,12 @@ describe('/connect/app-invite/email and the login token', () => {
 
   it('D5 still holds for every other caller: org membership refuses a login token, takes a nonce-less one', async () => {
     expect(await caller(await idToken({ nonce: 'n-123', ageSec: 60 }))).toBeNull();
-    expect(await caller(await idToken())).toMatchObject({ person: PERSON, clientId: 'skills-app' });
-    expect(await caller(await idToken({ nonce: 'n-123', ageSec: 60 }), { acceptLoginToken: true })).toMatchObject({ person: PERSON, clientId: 'skills-app' });
+    // Org-membership routes take an app's token only for an app whose curated entry lists `org-invite` (uupg-tracker).
+    expect(await caller(await idToken({ aud: 'uupg-tracker' }))).toMatchObject({ person: PERSON, clientId: 'uupg-tracker' });
+    expect(await caller(await idToken({ nonce: 'n-123', ageSec: 60 }), { acceptLoginToken: true, appRoute: 'app-invite' })).toMatchObject({ person: PERSON, clientId: 'skills-app' });
+  });
+  it('an app not listed for a route is refused there, whatever else it may do (home_api_bearer)', async () => {
+    expect(await caller(await idToken())).toBeNull(); // skills-app lists app-invite, not org-invite
+    expect(await caller(await idToken({ aud: 'pokernight' }), { appRoute: 'app-invite' })).toBeNull(); // pokernight lists related-orgs only
   });
 });

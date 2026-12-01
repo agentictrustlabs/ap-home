@@ -18,7 +18,7 @@
 // re-runs its own authority server-side (ADR-0041 — the bearer is an ingress envelope).
 import { importJwks, mintIdToken } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
+import { appMayBear, verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { resolveClient } from '../_lib/oidc-registry';
 
@@ -75,7 +75,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // `agent-session+jwt` since spec 445 ING-4 and refused every one of them (Field, Game Night: 401). Verify it as
       // what it is: our signature, our issuer, a registered client as audience.
       v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss });
-      const sa = v.ok ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss);
+      // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`).
+      const sa = v.ok || !appMayBear(aud, 'session-token') ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss);
       if (sa) v = { ok: true, session: { ...(v as { session?: object }).session, sub: sa } } as unknown as typeof v;
       // AN APP'S TOKEN MINTS FOR THAT APP ONLY. A token for another app comes from the person's own Home session (the
       // first reading above). Checked only once the token has verified, so an unverifiable token is still 401.

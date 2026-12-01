@@ -54,7 +54,7 @@ export function proposalFields(body: unknown): ProfileProposal['fields'] | { err
 }
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
-  const me = await personFromBearer(request, env);
+  const me = await personFromBearer(request, env, { apps: 'any' });
   if (!me) return jsonCors({ error: 'sign in to change your profile' }, request, 401);
   const fields = proposalFields(await request.json().catch(() => null));
   if ('error' in fields) return jsonCors({ error: fields.error }, request, 400);
@@ -66,7 +66,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 };
 
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
-  const me = await personFromBearer(request, env);
+  const me = await personFromBearer(request, env, { apps: 'any' });
   // Only the person's own Home reads a proposal back — never an app (it would read back only what it wrote, but the
   // page that saves it is the Home's, and that is the only reader there is).
   if (!me || me.via !== 'session') return jsonCors({ error: 'open this at your Home' }, request, 401);

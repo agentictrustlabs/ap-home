@@ -94,7 +94,7 @@ async function addToRoster(env: Env, org: string, entry: StewardEntry): Promise<
 }
 
 export async function handleGet({ request, env }: FnContext, deps: Deps = {}): Promise<Response> {
-  const who = await personFromBearer(request, env);
+  const who = await personFromBearer(request, env, { apps: 'listed', route: 'household-stewards' });
   if (!who) return refusal('sign_in_required', 'Sign in with Home first.', 401);
   const org = (new URL(request.url).searchParams.get('org') ?? '').toLowerCase();
   if (!isAgent(org)) return refusal('invalid_request', 'org (the household agent address) is required.', 400);
@@ -115,7 +115,7 @@ export async function handleGet({ request, env }: FnContext, deps: Deps = {}): P
 }
 
 export async function handlePost({ request, env }: FnContext, deps: Deps = {}): Promise<Response> {
-  const who = await personFromBearer(request, env);
+  const who = await personFromBearer(request, env, { apps: 'listed', route: 'household-stewards' });
   if (!who) return refusal('sign_in_required', 'Sign in with Home first.', 401);
   if (who.via !== 'session') return refusal('session_required', 'Steward invitations are approved and accepted at Home, in your own Home session.', 403);
   const body = (await request.json().catch(() => null)) as { action?: string; org?: string; invitee?: string; label?: string; householdName?: string; delegation?: unknown } | null;

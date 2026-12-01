@@ -6,6 +6,30 @@ import { verifySession } from './home-session';
 import { getServer, ownIssuer, type FnContext } from './server-broker';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient } from './oidc-registry';
+import { getClient as getCuratedClient } from '../../src/lib/oidc-clients';
+import type { HomeApiBearerRoute } from '../../src/whitelabel/schema';
+
+/**
+ * MAY THIS APP'S OWN TOKEN BE THE BEARER ON THIS HOME ROUTE? (GC audit, gcid adcc4cb7; ap-home's route list)
+ *
+ * Any signed-in person can register an app, and every person who signs in to it hands it an id_token. Accepting that
+ * token as the person on every route let any app act as them at their Home and read their organizations' grants. So an
+ * app's id_token is accepted only on the routes its CURATED registry entry lists in `home_api_bearer`. A
+ * member-registered app is never in the curated registry, so it never qualifies. A Home session is unaffected.
+ */
+export function appMayBear(clientId: string | null | undefined, route: HomeApiBearerRoute): boolean {
+  if (!clientId) return false;
+  return (getCuratedClient(clientId)?.home_api_bearer ?? []).includes(route);
+}
+
+/** Which app tokens `personFromBearer` accepts: any registered app's (only where the request confers nothing by
+ *  itself), or the apps whose curated entry lists `route`. There is no default: every caller names its route. */
+export type AppBearerPolicy = { apps: 'any' } | { apps: 'listed'; route: HomeApiBearerRoute };
+
+/** The audience of a token, unverified — only to choose which policy applies before the token is verified. */
+export function unverifiedAudOf(token: string): string | null {
+  return audOf(token);
+}
 
 export interface BearerPerson {
   /** The person's agent address, lowercased. */
@@ -16,7 +40,7 @@ export interface BearerPerson {
   client?: string;
 }
 
-export async function personFromBearer(request: Request, env: FnContext['env']): Promise<BearerPerson | null> {
+export async function personFromBearer(request: Request, env: FnContext['env'], policy: AppBearerPolicy): Promise<BearerPerson | null> {
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return null;
@@ -27,9 +51,11 @@ export async function personFromBearer(request: Request, env: FnContext['env']):
     const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
     return person ? { person, token, via: 'session' } : null;
   }
+  const client = audOf(token);
+  if (policy.apps === 'listed' && !appMayBear(client, policy.route)) return null;
   const person = await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
   if (!person) return null;
-  return { person, token, via: 'app', client: audOf(token) ?? undefined };
+  return { person, token, via: 'app', client: client ?? undefined };
 }
 
 function audOf(token: string): string | null {

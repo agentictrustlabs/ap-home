@@ -6,9 +6,22 @@
 // All fields are plain data so a future runtime config can serialize them. Copy
 // strings may contain {name} / {app} tokens, interpolated by `fmt` (config.ts).
 
+/** Home API routes an app's OWN id_token may be presented to, when its curated entry lists them (`home_api_bearer`).
+ *  Each names a route family: `org-invite` covers every steward route that reads its caller through
+ *  `callerFromInviteAuth` (invite, predict, decide, remove, agent); `friend-invite` covers its email, lookup and claim. */
+export type HomeApiBearerRoute =
+  | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
+  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token';
+
 /** A relying app registered with this trust site (the OIDC client registry, configured). */
 export interface RelyingApp {
   client_id: string;
+  /** OPTIONAL — the Home API routes this app may call with its OWN id_token as the bearer (the person's sign-in token
+   *  for this app). Every other route takes the person's Home session only: an app the person signed in to must not
+   *  act as them, or read their organizations' grants, at their Home beyond what it was registered for. Curated
+   *  entries only — a member-registered app is never looked up here, so registering an app buys no bearer. Absent =
+   *  none. Checked by `appMayBear` (server/_lib/person-bearer.ts). */
+  home_api_bearer?: readonly HomeApiBearerRoute[];
   /** Exact-match redirect URIs (no substring/prefix — CN-1). */
   redirect_uris: string[];
   allowed_scopes: string[];
