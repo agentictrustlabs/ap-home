@@ -8,6 +8,9 @@
 // that nobody configures is not a fallback, it is a thing to maintain and a place for a reader to think mail
 // might come from (ADR-0013: one mechanism per read, and one per write).
 import { signBridgeCall } from './bridge-hmac';
+import type { KVNamespace } from './server-broker';
+import { countSignin } from './signin-limits';
+import { emailHash } from '../../src/lib/kv-indexer';
 
 export interface EmailEnv {
   /** The a2a Worker that holds the Cloudflare Email Service binding (spec 365). When set, EVERY mail this
@@ -17,6 +20,8 @@ export interface EmailEnv {
   A2A_CUSTODY_BRIDGE_SECRET?: string;
   /** The address mail goes out as, e.g. `invites@faithnet.ai` — a zone onboarded to Email Sending. */
   EMAIL_FROM?: string;
+  /** Where the mail caps are counted (signin-limits.ts). Every deployed Home has it; a test env may not. */
+  AUTH_CODES?: KVNamespace;
 }
 
 export interface OutboundEmail {
@@ -24,6 +29,9 @@ export interface OutboundEmail {
   subject: string;
   html: string;
   text?: string;
+  /** A sign-in code: capped by its own limits (email-start), never by the shared mail totals, so invites and other
+   *  mail cannot use up the codes people need to get in. */
+  signinCode?: boolean;
 }
 
 /** True once the rail is configured — the UI shows "email login/invite available" only when this is set. */
@@ -35,6 +43,24 @@ export function emailSendingEnabled(env: EmailEnv): boolean {
 export interface SendAs { session: string; as: string }
 
 export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: SendAs): Promise<{ ok: boolean; error?: string }> {
+  // CAPS ON EVERY MAIL: one recipient, one sender (a person or organization sending under its session), and the whole
+  // Home. Sign-in is the only way in, so a sender suspended for volume is an outage; a cap refuses one message instead.
+  // The address is counted by its hash. Every limit can be raised per deployment (SIGNIN_LIMIT_*).
+  if (env.AUTH_CODES && !msg.signinCode) {
+    const limits = env as unknown as Record<string, unknown>;
+    const checks: Array<[Parameters<typeof countSignin>[2], string]> = [
+      ['mailPerRecipientDay', await emailHash(msg.to.trim().toLowerCase())],
+      ['mailTotalDay', 'all'],
+      ...(sendAs?.as ? [['mailPerSenderHour', sendAs.as.toLowerCase()] as [Parameters<typeof countSignin>[2], string]] : []),
+    ];
+    for (const [name, subject] of checks) {
+      const c = await countSignin(env.AUTH_CODES, limits, name, subject);
+      if (!c.allowed) {
+        console.warn(`[mail] refused: ${name} (${c.count}/${c.max})`);
+        return { ok: false, error: 'rate_limited' };
+      }
+    }
+  }
   // THE WORKER RAIL (Cloudflare Email Service) — the one rail. This Home runs where no email binding exists;
   // the a2a Worker holds one, sends from a zone onboarded to Email Sending, and threads a person's or
   // organization's copy into their own inbox. A person's mail carries their session; system mail (a sign-in
@@ -63,9 +89,15 @@ export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: Send
   return { ok: true };
 }
 
+/** Every value interpolated into an email's HTML is escaped (security audit H-07): the invite email put a
+ *  caller-supplied organization name straight into `<b>…</b>`, so any session could send branded phishing HTML. */
+export function esc(s: string): string {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 const wrap = (inner: string, brand: string): string =>
   `<div style="font-family:system-ui,sans-serif;max-width:440px;margin:auto;padding:24px">
-     <p style="font-size:13px;color:#6b7280;margin:0 0 16px">${brand}</p>${inner}
+     <p style="font-size:13px;color:#6b7280;margin:0 0 16px">${esc(brand)}</p>${inner}
      <p style="font-size:12px;color:#9ca3af;margin-top:24px">If you didn't request this, you can ignore this email.</p>
    </div>`;
 
@@ -93,10 +125,10 @@ export function inviteEmail(to: string, joinUrl: string, orgName: string, brand:
     to,
     subject,
     text: `${lead} ${detail} Join here: ${joinUrl}${declineUrl ? `\n\nNot interested? ${declineUrl}` : ''}`,
-    html: wrap(`<p style="font-size:15px"><b>${lead}</b></p>
-      <p style="font-size:13px;color:#6b7280;margin:8px 0 16px">${detail}</p>
-      <a href="${joinUrl}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept invitation</a>${declineUrl ? `
-      <p style="font-size:11px;color:#9ca3af;margin-top:28px"><a href="${declineUrl}" style="color:#9ca3af;text-decoration:underline">Not interested</a></p>` : ''}`, brand),
+    html: wrap(`<p style="font-size:15px"><b>${esc(lead)}</b></p>
+      <p style="font-size:13px;color:#6b7280;margin:8px 0 16px">${esc(detail)}</p>
+      <a href="${esc(joinUrl)}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept invitation</a>${declineUrl ? `
+      <p style="font-size:11px;color:#9ca3af;margin-top:28px"><a href="${esc(declineUrl)}" style="color:#9ca3af;text-decoration:underline">Not interested</a></p>` : ''}`, brand),
   };
 }
 
@@ -110,8 +142,8 @@ export function friendInviteEmail(to: string, fromName: string, joinUrl: string,
     to,
     subject,
     text: `${lead}${said ? `\n\n"${said}"` : ''}\n\n${detail} Accept here: ${joinUrl}`,
-    html: wrap(`<p style="font-size:15px"><b>${lead}</b></p>${said ? `<blockquote style="font-size:13px;color:#4b5563;margin:8px 0 16px;padding-left:12px;border-left:3px solid #e5e7eb">${said.replace(/</g, '&lt;')}</blockquote>` : ''}
-      <p style="font-size:13px;color:#6b7280;margin:8px 0 16px">${detail}</p>
-      <a href="${joinUrl}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept the invitation</a>`, brand),
+    html: wrap(`<p style="font-size:15px"><b>${esc(lead)}</b></p>${said ? `<blockquote style="font-size:13px;color:#4b5563;margin:8px 0 16px;padding-left:12px;border-left:3px solid #e5e7eb">${esc(said)}</blockquote>` : ''}
+      <p style="font-size:13px;color:#6b7280;margin:8px 0 16px">${esc(detail)}</p>
+      <a href="${esc(joinUrl)}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Accept the invitation</a>`, brand),
   };
 }

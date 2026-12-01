@@ -18,6 +18,8 @@ import { withRecognition } from '../_lib/recognition';
 import { resolveKmsAgent } from '../_lib/kms-resolve';
 import { isSocialCustodyAud } from '../../src/lib/oidc-clients';
 import { oidcFacetId } from '@agenticprimitives/connect-auth/google';
+import { admitOtpTry, clearOtpTries } from '../_lib/otp-attempts';
+import { TOO_MANY, callerIp, countSignin, limitFor, signinCount } from '../_lib/signin-limits';
 import type { CredentialPrincipal, CanonicalAgentId } from '@agenticprimitives/types';
 
 // The (iss, sub) namespace for phone-subject KMS custody — WE are the issuer authority (no OIDC provider):
@@ -62,7 +64,22 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     verified = (await checkPhoneVerification(env, phone, otp)).approved; // Twilio enforces its own attempt limits
     if (!verified) return json({ error: 'incorrect or expired code' }, 400);
   } else {
+    // Before anything is compared: this caller's verify rate, and this number's WRONG codes across every code it was
+    // sent (signin-limits.ts), so asking for a new code buys no fresh guesses. Then this code's own try count (H-05).
+    const env_ = env as unknown as Record<string, unknown>;
+    const ipTry = await countSignin(env.AUTH_CODES, env_, 'verifyPerIpHour', callerIp(request));
+    if (!ipTry.allowed) return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+    for (const name of ['failPerAddressHour', 'failPerAddressDay'] as const) {
+      if ((await signinCount(env.AUTH_CODES, name, `phone:${hash}`)) >= limitFor(name, env_).max) return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+    }
+    const admit = await admitOtpTry(env.AUTH_CODES, key);
+    if (admit && !admit.allowed) {
+      await env.AUTH_CODES.delete(key);
+      return json({ error: 'too many attempts — request a new code' }, 429);
+    }
     if (rec.code !== otp) {
+      await countSignin(env.AUTH_CODES, env_, 'failPerAddressHour', `phone:${hash}`);
+      await countSignin(env.AUTH_CODES, env_, 'failPerAddressDay', `phone:${hash}`);
       const attempts = (rec.attempts ?? 0) + 1;
       if (attempts >= MAX_ATTEMPTS) {
         await env.AUTH_CODES.delete(key);
@@ -74,6 +91,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     verified = true;
   }
   await env.AUTH_CODES.delete(key); // single-use — consumed on the first correct code
+  await clearOtpTries(env.AUTH_CODES, key);
 
   // LINK: a signed-in user is adding phone as a login/recovery method → record the facet for THEIR agent.
   const signedIn = await sessionAgent(request, env);

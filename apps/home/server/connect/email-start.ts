@@ -7,6 +7,8 @@ import type { FnContext } from '../_lib/server-broker';
 import { sendEmail, otpEmail, emailSendingEnabled } from '../_lib/email-sender';
 import { emailHash } from '../../src/lib/kv-indexer';
 import { whitelabel } from '../../src/whitelabel/config';
+import { clearOtpTries } from '../_lib/otp-attempts';
+import { TOO_MANY, callerIp, checkThenCount } from '../_lib/signin-limits';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' };
 const json = (b: unknown, s = 200): Response =>
@@ -27,15 +29,28 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const email = (body?.email ?? '').trim().toLowerCase();
   if (!EMAIL_RE.test(email)) return json({ error: 'a valid email is required' }, 400);
 
+  const hash = await emailHash(email);
+  const key = `emailotp:${hash}`;
+  // Every code email counts (signin-limits.ts): the caller's IP, the address, and the whole Home. Nothing is counted
+  // unless all pass, and past any of them nothing is stored or sent. The address is counted by its hash.
+  const over = await checkThenCount(env.AUTH_CODES, env as unknown as Record<string, unknown>, [
+    ['sendPerIpHour', callerIp(request)], ['sendPerAddressHour', hash], ['sendPerAddressDay', hash], ['sendTotalDay', 'all'],
+  ]);
+  if (over) {
+    console.warn(`[signin] code email refused: ${over.name} (${over.count}/${over.max})`);
+    return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+  }
   const code = newOtp();
-  const key = `emailotp:${await emailHash(email)}`;
+  // A new code starts a fresh per-code try count (audit H-05). It does NOT buy fresh guesses for the address: wrong
+  // codes are also counted per address across every code it was sent (email-verify, failPerAddress*).
+  await clearOtpTries(env.AUTH_CODES, key);
   await env.AUTH_CODES.put(
     key,
     JSON.stringify({ code, aud: body?.aud ?? env.DEMO_SSO_AUD ?? 'demo-sso', attempts: 0 }),
     { expirationTtl: 600 }, // 10 minutes
   );
 
-  const sent = await sendEmail(env, otpEmail(email, code, whitelabel.brand.name));
+  const sent = await sendEmail(env, { ...otpEmail(email, code, whitelabel.brand.name), signinCode: true });
   if (!sent.ok) return json({ error: `could not send the code: ${sent.error}` }, 502);
   // `delivery:'logged'` tells the client (dev) the code was console-logged, not emailed (no provider key).
   // Testing convenience: echo the code when UNCONFIGURED + DEV_OTP_ECHO=true (a real SendGrid key never echoes).

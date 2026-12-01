@@ -7,6 +7,7 @@ import type { FnContext } from '../_lib/server-broker';
 import { sendPhoneVerification, smsVerifyEnabled, smsMessagingEnabled, sendSms, normalizeE164 } from '../_lib/sms-sender';
 import { phoneHash } from '../../src/lib/kv-indexer';
 import { whitelabel } from '../../src/whitelabel/config';
+import { clearOtpTries } from '../_lib/otp-attempts';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' };
 const json = (b: unknown, s = 200): Response =>
@@ -55,6 +56,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // Programmable Messaging when configured (trial-friendly, no Verify upgrade), else (dev only) echo it.
   const code = devOtp();
   await env.AUTH_CODES.put(key, JSON.stringify({ aud, provider: 'dev', code, attempts: 0 }), { expirationTtl: 600 });
+  await clearOtpTries(env.AUTH_CODES, key); // a new code starts a fresh per-code try count (audit H-05)
 
   if (useMessaging) {
     const sent = await sendSms(env, phone, `${code} is your ${whitelabel.brand.name} sign-in code. It expires in 10 minutes.`);

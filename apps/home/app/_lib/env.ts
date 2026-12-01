@@ -70,5 +70,9 @@ export function makeEnv(): Env {
     DEMO_PERSONA_KEYS_FAMILY: t(process.env.DEMO_PERSONA_KEYS_FAMILY),
     DEMO_SIGNER_SECRET: t(process.env.DEMO_SIGNER_SECRET),
     ALLOWED_ISSUER_HOSTS: t(process.env.ALLOWED_ISSUER_HOSTS),
+    // The sign-in limits' per-deployment overrides (server/_lib/signin-limits.ts limitFor): every SIGNIN_LIMIT_* as set.
+    ...(Object.fromEntries(
+      Object.entries(process.env).filter(([k, v]) => k.startsWith('SIGNIN_LIMIT_') && typeof v === 'string').map(([k, v]) => [k, t(v)]),
+    ) as Record<string, string>),
   };
 }

@@ -13,6 +13,8 @@ import { resolveKmsAgent } from '../_lib/kms-resolve';
 import { isSocialCustodyAud } from '../../src/lib/oidc-clients';
 import { oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import type { CredentialPrincipal, CanonicalAgentId } from '@agenticprimitives/types';
+import { admitOtpTry, clearOtpTries } from '../_lib/otp-attempts';
+import { TOO_MANY, callerIp, countSignin, limitFor, signinCount } from '../_lib/signin-limits';
 
 // The (iss, sub) namespace for email-subject KMS custody. Email has no OIDC provider, so WE are the
 // issuer authority: `iss = 'email'`, `sub = SHA-256(email)`. demo-a2a derives the per-subject custodian
@@ -48,11 +50,34 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   const hash = await emailHash(email);
   const key = `emailotp:${hash}`;
+  // Before anything is compared (signin-limits.ts): this caller's verify rate, and this address's WRONG codes across
+  // every code it was sent. A new code no longer buys five fresh guesses once the address has used its allowance.
+  const env_ = env as unknown as Record<string, unknown>;
+  const ipTry = await countSignin(env.AUTH_CODES, env_, 'verifyPerIpHour', callerIp(request));
+  if (!ipTry.allowed) {
+    console.warn(`[signin] verify refused: verifyPerIpHour (${ipTry.count}/${ipTry.max})`);
+    return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+  }
+  for (const name of ['failPerAddressHour', 'failPerAddressDay'] as const) {
+    if ((await signinCount(env.AUTH_CODES, name, hash)) >= limitFor(name, env_).max) {
+      console.warn(`[signin] verify refused: ${name}`);
+      return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+    }
+  }
+
   const raw = await env.AUTH_CODES.get(key);
   if (!raw) return json({ error: 'code expired — request a new one' }, 400);
   const rec = JSON.parse(raw) as { code: string; aud: string; attempts: number };
 
+  // Audit H-05: count this try atomically BEFORE comparing; past the limit nothing is compared.
+  const admit = await admitOtpTry(env.AUTH_CODES, key);
+  if (admit && !admit.allowed) {
+    await env.AUTH_CODES.delete(key);
+    return json({ error: 'too many attempts — request a new code' }, 429);
+  }
   if (rec.code !== otp) {
+    await countSignin(env.AUTH_CODES, env_, 'failPerAddressHour', hash);
+    await countSignin(env.AUTH_CODES, env_, 'failPerAddressDay', hash);
     const attempts = (rec.attempts ?? 0) + 1;
     if (attempts >= MAX_ATTEMPTS) {
       await env.AUTH_CODES.delete(key);
@@ -62,6 +87,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return json({ error: 'incorrect code' }, 400);
   }
   await env.AUTH_CODES.delete(key); // single-use — consumed on the first correct code
+  await clearOtpTries(env.AUTH_CODES, key);
 
   // LINK: a signed-in user is adding email as a login method → record the facet for THEIR agent.
   const signedIn = await sessionAgent(request, env);

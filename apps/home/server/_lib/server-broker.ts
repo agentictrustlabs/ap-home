@@ -26,6 +26,9 @@ export interface KVNamespace {
    *  Used to enumerate a custodian's `related:<sa>:*` records (demo-selves). Cursor-paged; a batch may be
    *  partial or empty, so callers loop until `list_complete`. */
   list(opts?: { prefix?: string; cursor?: string; limit?: number }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>;
+  /** Atomic increment with an expiry set on first use (Upstash INCR + EXPIRE NX). Optional: test KVs omit it.
+   *  Counts one-time-code tries and sign-in limits without a read-modify-write race (security audit H-05). */
+  incr?(key: string, ttlSeconds: number): Promise<number>;
 }
 
 export interface Env {

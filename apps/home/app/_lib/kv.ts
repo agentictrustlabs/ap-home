@@ -27,6 +27,13 @@ export const kv: KVNamespace = {
   async delete(key: string): Promise<void> {
     await redis.del(key);
   },
+  // Atomic: INCR then set the expiry only if none is set yet, so a stream of tries never extends the window
+  // (security audit H-05; ported from global-church/gcid).
+  async incr(key: string, ttlSeconds: number): Promise<number> {
+    const n = await redis.incr(key);
+    await redis.expire(key, ttlSeconds, 'NX');
+    return n;
+  },
   // Atomic read-and-delete (GETDEL): a single-use record is spent by exactly one caller (spec 445).
   async take(key: string): Promise<string | null> {
     const v = await redis.getdel<string>(key);
