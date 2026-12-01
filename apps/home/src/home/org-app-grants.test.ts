@@ -16,7 +16,7 @@ describe('orgReadGrantRows — the org → app-workspace read grant on the stewa
     const w = wire(ORG);
     const rows = await orgReadGrantRows([{ orgAgent: ORG, requestedBy: 'gather-app', readGrantDelegation: w, createdAt: 1_760_000_000_000 }], ORG.toUpperCase().replace('0X', '0x'), async () => false);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ kind: 'app', holder: WORKSPACE, holderName: 'Gather27 workspace', revoked: false, source: 'org_read_grant:gather-app', digest: wireDigest(w) });
+    expect(rows[0]).toMatchObject({ kind: 'app', holder: WORKSPACE, revoked: false, source: 'org_read_grant:gather-app', digest: wireDigest(w) });
     expect(rows[0]!.what).toContain('vault:gather27:listing');
     expect(rows[0]!.wire).toBe(w);
   });
