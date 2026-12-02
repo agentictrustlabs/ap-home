@@ -214,6 +214,22 @@ export async function demoSessionHolds(sa: Address, principal: { kind: string; i
   return ok;
 }
 
+/**
+ * THE DEMO TAIL (audit 2026-12-02 CR-5, HOME-integration review item 6). A Home issued before the deploy that marks demo
+ * sessions (`principal.madeBy`) issued demo sessions WITHOUT the mark, valid up to `HOME_SESSION_TTL` (12 h), and an
+ * unmarked session is not judged by `demoSessionHolds`. With `SESSION_PROVENANCE_CUTOVER` set to the Home's deploy
+ * instant (unix seconds or an ISO date), a session carrying NO provenance claim and issued before it must sign in again.
+ * Unset: no cut-over (the deploy checklist sets it, or rotates the Home's session-signing key instead). A value that does
+ * not parse refuses every unmarked session rather than none (fail closed).
+ */
+export function predatesProvenance(madeBy: unknown, iat: number | undefined, cutover: string | undefined): boolean {
+  const c = (cutover ?? '').trim();
+  if (!c || madeBy !== undefined) return false;
+  const at = /^\d+$/.test(c) ? Number(c) : Math.floor(Date.parse(c) / 1000);
+  if (!Number.isFinite(at)) return true;
+  return typeof iat !== 'number' || iat < at;
+}
+
 /** GENERAL Home-session verification (spec 322 W2 — the interaction skills' caller gate): any
  *  principal kind (passkey / oidc / wallet), broker-JWKS-verified. Returns the session's SA.
  *  Distinct from verifyCustodySession, which additionally enforces the custody-grade OIDC gate.
@@ -221,7 +237,7 @@ export async function demoSessionHolds(sa: Address, principal: { kind: string; i
  *  once, for all of them: a demo-marked session is a session exactly for what the persona's key custodies on chain. */
 export async function verifyHomeSession(
   token: string,
-  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
+  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
   opts: { isCustodian?: CustodianCheck } = {},
 ): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string; role?: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
@@ -255,6 +271,7 @@ export async function verifyHomeSession(
   const sa = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in session sub' };
   const raw = v.session.principal as { kind?: unknown; id?: unknown; madeBy?: unknown; role?: unknown } | undefined;
+  if (predatesProvenance(raw?.madeBy, v.session.iat, env.SESSION_PROVENANCE_CUTOVER)) return { ok: false, status: 401, error: 'this session was issued before sessions said how they were made — sign in again' };
   // `role` says whether the principal is a custody credential at all (`custody-grade`); `stands-for.ts` reads it.
   const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}), ...(typeof raw?.role === 'string' ? { role: raw.role } : {}) };
   if (!(await demoSessionHolds(sa, principal, opts.isCustodian ?? chainCustodianReader(env)))) {

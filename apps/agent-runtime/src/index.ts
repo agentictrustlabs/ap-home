@@ -422,6 +422,8 @@ export interface Env {
   BRIDGE_NONCES?: KVNamespace;
   /** Spec 448 §0 — sign-up sponsorship (`/session/deploy`, its submit) per UTC day; the estate declares it. */
   SIGNUP_DEPLOY_DAILY_QUOTA?: string;
+  /** The Home deploy instant after which every session says how it was made (audit CR-5 tail; `predatesProvenance`). */
+  SESSION_PROVENANCE_CUTOVER?: string;
   /**
    * spec 347 §8.1 — serving-plane CACHE of RELEASED A2A Agent Cards, keyed `released-card:<sa lowercase>`
    * → the exact released bytes (JSON: `{ digest, releaseId, bytes }`). The RECORD is the release in the
