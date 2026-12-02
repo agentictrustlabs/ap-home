@@ -92,8 +92,8 @@ import {
   buildInvalidInvocationProofResponse,
   MCP_OAUTH_SCOPES,
 } from '@agenticprimitives/mcp-oauth';
-import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken } from './oauth';
-import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof } from './principal-proof';
+import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken, grantControlProofResource } from './oauth';
+import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof, verifyMintProofStillValid, type MintProofInput } from './principal-proof';
 
 // Per-request audit sink (audit C3 pass 3b). composeSinks fans out to:
 //   - console (surfaces in `wrangler tail` for live ops debugging)
@@ -2356,6 +2356,7 @@ app.post('/oauth/token', async (c) => {
       fields,
       purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
       ttlSeconds,
+      controlProof: { input: proofInput, proof: body.principal_proof as string },
     });
     return c.json(result);
   } catch (e) {
@@ -2398,6 +2399,17 @@ app.post('/mcp', async (c) => {
   // Resolve + validate the referenced grant bundle out of the encrypted vault.
   const resolved = await resolveGrantBundleFromToken(claims, createVaultGrantBundleStore(c.env, principal));
   if (!resolved.ok) return buildUnauthorizedResponse({ resourceMetadataUrl: metaUrl, errorDescription: `grant_${resolved.reason}` });
+
+  // THE AUTHORITY IS RE-ASKED AT CALL TIME (audit P1-7). The bearer is an envelope (ADR-0041): what authorized it is
+  // the principal's control proof, kept beside the bundle at mint. Each call asks the chain whether the principal still
+  // accepts that signature; a retired credential or a bundle with no proof on record is served nothing.
+  const pvForProof = await resolvePersonVault(c.env, principal);
+  const kept = pvForProof ? ((await pvForProof.vault.read({ owner: principal, resource: grantControlProofResource(resolved.bundle.id) }))?.data as { input?: MintProofInput; proof?: string } | null | undefined) : null;
+  if (!kept?.input || kept.input.principal?.toLowerCase() !== principal.toLowerCase()) {
+    return buildUnauthorizedResponse({ resourceMetadataUrl: metaUrl, errorDescription: 'grant_authority_missing' });
+  }
+  const still = await verifyMintProofStillValid({ RPC_URL: c.env.RPC_URL, UNIVERSAL_SIGNATURE_VALIDATOR: c.env.UNIVERSAL_SIGNATURE_VALIDATOR }, kept.input, kept.proof);
+  if (!still.ok) return buildUnauthorizedResponse({ resourceMetadataUrl: metaUrl, errorDescription: `grant_authority_withdrawn: ${still.reason}` });
 
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(rawText) as Record<string, unknown>; } catch { body = {}; }

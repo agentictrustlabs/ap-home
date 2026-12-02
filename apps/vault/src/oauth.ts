@@ -31,6 +31,7 @@ import {
   type Sha256,
 } from '@agenticprimitives/mcp-oauth';
 import { resolvePersonVault, type VaultKeyEnv } from './vault-key.js';
+import type { MintProofInput } from './principal-proof.js';
 
 // spec 278: the grant bundle is per-person data → stored under the principal's KEK
 // (resolved from their VaultKeyBinding). OAuthEnv therefore carries the VaultKeyEnv
@@ -126,6 +127,11 @@ export function grantBundleResource(grantId: string): string {
   return grantId; // the `urn:ap:mcp-grant:<uuid>` id is itself the vault resource
 }
 
+/** Where the mint's control proof is kept, beside its bundle, under the principal's KEK. */
+export function grantControlProofResource(grantId: string): string {
+  return `${grantBundleResource(grantId)}:control-proof`;
+}
+
 export function createVaultGrantBundleStore(env: OAuthEnv, owner: string): GrantBundleStore {
   return {
     async get(id: string): Promise<McpGrantBundleV1 | null> {
@@ -152,6 +158,9 @@ export interface MintDemoTokenInput {
   fields?: string[];
   purpose?: string;
   ttlSeconds?: number;
+  /** The principal's control proof that authorized this mint, kept beside the bundle so every call re-asks the chain
+   *  (audit P1-7). A bundle with none is served nothing at the OAuth door. */
+  controlProof?: { input: MintProofInput; proof: string };
 }
 
 export interface MintDemoTokenResult {
@@ -220,6 +229,15 @@ export async function mintDemoMcpToken(env: OAuthEnv, input: MintDemoTokenInput)
     data: bundle,
     classification: 'delegation.private',
   });
+
+  if (input.controlProof) {
+    await pv.vault.write({
+      owner: input.principal,
+      resource: grantControlProofResource(id),
+      data: input.controlProof,
+      classification: 'delegation.private',
+    });
+  }
 
   const binding = bindOAuthTokenToGrantBundle(bundle);
   const claims: McpAccessTokenClaims = {

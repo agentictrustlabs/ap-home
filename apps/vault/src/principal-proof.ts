@@ -86,6 +86,20 @@ async function verifyControlProofHash(
 }
 
 /**
+ * The OAuth door's authority, re-asked AT CALL TIME (audit P1-7). A bearer minted from this proof carries no authority of
+ * its own: each call asks the chain whether the principal still accepts the signature that authorized the mint. A
+ * recovery that retired the credential which signed it (recovery re-approves nothing) ends every bearer minted from it,
+ * at once. Freshness was checked at mint; the bearer's own expiry bounds the rest.
+ */
+export async function verifyMintProofStillValid(
+  env: PrincipalProofEnv,
+  input: MintProofInput,
+  proof: string | undefined,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return verifyControlProofHash(env, input.principal, mintChallengeHash(input), proof);
+}
+
+/**
  * Verify the caller controls `principal` by checking the ERC-1271 signature over the mint challenge.
  * Fail-closed: any missing input, stale timestamp, verification error, or false result → not ok.
  */
