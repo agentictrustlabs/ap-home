@@ -109,7 +109,7 @@ import {
   encodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY, CAPABILITY_RAR_TYPE, PAYMENT_RAR_TYPE,
   type Caveat, type Delegation, type EnforcerAddresses, type MandateRequirementV1, methodSelector, deriveMandate, readMandate, readDigestBindings, registerDefaultSubsetHandlers, NO_SEMANTICS_DIGEST, type VersionBindingV1, isStandingWire, decodeAllowedMethodsTerms } from '@agenticprimitives/delegation';
 import { universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
-import { RELATIONSHIP_TYPE, ROLE } from '@agenticprimitives/agent-relationships';
+import { RELATIONSHIP_TYPE, ROLE, ROLE_IRI } from '@agenticprimitives/agent-relationships';
 import type { AuditSink } from '@agenticprimitives/audit';
 import { enforcersFromEnv } from './org-wire.js';
 import { wireToDelegation, type DelegationWireV1 } from '@agenticprimitives/a2a';
@@ -130,7 +130,8 @@ import { playbookProvenanceFromReceipts } from './skill-provenance.js';
 import { checkGroundedComposition, groundedFallback } from '@agenticprimitives/context';
 import { KB_QUESTION_TOOL, kbQuestionAvailable, KB_RETRIEVE_TOOL } from '@agenticprimitives/context';
 import { VAULT_QUESTION_TOOL, vaultQuestionAvailable } from '@agenticprimitives/context';
-import { resolveParty, ownAgentsOfType, candidateHint, choicesFor, VALUE_ARGS, type PartyLookups } from '@agenticprimitives/context';
+import { resolveParty, candidateHint, choicesFor, VALUE_ARGS, type PartyLookups } from '@agenticprimitives/context';
+import { heldAgentsOfType, heldByName, heldHint, privateTierUnreadable, type HeldOptions } from './held-agents.js';
 import { decide, PAYMENT_SOURCE_ACCOUNT, PAYMENT_RECIPIENT, argTypesFor, readValue, isFlagTrue } from '@agenticprimitives/ontology';
 import { buildAskVocabulary, type AskCapabilityLike, type SurfaceCeremony, type SurfaceDescriptor, type SurfaceRiskTier } from '@agenticprimitives/surface-catalog';
 import type { ResolvedParty } from '@agenticprimitives/context';
@@ -1907,6 +1908,26 @@ const REL_ROLE_ABI = [
   { type: 'function', name: 'removeRole', stateMutability: 'nonpayable', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [] },
 ] as const;
 const ZERO_EDGE = `0x${'0'.repeat(64)}` as Hex;
+
+/** The marks on the ACTIVE `ap:charteredUnder` edge between `agent` and its owner, by IRI — what the decision plane reads
+ *  (`ap:primaryPayer` / `ap:primaryPayee`). The chain read the primary-declare invoker writes; null-safe, and empty when
+ *  the deployment names no relationship contract or the lookups carry no chain reader. */
+function heldOptions(lookups: PartyLookups, env: Pick<HarnessEnv, 'AGENT_RELATIONSHIP'>, owner: string): HeldOptions {
+  const read = (lookups as { readContract?: (a: unknown) => Promise<unknown> }).readContract;
+  const rel = env.AGENT_RELATIONSHIP;
+  if (!read || !rel || !/^0x[0-9a-fA-F]{40}$/.test(rel)) return {};
+  return {
+    rolesOf: async (agent: string) => {
+      const edge = (await read({ address: rel as Address, abi: REL_ROLE_ABI, functionName: 'getEdgeByTriple', args: [agent as Address, owner.toLowerCase() as Address, RELATIONSHIP_TYPE.CHARTERED_UNDER] })) as Hex;
+      if (!edge || edge === ZERO_EDGE) return [];
+      const out: string[] = [];
+      for (const [iri, role] of [[ROLE_IRI.PRIMARY_PAYER, ROLE.PRIMARY_PAYER], [ROLE_IRI.PRIMARY_PAYEE, ROLE.PRIMARY_PAYEE]] as const) {
+        if ((await read({ address: rel as Address, abi: REL_ROLE_ABI, functionName: 'hasRole', args: [edge, role] })) === true) out.push(iri);
+      }
+      return out;
+    },
+  };
+}
 
 /**
  * `treasury.primary.declare` — "when someone pays me, it goes here" (spec 355 / spec 361 I4).
@@ -3970,7 +3991,7 @@ export async function resolveStepArgs(
       if (hit && /^0x[0-9a-f]{40}$/.test(hit.value)) {
         const kinds = partyTypesFor(where.capabilityId ?? where.toolId, arg) ?? [];
         let stillMine = kinds.length === 0 || kinds.includes('me') && hit.value === where.subject.toLowerCase();
-        for (const type of kinds) { if (stillMine) break; if (type === 'me') continue; stillMine = (await ownAgentsOfType(where.subject, type, lookups)).some((c) => c.agent.toLowerCase() === hit.value); }
+        for (const type of kinds) { if (stillMine) break; if (type === 'me') continue; stillMine = (await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject))).some((c) => c.agent.toLowerCase() === hit.value); }
         if (stillMine) standing = hit;
       }
     }
@@ -4012,10 +4033,10 @@ export async function resolveStepArgs(
     else if (types?.length && isAsker && !types.includes('me')) {
       let found = false;
       for (const type of types) {
-        const mine = await ownAgentsOfType(where.subject, type, lookups);
+        const mine = await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject));
         if (mine.length === 1) {
           const c = mine[0]!;
-          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: candidateHint(c) });
+          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: heldHint(c, candidateHint(c)) });
           out[arg] = c.agent;
           found = true;
           break;
@@ -4090,9 +4111,13 @@ export async function resolveStepArgs(
       // seven treasuries sat untouched. It succeeded, which was the worst part: the money left an account
       // nobody meant to spend from and the run said "done".
       if (!found) {
+        // NEVER "you have none" about records nobody read: her own tier refused (an expired signing session) is said.
+        const unread = await privateTierUnreadable(where.subject, lookups);
         throw new InputRequired({
           kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
-          prompt: `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
+          prompt: unread
+            ? `No ${types[0]} is chartered under you on chain, and your own records could not be read (${unread}), so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
+            : `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
           fields: [{
             name: arg, label: partyWord(arg), type: 'text', required: true,
             hint: `give a name (yours2.${types[0]}) or an address — a ${types[0]} is what holds what would be spent`,
@@ -4220,6 +4245,16 @@ export async function resolveStepArgs(
         lookups.onResolved?.({ arg: key, raw, agent: room, hint: 'the agent you are asking', via: 'context' });
         continue;
       }
+      // THE ACTING PARTY SHE NAMED, when it is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE):
+      // exact name → address → membership in what she holds. A public name she holds nothing behind stays a question.
+      if (key === where.authorityArg && where.subject) {
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? [], lookups, heldOptions(lookups, env, where.subject));
+        if (held) {
+          out[key] = held.agent;
+          lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
+          continue;
+        }
+      }
       out[key] = await resolveParty(raw, lookups, {
         stepRef: where.stepRef, toolId: where.toolId, argName: key, what: partyWord(key),
         // Spec 420 §10 — the room, and whether the nearest-in-context rule may decide before asking (`resolve/context`).
@@ -4331,10 +4366,10 @@ export async function resolveStepArgs(
     else if (types?.length && isAsker && !types.includes('me')) {
       let found = false;
       for (const type of types) {
-        const mine = await ownAgentsOfType(where.subject, type, lookups);
+        const mine = await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject));
         if (mine.length === 1) {
           const c = mine[0]!;
-          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: candidateHint(c) });
+          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: heldHint(c, candidateHint(c)) });
           out[arg] = c.agent;
           found = true;
           break;
@@ -4408,9 +4443,13 @@ export async function resolveStepArgs(
       // seven treasuries sat untouched. It succeeded, which was the worst part: the money left an account
       // nobody meant to spend from and the run said "done".
       if (!found) {
+        // NEVER "you have none" about records nobody read: her own tier refused (an expired signing session) is said.
+        const unread = await privateTierUnreadable(where.subject, lookups);
         throw new InputRequired({
           kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
-          prompt: `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
+          prompt: unread
+            ? `No ${types[0]} is chartered under you on chain, and your own records could not be read (${unread}), so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
+            : `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
           fields: [{
             name: arg, label: partyWord(arg), type: 'text', required: true,
             hint: `give a name (yours2.${types[0]}) or an address — a ${types[0]} is what holds what would be spent`,
@@ -4454,6 +4493,16 @@ export async function resolveStepArgs(
         out[key] = room;
         lookups.onResolved?.({ arg: key, raw, agent: room, hint: 'the agent you are asking', via: 'context' });
         continue;
+      }
+      // THE ACTING PARTY SHE NAMED, when it is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE):
+      // exact name → address → membership in what she holds. A public name she holds nothing behind stays a question.
+      if (key === where.authorityArg && where.subject) {
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? [], lookups, heldOptions(lookups, env, where.subject));
+        if (held) {
+          out[key] = held.agent;
+          lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
+          continue;
+        }
       }
       out[key] = await resolveParty(raw, lookups, {
         stepRef: where.stepRef, toolId: where.toolId, argName: key, what: partyWord(key),
