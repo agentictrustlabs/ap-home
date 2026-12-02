@@ -25,7 +25,7 @@ vi.mock('../_lib/verify-stewardship', () => ({
 let vaultDoc: { orgs: Record<string, { relationship: string; delegations?: unknown[]; orgName?: string; kind?: string; updatedAt: string }> } | null = null;
 vi.mock('../lib/relationships-doc', () => ({
   readRelationshipsDoc: async () => vaultDoc,
-  mergeRelationshipEntry: async () => undefined,
+  mergeRelationshipEntry: async () => ({ ok: true }),
 }));
 
 // A persona's self link is written only on the session credential's on-chain custody of it (audit CR-5); here the

@@ -239,7 +239,8 @@ if (!DRY) {
       const rep = await act(steward, steward.me, `pay from ${fx.treasuries.own} by default`, 'treasury.primary.declare', { treasury: own, role: 'payer', holder: steward.me, on: true });
       const res = (rep.result ?? {}) as { declared?: boolean; note?: string; alreadySet?: boolean };
       console.log(`  declared: ${res.declared}${res.alreadySet ? ' (already)' : ''}${res.note ? ` — ${res.note}` : ''}`);
-      if (!res.declared) fail(`${fx.treasuries.own} could not be marked the primary payer — its charteredUnder edge is missing on chain (scripts/backfill-chartered-under.mts writes it)`);
+      // `declared` is read from the chain (generation 4: both the owner and the treasury add the role); a proposal is not it.
+      if (!res.declared) fail(`${fx.treasuries.own} is not the primary payer on chain${res.note ? ` — ${res.note}` : ' — its charteredUnder edge may be missing (scripts/backfill-chartered-under.mts writes it)'}`);
     }
   } else if (own) console.log(`  [dry-run] would probe ${fx.people.steward}'s payer and declare ${fx.treasuries.own} primary payer if asked`);
 }

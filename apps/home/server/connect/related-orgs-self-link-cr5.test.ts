@@ -23,7 +23,7 @@ vi.mock('../_lib/session-custody', () => ({
   sessionCustodies: async (_env: unknown, _s: unknown, _t: unknown, _o: unknown, account: string) => custodied.has(account.toLowerCase()),
 }));
 vi.mock('../lib/relationships-doc', () => ({
-  mergeRelationshipEntry: async () => undefined,
+  mergeRelationshipEntry: async () => ({ ok: true }),
   readRelationshipsDoc: async () => null,
 }));
 

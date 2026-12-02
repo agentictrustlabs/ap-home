@@ -40,19 +40,29 @@ export async function readRelationshipsDoc(env: DocEnv, person: string, bearer: 
   }
 }
 
-/** Best-effort write-through of one entry into the person's authoritative doc (409 pre-enable is
- *  expected — the doc catches up at the person's interactions ceremony). */
+/** The write of one entry into the person's AUTHORITATIVE doc, CHECKED (2026-12-02). It used to be best-effort with its
+ *  response dropped: a steward link written while the person's signing session had lapsed reached the Home's KV and never
+ *  her vault, the Home reported the link recorded, and her agent — which reads only the vault — found no treasury. The vault
+ *  is the record: the outcome is returned, and the caller says it when it is not ok. */
 export async function mergeRelationshipEntry(
   env: DocEnv,
   person: string,
   bearer: string,
   entry: Partial<RelationshipEntryV1> & { org: string },
-): Promise<void> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const b = base(env);
-  if (!b || !bearer) return;
-  await fetch(`${b}/interactions/${person.toLowerCase()}/relationships.merge`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ session: bearer, entry }),
-  }).catch(() => null);
+  if (!b) return { ok: false, error: 'no runtime is configured to reach the person\'s vault' };
+  if (!bearer) return { ok: false, error: 'no session to write the person\'s vault with' };
+  try {
+    const r = await fetch(`${b}/interactions/${person.toLowerCase()}/relationships.merge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: bearer, entry }),
+    });
+    const out = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (r.ok && out.ok !== false) return { ok: true };
+    return { ok: false, error: String(out.error ?? `the vault refused the link (HTTP ${r.status})`) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }

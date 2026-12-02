@@ -9,7 +9,7 @@ const ORG = '0x' + '1'.repeat(40), A = '0x' + 'a'.repeat(40), B = '0x' + 'b'.rep
 let caller = { person: A, via: 'session' as 'session' | 'app' };
 vi.mock('../_lib/person-bearer', () => ({ personFromBearer: async () => ({ ...caller, token: 't' }) }));
 vi.mock('../_lib/verify-stewardship', () => ({ verifyStewardship: async () => false }));
-vi.mock('../lib/relationships-doc', () => ({ mergeRelationshipEntry: async () => {}, readRelationshipsDoc: async () => null }));
+vi.mock('../lib/relationships-doc', () => ({ mergeRelationshipEntry: async () => ({ ok: true }), readRelationshipsDoc: async () => null }));
 
 import { handleGet, handlePost } from './household-stewards';
 
@@ -22,7 +22,7 @@ const merged: unknown[] = [];
 const verifyMember = async (g: { delegator?: string; delegate?: string; signature?: string }) => g?.delegator === ORG && !!g?.signature && !revoked.has(String(g.delegate));
 // the person's own record as the fixed runtime keeps it: a steward merge's grant leads (relationship-wires.ts)
 let docOf: (person: string) => unknown = () => null;
-const deps = { verify, verifyMember, now: () => 100, merge: async (_e: unknown, _p: string, _t: string, entry: unknown) => { merged.push(entry); }, readDoc: (async (_e: unknown, person: string) => docOf(person)) as never };
+const deps = { verify, verifyMember, now: () => 100, merge: async (_e: unknown, _p: string, _t: string, entry: unknown) => { merged.push(entry); return { ok: true as const }; }, readDoc: (async (_e: unknown, person: string) => docOf(person)) as never };
 const env = () => ({ AUTH_CODES: { async get(k: string) { return store.get(k) ?? null; }, async put(k: string, v: string) { store.set(k, v); }, async delete(k: string) { store.delete(k); } } }) as never;
 const get = async () => { const r = await handleGet({ request: new Request(`https://home.test/connect/household-stewards?org=${ORG}`, { headers: { authorization: 'Bearer t' } }), env: env() }, deps); return { status: r.status, body: await r.json() as Record<string, any> }; };
 const post = async (body: unknown) => { const r = await handlePost({ request: new Request('https://home.test/connect/household-stewards', { method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, body: JSON.stringify(body) }), env: env() }, deps); return { status: r.status, body: await r.json() as Record<string, any> }; };
