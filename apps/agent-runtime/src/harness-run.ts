@@ -1512,6 +1512,9 @@ export function suppliedApprovalsPort(
   /** Spec 376 — the keyring, so a CHILD mandate's approval can be judged over its PARENT's reference: the
    *  second party approved the person's mandate for this step; a child derived from it inherits that. */
   presentedAll?: MandatePresentation[],
+  /** Does `approver` hold `role` over `party`, on evidence the chain confirms? The only role a policy here names is
+   *  `steward` (`stewardshipOver`). Absent ⇒ no role-named obligation can be discharged (audit H-9). */
+  holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>,
 ): ApprovalPort {
   const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   return {
@@ -1545,18 +1548,40 @@ export function suppliedApprovalsPort(
       const standingOwners = new Set([person, req.step.capability.authority, req.step.capability.resource].filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase()));
       const standingByHer = !!parentWire && typeof parentWire.delegator === 'string' && standingOwners.has(parentWire.delegator.toLowerCase())
         && (() => { try { return isStandingWire(parentWire, harnessEnforcers(env).digestBinding); } catch { return false; } })();
+      // WHO MAY APPROVE (audit H-9). The obligation names agents, or a ROLE over the step's authority party. A role is
+      // evaluated: the approver must hold it on chain-confirmed evidence, and must not be the requester (the asker, or
+      // the delegator of the mandate under judgement) — a second party is a second person. The one explicit exception
+      // is a step whose authority party IS the asker (her own mail, her own payment): she is that party's only steward,
+      // and her own signature is recorded as `approval:self`. An obligation naming neither agents nor a known role, or a
+      // deployment with no signature validator, discharges nothing.
+      const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
+      const requesters = new Set([person, (leaf as { delegator?: string } | undefined)?.delegator].filter((x): x is string => typeof x === 'string' && x.length > 0).map((x) => x.toLowerCase()));
+      const selfParty = !!person && party === person.toLowerCase();
       for (const ob of req.obligations) {
         if (ob.kind === 'second-party-approval' && standingByHer && parentRef) { records.push(`approval:standing:${parentRef.toLowerCase()}`); continue; }
         const allowed = (ob.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
-        const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()) && (allowed.length === 0 || allowed.includes(a.approver.toLowerCase())));
+        const role = (ob.dischargeableBy as { role?: string }).role;
+        if (!allowed.length && role !== 'steward') return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) names ${role ? `the role "${role}", which this agent cannot evaluate` : 'no approver and no role'} — not discharged` };
+        if (!validator) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) cannot be judged: no signature validator is configured` };
+        const qualifies = async (approver: string): Promise<'self' | 'role' | 'named' | null> => {
+          const a = approver.toLowerCase();
+          if (allowed.length) return allowed.includes(a) ? 'named' : null;
+          if (selfParty && a === party) return 'self';
+          if (requesters.has(a) || a === party || !/^0x[0-9a-f]{40}$/.test(party)) return null;
+          return holdsRole && (await holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
+        };
+        const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()));
         let discharged = false;
         let sawInvalid = false;
+        let sawUnqualified = false;
         for (const a of candidates) {
-          if (!validator) break;
+          const how = await qualifies(a.approver);
+          if (!how) { sawUnqualified = true; continue; }
           const ok = await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [a.approver, a.digest, a.signature] }).catch(() => false);
-          if (ok === true) { records.push(`approval:${a.approver.toLowerCase()}:${a.digest}`); discharged = true; break; }
+          if (ok === true) { records.push(`approval:${how === 'role' ? 'steward:' : how === 'self' ? 'self:' : ''}${a.approver.toLowerCase()}:${a.digest}`); discharged = true; break; }
           sawInvalid = true;
         }
+        if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${party || 'the step'}, or is the requester` };
         if (discharged) continue;
         // A signature was offered and did not verify: that is a refusal, not a question to ask again.
         if (sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approval did not verify against its approver` };
@@ -1564,8 +1589,10 @@ export function suppliedApprovalsPort(
           status: 'pending', resumeToken: req.stepRef,
           prompt: {
             kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
-            prompt: `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
-            digest: want, signer: allowed[0] ?? person ?? '',
+            prompt: selfParty || allowed.length
+              ? `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`
+              : `This needs a steward of ${party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`,
+            digest: want, signer: allowed[0] ?? (selfParty ? person ?? '' : ''),
             payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id },
           },
         };
@@ -6732,7 +6759,9 @@ step is then handed to that agent under authority the person grants; leave it ou
         }
       },
       mandateVerifier: verifier, policyEvaluator: policy,
-      approvalPort: suppliedApprovalsPort(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList), receiptSink,
+      approvalPort: suppliedApprovalsPort(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
+        async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
+          && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward), receiptSink,
       // Spec 410 §3 — RECONCILE BEFORE ACT, per effect kind. Asked before every non-read step whether THIS operation
       // already happened; a lost response after a commit is found here and never becomes a second effect.
       reconcile: harnessReconcilePort(deps, env, presentedList, input.intent, String(input.addressee ?? '').toLowerCase(), { ...(input.routedAt ? { routedAt: input.routedAt } : {}) }),
