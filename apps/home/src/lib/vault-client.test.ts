@@ -29,7 +29,7 @@ beforeEach(() => {
 });
 
 describe('organization records go through the organization\'s own agent (spec 448 §0)', () => {
-  it('read, write and list post the session and the wire to the agent\'s object, never to /mcp', async () => {
+  it('read, write and list post the session and the wire to the agent\'s object, never to the vault tool routes', async () => {
     await vaultReadWithDelegation(wire(), 'org.profile');
     await vaultWriteWithDelegation(wire(), 'org.profile', { v: 1 });
     await vaultListWithDelegation(wire());
