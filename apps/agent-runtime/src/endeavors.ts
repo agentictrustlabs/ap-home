@@ -306,7 +306,7 @@ function decodeEvidenceNote(refs: EntityRef[]): string | undefined {
 
 /** The agent/coordinator's outcome summary — the note recorded on EndeavorSatisfied, decoded back
  *  to display text. This is the requester-facing "what came of it" (spec 334 §7 outcome). */
-function outcomeSummaryFromLog(events: CoordinationEventV1[]): string | null {
+export function outcomeSummaryFromLog(events: CoordinationEventV1[]): string | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.kind === 'EndeavorSatisfied') return decodeEvidenceNote([e.outcomeValidationRef]) ?? null;

@@ -17,7 +17,7 @@ import { belongs, deriveStanding, relationshipRows, subjectOfRead, type Standing
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import {
-  COORDINATION_INDEX_RESOURCE, coordinationEventsResource, reduceEventLog, visibleEndeavorRows, endeavorViewFor,
+  COORDINATION_INDEX_RESOURCE, coordinationEventsResource, reduceEventLog, visibleEndeavorRows, endeavorViewFor, outcomeSummaryFromLog,
   type CoordinationIndexDocV1,
 } from './endeavors.js';
 
@@ -259,6 +259,12 @@ export function endeavorReadInvoker(deps: CoordinationDeps, addressee: Address, 
     const state = reduceEventLog(log);
     const view = endeavorViewFor(state, person, flags);
     if (view === 'none') return { refused: 'this endeavor is not visible to you' };
+    // A requester who is neither steward nor participant sees what the Work surface shows them (audit P3c-9): their
+    // request, the lifecycle and the outcome summary — never the plan, commitments or allocations.
+    if (view === 'request-only') {
+      const req = state.request;
+      return { org: o.org, endeavorId, interpretation: `your own request in ${coordinationEventsResource(endeavorId)}`, tier: 'the organization\'s own records', view, request: req ? { requestId: req.record.requestId, goal: req.record.goal, submittedAt: req.record.submittedAt, status: req.status } : null, endeavorLifecycle: state.endeavor?.lifecycle ?? null, outcomeSummary: outcomeSummaryFromLog(log) };
+    }
     return { org: o.org, endeavorId, interpretation: `the endeavor's own event log (${coordinationEventsResource(endeavorId)}), reduced to its current state`, tier: 'the organization\'s own records', view, state };
   };
 }

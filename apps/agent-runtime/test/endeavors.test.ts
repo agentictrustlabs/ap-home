@@ -688,3 +688,23 @@ describe('spec 382 W2 — withdraw, reallocate, and typed receipt refs', () => {
     for (const e of logs) expect(Date.parse(String((e as { occurredAt?: string; issuedAt?: string }).occurredAt ?? (e as { issuedAt?: string }).issuedAt ?? new Date().toISOString()))).toBeLessThanOrEqual(Date.now() + 1000);
   });
 });
+
+describe('the request-only view is the same on the tool path (audit P3c-9)', () => {
+  it('a member who requested an abandoned endeavor reads her request, not its plan, through the tool', async () => {
+    const { endeavorReadInvoker, ENDEAVOR_GET_CAPABILITY } = await import('../src/coordination-bindings.js');
+    const h = makeHarness();
+    const { endeavorId } = await driveToAllocation(h);
+    await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.abandon', { endeavorId, reason: 'stopped' });
+    // The organization lists the requester (a member, never a steward or participant).
+    h.docs.set('directory.data', { v: 1, listings: [{ smartAgent: REQUESTER, displayName: 'Requester' }] });
+    const readSubjectRecord = async (subject: string, record: string): Promise<unknown> => {
+      if (subject.toLowerCase() === REQUESTER && record === 'relationships.data') return { v: 1, orgs: { [ORG]: { name: 'org', relationship: 'member' } } };
+      if (subject.toLowerCase() === ORG) return h.docs.has(record) ? JSON.parse(JSON.stringify(h.docs.get(record))) : null;
+      return null;
+    };
+    const out2 = await endeavorReadInvoker({ readSubjectRecord }, ORG as never, REQUESTER as never)(ENDEAVOR_GET_CAPABILITY, { org: ORG, endeavorId }, { step: { id: 's0' } } as never) as Record<string, unknown>;
+    expect(out2.view).toBe('request-only');
+    expect(out2.state).toBeUndefined();
+    expect(JSON.stringify(out2)).not.toContain('Draft the report');
+  });
+});
