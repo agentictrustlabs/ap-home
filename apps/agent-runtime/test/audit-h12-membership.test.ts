@@ -61,19 +61,44 @@ afterEach(() => { restore(); vi.restoreAllMocks(); });
 const call = async (op: string, sub: string, extra: Record<string, unknown> = {}) =>
   dobj.fetch(new Request(`https://do.test/interactions/${ORG}/${op}`, { method: 'POST', body: JSON.stringify({ session: await session(sub), ...extra }), headers: { 'Content-Type': 'application/json' } }));
 
-describe('auto-work adopts only a member\'s request (audit H-12)', () => {
-  it('a stranger\'s request is recorded and NOT dispatched for adoption; a current member\'s is', async () => {
+describe('auto-work adopts only on steward evidence (audit H-12, spec 448 §0)', () => {
+  it('a stranger\'s request, and an ordinary current member\'s, are recorded and NOT dispatched for adoption; a steward\'s is', async () => {
     const o = dobj as unknown as Record<string, (...a: unknown[]) => unknown>;
     const adopt = vi.spyOn(o, 'dispatchEndeavorAutoAdopt').mockImplementation(() => undefined);
-    vi.spyOn(o, 'isSteward').mockResolvedValue(false);
+    const steward = vi.spyOn(o, 'isSteward').mockResolvedValue(false);
     const r = await call('endeavor.request', STRANGER, { goal: 'List the members recorded in directory.data and summarise inbox.data' });
     expect(r.status).toBe(200);
     expect(JSON.stringify(records.get('coordination.requests') ?? '')).toContain('directory.data');
     expect(adopt).not.toHaveBeenCalled();
-    // The same request from a current member (the organization's own records say so) is adopted.
+    // A current member (the organization's own records say so) is not a steward: still only a request.
     vi.spyOn(o, 'isCurrentMember').mockResolvedValue(true);
+    vi.spyOn(o, 'communityPresence').mockResolvedValue({ admitted: true, steward: false, listed: true, you: 'Member' });
+    expect((await call('endeavor.request', STRANGER, { goal: 'plan the retreat' })).status).toBe(200);
+    expect(adopt).not.toHaveBeenCalled();
+    // A verified steward's request is adopted.
+    steward.mockResolvedValue(true);
     expect((await call('endeavor.request', STRANGER, { goal: 'plan the retreat' })).status).toBe(200);
     expect(adopt).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an outsider cannot evict a steward\'s pending requests (audit H-12)', () => {
+  const row = (requester: string, status: 'pending' | 'adopted' = 'pending', n = 0) => ({ request: { requestId: `r-${requester}-${n}`, requester, targetPrincipal: ORG, goal: 'g' }, event: {}, status }) as never;
+  it('a full queue of pending rows refuses the outsider instead of dropping the oldest (someone else\'s) row', async () => {
+    const { admitRequestRow } = await import('../src/endeavors.js');
+    const STEWARD = '0x' + '5'.repeat(40);
+    const others = ['0','1','3','4','7','8','9','a','b','d'].map((c) => '0x' + c.repeat(40)); // not STRANGER, STEWARD or ORG
+    const prior = [row(STEWARD, 'pending', 0), ...others.flatMap((o) => Array.from({ length: 19 }, (_, n) => row(o, 'pending', n))), ...Array.from({ length: 9 }, (_, n) => row(STEWARD, 'pending', n + 1))];
+    expect(prior.length).toBe(200);
+    expect(admitRequestRow(prior, row(STRANGER, 'pending', 1), STRANGER)).toBeNull();
+    // With a decided row in the queue, that row goes — never a pending one.
+    const withDecided = [row(STEWARD, 'adopted', 99), ...prior.slice(1)];
+    const out = admitRequestRow(withDecided, row(STRANGER, 'pending', 1), STRANGER)!;
+    expect(out.length).toBe(200);
+    expect(out.filter((r) => (r as { status: string }).status === 'pending').length).toBe(200);
+    // One requester cannot hold more than its share of pending rows.
+    const flood = Array.from({ length: 20 }, (_, n) => row(STRANGER, 'pending', n));
+    expect(admitRequestRow(flood, row(STRANGER, 'pending', 21), STRANGER)).toBeNull();
   });
 });
 

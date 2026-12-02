@@ -2081,12 +2081,11 @@ export class InteractionsDO {
     } catch { return true; }
   }
 
-  /** May auto-work ADOPT a request from `requester` (audit H-12)? The organization itself, a steward, or a CURRENT
-   *  member by the organization's own records (`isCurrentMember`, which honours `endedAt`). Anyone else's request
-   *  stays a request until a steward triages it. */
-  private async requesterMayAutoAdopt(grant: IncomingDelegation, principal: string, requester: string, steward: boolean): Promise<boolean> {
-    if (steward || requester.toLowerCase() === principal.toLowerCase()) return true;
-    return this.isCurrentMember(grant, principal, requester);
+  /** May auto-work ADOPT a request from `requester` (audit H-12, spec 448 §0)? Only on STEWARD evidence: the
+   *  organization itself, or a requester whose stewardship wire this object verified. A member's — or anyone else's —
+   *  request stays a request until a steward triages it. */
+  private requesterMayAutoAdopt(principal: string, requester: string, steward: boolean): boolean {
+    return steward || requester.toLowerCase() === principal.toLowerCase();
   }
 
   /**
@@ -4436,7 +4435,7 @@ export class InteractionsDO {
           // Auto-work: an A2A intent that landed a request gets auto-triaged too (no-op unless on).
           if (res.ok) {
             const rid = ((await res.clone().json().catch(() => ({}))) as { requestId?: string }).requestId;
-            if (rid && (await this.requesterMayAutoAdopt(g, principal, requester, false))) this.dispatchEndeavorAutoAdopt(principal, rid);
+            if (rid && this.requesterMayAutoAdopt(principal, requester, false)) this.dispatchEndeavorAutoAdopt(principal, rid);
           }
           return res;
         }
@@ -5566,7 +5565,7 @@ export class InteractionsDO {
             if (op === 'endeavor.request') {
               const rid = ((await res.clone().json().catch(() => ({}))) as { requestId?: string }).requestId;
               const steward = await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined).catch(() => false);
-              if (rid && (await this.requesterMayAutoAdopt(grant, principal, sessionSa, steward))) this.dispatchEndeavorAutoAdopt(principal, rid);
+              if (rid && this.requesterMayAutoAdopt(principal, sessionSa, steward)) this.dispatchEndeavorAutoAdopt(principal, rid);
             } else if (op === 'endeavor.adoptPlan') {
               const eid = String(body.endeavorId ?? '');
               if (eid.startsWith('end_')) this.dispatchEndeavorWork(principal, eid);

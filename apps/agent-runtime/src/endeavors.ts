@@ -707,6 +707,30 @@ async function appendToEndeavorLog(
   return { ok: true, state: next, events: r.events };
 }
 
+/** Pending requests one requester may hold at once (the organization itself is not limited). */
+const PENDING_PER_REQUESTER = 20;
+
+/**
+ * The request queue keeps at most REQUESTS_CAP rows, and a new row never evicts SOMEONE ELSE's pending request (audit
+ * H-12): decided rows go first, oldest first; then the requester's own oldest pending row. When neither frees room, or
+ * the requester already holds PENDING_PER_REQUESTER pending rows, the new request is refused (`null`) — an outsider
+ * cannot flush a steward's pending work by submitting.
+ */
+export function admitRequestRow(prior: readonly CoordinationRequestRowV1[], row: CoordinationRequestRowV1, requester: string): CoordinationRequestRowV1[] | null {
+  const me = requester.toLowerCase();
+  const target = String(row.request.targetPrincipal ?? '').toLowerCase();
+  const mine = (r: CoordinationRequestRowV1) => r.status === 'pending' && String(r.request.requester).toLowerCase() === me;
+  if (me !== target && prior.filter(mine).length >= PENDING_PER_REQUESTER) return null;
+  const rows = [...prior, row];
+  while (rows.length > REQUESTS_CAP) {
+    let i = rows.findIndex((r) => r.status !== 'pending');
+    if (i < 0) i = rows.findIndex((r) => r !== row && mine(r));
+    if (i < 0) return null;
+    rows.splice(i, 1);
+  }
+  return rows;
+}
+
 // ── Op dispatch ──
 export async function handleEndeavorOp(
   deps: EndeavorOpDeps,
@@ -745,7 +769,9 @@ export async function handleEndeavorOp(
       const doc = await deps.readDoc<CoordinationRequestsDocV1>(COORDINATION_REQUESTS_RESOURCE, { version: 1, rows: [] });
       await deps.writeAudit('interactions.endeavor.request', { type: 'endeavor-request', id: event.requestId });
       const row: CoordinationRequestRowV1 = { request: event.request, event, status: 'pending' };
-      doc.rows = [...doc.rows, row].slice(-REQUESTS_CAP);
+      const rows = admitRequestRow(doc.rows, row, viewer);
+      if (!rows) return json({ error: 'the request queue is full — your earlier requests are still pending' }, 429);
+      doc.rows = rows;
       await deps.writeDoc(COORDINATION_REQUESTS_RESOURCE, doc);
       // Spec 375 — a request is RECORDED before any log exists (adoption seeds the log with this very
       // event); the recording is the commit that fires `EndeavorRequestSubmitted` triggers.
