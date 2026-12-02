@@ -12,7 +12,7 @@ describe('DEMO_PERSONA_KEYS_EXTRA — additive only', () => {
     expect([...merged.keys()].sort()).toEqual([A, B, C]);
     expect(merged.get(A)?.handle).toBe('alice');
     expect(merged.get(B)?.privateKey).toBe(K2);
-    const env = { DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_FAMILY: family } as never;
+    const env = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_FAMILY: family } as never;
     expect(demoPersonaFor(env, 'ap-family')?.sa).toBe(C);
     expect(demoPersonaFor({ ...env as object, DEMO_PERSONA_KEYS_FAMILY: '{}' } as never, 'ap-family')).toBeNull();
   });
@@ -33,7 +33,7 @@ describe('DEMO_PERSONA_KEYS_EXTRA — additive only', () => {
     }
   });
   it('the Home resolves an extra persona by handle and lists it', () => {
-    const env = { DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_EXTRA: JSON.stringify({ 'demo-publisher': { sa: C, eoaPrivateKey: K3 } }) } as never;
+    const env = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_EXTRA: JSON.stringify({ 'demo-publisher': { sa: C, eoaPrivateKey: K3 } }) } as never;
     expect(demoPersonaFor(env, 'demo-publisher')?.sa).toBe(C);
     expect(listDemoPersonas(env).map((p) => p.handle).sort()).toEqual(['alice', 'demo-publisher', 'seedreader']);
   });
@@ -50,7 +50,7 @@ describe('independently managed additional demo roster', () => {
     expect(merged.get(B)?.privateKey).toBe(K2);
   });
   it('refreshes the cached registry when the additional roster changes', () => {
-    const env = { DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_ADDITIONAL: JSON.stringify({ calvary: { sa: C, eoaPrivateKey: K3 } }) } as never;
+    const env = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_ADDITIONAL: JSON.stringify({ calvary: { sa: C, eoaPrivateKey: K3 } }) } as never;
     expect(demoPersonaFor(env, 'calvary')?.sa).toBe(C);
     expect(demoPersonaFor({ ...env as object, DEMO_PERSONA_KEYS_ADDITIONAL: '{}' } as never, 'calvary')).toBeNull();
   });
@@ -66,7 +66,7 @@ describe('independent ISL scientist roster', () => {
     expect(merged.get(C)?.handle).toBe('elena');
   });
   it('Home sign-in sees a newly configured scientist and invalidates its cache when removed', () => {
-    const env = { DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_ISL: JSON.stringify({ elena: { sa: C, eoaPrivateKey: K3 } }) } as never;
+    const env = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_KEYS: primary, DEMO_PERSONA_KEYS_ISL: JSON.stringify({ elena: { sa: C, eoaPrivateKey: K3 } }) } as never;
     expect(demoPersonaFor(env, 'elena')?.sa).toBe(C);
     expect(demoPersonaFor({ ...env as object, DEMO_PERSONA_KEYS_ISL: '{}' } as never, 'elena')).toBeNull();
   });

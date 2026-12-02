@@ -19,7 +19,8 @@
 // `demo-personas.secret.json` the apps use.
 //
 // Boundaries, deliberately narrow:
-//   · OFF unless DEMO_PERSONA_KEYS is set (production Homes without it behave exactly as before).
+//   · OFF unless DEMO_PERSONAS_ENABLED is exactly "true" AND DEMO_PERSONA_KEYS is set. Keys alone enable
+//     nothing: a roster pasted into a Home that never said "this estate has demo people" stays inert.
 //   · A caller can only ever sign as the SA in its OWN verified Home session — never another's.
 //   · Only the listed SAs resolve; anything else falls through to the real wallet path.
 //   · Demo keys only. A real user's custody NEVER lives here — that stays in their wallet, passkey,
@@ -40,6 +41,10 @@ export type DemoPersona = {
   /** Orgs this demo person custodies, carried through from the app seeds (uupg's alliance gates
    *  read it). Opaque here — the Home stores and returns it, it never interprets it. */
   custodies?: { sa: string; name: string }[];
+  /** The persona's key holds a role beyond its own account (a chain's governance or deployer key, a naming service's
+   *  custodian, a town treasury's). Its custodian signs nothing through the persona routes unless the deployment
+   *  also sets DEMO_PERSONA_SYSTEM_SIGNING=true. Set in the roster entry; never inferred. */
+  systemRole?: boolean;
   privateKey: Hex;
 };
 
@@ -58,11 +63,11 @@ function parseRegistry(raw: string | undefined): Map<string, DemoPersona> {
       }
       continue;
     }
-    const v = value as { sa?: string; eoaPrivateKey?: string; privateKey?: string; name?: string; blurb?: string; demoGroup?: string; publicOnlyClients?: string[]; archetypeId?: string; custodies?: { sa: string; name: string }[] };
+    const v = value as { sa?: string; eoaPrivateKey?: string; privateKey?: string; name?: string; blurb?: string; demoGroup?: string; publicOnlyClients?: string[]; archetypeId?: string; custodies?: { sa: string; name: string }[]; systemRole?: unknown };
     const sa = (v.sa ?? '').toLowerCase();
     const pk = v.eoaPrivateKey ?? v.privateKey ?? '';
     if (!/^0x[0-9a-f]{40}$/.test(sa) || !/^0x[0-9a-fA-F]{64}$/.test(pk)) continue;
-    out.set(sa, { handle: key, sa, name: v.name, blurb: v.blurb, demoGroup: typeof v.demoGroup === 'string' ? v.demoGroup : undefined, archetypeId: typeof v.archetypeId === 'string' ? v.archetypeId : undefined, publicOnlyClients: Array.isArray(v.publicOnlyClients) ? v.publicOnlyClients.filter((x): x is string => typeof x === 'string') : undefined, custodies: Array.isArray(v.custodies) ? v.custodies : undefined, privateKey: pk as Hex });
+    out.set(sa, { handle: key, sa, name: v.name, blurb: v.blurb, demoGroup: typeof v.demoGroup === 'string' ? v.demoGroup : undefined, archetypeId: typeof v.archetypeId === 'string' ? v.archetypeId : undefined, publicOnlyClients: Array.isArray(v.publicOnlyClients) ? v.publicOnlyClients.filter((x): x is string => typeof x === 'string') : undefined, custodies: Array.isArray(v.custodies) ? v.custodies : undefined, ...(v.systemRole === true ? { systemRole: true } : {}), privateKey: pk as Hex });
   }
   return out;
 }
@@ -81,8 +86,22 @@ export function mergeRegistries(primary: string | undefined, extra: string | und
   return out;
 }
 
+/** Are the demo-persona routes on for this deployment? Only when the deployment says so in words
+ *  (`DEMO_PERSONAS_ENABLED=true`) — the presence of keys is not consent (audit 2026-12-02 CR-5). */
+export function demoPersonasEnabled(env: Env): boolean {
+  return (env.DEMO_PERSONAS_ENABLED ?? '').trim() === 'true';
+}
+
+/** May this persona's custodian sign through /connect/persona-sign or /connect/demo-sign? Not when its roster entry
+ *  says it holds a system role, unless the deployment separately allows that (`DEMO_PERSONA_SYSTEM_SIGNING=true`). */
+export function demoPersonaMaySign(env: Env, persona: DemoPersona): boolean {
+  return !persona.systemRole || (env.DEMO_PERSONA_SYSTEM_SIGNING ?? '').trim() === 'true';
+}
+
 let cached: { raw: string | undefined; extra: string | undefined; additional: string | undefined; isl: string | undefined; family: string | undefined; map: Map<string, DemoPersona> } | null = null;
+const NONE: Map<string, DemoPersona> = new Map();
 function registry(env: Env): Map<string, DemoPersona> {
+  if (!demoPersonasEnabled(env)) return NONE;
   if (!cached || cached.raw !== env.DEMO_PERSONA_KEYS || cached.extra !== env.DEMO_PERSONA_KEYS_EXTRA || cached.additional !== env.DEMO_PERSONA_KEYS_ADDITIONAL || cached.isl !== env.DEMO_PERSONA_KEYS_ISL || cached.family !== env.DEMO_PERSONA_KEYS_FAMILY) {
     cached = { raw: env.DEMO_PERSONA_KEYS, extra: env.DEMO_PERSONA_KEYS_EXTRA, additional: env.DEMO_PERSONA_KEYS_ADDITIONAL, isl: env.DEMO_PERSONA_KEYS_ISL, family: env.DEMO_PERSONA_KEYS_FAMILY, map: mergeRegistries(env.DEMO_PERSONA_KEYS, env.DEMO_PERSONA_KEYS_EXTRA, env.DEMO_PERSONA_KEYS_ADDITIONAL, env.DEMO_PERSONA_KEYS_ISL, env.DEMO_PERSONA_KEYS_FAMILY) };
   }

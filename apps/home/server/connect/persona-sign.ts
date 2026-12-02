@@ -17,7 +17,7 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import type { Hex } from '@agenticprimitives/types';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
-import { demoPersonaFor, signDigestAsDemoPersona, signTypedDataAsDemoPersona } from '../_lib/demo-custody';
+import { demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, signDigestAsDemoPersona, signTypedDataAsDemoPersona } from '../_lib/demo-custody';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
@@ -26,6 +26,7 @@ const json = (b: unknown, s = 200): Response =>
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
+  if (!demoPersonasEnabled(env)) return json({ error: 'demo personas are not enabled on this Home' }, 404);
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return json({ error: 'session required' }, 401);
@@ -43,6 +44,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   const persona = demoPersonaFor(env, person);
   if (!persona) return json({ ok: true, persona: false });
+  // A persona whose key holds a system role (a chain's governance, a naming service's custody) signs nothing here
+  // unless the deployment separately allows it (audit 2026-12-02 CR-5).
+  if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role', detail: 'this persona holds a system role; its key does not sign through the persona route here' }, 403);
 
   const body = (await request.json().catch(() => null)) as
     | { digest?: string; typedData?: { domain?: unknown; types?: unknown; primaryType?: string; message?: unknown } }

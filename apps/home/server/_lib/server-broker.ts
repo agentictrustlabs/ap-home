@@ -122,10 +122,15 @@ export interface Env {
   DEV_OTP_ECHO?: string;
 
   // ─── Demo accounts (shared demo people, custodied here) ────────────
+  /** The switch for every demo-persona route (/connect/demo-personas, demo-signin, demo-sign, persona-sign,
+   *  demo-selves, demo-provision, and the persona branches of fedcm/library/naming-ticket/cardroom). OFF unless
+   *  exactly "true"; DEMO_PERSONA_KEYS without it is inert. Never set on an estate that holds real people. */
+  DEMO_PERSONAS_ENABLED?: string;
+  /** "true" lets a roster persona flagged `systemRole: true` sign through persona-sign / demo-sign. Default off. */
+  DEMO_PERSONA_SYSTEM_SIGNING?: string;
   /** JSON registry of the seeded DEMO personas this Home custodies: either the apps' seed shape
-   *  `{handle: {sa, eoaPrivateKey, name, blurb}}` or a flat `{"0x<sa>": "0x<privateKey>"}` map.
-   *  Its presence enables /connect/demo-personas, /connect/demo-signin and /connect/persona-sign —
-   *  demo keys ONLY (see server/_lib/demo-custody.ts). Unset ⇒ all three are inert. */
+   *  `{handle: {sa, eoaPrivateKey, name, blurb, custodies?, systemRole?}}` or a flat `{"0x<sa>": "0x<privateKey>"}`
+   *  map. Read only when DEMO_PERSONAS_ENABLED=true — demo keys ONLY (see server/_lib/demo-custody.ts). */
   DEMO_PERSONA_KEYS?: string;
   /** Personas added on their own, merged under DEMO_PERSONA_KEYS (additive only — see demo-custody.ts). */
   DEMO_PERSONA_KEYS_EXTRA?: string;
