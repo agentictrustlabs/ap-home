@@ -63,14 +63,34 @@ export function demoEntitlementResolver(verify: CredentialVerifier): Entitlement
 // server minted them itself under an authenticated session — the write is the authorization. Access to
 // the org's data is gated SOLELY by a matching, granted, unexpired row — never custody/stewardship.
 
-/** D2 — the group ids a reading actor belongs to, as `group:<id>` actor keys (matching how group
- *  grants are stored in entitlements_issued.actor). Empty ⇒ the actor is in no groups. */
+/** The actor key a group grant is stored under: the group is named by its OWNER and its id, so a grant trusts one
+ *  owner's roster and no other (audit H-11). `owner` is a lowercased 0x address, so the key parses unambiguously. */
+export function groupActorKey(owner: string, groupId: string): string {
+  return `group:${owner.toLowerCase()}:${groupId.toLowerCase()}`;
+}
+
+/** D2 — the (owner, group) rosters a reading actor is enrolled in, as group actor keys. A row exists only where the
+ *  roster's owner wrote it (manage_entitlement_group writes the caller's own roster), so membership here is always
+ *  the owner's enrolment, never the member's own claim. Empty ⇒ the actor is in no groups. */
 async function resolveActorGroups(db: D1Database, actor: string): Promise<string[]> {
   const res = await db
-    .prepare(`SELECT DISTINCT group_id FROM entitlement_groups WHERE member = ?`)
+    .prepare(`SELECT DISTINCT owner, group_id FROM entitlement_groups WHERE member = ?`)
     .bind(actor.toLowerCase())
-    .all<{ group_id: string }>();
-  return (res.results ?? []).map((r) => `group:${r.group_id}`);
+    .all<{ owner: string; group_id: string }>();
+  return (res.results ?? []).map((r) => groupActorKey(r.owner, r.group_id));
+}
+
+/** Replace (`set`) or extend (`add`) the roster OWNER keeps for `groupId`. Only the owner's own rows are touched. */
+export async function writeOwnedGroupRoster(db: D1Database, owner: string, groupId: string, members: string[], op: 'set' | 'add'): Promise<number> {
+  const o = owner.toLowerCase();
+  const g = groupId.toLowerCase();
+  if (op === 'set') await db.prepare(`DELETE FROM entitlement_groups WHERE owner = ? AND group_id = ?`).bind(o, g).run();
+  const now = new Date().toISOString();
+  for (const mem of members) {
+    await db.prepare(`INSERT OR IGNORE INTO entitlement_groups (owner, group_id, member, created_at) VALUES (?, ?, ?, ?)`).bind(o, g, mem.toLowerCase(), now).run();
+  }
+  const cnt = await db.prepare(`SELECT COUNT(*) AS n FROM entitlement_groups WHERE owner = ? AND group_id = ?`).bind(o, g).first<{ n: number }>();
+  return cnt?.n ?? 0;
 }
 
 /** Load the granted, unexpired entitlement credentials an OWNER (principal) issued to a GRANTEE — both

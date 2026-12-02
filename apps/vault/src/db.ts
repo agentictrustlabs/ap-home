@@ -95,11 +95,10 @@ export function createD1JtiStore(db: D1Database, table: string = 'token_usage'):
  * `audit_events` table created by migration 0002. Append-only — the
  * application code has no UPDATE/DELETE path.
  *
- * Fail-soft: any DB failure is swallowed + logged to console. The
- * caller's request flow is never broken by an audit-emission error.
- * Production wiring typically composes this with the console sink via
- * `composeSinks(consoleSink, d1Sink)` so a D1 outage doesn't blackhole
- * forensics — the console line still lands in `wrangler tail`.
+ * A failed insert REJECTS (audit H-6 / spec 448 rule 7): whether the failure breaks the request is the
+ * composer's decision, never the sink's. `composeSinks` (fail-soft telemetry) catches and logs it;
+ * `composeFailHardSinks` (required events — a key release, an authority accept) rethrows it, so the
+ * caller refuses the sensitive operation when nothing was stored.
  */
 export function createD1AuditSink(
   db: D1Database,
@@ -107,37 +106,31 @@ export function createD1AuditSink(
 ): AuditSink {
   return {
     async write(event: AuditEvent) {
-      try {
-        await db
-          .prepare(
-            `INSERT INTO ${table} (
-              id, timestamp, action, outcome, correlation_id,
-              actor_type, actor_id, subject_type, subject_id,
-              reason, audience, chain_id, digest, context_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            event.id,
-            event.timestamp,
-            event.action,
-            event.outcome,
-            event.correlationId ?? null,
-            event.actor?.type ?? null,
-            event.actor?.id ?? null,
-            event.subject?.type ?? null,
-            event.subject?.id ?? null,
-            event.reason ?? null,
-            event.audience ?? null,
-            event.chainId ?? null,
-            event.digest ?? null,
-            event.context ? JSON.stringify(event.context) : null,
-          )
-          .run();
-      } catch (e) {
-        // Fail-soft: log but don't propagate. composeSinks already
-        // catches this; belt-and-braces.
-        console.error('[d1-audit-sink] write failed:', e);
-      }
+      await db
+        .prepare(
+          `INSERT INTO ${table} (
+            id, timestamp, action, outcome, correlation_id,
+            actor_type, actor_id, subject_type, subject_id,
+            reason, audience, chain_id, digest, context_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          event.id,
+          event.timestamp,
+          event.action,
+          event.outcome,
+          event.correlationId ?? null,
+          event.actor?.type ?? null,
+          event.actor?.id ?? null,
+          event.subject?.type ?? null,
+          event.subject?.id ?? null,
+          event.reason ?? null,
+          event.audience ?? null,
+          event.chainId ?? null,
+          event.digest ?? null,
+          event.context ? JSON.stringify(event.context) : null,
+        )
+        .run();
     },
   };
 }
@@ -502,6 +495,17 @@ export async function putVaultKeyBindingRow(
       row.authorization_hash,
     )
     .run();
+}
+
+/** Withdraw an owner's vault-key binding on this server (the owner's revoke ceremony, audit P1-3). Every vault op
+ *  reads only a row whose `revoked_at` is NULL, so this stops the host wielding her key at once. Returns whether a live
+ *  binding was withdrawn. Re-binding needs a NEW signed authorization (the bind route refuses a revoked one). */
+export async function revokeVaultKeyBindingRow(db: D1Database, owner: string, serverId: string): Promise<boolean> {
+  const r = await db
+    .prepare('UPDATE vault_key_bindings SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE owner_address = ? AND server_id = ? AND revoked_at IS NULL')
+    .bind(owner.toLowerCase(), serverId)
+    .run();
+  return (r.meta?.changes ?? 0) > 0;
 }
 
 // ─── Durable signature-verdict cache (migration 0012) ────────────────────────

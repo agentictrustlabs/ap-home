@@ -1,0 +1,35 @@
+// A required audit that could not be stored refuses the sensitive read (audit H-6 / P1-home-vault-4; spec 448 rule 7).
+//
+// `recordRequiredRelease` is the gate `readSensitive` runs before it decrypts: its `false` is the only thing that stops
+// the decrypt. It composes the durable D1 sink fail-hard; the sink used to swallow its own insert error, so a full or
+// failing database made the gate answer `true` and the read went ahead with no `key_release.approved` row.
+import { describe, it, expect, vi } from 'vitest';
+import { createD1AuditSink } from '../src/db.js';
+import { buildEvent } from '@agenticprimitives/audit';
+import { migratedD1, d1Available } from './support/d1.js';
+
+const failingD1 = { prepare() { throw new Error('D1_ERROR: Exceeded maximum DB size'); } } as unknown as D1Database;
+const event = () => buildEvent({ action: 'key_release.approved', outcome: 'success', actor: { type: 'service', id: '0xowner' }, subject: { type: 'vault-object', id: '0xowner:person-pii' } });
+
+describe('a required audit fails closed (audit H-6)', () => {
+  it('the D1 sink rejects when the insert fails (audit H-6)', async () => {
+    await expect(createD1AuditSink(failingD1).write(event())).rejects.toThrow(/maximum DB size/);
+  });
+
+  it('recordRequiredRelease answers false when nothing could be stored — the decrypt is refused (audit H-6)', async () => {
+    vi.resetModules();
+    const { recordRequiredRelease } = await import('../src/index.js');
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ok = await recordRequiredRelease({ DB: failingD1 } as never, 'c1', { principal: '0xowner', resource: 'person-pii', servedBy: 't', classification: 'pii.sensitive' });
+    quiet.mockRestore();
+    expect(ok).toBe(false);
+  });
+
+  it.skipIf(!d1Available)('and answers true, with the row stored, when the insert succeeds', async () => {
+    vi.resetModules();
+    const { recordRequiredRelease } = await import('../src/index.js');
+    const { db, sqlite } = migratedD1();
+    expect(await recordRequiredRelease({ DB: db } as never, 'c2', { principal: '0xowner', resource: 'person-pii', servedBy: 't', classification: 'pii.sensitive' })).toBe(true);
+    expect((sqlite.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE action = 'key_release.approved'`).get() as { n: number }).n).toBe(1);
+  });
+});

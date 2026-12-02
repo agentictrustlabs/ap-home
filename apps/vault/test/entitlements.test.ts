@@ -44,7 +44,7 @@ const rejectAll = async () => ({ ok: false, reason: 'revoked' }) as never;
 // ─── D1 fake ─────────────────────────────────────────────────────────────────
 
 interface Row { credential: string; actor: string }
-function fakeDb(rows: Row[] = [], groups: { member: string; group_id: string }[] = []) {
+function fakeDb(rows: Row[] = [], groups: { member: string; owner?: string; group_id: string }[] = []) {
   const queries: string[] = [];
   return {
     queries,
@@ -56,7 +56,7 @@ function fakeDb(rows: Row[] = [], groups: { member: string; group_id: string }[]
         async all<T>() {
           if (sql.includes('entitlement_groups')) {
             const member = String(bound[0]).toLowerCase();
-            return { results: groups.filter((g) => g.member === member).map((g) => ({ group_id: g.group_id })) as T[] };
+            return { results: groups.filter((g) => g.member === member).map((g) => ({ owner: g.owner, group_id: g.group_id })) as T[] };
           }
           const [principal, ...rest] = bound as string[];
           const now = String(rest[rest.length - 1]);
@@ -163,13 +163,13 @@ describe('the ledger IS the authority (org → member grants)', () => {
     expect(sql).toContain('principal = ?');
   });
 
-  // D2 — group-conferred grants. The credential is stored against `group:<id>`; membership in that
-  // group IS the authorization, so the subject is rewritten to the concrete reader before matching.
+  // D2 — group-conferred grants. The credential is stored against `group:<owner>:<id>`; enrolment in THAT owner's
+  // roster IS the authorization, so the subject is rewritten to the concrete reader before matching.
   it('ALLOWS via a GROUP-conferred grant, rewriting the subject to the reader', async () => {
-    const groupCred = credential({ subject: 'group:staff' });
+    const groupCred = credential({ subject: `group:${OWNER}:staff` });
     const db = fakeDb(
-      [{ credential: JSON.stringify(groupCred), actor: 'group:staff' }],
-      [{ member: READER.toLowerCase(), group_id: 'staff' }],
+      [{ credential: JSON.stringify(groupCred), actor: `group:${OWNER}:staff` }],
+      [{ member: READER.toLowerCase(), owner: OWNER, group_id: 'staff' }],
     );
     const d = await ledgerEntitlementResolver({ DB: db }).resolve(query());
     expect(d.decision).toBe('allow');
