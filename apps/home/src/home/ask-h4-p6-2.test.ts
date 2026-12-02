@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/chain', () => ({
   CHAIN_ID: 34348,
+  CHAIN: undefined,
+  CONTRACTS_GENERATION: 4,
   CONTRACTS: {
+    entryPoint: '0x107060f796bdf2495c6ce9074ed49fe785bffe0b',
+    approvedHashRegistry: '0x0000000000000000000000000000000000000a11',
     delegationManager: '0x710cb1bf08c234df397e0910331e0a29710ef4f7',
     timestampEnforcer: '0x73a7b878168b7de48677617179a8be894f0dfe96',
     allowedTargetsEnforcer: '0x2156311097a936de1916a878bf53bfd43c7b5715',
@@ -18,6 +22,8 @@ vi.mock('../lib/chain', () => ({
 vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}) }));
 
 const { mintMandate, mintApprovedMandate, mandateCaveats } = await import('./ask');
+const { buildApproveHashCall, buildExecuteBatchCallData } = await import('@agenticprimitives/agent-account');
+const { getUserOperationHash } = await import('viem/account-abstraction');
 const { readDigestBindings, deriveMandate, capabilityHandler } = await import('@agenticprimitives/delegation');
 
 const WORKSPACE = '0xee11dfb02e4a02630be512886305df5c68fd682c' as const;
@@ -71,13 +77,86 @@ describe('a one-prompt batch co-approves only digests the card showed (audit P6-
   });
   it('approves the mandate and the shown sibling in one batch', async () => {
     const bodies: Array<Record<string, unknown>> = [];
+    const signedHashes: string[] = [];
     vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
       const b = JSON.parse(init.body as string) as Record<string, unknown>;
       bodies.push(b);
-      return new Response(JSON.stringify(b.userOp ? { ok: true } : { ok: true, userOpHash: `0x${'11'.repeat(32)}`, userOp: {} }));
+      return new Response(JSON.stringify(b.userOp ? { ok: true } : { ok: true, ...batchFor(b.digests as `0x${string}`[]) }));
     });
-    const wire = await mintApprovedMandate(reply({ alsoApprove: [{ purpose: 'the invitation grant', digest: SIB }] }) as never, async () => `0x${'cd'.repeat(65)}`, { token: 't' }, [SIB]);
+    const wire = await mintApprovedMandate(reply({ alsoApprove: [{ purpose: 'the invitation grant', digest: SIB }] }) as never, async (h) => { signedHashes.push(h); return `0x${'cd'.repeat(65)}`; }, { token: 't' }, [SIB]);
     expect((bodies[0]!.digests as string[]).slice(1)).toEqual([SIB]);
     expect(readDigestBindings(wire.caveats as never, DB).plan).toBe(PLAN);
+    expect(signedHashes).toEqual([batchFor(bodies[0]!.digests as `0x${string}`[]).userOpHash]);
+  });
+});
+
+// AN INDEPENDENT ORACLE for "what the runtime would build": the agent-account helpers the runtime uses for the calls, and
+// viem's own EntryPoint v0.9 hash (not the Home's code) for the hash.
+const EP = '0x107060f796bdf2495c6ce9074ed49fe785bffe0b' as const;
+const PM = '0x0000000000000000000000000000000000000b0b';
+function batchFor(digests: `0x${string}`[], tamper?: (calls: { to: `0x${string}`; value: bigint; data: `0x${string}` }[]) => typeof calls) {
+  let calls = digests.map((d) => buildApproveHashCall('0x0000000000000000000000000000000000000a11', d, { generation: 4, account: WORKSPACE } as never) as { to: `0x${string}`; value: bigint; data: `0x${string}` });
+  if (tamper) calls = tamper(calls);
+  const callData = buildExecuteBatchCallData(calls as never);
+  const op = { sender: WORKSPACE, nonce: 7n, callData, callGasLimit: 300000n, verificationGasLimit: 500000n, preVerificationGas: 60000n, maxPriorityFeePerGas: 100000000n, maxFeePerGas: 300000000n, paymaster: PM, paymasterVerificationGasLimit: 50000n, paymasterPostOpGasLimit: 0n, paymasterData: '0x' as const, signature: '0x' as const };
+  const userOpHash = getUserOperationHash({ userOperation: op as never, entryPointAddress: EP, entryPointVersion: '0.9' as never, chainId: 34348 });
+  const hex = (v: bigint, n: number) => v.toString(16).padStart(n * 2, '0');
+  const userOp = {
+    sender: WORKSPACE, nonce: '7', initCode: '0x', callData,
+    accountGasLimits: `0x${hex(500000n, 16)}${hex(300000n, 16)}`, preVerificationGas: '60000',
+    gasFees: `0x${hex(100000000n, 16)}${hex(300000000n, 16)}`, paymasterAndData: `${PM}${hex(50000n, 16)}${hex(0n, 16)}`, signature: '0x',
+  };
+  return { userOp, userOpHash };
+}
+
+describe('a root mandate is plan-bound or it is not minted (audit H-4 review)', () => {
+  const unplanned = () => { const r = reply(); delete (r.requirement as { planDigest?: string }).planDigest; return r; };
+  it('mintMandate refuses a requirement with no plan digest, and signs nothing', async () => {
+    let signed = 0;
+    await expect(mintMandate(unplanned() as never, async () => { signed++; return '0x'; })).rejects.toThrow(/not bound to a checked plan/);
+    expect(signed).toBe(0);
+  });
+  it('the batch helper refuses it too, before anything is built', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    await expect(mintApprovedMandate(unplanned() as never, async () => '0x', { token: 't' }, [])).rejects.toThrow(/not bound to a checked plan/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('the one-prompt batch is decoded and held to the displayed approvals before signing (audit P6-2 review)', () => {
+  const SIB = `0x${'5e'.repeat(32)}` as const;
+  const OTHER = `0x${'66'.repeat(32)}` as const;
+  const run = async (built: (digests: `0x${string}`[]) => Record<string, unknown>) => {
+    let signed = 0;
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const b = JSON.parse(init.body as string) as Record<string, unknown>;
+      return new Response(JSON.stringify(b.userOp ? { ok: true } : { ok: true, ...built(b.digests as `0x${string}`[]) }));
+    });
+    const out = await mintApprovedMandate(reply({ alsoApprove: [{ purpose: 'the invitation grant', digest: SIB }] }) as never, async () => { signed++; return `0x${'cd'.repeat(65)}`; }, { token: 't' }, [SIB]).then(() => 'ok', (e: Error) => e.message);
+    return { out, signed };
+  };
+  it('an undisplayed extra approval in the operation is refused, nothing signed', async () => {
+    const r = await run((d) => batchFor([...d, OTHER]));
+    expect(r.out).toMatch(/nothing was signed/);
+    expect(r.signed).toBe(0);
+  });
+  it('a different approval in place of a displayed one is refused', async () => {
+    const r = await run((d) => batchFor([d[0]!, OTHER]));
+    expect(r.out).toMatch(/nothing was signed/);
+    expect(r.signed).toBe(0);
+  });
+  it('a hash that is not the operation\'s own is refused', async () => {
+    const r = await run((d) => ({ ...batchFor(d), userOpHash: batchFor([d[0]!, OTHER]).userOpHash }));
+    expect(r.out).toMatch(/nothing was signed/);
+    expect(r.signed).toBe(0);
+  });
+  it('an operation from another sender is refused', async () => {
+    const r = await run((d) => { const b = batchFor(d); return { ...b, userOp: { ...b.userOp, sender: HARNESS } }; });
+    expect(r.signed).toBe(0);
+  });
+  it('a call that sends value is refused', async () => {
+    const r = await run((d) => batchFor(d, (calls) => calls.map((c, i) => (i === 0 ? { ...c, value: 1n } : c))));
+    expect(r.signed).toBe(0);
   });
 });

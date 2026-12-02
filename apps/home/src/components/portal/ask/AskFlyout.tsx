@@ -433,7 +433,10 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
     if (p?.reply.kind === 'authority_required') {
       setThread((t) => [...t, { role: 'you', text: `🎙 ${text}` }]);
       const yn = yesNo(text);
-      if (yn === 'yes') void grant(p.reply as never, p.state);
+      // A spoken "approve" approves what was SPOKEN and is on the card: the mandate and each sibling the agent asked to
+      // approve with it (the pending speech below names them). The same lines are handed back, so a batch with siblings
+      // goes through by voice exactly as by the button (audit 2026-12-02 P6-2 review).
+      if (yn === 'yes') void grant(p.reply as never, p.state, spokenSiblings(p.reply as never));
       else if (yn === 'no') { setPending(null); voice.speak('Okay — not granted.'); }
       else voice.speak('Say approve to grant it for this request, or no to cancel.', () => listenRef.current());
       return;
@@ -554,7 +557,8 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
     const key = `${pending.reply.kind}:${pending.reply.runRef}:${pending.reply.kind === 'prompt' ? pending.reply.prompt.prompt : ''}`;
     if (spokenPending.current === key) return;
     spokenPending.current = key;
-    const text = pending.reply.spoken ?? '';
+    const siblings = pending.reply.kind === 'authority_required' ? siblingWords(pending.reply) : '';
+    const text = [pending.reply.spoken ?? '', siblings].filter(Boolean).join(' ');
     const again = listenAfter(pending.reply);
     voice.speak(text, () => { if (again && voice.enabled && pendingRef.current) listenRef.current(); }, { append: true });
   }, [pending, voice.enabled]);
@@ -1343,6 +1347,19 @@ function ReplyView({ reply, realm, addressee, onNext }: { reply: AskReply; realm
 
 /** The grant. Plain words first, the machine-readable underneath — a person should be able to refuse this
  *  for a reason. */
+/** The sibling digests a spoken approval approves — the lines the card renders and the speech names. Unreadable siblings
+ *  yield none, and the mint then refuses the batch (it carries siblings nobody was shown). */
+function spokenSiblings(reply: Extract<AskReply, { kind: 'authority_required' }>): `0x${string}`[] {
+  try { return alsoApprovedLines(reply).map((a) => a.digest); } catch { return []; }
+}
+/** What the voice says about the siblings, so "approve" is said to something heard. */
+function siblingWords(reply: Extract<AskReply, { kind: 'authority_required' }>): string {
+  try {
+    const also = alsoApprovedLines(reply);
+    return also.length ? `The same signature also approves: ${also.map((a) => a.purpose).join('; ')}.` : '';
+  } catch { return ''; }
+}
+
 function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest, chosen }: {
   reply: Extract<AskReply, { kind: 'authority_required' }>; busy: string | null;
   /** `shown` = the co-approved digests this card rendered; the mint refuses any it was not handed (audit P6-2). */
