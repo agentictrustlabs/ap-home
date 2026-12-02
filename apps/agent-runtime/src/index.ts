@@ -3889,9 +3889,12 @@ app.post('/harness/assess', async (c) => {
 // alarm through the deployment's own ask route (the same gates as every ask; the variant is the steward's to send).
 // `GET /harness/experiments/:id?session=&addressee=` is its progress and, when done, its scores; `…/:id/cancel` stops it.
 // Only the agent's steward may start, read or cancel one — the same claim the variant knob requires. ─────────────────
-const experimentStub = (env: Env, planId: string) => env.EXPERIMENTS!.get(env.EXPERIMENTS!.idFromName(planId));
-async function experimentOp(env: Env, planId: string, op: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
-  const res = await experimentStub(env, planId).fetch(new Request('https://experiment-do/', { method: 'POST', headers: internalHeaders(env, { 'content-type': 'application/json' }), body: JSON.stringify(op) }));
+/** One object per (agent, plan) — never one per plan id across the estate (audit P3c-3): oversight of one agent never
+ *  reaches another agent's job, and the object refuses an operation for an agent other than the job's own. */
+export const experimentObjectName = (addressee: string, planId: string): string => `${addressee.toLowerCase()}:${planId}`;
+const experimentStub = (env: Env, addressee: string, planId: string) => env.EXPERIMENTS!.get(env.EXPERIMENTS!.idFromName(experimentObjectName(addressee, planId)));
+async function experimentOp(env: Env, addressee: string, planId: string, op: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const res = await experimentStub(env, addressee, planId).fetch(new Request('https://experiment-do/', { method: 'POST', headers: internalHeaders(env, { 'content-type': 'application/json' }), body: JSON.stringify({ ...op, addressee: addressee.toLowerCase() }) }));
   return { status: res.status, body: (await res.json().catch(() => ({ ok: false, error: `the experiment object answered ${res.status}` }))) as Record<string, unknown> };
 }
 async function experimentGate(c: { env: Env; req: { json(): Promise<unknown>; query(k: string): string | undefined } }, body: { session?: unknown; addressee?: unknown }): Promise<{ ok: true; sa: Address; addressee: Address } | { ok: false; status: number; body: Record<string, unknown> }> {
@@ -3918,20 +3921,20 @@ app.post('/harness/experiments', async (c) => {
     asker: String(gate.sa).toLowerCase(), addressee: gate.addressee, session: body['session'] as string, origin: new URL(c.req.url).origin, submittedAt: new Date().toISOString(),
     ...(Array.isArray(body['allowedProviders']) ? { allowedProviders: (body['allowedProviders'] as unknown[]).map((p) => String(p)) } : {}),
   };
-  const r = await experimentOp(c.env, job.planId, { op: 'start', job, window });
+  const r = await experimentOp(c.env, gate.addressee, job.planId, { op: 'start', job, window });
   return c.json(r.body, r.status as 200);
 });
 app.get('/harness/experiments/:id', async (c) => {
   const gate = await experimentGate(c, { session: c.req.query('session') ?? '', addressee: c.req.query('addressee') ?? '' });
   if (!gate.ok) return c.json(gate.body, gate.status as 400);
-  const r = await experimentOp(c.env, c.req.param('id'), { op: c.req.query('record') === '1' ? 'record' : 'status' });
+  const r = await experimentOp(c.env, gate.addressee, c.req.param('id'), { op: c.req.query('record') === '1' ? 'record' : 'status' });
   return c.json(r.body, r.status as 200);
 });
 app.post('/harness/experiments/:id/cancel', async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   const gate = await experimentGate(c, body ?? {});
   if (!gate.ok) return c.json(gate.body, gate.status as 400);
-  const r = await experimentOp(c.env, c.req.param('id'), { op: 'cancel' });
+  const r = await experimentOp(c.env, gate.addressee, c.req.param('id'), { op: 'cancel' });
   return c.json(r.body, r.status as 200);
 });
 

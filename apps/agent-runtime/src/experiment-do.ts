@@ -49,8 +49,14 @@ export class ExperimentDO {
 
   async fetch(request: Request): Promise<Response> {
     if (!isInternalCall(request, this.env)) return Response.json({ ok: false, error: 'internal only' }, { status: 403 });
-    const body = (await request.json().catch(() => null)) as Op | null;
+    const body = (await request.json().catch(() => null)) as (Op & { addressee?: string }) | null;
     if (!body?.op) return Response.json({ ok: false, error: 'op required' }, { status: 400 });
+    // The agent the router authorized; the stored job must be that agent's (audit P3c-3).
+    const asked = String(body.addressee ?? '').toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(asked)) return Response.json({ ok: false, error: 'the authorized agent is required' }, { status: 400 });
+    const stored = await this.state.storage.get<ExperimentJobV1>(KEY.job);
+    if (stored && String(stored.addressee).toLowerCase() !== asked) return Response.json({ ok: false, error: 'this experiment is another agent\'s' }, { status: 403 });
+    if (body.op === 'start' && String(body.job.addressee).toLowerCase() !== asked) return Response.json({ ok: false, error: 'the job names another agent' }, { status: 403 });
     if (body.op === 'start') return this.start(body.job, body.window ?? null);
     if (body.op === 'status') return Response.json({ ok: true, progress: await this.progress() });
     if (body.op === 'record') { const rec = await this.state.storage.get<ExperimentRecordV1>(KEY.record); return rec ? Response.json({ ok: true, record: rec }) : Response.json({ ok: false, error: 'not finished' }, { status: 409 }); }
