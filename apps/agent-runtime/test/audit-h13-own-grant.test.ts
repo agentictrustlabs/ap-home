@@ -2,8 +2,7 @@
 // wire and name, so a grant a stranger signed (the A2A gate admits any delegator) is refused before the relay runs.
 // The archetype handler's twin is in archetype-skill.test.ts ("REFUSES a grant this host did not sign").
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { ownGrantRefusal } from '../src/a2a-task-do.js';
+import { ownGrantRefusal, ownGrantByDefault, ACCEPTS_OTHER_DELEGATORS } from '../src/a2a-task-do.js';
 
 const ORG = '0x1111111111111111111111111111111111111111';
 const STRANGER = '0x5757575757575757575757575757575757575757';
@@ -13,12 +12,19 @@ describe('the relay pair runs only under this organization\'s own grant (audit H
     expect(ownGrantRefusal(STRANGER, ORG, 'archetype.relay')).toEqual({ state: 'failed', error: 'archetype.relay grant must be signed by this agent (delegator mismatch)' });
     expect(ownGrantRefusal(ORG.toUpperCase().replace('0X', '0x'), ORG, 'archetype.relay')).toBeNull();
   });
-  it('both relay handlers apply the belt before the relay', () => {
-    const src = readFileSync(new URL('../src/a2a-task-do.ts', import.meta.url), 'utf8');
-    for (const skill of ['archetype.relay', 'archetype.relayResult']) {
-      const at = src.indexOf(`skill: '${skill}',`);
-      const handler = src.slice(at, src.indexOf('emitArtifact', at));
-      expect(handler, skill).toMatch(new RegExp(`ownGrantRefusal\\(ctx\\.principal, agentSA, '${skill.replace('.', '\\.')}'\\)[\\s\\S]*handleArchetypeRelay`));
+  it('a handler not named as accepting other delegators — the relay pair, or one registered tomorrow — never runs under a stranger\'s grant (audit H-13 review)', async () => {
+    let ran = 0;
+    const handler = (skill: string) => ({ skill, handle: async () => { ran++; return { state: 'completed' as const }; } });
+    const wrapped = ownGrantByDefault([handler('archetype.relay'), handler('archetype.relayResult'), handler('some.new.skill'), handler('messaging.deliver')] as never, ORG);
+    const ctx = (principal: string) => ({ principal }) as never;
+    for (const h of wrapped.slice(0, 3)) {
+      expect(await h.handle(ctx(STRANGER))).toEqual({ state: 'failed', error: `${h.skill} grant must be signed by this agent (delegator mismatch)` });
     }
+    expect(ran).toBe(0);
+    for (const h of wrapped.slice(0, 3)) expect(await h.handle(ctx(ORG))).toEqual({ state: 'completed' });
+    // The named option: a delivery takes the sender's own grant.
+    expect(ACCEPTS_OTHER_DELEGATORS.has('messaging.deliver')).toBe(true);
+    expect(await wrapped[3]!.handle(ctx(STRANGER))).toEqual({ state: 'completed' });
+    expect(ran).toBe(4);
   });
 });

@@ -18,7 +18,7 @@ import { putRecord } from './run-records.js';
 import { createPublicClient, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { chainFor, chainIdOf } from './chain';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
-import { makeLibraryGrantedReadSkill } from './library-tools.js';
+import { makeLibraryGrantedReadSkill, LIBRARY_GRANTED_READ } from './library-tools.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { vaultServerId } from './vault-server-id.js';
 import { checkSessionWireShape } from '@agenticprimitives/a2a';
@@ -118,6 +118,35 @@ export function ownGrantRefusal(principal: string, agentSA: string, skill: strin
   return principal.toLowerCase() === agentSA.toLowerCase() ? null : { state: 'failed', error: `${skill} grant must be signed by this agent (delegator mismatch)` };
 }
 
+/**
+ * THE SKILLS THAT TAKE ANOTHER DELEGATOR'S GRANT, named (spec 448 §0: "this agent's own grants only" is the default;
+ * accepting another delegator's grant is the named option). Each one's handler carries its own authority below the gate:
+ * a delivery is admitted by the recipient's own wire; an application, like mail, carries no write authority; a content
+ * request reads the requester's own records under its own grant; the consult answers under the member's consultability
+ * grant; a granted Library read re-decides its grant whole; `echo` and `orchestrate` are declared public in words.
+ * Every other handler — including one registered tomorrow — runs only under this agent's own grant (audit H-13).
+ */
+export const ACCEPTS_OTHER_DELEGATORS: ReadonlySet<string> = new Set([
+  'echo', 'orchestrate', A2A_CONTENT_INTENTS.accessRequest, A2A_CONTENT_INTENTS.skillPublishRequest, CONSULT_SKILL_ID,
+  'org.apply', 'messaging.deliver', 'interactions.respond', 'interactions.deliverCredential', LIBRARY_GRANTED_READ,
+]);
+
+/** Every handler not named in ACCEPTS_OTHER_DELEGATORS refuses a grant this agent did not sign, before it runs. */
+export function ownGrantByDefault(handlers: SkillHandler[], agentSA: string, accepts: ReadonlySet<string> = ACCEPTS_OTHER_DELEGATORS): SkillHandler[] {
+  return handlers.map((h) => (accepts.has(h.skill) ? h : { ...h, handle: async (ctx) => ownGrantRefusal(ctx.principal, agentSA, h.skill) ?? h.handle(ctx) }));
+}
+
+/**
+ * WHAT A TOPIC REPLY MAY QUOTE FROM THE ORGANIZATION'S RECORDS (audit P3c-7). A mention's words steer which record the
+ * gather reads, and the reply is posted to the topic's audience — every member, none of whom holds the organization's
+ * own records. So the reply reads only records every member is already granted (the organization's profile, spec 322
+ * W3). Anything wider needs a per-topic list the organization approves, which this runtime does not hold yet.
+ */
+export const DISCUSSION_DISCLOSABLE_RECORDS: ReadonlySet<string> = new Set(['org.profile']);
+export function discussionRecordReader<R extends { ok: boolean; error?: string }>(read: (recordType: string) => Promise<R>): (recordType: string) => Promise<R | { ok: false; error: string }> {
+  return (recordType) => (DISCUSSION_DISCLOSABLE_RECORDS.has(recordType) ? read(recordType) : Promise.resolve({ ok: false as const, error: `${recordType} is not disclosed in a topic reply — its audience does not read it` }));
+}
+
 /** echo — the live proof-of-life skill: deposit the input as an artifact in the agent's vault. The
  *  full lifecycle (authorize → submitted → working → completed → poll) runs over real infra.
  *  PUBLIC BY DEFINITION (audit H-13): any admitted caller under its OWN grant; it reads nothing of this agent's and
@@ -139,13 +168,41 @@ function contentRecordType(uri: string, principal: Address): string {
   // strip the `vault:` prefix — get/set_vault_record take the bare recordType (demo-mcp re-adds it).
   return toVaultRecordResource(ref, principal).replace(/^vault:/, '');
 }
+/** A task's MCP call, naming the principal the A2A gate verified (`ctx.principal`, the root of the admitted grant chain). */
+export type McpCallWithCaller = Parameters<McpClient['callTool']>[0] & { caller?: string };
+
+const A2A_MCP_TOOLS = new Set(['get_profile', 'get_pii', 'get_org_sensitive', 'get_vault_record', 'set_vault_record', 'list_vault_record']);
+
+/**
+ * MCP seam (ADR-0044 / ADR-0041) — the `orchestrate` and content skills compose MCP tools through this, ALWAYS under the
+ * task's delegation and for the VERIFIED caller the handler names (audit CR-3, spec 448 rule 2): the vault-token mint
+ * exercises a grant only for the caller that issued it, so a call that names none is refused here, before anything is
+ * signed. Fail-closed: an unexposed tool, no delegation, no caller, or a tool-level error throws.
+ */
+export function a2aMcpSeam(env: Env, call: typeof callMcpToolWithProof): McpClient {
+  return {
+    callTool: async (input) => {
+      const { tool, toolArgs, delegation, caller } = input as McpCallWithCaller;
+      if (!A2A_MCP_TOOLS.has(tool)) throw new Error(`mcp tool not exposed by this agent: ${tool}`);
+      if (!delegation) throw new Error(`orchestrated MCP call requires a task delegation (tool ${tool})`);
+      if (!caller || !/^0x[0-9a-fA-F]{40}$/.test(caller)) throw new Error(`orchestrated MCP call names no verified caller (tool ${tool})`);
+      const wire = { ...delegation, salt: delegation.salt.toString() } as unknown as IncomingDelegation;
+      // `caller` is the verified-caller argument of `callMcpToolWithProof` (audit CR-3, the vault area's change).
+      const resp = await call({ env, toolName: tool as Parameters<typeof callMcpToolWithProof>[0]['toolName'], delegation: wire, toolArgs, caller: caller as Address } as Parameters<typeof callMcpToolWithProof>[0]);
+      const j = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!resp.ok || (j && j.ok === false)) throw new Error(`mcp ${tool} failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
+      return j;
+    },
+  };
+}
+
 function makeContentSkills(): SkillHandler[] {
   return [
     {
       skill: A2A_CONTENT_INTENTS.accessRequest,
       handle: async (ctx) => {
         const uri = (ctx.input as { resource?: string } | null)?.resource ?? '';
-        const record = await ctx.mcp.callTool({ tool: 'get_vault_record', toolArgs: { recordType: contentRecordType(uri, ctx.principal) }, delegation: ctx.delegation });
+        const record = await ctx.mcp.callTool({ tool: 'get_vault_record', toolArgs: { recordType: contentRecordType(uri, ctx.principal) }, delegation: ctx.delegation, caller: ctx.principal } as McpCallWithCaller);
         return { state: 'completed', artifactIds: [await ctx.emitArtifact({ artifactKind: 'content.record', body: record })] };
       },
     },
@@ -153,7 +210,7 @@ function makeContentSkills(): SkillHandler[] {
       skill: A2A_CONTENT_INTENTS.skillPublishRequest,
       handle: async (ctx) => {
         const input = (ctx.input as { resource?: string; release?: unknown } | null) ?? {};
-        await ctx.mcp.callTool({ tool: 'set_vault_record', toolArgs: { recordType: contentRecordType(input.resource ?? '', ctx.principal), record: input.release ?? null }, delegation: ctx.delegation });
+        await ctx.mcp.callTool({ tool: 'set_vault_record', toolArgs: { recordType: contentRecordType(input.resource ?? '', ctx.principal), record: input.release ?? null }, delegation: ctx.delegation, caller: ctx.principal } as McpCallWithCaller);
         return { state: 'completed', artifactIds: [await ctx.emitArtifact({ artifactKind: 'skill.release', body: input.release ?? null })] };
       },
     },
@@ -371,7 +428,7 @@ function makeOrchestrateSkill(env: Env, agentSA: Address): SkillHandler {
         goal,
         principal: ctx.principal,
         // The invoker IS the authority boundary: every composed MCP call rides the TASK's delegation.
-        invoke: async (toolId, toolArgs) => ctx.mcp.callTool({ tool: toolId, toolArgs, delegation: ctx.delegation }),
+        invoke: async (toolId, toolArgs) => ctx.mcp.callTool({ tool: toolId, toolArgs, delegation: ctx.delegation, caller: ctx.principal } as McpCallWithCaller),
       });
 
       // skill-provenance/v1 — tag the artifact with the verifiable SKILL.md that
@@ -687,29 +744,17 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     //    own namespace. No DO signing key needed — the delegation is pre-signed (SR-8).
     //  • without one → the agent's private DO-storage store (its own artifacts), keyed by owner.
     const env = this.env;
-    const toWire = (d: Delegation): IncomingDelegation => ({ ...d, salt: d.salt.toString() } as unknown as IncomingDelegation);
     const vault: VaultClient = {
       write: async ({ owner, recordType, data, delegation }) => {
-        if (delegation) {
-          const resp = await callMcpToolWithProof({ env, toolName: 'set_vault_record', delegation: toWire(delegation), toolArgs: { recordType, data } });
-          if (!resp.ok) throw new Error(`a2a vault write via delegation failed (HTTP ${resp.status})`);
-          return { owner, recordType };
-        }
+        // No delegated write here (audit CR-3, spec 448 rule 2): this port carries no verified caller, and nothing calls it
+        // with a delegation (the a2a package writes the agent's own message bodies). A delegated vault write is a handler's
+        // `ctx.mcp.callTool`, which names the gate-verified principal.
+        if (delegation) throw new Error('a2a vault write via a delegation is not offered — use the task\'s MCP seam, which names its verified caller');
         await this.state.storage.put(`vault:${owner.toLowerCase()}:${recordType}`, data);
         return { owner, recordType };
       },
       read: async (ref, opts) => {
-        if (opts?.delegation) {
-          const resp = await callMcpToolWithProof({ env, toolName: 'get_vault_record', delegation: toWire(opts.delegation), toolArgs: { recordType: ref.recordType } });
-          const j = (await resp.json().catch(() => null)) as { ok?: boolean; data?: unknown; error?: unknown } | null;
-          // ADR-0013 — a soft failure (non-2xx from a rate-limited verify/decrypt, or `{ok:false}`) MUST throw,
-          // never masquerade as an empty record (the "saw it, then it went away" bug). `null` is an answer only
-          // for a genuine absent record (`data===null`); mirrors the `mcp` seam below + interactions-do read.
-          if (!resp.ok || (j && j.ok === false)) {
-            throw new Error(`a2a vault read via delegation failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
-          }
-          return j?.data ?? null;
-        }
+        if (opts?.delegation) throw new Error('a2a vault read via a delegation is not offered — use the task\'s MCP seam, which names its verified caller');
         return (await this.state.storage.get(`vault:${ref.owner.toLowerCase()}:${ref.recordType}`)) ?? null;
       },
     };
@@ -735,25 +780,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     // the task's delegation (passed by the handler, symmetric with the vault seam). The delegation is the
     // authority; the planner only chose WHICH tool. Fail-closed: a tool call without a delegation, an
     // unauthorized grant, or a tool-level error throws → the loop observes the failure.
-    const ALLOWED_MCP_TOOLS = new Set(['get_profile', 'get_pii', 'get_org_sensitive', 'get_vault_record', 'set_vault_record', 'list_vault_record']);
-    type DelegatedToolName = Parameters<typeof callMcpToolWithProof>[0]['toolName'];
-    const mcp: McpClient = {
-      callTool: async ({ tool, toolArgs, delegation }) => {
-        if (!ALLOWED_MCP_TOOLS.has(tool)) throw new Error(`mcp tool not exposed by this agent: ${tool}`);
-        if (!delegation) throw new Error(`orchestrated MCP call requires a task delegation (tool ${tool})`);
-        const resp = await callMcpToolWithProof({
-          env,
-          toolName: tool as DelegatedToolName,
-          delegation: toWire(delegation),
-          toolArgs,
-        });
-        const j = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
-        if (!resp.ok || (j && j.ok === false)) {
-          throw new Error(`mcp ${tool} failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
-        }
-        return j;
-      },
-    };
+    const mcp: McpClient = a2aMcpSeam(env, callMcpToolWithProof);
 
     this.agent = createA2aAgent({
       agentSA, chainId, delegationManager: dm,
@@ -792,7 +819,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // that has no gate — it never runs it unpaid — and resumes a parked payment once via `settlePayment` →
       // `PaymentGate.verifySettlement`. Pricing an archetype therefore needs a gate wired here first.
       resolveHandler: resolveArchetypeMethod(this.env, agentSA),
-      checks, handlers: [echo,
+      checks, handlers: ownGrantByDefault([echo,
         // THE RELAY, registered inline because it needs `this` — the dispatch and collect it
         // composes are the same methods the step loop uses, so a relayed call and an endeavor-driven
         // one take exactly one path.
@@ -847,7 +874,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
           if (!resp.ok || !out.ok) throw new Error(out.error ?? `application append failed (${resp.status})`);
         }),
         ...makeMessagingSkills(agentSA, (recipient, envelope, body, admitted) => this.admitInbound(recipient, envelope, body, admitted)),
-      ], vault, mcp, hashBody, budget,
+      ], agentSA), vault, mcp, hashBody, budget,
       // spec 303 W3 — mint verification receipts at the message/send +
       // resubmit terminals; the accept receipt rides the send result so the
       // SENDER retains it, and rows persist to D1 (migration 0002).
@@ -1127,10 +1154,10 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         // through the read-only coordination grant (recordType OPAQUE — the org's playbook names
         // the domain records, never this platform). Non-throwing: a scope-denied / unenabled read
         // maps to { ok:false } so the gather sub-turn degrades gracefully to no reference data.
-        readOrgRecord: (recordType: string) =>
+        readOrgRecord: discussionRecordReader((recordType: string) =>
           call('internal.coordination.vaultRead', { recordType })
             .then((r) => ({ ok: r.ok === true, data: (r as { data?: unknown }).data, error: (r as { error?: string }).error, needsEnable: (r as { needsEnable?: boolean }).needsEnable }))
-            .catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })),
+            .catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))),
         post: async (bodyText: string, contextRefs?: unknown[]) => (await call('internal.channels.post', {
           channelId: p.channelId, bodyText, ...(contextRefs?.length ? { contextRefs } : {}),
         })) as { messageId?: string },

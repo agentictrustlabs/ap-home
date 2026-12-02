@@ -254,6 +254,13 @@ export function mcpConnectorInvoker(deps: McpToolDeps, presented: { wire?: { del
     }
     const parsed = parseMcpToolId(toolId);
     if (!parsed) throw new Error(`${toolId} is not a connector capability`);
+    // THE PLAN WAS ADMITTED UNDER THE ADDRESSEE'S DECLARATION (audit CR-4 review). The tool, its kind (read or act) and
+    // whether it needs a mandate were compiled from the addressee's own connector records (`mcpConnectorTools`). A call
+    // executes against that same holder or not at all — another holder's record of the same server may declare the same
+    // tool an act, and a step admitted as a read must never reach an act.
+    if (!addressee || holder.toLowerCase() !== addressee.toLowerCase()) {
+      throw new Error(`${toolId} was offered from ${addressee ?? 'nobody'}'s connector; it runs on that connector only — ask that agent for ${holder}'s`);
+    }
     const rec = records.find((r) => r.id === parsed.connectorId);
     const tool = rec?.tools.find((t) => t.name === parsed.tool);
     if (!rec || !tool) return { refused: `no connector offers ${toolId} for ${holder} — it was removed or never attached`, holder };

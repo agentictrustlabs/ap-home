@@ -86,7 +86,7 @@ import { MEMBER_CONSULT_TOOL, consultAskOf } from './member-consult.js';
 import { ENGAGEMENT_PROBE_TOOL } from './engagement-probe.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { relationshipCredentialDigest, termsDigestOf, type RelationshipCredentialBodyV1 } from '@agenticprimitives/agent-relationships';
-import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround } from '@agenticprimitives/orchestration';
+import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf } from '@agenticprimitives/orchestration';
 import { holdModeOf, stepsUnderHold } from './skeleton-hold.js';
 import { chainProceedModeOf, stepsUnderChainProceed } from './chain-proceed.js';
 import { recentParties, conversationForPrompt, preferredChoice as pickPreferred, CONFIRMATION_RECORD, standingFor, declareInstruction, forgetInstruction, instructionContextOf, STANDING_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1 } from '@agenticprimitives/context';
@@ -1516,10 +1516,17 @@ export function suppliedApprovalsPort(
   /** Does `approver` hold `role` over `party`, on evidence the chain confirms? The only role a policy here names is
    *  `steward` (`stewardshipOver`). Absent ⇒ no role-named obligation can be discharged (audit H-9). */
   holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>,
+  /** The approval policy the authority party DECLARED (spec 448 §0). `null` or unbound ⇒ no declared policy: a verified
+   *  steward of the party discharges, the requester included. `{ secondSteward: true }` ⇒ a steward other than the
+   *  requester. A read that throws refuses — an unreadable policy is not "no policy". */
+  declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>,
 ): ApprovalPort {
   const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   return {
     async request(req) {
+      // Rule 6: an approval is evaluated or it is not an approval — nothing to evaluate discharges nothing.
+      if (!req.obligations.length) return { status: 'refused', reason: 'no obligation was presented to judge — nothing is discharged' };
+      if (!validator) return { status: 'refused', reason: 'approvals cannot be judged: no signature validator is configured' };
       const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: req.stepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
       const leaf = (presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string } | undefined;
       const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
@@ -1547,30 +1554,41 @@ export function suppliedApprovalsPort(
       // not her decision.
       const parentWire = parentRef ? (presentedAll ?? []).find((p) => p.ref.toLowerCase() === parentRef.toLowerCase())?.wire as { delegator?: string; caveats?: Array<{ enforcer: string; terms: string; args?: string }> } | undefined : undefined;
       const standingOwners = new Set([person, req.step.capability.authority, req.step.capability.resource].filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase()));
-      const standingByHer = !!parentWire && typeof parentWire.delegator === 'string' && standingOwners.has(parentWire.delegator.toLowerCase())
+      const standingDelegator = typeof parentWire?.delegator === 'string' ? parentWire.delegator.toLowerCase() : '';
+      const standingByHer = !!parentWire && !!standingDelegator && standingOwners.has(standingDelegator)
         && (() => { try { return isStandingWire(parentWire, harnessEnforcers(env).digestBinding); } catch { return false; } })();
-      // WHO MAY APPROVE (audit H-9). The obligation names agents, or a ROLE over the step's authority party. A role is
-      // evaluated: the approver must hold it on chain-confirmed evidence, and must not be the requester (the asker, or
-      // the delegator of the mandate under judgement) — a second party is a second person. The one explicit exception
-      // is a step whose authority party IS the asker (her own mail, her own payment): she is that party's only steward,
-      // and her own signature is recorded as `approval:self`. An obligation naming neither agents nor a known role, or a
-      // deployment with no signature validator, discharges nothing.
+      // WHO MAY APPROVE (audit H-9, spec 448 §0). The obligation names agents, or a ROLE over the step's authority party.
+      // A role is evaluated on chain-confirmed evidence. With NO declared policy, a verified steward of the party
+      // discharges it — the steward who asked included (a one-steward organization completes its own acts). Where the
+      // party DECLARED a second-steward policy, the approver must be a steward other than the requester (the asker, or
+      // the delegator of the mandate under judgement). A step whose authority party IS the signer (her own mail, the
+      // organization's own signature) is that party's approval. A key holding no role, an unknown role, an unreadable
+      // policy, or a deployment with no signature validator discharges nothing.
       const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
       const requesters = new Set([person, (leaf as { delegator?: string } | undefined)?.delegator].filter((x): x is string => typeof x === 'string' && x.length > 0).map((x) => x.toLowerCase()));
       const selfParty = !!person && party === person.toLowerCase();
+      let policy: { secondSteward: boolean } | null = null;
+      if (declaredPolicy && /^0x[0-9a-f]{40}$/.test(party) && !selfParty) {
+        try { policy = await declaredPolicy(party); } catch (e) { return { status: 'refused', reason: `the approval policy of ${party} could not be read (${(e as Error).message}) — not discharged` }; }
+      }
+      const secondSteward = policy?.secondSteward === true;
+      const qualifiesFor = (allowed: string[]) => async (approver: string): Promise<'self' | 'role' | 'named' | null> => {
+        const a = approver.toLowerCase();
+        if (allowed.length) return allowed.includes(a) ? 'named' : null;
+        if (!/^0x[0-9a-f]{40}$/.test(party)) return null;
+        if (a === party) return secondSteward ? null : 'self';
+        if (secondSteward && requesters.has(a)) return null;
+        return holdsRole && (await holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
+      };
       for (const ob of req.obligations) {
-        if (ob.kind === 'second-party-approval' && standingByHer && parentRef) { records.push(`approval:standing:${parentRef.toLowerCase()}`); continue; }
         const allowed = (ob.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
         const role = (ob.dischargeableBy as { role?: string }).role;
         if (!allowed.length && role !== 'steward') return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) names ${role ? `the role "${role}", which this agent cannot evaluate` : 'no approver and no role'} — not discharged` };
-        if (!validator) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) cannot be judged: no signature validator is configured` };
-        const qualifies = async (approver: string): Promise<'self' | 'role' | 'named' | null> => {
-          const a = approver.toLowerCase();
-          if (allowed.length) return allowed.includes(a) ? 'named' : null;
-          if (selfParty && a === party) return 'self';
-          if (requesters.has(a) || a === party || !/^0x[0-9a-f]{40}$/.test(party)) return null;
-          return holdsRole && (await holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
-        };
+        const qualifies = qualifiesFor(allowed);
+        // Spec 397 act-as-me: a standing wire stands in for its signer's approval — exactly when its signer would
+        // qualify to sign the approval itself.
+        const resource = String(req.step.capability.resource ?? '').toLowerCase();
+        if (ob.kind === 'second-party-approval' && standingByHer && parentRef && ((!secondSteward && !allowed.length && standingDelegator === resource) || (await qualifies(standingDelegator)))) { records.push(`approval:standing:${parentRef.toLowerCase()}`); continue; }
         const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()));
         let discharged = false;
         let sawInvalid = false;
@@ -1592,8 +1610,10 @@ export function suppliedApprovalsPort(
             kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
             prompt: selfParty || allowed.length
               ? `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`
-              : `This needs a steward of ${party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`,
-            digest: want, signer: allowed[0] ?? (selfParty ? person ?? '' : ''),
+              : secondSteward
+                ? `This needs a steward of ${party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`
+                : `This needs a steward of ${party} to approve it. Sign as its steward to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
+            digest: want, signer: allowed[0] ?? (selfParty || !secondSteward ? person ?? '' : ''),
             payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id },
           },
         };
@@ -2197,7 +2217,7 @@ export function householdRecordInvoker(deps: HarnessDeps, person: Address | unde
     const label = String(args.label ?? '').trim() || (await deps.nameOf?.(member).catch(() => null)) || '';
     // A household member is a private-tier resolution source ("pay my daughter"): written on her own turn only, and read
     // back when anything untrusted was read first (audit P4-4), as every other self-acting write.
-    requirePersonsTurn({ ctx, toolId, what: `record ${label || member} in your household` });
+    requirePersonsTurn({ ctx, toolId, what: `record ${label || member} in your household`, ...(String(args.label ?? '').trim() ? { saidWords: String(args.label).trim() } : {}) });
     const out = await deps.recordHouseholdMember(person.toLowerCase(), {
       member,
       ...(label ? { label } : {}),
@@ -2318,7 +2338,7 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
     }
     // Her contact details are where her notices are mailed: changed on her own turn only, read back when the value is not
     // in her own words or anything untrusted was read first (audit P4-4).
-    requirePersonsTurn({ ctx, toolId, what: `change your profile (${Object.keys(fields).join(', ')})`, ...(fields.email ? { saidWords: fields.email } : {}) });
+    requirePersonsTurn({ ctx, toolId, what: `change your profile (${Object.keys(fields).join(', ')})`, saidWords: Object.values(fields).filter((v): v is string => typeof v === 'string' && v.length > 0) });
     const out = await deps.mergeProfile(person.toLowerCase(), fields);
     if (!out.ok) throw new Error(out.error ?? 'the profile could not be written');
     return {
@@ -2493,6 +2513,13 @@ export async function authorityPartyFor(
   return /^0x[0-9a-f]{40}$/.test(party) ? party as Address : null;
 }
 
+/** An unattended run refuses every tool that declares outbound, except the organization consulting its own members (see
+ *  the run's invoke). Null ⇒ not refused here. (Audit H-5 review, spec 448 rule 5.) */
+export function unattendedOutboundRefusal(unattended: boolean, tool: Pick<ToolSpec, 'outbound'> | undefined, toolId: string): { refused: string } | null {
+  if (!unattended || !tool?.outbound || toolId === 'organization.member.consult') return null;
+  return { refused: `${toolId} sends to another party and is not available to an unattended run — a person asks that` };
+}
+
 /** The invoker: informational tools go to the existing MCP path; the payment tool redeems on chain; the
  *  team tool builds a genesis the connected user signs. */
 /** The locally handled tools whose arguments leave for a destination the model names: the web read (a URL), the web
@@ -2502,10 +2529,13 @@ export const UNATTENDED_REFUSED = (toolId: string): boolean =>
 
 export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInput: MandatePresentation | MandatePresentation[] | null, mcpInvoke: ToolInvoker, person?: Address, session?: string, surface?: AskScopeV1, addressee?: Address, playbook?: { capabilityIds: Set<string>; tools?: Record<string, DefinitionToolV1> } | null, unattended?: boolean): ToolInvoker {
   const presentedAll: MandatePresentation[] = presentedInput == null ? [] : Array.isArray(presentedInput) ? presentedInput : [presentedInput];
-  // Non-payment invokers redeem the single mandate the turn presented (unchanged). The PAYMENT invoker
-  // redeems the one whose caveat names the step's payee — the same selection the verifier used, so what
-  // is redeemed is exactly what was judged.
-  const presented: MandatePresentation | null = presentedAll[0] ?? null;
+  // THE KEY THAT WAS JUDGED IS THE KEY THAT REDEEMS (audit CR-4 review): each step's invoker redeems the presentation the
+  // verifier selected for it — `selectByPayee` over the keyring, the loop's `selectPresentation` (a key whose
+  // allowedMethods name another capability is skipped; a payment takes the one naming its payee) — never simply the
+  // first key of the turn.
+  const baseEnforcers = (() => { try { return enforcersFromEnv(env as Record<string, string | undefined>); } catch { return null; } })();
+  const presentedFor = (toolId: string, args: Record<string, unknown>): MandatePresentation | null =>
+    presentedAll.length > 1 ? selectByPayee({ capability: { id: toolId }, args }, presentedAll, baseEnforcers?.payment, baseEnforcers?.allowedMethods) : (presentedAll[0] ?? null);
   // ONE RUN, ONE ANSWER about the caller's stewardship of a Library: every Library step asks (a paged read is many steps),
   // and each derivation is the caller's links plus chain reads. Held for THIS run only — never across requests, so a
   // revoked wire is seen by the next ask — and a derivation that failed is not kept (the step fails closed, the next asks again).
@@ -2529,6 +2559,9 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     // Spec 401 §10 — a step named before a capability was renamed (a run parked as `person.contact.invite`) runs as
     // the capability it now is, under its current argument names.
     if (canonicalCapabilityId(toolId) !== toolId) { args = canonicalArgs(toolId, args); toolId = canonicalCapabilityId(toolId); }
+    const presented = presentedFor(toolId, args);
+    // The runtime's explicit flag rides the context into every self-acting write's guard (`requirePersonsTurn`).
+    if (unattended) ctx = { ...ctx, unattended: true } as typeof ctx;
     // With no person present, the run's words may be a third party's (a mail, a message, a webhook) and no gate reads
     // them as such; a tool that sends its arguments to a destination the model chose (a URL, a search engine, an
     // external MCP server) is a channel out, and refuses here as every MCP-backed tool already does (audit H-5 / P4-1).
@@ -3586,6 +3619,22 @@ export function plannerDoctrineOf(instructions: string): { text: string; chars: 
   const at = instructions.indexOf(ACT_SECTIONS_HEADING);
   const text = at >= 0 ? instructions.slice(0, at).trimEnd() : instructions;
   return { text, chars: text.length, of: instructions.length };
+}
+
+/**
+ * THE CHILD MANDATE OF A HAND-OFF (spec 376; spec 448 rule 4). The specialist runs exactly `childPlan`, and its verifier
+ * binds the child to the digest of the plan it receives — so the child carries THAT digest, never the parent's (a
+ * copied parent binding names a plan the specialist never runs, and the child is refused `plan-mismatch` there). The
+ * window narrows to ten minutes inside the parent's; intent, type, actions and locations are the parent's.
+ */
+export async function handoffChildRequirement(parentReq: MandateRequirementV1, childPlan: Plan, now: number): Promise<MandateRequirementV1> {
+  const { planDigest: _parentPlan, ...rest } = parentReq;
+  return {
+    ...rest,
+    validAfter: Math.max(parentReq.validAfter ?? 0, now - 60),
+    validUntil: Math.min(parentReq.validUntil, now + 600),
+    planDigest: await planDigestOf(childPlan),
+  };
 }
 
 /**
@@ -6456,6 +6505,12 @@ step is then handed to that agent under authority the person grants; leave it ou
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
       const tool = tools.find((t) => t.id === toolId);
+      // AN UNATTENDED RUN SENDS NOTHING OUT (audit H-5 review, spec 448 rule 5). No person is present to confirm, and its
+      // words may be a third party's from the first step (a mail, a message, a webhook, a peer's reply on a thread):
+      // every tool that declares it sends its arguments to another party is refused here, whatever executes it. The one
+      // exception is the organization asking its own members as itself (`organization.member.consult`), which the
+      // consult invoker holds to the organization's own word and each member's opt-in.
+      { const refusal = unattendedOutboundRefusal(input.unattended === true, tool, toolId); if (refusal) return refusal; }
       // Spec 376 — A HAND-OFF. The step names an executor that is not this harness: the step runs THERE,
       // under a child mandate attenuated from the mandate this run presented. Minted here by this
       // harness's own Smart Agent (the parent's delegate), bound to the sub-intent, sent with the step;
@@ -6482,12 +6537,8 @@ step is then handed to that agent under authority the person grants; leave it ou
         // chain. The specialist's run is admitted against the parent's intent, verbatim.
         const stepWords = `${tool ? toolWordsFor(tool) : toolId}: ${Object.entries(args).map(([k, v]) => `${k} ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ')}`;
         const subIntent = { goal: input.intent.goal, ...(input.intent.context ? { context: input.intent.context as Record<string, unknown> } : {}) };
-        const now = Math.floor(Date.now() / 1000);
-        const requirement: MandateRequirementV1 = {
-          ...parentReq,
-          validAfter: Math.max(parentReq.validAfter ?? 0, now - 60),
-          validUntil: Math.min(parentReq.validUntil, now + 600),
-        };
+        const childPlan: Plan = { steps: [{ toolId, args, id: 's0' }] };
+        const requirement = await handoffChildRequirement(parentReq, childPlan, Math.floor(Date.now() / 1000));
         let saltH = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) saltH = (saltH << 8n) | BigInt(b);
         const derived = deriveMandate({ parent, parentRequirement: parentReq, requirement, grantee: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address, enforcers: enforcersH as never, chainId, delegationManager: dm, salt: saltH });
         if (!derived.ok) throw new Error(`the child mandate could not be derived: ${derived.reason}`);
@@ -6501,7 +6552,7 @@ step is then handed to that agent under authority the person grants; leave it ou
         // with the step, re-keyed to the one step the specialist runs: an approval given for the person's
         // mandate is inherited by the child derived from it (the executor's port judges it over the parent).
         const carried = inputsFor(ctx.supplied, stepRefH).map((x) => ({ ...x, stepRef: 's0' }));
-        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: { steps: [{ toolId, args, id: 's0' }] }, presented: [wireOf(child), wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
+        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: childPlan, presented: [wireOf(child), wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
         const exName = answer.via.name ?? (await deps.nameOf?.(executor).catch(() => null)) ?? executor;
         if (answer.via.runRef) handedOff.set(stepRefH, { agent: executor, runRef: answer.via.runRef, childRef });
         const viaH = { ...answer.via, agent: executor, observedVia: 'handoff' as const, childRef };

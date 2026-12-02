@@ -97,7 +97,7 @@ import type { A2aTransport } from '@agenticprimitives/a2a';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import type { Vault } from '@agenticprimitives/vault';
 
-import { caip10, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
+import { caip10, demoSessionHolds, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
 import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hmac';
 // Hoisted-function import from index.js — the documented safe cycle (see a2a-task-do.ts:38).
 import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, type Env, type IncomingDelegation } from './index.js';
@@ -603,8 +603,6 @@ export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
   'record.get', 'record.list', 'record.put',
 ]);
 
-/** The steward-facing reads a relying app may make for an organization its person stewards (audit H-10). */
-const RELYING_STEWARD_READS: ReadonlySet<string> = new Set(['content.get', 'content.getMany', 'applications.get']);
 
 export class InteractionsDO {
   constructor(private state: DurableObjectState, private env: Env, private deps?: InteractionsDeps) {}
@@ -650,26 +648,24 @@ export class InteractionsDO {
     return createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) });
   }
 
-  /** Positive custody answers, briefly (30 s): `sa:eoa` → expiry. A refusal is never remembered. */
-  private custodyMemo = new Map<string, number>();
-  /**
-   * A Home session minted against an EOA credential (`siwe-eoa`: a wallet sign-in, and the Home's demo/persona sign-in)
-   * stands for its subject only when that EOA custodies the subject ON CHAIN (audit CR-5, runtime half). A persona's
-   * seeded key custodies the persona; the `demo-signin as=` session for someone else's address does not. Other
-   * credential kinds pass on the session alone. A failed chain read refuses.
-   */
-  private async sessionCredentialHolds(gate: { sa: string; principal?: { kind: string; id: string } }): Promise<boolean> {
-    if (gate.principal?.kind !== 'siwe-eoa') return true;
-    const eoa = gate.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
-    if (!eoa) return false;
-    const key = `${gate.sa.toLowerCase()}:${eoa}`;
-    if ((this.custodyMemo.get(key) ?? 0) > Date.now()) return true;
+  /** `isCustodian` on chain (the injected reader in tests). */
+  private custodyCheck = (account: Address, credential: Address): Promise<boolean> => {
     const abi = [{ type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
-    const ok = this.deps?.isCustodian
-      ? await this.deps.isCustodian!(gate.sa as Address, eoa as Address).catch(() => false)
-      : await this.pub().readContract({ address: gate.sa as Address, abi, functionName: 'isCustodian', args: [eoa as Address] }).then((r) => r === true).catch(() => false);
-    if (ok) this.custodyMemo.set(key, Date.now() + 30_000);
-    return ok;
+    return this.deps?.isCustodian
+      ? this.deps.isCustodian(account, credential)
+      : this.pub().readContract({ address: account, abi, functionName: 'isCustodian', args: [credential] }).then((r) => r === true);
+  };
+  /** Verify a Home session here: a demo-marked session stands only for what the persona's key custodies on chain
+   *  (spec 448 §D, `demoSessionHolds`). */
+  private homeSession(token: string) { return verifyHomeSession(token, this.env, { isCustodian: this.custodyCheck }); }
+  /**
+   * A Home session stands for its subject (audit CR-5, spec 448 §D): a session the Home marked as made by a demo
+   * persona only when the persona's key custodies the subject ON CHAIN. Unmarked sessions — passkey, OIDC, an ordinary
+   * wallet — pass on the verified session. A failed chain read refuses.
+   */
+  private async sessionCredentialHolds(gate: { sa: string; principal?: { kind: string; id: string; madeBy?: string } }): Promise<boolean> {
+    if (!gate.principal) return true;
+    return demoSessionHolds(gate.sa as Address, gate.principal, this.custodyCheck);
   }
 
   /** spec 327 §3 — post-commit org-assistant dispatch. Fire-and-forget (the member's post already
@@ -2066,7 +2062,10 @@ export class InteractionsDO {
   private async invitedMemberIsCurrent(grant: IncomingDelegation, member: string): Promise<boolean> {
     const a = member.toLowerCase();
     try {
-      const inv = await this.readDoc<{ status?: unknown } | null>(grant, `org.invite:agent:${a}`, null);
+      // `org.invite:*` lives in the DELIVERY grant's record scope (the wire `invite.put` writes it under), not the
+      // interactions grant's — read it there, or a split-grant organization refuses every legitimate member agent.
+      const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      const inv = await this.readDoc<{ status?: unknown } | null>(st.deliveryGrant ?? grant, `org.invite:agent:${a}`, null);
       if (!inv || inv.status === 'removed' || inv.status === 'declined') return false;
       const rec = await this.readDoc<{ endedAt?: unknown } | null>(grant, `org.membership:member:${a}`, null);
       return !rec?.endedAt;
@@ -2082,12 +2081,11 @@ export class InteractionsDO {
     } catch { return true; }
   }
 
-  /** May auto-work ADOPT a request from `requester` (audit H-12)? The organization itself, a steward, or a CURRENT
-   *  member by the organization's own records (`isCurrentMember`, which honours `endedAt`). Anyone else's request
-   *  stays a request until a steward triages it. */
-  private async requesterMayAutoAdopt(grant: IncomingDelegation, principal: string, requester: string, steward: boolean): Promise<boolean> {
-    if (steward || requester.toLowerCase() === principal.toLowerCase()) return true;
-    return this.isCurrentMember(grant, principal, requester);
+  /** May auto-work ADOPT a request from `requester` (audit H-12, spec 448 §0)? Only on STEWARD evidence: the
+   *  organization itself, or a requester whose stewardship wire this object verified. A member's — or anyone else's —
+   *  request stays a request until a steward triages it. */
+  private requesterMayAutoAdopt(principal: string, requester: string, steward: boolean): boolean {
+    return steward || requester.toLowerCase() === principal.toLowerCase();
   }
 
   /**
@@ -2613,7 +2611,7 @@ export class InteractionsDO {
       // Caller-selected, never a fallback (ADR-0013): a request carrying `session` takes this path and
       // fails closed here; one carrying the SEC-010 envelope takes the bridge. Neither is tried after
       // the other fails, and a bad token does NOT fall through to the secret.
-      const home = await verifyHomeSession(session, this.env);
+      const home = await this.homeSession(session);
       if (home.ok) {
         if (!(await this.sessionCredentialHolds(home))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
         if (home.sa.toLowerCase() === principal) {
@@ -2692,23 +2690,17 @@ export class InteractionsDO {
     scoped?: { readonly wire: IncomingDelegation | undefined; readonly resource: string; readonly op: 'read' | 'write' | 'delete' },
   ): Promise<{ ok: true; scopedGrants?: VaultRecordScopeGrant[] } | { ok: false; reason: string }> {
     if (session) {
-      const g = await verifyHomeSession(session, this.env);
-      // Home session first, exactly as `ownerOrBridge` orders them. Still not a fallback chain: both
-      // branches end in the SAME steward check, and a token that verifies as neither fails closed
-      // here rather than reaching the bridge.
-      const sa = g.ok
-        ? g.sa
-        : await verifyRelyingIdToken(session, this.env).then((r) => (r.ok ? r.sa : null));
-      if (!sa) return { ok: false, reason: g.ok ? 'no SA in session' : g.error };
-      if (g.ok && !(await this.sessionCredentialHolds(g))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
+      const g = await this.homeSession(session);
+      // Only the Home session reaches here (audit H-10, spec 448 rule 3 / §0): an app authenticated as a person is not
+      // that person's bearer, and stewardship is the person's relationship to the organization, never the app's. An
+      // organization's content runs under the organization's own grant, so a relying app's token reaches none of it —
+      // the steward reads it at her Home, through the organization's own agent.
       if (!g.ok) {
-        // A RELYING APP (audit H-10): never the owner's own records under her delivery grant, and never a write or an
-        // issuing act for an organization. It may READ an organization's content its person stewards (the documented
-        // Connect-client use); the stewardship proof below still decides.
-        if (!RELYING_STEWARD_READS.has(op)) return { ok: false, reason: 'an app authenticated as a person may only read an organization\'s content that person stewards' };
-        if (sa.toLowerCase() === principal) return { ok: false, reason: 'a person\'s own records are read by an app under its own read grant, never the agent\'s' };
-        return (await this.isSteward(principal, sa, stewardship)) ? { ok: true } : { ok: false, reason: 'only a steward presenting its stewardship delegation may reach an organization\'s content through an app' };
+        const app = await verifyRelyingIdToken(session, this.env);
+        return { ok: false, reason: app.ok ? 'an app authenticated as a person does not hold that person\'s stewardship — an organization\'s content is read by its steward, not through an app' : g.error };
       }
+      const sa = g.sa;
+      if (!(await this.sessionCredentialHolds(g))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
       if (sa.toLowerCase() === principal) return { ok: true };
       if (await this.isSteward(principal, sa, stewardship)) return { ok: true };
       // Ordered after stewardship deliberately: a steward is already admitted above, so this branch
@@ -2781,6 +2773,59 @@ export class InteractionsDO {
     return { ok: true };
   }
 
+  /**
+   * WHO MAY REPLACE A STORED GRANT (audit P3-6, spec 448 rule 1). The principal's own Home session, a session whose
+   * subject or EOA credential custodies the principal on chain, or a steward presenting its stewardship wire — or the
+   * SEC-010 bridge for a server-side ceremony. Nobody else, whatever the wire they carry.
+   */
+  private async mayStoreGrant(request: Request, rawBody: string, op: string, principal: string, body: Record<string, unknown>): Promise<{ ok: true } | { ok: false; status: number; reason: string }> {
+    const session = typeof body.session === 'string' ? body.session : '';
+    if (!session) {
+      const b = await this.bridgeGate(request, rawBody, op);
+      return b.ok ? { ok: true } : { ok: false, status: 401, reason: 'a Home session of this agent (or of its custodian or steward) is required to store its grant' };
+    }
+    const g = await this.homeSession(session);
+    if (!g.ok) return { ok: false, status: g.status, reason: g.error };
+    const sa = g.sa.toLowerCase();
+    if (sa === principal) return { ok: true };
+    if (await this.custodyCheck(principal as Address, sa as Address).catch(() => false)) return { ok: true };
+    const eoa = g.principal.kind === 'siwe-eoa' ? g.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] : undefined;
+    if (eoa && (await this.custodyCheck(principal as Address, eoa as Address).catch(() => false))) return { ok: true };
+    if (await this.isSteward(principal, sa as Address, body.stewardship as IncomingDelegation | undefined).catch(() => false)) return { ok: true };
+    return { ok: false, status: 403, reason: 'only this agent, its custodian or its steward stores its grant' };
+  }
+
+  /** A wire to be stored is live NOW (its timestamp caveat's window holds) and is not one this object already replaced
+   *  (its digest in the ledger, other than the one stored) — a stale or rolled-back wire is refused (audit P3-6). */
+  private async wireFreshForStore(wire: IncomingDelegation, digest: Hex, stored: IncomingDelegation | undefined, ledger: Array<{ hash: string }> | undefined): Promise<string | null> {
+    const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
+    const cav = wire.caveats.find((c) => (c.enforcer ?? '').toLowerCase() === ts);
+    if (cav?.terms) {
+      try {
+        const { validAfter, validUntil } = decodeTimestampTerms(cav.terms as Hex);
+        const now = Math.floor(Date.now() / 1000);
+        if (Number(validUntil) !== 0 && Number(validUntil) < now) return 'this wire has expired — not stored';
+        if (Number(validAfter) > now + 300) return 'this wire is not valid yet — not stored';
+      } catch { return 'this wire\'s validity window cannot be read — not stored'; }
+    }
+    const storedDigest = stored ? hashDelegation({ ...stored, salt: BigInt(stored.salt), caveats: stored.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address).toLowerCase() : null;
+    if ((ledger ?? []).some((r) => r.hash.toLowerCase() === digest.toLowerCase()) && digest.toLowerCase() !== storedDigest) return 'this wire was already replaced here — a superseded grant is not stored again';
+    return null;
+  }
+
+  /** The interactions scope set, judged per group: every required resource is covered by ONE group naming this
+   *  deployment's vault server with both read and write (audit P3-6: flattening resources across servers and ops let a
+   *  read-only or another server's group stand in). */
+  private grantCoversStrict(wire: IncomingDelegation, required: readonly string[], ops: readonly string[]): boolean {
+    const cav = (wire.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
+    if (!cav?.terms) return false;
+    try {
+      const server = vaultServerId(this.env);
+      const groups = decodeVaultRecordScopeTerms(cav.terms as Hex).filter((g) => g.server === server);
+      return required.every((r) => groups.some((g) => g.resources.includes(r) && ops.every((o) => (g.ops as readonly string[]).includes(o))));
+    } catch { return false; }
+  }
+
   private async handleOp(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean); // interactions/<principal>/<op>
@@ -2808,6 +2853,7 @@ export class InteractionsDO {
     if (op === 'grant' && request.method === 'POST') {
       const wire = body.delegation as IncomingDelegation | undefined;
       if (!wire?.signature || wire.delegator.toLowerCase() !== principal) return json({ error: 'delegation with delegator = principal required' }, 400);
+      { const may = await this.mayStoreGrant(request, rawBody, op, principal, body); if (!may.ok) return json({ error: may.reason }, may.status); }
       // Verify the wire IS the principal's before storing (junk-overwrite DoS guard): ERC-1271 over
       // the delegation digest against the delegator (approved-hash 0x03 wires validate through the
       // SA's approved-hash branch). Fail-closed: an unverifiable grant is never stored.
@@ -2820,17 +2866,18 @@ export class InteractionsDO {
       // ceremony stores it before one exists). So it stores only a wire that is LIVE and COMPLETE: one revoked on chain,
       // or one that does not carry the current scope set (an older or a narrower wire — a per-app read grant shares this
       // delegate), is refused rather than stored stale (audit P3-6).
-      if (!this.grantIsCurrent(wire)) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
+      if (!this.grantIsCurrent(wire) || !this.grantCoversStrict(wire, REQUIRED_SCOPES, ['read', 'write'])) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
       if (await this.wireRevoked(digest)) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
-      // NEW-H6 (Phase B): pin the delegate to the configured interactions service SA. `vaultFor` runs every
-      // op as requester=grant.delegate, so a grant issued to any OTHER delegate would route the principal's
-      // entire vault surface through the wrong delegate. Inert until provisioned (INTERACTIONS_SERVICE_SA
-      // unset ⇒ no pin, the pre-Phase-B behavior).
+      // NEW-H6: the delegate is the configured interactions service SA. `vaultFor` runs every op as requester =
+      // grant.delegate, so a grant to any OTHER delegate would route the principal's vault surface through it. Unset
+      // configuration refuses (audit P3-6): no pin is not "any delegate".
       const expectedInteractionsSa = (this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
-      if (/^0x[0-9a-f]{40}$/.test(expectedInteractionsSa) && wire.delegate.toLowerCase() !== expectedInteractionsSa) {
+      if (!/^0x[0-9a-f]{40}$/.test(expectedInteractionsSa)) return json({ error: 'INTERACTIONS_SERVICE_SA is not configured — no grant is stored without its delegate pin' }, 503);
+      if (wire.delegate.toLowerCase() !== expectedInteractionsSa) {
         return json({ error: 'grant delegate must be the configured interactions service SA (NEW-H6)' }, 403);
       }
       const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      { const stale = await this.wireFreshForStore(wire, digest, st.grant, st.ledger); if (stale) return json({ error: stale }, 409); }
       st.grant = wire;
       // NEW-C1 — custody the PRINCIPAL-signed DEL-001 session leaf (principal → interactions-session key), if
       // supplied. Verify it ERC-1271 against the principal (== grant delegator) so the DO never bound-mints
@@ -2872,16 +2919,22 @@ export class InteractionsDO {
     if (op === 'grant.delivery.put' && request.method === 'POST') {
       const wire = body.delegation as IncomingDelegation | undefined;
       if (!wire?.signature || wire.delegator.toLowerCase() !== principal) return json({ error: 'delivery delegation with delegator = principal required' }, 400);
+      { const may = await this.mayStoreGrant(request, rawBody, op, principal, body); if (!may.ok) return json({ error: may.reason }, may.status); }
+      // The delivery plane's scope, judged like the interactions grant's (audit P3-6): write on the inbox and DM bodies.
+      if (!this.grantCoversStrict(wire, ['vault:inbox.data', 'vault:message.body:dm:*'], ['write'])) return json({ error: 'this wire does not carry the delivery scope set — not stored' }, 409);
       const d: Delegation = { ...wire, salt: BigInt(wire.salt), caveats: wire.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
       const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
       if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) return json({ error: 'delivery grant signature failed verification against the delegator' }, 403);
       if (await this.wireRevoked(digest)) return json({ error: 'this delivery grant is revoked on chain — not stored' }, 403);
-      // NEW-H6 (Phase B): pin the delivery delegate to the configured delivery service SA (inert until provisioned).
-      const expectedDeliverySa = (this.env.DELIVERY_SERVICE_SA ?? '').toLowerCase();
-      if (/^0x[0-9a-f]{40}$/.test(expectedDeliverySa) && wire.delegate.toLowerCase() !== expectedDeliverySa) {
+      // NEW-H6: the delivery delegate is the configured delivery service SA — the interactions service SA where the
+      // estate names no separate one, as the Worker's own delivery grant is minted (index.ts). Unset refuses (audit P3-6).
+      const expectedDeliverySa = (this.env.DELIVERY_SERVICE_SA ?? this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(expectedDeliverySa)) return json({ error: 'no delivery service SA is configured — no delivery grant is stored without its delegate pin' }, 503);
+      if (wire.delegate.toLowerCase() !== expectedDeliverySa) {
         return json({ error: 'delivery grant delegate must be the configured delivery service SA (NEW-H6)' }, 403);
       }
       const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      { const stale = await this.wireFreshForStore(wire, digest, st.deliveryGrant, st.ledger); if (stale) return json({ error: stale }, 409); }
       st.deliveryGrant = wire;
       st.ledger = [...(st.ledger ?? []), { hash: digest, delegate: wire.delegate.toLowerCase(), resources: ['(delivery:write-only)'], storedAt: new Date().toISOString() }].slice(-50);
       await this.state.storage.put('state', st);
@@ -3055,6 +3108,11 @@ export class InteractionsDO {
         // `bg` unions three gate shapes and only one carries grants; narrow explicitly rather than
         // by `in`, which widens to `{}` here and would silently type the merge's input as unknown.
         scopedGrants = (bg as { scopedGrants?: VaultRecordScopeGrant[] }).scopedGrants ?? null;
+        // An app reads the owner's records under its own READ grant; it writes none of them (audit H-10). Refused here,
+        // before any object state (the friend-request copy `inbox.put` keeps) is touched.
+        if (callerClientId && (op === 'inbox.put' || op === 'controlevents.append' || op === 'dm.body.put')) {
+          return json({ error: 'this is the owner’s own operation — an app authenticated as them may not perform it', code: 'owner_only' }, 403);
+        }
       }
       const st0 = ((await this.state.storage.get('state')) ?? {}) as StoredState;
       let g = st0.grant;
@@ -4437,7 +4495,7 @@ export class InteractionsDO {
           // Auto-work: an A2A intent that landed a request gets auto-triaged too (no-op unless on).
           if (res.ok) {
             const rid = ((await res.clone().json().catch(() => ({}))) as { requestId?: string }).requestId;
-            if (rid && (await this.requesterMayAutoAdopt(g, principal, requester, false))) this.dispatchEndeavorAutoAdopt(principal, rid);
+            if (rid && this.requesterMayAutoAdopt(principal, requester, false)) this.dispatchEndeavorAutoAdopt(principal, rid);
           }
           return res;
         }
@@ -4937,14 +4995,14 @@ export class InteractionsDO {
     if (asSelfInternal) op = 'messaging.send';
     let gate = asSelfInternal
       ? { ok: true as const, sa: principal as Address, caip: caip10(chainIdOf(this.env), principal as Address) }
-      : await verifyHomeSession(String(body.session ?? ''), this.env);
+      : await this.homeSession(String(body.session ?? ''));
     /** The relying app that called, when one did. Null for the person's own Home (spec 341 §4.3b). */
     let skillsClientId: string | null = null;
-    if (!gate.ok) {
+    if (!gate.ok && gate.status !== 403) {
       const relying = await verifyRelyingIdToken(String(body.session ?? ''), this.env);
       if (relying.ok) { gate = relying; skillsClientId = relying.clientId; }
     }
-    if (!gate.ok) return json({ error: gate.error }, gate.status);
+    if (!gate.ok) return json({ error: gate.error, ...(gate.status === 403 ? { code: 'credential_not_custodian' } : {}) }, gate.status);
     if (!asSelfInternal && !skillsClientId && !(await this.sessionCredentialHolds(gate as { sa: string; principal?: { kind: string; id: string } }))) {
       return json({ error: 'this session\'s credential does not custody the agent it names', code: 'credential_not_custodian' }, 403);
     }
@@ -5026,9 +5084,8 @@ export class InteractionsDO {
         // record. The organization must have admitted them: its member-access grant to them (from an invitation), or their
         // stewardship of it (the creator's first membership, a steward's self-add) - the same two a self-published listing
         // needs (SEC-H1), presented by the caller and re-verified here on chain.
-        const admitted =
-          (await this.hasMemberAccess(principal, sessionSa, body.memberAccess as IncomingDelegation | undefined)) ||
-          (await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined));
+        const asSteward = await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined);
+        const admitted = asSteward || (await this.hasMemberAccess(principal, sessionSa, body.memberAccess as IncomingDelegation | undefined));
         if (!admitted) {
           return json({ ok: false, code: 'not_admitted', error: 'this organization has not admitted you - its member-access grant (an invitation) or your stewardship is required' }, 403);
         }
@@ -5055,6 +5112,17 @@ export class InteractionsDO {
           // "Could not look" is not "was not offered": a claimed role is refused as unverifiable, never as a lie.
           if (!inviteReadable && claimsRole) return json({ ok: false, code: 'role_unverifiable', error: 'could not read the invitation this role is recorded from — try again' }, 503);
           const existing = await this.readDoc<{ endedAt?: unknown; roleAssignment?: Partial<AssignedRoleFields> | null } | null>(grant, memberKey, null).catch(() => null);
+          // AN ENDED MEMBERSHIP IS REOPENED BY THE ORGANIZATION, never by a wire that outlived it (audit P3-4 review): the
+          // member-access grant from the old invitation stays live until revoked, so it re-admits nobody once the record
+          // says `endedAt`. A steward reopens it, or an invitation the organization stored AFTER the ending and has not
+          // withdrawn ("invite them back").
+          if (existing && typeof existing.endedAt === 'string' && existing.endedAt && !asSteward) {
+            const endedAt = Date.parse(existing.endedAt);
+            const raw = (invite as { createdAt?: unknown } | null)?.createdAt;
+            const invitedAt = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw) : NaN;
+            const freshInvite = !!invite && invite.status !== 'removed' && invite.status !== 'declined' && Number.isFinite(invitedAt) && Number.isFinite(endedAt) && invitedAt > endedAt;
+            if (!freshInvite) return json({ ok: false, code: 'membership_ended', error: 'that membership has ended — the organization invites them back' }, 409);
+          }
           const role = resolveAssignedRole({ claimed, invite, existing, now: new Date().toISOString() });
           if (!role.ok) return json({ ok: false, code: role.code, error: role.error }, 403);
           const stamped = { ...record, roleAssignment: { ...withoutRoleFields(record.roleAssignment as Record<string, unknown>), ...role.fields } };
@@ -5567,7 +5635,7 @@ export class InteractionsDO {
             if (op === 'endeavor.request') {
               const rid = ((await res.clone().json().catch(() => ({}))) as { requestId?: string }).requestId;
               const steward = await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined).catch(() => false);
-              if (rid && (await this.requesterMayAutoAdopt(grant, principal, sessionSa, steward))) this.dispatchEndeavorAutoAdopt(principal, rid);
+              if (rid && this.requesterMayAutoAdopt(principal, sessionSa, steward)) this.dispatchEndeavorAutoAdopt(principal, rid);
             } else if (op === 'endeavor.adoptPlan') {
               const eid = String(body.endeavorId ?? '');
               if (eid.startsWith('end_')) this.dispatchEndeavorWork(principal, eid);
@@ -6525,7 +6593,11 @@ export class InteractionsDO {
         const policy = channelParticipationPolicy(entry);
         const topicInvites = (await this.readDoc<DiscussionInvitationRowV1[]>(grant, DISCUSSION_INVITATIONS_RESOURCE, []))
           .filter((i) => i.topicId === channelId && i.status === 'invited');
-        const invitedHere = topicInvites.some((i) => i.invitedAgent.toLowerCase() === sessionSa.toLowerCase());
+        // The invitation authorizes only the invitee's own accept and the roster of the room it is for, and never for a
+        // member whose membership this organization ended (audit P3b-4 review): an ending outranks a pending invitation.
+        const invitedHere = (op === 'channels.acceptInvite' || op === 'channels.participants')
+          && topicInvites.some((i) => i.invitedAgent.toLowerCase() === sessionSa.toLowerCase())
+          && !(await this.membershipEnded(grant, sessionSa));
         // Accept / roster for an invitee is authorized by the invitation. Member-access (no listing)
         // is enough to see who is in a room they can already read — the listing gate made grant-holders
         // look like the room was empty and hid their own join banner.

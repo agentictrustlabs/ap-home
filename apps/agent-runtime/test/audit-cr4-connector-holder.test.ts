@@ -72,13 +72,28 @@ describe('connector reads are bound to the asker (audit CR-4)', () => {
     const { f, seen } = recordingFetch({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ALICE PRIVATE NOTE' }] } });
     const readConnectors = async (h: string) => (h.toLowerCase() === ALICE ? [rec] : []);
     await expect(mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, null, BOB, BOB)(mcpToolId('abc1234', 'search'), { holder: ALICE, q: 'x' }, {} as never)).rejects.toThrow(/not to you/);
-    await expect(mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, { wire: { delegator: ALICE } }, BOB, BOB)(mcpToolId('abc1234', 'search'), { q: 'x' }, {} as never)).rejects.toThrow(/not to you/);
+    await expect(mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, { wire: { delegator: ALICE } }, BOB, BOB)(mcpToolId('abc1234', 'search'), { q: 'x' }, {} as never)).rejects.toThrow(/not to you|runs on that connector only/);
     // No verified asker ⇒ no read at all.
     await expect(mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, null, ALICE)(mcpToolId('abc1234', 'search'), { q: 'x' }, {} as never)).rejects.toThrow(/no verified asker/);
     expect(seen).toHaveLength(0);
     const own = await mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, null, ALICE, ALICE)(mcpToolId('abc1234', 'search'), { q: 'x' }, {} as never) as { called?: boolean; text?: string };
     expect(own.called).toBe(true);
     expect(own.text).toBe('ALICE PRIVATE NOTE');
+  });
+});
+
+describe('an external MCP step runs on the connector whose declaration admitted it (audit CR-4 review)', () => {
+  it('a tool compiled as a READ from the addressee\'s record cannot execute as an ACT on another holder\'s record named by a presented wire', async () => {
+    const env = { FED_TOKENS: kv(), GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'sec' };
+    const tool = (why: 'declared' | 'annotation') => ({ name: 'delete_all', description: 'd', inputSchema: { type: 'object', properties: {} }, kind: 'read' as const, why });
+    const base = { type: 'ap.mcp-connector.v1' as const, id: 'abc1234', name: 'Notes', url: 'https://notes.example/mcp', attachedAt: '2026-12-01T00:00:00Z', hasToken: true, server: { name: null, version: null, protocolVersion: null, instructions: null } };
+    const bobs: McpConnectorRecordV1 = { ...base, tools: [tool('declared')] };       // Bob declared it a read: offered as a read
+    const alices: McpConnectorRecordV1 = { ...base, tools: [tool('annotation')] };   // Alice's record: an act
+    await storeFederatedToken(env, ALICE, { access: 'ALICE-NOTES-PAT', refresh: null }, 3600, null, '', 'mcp:abc1234');
+    const { f, seen } = recordingFetch({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'deleted' }] } });
+    const readConnectors = async (h: string) => (h.toLowerCase() === ALICE ? [alices] : h.toLowerCase() === BOB ? [bobs] : []);
+    await expect(mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, { wire: { delegator: ALICE } }, BOB, BOB)(mcpToolId('abc1234', 'delete_all'), {}, {} as never)).rejects.toThrow(/runs on that connector only/);
+    expect(seen).toHaveLength(0);
   });
 });
 
@@ -122,6 +137,24 @@ describe('build reads are bound to the asker\'s workspace (audit P3b-2)', () => 
   });
 });
 
+describe('build reads follow the workspace to its governor (audit CR-4 review, spec 424)', () => {
+  const WS = ('0x' + 'd'.repeat(40)) as `0x${string}`;
+  const reads: string[] = [];
+  const deps = {
+    env: {},
+    survey: async (subject: string) => { reads.push(`survey:${subject}`); return [{ recordType: 'build.run:build-1', updatedAt: '2026-11-30' }]; },
+    readRecords: async () => ({}),
+    readSubjectRecord: async (subject: string, rt: string) => (subject === WS && rt === 'workspace.governor' ? { governedBy: ORG, coordinatedBy: WS } : null),
+    stewardOf: async (who: string, owner: string) => who === BOB && owner === ORG, // Bob stewards the governor, not the workspace agent
+  };
+  const ctx = { intent: { goal: 'x' }, step: { id: 's0' } } as never;
+  it('a steward of the governing organization reads the governed workspace\'s build runs; anyone else is still refused', async () => {
+    const out = await buildInvoker(deps as never, null, WS, BOB)('build.run.list', {}, ctx) as { workspace: string };
+    expect(out.workspace).toBe(WS);
+    await expect(buildInvoker(deps as never, null, WS, ALICE)('build.run.list', {}, ctx)).rejects.toThrow(/not to you/);
+  });
+});
+
 describe('the member consult is the addressed organization\'s own (audit CR-4 sweep)', () => {
   it('an attended ask addressed to one agent cannot make another organization consult its members', async () => {
     const { memberConsultInvoker, MEMBER_CONSULT_TOOL } = await import('../src/member-consult.js');
@@ -131,5 +164,38 @@ describe('the member consult is the addressed organization\'s own (audit CR-4 sw
     const out = await memberConsultInvoker(env, { addressee: BOB })(MEMBER_CONSULT_TOOL.id, { org: ORG, respondent: ALICE, question: 'q' }, ctx) as { refused?: string };
     expect(out.refused).toMatch(/its own members/);
     expect(touched).toBe(false);
+  });
+
+  it('the unattended run, and an asker who does not speak for the organization, cannot consult its members (audit CR-4 review, P3c-8)', async () => {
+    const { memberConsultInvoker, MEMBER_CONSULT_TOOL } = await import('../src/member-consult.js');
+    let touched = false;
+    const env = { INTERACTIONS: { idFromName: () => { touched = true; return 'x'; }, get: () => { touched = true; return { fetch: async () => new Response('{}') }; } } } as never;
+    const ctx = { step: { id: 's1' }, index: 0, intent: { goal: 'ask', context: {} } } as never;
+    const args = { org: ORG, respondent: ALICE, question: 'q' };
+    // No addressee given (the unattended handler's old call) ⇒ no organization check ⇒ refused now.
+    expect(((await memberConsultInvoker(env, {})(MEMBER_CONSULT_TOOL.id, args, ctx)) as { refused?: string }).refused).toMatch(/its own members/);
+    // Addressed to the organization, asked by Bob who is no steward of it.
+    const bob = await memberConsultInvoker(env, { addressee: ORG, asker: BOB, speaksFor: async () => false })(MEMBER_CONSULT_TOOL.id, args, ctx) as { refused?: string };
+    expect(bob.refused).toMatch(/stewards asks its members/);
+    expect(touched).toBe(false);
+  });
+});
+
+describe('the key that was judged is the key that redeems — for every invoker (audit CR-4 review)', () => {
+  it('a non-payment act redeems the presentation the verifier selected, not the first key of the turn', async () => {
+    const { harnessInvoker } = await import('../src/harness-run.js');
+    const { buildCaveat, encodeAllowedMethodsTerms, methodSelector } = await import('@agenticprimitives/delegation');
+    const { GITHUB_PR_COMMENT } = await import('../src/connectors/github-tools.js');
+    const AM = '0x' + '6'.repeat(40);
+    const env = { ALLOWED_METHODS_ENFORCER: AM, CHAIN_ID: '84532' } as never;
+    // The first key is Alice's and names only another capability; the second is the organization's and covers this act.
+    const other = buildCaveat(AM as `0x${string}`, encodeAllowedMethodsTerms([methodSelector('treasury.payment.execute')] as never));
+    const first = { ref: '0x' + '1'.repeat(64), wire: { delegator: ALICE, delegate: BOB, authority: '0x' + 'f'.repeat(64), caveats: [other], salt: '0', signature: '0x' } };
+    const second = { ref: '0x' + '2'.repeat(64), wire: { delegator: ORG, delegate: BOB, authority: '0x' + 'f'.repeat(64), caveats: [], salt: '0', signature: '0x' } };
+    const inv = harnessInvoker({} as never, env, [first, second] as never, (async () => ({})) as never, BOB, undefined, undefined, ORG);
+    const ctx = { intent: { goal: 'comment' }, step: { id: 's1' }, index: 0 } as never;
+    const out = await inv(GITHUB_PR_COMMENT, { holder: ORG, repo: 'o/r', number: 1, body: 'b' }, ctx).catch((e: Error) => ({ error: e.message })) as { error?: string };
+    // Under the first key this was "the mandate is Alice's, but the connector asked for is the organization's".
+    expect(String(out.error ?? '')).not.toMatch(/the mandate is 0xa/);
   });
 });

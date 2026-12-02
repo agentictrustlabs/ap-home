@@ -33,11 +33,12 @@ beforeEach(() => {
 });
 afterEach(() => restore());
 
-/** The Home session `demo-signin` mints (demo-accounts.ts): principal = the persona's seeded EOA, sub = whoever `as` named. */
-async function homeSession(sub: string, kind = 'siwe-eoa', id = PERSONA_EOA) {
+/** The Home session `demo-signin` mints (demo-accounts.ts): principal = the persona's seeded EOA, marked `madeBy:
+ *  "demo-persona"` (spec 448 rule 3), sub = whoever `as` named. */
+async function homeSession(sub: string, kind = 'siwe-eoa', id = PERSONA_EOA, madeBy: string | null = 'demo-persona') {
   const now = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
-  const p = { iss: BROKER_ISS, aud: AUD, sub: caip(sub), iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind, id, assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: BROKER_ISS, aud: AUD, sub: caip(sub), iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind, id, assurance: 'onchain-confirmed', role: 'custody-grade', ...(madeBy ? { madeBy } : {}) } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }
@@ -52,11 +53,14 @@ describe('the own-records routes refuse a session whose credential does not cust
     expect(forged.ok).toBe(false);
     const own = await verifyOwnRecordsSession(await homeSession(PERSONA), env, isCustodian);
     expect(own.ok).toBe(true);
-    // A credential kind the persona path never mints passes on the session alone, as before.
-    const passkey = await verifyOwnRecordsSession(await homeSession(VICTIM, 'passkey', 'cred-1'), env, isCustodian);
+    // An unmarked session — a passkey, or an ordinary wallet's siwe-eoa — is not a demo session and passes on the
+    // session alone (spec 448 §D: the mark is read, never the credential kind).
+    const passkey = await verifyOwnRecordsSession(await homeSession(VICTIM, 'passkey', 'cred-1', null), env, isCustodian);
     expect(passkey.ok).toBe(true);
+    const walletSession = await verifyOwnRecordsSession(await homeSession(VICTIM, 'siwe-eoa', '0x' + '8'.repeat(40), null), env, isCustodian);
+    expect(walletSession.ok).toBe(true);
     // A failed chain read is no answer: refused.
-    const down = await verifyOwnRecordsSession(await homeSession(PERSONA), env, async () => { throw new Error('rpc down'); });
+    const down = await verifyOwnRecordsSession(await homeSession('0x' + '7'.repeat(40)), env, async () => { throw new Error('rpc down'); });
     expect(down.ok).toBe(false);
   });
 

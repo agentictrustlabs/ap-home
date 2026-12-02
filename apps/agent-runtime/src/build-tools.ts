@@ -12,6 +12,7 @@ import type { BuildArtifactRecordV1 } from '@agenticprimitives/harness';
 import { GITHUB_PR_OPEN } from './connectors/github-tools.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { connectorHolder, type HolderStanding } from './connectors/holder.js';
+import { governingSubjectOf } from '@agenticprimitives/context';
 import { intentDigest } from '@agenticprimitives/delegation';
 import { githubApi, githubTokenFor, parseRepo, readPullRequest, mergePullRequest, type GithubEnv } from './connectors/github.js';
 
@@ -112,7 +113,17 @@ async function archiveOf(env: BuildEnv, f: typeof fetch, token: string, reposito
 /** Whose workspace — `connectorHolder`: an act is the mandate's delegator's; a read is the asker's own workspace or one the
  *  asker stewards on chain-confirmed evidence (default: the addressee). Never an argument alone. */
 async function workspaceOf(deps: BuildToolDeps, toolId: string, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined, asker: string | undefined): Promise<`0x${string}`> {
-  return (await connectorHolder({ args, argName: 'workspace', act: BUILD_ACTS.has(toolId), mandate: presented, fallback: addressee, standing: { asker, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'workspace' })).address;
+  // Standing AT A WORKSPACE is standing at the organization that governs it (spec 344 / spec 424; `governingSubjectOf`):
+  // a steward of the governor stewards the workspace's work. A member's read of a governed workspace is by grant over its
+  // CONTENT families (spec 424 §2.1: content.*, discussions, coordination) — build runs and the workspace's forge
+  // connector are not among them, so membership alone reads no build.
+  const stewardOf = deps.stewardOf;
+  const throughGovernor = stewardOf ? async (who: string, owner: string): Promise<boolean> => {
+    if (await stewardOf(who, owner).catch(() => false)) return true;
+    const { governor } = await governingSubjectOf(deps.readSubjectRecord as never, owner as `0x${string}`).catch(() => ({ governor: null }));
+    return !!governor && (await stewardOf(who, governor).catch(() => false));
+  } : undefined;
+  return (await connectorHolder({ args, argName: 'workspace', act: BUILD_ACTS.has(toolId), mandate: presented, fallback: addressee, standing: { asker, ...(throughGovernor ? { stewardOf: throughGovernor } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'workspace' })).address;
 }
 
 interface ServiceArtifact { type: 'ap.build.artifact.v1'; runId: string; repository: string; base: string; task: string; files: Array<{ path: string; content: string }>; summary: string; evidence: { command: string; exitCode: number; ran: boolean; outputTail: string; durationMs: number }; model: { provider: string; model: string }; sandbox: { image: string; sdk: string; cloneMs: number; totalMs: number }; at: string; workItem?: string }
@@ -198,7 +209,7 @@ export function buildInvoker(deps: BuildToolDeps, presented: { wire?: { delegato
         if (!goal.includes(runId) || !goal.includes(commit.slice(0, 7))) throw new Error(`the promotion's ask must name the build run (${runId}) and the commit (${commit.slice(0, 7)}…) — the mandate is bound to that ask`);
         if (!pr.binding) return { refused: `pull request #${pr.number} carries no opening intent — it was not opened by a run; a promotion binds to the work as opened`, workspace, runId };
         const io = { api: githubApi(token, deps.fetch), repo };
-        const merged = await mergePullRequest(io, pr.number, pr.binding.intentDigest, { requireChecks: true });
+        const merged = await mergePullRequest(io, pr.number, pr.binding.intentDigest, { requireChecks: true, expectedHeadSha: head });
         const promotion: BuildPromotionRecordV1 = { type: 'ap.build-promotion.v1', runId, workspace, repository: rec.repository, commit: head, configDigest: rec.digest, environment: `branch:${rec.base}`, migration: 'none', pullRequest: pr.number, mergeSha: merged.sha ?? null, promotedUnder: intentDigest(ctx.intent), runRef: String((ctx as { runRef?: string }).runRef ?? ''), promotedAt: new Date().toISOString() };
         const wrote = deps.writeSubjectRecord ? await deps.writeSubjectRecord(workspace, `build.promotion:${runId}`, promotion).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) : { ok: false, error: 'no record writer' };
         return { promoted: true, workspace, runId, repository: rec.repository, pullRequest: pr.number, mergeSha: merged.sha ?? null, tuple: { commit: head, configDigest: rec.digest, environment: promotion.environment, migration: 'none' }, promotedUnder: promotion.promotedUnder, record: wrote.ok ? `build.promotion:${runId}` : null, ...(wrote.ok ? {} : { recordError: wrote.error }), answer: `Promoted build ${runId}: pull request #${pr.number} merged into ${rec.base} (${merged.sha?.slice(0, 12) ?? 'merge'}) under a mandate bound to commit ${head.slice(0, 12)}, config ${rec.digest.slice(0, 19)}…, environment branch:${rec.base}, no migration.${wrote.ok ? '' : ' The promotion record could not be written.'}` };

@@ -11,6 +11,8 @@ const MEMBER = '0x00000000000000000000000000000000000000aa';
 function fakeEnv(sent: unknown[], receipts: Array<{ member: string; receipt: WakeReceiptV1 }>): Env {
   return {
     A2A_INTERNAL_MARKER: 'marker-for-tests-0123456789abcdef',
+    // A URL host is woken only with its own secret, derived from this (audit P4-5).
+    AP_RUNTIME_WAKE_SECRET: 'wake-secret-for-tests',
     RUNTIME_WAKE: { send: async (m: unknown) => { sent.push(m); } },
     INTERACTIONS: {
       idFromName: (n: string) => n,

@@ -107,7 +107,11 @@ export async function deliverRuntimeWake(env: Env, wake: WakeMessageV1, fetchImp
       const stub = env.RUNTIME.get(env.RUNTIME.idFromName(wake.member));
       res = await stub.fetch(new Request('http://runtime/wake', init));
     } else {
-      res = await fetchImpl(`${wake.host.url}/wake`, init);
+      // A URL host is woken only with its own secret (audit P4-5 review): with none configured, nothing is sent — an
+      // unauthenticated wake is not a wake. The bearer never follows a redirect to another host.
+      if (!wakeSecret) throw new Error('AP_RUNTIME_WAKE_SECRET is not configured — a URL host is never woken without its own secret');
+      res = await fetchImpl(`${wake.host.url}/wake`, { ...init, redirect: 'manual' });
+      if (res.status >= 300 && res.status < 400) { error = `the host answered a redirect (${res.status}) — a wake is not followed elsewhere`; res = null; }
     }
   } catch (e) { error = e instanceof Error ? e.message : String(e); }
   const out = res ? await res.json().catch(() => ({})) as { turns?: WakeReceiptV1['turns']; error?: string } : {};

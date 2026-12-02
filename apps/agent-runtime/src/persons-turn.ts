@@ -23,13 +23,15 @@ export interface PersonsTurnInput {
   what: string;
   /** For a remembered fact: the words the write would keep; it runs without a read-back only when the person's own
    *  sentence contains them. Omit for writes whose arguments the person cannot have dictated (a removal by id). */
-  saidWords?: string;
+  saidWords?: string | readonly string[];
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /** Why this run is not a person's turn, or null. An unattended run names its trigger in the intent context. */
-export function unattendedReason(ctx: Pick<InvokeContext, 'intent'>): string | null {
+export function unattendedReason(ctx: Pick<InvokeContext, 'intent'> & { unattended?: boolean }): string | null {
+  // The runtime's own flag first (audit P4-4 review): a run made with no person present says so, however it was routed.
+  if (ctx.unattended === true) return 'no person is present on this run — a self-acting write happens only on your own turn';
   const c = (ctx.intent as { context?: Record<string, unknown> }).context ?? {};
   if (typeof c.trigger === 'string' && c.trigger) return 'a routine, a message, an event or a webhook fired this run — a self-acting write happens only on your own turn';
   if (c.message && typeof c.message === 'object') return 'this run was fired by a message on a thread — a self-acting write happens only on your own turn';
@@ -45,15 +47,15 @@ export function unattendedReason(ctx: Pick<InvokeContext, 'intent'>): string | n
 export function requirePersonsTurn(input: PersonsTurnInput): void {
   const { ctx, toolId } = input;
   const stepRef = ctx.step.id ?? `s${ctx.index}`;
-  const unattended = unattendedReason(ctx);
+  const unattended = unattendedReason(ctx as InvokeContext & { unattended?: boolean });
   if (unattended) throw new Error(`${input.what} was not kept: ${unattended}`);
   const supplied = dataFor(ctx.supplied, stepRef);
   const keep = String(supplied.keep ?? '').trim().toLowerCase();
   if (keep === 'yes') return;
   if (keep && keep !== 'yes') throw new Error(`${input.what} — not kept, as you said`);
   const goal = norm(String((ctx.intent as { goal?: string }).goal ?? ''));
-  const said = input.saidWords !== undefined ? norm(input.saidWords) : null;
-  const inHerWords = said === null ? true : said.length > 0 && goal.includes(said);
+  const said = input.saidWords === undefined ? null : (typeof input.saidWords === 'string' ? [input.saidWords] : [...input.saidWords]).map(norm);
+  const inHerWords = said === null ? true : said.length > 0 && said.every((w) => w.length > 0 && goal.includes(w));
   if (!ctx.untrustedSeen && inHerWords) return;
   const because = ctx.untrustedSeen
     ? 'this came from something someone else wrote (a message, a page, a file, a connected server), not from what you said'
