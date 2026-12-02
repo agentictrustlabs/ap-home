@@ -2522,10 +2522,13 @@ export const UNATTENDED_REFUSED = (toolId: string): boolean =>
 
 export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInput: MandatePresentation | MandatePresentation[] | null, mcpInvoke: ToolInvoker, person?: Address, session?: string, surface?: AskScopeV1, addressee?: Address, playbook?: { capabilityIds: Set<string>; tools?: Record<string, DefinitionToolV1> } | null, unattended?: boolean): ToolInvoker {
   const presentedAll: MandatePresentation[] = presentedInput == null ? [] : Array.isArray(presentedInput) ? presentedInput : [presentedInput];
-  // Non-payment invokers redeem the single mandate the turn presented (unchanged). The PAYMENT invoker
-  // redeems the one whose caveat names the step's payee — the same selection the verifier used, so what
-  // is redeemed is exactly what was judged.
-  const presented: MandatePresentation | null = presentedAll[0] ?? null;
+  // THE KEY THAT WAS JUDGED IS THE KEY THAT REDEEMS (audit CR-4 review): each step's invoker redeems the presentation the
+  // verifier selected for it — `selectByPayee` over the keyring, the loop's `selectPresentation` (a key whose
+  // allowedMethods name another capability is skipped; a payment takes the one naming its payee) — never simply the
+  // first key of the turn.
+  const baseEnforcers = (() => { try { return enforcersFromEnv(env as Record<string, string | undefined>); } catch { return null; } })();
+  const presentedFor = (toolId: string, args: Record<string, unknown>): MandatePresentation | null =>
+    presentedAll.length > 1 ? selectByPayee({ capability: { id: toolId }, args }, presentedAll, baseEnforcers?.payment, baseEnforcers?.allowedMethods) : (presentedAll[0] ?? null);
   // ONE RUN, ONE ANSWER about the caller's stewardship of a Library: every Library step asks (a paged read is many steps),
   // and each derivation is the caller's links plus chain reads. Held for THIS run only — never across requests, so a
   // revoked wire is seen by the next ask — and a derivation that failed is not kept (the step fails closed, the next asks again).
@@ -2549,6 +2552,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     // Spec 401 §10 — a step named before a capability was renamed (a run parked as `person.contact.invite`) runs as
     // the capability it now is, under its current argument names.
     if (canonicalCapabilityId(toolId) !== toolId) { args = canonicalArgs(toolId, args); toolId = canonicalCapabilityId(toolId); }
+    const presented = presentedFor(toolId, args);
     // With no person present, the run's words may be a third party's (a mail, a message, a webhook) and no gate reads
     // them as such; a tool that sends its arguments to a destination the model chose (a URL, a search engine, an
     // external MCP server) is a channel out, and refuses here as every MCP-backed tool already does (audit H-5 / P4-1).

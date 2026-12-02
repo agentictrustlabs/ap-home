@@ -67,6 +67,11 @@ export interface MemberConsultDeps {
   /** The agent the ask is addressed to. When given (an attended ask), the organization consulted must BE it: an
    *  organization consults its own members as itself, never one an argument names (audit CR-4 sweep). */
   addressee?: string;
+  /** The run's verified asker — the party on whose word the organization would speak (audit P3c-8). */
+  asker?: string;
+  /** Does `asker` speak for `org` — the organization itself, or a steward on chain-confirmed evidence? Unbound ⇒ only the
+   *  organization itself consults its members. */
+  speaksFor?: (asker: string, org: string) => Promise<boolean>;
 }
 
 /** The consult step's invoker, run AT THE ORGANIZATION. */
@@ -76,7 +81,13 @@ export function memberConsultInvoker(env: Env, deps: MemberConsultDeps = {}): To
     const member = String(args.respondent ?? '').trim().toLowerCase();
     const question = String(args.question ?? '').trim();
     if (!/^0x[0-9a-f]{40}$/.test(org)) return { refused: 'the organization must be resolved to its address before its members can be consulted', interpretation: 'no organization address' };
-    if (deps.addressee !== undefined && org !== deps.addressee.toLowerCase()) return { refused: 'an organization consults its own members — ask that organization\'s agent', interpretation: 'org is not the addressee' };
+    // The organization consults its own members as itself, at its own agent: the addressee, never one an argument names
+    // (audit CR-4), and only on the word of the organization or a steward of it — the consult wire carries the
+    // organization's identity to the member, so whoever asks must speak for it (audit P3c-8).
+    if (!deps.addressee || org !== deps.addressee.toLowerCase()) return { refused: 'an organization consults its own members — ask that organization\'s agent', interpretation: 'org is not the addressee' };
+    const asker = String(deps.asker ?? '').toLowerCase();
+    const speaks = asker === org || (/^0x[0-9a-f]{40}$/.test(asker) && !!deps.speaksFor && (await deps.speaksFor(asker, org).catch(() => false)));
+    if (!speaks) return { refused: 'only the organization or one of its stewards asks its members in its name', interpretation: 'the asker does not speak for the organization' };
     if (!/^0x[0-9a-f]{40}$/.test(member)) return { refused: `respondent must be a member's agent address (got "${String(args.respondent ?? '')}")`, interpretation: 'no member address' };
     if (!question) return { refused: 'a question is required', interpretation: 'no question' };
     // The name is the member's own choice of words and travels into the composer's prompt and the post: one

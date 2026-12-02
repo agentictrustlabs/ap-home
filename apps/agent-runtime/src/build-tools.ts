@@ -12,6 +12,7 @@ import type { BuildArtifactRecordV1 } from '@agenticprimitives/harness';
 import { GITHUB_PR_OPEN } from './connectors/github-tools.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { connectorHolder, type HolderStanding } from './connectors/holder.js';
+import { governingSubjectOf } from '@agenticprimitives/context';
 import { intentDigest } from '@agenticprimitives/delegation';
 import { githubApi, githubTokenFor, parseRepo, readPullRequest, mergePullRequest, type GithubEnv } from './connectors/github.js';
 
@@ -112,7 +113,17 @@ async function archiveOf(env: BuildEnv, f: typeof fetch, token: string, reposito
 /** Whose workspace — `connectorHolder`: an act is the mandate's delegator's; a read is the asker's own workspace or one the
  *  asker stewards on chain-confirmed evidence (default: the addressee). Never an argument alone. */
 async function workspaceOf(deps: BuildToolDeps, toolId: string, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined, asker: string | undefined): Promise<`0x${string}`> {
-  return (await connectorHolder({ args, argName: 'workspace', act: BUILD_ACTS.has(toolId), mandate: presented, fallback: addressee, standing: { asker, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'workspace' })).address;
+  // Standing AT A WORKSPACE is standing at the organization that governs it (spec 344 / spec 424; `governingSubjectOf`):
+  // a steward of the governor stewards the workspace's work. A member's read of a governed workspace is by grant over its
+  // CONTENT families (spec 424 §2.1: content.*, discussions, coordination) — build runs and the workspace's forge
+  // connector are not among them, so membership alone reads no build.
+  const stewardOf = deps.stewardOf;
+  const throughGovernor = stewardOf ? async (who: string, owner: string): Promise<boolean> => {
+    if (await stewardOf(who, owner).catch(() => false)) return true;
+    const { governor } = await governingSubjectOf(deps.readSubjectRecord as never, owner as `0x${string}`).catch(() => ({ governor: null }));
+    return !!governor && (await stewardOf(who, governor).catch(() => false));
+  } : undefined;
+  return (await connectorHolder({ args, argName: 'workspace', act: BUILD_ACTS.has(toolId), mandate: presented, fallback: addressee, standing: { asker, ...(throughGovernor ? { stewardOf: throughGovernor } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'workspace' })).address;
 }
 
 interface ServiceArtifact { type: 'ap.build.artifact.v1'; runId: string; repository: string; base: string; task: string; files: Array<{ path: string; content: string }>; summary: string; evidence: { command: string; exitCode: number; ran: boolean; outputTail: string; durationMs: number }; model: { provider: string; model: string }; sandbox: { image: string; sdk: string; cloneMs: number; totalMs: number }; at: string; workItem?: string }
