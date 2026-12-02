@@ -5,7 +5,8 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {definitionDigest,validateAgentHarnessDefinition} from '@agenticprimitives/capability-claims';
 import {CONTRACTS as C} from '@agenticprimitives/contracts/deployments/faithchain';
-import {hashDelegation,buildCaveat,encodeTimestampTerms,buildVaultRecordScopeCaveat,ROOT_AUTHORITY,type Delegation} from '@agenticprimitives/delegation';
+import {hashDelegation,buildCaveat,encodeTimestampTerms,buildVaultRecordScopeCaveat,mintDelegationToken,ROOT_AUTHORITY,type Delegation} from '@agenticprimitives/delegation';
+import {generatePrivateKey,privateKeyToAccount} from 'viem/accounts';
 const home='https://www.faithnet.me',runtime='https://a2a.faithnet.io';
 const app='0x471890c24795a82973323b1ea6440df89c0934c5',church='0x863bd39e938ac593c8d67a11f2f6c12d824b2526',scripture='0x3064d88922223881b206dcab68b992b9b2ba90b2';
 async function json(response:Response){const body=await response.json() as any;if(!response.ok||body.error)throw new Error(`Runtime request refused (${response.status}): ${body.error??'unknown'}`);return body;}
@@ -43,9 +44,12 @@ async function ask(toolId:string,args:Record<string,unknown>,message:string){
 const ids:string[]=[];
 const note='Temporary automated acceptance fixture; not biographical data. Removed by the test.';
 async function orphanedFixtures(){
- const grant:Delegation={delegator:owner,delegate:owner,authority:ROOT_AUTHORITY,caveats:[buildCaveat(C.timestampEnforcer,encodeTimestampTerms(0,Math.floor(Date.now()/1000)+600)),buildVaultRecordScopeCaveat([{server:'demo-mcp',resources:['vault:faith.journey-stage:*'],ops:['read']}])],salt:BigInt('0x'+crypto.randomUUID().replace(/-/g,'')),signature:'0x'};
+ // The grant's delegate is a key this script holds; that key signs each token it presents (audit CR-3).
+ const sk=privateKeyToAccount(generatePrivateKey());
+ const grant:Delegation={delegator:owner,delegate:sk.address,authority:ROOT_AUTHORITY,caveats:[buildCaveat(C.timestampEnforcer,encodeTimestampTerms(0,Math.floor(Date.now()/1000)+600)),buildVaultRecordScopeCaveat([{server:'demo-mcp',resources:['vault:faith.journey-stage:*'],ops:['read']}])],salt:BigInt('0x'+crypto.randomUUID().replace(/-/g,'')),signature:'0x'};
  grant.signature=(await json(await fetch(home+'/connect/persona-sign',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${login.homeSession}`},body:JSON.stringify({digest:hashDelegation(grant,34348,C.delegationManager)})}))).signature;
- const read=async(op:string,args:Record<string,unknown>={})=>json(await fetch('https://edge.faithnet.io/mcp/vault/'+op,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({delegation:{...grant,salt:grant.salt.toString()},requester:owner,...args})}));
+ const token=async()=>(await mintDelegationToken({iss:'check-native-faith-context',aud:'urn:mcp:server:person',sub:owner,delegation:grant,sessionKeyAddress:sk.address,ttlSeconds:300,usageLimit:1} as never,(message:string)=>sk.signMessage({message}))).token;
+ const read=async(op:string,args:Record<string,unknown>={})=>json(await fetch('https://edge.faithnet.io/mcp/vault/'+op,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:await token(),...args})}));
  const keys=(await read('list')).records.map((r:any)=>r.record_type).filter((key:string)=>key.startsWith('faith.journey-stage:'));
  if(!keys.length)return [];
  const records=(await read('get-many',{recordTypes:keys})).records;

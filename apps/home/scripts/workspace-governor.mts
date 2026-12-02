@@ -21,7 +21,7 @@
  *      that member (the org→member access grant, the role word, its signed half of the has-member credential —
  *      `/connect/org-invite/agent`); when the member is a demo account this Home can sign in as, their own session
  *      records the membership on the governor (`/connect/org-membership`, their OrganizationMembership, the
- *      countersigned credential) and the workspace's record is tombstoned; otherwise the invitation stands and the
+ *      countersigned credential) and the workspace's record is ended (stamped endedAt by its own object); otherwise the invitation stands and the
  *      member's next `workspace-join` at the app completes it — the workspace's record is kept until then, so
  *      nobody is un-membered by a script.
  *
@@ -79,16 +79,30 @@ const signer = (who: Who) => async (digest: Hex): Promise<Hex> => {
   return b.signature as Hex;
 };
 
-// ── the vault, over a stewardship wire (the Home's own `vault-client`) ────────────────────────────────────
-async function vault(who: Who, path: 'get' | 'list' | 'set', body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const r = await fetch(`${HOME}/a2a/mcp/vault/${path}`, { method: 'POST', headers: who.headers, body: JSON.stringify(body) });
+// ── the vault, THROUGH THE AGENT'S OWN OBJECT (the Home's own `vault-client`, spec 448 §0) ─────────────────
+// The session says who is asking; the wire says what they are to the agent. The agent verifies both and reaches the
+// vault under its own grant — the wire is never presented to the vault (audit CR-3).
+async function vault(who: Who, op: 'get' | 'list' | 'put', d: { delegator: string; delegate: string }, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const self = lower(d.delegator) === lower(d.delegate);
+  const r = await fetch(`${HOME}/a2a/interactions/${lower(d.delegator)}/steward.record.${op}`, {
+    method: 'POST', headers: who.headers, body: JSON.stringify({ session: who.session, ...(self ? {} : { stewardship: d, scopedAccess: d }), ...body }),
+  });
   const b = (await j(r)) as Record<string, unknown>;
-  if (!r.ok || b.ok !== true) throw new Error(`vault ${path}: ${String(b.detail ?? b.error ?? r.status)}`);
+  if (!r.ok || b.ok !== true) throw new Error(`vault ${op}: ${String(b.detail ?? b.error ?? r.status)}`);
   return b;
 }
-const vaultGet = (who: Who, d: unknown, recordType: string) => vault(who, 'get', { delegation: d, requester: who.sa, recordType }).then((b) => b.data ?? null);
-const vaultSet = (who: Who, d: unknown, recordType: string, data: unknown) => vault(who, 'set', { delegation: d, requester: who.sa, recordType, data });
-const vaultList = (who: Who, d: unknown) => vault(who, 'list', { delegation: d, requester: who.sa }).then((b) => (b.records ?? []) as Array<{ record_type: string }>);
+type W = { delegator: string; delegate: string };
+const vaultGet = (who: Who, d: unknown, recordType: string) => vault(who, 'get', d as W, { recordType }).then((b) => b.data ?? null);
+const vaultSet = (who: Who, d: unknown, recordType: string, data: unknown) => vault(who, 'put', d as W, { recordType, data });
+const vaultList = (who: Who, d: unknown) => vault(who, 'list', d as W, {}).then((b) => (b.records ?? []) as Array<{ record_type: string }>);
+/** The workspace's membership record for `member` is ENDED by the workspace's own object (`org.endMembership`, a steward
+ *  of it acting) — stamped `endedAt`, which every reader skips. A steward does not write the roster around the object. */
+async function endMembership(who: Who, d: unknown, member: string): Promise<void> {
+  const ws = lower((d as W).delegator);
+  const r = await fetch(`${HOME}/a2a/interactions/${ws}/org.endMembership`, { method: 'POST', headers: who.headers, body: JSON.stringify({ session: who.session, stewardship: d, member }) });
+  const b = (await j(r)) as Record<string, unknown>;
+  if (!r.ok || b.ok !== true) throw new Error(`end membership: ${String(b.detail ?? b.error ?? r.status)}`);
+}
 
 // ── wires (the Home's own shapes, `src/lib/delegation.ts`) ────────────────────────────────────────────────
 const yearOut = () => Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
@@ -267,7 +281,7 @@ if (!governor) {
 if (!orgStewardship) fail(`${handle} holds no stewardship wire over ${orgName || governor} — nothing here can invite for it`);
 const signAsCustodian = signer(me);
 for (const m of members) {
-  if (m.sa === me.sa) { await vaultSet(me, wsRow!.stewardshipDelegation, `org.membership:member:${m.sa}`, null); console.log(`  ${m.sa}: the founder — workspace record tombstoned`); continue; }
+  if (m.sa === me.sa) { await endMembership(me, wsRow!.stewardshipDelegation, m.sa); console.log(`  ${m.sa}: the founder — workspace record ended`); continue; }
   const access = wire(await memberAccess(signAsCustodian, governor!, m.sa));
   const offer = await offerHasMember(signAsCustodian, m.sa, governor!);
   const inv = await j(await fetch(`${HOME}/connect/org-invite/agent`, { method: 'POST', headers: me.auth, body: JSON.stringify({ org: governor, agent: m.sa, memberAccessDelegation: access, role: 'member', relationshipOffer: offer }) }));
@@ -281,7 +295,7 @@ for (const m of members) {
   if (!joined.ok) { console.warn(`  ${m.sa}: join refused — ${JSON.stringify(joined).slice(0, 160)}; the workspace's record stays`); continue; }
   const accepted = await j(await fetch(`${HOME}/a2a/relationships/credential/accept`, { method: 'POST', headers: them.headers, body: JSON.stringify({ session: them.session, offer, subjectSignature: await signer(them)(offer.digest) }) }));
   if (!accepted.ok) console.warn(`  ${m.sa}: the has-member credential was not countersigned — ${String(accepted.error ?? '')}`);
-  await vaultSet(me, wsRow!.stewardshipDelegation, `org.membership:member:${m.sa}`, null);
-  console.log(`  ${m.sa}: member of ${orgName}${joined.membershipRecorded === true ? ' (recorded)' : ' (the organization\'s own record did not land — see membershipError)'}; workspace record tombstoned`);
+  await endMembership(me, wsRow!.stewardshipDelegation, m.sa);
+  console.log(`  ${m.sa}: member of ${orgName}${joined.membershipRecorded === true ? ' (recorded)' : ' (the organization\'s own record did not land — see membershipError)'}; workspace record ended`);
 }
 console.log(`\n✓ ${wsName} is governed by ${orgName} (${governor})`);
