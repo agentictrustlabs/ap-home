@@ -541,6 +541,56 @@ export async function revokeVaultKeyAuthorization(
   return (r.meta?.changes ?? 0) > 0;
 }
 
+// ─── Pre-reset vault-key bindings (migration 0017) ───────────────────────────
+
+/** Count one use of a binding that was served as LEGACY (signed under a previous contract generation). Owner and
+ *  manager only — never content. */
+export async function noteLegacyVaultKeyUse(db: D1Database, owner: string, serverId: string, legacyManager: string): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO vault_key_legacy_uses (owner_address, server_id, legacy_manager, uses) VALUES (?, ?, ?, 1)
+       ON CONFLICT(owner_address, server_id) DO UPDATE SET uses = uses + 1, legacy_manager = excluded.legacy_manager, last_used_at = CURRENT_TIMESTAMP`,
+    )
+    .bind(owner.toLowerCase(), serverId, legacyManager.toLowerCase())
+    .run();
+}
+
+/** What the health output says about pre-reset bindings on this server: live bindings whose authorization names a
+ *  delegate other than this vault's key (bind refuses that today, so each predates the current generation) — split by
+ *  whether their stored term has run out — and how many owners/uses were served as legacy. */
+export async function legacyVaultKeyCounts(
+  db: D1Database,
+  serverId: string,
+  serverKey: string,
+): Promise<{ awaitingRebind: number; awaitingRebindExpired: number; servedOwners: number; servedUses: number }> {
+  const nowIso = new Date().toISOString();
+  const rows = await db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN expires_at >= ? THEN 1 ELSE 0 END) AS live,
+         SUM(CASE WHEN expires_at <  ? THEN 1 ELSE 0 END) AS expired
+         FROM vault_key_bindings
+        WHERE server_id = ? AND revoked_at IS NULL AND lower(json_extract(authorization_json, '$.delegate')) != ?`,
+    )
+    .bind(nowIso, nowIso, serverId, serverKey.toLowerCase())
+    .first<{ live: number | null; expired: number | null }>();
+  const used = await db
+    .prepare(
+      `SELECT COUNT(*) AS owners, COALESCE(SUM(u.uses), 0) AS uses
+         FROM vault_key_legacy_uses u
+         JOIN vault_key_bindings b ON b.owner_address = u.owner_address AND b.server_id = u.server_id
+        WHERE u.server_id = ? AND b.revoked_at IS NULL AND lower(json_extract(b.authorization_json, '$.delegate')) != ?`,
+    )
+    .bind(serverId, serverKey.toLowerCase())
+    .first<{ owners: number; uses: number }>();
+  return {
+    awaitingRebind: Number(rows?.live ?? 0),
+    awaitingRebindExpired: Number(rows?.expired ?? 0),
+    servedOwners: Number(used?.owners ?? 0),
+    servedUses: Number(used?.uses ?? 0),
+  };
+}
+
 // ─── Durable signature-verdict cache (migration 0012) ────────────────────────
 // Cross-isolate cache of POSITIVE + deployed delegation signature verdicts. It removes the per-op ERC-1271 RPC that made
 // valid vault reads intermittently flake.

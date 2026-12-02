@@ -40,6 +40,7 @@ import {
   revokeVaultKeyAuthorization,
   spendVaultKeyRevokeNonce,
   getVaultKeyBindingRow as liveVaultKeyBindingRow,
+  legacyVaultKeyCounts,
 } from './db';
 import {
   RESOURCE_PROFILE,
@@ -47,7 +48,7 @@ import {
   RESOURCE_ORG_SENSITIVE,
   VAULT_RECORD_PREFIX,
 } from './vault';
-import { localKekEnabled, localKekRef, resolvePersonVault, buildVaultKeyVerifier, verifyAndStoreBinding, isVaultKeyBound, isVaultKeyBindingCurrent, getVaultKeyAllowedResources, vaultServerId, type PersonVault } from './vault-key';
+import { localKekEnabled, localKekRef, resolvePersonVault, buildVaultKeyVerifier, verifyAndStoreBinding, isVaultKeyBound, isVaultKeyBindingCurrent, getVaultKeyAllowedResources, vaultServerId, legacyVaultKeyPolicy, LEGACY_VAULT_KEY_ALLOW, type PersonVault } from './vault-key';
 import { verifyVaultKeyAuthorization } from '@agenticprimitives/key-authorization';
 import { createDurableObjectBudgetStore, type BudgetDoNamespace } from '@agenticprimitives/rate-control-cloudflare';
 import { decodeGatewayAssertionToken, verifyGatewayAssertion, createHmacGatewayAssertionVerifier } from '@agenticprimitives/edge-runtime';
@@ -477,6 +478,9 @@ export interface Env extends AkcsEnv {
   /** This server's authorized delegate, advertised by GET /custody/vault-key/server-info so the
    *  ceremony auto-fills it. Default is a placeholder (the read verifier doesn't pin it yet). */
   VAULT_KEY_SERVER_DELEGATE?: string;
+  /** Pre-reset vault-key bindings (`legacyVaultKeyPolicy` in vault-key.ts): the estate's declaration, never production. */
+  LEGACY_VAULT_KEY_BINDINGS?: string;
+  LEGACY_VAULT_KEY_DELEGATION_MANAGERS?: string;
 
   // ─── OAuth ingress (spec 277 Phase 6) ─────────────────────────────────
   /**
@@ -787,11 +791,24 @@ app.use('*', async (c, next) => {
   c.res = await scrubResponse(c.res, gatewaySecrets(c.env as unknown as Record<string, unknown>));
 });
 
-app.get('/health', (c) =>
+app.get('/health', async (c) => {
   // `catalogDoor` — the paged Library index's tools (`get_catalog_records` / `catalog_commit`) are served here. The
   // agent-runtime's deploy preflight refuses to deploy against a vault that does not say so (docs/design/library-paged-catalog.md).
-  c.json({ ok: true, service: 'demo-mcp', runtime: 'cloudflare-workers', catalogDoor: CATALOG_PAGED_FORMAT }),
-);
+  // `legacyVaultKeyBindings` — how many pre-reset vault-key bindings still wait for their owners to re-bind (counts only).
+  return c.json({ ok: true, service: 'demo-mcp', runtime: 'cloudflare-workers', catalogDoor: CATALOG_PAGED_FORMAT, legacyVaultKeyBindings: await legacyVaultKeyHealth(c.env) });
+});
+
+async function legacyVaultKeyHealth(env: Env): Promise<Record<string, unknown>> {
+  const policy = legacyVaultKeyPolicy(env);
+  const out: Record<string, unknown> = { policy: policy.allow ? LEGACY_VAULT_KEY_ALLOW : 'refuse', previousManagers: policy.allow ? policy.managers.length : 0 };
+  const serverKey = (env.VAULT_KEY_SERVER_DELEGATE ?? '').trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(serverKey)) return { ...out, counts: null, why: 'VAULT_KEY_SERVER_DELEGATE is not set, so a pre-reset binding cannot be told apart' };
+  try {
+    return { ...out, ...(await legacyVaultKeyCounts(env.DB, vaultServerId(env), serverKey)) };
+  } catch (e) {
+    return { ...out, counts: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 // ─── Service-MAC verification middleware (audit C1) ───────────────────
 //
@@ -2161,8 +2178,8 @@ app.get('/custody/vault-key/is-bound', async (c) => {
   // the read-path signature verify; a stale binding surfaces as bound:false (+stale:true) → onboarding
   // re-binds against the live contracts. `stale` is advisory for observability; existing clients that gate
   // on `bound` re-bind automatically.
-  const { bound, stale, allowedResources } = await isVaultKeyBindingCurrent(c.env, owner);
-  return c.json({ ok: true, owner, bound, stale, allowedResources });
+  const { bound, stale, legacy, allowedResources } = await isVaultKeyBindingCurrent(c.env, owner);
+  return c.json({ ok: true, owner, bound, stale, ...(legacy ? { legacy } : {}), allowedResources });
 });
 
 app.get('/custody/vault-key/server-info', (c) => {

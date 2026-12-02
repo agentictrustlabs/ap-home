@@ -34,7 +34,7 @@ import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import { cachingDekWrapper } from './dek-cache';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
-import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, type VaultKeyBindingRow } from './db.js';
+import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
 import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI, isRevokedAbi as DM_IS_REVOKED_ABI } from '@agenticprimitives/chain-state-viem';
@@ -64,6 +64,34 @@ export interface VaultKeyEnv extends AkcsEnv {
   VAULT_KEY_SERVER_DELEGATE?: string;
   /** The TimestampEnforcer — a signed validity window on the authorization bounds the binding's expiry. */
   TIMESTAMP_ENFORCER?: string;
+  /** `allow-until-rebind` serves a stored binding signed under a previous contract generation (see
+   *  {@link legacyVaultKeyPolicy}); anything else, or unset, refuses it. Declared by the estate, never on production. */
+  LEGACY_VAULT_KEY_BINDINGS?: string;
+  /** The previous generations' DelegationManager addresses on this vault's CHAIN_ID, comma-separated. */
+  LEGACY_VAULT_KEY_DELEGATION_MANAGERS?: string;
+}
+
+export const LEGACY_VAULT_KEY_ALLOW = 'allow-until-rebind';
+
+/**
+ * PRE-RESET BINDINGS (spec 448, second live defect). A vault-key authorization is EIP-712 over its DelegationManager's
+ * domain, so after a contract reset every authorization the owners signed before it fails the current manager's check
+ * although nothing about the owner's permission changed. Where the estate declares it, such a binding is served while —
+ * asked on chain, now — its signature verifies for the owner's account under a DECLARED previous manager on this chain
+ * and that manager has not revoked it. Everything else stays refused: a revocation on the current manager, a signature
+ * the owner's account no longer accepts (a recovery retired the credential), a revocation here, an expiry. Only the
+ * stored, bound authorization qualifies (never one presented at bind time), so no new legacy binding can be made.
+ */
+export function legacyVaultKeyPolicy(env: Pick<VaultKeyEnv, 'LEGACY_VAULT_KEY_BINDINGS' | 'LEGACY_VAULT_KEY_DELEGATION_MANAGERS' | 'DELEGATION_MANAGER'>):
+  { allow: false } | { allow: true; managers: Address[] } {
+  if ((env.LEGACY_VAULT_KEY_BINDINGS ?? '').trim() !== LEGACY_VAULT_KEY_ALLOW) return { allow: false };
+  const current = (env.DELEGATION_MANAGER ?? '').trim().toLowerCase();
+  const managers = (env.LEGACY_VAULT_KEY_DELEGATION_MANAGERS ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => /^0x[0-9a-f]{40}$/.test(s) && !/^0x0{40}$/.test(s) && s !== current);
+  if (!managers.length) return { allow: false }; // allowed but no previous manager declared: nothing can qualify
+  return { allow: true, managers: [...new Set(managers)] as Address[] };
 }
 
 // ─── DEV-ONLY local per-person KEKs ─────────────────────────────────────────────────────────────
@@ -229,7 +257,7 @@ export async function isVaultKeyBound(env: Pick<VaultKeyEnv, 'DB' | 'VAULT_SERVE
 export async function isVaultKeyBindingCurrent(
   env: VaultKeyEnv,
   owner: string,
-): Promise<{ bound: boolean; stale: boolean; allowedResources: string[] }> {
+): Promise<{ bound: boolean; stale: boolean; legacy?: true; allowedResources: string[] }> {
   const row = await getVaultKeyBindingRow(env.DB, owner, vaultServerId(env));
   if (!row) return { bound: false, stale: false, allowedResources: [] };
   if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
@@ -238,8 +266,12 @@ export async function isVaultKeyBindingCurrent(
   const binding = bindingFromRow(row);
   const authorization = delegationFromWire(row.authorization_json);
   const allowedResources = binding.allowedResources ?? [];
+  // A binding served as LEGACY (signed under a previous contract generation) is reported as STALE, exactly as before
+  // legacy bindings were served: the Home's activation re-binds a stale binding, and the fresh authorization replaces
+  // the legacy row. Reads keep working in the meantime. A status probe is not a use, so it is not counted.
+  let legacy = false;
   try {
-    const verdict = await buildVaultKeyVerifier(env).verify({
+    const verdict = await buildVaultKeyVerifier(env, { countLegacyUse: false, onLegacy: () => { legacy = true; } }).verify({
       authorization,
       binding,
       request: {
@@ -258,6 +290,10 @@ export async function isVaultKeyBindingCurrent(
           `verifies against the current DelegationManager (likely a full-reset redeploy); re-bind required.`,
       );
       return { bound: false, stale: true, allowedResources };
+    }
+    if (legacy) {
+      console.warn(`[vault-key] is-bound: LEGACY binding owner=${owner.toLowerCase()} — served until re-bound; reported stale so the Home re-binds.`);
+      return { bound: false, stale: true, legacy: true, allowedResources };
     }
     return { bound: true, stale: false, allowedResources };
   } catch (e) {
@@ -288,9 +324,15 @@ export async function getVaultKeyAllowedResources(env: Pick<VaultKeyEnv, 'DB' | 
  * No stub: a forged/unsigned authorization fails the on-chain signature check.
  */
 /** `trustPin: false` is BIND TIME: the pin is being computed from the very authorization presented, so it proves
- *  nothing yet and the on-chain signature check must run (see verifyAndStoreBinding). */
-export function buildVaultKeyVerifier(env: VaultKeyEnv, opts: { trustPin?: boolean } = {}): VaultKeyAuthorizationVerifier {
+ *  nothing yet and the on-chain signature check must run (see verifyAndStoreBinding).
+ *  `onLegacy` is told when the bound authorization was served as a pre-reset binding; `countLegacyUse: false` is for a
+ *  status probe, which is not a use. */
+export function buildVaultKeyVerifier(
+  env: VaultKeyEnv,
+  opts: { trustPin?: boolean; onLegacy?: (manager: Address) => void; countLegacyUse?: boolean } = {},
+): VaultKeyAuthorizationVerifier {
   const trustPin = opts.trustPin !== false;
+  const countLegacyUse = opts.countLegacyUse !== false;
   return createVaultKeyAuthorizationVerifier({
     verifyAuthorization: async ({ authorization, binding }) => {
       const del = authorization as Delegation;
@@ -315,33 +357,66 @@ export function buildVaultKeyVerifier(env: VaultKeyEnv, opts: { trustPin?: boole
       // binding's pin) is remembered in D1 for SIG_VERDICT_TTL_SECONDS — the same term a delegation-signature verdict
       // has — and then asked again. A miss, a different authorization, or bind time (`trustPin: false`) asks the chain.
       const presentedHash = (await sha256Hex(canonicalize(delegationToWire(del)))) as Sha256;
-      const pinned = presentedHash === binding.authorizationHash;
+      const bound = trustPin && presentedHash === binding.authorizationHash;
       const verdictKey = `vault-key-authorization:${presentedHash}`;
-      if (trustPin && pinned && (await hasSigVerdict(env.DB, verdictKey))) return true;
+      const legacyVerdictKey = (manager: Address) => `vault-key-authorization-legacy:${manager.toLowerCase()}:${presentedHash}`;
+      const legacy = bound ? legacyVaultKeyPolicy(env) : ({ allow: false } as const);
+      const servedAsLegacy = async (manager: Address) => {
+        opts.onLegacy?.(manager);
+        if (!countLegacyUse) return;
+        console.log(`[vault-key] LEGACY binding served owner=${binding.ownerPersonSA.toLowerCase()} manager=${manager.toLowerCase()} — awaiting re-bind`);
+        await noteLegacyVaultKeyUse(env.DB, binding.ownerPersonSA, binding.allowedServerId, manager).catch((e) =>
+          console.warn('[vault-key] legacy use not counted:', e instanceof Error ? e.message : String(e)));
+      };
+      if (bound && (await hasSigVerdict(env.DB, verdictKey))) return true;
+      if (legacy.allow) {
+        for (const manager of legacy.managers) {
+          if (await hasSigVerdict(env.DB, legacyVerdictKey(manager))) { await servedAsLegacy(manager); return true; }
+        }
+      }
 
       const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
       if (!usv) {
         throw new Error('buildVaultKeyVerifier: UNIVERSAL_SIGNATURE_VALIDATOR is required to verify the vault-key authorization signature (fail-closed).');
       }
-      const digest = hashDelegation(del, Number(env.CHAIN_ID), env.DELEGATION_MANAGER as Address);
       const client = createPublicClient({ transport: http(env.RPC_URL) });
-      const [ok, revoked] = await Promise.all([
-        client.readContract({
-          address: usv as Address,
-          abi: USV_ISVALIDSIG_ABI,
-          functionName: 'isValidSig',
-          args: [del.delegator as Address, digest, del.signature],
-        }) as Promise<boolean>,
-        client.readContract({
-          address: env.DELEGATION_MANAGER as Address,
-          abi: DM_IS_REVOKED_ABI,
-          functionName: 'isRevoked',
-          args: [digest],
-        }) as Promise<boolean>,
-      ]);
-      if (ok !== true || revoked !== false) return false;
-      if (trustPin && pinned) await putSigVerdict(env.DB, verdictKey, Number(env.CHAIN_ID)).catch(() => {});
-      return true;
+      const ask = (manager: Address) => {
+        const digest = hashDelegation(del, Number(env.CHAIN_ID), manager);
+        return Promise.all([
+          client.readContract({
+            address: usv as Address,
+            abi: USV_ISVALIDSIG_ABI,
+            functionName: 'isValidSig',
+            args: [del.delegator as Address, digest, del.signature],
+          }) as Promise<boolean>,
+          client.readContract({
+            address: manager,
+            abi: DM_IS_REVOKED_ABI,
+            functionName: 'isRevoked',
+            args: [digest],
+          }) as Promise<boolean>,
+        ]).then(([ok, revoked]) => ({ digest, ok, revoked }));
+      };
+      const current = await ask(env.DELEGATION_MANAGER as Address);
+      if (current.ok === true && current.revoked === false) {
+        if (bound) await putSigVerdict(env.DB, verdictKey, Number(env.CHAIN_ID)).catch(() => {});
+        return true;
+      }
+      // Revoked on the current manager: withdrawn, whatever else is true.
+      if (current.revoked !== false || !legacy.allow) return false;
+      if (await isVaultKeyAuthorizationRevoked(env.DB, current.digest.toLowerCase())) return false;
+      // Signed under a previous generation? Only if the owner's account accepts the signature NOW over that
+      // generation's digest, and that manager has not revoked it, and it was not withdrawn here.
+      for (const manager of legacy.managers) {
+        const prior = await ask(manager);
+        if (prior.ok !== true) continue;
+        if (prior.revoked !== false) return false;
+        if (await isVaultKeyAuthorizationRevoked(env.DB, prior.digest.toLowerCase())) return false;
+        await putSigVerdict(env.DB, legacyVerdictKey(manager), Number(env.CHAIN_ID)).catch(() => {});
+        await servedAsLegacy(manager);
+        return true;
+      }
+      return false;
     },
   });
 }
