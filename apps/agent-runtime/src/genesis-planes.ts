@@ -32,7 +32,7 @@ import {
 const APPROVED = '0x03' as Hex;
 
 import { vaultServerId } from './vault-server-id.js';
-import { INTERACTIONS_APP_SCOPES } from '@ap-home/shared';
+import { INBOX_DELIVERY_GRANT_SCOPES, INTERACTIONS_APP_SCOPES } from '@ap-home/shared';
 import { chainIdOf } from './chain';
 
 /** The interactions grant's record scopes: the package CORE (`@agenticprimitives/fabric/interactions`) plus this
@@ -95,11 +95,7 @@ export function buildGenesisPlanes(
   // delivery-struct shape, and the plane whose absence answered 503 on the first artifact write.
   const delivery = struct(
     deliveryServiceSA,
-    [buildVaultRecordScopeCaveat([
-      { server: MCP_SERVER_ID, resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] },
-      { server: MCP_SERVER_ID, resources: ['vault:org.invite:*'], ops: ['read', 'write'] },
-      { server: MCP_SERVER_ID, resources: ['vault:content.*'], ops: ['read', 'write'] },
-    ])],
+    [buildVaultRecordScopeCaveat(INBOX_DELIVERY_GRANT_SCOPES.map((g) => ({ server: MCP_SERVER_ID, resources: [...g.resources], ops: [...g.ops] })))],
     2n,
   );
   // The DEL-001 session leaf: without it the grant stores and every vault op answers 409

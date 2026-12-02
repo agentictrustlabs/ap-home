@@ -1,6 +1,9 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // A suite that drives the Home's own ceremonies against a real InteractionsDO (grant-store-real-builder) reaches modules
+  // that import .tsx files; Next leaves JSX untransformed (`jsx: preserve`), so transform it here as the Home's suite does.
+  oxc: { jsx: { runtime: 'automatic' } },
   resolve: {
     alias: {
       // The workflow adapter imports Cloudflare's runtime modules, which only exist inside a Worker.

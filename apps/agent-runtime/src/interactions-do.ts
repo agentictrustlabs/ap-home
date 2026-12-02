@@ -28,7 +28,7 @@ import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
 import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
-import { oversightContractsFromEnv, stewardWritableRecord } from '@ap-home/shared';
+import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import { buildMountedGatewayDeps } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
@@ -366,6 +366,13 @@ const MESSAGING_DELIVER_SKILL = 'messaging.deliver';
 // fail closed on their own (`no delivery grant`, 409), and the vault-record-scope caveat denies an out-of-scope
 // content write at demo-mcp. Removing it restores exactly the behaviour the two paragraphs above describe.
 export const REQUIRED_SCOPES = ['vault:conversation.index', 'vault:conversation.topic:*', 'vault:message.body:topic:*', 'vault:inbox.data', 'vault:directory.data', 'vault:relationships.data', 'vault:member.profile:*', 'vault:org.membership:*', 'vault:message.body:dm:*', 'vault:impact-profile', 'vault:skills.data', 'vault:home.manifest', 'vault:control-events.data'] as const;
+
+/** What a stored interactions grant must carry: the REQUIRED_SCOPES resources, each with the access the grant the Home
+ *  and the genesis planes BUILD gives it (`INTERACTIONS_GRANT_SCOPES` = the fabric core + `@ap-home/shared`'s extension)
+ *  — read-only DM bodies included. Never a second hand-written access list (the 2026-12-02 rollout defect). */
+export const INTERACTIONS_STORE_REQUIREMENT: readonly ScopeRequirement[] = scopeRequirement(INTERACTIONS_GRANT_SCOPES, REQUIRED_SCOPES);
+/** What a stored delivery grant must carry: the mail records, with the access `INBOX_DELIVERY_GRANT_SCOPES` gives them. */
+export const DELIVERY_STORE_REQUIREMENT: readonly ScopeRequirement[] = scopeRequirement(INBOX_DELIVERY_GRANT_SCOPES, ['vault:inbox.data', 'vault:message.body:dm:*']);
 
 // Spec 363 W4 — the household record is ADDITIVE, deliberately NOT in REQUIRED_SCOPES. Adding a resource
 // there marks every grant in the estate stale at once (`grantIsCurrent`), which asks every person to
@@ -2895,16 +2902,15 @@ export class InteractionsDO {
     return null;
   }
 
-  /** The interactions scope set, judged per group: every required resource is covered by ONE group naming this
-   *  deployment's vault server with both read and write (audit P3-6: flattening resources across servers and ops let a
-   *  read-only or another server's group stand in). */
-  private grantCoversStrict(wire: IncomingDelegation, required: readonly string[], ops: readonly string[]): boolean {
+  /** The scope set, judged per server and per op (audit P3-6: flattening resources across servers and ops let a read-only
+   *  or another server's group stand in): among the groups naming THIS deployment's vault server, every required
+   *  resource holds at least the access the canonical grant gives it, in whatever grouping the builder emitted. */
+  private grantCoversStrict(wire: IncomingDelegation, requirement: readonly ScopeRequirement[]): boolean {
     const cav = (wire.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
     if (!cav?.terms) return false;
     try {
       const server = vaultServerId(this.env);
-      const groups = decodeVaultRecordScopeTerms(cav.terms as Hex).filter((g) => g.server === server);
-      return required.every((r) => groups.some((g) => g.resources.includes(r) && ops.every((o) => (g.ops as readonly string[]).includes(o))));
+      return groupsMeetRequirement(decodeVaultRecordScopeTerms(cav.terms as Hex).filter((g) => g.server === server), requirement);
     } catch { return false; }
   }
 
@@ -2948,7 +2954,7 @@ export class InteractionsDO {
       // ceremony stores it before one exists). So it stores only a wire that is LIVE and COMPLETE: one revoked on chain,
       // or one that does not carry the current scope set (an older or a narrower wire — a per-app read grant shares this
       // delegate), is refused rather than stored stale (audit P3-6).
-      if (!this.grantIsCurrent(wire) || !this.grantCoversStrict(wire, REQUIRED_SCOPES, ['read', 'write'])) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
+      if (!this.grantIsCurrent(wire) || !this.grantCoversStrict(wire, INTERACTIONS_STORE_REQUIREMENT)) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
       if (await this.wireRevoked(digest)) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
       // NEW-H6: the delegate is the configured interactions service SA. `vaultFor` runs every op as requester =
       // grant.delegate, so a grant to any OTHER delegate would route the principal's vault surface through it. Unset
@@ -3003,7 +3009,7 @@ export class InteractionsDO {
       if (!wire?.signature || wire.delegator.toLowerCase() !== principal) return json({ error: 'delivery delegation with delegator = principal required' }, 400);
       { const may = await this.mayStoreGrant(request, rawBody, op, principal, body); if (!may.ok) return json({ error: may.reason }, may.status); }
       // The delivery plane's scope, judged like the interactions grant's (audit P3-6): write on the inbox and DM bodies.
-      if (!this.grantCoversStrict(wire, ['vault:inbox.data', 'vault:message.body:dm:*'], ['write'])) return json({ error: 'this wire does not carry the delivery scope set — not stored' }, 409);
+      if (!this.grantCoversStrict(wire, DELIVERY_STORE_REQUIREMENT)) return json({ error: 'this wire does not carry the delivery scope set — not stored' }, 409);
       const d: Delegation = { ...wire, salt: BigInt(wire.salt), caveats: wire.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
       const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
       if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) return json({ error: 'delivery grant signature failed verification against the delegator' }, 403);

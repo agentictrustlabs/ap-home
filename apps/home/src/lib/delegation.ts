@@ -24,7 +24,7 @@ import {
 import type { Address, Hex } from '@agenticprimitives/types';
 import { interactionsGrantScopes } from '@agenticprimitives/fabric/interactions';
 import { CHAIN_ID, CONTRACTS, OVERSIGHT_CONTRACTS } from './chain';
-import { INTERACTIONS_APP_SCOPES, oversightMintTargets } from '@ap-home/shared';
+import { INBOX_DELIVERY_GRANT_SCOPES, INTERACTIONS_APP_SCOPES, oversightMintTargets } from '@ap-home/shared';
 import { DELIVERY_SERVICE_SA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } from './inbox-delivery';
 
 type SignHash = (hash: Hex) => Promise<Hex>;
@@ -297,12 +297,10 @@ function buildInboxDeliveryStruct(
     // read anyone's inbox or dm bodies (closes the "delivery service reads your mail" testnet hole).
     // Reads ride the interactions grant through the DO. Invite tracking keeps read+write (the org's
     // steward surfaces look invites up by record).
-    buildVaultRecordScopeCaveat([
-      { server: mcpServerId, resources: [DM_BODIES_RESOURCE_SCOPE, INBOX_DATA_RESOURCE_SCOPE], ops: ['write'] },
-      { server: mcpServerId, resources: [ORG_INVITE_RESOURCE_SCOPE], ops: ['read', 'write'] },
-      // ADR-0055 — the org's Content Artifacts, read+write via the DO-held wire (steward-bridged content.* ops).
-      { server: mcpServerId, resources: [CONTENT_RECORDS_RESOURCE_SCOPE], ops: ['read', 'write'] },
-    ]),
+    // The groups are `INBOX_DELIVERY_GRANT_SCOPES` (`@ap-home/shared`): dm bodies + inbox write-only, invite tracking
+    // read+write, and (ADR-0055) the org's Content Artifacts read+write via the DO-held wire — the one definition the
+    // runtime's genesis planes build and its grant store judges against.
+    buildVaultRecordScopeCaveat(INBOX_DELIVERY_GRANT_SCOPES.map((g) => ({ server: mcpServerId, resources: [...g.resources], ops: [...g.ops] }))),
     buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil)),
     buildCaveat(CONTRACTS.valueEnforcer, encodeValueTerms(0n)),
   ];

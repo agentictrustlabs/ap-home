@@ -7,7 +7,7 @@
 // 2026-09-13 each app kept its own copy and a test across apps pinned them equal; now there is one list and the test
 // guards the genesis fold only. Vertical names (uupg, newcity, family, field, cardroom) belong here, in an APP module,
 // never in a package (ADR-0021).
-import type { RecordScopeSpec } from '@agenticprimitives/fabric/interactions';
+import { INTERACTIONS_GRANT_CORE_SCOPES, type RecordScopeSpec } from '@agenticprimitives/fabric/interactions';
 
 /** spec 334 §6 — the org's OWN app-coordination records the org agent may READ (read-only) while it works an
  *  endeavor, so its deliverables are grounded in what the org has actually recorded rather than invented. These
@@ -119,6 +119,21 @@ export const INTERACTIONS_APP_SCOPES: ReadonlyArray<RecordScopeSpec> = [
   { resources: [...APP_STEWARD_RECORD_SCOPES], ops: ['read', 'write', 'delete'] },
   { resources: [ENTITLEMENT_ADMIN_SCOPE], ops: ['read', 'write'] },
 ];
+
+/** THE INTERACTIONS GRANT AS BUILT — the package core then this product's extension, in the order
+ *  `interactionsGrantScopes(server, INTERACTIONS_APP_SCOPES)` emits them. What a stored grant is judged against. */
+export const INTERACTIONS_GRANT_SCOPES: ReadonlyArray<RecordScopeSpec> = [...INTERACTIONS_GRANT_CORE_SCOPES, ...INTERACTIONS_APP_SCOPES];
+
+/** THE INBOX-DELIVERY GRANT (spec 322 W3f) — the one definition the Home's enable ceremony, the runtime's genesis planes
+ *  and the runtime's grant store read. WRITE-only on the mail records (a body appended, never read back by the delivery
+ *  plane); invite tracking and the organization's content artifacts read+write. */
+export const INBOX_DELIVERY_GRANT_SCOPES: ReadonlyArray<RecordScopeSpec> = [
+  { resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] },
+  { resources: ['vault:org.invite:*'], ops: ['read', 'write'] },
+  { resources: ['vault:content.*'], ops: ['read', 'write'] },
+];
+
+export * from './grant-requirement';
 
 // Spec 445 (audit RUNC-1) — the oversight wire's targets, shared by the code that mints it and the code that
 // recognises it. Pure; the recogniser is the `@ap-home/shared/oversight-check` subpath (server-side only).
