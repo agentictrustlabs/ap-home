@@ -100,7 +100,8 @@ import type { Vault } from '@agenticprimitives/vault';
 import { caip10, demoSessionHolds, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
 import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hmac';
 // Hoisted-function import from index.js — the documented safe cycle (see a2a-task-do.ts:38).
-import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, type Env, type IncomingDelegation } from './index.js';
+import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, harnessDeps, keyServiceCustodianOf, type Env, type IncomingDelegation } from './index.js';
+import { mayActFor, stewardshipOver, sessionCredentialOf, type Actor, type ActorCredential, type MayActForDeps } from './stands-for.js';
 import { checkSessionWireShape } from '@agenticprimitives/a2a';
 import { namedTargetOr } from './wire-target.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering, type ServiceSigningWireRecord } from './agent-signing-wire.js';
@@ -570,6 +571,12 @@ export interface InteractionsDeps {
   isService?(principal: string): Promise<boolean>;
   /** AgentAccount.isCustodian(credential) on `account`. Default: a chain read via `env.RPC_URL`. */
   isCustodian?(account: Address, credential: Address): Promise<boolean>;
+  /** AgentAccount.hasPasskey(credentialIdDigest) on `account`. Default: a chain read via `env.RPC_URL`. */
+  hasPasskey?(account: Address, credentialIdDigest: Hex): Promise<boolean>;
+  /** The key service's custodian C_sub for a custody-grade OIDC / email / phone session. Default: `keyServiceCustodianOf`. */
+  keyServiceCustodian?(session: string): Promise<Address | null>;
+  /** A person's `relationships.data` (where a held stewardship wire lives). Default: the runtime's in-Worker reader. */
+  readLinks?(person: string): Promise<unknown>;
 }
 
 /** The records `libraryDocs` keeps: the Library's index and its documents' records. */
@@ -603,6 +610,20 @@ export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
   'record.get', 'record.list', 'record.put',
 ]);
 
+
+/** The run's verified asker, as the runtime's own genesis passes it on an in-Worker store (`provisionPlanes`): the
+ *  person's agent and the credential the run held to that person on chain. Anything else is no asker. */
+function internalAsker(v: unknown): Actor | null {
+  if (!v || typeof v !== 'object') return null;
+  const a = v as { person?: unknown; credential?: { kind?: unknown; address?: unknown; credentialIdDigest?: unknown; digest?: unknown } };
+  const person = String(a.person ?? '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(person)) return null;
+  const c = a.credential;
+  let credential: ActorCredential | null = null;
+  if (c?.kind === 'eoa' && /^0x[0-9a-fA-F]{40}$/.test(String(c.address ?? ''))) credential = { kind: 'eoa', address: String(c.address).toLowerCase() as Address };
+  else if (c?.kind === 'passkey' && /^0x[0-9a-fA-F]{64}$/.test(String(c.credentialIdDigest ?? c.digest ?? ''))) credential = { kind: 'passkey', digest: String(c.credentialIdDigest ?? c.digest).toLowerCase() as Hex };
+  return { sa: person as Address, credential };
+}
 
 export class InteractionsDO {
   constructor(private state: DurableObjectState, private env: Env, private deps?: InteractionsDeps) {}
@@ -658,6 +679,58 @@ export class InteractionsDO {
   /** Verify a Home session here: a demo-marked session stands only for what the persona's key custodies on chain
    *  (spec 448 §D, `demoSessionHolds`). */
   private homeSession(token: string) { return verifyHomeSession(token, this.env, { isCustodian: this.custodyCheck }); }
+
+  /** `hasPasskey` on chain (the injected reader in tests). */
+  private passkeyCheck = (account: Address, digest: Hex): Promise<boolean> => {
+    const abi = [{ type: 'function', name: 'hasPasskey', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
+    return this.deps?.hasPasskey
+      ? this.deps.hasPasskey(account, digest)
+      : this.pub().readContract({ address: account, abi, functionName: 'hasPasskey', args: [digest] }).then((r) => r === true);
+  };
+
+  /** A person's own record of the agents they hold, read for one thing only: a stewardship wire it carries, which is
+   *  then verified here like a presented one. Read in-Worker from the person's object; remembered 20 s (the record is
+   *  the canonical answer; the wire inside it is still verified on every use). This object's own principal is never
+   *  read through itself. */
+  private linksMemo = new Map<string, { data: unknown; until: number }>();
+  private async readLinks(person: string): Promise<unknown> {
+    const p = person.toLowerCase();
+    if (this.ownPrincipal && p === this.ownPrincipal) return null;
+    const hit = this.linksMemo.get(p);
+    if (hit && hit.until > Date.now()) return hit.data;
+    let data: unknown = null;
+    if (this.deps?.readLinks) data = await this.deps.readLinks(p);
+    else {
+      const read = (() => { try { return harnessDeps(this.env, buildAuditSink(this.env)).readSubjectRecord; } catch { return undefined; } })();
+      data = read ? await read(p, 'relationships.data').catch(() => null) : null;
+    }
+    if (this.linksMemo.size > 256) this.linksMemo.clear();
+    this.linksMemo.set(p, { data, until: Date.now() + 20_000 });
+    return data;
+  }
+
+  /** What `mayActFor` (stands-for.ts — the one "may act for this account" predicate) runs on in this object: the chain's
+   *  custody reads, and stewardship judged by the oversight shape then this object's memoised signature + revocation
+   *  check, over a wire presented or held on the person's own record. */
+  private mayActForDeps(): MayActForDeps {
+    return {
+      isCustodian: this.custodyCheck,
+      hasPasskey: this.passkeyCheck,
+      stewardship: {
+        readSubjectRecord: async (subject: string, recordType: string) => (recordType === 'relationships.data' ? this.readLinks(subject) : null),
+        verifyStewardship: async ({ org, person, wire }) => {
+          const w = wire as IncomingDelegation;
+          return (await this.hasStewardshipShape(org, person, w)) && (await this.verifyWire(w, org, person as Address));
+        },
+      },
+    };
+  }
+
+  /** The actor behind a verified Home session: its subject, and the credential the session names. */
+  private async sessionActor(gate: { sa: string; principal?: { kind: string; id: string; role?: string } }, token: string): Promise<Actor> {
+    const ks = this.deps?.keyServiceCustodian ? () => this.deps!.keyServiceCustodian!(token) : () => keyServiceCustodianOf(this.env, token);
+    return { sa: gate.sa.toLowerCase() as Address, credential: await sessionCredentialOf(gate.principal, ks) };
+  }
   /**
    * A Home session stands for its subject (audit CR-5, spec 448 §D): a session the Home marked as made by a demo
    * persona only when the persona's key custodies the subject ON CHAIN. Unmarked sessions — passkey, OIDC, an ordinary
@@ -2444,13 +2517,11 @@ export class InteractionsDO {
     return json({ ok: true, hash: digest, target, replaced: prior?.hash ?? null, skills: next.skills, validUntil: validUntilOf(w) });
   }
 
+  /** A VERIFIED STEWARD of `principal` — the steward clause of `mayActFor`, nothing else (`stewardshipOver`): a wire from
+   *  the principal to the session's person, presented or held on her own record, governance-shaped, valid, unrevoked; or
+   *  one hop through the agent the principal was chartered under. */
   private async isSteward(principal: string, sessionSa: Address, wire: IncomingDelegation | undefined): Promise<boolean> {
-    if (!wire) return false;
-    if (wire.delegator.toLowerCase() !== principal.toLowerCase()) return false;
-    if (wire.delegate.toLowerCase() !== sessionSa.toLowerCase()) return false;
-    if (!(await this.hasStewardshipShape(principal, sessionSa, wire))) return false; // positive identity: only the oversight wire is stewardship
-    // SHAPE decided above (app policy — a positive identity test); LIVENESS by the substrate.
-    return this.verifyWire(wire, principal, sessionSa);
+    return (await stewardshipOver(this.mayActForDeps().stewardship, sessionSa, principal, wire ? [wire] : []).catch(() => ({ steward: false }))).steward;
   }
 
 
@@ -2774,25 +2845,29 @@ export class InteractionsDO {
   }
 
   /**
-   * WHO MAY REPLACE A STORED GRANT (audit P3-6, spec 448 rule 1). The principal's own Home session, a session whose
-   * subject or EOA credential custodies the principal on chain, or a steward presenting its stewardship wire — or the
-   * SEC-010 bridge for a server-side ceremony. Nobody else, whatever the wire they carry.
+   * WHO MAY REPLACE A STORED GRANT (audit P3-6, spec 448 rule 1): an actor who may act for this principal (`mayActFor`:
+   * its own session, a session whose credential custodies it on chain, or a verified steward of it). The actor is either
+   * the verified Home session in the body, or — for the runtime's OWN genesis of a team or organization, an in-Worker call
+   * carrying the internal marker — the run's verified asker and the credential the run checked (`asker`), held to this
+   * principal by the same predicate (custody on chain, read now). Without either, only the SEC-010 bridge for a
+   * server-side ceremony. Nobody else, whatever the wire they carry.
    */
   private async mayStoreGrant(request: Request, rawBody: string, op: string, principal: string, body: Record<string, unknown>): Promise<{ ok: true } | { ok: false; status: number; reason: string }> {
     const session = typeof body.session === 'string' ? body.session : '';
-    if (!session) {
+    let actor: Actor | null = null;
+    if (session) {
+      const g = await this.homeSession(session);
+      if (!g.ok) return { ok: false, status: g.status, reason: g.error };
+      actor = await this.sessionActor(g, session);
+    } else if (body.asker !== undefined && isInternalCall(request, this.env)) {
+      actor = internalAsker(body.asker);
+      if (!actor) return { ok: false, status: 400, reason: 'the runtime named no verified asker for this store' };
+    } else {
       const b = await this.bridgeGate(request, rawBody, op);
       return b.ok ? { ok: true } : { ok: false, status: 401, reason: 'a Home session of this agent (or of its custodian or steward) is required to store its grant' };
     }
-    const g = await this.homeSession(session);
-    if (!g.ok) return { ok: false, status: g.status, reason: g.error };
-    const sa = g.sa.toLowerCase();
-    if (sa === principal) return { ok: true };
-    if (await this.custodyCheck(principal as Address, sa as Address).catch(() => false)) return { ok: true };
-    const eoa = g.principal.kind === 'siwe-eoa' ? g.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] : undefined;
-    if (eoa && (await this.custodyCheck(principal as Address, eoa as Address).catch(() => false))) return { ok: true };
-    if (await this.isSteward(principal, sa as Address, body.stewardship as IncomingDelegation | undefined).catch(() => false)) return { ok: true };
-    return { ok: false, status: 403, reason: 'only this agent, its custodian or its steward stores its grant' };
+    const may = await mayActFor(this.mayActForDeps(), actor, principal, body.stewardship ? [body.stewardship] : []).catch(() => ({ ok: false as const, because: 'unreadable' }));
+    return may.ok ? { ok: true } : { ok: false, status: 403, reason: 'only this agent, its custodian or its steward stores its grant' };
   }
 
   /** A wire to be stored is live NOW (its timestamp caveat's window holds) and is not one this object already replaced
@@ -6933,8 +7008,10 @@ export class InteractionsDO {
       // the steward-managed families (`stewardWritableRecord`), so a steward never writes the board, inbox or directory
       // around this object. The vault still judges every record against the organization's grant.
       if (op.startsWith('steward.record.') || op.startsWith('steward.entitlement.') || op === 'steward.entitled.get') {
-        const owner = sessionSa.toLowerCase() === principal.toLowerCase();
-        const steward = owner || (await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined));
+        // `mayActFor`: the organization itself, a session whose credential custodies it on chain, or a verified steward.
+        const steward = 'principal' in gate
+          ? (await mayActFor(this.mayActForDeps(), await this.sessionActor(gate as { sa: string; principal: { kind: string; id: string; role?: string } }, String(body.session ?? '')), principal, body.stewardship ? [body.stewardship] : []).catch(() => ({ ok: false }))).ok
+          : false;
         const recordType = String(body.recordType ?? '');
         if (!steward) {
           const memberRead = op === 'steward.record.get' && recordType

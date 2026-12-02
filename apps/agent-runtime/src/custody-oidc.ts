@@ -223,7 +223,7 @@ export async function verifyHomeSession(
   token: string,
   env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
   opts: { isCustodian?: CustodianCheck } = {},
-): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string } } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string; role?: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
   if (!token) return { ok: false, status: 401, error: 'missing session' };
   let keys: VerifyKey[];
@@ -254,8 +254,9 @@ export async function verifyHomeSession(
   if (!v.ok) return { ok: false, status: 401, error: `invalid session: ${v.reason}` };
   const sa = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in session sub' };
-  const raw = v.session.principal as { kind?: unknown; id?: unknown; madeBy?: unknown } | undefined;
-  const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}) };
+  const raw = v.session.principal as { kind?: unknown; id?: unknown; madeBy?: unknown; role?: unknown } | undefined;
+  // `role` says whether the principal is a custody credential at all (`custody-grade`); `stands-for.ts` reads it.
+  const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}), ...(typeof raw?.role === 'string' ? { role: raw.role } : {}) };
   if (!(await demoSessionHolds(sa, principal, opts.isCustodian ?? chainCustodianReader(env)))) {
     return { ok: false, status: 403, error: 'a demo persona\'s session stands only for an agent her key custodies on chain' };
   }

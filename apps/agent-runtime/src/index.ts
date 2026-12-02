@@ -108,6 +108,7 @@ import {
   timingSafeEqual,
   caip10,
 } from './custody-oidc';
+import { mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { originAllowed, hostnameAllowed } from './origins';
 import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
 import { ardHostManifest, ARD_WELL_KNOWN_PATH } from './ard';
@@ -2073,7 +2074,7 @@ app.post('/self-host/wire', async (c) => {
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const agent = String(body.agent).toLowerCase() as Address;
   if (!/^0x[0-9a-f]{40}$/.test(agent)) return c.json({ ok: false, error: 'agent (0x…40) required' }, 400);
-  if (!(await mayOverseeAgent(c.env, String(who.sa).toLowerCase() as Address, agent).catch(() => false))) return c.json({ ok: false, error: 'only the agent itself or a steward keeps its read wire here' }, 403);
+  if (!(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), agent).catch(() => false))) return c.json({ ok: false, error: 'only the agent itself or a steward keeps its read wire here' }, 403);
   if (!isDelegationWire(body.wire)) return c.json({ ok: false, error: 'wire must be a delegation wire (delegator, delegate, authority, caveats, salt, signature)' }, 400);
   const chain = selfHostWireChain(c.env);
   if (!chain) return c.json({ ok: false, error: 'the wire gate is not configured' }, 503);
@@ -2243,7 +2244,7 @@ app.post('/harness/connectors/mcp', async (c) => {
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const me = String(who.sa).toLowerCase() as Address;
   const holder = (body.holder && /^0x[0-9a-fA-F]{40}$/.test(body.holder) ? body.holder.toLowerCase() : me) as Address;
-  if (holder !== me && !(await mayDriveTriggers(c.env, me, holder))) return c.json({ ok: false, error: 'only the holder or a steward of the organization attaches its connectors' }, 403);
+  if (holder !== me && !(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), holder))) return c.json({ ok: false, error: 'only the holder or a steward of the organization attaches its connectors' }, 403);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.survey || !deps.readRecords || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
   const readAll = async (): Promise<McpConnectorRecordV1[]> => {
@@ -2295,7 +2296,7 @@ app.post('/harness/budget', async (c) => {
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const me = String(who.sa).toLowerCase() as Address;
   const agent = body.addressee.toLowerCase() as Address;
-  if (agent !== me && !(await mayDriveTriggers(c.env, me, agent))) return c.json({ ok: false, error: 'only the agent\'s own person or a steward reads or sets its budget' }, 403);
+  if (agent !== me && !(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), agent))) return c.json({ ok: false, error: 'only the agent\'s own person or a steward reads or sets its budget' }, 403);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
   let current = budgetOf(await deps.readSubjectRecord(agent, BUDGET_RECORD).catch(() => null));
@@ -2323,7 +2324,7 @@ app.post('/harness/ops', async (c) => {
   if (body.scope === 'agent') {
     const a = String(body.addressee ?? me).toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(a)) return c.json({ ok: false, error: 'addressee must be an address' }, 400);
-    if (a !== me && !(await mayDriveTriggers(c.env, me, a as Address))) return c.json({ ok: false, error: 'only a steward reads an agent\'s operations' }, 403);
+    if (a !== me && !(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), a as Address))) return c.json({ ok: false, error: 'only a steward reads an agent\'s operations' }, 403);
     agents = [a];
   } else if (body.scope === 'organization') {
     // THE ORGANIZATION'S OWN AGENTS (owner, 2026-10-05): the org, everything chartered under it (its teams, their
@@ -2333,7 +2334,7 @@ app.post('/harness/ops', async (c) => {
     // agents are drawn from the caller's own tree (what she holds), each workspace's governor read from its record.
     const org = String(body.addressee ?? '').toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(org)) return c.json({ ok: false, error: 'addressee (the organization) must be an address' }, 400);
-    if (org !== me && !(await mayDriveTriggers(c.env, me, org as Address))) return c.json({ ok: false, error: 'only a steward of the organization reads its operations' }, 403);
+    if (org !== me && !(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), org as Address))) return c.json({ ok: false, error: 'only a steward of the organization reads its operations' }, 403);
     const rows = relationshipRows(await deps.readSubjectRecord?.(me, 'relationships.data').catch(() => null));
     const governed = await Promise.all(rows.filter((r) => /workspace/i.test(String(r.kind ?? '')) || /\.workspace$/i.test(String((r as { name?: string }).name ?? '')))
       .map(async (r) => (governorOf(await deps.readSubjectRecord?.(r.agent.toLowerCase(), WORKSPACE_GOVERNOR_RECORD).catch(() => null)) === org ? r.agent.toLowerCase() : null)));
@@ -2838,26 +2839,59 @@ export async function runUnattendedAsk(env: Env, row: TriggerScheduleV1, runRef:
  * `self`, or a steward whose wire is a governance-shaped, ERC-1271-valid, unrevoked delegation FROM the org TO the
  * caller. A row without a verifying wire is a member, and a member is refused here.
  */
-async function mayOverseeAgent(env: Env, caller: Address, agent: Address): Promise<boolean> {
-  if (caller.toLowerCase() === agent.toLowerCase()) return true;
+async function mayOverseeAgent(env: Env, caller: Address | Actor, agent: Address, presented: readonly unknown[] = []): Promise<boolean> {
+  const actor: Actor = typeof caller === 'string' ? { sa: caller } : caller;
+  return (await mayActFor(mayActForDeps(env), actor, agent, presented)).ok;
+}
+
+/** The chain reads and the standing reads `mayActFor` (stands-for.ts) runs on, in this Worker. */
+export function mayActForDeps(env: Env): MayActForDeps {
   const deps = harnessDeps(env, buildAuditSink(env));
-  if (!deps.readSubjectRecord) return false;
-  const standing = await deriveStanding({
-    readSubjectRecord: deps.readSubjectRecord,
-    ...(deps.agentTypeOf ? { agentKindOf: deps.agentTypeOf } : {}),
-    verifyStewardship: chainStewardshipCheck({
-      readContract: ((args: never) => deps.readContract(args)) as never,
-      chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
-      ...oversightCheckInputs(oversightContractsFromEnv(env)),
-      isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
-      ...(env.UNIVERSAL_SIGNATURE_VALIDATOR ? { validator: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address } : {}),
-    }),
-  }, { principal: caller, subject: agent }).catch(() => null);
-  return standing?.relation === 'steward' || standing?.relation === 'self';
+  const passkeyAbi = [{ type: 'function', name: 'hasPasskey', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
+  return {
+    isCustodian: custodianReader(env),
+    hasPasskey: async (account, digest) => (await createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) }).readContract({ address: account, abi: passkeyAbi, functionName: 'hasPasskey', args: [digest] })) === true,
+    stewardship: {
+      // A deployment that cannot read the person's links judges stewardship by a presented wire alone.
+      readSubjectRecord: deps.readSubjectRecord ?? (async () => null),
+      verifyStewardship: chainStewardshipCheck({
+        readContract: ((args: never) => deps.readContract(args)) as never,
+        chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
+        ...oversightCheckInputs(oversightContractsFromEnv(env)),
+        isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
+        ...(env.UNIVERSAL_SIGNATURE_VALIDATOR ? { validator: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address } : {}),
+      }),
+    },
+  };
+}
+
+/** Positive key-service custodian answers, briefly (30 s), by session token: deriving C_sub is a key-service call. */
+const keyServiceCustodianMemo = new Map<string, { cSub: Address; until: number }>();
+/**
+ * THE KEY SERVICE'S CUSTODIAN FOR A SESSION (C_sub) — the credential behind a custody-grade Google / YouVersion / email /
+ * phone session, derived here exactly as `/custody/oidc/custodian` derives it for the Home: from the session itself,
+ * verified custody-grade and on-chain-confirmed. Null when the session is not that, or the key service cannot answer.
+ */
+export async function keyServiceCustodianOf(env: Env, token: string): Promise<Address | null> {
+  const hit = keyServiceCustodianMemo.get(token);
+  if (hit && hit.until > Date.now()) return hit.cSub;
+  const gateCfg = custodyGateConfig(env);
+  if (!gateCfg || !token) return null;
+  const gate = await verifyCustodySession(token, gateCfg);
+  if (!gate.ok) return null;
+  const { cSub } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: buildAuditSink(env), rotation: gate.rotation });
+  if (keyServiceCustodianMemo.size > 512) keyServiceCustodianMemo.clear();
+  keyServiceCustodianMemo.set(token, { cSub, until: Date.now() + 30_000 });
+  return cSub;
+}
+
+/** The actor behind a verified Home session: its subject and the credential it names (`sessionCredentialOf`). */
+export async function actorOfSession(env: Env, who: { sa: string; principal?: { kind: string; id: string; role?: string } }, token: string): Promise<Actor> {
+  return { sa: who.sa.toLowerCase() as Address, credential: await sessionCredentialOf(who.principal, () => keyServiceCustodianOf(env, token)) };
 }
 
 /** May this session see or fire an agent's triggers: the agent's own session, or a steward. */
-async function mayDriveTriggers(env: Env, caller: Address, agent: Address): Promise<boolean> {
+async function mayDriveTriggers(env: Env, caller: Address | Actor, agent: Address): Promise<boolean> {
   return mayOverseeAgent(env, caller, agent);
 }
 
@@ -3261,7 +3295,7 @@ app.post('/harness/triggers', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayDriveTriggers(c.env, String(who.sa).toLowerCase() as Address, addressee))) return c.json({ ok: false, error: 'only a steward of this agent may see its schedule' }, 403);
+  if (!(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), addressee))) return c.json({ ok: false, error: 'only a steward of this agent may see its schedule' }, 403);
   return c.json({ ok: true, addressee, triggers: await listTriggers(c.env as never, addressee) });
 });
 
@@ -3276,7 +3310,7 @@ app.post('/harness/triggers/pause', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayDriveTriggers(c.env, String(who.sa).toLowerCase() as Address, addressee))) return c.json({ ok: false, error: 'only a steward of this agent may pause its routines or set their budget' }, 403);
+  if (!(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), addressee))) return c.json({ ok: false, error: 'only a steward of this agent may pause its routines or set their budget' }, 403);
   let row = (await listTriggers(c.env as never, addressee)).find((t) => t.triggerId === body.triggerId);
   if (!row) return c.json({ ok: false, error: `no trigger "${body.triggerId}" on this agent` }, 404);
   if (body.paused !== undefined) row = withPause(row, body.paused === true, typeof body.note === 'string' ? body.note : undefined);
@@ -3306,7 +3340,7 @@ app.post('/harness/triggers/remove', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayDriveTriggers(c.env, String(who.sa).toLowerCase() as Address, addressee))) return c.json({ ok: false, error: 'only a steward of this agent may remove its routines' }, 403);
+  if (!(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), addressee))) return c.json({ ok: false, error: 'only a steward of this agent may remove its routines' }, 403);
   // Spec 323 W6 — the RECORD first (her own routines live in her vault; the row is its projection).
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (String(who.sa).toLowerCase() === addressee && deps.readSubjectRecord && deps.writeSubjectRecord) {
@@ -3350,7 +3384,7 @@ app.post('/harness/triggers/fire', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayDriveTriggers(c.env, String(who.sa).toLowerCase() as Address, addressee))) return c.json({ ok: false, error: 'only a steward of this agent may fire its triggers' }, 403);
+  if (!(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), addressee))) return c.json({ ok: false, error: 'only a steward of this agent may fire its triggers' }, 403);
   const row = (await listTriggers(c.env as never, addressee)).find((t) => t.triggerId === body.triggerId);
   if (row?.paused) return c.json({ ok: false, error: `this routine is paused (by ${row.paused.by}${row.paused.note ? `: ${row.paused.note}` : ''}) — resume it first` }, 409);
   if (!row) return c.json({ ok: false, error: `no trigger "${body.triggerId}" on this agent — ask it something first so its schedule syncs, or check its playbook` }, 404);
@@ -3371,7 +3405,7 @@ app.post('/harness/triggers/rotate', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayDriveTriggers(c.env, String(who.sa).toLowerCase() as Address, addressee))) return c.json({ ok: false, error: 'only a steward of this agent may rotate its tokens' }, 403);
+  if (!(await mayDriveTriggers(c.env, await actorOfSession(c.env, who, String(body.session)), addressee))) return c.json({ ok: false, error: 'only a steward of this agent may rotate its tokens' }, 403);
   try {
     const row = await rotateTriggerToken(c.env as never, addressee, body.triggerId);
     return c.json({ ok: true, addressee, trigger: row });
@@ -3904,7 +3938,7 @@ async function experimentGate(c: { env: Env; req: { json(): Promise<unknown>; qu
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return { ok: false, status: who.status, body: { ok: false, error: who.error } };
   const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayOverseeAgent(c.env, String(who.sa).toLowerCase() as Address, addressee).catch(() => false))) return { ok: false, status: 403, body: { ok: false, error: 'only the agent itself or its steward may run a comparison on it', refused: 'variant.not-steward' } };
+  if (!(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), addressee).catch(() => false))) return { ok: false, status: 403, body: { ok: false, error: 'only the agent itself or its steward may run a comparison on it', refused: 'variant.not-steward' } };
   return { ok: true, sa: who.sa, addressee };
 }
 app.post('/harness/experiments', async (c) => {
@@ -3950,7 +3984,7 @@ app.post('/harness/spans', async (c) => {
   // these from a row that listing already showed, so a narrower gate here would hand a person a run they can
   // see in the list and cannot open.
   if (String(rec.asker ?? '').toLowerCase() !== String(who.sa).toLowerCase()
-      && !(await mayOverseeAgent(c.env, String(who.sa).toLowerCase() as Address, addressee).catch(() => false))) {
+      && !(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), addressee).catch(() => false))) {
     return c.json({ ok: false, error: 'this run was not yours to look back on' }, 403);
   }
   try {
@@ -3997,7 +4031,7 @@ app.post('/harness/provenance', async (c) => {
   // these from a row that listing already showed, so a narrower gate here would hand a person a run they can
   // see in the list and cannot open.
   if (String(rec.asker ?? '').toLowerCase() !== String(who.sa).toLowerCase()
-      && !(await mayOverseeAgent(c.env, String(who.sa).toLowerCase() as Address, addressee).catch(() => false))) {
+      && !(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), addressee).catch(() => false))) {
     return c.json({ ok: false, error: 'this run was not yours to look back on' }, 403);
   }
   const ref = hasProvenanceRef(addressee, body.runRef);
@@ -4431,7 +4465,7 @@ app.post('/harness/authorize', async (c) => {
   const delegator = body.delegator.toLowerCase() as Address;
   // Audit H-16: the sponsored delegator is one the session stands for, never a body field alone; Phase B submits only
   // that account's op.
-  if (!(await sessionStandsFor(c.env, who, delegator))) return c.json({ ok: false, error: 'this session is not for the delegator named: only its own session, a custodian or a steward asks for its sponsorship' }, 403);
+  if (!(await sessionStandsFor(c.env, who, delegator, body.session))) return c.json({ ok: false, error: 'this session is not for the delegator named: only its own session, a custodian or a steward asks for its sponsorship' }, 403);
   if (body.userOp && String(body.userOp.sender ?? '').toLowerCase() !== delegator) return c.json({ ok: false, error: 'the userOp is not the delegator\'s' }, 400);
 
   let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
@@ -5257,7 +5291,7 @@ app.post('/harness/ask', async (c) => {
     if (String(c.env.EVAL_CAPTURE ?? '').trim().toLowerCase() !== 'on') return c.json({ ok: false, error: 'variant: refused — this estate does not run comparisons (EVAL_CAPTURE is not on)', refused: 'variant.estate.capture-off' }, 403);
     // Remembered a minute per (caller, agent) — the same derivation the harness memoises for its receipts; a comparison
     // paid it on every run (1.5–2 s of chain reads, measured 2026-09-27 as the largest part of the pre-run phase).
-    if (!body.addressee || !(await marks.time('admit:variant-steward', () => remembered(`oversee:${String(who.sa).toLowerCase()}:${String(body.addressee).toLowerCase()}`, () => mayOverseeAgent(c.env, String(who.sa).toLowerCase() as Address, String(body.addressee).toLowerCase() as Address))).catch(() => false))) return c.json({ ok: false, error: 'variant: refused — only the agent itself or its steward may choose how it runs', refused: 'variant.not-steward' }, 403);
+    if (!body.addressee || !(await marks.time('admit:variant-steward', () => remembered(`oversee:${String(who.sa).toLowerCase()}:${String(body.addressee).toLowerCase()}`, async () => mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), String(body.addressee).toLowerCase() as Address))).catch(() => false))) return c.json({ ok: false, error: 'variant: refused — only the agent itself or its steward may choose how it runs', refused: 'variant.not-steward' }, 403);
     if (parsed.variant.provider && String(body.model ?? '').trim() && parsed.variant.provider !== String(body.model).trim()) return c.json({ ok: false, error: `variant.provider (${parsed.variant.provider}) and model (${String(body.model)}) disagree`, refused: 'variant.unknown' }, 400);
     variantReq = parsed.variant;
   }
@@ -6692,7 +6726,7 @@ function accountClient(env: Env): AgentAccountClient {
  * sponsored deploy userOp) — the protocol around them (ask → derive → check → submit) lives in
  * `harness-run.ts` and knows nothing of this Worker.
  */
-function teamGenesisDeps(env: Env, audit: AuditSink): TeamGenesisDeps {
+export function teamGenesisDeps(env: Env, audit: AuditSink): TeamGenesisDeps {
   const pub = () => createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const toJson = (u: { nonce: bigint; preVerificationGas: bigint } & Record<string, unknown>): GenesisUserOpJson =>
     ({ ...u, nonce: u.nonce.toString(), preVerificationGas: u.preVerificationGas.toString() }) as unknown as GenesisUserOpJson;
@@ -6784,13 +6818,18 @@ function teamGenesisDeps(env: Env, audit: AuditSink): TeamGenesisDeps {
       const magic = (await pub().readContract({ address: child, abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const, functionName: 'isValidSignature', args: [hash, '0x03'] })) as Hex;
       return magic.toLowerCase() === '0x1626ba7e';
     },
-    async provisionPlanes(child, planesIn) {
+    async provisionPlanes(child, planesIn, asker) {
       const planes = planesIn as GenesisPlaneWires;
       const wire = (d: { wire: { salt: bigint } }) => ({ ...(d.wire as object), salt: d.wire.salt.toString() });
       const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(child.toLowerCase()));
-      const post = async (op: string, body: unknown): Promise<{ ok: boolean; error?: string }> => {
+      // The store is the runtime acting for the run's VERIFIED asker: the in-Worker marker says the runtime is calling,
+      // `asker` says for whom — the connected person and the credential this run held to her on chain, which custodies
+      // the child it just deployed. The object holds that to the child by the same predicate a session meets
+      // (`mayActFor`). No session is fabricated.
+      const askerBody = { person: asker.person.toLowerCase(), credential: asker.credential.kind === 'eoa' ? { kind: 'eoa', address: asker.credential.address } : { kind: 'passkey', credentialIdDigest: asker.credential.credentialIdDigest } };
+      const post = async (op: string, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> => {
         const res = await stub.fetch(new Request(`https://do/interactions/${child.toLowerCase()}/${op}`, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+          method: 'POST', headers: internalHeaders(env as never, { 'content-type': 'application/json' }), body: JSON.stringify({ ...body, asker: askerBody }),
         }));
         const out = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
         return res.ok && out.ok !== false ? { ok: true } : { ok: false, error: out.error ?? `${op} ${res.status}` };
@@ -7899,22 +7938,15 @@ app.post('/auth/siwe-verify', async (c) => {
  * the account, a custodian of it on chain (the subject, or the session's own EOA credential), or a verified steward of
  * it. The account's own signature still decides what runs; this decides whose sponsorship pays for asking.
  */
-async function sessionStandsFor(env: Env, who: { sa: string; principal: { kind: string; id: string } }, account: string): Promise<boolean> {
-  const a = account.toLowerCase();
-  const sa = who.sa.toLowerCase();
-  if (sa === a) return true;
-  const isCust = custodianReader(env);
-  if (await isCust(a as Address, sa as Address).catch(() => false)) return true;
-  const eoa = who.principal.kind === 'siwe-eoa' ? who.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] : undefined;
-  if (eoa && (await isCust(a as Address, eoa as Address).catch(() => false))) return true;
-  return mayOverseeAgent(env, sa as Address, a as Address).catch(() => false);
+async function sessionStandsFor(env: Env, who: { sa: string; principal: { kind: string; id: string; role?: string } }, account: string, token: string): Promise<boolean> {
+  return (await mayActFor(mayActForDeps(env), await actorOfSession(env, who, token), account).catch(() => ({ ok: false }))).ok;
 }
 type SponsorRefusal = { status: 401 | 403 | 503 | 400; error: string };
-async function sponsoredSessionRefusal(env: Env, session: unknown, account: string | ((who: { sa: string; principal: { kind: string; id: string } }) => Promise<boolean>)): Promise<SponsorRefusal | null> {
+async function sponsoredSessionRefusal(env: Env, session: unknown, account: string | ((who: { sa: string; principal: { kind: string; id: string; role?: string } }, token: string) => Promise<boolean>)): Promise<SponsorRefusal | null> {
   if (typeof session !== 'string' || !session) return { status: 401, error: 'a Home session is required: a sponsored or relayed call is made for the account whose session asks' };
   const who = await verifyHomeSession(session, env);
   if (!who.ok) return { status: (who.status === 403 ? 403 : who.status === 503 ? 503 : who.status === 400 ? 400 : 401), error: who.error };
-  const stands = typeof account === 'string' ? (/^0x[0-9a-fA-F]{40}$/.test(account) && (await sessionStandsFor(env, who, account))) : await account(who);
+  const stands = typeof account === 'string' ? (/^0x[0-9a-fA-F]{40}$/.test(account) && (await sessionStandsFor(env, who, account, session))) : await account(who, session);
   return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
 }
 
@@ -8513,12 +8545,16 @@ app.post('/session/direct-deploy', async (c) => {
       return badInputResponse(c, e) as Response;
     }
 
-    // Audit H-16: a relayed deploy is asked by a Home session whose subject, or whose own EOA credential, is one of the
-    // new account's custodians (the account it is for has no session of its own yet).
+    // Audit H-16: a relayed deploy is asked by a Home session whose own credential will custody the new account — one of
+    // its custodian EOAs (a wallet, a demo persona's key, the key service's C_sub) or its initial passkey (the account it
+    // is for has no session of its own yet). The credential is the session's (`actorOfSession`), never a body field.
     {
       const custodians = new Set(params.custodians.map((x) => x.toLowerCase()));
-      const r = await sponsoredSessionRefusal(c.env, body.session, async (who) => custodians.has(who.sa.toLowerCase())
-        || (who.principal.kind === 'siwe-eoa' && custodians.has((who.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase())));
+      const initialPasskey = String(params.initialPasskeyCredentialIdDigest ?? '').toLowerCase();
+      const r = await sponsoredSessionRefusal(c.env, body.session, async (who, token) => {
+        const cred = (await actorOfSession(c.env, who, token)).credential;
+        return !!cred && (cred.kind === 'eoa' ? custodians.has(cred.address) : (/^0x0{64}$/.test(initialPasskey) ? false : cred.digest === initialPasskey));
+      });
       if (r) return c.json({ ok: false, error: r.error }, r.status);
     }
 

@@ -8,7 +8,7 @@
 // tools. Being admitted to ask an agent is not standing over what it keeps.
 import { InputRequired, signatureFor, type ToolSpec, type ToolInvoker, type SuppliedInputV1 } from '@agenticprimitives/orchestration';
 import { canonicalHash } from '@agenticprimitives/verifiable-credentials';
-import { deriveStanding, relationshipRows, type StandingDeps } from '@agenticprimitives/context';
+import type { StandingDeps } from '@agenticprimitives/context';
 import type { Address } from '@agenticprimitives/types';
 import {
   verifyLiveDelegation, methodSelector, decodeTimestampTerms, decodeAllowedTargetsTerms, decodeAllowedMethodsTerms,
@@ -546,37 +546,9 @@ async function libraryWriteHeld(deps: LibraryToolDeps, owner: string, toolId: st
   throw new Error(`${toolId} is not a Library act`);
 }
 
-/**
- * IS `person` A STEWARD OF `owner`? — the standing a Library write for another agent needs. Two answers count, and
- * both are read from the person's own links and CONFIRMED ON CHAIN, never from anything the caller says:
- *
- *   direct   the person holds a stewardship wire from `owner` (owner → person), verified (`deriveStanding`).
- *   through  `owner` was chartered under a parent P (the person's own record of the charter names P and carries the
- *            grant `owner → P` the owner approved at birth), that grant verifies on chain, AND the person is a verified
- *            steward of P. This is the publisher SERVICE an organization charters: the admin stewards the org, the
- *            org's service keeps the Library, and nobody had to mint a second wire for the service.
- *
- * One hop, no further: a steward of an org stewards what the org chartered, not what that chartered in turn.
- * A routed ask never reads the asker's tree (spec 366 R3), so a routed steward-write is refused, not guessed.
- */
-export async function stewardshipOver(deps: Pick<StandingDeps, 'readSubjectRecord' | 'verifyStewardship' | 'context'>, person: string, owner: string): Promise<{ steward: boolean; because: string }> {
-  const p = person.toLowerCase();
-  const o = owner.toLowerCase();
-  const direct = await deriveStanding(deps, { principal: p as Address, subject: o as Address });
-  if (direct.relation === 'steward') return { steward: true, because: direct.because };
-  if (!deps.readSubjectRecord || !deps.verifyStewardship || deps.context?.routed) return { steward: false, because: direct.because };
-  const row = relationshipRows(await deps.readSubjectRecord(p, 'relationships.data')).find((r) => r.agent === o);
-  const parent = row?.parent?.toLowerCase();
-  const wire = row?.stewardshipDelegation as { delegator?: string; delegate?: string } | undefined;
-  if (!row || !parent || parent === p || !wire) return { steward: false, because: direct.because };
-  if ((wire.delegator ?? '').toLowerCase() !== o || (wire.delegate ?? '').toLowerCase() !== parent) return { steward: false, because: `your record of ${row.name} carries no grant from it to the agent it names as its parent` };
-  const chartered = await deps.verifyStewardship({ org: o as Address, person: parent as Address, wire }).catch(() => false);
-  if (!chartered) return { steward: false, because: `${row.name}'s grant to ${parent} does not verify on chain` };
-  const up = await deriveStanding(deps, { principal: p as Address, subject: parent as Address });
-  return up.relation === 'steward'
-    ? { steward: true, because: `you steward ${parent}, and ${row.name} is chartered under it by a grant that verifies on chain` }
-    : { steward: false, because: `${row.name} is chartered under ${parent}, and ${up.because}` };
-}
+/** IS `person` A STEWARD OF `owner`? — the one stewardship predicate (`stands-for.ts`), re-exported where the Library
+ *  and the connector tools have always imported it. */
+export { stewardshipOver } from './stands-for.js';
 
 /**
  * THE CALLER'S STANDING OVER A LIBRARY — decided ONCE per invocation, and the one decision the reads, the grants list

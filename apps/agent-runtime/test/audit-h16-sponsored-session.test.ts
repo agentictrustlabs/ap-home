@@ -6,7 +6,8 @@ import app from '../src/index.js';
 
 const ORIGIN = 'https://app.example.test';
 const ALICE = '0x2222222222222222222222222222222222222222';
-const TREASURY = '0x4444444444444444444444444444444444444444'; // Alice's session SA custodies it on chain
+const TREASURY = '0x4444444444444444444444444444444444444444'; // Alice's PASSKEY custodies it on chain (an agent never custodies one)
+const ALICE_PASSKEY = '0x' + 'a1'.repeat(32); // the credentialIdDigest her session names
 const VICTIM = '0x6666666666666666666666666666666666666666';
 const CHAIN = 84532; const RPC = 'https://rpc.example.test'; const KID = 'k1'; const ISS = 'https://home.example.test';
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -24,7 +25,7 @@ beforeEach(() => {
     if (url.startsWith(RPC)) {
       const m = JSON.parse(String(init?.body ?? '{}'));
       const one = (x: { id: number; method: string; params: Array<{ to?: string; data?: string }> }) => x.method === 'eth_call'
-        ? { jsonrpc: '2.0', id: x.id, result: '0x' + ((String(x.params[0]?.to).toLowerCase() === TREASURY && String(x.params[0]?.data).toLowerCase().endsWith(ALICE.slice(2))) ? '1' : '0').padStart(64, '0') }
+        ? { jsonrpc: '2.0', id: x.id, result: '0x' + ((String(x.params[0]?.to).toLowerCase() === TREASURY && String(x.params[0]?.data).toLowerCase().endsWith(ALICE_PASSKEY.slice(2))) ? '1' : '0').padStart(64, '0') }
         : { jsonrpc: '2.0', id: x.id, error: { code: -32000, message: 'not in this test' } };
       return json(Array.isArray(m) ? m.map(one) : one(m));
     }
@@ -36,7 +37,7 @@ afterEach(() => { restore(); delete process.env.CSRF_SECRET; });
 
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
-  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred', assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: ALICE_PASSKEY, assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }

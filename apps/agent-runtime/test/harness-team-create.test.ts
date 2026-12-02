@@ -492,3 +492,18 @@ describe('ceremony negotiation (spec 353 S4)', () => {
     expect(reply.kind).toBe('prompt');
   });
 });
+
+describe('the planes of a team the runtime charters are stored for the run\'s verified asker (HOME-integration item 2)', () => {
+  it('provisionPlanes is handed the connected person and the credential this run held to her — the store is authorized by them', async () => {
+    const provisionPlanes = vi.fn(async () => ({ ok: true }));
+    const g = fakeGenesis({
+      isDeployed: vi.fn(async () => true),
+      build: vi.fn(async (i) => ({ child: CHILD, name: `${i.label}.${i.tld}`, userOp: { sender: CHILD, nonce: '0', initCode: '0x', callData: '0x', accountGasLimits: '0x00', preVerificationGas: '1', gasFees: '0x00', paymasterAndData: '0x', signature: '0x' }, userOpHash: '0xh', stewardship: { delegator: CHILD, delegate: i.parent, authority: '0x', caveats: [], salt: '1', signature: '0x03' }, planes: { any: true } })),
+      provisionPlanes,
+    });
+    const r = await run(g.deps, { parent: WORKSPACE }, [{ stepRef: 's0', data: { label: 'xyz', custodian: { kind: 'eoa', address: EOA } } }]);
+    expect(r.ok).toBe(true);
+    expect(provisionPlanes).toHaveBeenCalledWith(CHILD, { any: true }, { person: PERSON, credential: { kind: 'eoa', address: EOA } });
+    expect((r as { result: Record<string, unknown> }).result.planesError).toBeUndefined();
+  });
+});

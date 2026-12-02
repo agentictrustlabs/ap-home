@@ -902,7 +902,7 @@ export interface TeamGenesisDeps {
   /** Store the child's plane wires on its DO after the genesis settles (the approveHash calls it batched
    *  make the 0x03 wires verifiable). IDEMPOTENT — called on the fresh create AND on the already-created
    *  resume, because a team that exists without its planes is the broken state this exists to end. */
-  provisionPlanes?(child: Address, planes: unknown): Promise<{ ok: boolean; error?: string }>;
+  provisionPlanes?(child: Address, planes: unknown, asker: { person: Address; credential: CredentialV1 }): Promise<{ ok: boolean; error?: string }>;
   /** The EntryPoint's hash of an arbitrary userOp (readContract). */
   userOpHash(userOp: GenesisUserOpJson): Promise<Hex>;
   /** Has the child already been deployed? (a resume after success is a no-op) */
@@ -982,7 +982,7 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     if (await genesis.isDeployed(g.child)) {
       // A resume of a settled create still provisions: the genesis's approveHash calls are on chain, the
       // wires rebuild deterministically, and a team that exists without its planes is the broken state.
-      const planes = g.planes && genesis.provisionPlanes ? await genesis.provisionPlanes(g.child, g.planes).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) : null;
+      const planes = g.planes && genesis.provisionPlanes ? await genesis.provisionPlanes(g.child, g.planes, { person, credential: credential! }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) : null;
       // Only a wire the child actually approved is stewardship; a rebuilt one it never approved is returned as absent,
       // by name, so the Home keeps the steward's existing wire instead of replacing it with one that does not verify.
       const approved = genesis.isApproved ? await genesis.isApproved(g.child, g.stewardship as DelegationWireV1).catch(() => false) : true;
@@ -1021,7 +1021,7 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     // is what turns "a team exists" into "a team with a roster, discussions and mail". REPORTED, never
     // thrown: the team is on chain, and a wire store that failed is a different fact from the create
     // failing — the same discipline as a declared effect.
-    const planes = g.planes && genesis.provisionPlanes ? await genesis.provisionPlanes(g.child, g.planes).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) : null;
+    const planes = g.planes && genesis.provisionPlanes ? await genesis.provisionPlanes(g.child, g.planes, { person, credential: credential! }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })) : null;
     return { txHash, agent: g.child, name: g.name, kind: recordedKind(noun, parent, person), parent, custodian: credential, person, stewardshipDelegation: g.stewardship, ...(planes && !planes.ok ? { planesError: planes.error } : {}), ...(g.nameLater ? { nameLater: true, label, tld: g.tld ?? tld } : {}) };
   };
 }
