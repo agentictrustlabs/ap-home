@@ -35,7 +35,9 @@ describe('Gmail and Drive as capabilities (spec 402 W2)', () => {
     expect(calls[0]!.url).toContain('q=from%3Ap%40x.org');
     const r = await inv(GMAIL_THREAD_READ, { id: 't1' }, {} as never) as { messages: Array<{ text: string }> };
     expect(r.messages[0]!.text).toBe('Can we meet Thursday?');
-    await expect(inv(GMAIL_DRAFT_CREATE, { to: 'p@x.org', subject: 'Re: Retreat', body: 'Thursday works.' }, {} as never)).rejects.toThrow(/read-only/);
+    await expect(mailDriveInvoker({ env: e, fetch: google(calls) }, { wire: { delegator: ALICE } }, ALICE)(GMAIL_DRAFT_CREATE, { to: 'p@x.org', subject: 'Re: Retreat', body: 'Thursday works.' }, {} as never)).rejects.toThrow(/read-only/);
+    // An act with no mandate is refused at the invoker too (the harness refuses it first).
+    await expect(inv(GMAIL_DRAFT_CREATE, { to: 'p@x.org', subject: 'Re: Retreat', body: 'Thursday works.' }, {} as never)).rejects.toThrow(/mandate/);
     await storeFederatedToken(e, ALICE, { access: 'a', refresh: 'r' }, 3600, `${GMAIL_SCOPE_READ} ${GMAIL_SCOPE_COMPOSE}`, 'alice@x.org', 'google-gmail');
     await expect(mailDriveInvoker({ env: e, fetch: google() }, { wire: { delegator: BOB } }, ALICE)(GMAIL_DRAFT_CREATE, { holder: ALICE, to: 'p@x.org', subject: 's', body: 'b' }, {} as never)).rejects.toThrow(/authorized by its holder/);
     const d = await mailDriveInvoker({ env: e, fetch: google(calls) }, { wire: { delegator: ALICE } }, ALICE)(GMAIL_DRAFT_CREATE, { to: 'p@x.org', subject: 'Re: Retreat', body: 'Thursday works.', threadId: 't1' }, {} as never) as { drafted: boolean; draftId: string; note: string };

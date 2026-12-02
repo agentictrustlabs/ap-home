@@ -5502,7 +5502,7 @@ app.post('/harness/ask', async (c) => {
           // RUN-16 — a card reached by name is relied on only when its signature verifies against the agent's on-chain key.
           ...((ct) => ct ? { cardTrustFor: ct } : {})(cardTrustForEnv(c.env, reachFetch)) })(toolId, args, ctx);
         // Spec 380 — one member asked through the consult rail, at the organization; skipped without their opt-in.
-        if (toolId === MEMBER_CONSULT_TOOL.id) return memberConsultInvoker(c.env, { ...(askDeps.nameOf ? { nameOf: askDeps.nameOf } : {}) })(toolId, args, ctx);
+        if (toolId === MEMBER_CONSULT_TOOL.id) return memberConsultInvoker(c.env, { addressee, ...(askDeps.nameOf ? { nameOf: askDeps.nameOf } : {}) })(toolId, args, ctx);
         // Spec 384 W2 — probe candidates for offers, each in-process as the asker's own agent (a Worker cannot fetch its own hostnames).
         if (toolId === ENGAGEMENT_PROBE_TOOL.id) {
           const requester = String(who.sa).toLowerCase() as Address;

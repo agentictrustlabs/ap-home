@@ -61,6 +61,9 @@ export interface MemberConsultDeps {
   /** The org-side raw signer (tests only; the Worker uses the interactions-session key). */
   signRaw?: RawSigner;
   everyMs?: number;
+  /** The agent the ask is addressed to. When given (an attended ask), the organization consulted must BE it: an
+   *  organization consults its own members as itself, never one an argument names (audit CR-4 sweep). */
+  addressee?: string;
 }
 
 /** The consult step's invoker, run AT THE ORGANIZATION. */
@@ -70,6 +73,7 @@ export function memberConsultInvoker(env: Env, deps: MemberConsultDeps = {}): To
     const member = String(args.respondent ?? '').trim().toLowerCase();
     const question = String(args.question ?? '').trim();
     if (!/^0x[0-9a-f]{40}$/.test(org)) return { refused: 'the organization must be resolved to its address before its members can be consulted', interpretation: 'no organization address' };
+    if (deps.addressee !== undefined && org !== deps.addressee.toLowerCase()) return { refused: 'an organization consults its own members — ask that organization\'s agent', interpretation: 'org is not the addressee' };
     if (!/^0x[0-9a-f]{40}$/.test(member)) return { refused: `respondent must be a member's agent address (got "${String(args.respondent ?? '')}")`, interpretation: 'no member address' };
     if (!question) return { refused: 'a question is required', interpretation: 'no question' };
     // The name is the member's own choice of words and travels into the composer's prompt and the post: one

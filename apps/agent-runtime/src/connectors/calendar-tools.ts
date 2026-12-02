@@ -5,6 +5,7 @@
 import { ADAPTER, CARRIES } from '../adapter-declarations.js';
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import { calendarStatus, listEvents, createEvent, deleteEvent } from './google-calendar.js';
+import { connectorHolder, type HolderStanding } from './holder.js';
 
 export const CALENDAR_EVENTS_LIST = 'calendar.events.list' as const;
 export const CALENDAR_EVENT_CREATE = 'calendar.event.create' as const;
@@ -12,7 +13,7 @@ export const CALENDAR_STATUS = 'calendar.status' as const;
 export const CALENDAR_EVENT_DELETE = 'calendar.event.delete' as const;
 export const CALENDAR_ACTS = new Set<string>([CALENDAR_EVENT_CREATE, CALENDAR_EVENT_DELETE]);
 
-const holderArg = { holder: { type: 'string', description: 'Whose calendar — the person it belongs to (defaults to the asker)' } };
+const holderArg = { holder: { type: 'string', description: 'Whose calendar — the asker\'s own, or an agent the asker stewards (defaults to the asker)' } };
 
 export const CALENDAR_TOOLS: ToolSpec[] = [
   {
@@ -54,22 +55,12 @@ export interface CalendarToolDeps {
   env: Parameters<typeof listEvents>[0];
   resolveName?: (name: string) => Promise<string | null>;
   fetch?: typeof fetch;
-}
-
-/** Whose calendar: the mandate's delegator for an act, `holder` for a read, else the asker. */
-async function holderOf(deps: CalendarToolDeps, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, person: string | undefined): Promise<`0x${string}`> {
-  const fromMandate = presented?.wire?.delegator;
-  const raw = String(args.holder ?? fromMandate ?? person ?? '').trim();
-  let address = /^0x[0-9a-fA-F]{40}$/.test(raw) ? raw.toLowerCase() : '';
-  if (!address && raw && deps.resolveName) address = ((await deps.resolveName(raw).catch(() => null)) ?? '').toLowerCase();
-  if (!address) throw new Error('whose calendar? — name the person (holder)');
-  if (fromMandate && fromMandate.toLowerCase() !== address) throw new Error(`the mandate is ${fromMandate}'s, but the calendar asked for is ${address}'s — an act on a connector is authorized by its holder`);
-  return address as `0x${string}`;
+  stewardOf?: HolderStanding['stewardOf'];
 }
 
 export function calendarInvoker(deps: CalendarToolDeps, presented: { wire?: { delegator?: string } } | null, person: string | undefined): ToolInvoker {
   return async (toolId, args) => {
-    const holder = await holderOf(deps, args, presented, person);
+    const { address: holder } = await connectorHolder({ args, act: CALENDAR_ACTS.has(toolId), mandate: presented, fallback: person, standing: { asker: person, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'calendar' });
     const f = deps.fetch ?? fetch;
     const notConnected = { refused: 'this calendar is not connected — connect Google Calendar at the Home (Connected → Google Calendar)', holder, connected: false };
     switch (toolId) {
