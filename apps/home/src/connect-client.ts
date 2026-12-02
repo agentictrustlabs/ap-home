@@ -597,7 +597,7 @@ export async function claimName(
 export type PurchaseRefusal = { ok: false; error: string; refused?: 'domain' | 'type'; domain?: string; need?: 'email' | 'verify' | 'declare' };
 
 /** Ask this Home's naming gate for a ticket. `email` is the person's answer to the domain rule, when asked. */
-export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null }):
+export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** A preview for an agent not yet chartered (owner = its custodying person): the owner's type is not compared. */ child?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null }):
   Promise<{ ok: true; subregistry: Address; price: number; domain: string | null; ticket: ClaimTicketV1; signature: Hex } | PurchaseRefusal> {
   const res = await fetch('/connect/naming-ticket', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(input) });
   const b = (await res.json().catch(() => ({}))) as { ok?: boolean; preview?: boolean; error?: string; detail?: string; domain?: string; need?: 'email' | 'verify'; subregistry?: Address; price?: number; ticket?: Record<string, string>; signature?: Hex };

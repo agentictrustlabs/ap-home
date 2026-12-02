@@ -892,6 +892,17 @@ export function alsoApprovedLines(reply: Extract<AskReply, { kind: 'authority_re
   });
 }
 
+/** WHAT A SPOKEN "APPROVE" APPROVES (audit 2026-12-02 P6-2 review): the mandate and each sibling the agent asked to
+ *  approve with it — the lines the card renders, which the voice also SAYS (`words`) before it listens. `digests` is
+ *  handed to `mintApprovedMandate` as what was shown, so a batch with siblings goes through by voice exactly as by the
+ *  button. Unreadable siblings yield none, and the mint then refuses the batch. */
+export function voiceApproval(reply: Extract<AskReply, { kind: 'authority_required' }>): { digests: Hex[]; words: string } {
+  try {
+    const also = alsoApprovedLines(reply);
+    return { digests: also.map((a) => a.digest), words: also.length ? `The same signature also approves: ${also.map((a) => a.purpose).join('; ')}.` : '' };
+  } catch { return { digests: [], words: '' }; }
+}
+
 /**
  * Mint the mandate the agent said it would need, and sign it as the DELEGATOR.
  *

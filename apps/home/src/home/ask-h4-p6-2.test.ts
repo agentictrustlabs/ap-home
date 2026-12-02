@@ -21,7 +21,7 @@ vi.mock('../lib/chain', () => ({
 }));
 vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}) }));
 
-const { mintMandate, mintApprovedMandate, mandateCaveats } = await import('./ask');
+const { mintMandate, mintApprovedMandate, mandateCaveats, voiceApproval } = await import('./ask');
 const { buildApproveHashCall, buildExecuteBatchCallData } = await import('@agenticprimitives/agent-account');
 const { getUserOperationHash } = await import('viem/account-abstraction');
 const { readDigestBindings, deriveMandate, capabilityHandler } = await import('@agenticprimitives/delegation');
@@ -158,5 +158,21 @@ describe('the one-prompt batch is decoded and held to the displayed approvals be
   it('a call that sends value is refused', async () => {
     const r = await run((d) => batchFor(d, (calls) => calls.map((c, i) => (i === 0 ? { ...c, value: 1n } : c))));
     expect(r.signed).toBe(0);
+  });
+});
+
+describe('voice approval with siblings (audit P6-2 review — restore before rollout)', () => {
+  const SIB = `0x${'5e'.repeat(32)}` as const;
+  it('a spoken approve approves the siblings it SAID, and the batch goes through', async () => {
+    const r = reply({ alsoApprove: [{ purpose: 'the invitation grant', digest: SIB }] });
+    const v = voiceApproval(r as never);
+    expect(v.words).toMatch(/also approves: the invitation grant/);
+    let signed = 0;
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const b = JSON.parse(init.body as string) as Record<string, unknown>;
+      return new Response(JSON.stringify(b.userOp ? { ok: true } : { ok: true, ...batchFor(b.digests as `0x${string}`[]) }));
+    });
+    await mintApprovedMandate(r as never, async () => { signed++; return `0x${'cd'.repeat(65)}`; }, { token: 't' }, v.digests);
+    expect(signed).toBe(1);
   });
 });

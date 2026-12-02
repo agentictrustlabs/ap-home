@@ -91,7 +91,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const person = (v.session.sub as string).split(':').pop()!.toLowerCase() as Address;
 
   // `custodian` in the body is IGNORED (audit 2026-12-02 H-15): custodians are public, so a named one proves nothing.
-  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean };
+  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean; child?: boolean };
   const label = (body.label ?? '').trim().toLowerCase();
   const tld = (body.tld ?? '').trim().toLowerCase();
   const owner = (body.owner ?? '').toLowerCase() as Address;
@@ -113,14 +113,22 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // THE SUFFIX NAMES THE OWNER'S TYPE (spec 346 §2.3; audit 2026-12-02 P8-6): the owner's on-chain `atl:agentType`
   // must be the type `.<tld>` names. An undeclared type is refused (the purchase declares it first); a preview, which
   // signs nothing, says so instead.
-  const typed = await readOwnerType(env as { RPC_URL?: string }, owner);
-  if (!typed) return json({ error: 'type_unreadable', detail: 'This agent’s type could not be read from the chain just now; try again in a moment.' }, 503);
-  const violations = validateTypedClaim({ name: `${label}.${tld}`, subject: { agentType: typed.agentType, serviceRole: typed.serviceRole, agentSubtype: typed.agentSubtype } });
-  const undeclared = typed.agentType === null;
-  if (!undeclared && violations.length > 0) {
-    return json({ error: 'type_mismatch', detail: `.${tld} names a different kind of agent than this one (${typed.agentType}).`, violations: violations.map((x) => x.code) }, 403);
+  // A CHILD PREVIEW (charter-and-buy): the agent the name is for does not exist yet, so the page previews with its
+  // custodying person as owner — the domain rule is proven by that person either way. The person's own type says
+  // nothing about the child's, so it is not compared; the preview signs nothing, and the real ticket, asked for the
+  // chartered child, meets the type rule in full. Only a preview may say `child`.
+  const childPreview = body.preview === true && body.child === true;
+  let undeclared = false;
+  if (!childPreview) {
+    const typed = await readOwnerType(env as { RPC_URL?: string }, owner);
+    if (!typed) return json({ error: 'type_unreadable', detail: 'This agent’s type could not be read from the chain just now; try again in a moment.' }, 503);
+    const violations = validateTypedClaim({ name: `${label}.${tld}`, subject: { agentType: typed.agentType, serviceRole: typed.serviceRole, agentSubtype: typed.agentSubtype } });
+    undeclared = typed.agentType === null;
+    if (!undeclared && violations.length > 0) {
+      return json({ error: 'type_mismatch', detail: `.${tld} names a different kind of agent than this one (${typed.agentType}).`, violations: violations.map((x) => x.code) }, 403);
+    }
+    if (undeclared && !body.preview) return json({ error: 'type_undeclared', need: 'declare', detail: `This agent has not declared its type; declare it as the kind .${tld} names, then ask again.` }, 409);
   }
-  if (undeclared && !body.preview) return json({ error: 'type_undeclared', need: 'declare', detail: `This agent has not declared its type; declare it as the kind .${tld} names, then ask again.` }, 409);
 
   let price: number;
   try { price = priceOf(label, tld)!; } catch (err) { return json({ error: 'bad_label', detail: String((err as Error).message) }, 400); }

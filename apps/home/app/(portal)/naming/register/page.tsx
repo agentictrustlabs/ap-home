@@ -84,7 +84,8 @@ function RegisterInner() {
       setAvail(info.exists ? 'taken' : 'available');
       if (!info.exists && treasury) {
         const custodian = await resolveCredential(via, null, token).catch(() => null);
-        const p = await requestClaimTicket(token, { label, tld, owner: agentAddress, payer: treasury.address, ...(email ? { email } : {}), ...(custodian ? { custodian } : {}), preview: true });
+        // `child`: the person is the stand-in owner of an agent not chartered yet — her own type is not the child's.
+        const p = await requestClaimTicket(token, { label, tld, owner: agentAddress, payer: treasury.address, ...(email ? { email } : {}), ...(custodian ? { custodian } : {}), preview: true, child: true });
         if (live) setPreview(p.ok ? { domain: p.domain } : p);
       }
     }, 350);
