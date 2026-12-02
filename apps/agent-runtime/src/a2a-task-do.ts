@@ -136,6 +136,17 @@ export function ownGrantByDefault(handlers: SkillHandler[], agentSA: string, acc
   return handlers.map((h) => (accepts.has(h.skill) ? h : { ...h, handle: async (ctx) => ownGrantRefusal(ctx.principal, agentSA, h.skill) ?? h.handle(ctx) }));
 }
 
+/**
+ * WHAT A TOPIC REPLY MAY QUOTE FROM THE ORGANIZATION'S RECORDS (audit P3c-7). A mention's words steer which record the
+ * gather reads, and the reply is posted to the topic's audience — every member, none of whom holds the organization's
+ * own records. So the reply reads only records every member is already granted (the organization's profile, spec 322
+ * W3). Anything wider needs a per-topic list the organization approves, which this runtime does not hold yet.
+ */
+export const DISCUSSION_DISCLOSABLE_RECORDS: ReadonlySet<string> = new Set(['org.profile']);
+export function discussionRecordReader<R extends { ok: boolean; error?: string }>(read: (recordType: string) => Promise<R>): (recordType: string) => Promise<R | { ok: false; error: string }> {
+  return (recordType) => (DISCUSSION_DISCLOSABLE_RECORDS.has(recordType) ? read(recordType) : Promise.resolve({ ok: false as const, error: `${recordType} is not disclosed in a topic reply — its audience does not read it` }));
+}
+
 /** echo — the live proof-of-life skill: deposit the input as an artifact in the agent's vault. The
  *  full lifecycle (authorize → submitted → working → completed → poll) runs over real infra.
  *  PUBLIC BY DEFINITION (audit H-13): any admitted caller under its OWN grant; it reads nothing of this agent's and
@@ -1143,10 +1154,10 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         // through the read-only coordination grant (recordType OPAQUE — the org's playbook names
         // the domain records, never this platform). Non-throwing: a scope-denied / unenabled read
         // maps to { ok:false } so the gather sub-turn degrades gracefully to no reference data.
-        readOrgRecord: (recordType: string) =>
+        readOrgRecord: discussionRecordReader((recordType: string) =>
           call('internal.coordination.vaultRead', { recordType })
             .then((r) => ({ ok: r.ok === true, data: (r as { data?: unknown }).data, error: (r as { error?: string }).error, needsEnable: (r as { needsEnable?: boolean }).needsEnable }))
-            .catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })),
+            .catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))),
         post: async (bodyText: string, contextRefs?: unknown[]) => (await call('internal.channels.post', {
           channelId: p.channelId, bodyText, ...(contextRefs?.length ? { contextRefs } : {}),
         })) as { messageId?: string },
