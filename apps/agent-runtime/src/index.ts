@@ -4319,6 +4319,11 @@ app.post('/relationships/credential/revoke/preview', async (c) => {
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord) return c.json({ ok: false, error: 'this deployment cannot read the record' }, 503);
   const holder = String(body.holder).toLowerCase();
+  // Audit CR-4 (rule 1): whose vault is surveyed is a party of the credential AND an account this session may act for
+  // (`mayActFor`: the party itself, its custodian, its verified steward) — never a body field alone. Answering for anyone
+  // else told a stranger whether that person holds a membership credential (ADR-0025).
+  if (!/^0x[0-9a-f]{40}$/.test(holder) || (holder !== String(body.subject).toLowerCase() && holder !== String(body.object).toLowerCase())) return c.json({ ok: false, error: 'the holder is one of the credential\'s two parties' }, 400);
+  if (!(await sessionStandsFor(c.env, who, holder, body.session))) return c.json({ ok: false, error: 'you may revoke only from a vault you stand for: your own, or one you custody or steward' }, 403);
   const survey = (await callInteractionsInternal(c.env, holder, 'internal.coordination.vaultSurvey', {}).catch(() => null)) as { records?: Array<{ recordType: string }> } | null;
   const found: RelationshipCredentialV1[] = [];
   for (const k of (survey?.records ?? []).map((r) => r.recordType).filter((k) => k.startsWith('relationships.credential:'))) {
@@ -4343,6 +4348,8 @@ app.post('/relationships/credential/revoke', async (c) => {
   if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'this deployment cannot read or write the record' }, 503);
   const holder = String(body.holder).toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(holder)) return c.json({ ok: false, error: 'holder must be an address' }, 400);
+  // Audit CR-4 (rule 1): the vault read from is one this session may act for (`mayActFor`), never a body field alone.
+  if (!(await sessionStandsFor(c.env, who, holder, body.session))) return c.json({ ok: false, error: 'you may revoke only from a vault you stand for: your own, or one you custody or steward' }, 403);
   // The credential: by digest when named, else the latest for the pair in the holder's vault.
   let credential: RelationshipCredentialV1 | null = null;
   if (body.credential && /^0x[0-9a-fA-F]{64}$/.test(body.credential)) credential = (await deps.readSubjectRecord(holder, relationshipCredentialRecordType(body.credential as Hex)).catch(() => null)) as RelationshipCredentialV1 | null;
@@ -4354,6 +4361,14 @@ app.post('/relationships/credential/revoke', async (c) => {
     credential = found.sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))[0] ?? null;
   }
   if (!credential) return c.json({ ok: false, error: 'no such credential in the holder\'s vault' }, 404);
+  // What is revoked is a credential BOTH parties signed, held by one of them — verified here as acceptance verified it.
+  // A record anyone can write into their own vault is not a credential, and revoking it must reach no one else's vault.
+  if (holder !== credential.subject.toLowerCase() && holder !== credential.object.toLowerCase()) return c.json({ ok: false, error: 'the holder is not a party of that credential' }, 403);
+  {
+    const verifyCred = async (signer: Address, d: Hex, sig: Hex) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, d, sig] })) === true;
+    const vc = await verifyRelationshipCredential(credential, verifyCred, { chainId: Number(c.env.CHAIN_ID) }).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
+    if (!vc.ok) return c.json({ ok: false, error: `the credential in that vault does not verify: ${vc.reason}` }, 403);
+  }
   const credDigest = relationshipCredentialDigest(credential);
   const revocation: Omit<RelationshipRevocationV1, 'signatures'> = { type: 'ap.relationship-revocation.v1', credential: credDigest, revokedAt: body.revokedAt && /^\d{4}-\d{2}-\d{2}T/.test(body.revokedAt) ? body.revokedAt : new Date().toISOString(), ...(body.unilateral ? { unilateral: body.unilateral } : {}), ...(body.reason ? { reason: String(body.reason).slice(0, 400) } : {}) };
   const digest = relationshipRevocationDigest(revocation);
@@ -4364,9 +4379,12 @@ app.post('/relationships/credential/revoke', async (c) => {
   if (body.unilateral === 'object' && !sigs.object) return c.json({ ok: false, error: 'a unilateral revocation by the organization carries its signature' }, 400);
   if (body.unilateral === 'subject' && !sigs.subject) return c.json({ ok: false, error: 'a unilateral revocation by the member carries her signature' }, 400);
   if (!body.unilateral && !(sigs.subject && sigs.object)) return c.json({ ok: false, error: 'a two-sided revocation carries both signatures; say `unilateral` when one party is gone' }, 400);
-  // The session must be one of the signers' principals: the member, or a steward signing as the organization.
-  const me = String(who.sa).toLowerCase();
-  if (me !== credential.subject.toLowerCase() && !sigs.object) return c.json({ ok: false, error: 'you are neither the member nor signing as the organization' }, 403);
+  // The session stands for the party whose signature carries the revocation (the member, or the organization through
+  // its custodian or steward); a two-sided one, for either. Verified evidence, never "a signature is present".
+  const signers = body.unilateral === 'subject' ? [credential.subject] : body.unilateral === 'object' ? [credential.object] : [credential.subject, credential.object];
+  let standsForSigner = false;
+  for (const party of signers) if (await sessionStandsFor(c.env, who, party.toLowerCase(), body.session)) { standsForSigner = true; break; }
+  if (!standsForSigner) return c.json({ ok: false, error: 'you are neither the member nor acting for the organization that signs this revocation' }, 403);
   const record: RelationshipRevocationV1 = { ...revocation, signatures: sigs };
   const recordType = relationshipRevocationRecordType(credDigest);
   const first = body.unilateral === 'subject' ? credential.subject : credential.object;
