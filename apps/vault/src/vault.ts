@@ -20,11 +20,7 @@ import type { Vault, VaultObject, VaultReadRequest, VaultWriteRequest,
 import { sealEnvelope, openEnvelope, projectFields } from '@agenticprimitives/vault';
 import {
   type Profile,
-  type PersonPii,
-  type OrgSensitive,
   buildSeedProfile,
-  buildSeedPii,
-  buildSeedOrgSensitive,
   getVaultObjectRow,
   putVaultObjectRow,
   tombstoneVaultObjectRow,
@@ -158,12 +154,12 @@ export function createDemoVault(db: D1Database, wrapper: DekWrapper): DemoVault 
         };
       }
 
-      // Absent → seed-on-read for the typed profile/PII/org resources (sealed fresh).
-      let seed: Profile | PersonPii | OrgSensitive | null = null;
+      // Absent → seed-on-read for the typed PROFILE only (sealed fresh). A person's PII and an organization's sensitive
+      // record are never invented by a read: a read runs under read authority, and sealing a record there would create
+      // the owner's sensitive data from a caller's question (audit P1-6). Absent is answered as absent.
+      let seed: Profile | null = null;
       if (req.resource === RESOURCE_PROFILE) seed = buildSeedProfile(owner);
-      else if (req.resource === RESOURCE_PERSON_PII) seed = buildSeedPii(owner);
-      else if (req.resource === RESOURCE_ORG_SENSITIVE) seed = buildSeedOrgSensitive(owner);
-      if (seed === null) return null; // generic vault:<type> has no seed
+      if (seed === null) return null; // PII, org-sensitive and generic vault:<type> have no seed
 
       const classification = classificationFor(req.resource);
       await seal(owner, req.resource, classification, seed);

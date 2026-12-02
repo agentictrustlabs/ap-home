@@ -20,7 +20,8 @@
  * Leaves an `akcs-verification` record behind in the persona's vault — delete it when done.
  */
 import { keccak256, toBytes, toHex } from 'viem';
-import { buildVaultKeyUseCaveat, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
+import { buildVaultKeyUseCaveat, buildVaultRecordScopeCaveat, hashDelegation, mintDelegationToken, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const MCP = process.env.MCP_URL ?? 'https://mcp.faithnet.io';
@@ -100,20 +101,28 @@ const csrfRes = await fetch(`${HOME}/a2a/auth/csrf`, { headers: { origin: HOME }
 const csrf = (await j(csrfRes)) as { token?: string };
 const cookie = (csrfRes.headers.get('set-cookie') ?? '').split(';')[0];
 if (!csrf.token) throw new Error(`no CSRF token: ${JSON.stringify(csrf).slice(0, 200)}`);
+// The person grants a key THIS script holds the one record it round-trips; that key signs the token it presents. A
+// delegation is never a bearer credential (audit CR-3): the vault serves only the delegate's own token.
+const sk = privateKeyToAccount(generatePrivateKey());
 const selfSalt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
 const self: Delegation = {
-  delegator: owner as `0x${string}`, delegate: owner as `0x${string}`,
-  authority: ROOT_AUTHORITY, caveats: [], salt: selfSalt, signature: '0x',
+  delegator: owner as `0x${string}`, delegate: sk.address,
+  authority: ROOT_AUTHORITY,
+  caveats: [buildVaultRecordScopeCaveat([{ server: String(info.serverId ?? '').trim() || 'demo-mcp', resources: ['vault:akcs-verification'], ops: ['read', 'write'] }])],
+  salt: selfSalt, signature: '0x',
 };
 self.signature = await sign(hashDelegation(self, CHAIN_ID, DELEGATION_MANAGER as `0x${string}`)) as `0x${string}`;
-const wire = { ...self, salt: selfSalt.toString() };
+const token = async () => (await mintDelegationToken(
+  { iss: 'verify-akcs-vault', aud: 'urn:mcp:server:person', sub: owner, delegation: self, sessionKeyAddress: sk.address, ttlSeconds: 300, usageLimit: 1 } as never,
+  (message: string) => sk.signMessage({ message }),
+)).token;
 
 const marker = `akcs-roundtrip-${Date.now()}`;
 const vault = async (op: 'set' | 'get', extra: Record<string, unknown>) =>
   j(await fetch(`${HOME}/a2a/mcp/vault/${op}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token! },
-    body: JSON.stringify({ delegation: wire, requester: owner, recordType: 'akcs-verification', ...extra }),
+    body: JSON.stringify({ token: await token(), recordType: 'akcs-verification', ...extra }),
   }));
 
 const wrote = await vault('set', { data: { marker } });

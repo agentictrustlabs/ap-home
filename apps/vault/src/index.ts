@@ -37,7 +37,9 @@ import {
   createD1AuditSink,
   hasSigVerdict,
   putSigVerdict,
-  revokeVaultKeyBindingRow,
+  revokeVaultKeyAuthorization,
+  spendVaultKeyRevokeNonce,
+  getVaultKeyBindingRow as liveVaultKeyBindingRow,
 } from './db';
 import {
   RESOURCE_PROFILE,
@@ -67,7 +69,7 @@ import { defineSurface, buildMcpToolsList, buildMcpServerCapabilities, mcpListCa
 import { createChainAuthorityReader, type ChainAuthorityReader, type SignatureInput } from '@agenticprimitives/chain-state';
 import { createMemorySoftRateLimiter, type SoftRateLimiter } from '@agenticprimitives/rate-control';
 import { createViemChainProvider } from '@agenticprimitives/chain-state-viem';
-import { vaultRecordScopeAllows } from '@agenticprimitives/delegation';
+import { vaultRecordScopeAllows, hashDelegation } from '@agenticprimitives/delegation';
 import type { Delegation, AgenticInvocationProofV1, DataScopeGrant, VaultRecordScopeGrant } from '@agenticprimitives/delegation';
 
 // Spec 290 §8 — the per-SA hard-budget Durable Object must be exported from the Worker entry so CF can
@@ -90,8 +92,8 @@ import {
   buildInvalidInvocationProofResponse,
   MCP_OAUTH_SCOPES,
 } from '@agenticprimitives/mcp-oauth';
-import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken } from './oauth';
-import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof } from './principal-proof';
+import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken, grantControlProofResource } from './oauth';
+import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof, verifyMintProofStillValid, type MintProofInput } from './principal-proof';
 
 // Per-request audit sink (audit C3 pass 3b). composeSinks fans out to:
 //   - console (surfaces in `wrangler tail` for live ops debugging)
@@ -1340,7 +1342,14 @@ app.post('/mcp/v2', async (c) => {
       if (!a.token) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'token required');
       if (!a.invocationProof) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'invocation proof required');
       const binding = holderBinding(a.token, 'record');
-      if (!binding.ok) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'authorization failed');
+      if (!binding.ok) {
+        // Audited like every other door's refusal, then answered without the reason (JSON-RPC callers learn nothing more).
+        await auditSink.write(buildEvent({
+          action: 'vault.holder-binding.reject', outcome: 'denied', correlationId,
+          actor: { type: 'service', id: 'unknown' }, subject: { type: 'tool', id: name }, audience: c.env.MCP_AUDIENCE, reason: binding.reason,
+        })).catch(() => {});
+        throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'authorization failed');
+      }
       const spec =
         name === 'get_org_sensitive'
           ? { resource: RESOURCE_ORG_SENSITIVE, classification: 'regulated.high' as const, toolName: 'get_org_sensitive', servedBy: 'demo-mcp:get_org_sensitive (mcp/v2)' }
@@ -1668,6 +1677,16 @@ app.post('/tools/list_vault_record', async (c) => {
 /** An entitlement ADMIN act (issue, revoke, list, group roster) is the principal's own act, never record access. A
  *  delegation that carries a VAULT_RECORD_SCOPE caveat was signed to reach particular records, so it is refused here;
  *  the principal's own unscoped authority still works. */
+/** The record an organization's own grant names to administer its entitlements. Entitlement administration is decided
+ *  by the vault in one of two forms: a tool scope naming the administration tool (judged by the package evaluator), or
+ *  a record scope that names THIS resource with `write` (`read` for listing) — the form an organization's own agent
+ *  holds in its interactions grant (spec 448 §0, steward access through the organization's agent). A record scope that
+ *  names only data records administers nothing. */
+export const ENTITLEMENT_ADMIN_RESOURCE = 'vault:entitlements.admin';
+function entitlementAdminAllowed(env: Env, recordScopes: VaultRecordScopeGrant[] | undefined, op: 'read' | 'write'): boolean {
+  if (!Array.isArray(recordScopes)) return true; // no record scope: the tool scope (holderBinding) is the authority
+  return recordScopeAllows(env, recordScopes, ENTITLEMENT_ADMIN_RESOURCE, op);
+}
 function entitlementAdminRefused(tool: string): { ok: false; error: string; served_by: string } {
   console.warn(`[entitlements] ${tool} refused: the delegation presented is record-scoped`);
   return { ok: false, error: 'record_scoped_delegation_not_allowed', served_by: `demo-mcp:${tool}` };
@@ -1720,7 +1739,7 @@ app.post('/tools/issue_org_entitlement', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('issue_org_entitlement');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('issue_org_entitlement');
         const org = principal; // the issuer — recovered from the org's presented (stewardship) authority
         const recordType = args?.recordType;
         if (!recordType) return { ok: false, error: 'recordType required' };
@@ -1787,7 +1806,7 @@ app.post('/tools/revoke_org_entitlement', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('revoke_org_entitlement');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('revoke_org_entitlement');
         const id = args?.id;
         if (!id) return { ok: false, error: 'id required' };
         // Only the issuing org may revoke its own grant (principal-scoped UPDATE).
@@ -1826,7 +1845,7 @@ app.post('/tools/list_org_entitlements', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('list_org_entitlements');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'read')) return entitlementAdminRefused('list_org_entitlements');
         const rows = await c.env.DB.prepare(
           `SELECT id, actor, resource, valid_until, status, created_at FROM entitlements_issued WHERE principal = ? ORDER BY created_at DESC LIMIT 200`,
         ).bind(principal.toLowerCase()).all<{ id: string; actor: string; resource: string; valid_until: string | null; status: string; created_at: string }>();
@@ -1870,7 +1889,7 @@ app.post('/tools/manage_entitlement_group', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('manage_entitlement_group');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('manage_entitlement_group');
         const groupId = typeof args?.groupId === 'string' ? args.groupId.trim().toLowerCase() : '';
         if (!groupId) return { ok: false, error: 'groupId required' };
         const op = args?.op === 'add' ? 'add' : 'set';
@@ -2092,21 +2111,33 @@ app.post('/custody/vault-key/revoke', async (c) => {
   try { body = (await c.req.json()) as Record<string, unknown>; } catch { return c.json({ error: 'malformed body' }, 400); }
   const owner = typeof body.owner === 'string' && /^0x[0-9a-fA-F]{40}$/.test(body.owner) ? body.owner : undefined;
   if (!owner) return c.json({ error: 'invalid_request', error_description: 'owner (0x address) required' }, 400);
+  // The proof names the authorization it withdraws (its signed digest) and a one-time nonce (audit P1-3).
+  const digest = typeof body.authorizationDigest === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.authorizationDigest) ? body.authorizationDigest.toLowerCase() : undefined;
+  const nonce = typeof body.nonce === 'string' && /^[0-9A-Za-z_-]{16,128}$/.test(body.nonce) ? body.nonce : undefined;
+  if (!digest || !nonce) return c.json({ error: 'invalid_request', error_description: 'authorizationDigest (0x…32 bytes) and nonce required' }, 400);
   const issuedAt = typeof body.issuedAt === 'number' ? body.issuedAt : Number(body.issuedAt);
   const proof = await verifyRevokeControlProof(
     { RPC_URL: c.env.RPC_URL, UNIVERSAL_SIGNATURE_VALIDATOR: c.env.UNIVERSAL_SIGNATURE_VALIDATOR },
-    owner, vaultServerId(c.env), issuedAt, typeof body.proof === 'string' ? body.proof : undefined, Math.floor(Date.now() / 1000),
+    owner, vaultServerId(c.env), digest, nonce, issuedAt, typeof body.proof === 'string' ? body.proof : undefined, Math.floor(Date.now() / 1000),
   );
   if (!proof.ok) return c.json({ error: 'unauthorized', error_description: proof.reason }, 401);
-  const revoked = await revokeVaultKeyBindingRow(c.env.DB, owner, vaultServerId(c.env));
+  if (!(await spendVaultKeyRevokeNonce(c.env.DB, owner, nonce))) return c.json({ error: 'unauthorized', error_description: 'proof_replayed' }, 401);
+  // The live binding must carry the authorization the proof names; a proof for an authorization since replaced
+  // withdraws nothing (it is still recorded as revoked, so it can never be bound again).
+  const live = await liveVaultKeyBindingRow(c.env.DB, owner, vaultServerId(c.env));
+  const liveDigest = live ? (live.authorization_digest ?? (() => {
+    try { const w = JSON.parse(live.authorization_json) as Record<string, unknown>; return hashDelegation({ ...w, salt: BigInt(String(w.salt)) } as never, Number(c.env.CHAIN_ID), c.env.DELEGATION_MANAGER as Address).toLowerCase(); } catch { return null; }
+  })()) : null;
+  const revoked = await revokeVaultKeyAuthorization(c.env.DB, owner, vaultServerId(c.env), digest, liveDigest === digest && live && !live.authorization_digest ? live.authorization_json : null);
   await buildAuditSink(c.env).write(buildEvent({
     action: 'custody.vault-key.revoke',
     outcome: 'success',
     correlationId: getCorrelationId(c),
     actor: { type: 'user', id: owner.toLowerCase() },
     subject: { type: 'vault-key-binding', id: `${owner.toLowerCase()}:${vaultServerId(c.env)}` },
-    context: { revoked },
+    context: { revoked, authorizationDigest: digest },
   }));
+  if (!revoked) return c.json({ ok: false, error: 'not_the_live_binding', owner: owner.toLowerCase(), server_id: vaultServerId(c.env), revoked: false }, 409);
   return c.json({ ok: true, owner: owner.toLowerCase(), server_id: vaultServerId(c.env), revoked });
 });
 
@@ -2325,6 +2356,7 @@ app.post('/oauth/token', async (c) => {
       fields,
       purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
       ttlSeconds,
+      controlProof: { input: proofInput, proof: body.principal_proof as string },
     });
     return c.json(result);
   } catch (e) {
@@ -2367,6 +2399,17 @@ app.post('/mcp', async (c) => {
   // Resolve + validate the referenced grant bundle out of the encrypted vault.
   const resolved = await resolveGrantBundleFromToken(claims, createVaultGrantBundleStore(c.env, principal));
   if (!resolved.ok) return buildUnauthorizedResponse({ resourceMetadataUrl: metaUrl, errorDescription: `grant_${resolved.reason}` });
+
+  // THE AUTHORITY IS RE-ASKED AT CALL TIME (audit P1-7). The bearer is an envelope (ADR-0041): what authorized it is
+  // the principal's control proof, kept beside the bundle at mint. Each call asks the chain whether the principal still
+  // accepts that signature; a retired credential or a bundle with no proof on record is served nothing.
+  const pvForProof = await resolvePersonVault(c.env, principal);
+  const kept = pvForProof ? ((await pvForProof.vault.read({ owner: principal, resource: grantControlProofResource(resolved.bundle.id) }))?.data as { input?: MintProofInput; proof?: string } | null | undefined) : null;
+  if (!kept?.input || kept.input.principal?.toLowerCase() !== principal.toLowerCase()) {
+    return buildUnauthorizedResponse({ resourceMetadataUrl: metaUrl, errorDescription: 'grant_authority_missing' });
+  }
+  const still = await verifyMintProofStillValid({ RPC_URL: c.env.RPC_URL, UNIVERSAL_SIGNATURE_VALIDATOR: c.env.UNIVERSAL_SIGNATURE_VALIDATOR }, kept.input, kept.proof);
+  if (!still.ok) return buildUnauthorizedResponse({ resourceMetadataUrl: metaUrl, errorDescription: `grant_authority_withdrawn: ${still.reason}` });
 
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(rawText) as Record<string, unknown>; } catch { body = {}; }

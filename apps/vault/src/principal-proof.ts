@@ -86,6 +86,20 @@ async function verifyControlProofHash(
 }
 
 /**
+ * The OAuth door's authority, re-asked AT CALL TIME (audit P1-7). A bearer minted from this proof carries no authority of
+ * its own: each call asks the chain whether the principal still accepts the signature that authorized the mint. A
+ * recovery that retired the credential which signed it (recovery re-approves nothing) ends every bearer minted from it,
+ * at once. Freshness was checked at mint; the bearer's own expiry bounds the rest.
+ */
+export async function verifyMintProofStillValid(
+  env: PrincipalProofEnv,
+  input: MintProofInput,
+  proof: string | undefined,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return verifyControlProofHash(env, input.principal, mintChallengeHash(input), proof);
+}
+
+/**
  * Verify the caller controls `principal` by checking the ERC-1271 signature over the mint challenge.
  * Fail-closed: any missing input, stale timestamp, verification error, or false result → not ok.
  */
@@ -128,23 +142,27 @@ export async function verifyProvisionControlProof(
 
 /**
  * Canonical revoke challenge (audit P1-3). Withdrawing the vault's permission to wield an owner's key is the owner's
- * act: the caller signs this with the owner SA. Binds the owner, the server whose binding is withdrawn, and `issuedAt`
- * (freshness), so a proof for one vault never withdraws another's and a stale one is refused.
+ * act: the caller signs this with the owner SA. It names the owner, the server, the AUTHORIZATION being withdrawn (its
+ * signed EIP-712 digest), a one-time nonce and `issuedAt` — so a proof withdraws exactly the binding it names, on this
+ * vault, once, while fresh; it can never withdraw a replacement binding the owner made since.
  */
-export function revokeChallengeHash(owner: string, serverId: string, issuedAt: number): `0x${string}` {
-  return keccak256(toBytes(['demo-mcp:vault-key-revoke:v1', owner.toLowerCase(), serverId, String(issuedAt)].join('\n')));
+export function revokeChallengeHash(owner: string, serverId: string, authorizationDigest: string, nonce: string, issuedAt: number): `0x${string}` {
+  return keccak256(toBytes(['demo-mcp:vault-key-revoke:v2', owner.toLowerCase(), serverId, authorizationDigest.toLowerCase(), nonce, String(issuedAt)].join('\n')));
 }
 
-/** Verify the caller controls `owner` before withdrawing that owner's vault-key binding. Fail-closed like the others. */
+/** Verify the caller controls `owner` before withdrawing that owner's vault-key authorization. Fail-closed like the
+ *  others. The nonce is spent by the caller after this succeeds (single use). */
 export async function verifyRevokeControlProof(
   env: PrincipalProofEnv,
   owner: string,
   serverId: string,
+  authorizationDigest: string,
+  nonce: string,
   issuedAt: number,
   proof: string | undefined,
   nowSeconds: number,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (!Number.isFinite(issuedAt)) return { ok: false, reason: 'issued_at_required' };
   if (Math.abs(nowSeconds - issuedAt) > MINT_PROOF_MAX_SKEW_SECONDS) return { ok: false, reason: 'proof_stale' };
-  return verifyControlProofHash(env, owner, revokeChallengeHash(owner, serverId, issuedAt), proof);
+  return verifyControlProofHash(env, owner, revokeChallengeHash(owner, serverId, authorizationDigest, nonce, issuedAt), proof);
 }

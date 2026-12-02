@@ -41,6 +41,8 @@ import {
   hashDelegation,
   buildVaultKeyUseCaveat,
   buildDataScopeCaveat,
+  buildMcpToolScopeCaveat,
+  mintDelegationToken,
   type Delegation,
   type Caveat,
 } from '@agenticprimitives/delegation';
@@ -451,20 +453,23 @@ async function runRail(name: string): Promise<{ name: string; ok: boolean; detai
 }
 
 /** spec 291-A LIVE proof: read Alice's PII through the edge with an UNSCOPED vs a DATA_SCOPE'd Alice→Bob
- *  delegation. /mcp/person/pii returns the get_pii record; the scoped grant must RESTRICT the returned
+ *  delegation (to a key this run holds, which signs its own token). /mcp/person/pii returns the get_pii record; the scoped grant must RESTRICT the returned
  *  fields to what Alice granted. Both go through the edge (gateway assertion) + carry CSRF. */
-async function verifyFieldScoping(aliceRail: CustodyRail, alice: Address, bob: Address): Promise<string> {
-  const aliceToBob = async (caveats: Caveat[]): Promise<Record<string, unknown>> => {
-    const d: Delegation = { delegator: alice, delegate: bob, authority: ROOT_AUTHORITY, caveats, salt: BigInt(rand32()), signature: '0x' };
+async function verifyFieldScoping(aliceRail: CustodyRail, alice: Address, _bob: Address): Promise<string> {
+  // Bob's reading key is a key THIS run holds: Alice grants it `get_pii` (plus the field scope under test), and it signs
+  // the token it presents — a delegation is never a bearer credential (audit CR-3), so a body naming a requester is gone.
+  const bobKey = privateKeyToAccount(generatePrivateKey());
+  const aliceToBob = async (caveats: Caveat[]): Promise<string> => {
+    const d: Delegation = { delegator: alice, delegate: bobKey.address, authority: ROOT_AUTHORITY, caveats: [buildMcpToolScopeCaveat(['get_pii']), ...caveats], salt: BigInt(rand32()), signature: '0x' };
     d.signature = await aliceRail.signDigest(hashDelegation(d, D.chainId, D.delegationManager));
-    return delegationWire(d);
+    return (await mintDelegationToken({ iss: 'canonical-a2a-e2e', aud: 'urn:mcp:server:person', sub: alice, delegation: d, sessionKeyAddress: bobKey.address, ttlSeconds: 300, usageLimit: 1 } as never, (message: string) => bobKey.signMessage({ message }))).token;
   };
-  const readPiiKeys = async (delegation: Record<string, unknown>): Promise<string[]> => {
+  const readPiiKeys = async (delegationToken: string): Promise<string[]> => {
     const token = await csrfToken();
     const r = await fetch(`${EDGE_BASE}/mcp/person/pii`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: ORIGIN, 'X-CSRF-Token': token },
-      body: JSON.stringify({ delegation, requester: bob }),
+      body: JSON.stringify({ token: delegationToken }),
     });
     const j: any = await r.json().catch(() => ({}));
     return j?.record && typeof j.record === 'object' ? Object.keys(j.record) : [];

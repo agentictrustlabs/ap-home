@@ -17,7 +17,7 @@ const input = (over: Record<string, unknown> = {}) => ({
 function world(chainSays: boolean) {
   const puts: unknown[] = [];
   let chainCalls = 0;
-  const DB = { prepare: () => ({ bind: (...a: unknown[]) => ({ run: async () => { puts.push(a); return { success: true }; }, first: async () => null, all: async () => ({ results: [] }) }) }) };
+  const DB = { prepare: () => ({ bind: (...a: unknown[]) => ({ run: async () => { puts.push(a); return { success: true, meta: { changes: 1 } }; }, first: async () => null, all: async () => ({ results: [] }) }) }) };
   vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
     const req = JSON.parse(init?.body ?? '{}');
     const one = (r: { id: number; method: string; params?: Array<{ to?: string }> }) => {
@@ -28,7 +28,7 @@ function world(chainSays: boolean) {
     };
     return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
   });
-  const env = { DB, RPC_URL: 'https://rpc.example.test', CHAIN_ID: '28191', DELEGATION_MANAGER: '0x' + '11'.repeat(20), UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '22'.repeat(20), VAULT_SERVER_ID: 'home-vault-test' } as unknown as VaultKeyEnv;
+  const env = { DB, RPC_URL: 'https://rpc.example.test', CHAIN_ID: '28191', DELEGATION_MANAGER: '0x' + '11'.repeat(20), UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '22'.repeat(20), TIMESTAMP_ENFORCER: '0x' + '33'.repeat(20), VAULT_SERVER_ID: 'home-vault-test' } as unknown as VaultKeyEnv;
   return { env, puts, calls: () => chainCalls };
 }
 

@@ -4,7 +4,8 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const {composeDefinitions}=await import(pathToFileURL(resolve(process.env.SKILLS_REPO??'../skills','packages/archetype-compiler/src/index.ts')).href);
 import {CONTRACTS as C} from '@agenticprimitives/contracts/deployments/faithchain';
-import {hashDelegation,buildCaveat,encodeTimestampTerms,buildVaultRecordScopeCaveat,ROOT_AUTHORITY,type Delegation} from '@agenticprimitives/delegation';
+import {hashDelegation,buildCaveat,encodeTimestampTerms,buildVaultRecordScopeCaveat,mintDelegationToken,ROOT_AUTHORITY,type Delegation} from '@agenticprimitives/delegation';
+import {generatePrivateKey,privateKeyToAccount} from 'viem/accounts';
 import {definitionDigest,validateAgentHarnessDefinition} from '@agenticprimitives/capability-claims';
 import definitions from '../apps/shared/src/faith-skills.json';
 const home='https://www.faithnet.me',runtime='https://a2a.faithnet.io';
@@ -22,9 +23,13 @@ for(const handle of ((process.argv.includes('--sources-only')||process.argv.incl
  const owner=handle==='calvary'?org:login.agent.toLowerCase(),role=handle==='calvary'?'org':'person';
  const sign=async(digest:string)=>(await json(await fetch(home+'/connect/persona-sign',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${login.homeSession}`},body:JSON.stringify({digest})}))).signature;
  if(!process.argv.includes('--probe-only')){
-  const d:Delegation={delegator:owner,delegate:owner,authority:ROOT_AUTHORITY,caveats:[buildCaveat(C.timestampEnforcer,encodeTimestampTerms(0,Math.floor(Date.now()/1000)+3600)),buildVaultRecordScopeCaveat([{server:'demo-mcp',resources:['vault:archetype.assignment','vault:faith.context:manifest'],ops:['read','write']},{server:'demo-mcp',resources:['vault:church.sermon:*','vault:church.sermon-insight:*'],ops:['read']}])],salt:BigInt('0x'+crypto.randomUUID().replace(/-/g,'')),signature:'0x'};
-  d.signature=await sign(hashDelegation(d,34348,C.delegationManager));const wire={...d,salt:d.salt.toString()};
-  const vault=async(method:string,recordType:string,data?:unknown)=>json(await fetch('https://edge.faithnet.io/mcp/vault/'+method,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({delegation:wire,requester:owner,recordType,...(data!==undefined?{data}:{})})}));
+  // The grant names a key THIS script holds as its delegate, and that key signs the token it presents (audit CR-3: a
+  // delegation is never a bearer credential — the vault serves only its delegate).
+  const sk=privateKeyToAccount(generatePrivateKey());
+  const d:Delegation={delegator:owner,delegate:sk.address,authority:ROOT_AUTHORITY,caveats:[buildCaveat(C.timestampEnforcer,encodeTimestampTerms(0,Math.floor(Date.now()/1000)+3600)),buildVaultRecordScopeCaveat([{server:'demo-mcp',resources:['vault:archetype.assignment','vault:faith.context:manifest'],ops:['read','write']},{server:'demo-mcp',resources:['vault:church.sermon:*','vault:church.sermon-insight:*'],ops:['read']}])],salt:BigInt('0x'+crypto.randomUUID().replace(/-/g,'')),signature:'0x'};
+  d.signature=await sign(hashDelegation(d,34348,C.delegationManager));
+  const token=async()=>(await mintDelegationToken({iss:'demo-faith-context',aud:'urn:mcp:server:person',sub:owner,delegation:d,sessionKeyAddress:sk.address,ttlSeconds:300,usageLimit:1} as never,(message:string)=>sk.signMessage({message}))).token;
+  const vault=async(method:string,recordType:string,data?:unknown)=>json(await fetch('https://edge.faithnet.io/mcp/vault/'+method,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:await token(),recordType,...(data!==undefined?{data}:{})})}));
   const unwrap=(r:any)=>r.data??r.record??null;
   const held=unwrap(await vault('get','archetype.assignment'));
   if(!held?.definition)throw new Error(`${handle}: existing playbook missing; refusing replacement`);

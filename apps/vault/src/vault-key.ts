@@ -34,7 +34,7 @@ import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import { cachingDekWrapper } from './dek-cache';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
-import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, hasSigVerdict, putSigVerdict, type VaultKeyBindingRow } from './db.js';
+import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, type VaultKeyBindingRow } from './db.js';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
 import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI, isRevokedAbi as DM_IS_REVOKED_ABI } from '@agenticprimitives/chain-state-viem';
@@ -404,13 +404,25 @@ function p_delegationManager(env: Pick<VaultKeyEnv, 'DELEGATION_MANAGER'>): Addr
 /** The Home issues 90 days; anything far beyond that is not a binding a person asked for. */
 const MAX_BINDING_DAYS = 400;
 
-/** The validUntil (ms) of the authorization's signed timestamp caveat, or null when it carries none. */
-function signedValidUntilMs(authorization: Delegation, timestampEnforcer: string | undefined): number | null {
+/** The signed validity window across EVERY timestamp caveat the authorization carries (audit P1-3): the latest
+ *  validAfter and the earliest validUntil, or `none` when it carries no timestamp caveat. A vault that cannot recognise
+ *  a timestamp caveat (no TIMESTAMP_ENFORCER configured) cannot bound the term, so it refuses rather than skipping. */
+function signedWindow(authorization: Delegation, timestampEnforcer: string | undefined):
+  | { ok: true; after: number; until: number | null }
+  | { ok: false; reason: string } {
   const enf = (timestampEnforcer ?? '').trim().toLowerCase();
-  if (!enf) return null;
-  const caveat = authorization?.caveats?.find((c) => c.enforcer?.toLowerCase() === enf);
-  if (!caveat) return null;
-  return Number(decodeTimestampTerms(caveat.terms).validUntil) * 1000;
+  if (!/^0x[0-9a-f]{40}$/.test(enf)) return { ok: false, reason: 'this vault has no TIMESTAMP_ENFORCER configured; it cannot bound an authorization (fail-closed)' };
+  let after = 0;
+  let until: number | null = null;
+  for (const c of authorization?.caveats ?? []) {
+    if (c.enforcer?.toLowerCase() !== enf) continue;
+    let t: { validAfter: number | bigint; validUntil: number | bigint };
+    try { t = decodeTimestampTerms(c.terms) as never; } catch { return { ok: false, reason: 'a timestamp caveat does not decode' }; }
+    after = Math.max(after, Number(t.validAfter) * 1000);
+    const u = Number(t.validUntil) * 1000;
+    if (u > 0) until = until === null ? u : Math.min(until, u);
+  }
+  return { ok: true, after, until };
 }
 
 /** The VAULT_KEY_USE terms the authorization actually carries (what the owner signed), or null. */
@@ -452,10 +464,20 @@ export async function verifyAndStoreBinding(
   let until = Date.parse(input.expiresAt);
   if (!Number.isFinite(until) || until <= Date.now()) return { ok: false, reason: 'expiresAt is not a future date' };
   if (until > Date.now() + MAX_BINDING_DAYS * 86_400_000) return { ok: false, reason: `expiresAt is more than ${MAX_BINDING_DAYS} days out` };
-  const signedUntil = signedValidUntilMs(input.authorization, env.TIMESTAMP_ENFORCER);
-  if (signedUntil !== null) {
-    if (signedUntil <= Date.now()) return { ok: false, reason: 'the authorization’s signed validity has ended' };
-    if (until > signedUntil) until = signedUntil;
+  const window = signedWindow(input.authorization, env.TIMESTAMP_ENFORCER);
+  if (!window.ok) return { ok: false, reason: window.reason };
+  if (window.after > Date.now()) return { ok: false, reason: 'the authorization’s signed validity has not begun' };
+  if (window.until !== null) {
+    if (window.until <= Date.now()) return { ok: false, reason: 'the authorization’s signed validity has ended' };
+    if (until > window.until) until = window.until;
+  }
+  // REVOCATION IS KEYED ON WHAT WAS SIGNED (audit P1-3): the EIP-712 digest, which a wire differing only in unsigned
+  // fields shares. A revoked digest is refused here and again inside the upsert below, so a revoke that lands between
+  // the two still wins.
+  const authorizationDigest = hashDelegation(input.authorization, Number(env.CHAIN_ID), env.DELEGATION_MANAGER as Address);
+  if (await isVaultKeyAuthorizationRevoked(env.DB, authorizationDigest)) {
+    console.warn(`[vault-key] bind REFUSED for ${String(input.owner).toLowerCase()}: a revoked authorization was sent again`);
+    return { ok: false, reason: 'this authorization was revoked; sign a new one' };
   }
   input = { ...input, expiresAt: new Date(until).toISOString() };
   const candidate: VaultKeyBindingV1 = {
@@ -494,24 +516,16 @@ export async function verifyAndStoreBinding(
     console.warn(`[vault-key] bind REFUSED for ${String(input.owner).toLowerCase()}: ${verdict.reason}`);
     return { ok: false, reason: verdict.reason };
   }
-  // NO REPLAY OF A STORED AUTHORIZATION (Paul Martel, advisory PR #2 gap (b)). The expiry is not signed, and the upsert
-  // clears revoked_at, so re-sending the same signed authorization could revive a revoked binding or extend it without
-  // end. A revoked authorization cannot be bound again (the owner signs a new one); the same live authorization keeps
-  // the expiry it already has, or an earlier one. (Authorizations carry a random salt, so an OLDER, different one can
-  // not be told apart from a newer one without keeping every hash; that stays open.)
+  // The same live authorization keeps the expiry it already has, or an earlier one: re-sending it cannot extend it.
   let expiresAt = input.expiresAt;
   const prior = await getAnyVaultKeyBindingRow(env.DB, input.owner, vaultServerId(env));
-  if (prior && prior.authorization_hash === authorizationHash) {
-    if (prior.revoked_at) {
-      console.warn(`[vault-key] bind REFUSED for ${String(input.owner).toLowerCase()}: a revoked authorization was sent again`);
-      return { ok: false, reason: 'this authorization was revoked; sign a new one' };
-    }
+  if (prior && !prior.revoked_at && (prior.authorization_digest === authorizationDigest || prior.authorization_hash === authorizationHash)) {
     const priorUntil = Date.parse(prior.expires_at);
     if (Number.isFinite(priorUntil) && priorUntil < until) expiresAt = prior.expires_at;
   }
   console.log(`[vault-key] bind for ${String(input.owner).toLowerCase()} pin=${authorizationHash.slice(0, 16)} ops=${input.ops.join('+')} until=${expiresAt}`);
 
-  await putVaultKeyBindingRow(env.DB, {
+  const written = await putVaultKeyBindingRow(env.DB, {
     owner_address: input.owner,
     server_id: vaultServerId(env),
     vault_id: input.vaultId,
@@ -522,6 +536,8 @@ export async function verifyAndStoreBinding(
     expires_at: expiresAt,
     authorization_json: JSON.stringify(wire),
     authorization_hash: authorizationHash,
+    authorization_digest: authorizationDigest,
   });
+  if (!written) return { ok: false, reason: 'this authorization was revoked; sign a new one' };
   return { ok: true };
 }

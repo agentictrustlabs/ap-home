@@ -113,7 +113,7 @@ import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLab
 import { ardHostManifest, ARD_WELL_KNOWN_PATH } from './ard';
 import { cardContentDigest, jcsDigest as cardJcsDigest, readPlaybookBinding } from '@agenticprimitives/agent-profile/a2a';
 import { AgentIdentityClient } from '@agenticprimitives/agent-profile';
-import { AgentCardStudio, type StudioDeps, type StudioSources, type RegistryEntryOnChain } from './agent-card-studio.js';
+import { AgentCardStudio, StudioError, type StudioDeps, type StudioSources, type RegistryEntryOnChain } from './agent-card-studio.js';
 import type { AgentNameBindingV1, PublicSkillClaimV1 } from '@agenticprimitives/registry-kit/projection';
 import {
   buildKeyProvider,
@@ -6130,30 +6130,40 @@ app.post('/harness/run', async (c) => {
   }
 });
 
+// Card Studio (spec 347 §9). The CALLER is the verified Home session, never a body field; the agent is the delegator of
+// the oversight wire the caller presents. The Studio's records are read and written THROUGH THE AGENT'S OWN OBJECT
+// (`steward.record.*` on its InteractionsDO, spec 448 §0), which verifies the session and the wire (shape, signature,
+// unrevoked) and reaches the vault under the grant it holds. The wire is never presented to the vault (audit CR-3).
 app.post('/agent-cards/:op', async (c) => {
   const op = c.req.param('op');
-  const body = (await c.req.json().catch(() => null)) as { delegation?: IncomingDelegation; requester?: Address; args?: Record<string, unknown> } | null;
-  if (!body?.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body', detail: 'delegation + requester required' }, 400);
-  if (body.requester.toLowerCase() !== body.delegation.delegate.toLowerCase()) return c.json({ ok: false, error: 'requester_not_delegate' }, 400);
+  const body = (await c.req.json().catch(() => null)) as { session?: string; delegation?: IncomingDelegation; args?: Record<string, unknown> } | null;
+  if (!body?.delegation || !body.session) return c.json({ ok: false, error: 'bad_body', detail: 'session + delegation (the agent\'s oversight wire to you) required' }, 400);
+  const who = await verifyHomeSession(body.session, c.env);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  const caller = String(who.sa).toLowerCase() as Address;
+  if (String(body.delegation.delegate).toLowerCase() !== caller) return c.json({ ok: false, error: 'not_your_wire', detail: 'the wire presented is not addressed to the signed-in person' }, 403);
   const sod = separationOfDuties(c.env);
   if (!sod) return c.json({ ok: false, error: 'bad_config', detail: 'SEPARATION_OF_DUTIES must be strict|off' }, 500);
   if (!c.env.AGENT_NAME_REGISTRY) return c.json({ ok: false, error: 'bad_config', detail: 'AGENT_NAME_REGISTRY is not configured' }, 500);
   const delegation = body.delegation;
-  const mcp = async (toolName: 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record', toolArgs?: Record<string, unknown>) => {
-    const resp = await callMcpToolWithProof({ env: c.env, toolName, delegation, toolArgs });
+  const agent = String(delegation.delegator).toLowerCase() as Address;
+  const stub = c.env.INTERACTIONS.get(c.env.INTERACTIONS.idFromName(agent));
+  const mcp = async (op: 'steward.record.get' | 'steward.record.getMany' | 'steward.record.put' | 'steward.record.list', payload: Record<string, unknown> = {}) => {
+    const resp = await stub.fetch(new Request(`https://do/interactions/${agent}/${op}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: body.session, stewardship: delegation, ...payload }) }));
     const j = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!resp.ok || !j || j.ok !== true) throw new Error(`vault ${toolName} failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
+    if (!resp.ok || !j || j.ok !== true) {
+      if (resp.status === 403) throw new StudioError(403, 'not_a_steward', 'only a verified steward of this agent may use its Card Studio');
+      throw new Error(`vault ${op} failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
+    }
     return j;
   };
   const kv = c.env.RELEASED_CARDS;
   const deps: StudioDeps = {
     vault: {
-      get: async <T,>(recordType: string) => ((await mcp('get_vault_record', { recordType })).data ?? null) as T | null,
-      // VL-W2 batch: one cross-worker hop for N records instead of N, and the per-person vault key is
-      // resolved once for the whole batch. Same authorization — demo-mcp re-runs the scope gate per record.
+      get: async <T,>(recordType: string) => ((await mcp('steward.record.get', { recordType })).data ?? null) as T | null,
       getMany: async (recordTypes: readonly string[]) => {
         if (recordTypes.length === 0) return {};
-        const j = await mcp('get_vault_records', { recordTypes: [...recordTypes] });
+        const j = await mcp('steward.record.getMany', { recordTypes: [...recordTypes] });
         // demo-mcp maps recordType -> data directly, and OMITS a record the delegation scoped out.
         // An omitted key and a stored null are both "no answer" — exactly what `get` reports (ADR-0013).
         const records = (j.records ?? {}) as Record<string, unknown>;
@@ -6161,8 +6171,8 @@ app.post('/agent-cards/:op', async (c) => {
         for (const k of recordTypes) out[k] = records[k] ?? null;
         return out;
       },
-      set: async (recordType, data) => { await mcp('set_vault_record', { recordType, data }); },
-      list: async () => ((await mcp('list_vault_record')).records ?? []) as Array<{ record_type: string; updated_at?: string }>,
+      set: async (recordType, data) => { await mcp('steward.record.put', { recordType, data }); },
+      list: async () => ((await mcp('steward.record.list')).records ?? []) as Array<{ record_type: string; updated_at?: string }>,
     },
     releasedCards: kv ? { get: (k) => kv.get(k), put: (k, v) => kv.put(k, v), delete: (k) => kv.delete(k) } : null,
     sources: studioSources(c.env),
@@ -6170,7 +6180,7 @@ app.post('/agent-cards/:op', async (c) => {
     env: { chainId: Number(c.env.CHAIN_ID), namingRegistry: c.env.AGENT_NAME_REGISTRY as Address, separationOfDuties: sod },
   };
   const studio = new AgentCardStudio(deps);
-  const result = await studio.run({ principal: delegation.delegate, agent: delegation.delegator }, op, body.args ?? {});
+  const result = await studio.run({ principal: caller, agent }, op, body.args ?? {});
   return c.json(result.body, result.status as 200);
 });
 
@@ -11095,18 +11105,25 @@ export async function callMcpToolWithProof(args: {
   toolName: 'get_profile' | 'get_pii' | 'get_org_sensitive' | 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'get_entitled_record' | 'manage_entitlement_group';
   delegation: IncomingDelegation;   // the task/relying grant — its delegator is the principal whose vault is read
   toolArgs?: Record<string, unknown>;
+  /** The VERIFIED caller — the SA of a verified Home/cookie session, or the principal a verified A2A grant chain
+   *  roots in. Never a body field. Absent ⇒ refused. */
+  caller?: Address;
 }): Promise<Response> {
   const auditSink = buildAuditSink(args.env);
   const correlationId = crypto.randomUUID();
   const signer = await interactionsSessionAccount(args.env);
+  const refuse = (error: string, detail: string) => new Response(JSON.stringify({ ok: false, error, detail }), { status: 403, headers: { 'Content-Type': 'application/json' } });
   // Audit CR-3 (spec 448 rule 2): this runtime presents only a delegation whose DELEGATE is its own session key — a
   // grant the principal issued to this runtime. Signing a token for anyone else's delegation would turn a copy of it
   // into a credential; the vault refuses such a token too, so this is refused here before anything is signed.
   if (String(args.delegation.delegate).toLowerCase() !== String(signer.address).toLowerCase()) {
-    return new Response(
-      JSON.stringify({ ok: false, error: 'not_this_runtimes_delegation', detail: "the delegation's delegate is not this runtime's session key; the delegate presents its own token" }),
-      { status: 403, headers: { 'Content-Type': 'application/json' } },
-    );
+    return refuse('not_this_runtimes_delegation', "the delegation's delegate is not this runtime's session key; the delegate presents its own token");
+  }
+  // …and a grant addressed to this runtime is still not a bearer credential: it is exercised only for the principal
+  // that issued it, when the verified caller IS that principal. A copy of the wire presented by anyone else — whatever
+  // `requester` a body names — mints nothing.
+  if (!args.caller || args.caller.toLowerCase() !== String(args.delegation.delegator).toLowerCase()) {
+    return refuse('not_the_callers_grant', 'this runtime exercises a grant only for the verified caller that issued it');
   }
   const signRaw = signer.sign; // the KMS viem account implements raw-digest sign (kms-viem-account.ts)
   if (!signRaw) throw new Error('interactions-session KMS account lacks raw-digest sign (invocation proof, W3)');
@@ -11334,7 +11351,7 @@ app.post('/mcp/entitlement/issue', async (c) => {
   try {
     const body = (await c.req.json().catch(() => null)) as {
       token?: string; delegation?: IncomingDelegation; requester?: Address;
-      subject?: Address; subjectGroup?: string; recordType?: string; fields?: string[]; actions?: string[]; classificationCeiling?: string; purpose?: string; ttlSeconds?: number;
+      subject?: Address; subjectGroup?: string; subjectGroupOwner?: Address; recordType?: string; fields?: string[]; actions?: string[]; classificationCeiling?: string; purpose?: string; ttlSeconds?: number;
     } | null;
     // D2: either a concrete subject SA or a subjectGroup is required (plus recordType).
     if (!body?.recordType || (!body?.subject && !body?.subjectGroup)) return c.json({ ok: false, error: 'bad_body' }, 400);
@@ -11342,6 +11359,8 @@ app.post('/mcp/entitlement/issue', async (c) => {
       recordType: body.recordType,
       ...(body.subject ? { subject: body.subject } : {}),
       ...(body.subjectGroup ? { subjectGroup: body.subjectGroup } : {}),
+      // Audit H-11: whose roster a group grant trusts travels with it; dropping it made the vault default to the issuer's.
+      ...(body.subjectGroupOwner ? { subjectGroupOwner: body.subjectGroupOwner } : {}),
       ...(body.fields ? { fields: body.fields } : {}),
       ...(body.actions ? { actions: body.actions } : {}),
       ...(body.classificationCeiling ? { classificationCeiling: body.classificationCeiling } : {}),
@@ -11809,15 +11828,16 @@ app.post('/intent', async (c) => {
   if (!goal) return c.json({ ok: false, error: 'goal required (a declarative goal, not a tool name)' }, 400);
 
   // TWO authority sources, ONE orchestration core:
-  //  (a) EXPLICIT grant — the caller already holds a signed delegation (demo-org/gs/jp pass {delegation,
-  //      requester}, the same pair their /mcp/* reads use). Verified per-call by callMcpToolViaDelegation.
-  //  (b) SESSION grant — the simple demo-web holds a server-side session; we resolve its bound delegation.
+  //  SESSION grant — the demo web holds a server-side session; we resolve its bound delegation. (The former explicit
+  //  `{delegation, requester}` source is refused: a copy of a signed delegation is not a credential — audit CR-3.)
   let wire: IncomingDelegation;
-  let requester: Address;
-  if (body?.delegation && body?.requester) {
-    wire = body.delegation;
-    requester = body.requester;
-  } else if (body?.sessionId) {
+  let caller: Address;
+  // A request-supplied {delegation, requester} is not a credential (audit CR-3): the explicit-grant branch is gone. The
+  // caller is the verified cookie session, and the delegation is the one bound to that session.
+  if (body?.delegation || body?.requester) {
+    return c.json({ ok: false, error: 'token_required', detail: 'a bare delegation is not a credential; use your session' }, 400);
+  }
+  if (body?.sessionId) {
     const accountAddress = smartAccountFromCookie(c);
     if (!accountAddress) return c.json({ ok: false, error: 'auth required (missing or invalid session cookie)' }, 401);
     let resolved;
@@ -11836,9 +11856,9 @@ app.post('/intent', async (c) => {
       salt: del.salt.toString(),
       signature: del.signature as Hex,
     };
-    requester = del.delegate as Address;
+    caller = accountAddress as Address;
   } else {
-    return c.json({ ok: false, error: 'provide either {sessionId} or {delegation, requester}' }, 400);
+    return c.json({ ok: false, error: 'provide {sessionId}' }, 400);
   }
 
   const { result, plannerKind } = await runOrchestration(c.env, {
@@ -11853,6 +11873,7 @@ app.post('/intent', async (c) => {
         toolName: toolId as Parameters<typeof callMcpToolWithProof>[0]['toolName'],
         delegation: wire,
         toolArgs,
+        caller,
       });
       const j = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
       if (!resp.ok || (j && j.ok === false)) {

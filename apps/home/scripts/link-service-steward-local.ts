@@ -110,10 +110,11 @@ const link = (await fetch(`${HOME_URL}/connect/related-orgs`, {
   }),
 }).then((r) => r.json())) as { ok?: boolean; error?: string };
 
-// 4. VERIFY over the portal's own rails: list the SA's vault with the stewardship delegation.
-const list = (await fetch(`${A2A_URL}/mcp/vault/list`, {
+// 4. VERIFY over the portal's own rails: list the SA's vault THROUGH ITS OWN OBJECT, as the person's session, presenting
+//    the stewardship wire as evidence of who is asking (spec 448 §0; the wire is never a vault credential, audit CR-3).
+const list = (await fetch(`${A2A_URL}/interactions/${OWNER.toLowerCase()}/steward.record.list`, {
   method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ delegation: stewardship, requester: person }),
+  body: JSON.stringify({ session: signin.homeSession, stewardship }),
 }).then((r) => r.json()).catch((e) => ({ error: String(e) }))) as { ok?: boolean; records?: unknown[]; error?: string; detail?: string };
 
 console.error(`  ${ORG_NAME}: ${vault} · link ${link.ok ? 'written' : `FAILED (${link.error ?? '?'})`} · vault list ${list.ok ? `OK (${(list.records ?? []).length} records)` : `FAILED (${list.detail ?? list.error ?? '?'})`}`);

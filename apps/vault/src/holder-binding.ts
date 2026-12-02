@@ -14,19 +14,20 @@
 // are refused as the root. The vault evaluates the on-chain action caveats (value / targets / methods) as inert
 // off chain, so the root must also carry a POSITIVE vault capability that the vault itself judges: a
 // VAULT_RECORD_SCOPE caveat (judged per record by `vaultRecordScopeAllows`) or an MCP_TOOL_SCOPE caveat (judged
-// against the route's tool name by the package evaluator). Entitlement administration is never granted by a
-// record scope; it needs a tool scope naming the administration tool.
+// against the route's tool name by the package evaluator). Entitlement administration is granted only by a tool scope
+// naming the administration tool or by a record scope naming `vault:entitlements.admin` (judged in the route).
 import {
   MCP_TOOL_SCOPE_ENFORCER,
   PRESENTATION_SCOPE_ENFORCER,
   SESSION_AUDIENCE_ENFORCER,
   VAULT_KEY_USE_ENFORCER,
   VAULT_RECORD_SCOPE_ENFORCER,
+  decodeVaultRecordScopeTerms,
 } from '@agenticprimitives/delegation';
 
 export type VaultAuthorityKind = 'record' | 'entitlement-admin';
 
-interface TokenCaveat { enforcer?: unknown }
+interface TokenCaveat { enforcer?: unknown; terms?: unknown }
 interface TokenDelegation { delegator?: unknown; delegate?: unknown; caveats?: unknown }
 export interface PresentedTokenClaims {
   delegation: { delegator: string; delegate: string; caveats: TokenCaveat[] };
@@ -83,13 +84,30 @@ export function holderBinding(token: unknown, kind: VaultAuthorityKind): HolderB
   for (const [enforcer, what] of NOT_VAULT_AUTHORITY) {
     if (enforcers.includes(enforcer)) return { ok: false, reason: `${what} is not vault authority` };
   }
-  const recordScoped = enforcers.includes(VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
+  // A record scope is vault authority only when it names something. A scope caveat whose terms decode to no grant
+  // is surfaced by the verifier as NO `recordScopes` at all, which the matcher reads as unrestricted — so a marker that
+  // grants zero records would otherwise unlock every record (audit CR-3). Such a caveat, or one that does not decode,
+  // refuses the whole token; a grant with no resource or no op counts for nothing.
+  let recordScoped = false;
+  for (const c of claims.delegation.caveats) {
+    if (typeof c?.enforcer !== 'string' || c.enforcer.toLowerCase() !== VAULT_RECORD_SCOPE_ENFORCER.toLowerCase()) continue;
+    let grants: ReadonlyArray<{ resources: readonly string[]; ops: readonly string[] }>;
+    try {
+      grants = decodeVaultRecordScopeTerms(c.terms as `0x${string}`);
+    } catch {
+      return { ok: false, reason: 'a record scope that does not decode is not vault authority' };
+    }
+    if (grants.length === 0) return { ok: false, reason: 'a record scope that grants no record is not vault authority' };
+    if (grants.some((g) => g.resources.length > 0 && g.ops.length > 0)) recordScoped = true;
+  }
   const toolScoped = enforcers.includes(MCP_TOOL_SCOPE_ENFORCER.toLowerCase());
-  if (kind === 'entitlement-admin' ? !toolScoped : !recordScoped && !toolScoped) {
+  // Entitlement administration takes either capability too: a tool scope naming the tool, or a record scope the route
+  // then judges against `vault:entitlements.admin` (the handler refuses a record scope that names only data records).
+  if (!recordScoped && !toolScoped) {
     return {
       ok: false,
       reason: kind === 'entitlement-admin'
-        ? 'entitlement administration needs a delegation whose tool scope names it'
+        ? 'entitlement administration needs a delegation whose tool scope names it, or whose record scope names vault:entitlements.admin'
         : 'the delegation carries no vault capability (a record scope or a tool scope)',
     };
   }
