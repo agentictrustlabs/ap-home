@@ -18,7 +18,7 @@ const arg = (k: string): string | undefined => { const i = process.argv.indexOf(
 const sha = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 // Every request is bounded: a hung read is recorded as an error, never a silent wait.
 const realFetch = globalThis.fetch;
-globalThis.fetch = ((u: RequestInfo | URL, init?: RequestInit) => realFetch(u, { ...init, signal: AbortSignal.timeout(45_000) })) as typeof fetch;
+globalThis.fetch = ((u: RequestInfo | URL, init?: RequestInit) => realFetch(u, { ...init, signal: AbortSignal.timeout(Number(process.env.INV_TIMEOUT_MS ?? 45_000)) })) as typeof fetch;
 
 type Entry = { id: string; name: string; folder: string; isFolder?: boolean; kind?: string; source?: string; version?: unknown; accessPolicy?: string; effectiveAccessPolicy?: string; release?: { version?: string; signed?: boolean; signature?: string } | null; size?: number; contentHash?: string; createdAt?: string; updatedAt?: string; bytesB64?: string };
 type Inv = { owner: string; label: string; ownerKind?: string; source?: string; error?: string; count: number; files: number; folders: number; publicEffective: number; released: number; signedReleases: number; allDigest: string; entries: Record<string, string>; titles: Record<string, string>; sample: Record<string, { name: string; bytesSha256: string | null }>; anon: { endpoint?: string; error?: string; listCount?: number; reads: Record<string, { read: boolean; textSha256?: string; releaseSigned?: boolean }>; privateProbe?: { id: string; read: unknown; leaked: boolean } } };
