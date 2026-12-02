@@ -14,8 +14,8 @@
 // are refused as the root. The vault evaluates the on-chain action caveats (value / targets / methods) as inert
 // off chain, so the root must also carry a POSITIVE vault capability that the vault itself judges: a
 // VAULT_RECORD_SCOPE caveat (judged per record by `vaultRecordScopeAllows`) or an MCP_TOOL_SCOPE caveat (judged
-// against the route's tool name by the package evaluator). Entitlement administration is never granted by a
-// record scope; it needs a tool scope naming the administration tool.
+// against the route's tool name by the package evaluator). Entitlement administration is granted only by a tool scope
+// naming the administration tool or by a record scope naming `vault:entitlements.admin` (judged in the route).
 import {
   MCP_TOOL_SCOPE_ENFORCER,
   PRESENTATION_SCOPE_ENFORCER,
@@ -101,11 +101,13 @@ export function holderBinding(token: unknown, kind: VaultAuthorityKind): HolderB
     if (grants.some((g) => g.resources.length > 0 && g.ops.length > 0)) recordScoped = true;
   }
   const toolScoped = enforcers.includes(MCP_TOOL_SCOPE_ENFORCER.toLowerCase());
-  if (kind === 'entitlement-admin' ? !toolScoped : !recordScoped && !toolScoped) {
+  // Entitlement administration takes either capability too: a tool scope naming the tool, or a record scope the route
+  // then judges against `vault:entitlements.admin` (the handler refuses a record scope that names only data records).
+  if (!recordScoped && !toolScoped) {
     return {
       ok: false,
       reason: kind === 'entitlement-admin'
-        ? 'entitlement administration needs a delegation whose tool scope names it'
+        ? 'entitlement administration needs a delegation whose tool scope names it, or whose record scope names vault:entitlements.admin'
         : 'the delegation carries no vault capability (a record scope or a tool scope)',
     };
   }

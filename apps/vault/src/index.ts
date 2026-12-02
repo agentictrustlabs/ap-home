@@ -1675,6 +1675,16 @@ app.post('/tools/list_vault_record', async (c) => {
 /** An entitlement ADMIN act (issue, revoke, list, group roster) is the principal's own act, never record access. A
  *  delegation that carries a VAULT_RECORD_SCOPE caveat was signed to reach particular records, so it is refused here;
  *  the principal's own unscoped authority still works. */
+/** The record an organization's own grant names to administer its entitlements. Entitlement administration is decided
+ *  by the vault in one of two forms: a tool scope naming the administration tool (judged by the package evaluator), or
+ *  a record scope that names THIS resource with `write` (`read` for listing) — the form an organization's own agent
+ *  holds in its interactions grant (spec 448 §0, steward access through the organization's agent). A record scope that
+ *  names only data records administers nothing. */
+export const ENTITLEMENT_ADMIN_RESOURCE = 'vault:entitlements.admin';
+function entitlementAdminAllowed(env: Env, recordScopes: VaultRecordScopeGrant[] | undefined, op: 'read' | 'write'): boolean {
+  if (!Array.isArray(recordScopes)) return true; // no record scope: the tool scope (holderBinding) is the authority
+  return recordScopeAllows(env, recordScopes, ENTITLEMENT_ADMIN_RESOURCE, op);
+}
 function entitlementAdminRefused(tool: string): { ok: false; error: string; served_by: string } {
   console.warn(`[entitlements] ${tool} refused: the delegation presented is record-scoped`);
   return { ok: false, error: 'record_scoped_delegation_not_allowed', served_by: `demo-mcp:${tool}` };
@@ -1727,7 +1737,7 @@ app.post('/tools/issue_org_entitlement', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('issue_org_entitlement');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('issue_org_entitlement');
         const org = principal; // the issuer — recovered from the org's presented (stewardship) authority
         const recordType = args?.recordType;
         if (!recordType) return { ok: false, error: 'recordType required' };
@@ -1794,7 +1804,7 @@ app.post('/tools/revoke_org_entitlement', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('revoke_org_entitlement');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('revoke_org_entitlement');
         const id = args?.id;
         if (!id) return { ok: false, error: 'id required' };
         // Only the issuing org may revoke its own grant (principal-scoped UPDATE).
@@ -1833,7 +1843,7 @@ app.post('/tools/list_org_entitlements', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('list_org_entitlements');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'read')) return entitlementAdminRefused('list_org_entitlements');
         const rows = await c.env.DB.prepare(
           `SELECT id, actor, resource, valid_until, status, created_at FROM entitlements_issued WHERE principal = ? ORDER BY created_at DESC LIMIT 200`,
         ).bind(principal.toLowerCase()).all<{ id: string; actor: string; resource: string; valid_until: string | null; status: string; created_at: string }>();
@@ -1877,7 +1887,7 @@ app.post('/tools/manage_entitlement_group', async (c) => {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
-        if (Array.isArray(recordScopes)) return entitlementAdminRefused('manage_entitlement_group');
+        if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('manage_entitlement_group');
         const groupId = typeof args?.groupId === 'string' ? args.groupId.trim().toLowerCase() : '';
         if (!groupId) return { ok: false, error: 'groupId required' };
         const op = args?.op === 'add' ? 'add' : 'set';

@@ -143,7 +143,7 @@ describe.skipIf(!d1Available)('a delegation is never a bearer credential at the 
 
   it('administers entitlements only under a tool scope that names the tool, presented by its delegate', async () => {
     const recordScoped = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 8n));
-    expect((await post('list_org_entitlements', { token: await token(recordScoped, honestSessionKey) })).status).toBe(401);
+    expect((await post('list_org_entitlements', { token: await token(recordScoped, honestSessionKey) })).body).toMatchObject({ ok: false, error: 'record_scoped_delegation_not_allowed' });
     const admin = await personSigns(root(honestSessionKey.address, [window(), buildMcpToolScopeCaveat(['list_org_entitlements'])], 9n));
     const r = await post('list_org_entitlements', { token: await token(admin, honestSessionKey) });
     expect(r.status).toBe(200);
@@ -331,5 +331,21 @@ describe.skipIf(!d1Available)('every sensitive tool on /mcp/native and /mcp/v2 h
     const out = await v2(honestSessionKey, await token(grant, honestSessionKey), tool);
     expect(out.result).toBeUndefined();
     expect(String(out.error?.message)).toMatch(/record_scope_denied|authorization failed/);
+  });
+});
+
+describe.skipIf(!d1Available)('an organization’s own grant administers its entitlements by naming vault:entitlements.admin (spec 448 §0)', () => {
+  const adminScope = (ops: ('read' | 'write')[]) => buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:notes', 'vault:entitlements.admin'], ops }]);
+  it('a record scope naming the admin resource with write issues and lists; with read only it lists and cannot issue', async () => {
+    const rw = await personSigns(root(honestSessionKey.address, [window(), adminScope(['read', 'write'])], 51n));
+    expect((await post('issue_org_entitlement', { token: await token(rw, honestSessionKey), args: { subject: attacker.address, recordType: 'notes' } })).body.ok).toBe(true);
+    expect((await post('list_org_entitlements', { token: await token(rw, honestSessionKey) })).body.ok).toBe(true);
+    const ro = await personSigns(root(honestSessionKey.address, [window(), adminScope(['read'])], 52n));
+    expect((await post('list_org_entitlements', { token: await token(ro, honestSessionKey) })).body.ok).toBe(true);
+    expect((await post('issue_org_entitlement', { token: await token(ro, honestSessionKey), args: { subject: attacker.address, recordType: 'notes' } })).body).toMatchObject({ ok: false, error: 'record_scoped_delegation_not_allowed' });
+  });
+  it('the admin record scope is still bound to its delegate (audit CR-3)', async () => {
+    const rw = await personSigns(root('0x00000000000000000000000000000000000000e9', [window(), adminScope(['read', 'write'])], 53n));
+    expect((await post('issue_org_entitlement', { token: await token(rw, attacker), args: { subject: attacker.address, recordType: 'notes' } })).status).toBe(401);
   });
 });
