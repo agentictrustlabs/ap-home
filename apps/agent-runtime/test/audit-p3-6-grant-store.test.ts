@@ -1,39 +1,100 @@
-// Negative twin for audit 2026-12-02 P3-6: `grant` / `grant.delivery.put` take no session (the enable ceremony stores
-// them before one exists) and overwrote the principal's grant with ANY principal-signed wire to the service delegate —
-// a narrower read grant (every op then 409 stale: a denial of service) or a revoked one.
-import { describe, it, expect } from 'vitest';
+// Negative twins for audit 2026-12-02 P3-6: `grant` / `grant.delivery.put` replaced the principal's grant with ANY
+// principal-signed wire to the service delegate, taking no session — a narrower read grant (every op then 409 stale: a
+// denial of service), a revoked or expired one, or one this object had already replaced. Now: the principal's own session
+// (or its custodian's or steward's), a live wire, not superseded, whose scope set is complete per server and per op, to a
+// configured delegate.
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
-import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
+import { buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms } from '@agenticprimitives/delegation';
 
 const ALICE = '0x2222222222222222222222222222222222222222';
+const MALLORY = '0x6666666666666666666666666666666666666666';
 const SVC = '0x4444444444444444444444444444444444444444';
-const wire = (resources: string[]) => {
-  const scope = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources, ops: ['read', 'write'] }] as Parameters<typeof buildVaultRecordScopeCaveat>[0]);
-  return { delegator: ALICE, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }], salt: '7', signature: `0x${'ab'.repeat(65)}` };
+const TS = '0x' + '5'.repeat(40);
+const ISS = 'https://home.example.test'; const KID = 'k1'; const CHAIN = 84532;
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+let signer: CryptoKey; let jwks: unknown; let restore: () => void;
+beforeAll(async () => {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  jwks = { keys: [{ ...(await crypto.subtle.exportKey('jwk', kp.publicKey)), kid: KID, alg: 'ES256', use: 'sig' }] }; signer = kp.privateKey;
+});
+beforeEach(() => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  restore = () => { globalThis.fetch = original; };
+});
+afterEach(() => restore());
+async function session(sub: string) {
+  const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred', assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
+  return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
+}
+
+type Group = { server?: string; resources: string[]; ops: string[] };
+const wire = (groups: Group[], salt = '7', window?: [number, number]) => {
+  const scope = buildVaultRecordScopeCaveat(groups.map((g) => ({ server: g.server ?? 'demo-mcp', resources: g.resources, ops: g.ops })) as Parameters<typeof buildVaultRecordScopeCaveat>[0]);
+  const caveats = [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }, ...(window ? [{ ...buildCaveat(TS as `0x${string}`, encodeTimestampTerms(window[0], window[1])), args: '0x' }] : [])];
+  return { delegator: ALICE, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats, salt, signature: `0x${'ab'.repeat(65)}` };
 };
-const make = (revoked: boolean) => {
+const full = (salt = '7', window?: [number, number]) => wire([{ resources: [...REQUIRED_SCOPES], ops: ['read', 'write'] }], salt, window);
+const delivery = (salt = '9') => wire([{ resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] }], salt);
+const make = (revoked: boolean, over: Record<string, unknown> = {}) => {
   const store = new Map<string, unknown>();
-  const deps: InteractionsDeps = { async erc1271() { return true; }, async isRevoked() { return revoked; } };
+  const deps: InteractionsDeps = { async erc1271() { return true; }, async isRevoked() { return revoked; }, async isCustodian() { return false; } };
   const dobj = new InteractionsDO(
     { id: { name: ALICE }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: '84532', DELEGATION_MANAGER: '0x' + '3'.repeat(40), INTERACTIONS_SERVICE_SA: SVC } as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: '0x' + '3'.repeat(40), INTERACTIONS_SERVICE_SA: SVC, TIMESTAMP_ENFORCER: TS, BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ...over } as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
-  const put = (op: string, w: unknown) => dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/${op}`, { method: 'POST', body: JSON.stringify({ delegation: w }), headers: { 'Content-Type': 'application/json' } }));
+  const put = async (op: string, w: unknown, who: string | null = ALICE) => dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/${op}`, { method: 'POST', body: JSON.stringify({ delegation: w, ...(who ? { session: await session(who) } : {}) }), headers: { 'Content-Type': 'application/json' } }));
   return { store, put };
 };
 
 describe('the stored grant is replaced only by a live, complete wire (audit P3-6)', () => {
   it('a narrower wire to the same delegate (a read grant) is refused, and the stored grant stands', async () => {
     const { store, put } = make(false);
-    expect((await put('grant', wire([...REQUIRED_SCOPES]))).status).toBe(200);
+    expect((await put('grant', full())).status).toBe(200);
     const before = JSON.stringify(store.get('state'));
-    expect((await put('grant', wire(['vault:inbox.data']))).status).toBe(409);
+    expect((await put('grant', wire([{ resources: ['vault:inbox.data'], ops: ['read', 'write'] }], '8'))).status).toBe(409);
     expect(JSON.stringify(store.get('state'))).toBe(before);
   });
   it('a revoked grant or delivery grant is refused', async () => {
     const { store, put } = make(true);
-    expect((await put('grant', wire([...REQUIRED_SCOPES]))).status).toBe(403);
-    expect((await put('grant.delivery.put', wire(['vault:inbox.data']))).status).toBe(403);
+    expect((await put('grant', full())).status).toBe(403);
+    expect((await put('grant.delivery.put', delivery())).status).toBe(403);
     expect(store.get('state')).toBeUndefined();
+  });
+});
+
+describe('who may store, and which wire (audit P3-6 review)', () => {
+  it('no session, or a session that is neither the agent, its custodian nor its steward, stores nothing', async () => {
+    const { store, put } = make(false);
+    expect((await put('grant', full(), null)).status).toBe(401);
+    expect((await put('grant', full(), MALLORY)).status).toBe(403);
+    expect((await put('grant.delivery.put', delivery(), MALLORY)).status).toBe(403);
+    expect(store.get('state')).toBeUndefined();
+  });
+  it('an expired wire, and a wire this object already replaced, are refused', async () => {
+    const { put } = make(false);
+    const now = Math.floor(Date.now() / 1000);
+    expect((await put('grant', full('7', [0, now - 10]))).status).toBe(409);
+    const first = full('1'); const second = full('2');
+    expect((await put('grant', first)).status).toBe(200);
+    expect((await put('grant', second)).status).toBe(200);
+    expect((await put('grant', first)).status).toBe(409); // rollback to the superseded wire
+  });
+  it('the scope set is judged per server and per op: a read-only group, or another server\'s, does not complete it', async () => {
+    const { put } = make(false);
+    const half = [...REQUIRED_SCOPES].slice(0, 5);
+    const rest = [...REQUIRED_SCOPES].slice(5);
+    expect((await put('grant', wire([{ resources: half, ops: ['read', 'write'] }, { resources: rest, ops: ['read'] }], '3'))).status).toBe(409);
+    expect((await put('grant', wire([{ resources: half, ops: ['read', 'write'] }, { server: 'another-vault', resources: rest, ops: ['read', 'write'] }], '4'))).status).toBe(409);
+  });
+  it('a delivery wire without the delivery scope set is refused; with no delegate configured nothing is stored', async () => {
+    const { put } = make(false);
+    expect((await put('grant.delivery.put', wire([{ resources: ['vault:org.invite:*'], ops: ['read', 'write'] }], '5'))).status).toBe(409);
+    const bare = make(false, { INTERACTIONS_SERVICE_SA: undefined });
+    expect((await bare.put('grant', full())).status).toBe(503);
+    expect((await bare.put('grant.delivery.put', delivery())).status).toBe(503);
   });
 });

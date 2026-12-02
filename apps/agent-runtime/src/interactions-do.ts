@@ -2772,6 +2772,59 @@ export class InteractionsDO {
     return { ok: true };
   }
 
+  /**
+   * WHO MAY REPLACE A STORED GRANT (audit P3-6, spec 448 rule 1). The principal's own Home session, a session whose
+   * subject or EOA credential custodies the principal on chain, or a steward presenting its stewardship wire — or the
+   * SEC-010 bridge for a server-side ceremony. Nobody else, whatever the wire they carry.
+   */
+  private async mayStoreGrant(request: Request, rawBody: string, op: string, principal: string, body: Record<string, unknown>): Promise<{ ok: true } | { ok: false; status: number; reason: string }> {
+    const session = typeof body.session === 'string' ? body.session : '';
+    if (!session) {
+      const b = await this.bridgeGate(request, rawBody, op);
+      return b.ok ? { ok: true } : { ok: false, status: 401, reason: 'a Home session of this agent (or of its custodian or steward) is required to store its grant' };
+    }
+    const g = await this.homeSession(session);
+    if (!g.ok) return { ok: false, status: g.status, reason: g.error };
+    const sa = g.sa.toLowerCase();
+    if (sa === principal) return { ok: true };
+    if (await this.custodyCheck(principal as Address, sa as Address).catch(() => false)) return { ok: true };
+    const eoa = g.principal.kind === 'siwe-eoa' ? g.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] : undefined;
+    if (eoa && (await this.custodyCheck(principal as Address, eoa as Address).catch(() => false))) return { ok: true };
+    if (await this.isSteward(principal, sa as Address, body.stewardship as IncomingDelegation | undefined).catch(() => false)) return { ok: true };
+    return { ok: false, status: 403, reason: 'only this agent, its custodian or its steward stores its grant' };
+  }
+
+  /** A wire to be stored is live NOW (its timestamp caveat's window holds) and is not one this object already replaced
+   *  (its digest in the ledger, other than the one stored) — a stale or rolled-back wire is refused (audit P3-6). */
+  private async wireFreshForStore(wire: IncomingDelegation, digest: Hex, stored: IncomingDelegation | undefined, ledger: Array<{ hash: string }> | undefined): Promise<string | null> {
+    const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
+    const cav = wire.caveats.find((c) => (c.enforcer ?? '').toLowerCase() === ts);
+    if (cav?.terms) {
+      try {
+        const { validAfter, validUntil } = decodeTimestampTerms(cav.terms as Hex);
+        const now = Math.floor(Date.now() / 1000);
+        if (Number(validUntil) !== 0 && Number(validUntil) < now) return 'this wire has expired — not stored';
+        if (Number(validAfter) > now + 300) return 'this wire is not valid yet — not stored';
+      } catch { return 'this wire\'s validity window cannot be read — not stored'; }
+    }
+    const storedDigest = stored ? hashDelegation({ ...stored, salt: BigInt(stored.salt), caveats: stored.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address).toLowerCase() : null;
+    if ((ledger ?? []).some((r) => r.hash.toLowerCase() === digest.toLowerCase()) && digest.toLowerCase() !== storedDigest) return 'this wire was already replaced here — a superseded grant is not stored again';
+    return null;
+  }
+
+  /** The interactions scope set, judged per group: every required resource is covered by ONE group naming this
+   *  deployment's vault server with both read and write (audit P3-6: flattening resources across servers and ops let a
+   *  read-only or another server's group stand in). */
+  private grantCoversStrict(wire: IncomingDelegation, required: readonly string[], ops: readonly string[]): boolean {
+    const cav = (wire.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
+    if (!cav?.terms) return false;
+    try {
+      const server = vaultServerId(this.env);
+      const groups = decodeVaultRecordScopeTerms(cav.terms as Hex).filter((g) => g.server === server);
+      return required.every((r) => groups.some((g) => g.resources.includes(r) && ops.every((o) => (g.ops as readonly string[]).includes(o))));
+    } catch { return false; }
+  }
+
   private async handleOp(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean); // interactions/<principal>/<op>
@@ -2799,6 +2852,7 @@ export class InteractionsDO {
     if (op === 'grant' && request.method === 'POST') {
       const wire = body.delegation as IncomingDelegation | undefined;
       if (!wire?.signature || wire.delegator.toLowerCase() !== principal) return json({ error: 'delegation with delegator = principal required' }, 400);
+      { const may = await this.mayStoreGrant(request, rawBody, op, principal, body); if (!may.ok) return json({ error: may.reason }, may.status); }
       // Verify the wire IS the principal's before storing (junk-overwrite DoS guard): ERC-1271 over
       // the delegation digest against the delegator (approved-hash 0x03 wires validate through the
       // SA's approved-hash branch). Fail-closed: an unverifiable grant is never stored.
@@ -2811,17 +2865,18 @@ export class InteractionsDO {
       // ceremony stores it before one exists). So it stores only a wire that is LIVE and COMPLETE: one revoked on chain,
       // or one that does not carry the current scope set (an older or a narrower wire — a per-app read grant shares this
       // delegate), is refused rather than stored stale (audit P3-6).
-      if (!this.grantIsCurrent(wire)) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
+      if (!this.grantIsCurrent(wire) || !this.grantCoversStrict(wire, REQUIRED_SCOPES, ['read', 'write'])) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
       if (await this.wireRevoked(digest)) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
-      // NEW-H6 (Phase B): pin the delegate to the configured interactions service SA. `vaultFor` runs every
-      // op as requester=grant.delegate, so a grant issued to any OTHER delegate would route the principal's
-      // entire vault surface through the wrong delegate. Inert until provisioned (INTERACTIONS_SERVICE_SA
-      // unset ⇒ no pin, the pre-Phase-B behavior).
+      // NEW-H6: the delegate is the configured interactions service SA. `vaultFor` runs every op as requester =
+      // grant.delegate, so a grant to any OTHER delegate would route the principal's vault surface through it. Unset
+      // configuration refuses (audit P3-6): no pin is not "any delegate".
       const expectedInteractionsSa = (this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
-      if (/^0x[0-9a-f]{40}$/.test(expectedInteractionsSa) && wire.delegate.toLowerCase() !== expectedInteractionsSa) {
+      if (!/^0x[0-9a-f]{40}$/.test(expectedInteractionsSa)) return json({ error: 'INTERACTIONS_SERVICE_SA is not configured — no grant is stored without its delegate pin' }, 503);
+      if (wire.delegate.toLowerCase() !== expectedInteractionsSa) {
         return json({ error: 'grant delegate must be the configured interactions service SA (NEW-H6)' }, 403);
       }
       const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      { const stale = await this.wireFreshForStore(wire, digest, st.grant, st.ledger); if (stale) return json({ error: stale }, 409); }
       st.grant = wire;
       // NEW-C1 — custody the PRINCIPAL-signed DEL-001 session leaf (principal → interactions-session key), if
       // supplied. Verify it ERC-1271 against the principal (== grant delegator) so the DO never bound-mints
@@ -2863,16 +2918,22 @@ export class InteractionsDO {
     if (op === 'grant.delivery.put' && request.method === 'POST') {
       const wire = body.delegation as IncomingDelegation | undefined;
       if (!wire?.signature || wire.delegator.toLowerCase() !== principal) return json({ error: 'delivery delegation with delegator = principal required' }, 400);
+      { const may = await this.mayStoreGrant(request, rawBody, op, principal, body); if (!may.ok) return json({ error: may.reason }, may.status); }
+      // The delivery plane's scope, judged like the interactions grant's (audit P3-6): write on the inbox and DM bodies.
+      if (!this.grantCoversStrict(wire, ['vault:inbox.data', 'vault:message.body:dm:*'], ['write'])) return json({ error: 'this wire does not carry the delivery scope set — not stored' }, 409);
       const d: Delegation = { ...wire, salt: BigInt(wire.salt), caveats: wire.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
       const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
       if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) return json({ error: 'delivery grant signature failed verification against the delegator' }, 403);
       if (await this.wireRevoked(digest)) return json({ error: 'this delivery grant is revoked on chain — not stored' }, 403);
-      // NEW-H6 (Phase B): pin the delivery delegate to the configured delivery service SA (inert until provisioned).
-      const expectedDeliverySa = (this.env.DELIVERY_SERVICE_SA ?? '').toLowerCase();
-      if (/^0x[0-9a-f]{40}$/.test(expectedDeliverySa) && wire.delegate.toLowerCase() !== expectedDeliverySa) {
+      // NEW-H6: the delivery delegate is the configured delivery service SA — the interactions service SA where the
+      // estate names no separate one, as the Worker's own delivery grant is minted (index.ts). Unset refuses (audit P3-6).
+      const expectedDeliverySa = (this.env.DELIVERY_SERVICE_SA ?? this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
+      if (!/^0x[0-9a-f]{40}$/.test(expectedDeliverySa)) return json({ error: 'no delivery service SA is configured — no delivery grant is stored without its delegate pin' }, 503);
+      if (wire.delegate.toLowerCase() !== expectedDeliverySa) {
         return json({ error: 'delivery grant delegate must be the configured delivery service SA (NEW-H6)' }, 403);
       }
       const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      { const stale = await this.wireFreshForStore(wire, digest, st.deliveryGrant, st.ledger); if (stale) return json({ error: stale }, 409); }
       st.deliveryGrant = wire;
       st.ledger = [...(st.ledger ?? []), { hash: digest, delegate: wire.delegate.toLowerCase(), resources: ['(delivery:write-only)'], storedAt: new Date().toISOString() }].slice(-50);
       await this.state.storage.put('state', st);
