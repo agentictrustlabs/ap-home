@@ -2217,7 +2217,7 @@ export function householdRecordInvoker(deps: HarnessDeps, person: Address | unde
     const label = String(args.label ?? '').trim() || (await deps.nameOf?.(member).catch(() => null)) || '';
     // A household member is a private-tier resolution source ("pay my daughter"): written on her own turn only, and read
     // back when anything untrusted was read first (audit P4-4), as every other self-acting write.
-    requirePersonsTurn({ ctx, toolId, what: `record ${label || member} in your household` });
+    requirePersonsTurn({ ctx, toolId, what: `record ${label || member} in your household`, ...(String(args.label ?? '').trim() ? { saidWords: String(args.label).trim() } : {}) });
     const out = await deps.recordHouseholdMember(person.toLowerCase(), {
       member,
       ...(label ? { label } : {}),
@@ -2338,7 +2338,7 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
     }
     // Her contact details are where her notices are mailed: changed on her own turn only, read back when the value is not
     // in her own words or anything untrusted was read first (audit P4-4).
-    requirePersonsTurn({ ctx, toolId, what: `change your profile (${Object.keys(fields).join(', ')})`, ...(fields.email ? { saidWords: fields.email } : {}) });
+    requirePersonsTurn({ ctx, toolId, what: `change your profile (${Object.keys(fields).join(', ')})`, saidWords: Object.values(fields).filter((v): v is string => typeof v === 'string' && v.length > 0) });
     const out = await deps.mergeProfile(person.toLowerCase(), fields);
     if (!out.ok) throw new Error(out.error ?? 'the profile could not be written');
     return {
@@ -2513,6 +2513,13 @@ export async function authorityPartyFor(
   return /^0x[0-9a-f]{40}$/.test(party) ? party as Address : null;
 }
 
+/** An unattended run refuses every tool that declares outbound, except the organization consulting its own members (see
+ *  the run's invoke). Null ⇒ not refused here. (Audit H-5 review, spec 448 rule 5.) */
+export function unattendedOutboundRefusal(unattended: boolean, tool: Pick<ToolSpec, 'outbound'> | undefined, toolId: string): { refused: string } | null {
+  if (!unattended || !tool?.outbound || toolId === 'organization.member.consult') return null;
+  return { refused: `${toolId} sends to another party and is not available to an unattended run — a person asks that` };
+}
+
 /** The invoker: informational tools go to the existing MCP path; the payment tool redeems on chain; the
  *  team tool builds a genesis the connected user signs. */
 /** The locally handled tools whose arguments leave for a destination the model names: the web read (a URL), the web
@@ -2553,6 +2560,8 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     // the capability it now is, under its current argument names.
     if (canonicalCapabilityId(toolId) !== toolId) { args = canonicalArgs(toolId, args); toolId = canonicalCapabilityId(toolId); }
     const presented = presentedFor(toolId, args);
+    // The runtime's explicit flag rides the context into every self-acting write's guard (`requirePersonsTurn`).
+    if (unattended) ctx = { ...ctx, unattended: true } as typeof ctx;
     // With no person present, the run's words may be a third party's (a mail, a message, a webhook) and no gate reads
     // them as such; a tool that sends its arguments to a destination the model chose (a URL, a search engine, an
     // external MCP server) is a channel out, and refuses here as every MCP-backed tool already does (audit H-5 / P4-1).
@@ -6496,6 +6505,12 @@ step is then handed to that agent under authority the person grants; leave it ou
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
       const tool = tools.find((t) => t.id === toolId);
+      // AN UNATTENDED RUN SENDS NOTHING OUT (audit H-5 review, spec 448 rule 5). No person is present to confirm, and its
+      // words may be a third party's from the first step (a mail, a message, a webhook, a peer's reply on a thread):
+      // every tool that declares it sends its arguments to another party is refused here, whatever executes it. The one
+      // exception is the organization asking its own members as itself (`organization.member.consult`), which the
+      // consult invoker holds to the organization's own word and each member's opt-in.
+      { const refusal = unattendedOutboundRefusal(input.unattended === true, tool, toolId); if (refusal) return refusal; }
       // Spec 376 — A HAND-OFF. The step names an executor that is not this harness: the step runs THERE,
       // under a child mandate attenuated from the mandate this run presented. Minted here by this
       // harness's own Smart Agent (the parent's delegate), bound to the sub-intent, sent with the step;
