@@ -74,7 +74,9 @@ if (oldFile) {
   const { header, payload } = claimsOf(old);
   const ps = await post(`${HOME}/connect/persona-sign`, {}, old);
   out('neg.old-session.home', ps.status === 401 ? 'PASS' : 'FAIL', `kid ${header.kid}, iat ${new Date(payload.iat * 1000).toISOString()}: Home persona-sign → ${ps.status} ${short(ps.body, 90)}`);
-  const ma = await post(`${RT}/session/may-act-for`, { session: old, account: payload.sub?.match?.(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '' });
+  const csrfTok = (await (await fetch(`${RT}/auth/csrf`, { headers: { origin: HOME } })).json() as { token?: string }).token ?? '';
+  const mr = await fetch(`${RT}/session/may-act-for`, { method: 'POST', headers: { 'content-type': 'application/json', origin: HOME, 'X-CSRF-Token': csrfTok }, body: JSON.stringify({ session: old, account: payload.sub?.match?.(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '' }) });
+  const ma = { status: mr.status, body: await mr.json().catch(() => ({})) as Record<string, any> };
   out('neg.old-session.runtime', ma.status === 401 ? 'PASS' : 'FAIL', `runtime /session/may-act-for → ${ma.status} ${short(ma.body, 120)}`);
 }
 
