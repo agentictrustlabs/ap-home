@@ -737,7 +737,7 @@ export class InteractionsDO {
       const members = await resolveMentions(refs, {
         resolveName: async (n) => injected ? injected(n) : (await naming!.resolveName(n)) as Address | null,
         // A member: the organization's own invitation record for it (S3b — for a service the invitation is the admission).
-        isMember: async (a) => !!(await this.readDoc<unknown>(opts.grant, `org.invite:agent:${a.toLowerCase()}`, null)),
+        isMember: (a) => this.invitedMemberIsCurrent(opts.grant, a),
         exclude: [opts.principal as Address],
       });
       for (const m of members) {
@@ -2040,6 +2040,11 @@ export class InteractionsDO {
     if (!listingName && !steward && !memberAccess && !recordedName && !governedName) {
       return { admitted: false, steward: false, listed: false, you: null };
     }
+    // A membership the organization ENDED is not revived by a listing or a member-access wire still standing
+    // (audit P3-4): removal stamps `endedAt` at once; the on-chain revoke of the wire may come later or never.
+    if (!steward && (await this.membershipEnded(grant, sessionSa))) {
+      return { admitted: false, steward: false, listed: false, you: null };
+    }
     const local = names[sessionSa.toLowerCase()];
     const localName = typeof local === 'string' && local.trim() ? local.trim() : null;
     let publicName: string | null = null;
@@ -2050,6 +2055,38 @@ export class InteractionsDO {
     }
     const you = localName ?? listingName ?? recordedName ?? governedName ?? publicName ?? (steward ? 'Steward' : null);
     return { admitted: true, steward, listed: !!listingName, you };
+  }
+
+  /**
+   * A MEMBER AGENT admitted by invitation is current while its invitation stands (not `removed` / `declined`) and the
+   * organization has not stamped its membership record `endedAt` (audit P3b-4, the same ending `isCurrentMember`
+   * honours). An unreadable record is not current.
+   */
+  private async invitedMemberIsCurrent(grant: IncomingDelegation, member: string): Promise<boolean> {
+    const a = member.toLowerCase();
+    try {
+      const inv = await this.readDoc<{ status?: unknown } | null>(grant, `org.invite:agent:${a}`, null);
+      if (!inv || inv.status === 'removed' || inv.status === 'declined') return false;
+      const rec = await this.readDoc<{ endedAt?: unknown } | null>(grant, `org.membership:member:${a}`, null);
+      return !rec?.endedAt;
+    } catch { return false; }
+  }
+
+  /** Is the membership this organization recorded for `member` ENDED (`endedAt` stamped)? Unreadable ⇒ treated as
+   *  ended for admission (fail closed). */
+  private async membershipEnded(grant: IncomingDelegation, member: string): Promise<boolean> {
+    try {
+      const rec = await this.readDoc<{ endedAt?: unknown } | null>(grant, `org.membership:member:${member.toLowerCase()}`, null);
+      return !!rec?.endedAt;
+    } catch { return true; }
+  }
+
+  /** May auto-work ADOPT a request from `requester` (audit H-12)? The organization itself, a steward, or a CURRENT
+   *  member by the organization's own records (`isCurrentMember`, which honours `endedAt`). Anyone else's request
+   *  stays a request until a steward triages it. */
+  private async requesterMayAutoAdopt(grant: IncomingDelegation, principal: string, requester: string, steward: boolean): Promise<boolean> {
+    if (steward || requester.toLowerCase() === principal.toLowerCase()) return true;
+    return this.isCurrentMember(grant, principal, requester);
   }
 
   /**
@@ -3843,7 +3880,7 @@ export class InteractionsDO {
           if (!channelId || !bodyText) return json({ error: 'channelId + bodyText required' }, 400);
           const member = typeof body.member === 'string' && /^0x[0-9a-f]{40}$/i.test(body.member) ? body.member.toLowerCase() : null;
           const memberName = member ? String(body.memberName ?? '').trim().slice(0, 80) : '';
-          if (member && member !== principal && !(await this.readDoc<unknown>(g, `org.invite:agent:${member}`, null))) return json({ error: 'that agent is not a member of this organization' }, 403);
+          if (member && member !== principal && !(await this.invitedMemberIsCurrent(g, member))) return json({ error: 'that agent is not a member of this organization' }, 403);
           // spec 329 §6 — the routing turns' posts may carry the `routed-consultation` contextRef
           // (chip) + PROV attribution. PINNED: only that ref kind is accepted from the caller (the
           // in-Worker assistant pipeline), so this seam can never smuggle arbitrary refs.
@@ -4383,7 +4420,7 @@ export class InteractionsDO {
           // Auto-work: an A2A intent that landed a request gets auto-triaged too (no-op unless on).
           if (res.ok) {
             const rid = ((await res.clone().json().catch(() => ({}))) as { requestId?: string }).requestId;
-            if (rid) this.dispatchEndeavorAutoAdopt(principal, rid);
+            if (rid && (await this.requesterMayAutoAdopt(g, principal, requester, false))) this.dispatchEndeavorAutoAdopt(principal, rid);
           }
           return res;
         }
@@ -5512,7 +5549,8 @@ export class InteractionsDO {
           if (res.ok) {
             if (op === 'endeavor.request') {
               const rid = ((await res.clone().json().catch(() => ({}))) as { requestId?: string }).requestId;
-              if (rid) this.dispatchEndeavorAutoAdopt(principal, rid);
+              const steward = await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined).catch(() => false);
+              if (rid && (await this.requesterMayAutoAdopt(grant, principal, sessionSa, steward))) this.dispatchEndeavorAutoAdopt(principal, rid);
             } else if (op === 'endeavor.adoptPlan') {
               const eid = String(body.endeavorId ?? '');
               if (eid.startsWith('end_')) this.dispatchEndeavorWork(principal, eid);
