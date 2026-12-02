@@ -90,6 +90,8 @@ A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 AKCS_TENANT_ID = "faithnet"
 # AKCS_TOKEN is a SECRET (wrangler secret put).
+LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
+LEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
 
 [[env.faithnet.d1_databases]]
 binding = "DB"
@@ -182,6 +184,8 @@ AKCS_TENANT_ID = "imb"
 # The callers are bound to the CVM levels only — a billable HSM-direct key is impossible, not discouraged.
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 # AKCS_TOKEN is a SECRET (wrangler secret put) — a bearer credential for the tenant, never a var.
+LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
+LEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
 
 [[env.impact-agent.d1_databases]]
 binding = "DB"

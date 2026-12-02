@@ -47,6 +47,45 @@ export type EstateDeclaration = {
   /** Runtime settings the declaration decides (spec 448 CR-5): derived into `[env.<id>.vars]` by `deriveVars`, so the
    *  builder writes them and the next `wrangler deploy` keeps them; `check:estate-shape` compares the deployment. */
   runtimeSettings?: Partial<Record<RuntimeDeclaredSetting, string>>;
+  /** Vault settings the declaration decides: derived into the VAULT's `[env.<id>.vars]` by `deriveVaultVars`;
+   *  `check:estate-shape` compares the vault's wrangler.toml and fails a production estate that allows legacy bindings. */
+  vaultSettings?: Partial<Record<VaultDeclaredSetting, string>>;
+};
+
+/** PRE-RESET VAULT-KEY BINDINGS (spec 448, second live defect). `LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"` lets the
+ *  vault serve a stored vault-key binding signed under a previous contract generation — only while it verifies, now, for
+ *  the owner's account under one of `LEGACY_VAULT_KEY_DELEGATION_MANAGERS` (that generation's DelegationManager on the
+ *  estate's chain) — until the owner re-binds. A development estate's allowance; never a production estate's. */
+export const VAULT_DECLARED_SETTINGS = ['LEGACY_VAULT_KEY_BINDINGS', 'LEGACY_VAULT_KEY_DELEGATION_MANAGERS'] as const;
+export type VaultDeclaredSetting = (typeof VAULT_DECLARED_SETTINGS)[number];
+export const LEGACY_VAULT_KEY_ALLOW = 'allow-until-rebind';
+
+/** What is wrong with a declaration's vault settings. `currentManager` is the chain record's DelegationManager, when known:
+ *  a "previous" manager equal to it would make every current binding look legacy. */
+export const vaultSettingFindings = (d: EstateDeclaration, currentManager?: string): { what: string; detail: string }[] => {
+  const out: { what: string; detail: string }[] = [];
+  const allow = d.vaultSettings?.LEGACY_VAULT_KEY_BINDINGS;
+  const managers = d.vaultSettings?.LEGACY_VAULT_KEY_DELEGATION_MANAGERS;
+  if (allow === undefined) {
+    if (managers !== undefined) out.push({ what: 'vaultSettings.LEGACY_VAULT_KEY_DELEGATION_MANAGERS', detail: 'declared without LEGACY_VAULT_KEY_BINDINGS — it does nothing; remove it' });
+    return out;
+  }
+  if (allow !== LEGACY_VAULT_KEY_ALLOW) { out.push({ what: 'vaultSettings.LEGACY_VAULT_KEY_BINDINGS', detail: `declared ${JSON.stringify(allow)} — must be exactly "${LEGACY_VAULT_KEY_ALLOW}" or absent` }); return out; }
+  if (d.stage === 'production') out.push({ what: 'vaultSettings.LEGACY_VAULT_KEY_BINDINGS', detail: 'allows pre-reset vault-key bindings on an estate declared production — a production vault serves only authorizations that verify against its current contracts (spec 448)' });
+  const list = (managers ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (!list.length) out.push({ what: 'vaultSettings.LEGACY_VAULT_KEY_DELEGATION_MANAGERS', detail: 'absent — an allowance with no previous DelegationManager declared serves nothing' });
+  for (const m of list) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(m) || /^0x0{40}$/.test(m)) out.push({ what: 'vaultSettings.LEGACY_VAULT_KEY_DELEGATION_MANAGERS', detail: `${JSON.stringify(m)} is not a contract address` });
+    else if (currentManager && m.toLowerCase() === currentManager.toLowerCase()) out.push({ what: 'vaultSettings.LEGACY_VAULT_KEY_DELEGATION_MANAGERS', detail: `${m} is the CURRENT DelegationManager, not a previous one` });
+  }
+  return out;
+};
+
+/** The vault vars the declaration decides — only what it declares; an undeclared setting must be absent from the vault. */
+export const deriveVaultVars = (d: EstateDeclaration): Partial<Record<VaultDeclaredSetting, string>> => {
+  const vars: Partial<Record<VaultDeclaredSetting, string>> = {};
+  for (const k of VAULT_DECLARED_SETTINGS) { const v = d.vaultSettings?.[k]; if (v !== undefined) vars[k] = v; }
+  return vars;
 };
 
 /** `SESSION_PROVENANCE_CUTOVER` — unix seconds. A Home session with no provenance claim issued before it is refused by the

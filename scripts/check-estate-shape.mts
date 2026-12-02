@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import {
   FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
   deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
-  deployedHomeSettingFindings,
+  deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, VAULT_DECLARED_SETTINGS,
 } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
@@ -121,6 +121,14 @@ for (const d of decls) {
     if (vault.CHAIN_ID !== undefined && vault.CHAIN_ID !== fromRecord.CHAIN_ID) add(d.id, 'vault', 'CHAIN_ID', `record says ${fromRecord.CHAIN_ID} · vault declares ${vault.CHAIN_ID} (${file})`);
   }
 
+  // vault settings — the declaration's (spec 448): a production estate never allows pre-reset vault-key bindings, and the
+  // vault's wrangler.toml carries exactly what is declared (an undeclared allowance in the vault is drift, not a choice).
+  for (const f of vaultSettingFindings(d, record ? townVarsFromDeployment(record).vars.DELEGATION_MANAGER : undefined)) add(d.id, 'vault-settings', f.what, f.detail);
+  const wantVault = deriveVaultVars(d);
+  for (const k of VAULT_DECLARED_SETTINGS) {
+    if ((vault[k] ?? undefined) !== wantVault[k]) add(d.id, 'vault-settings', k, `declared ${wantVault[k] ?? '<absent>'} · vault has ${vault[k] ?? '<absent>'} (${VAULT_TOML})`);
+  }
+
   // posture — identical on every estate, and each one a security claim
   for (const [k, { value, why }] of Object.entries(POSTURE)) {
     if (runtime[k] !== value) add(d.id, 'posture', k, `want ${value} · got ${runtime[k] ?? '<unset>'} — ${why}`);
@@ -220,7 +228,7 @@ if (!findings.length) {
   process.exit(0);
 }
 console.log(`\n${findings.length} drift(s) — spec 441 §5 is this list:\n`);
-const order = ['FORBIDDEN-SECRET', 'text-bindings', 'demo-settings', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
+const order = ['FORBIDDEN-SECRET', 'text-bindings', 'demo-settings', 'vault-settings', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
 for (const f of [...findings].sort((a, b) => (order.indexOf(a.kind) + 99 * +(order.indexOf(a.kind) < 0)) - (order.indexOf(b.kind) + 99 * +(order.indexOf(b.kind) < 0)))) {
   console.log(`✗ [${f.estate}] ${f.kind} ${f.what}\n    ${f.detail}`);
 }

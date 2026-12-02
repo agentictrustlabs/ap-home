@@ -52,5 +52,10 @@
   "_id": "RENAMED 2026-10-14: `imbnet` → `impact-agent`, so the estate's id matches the zones and the Home it already presents on (impact-agent.io / .ai / .me). What did NOT move: the `imb-*` Worker names (Durable Object storage and KV are bound to a Worker's NAME), the `imb` AKCS tenant (a tenant is a derivation root), and the on-chain `imbnet.estate` name, which is a registered pointer and is changed by a naming ceremony rather than an edit.",
   "runtimeSettings": {
     "SESSION_PROVENANCE_CUTOVER": "1796240633"
+  },
+  "_vaultSettings": "spec 448 (second live defect, 2026-12-02) — this DEVELOPMENT estate's vault serves a vault-key binding its owner signed under the previous contract generation until the owner re-binds, and only while that binding verifies NOW for the owner's account under the previous DelegationManager below (revocation, a recovery and expiry still end it). The previous manager is the generation-1 DelegationManager on hopechain (34349): Ring 0 packages/contracts/deployments-hopechain.json before 04884f618 (gen-4 hopechain manifest); this vault declared it until e5816ca5 (2026-11-11), on hopechain since c1c9644a (2026-10-14). A production estate never declares this (check:estate-shape fails it).",
+  "vaultSettings": {
+    "LEGACY_VAULT_KEY_BINDINGS": "allow-until-rebind",
+    "LEGACY_VAULT_KEY_DELEGATION_MANAGERS": "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
   }
 }

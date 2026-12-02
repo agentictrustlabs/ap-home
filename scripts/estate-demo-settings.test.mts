@@ -1,7 +1,7 @@
 // Spec 448 §D — the demo settings are part of the estate declaration. Run: pnpm exec tsx --test scripts/estate-demo-settings.test.mts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEMO_SETTINGS, demoSettingFindings, deployedHomeSettingFindings, deriveHomeVars, deriveVars, readDeclarations, runtimeSettingFindings, setWranglerVar, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
+import { DEMO_SETTINGS, demoSettingFindings, deployedHomeSettingFindings, deriveHomeVars, deriveVars, deriveVaultVars, readDeclarations, runtimeSettingFindings, setWranglerVar, vaultSettingFindings, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,4 +95,37 @@ test('the per-person deploy cap is part of the declaration: builders declare 50,
     assert.equal(runtimeSettingFindings({ ...base, runtimeSettings: { SESSION_DEPLOY_DAILY_CAP: v } }).length, 1, JSON.stringify(v));
   }
   assert.deepEqual(runtimeSettingFindings({ ...base, runtimeSettings: { SESSION_DEPLOY_DAILY_CAP: '200' } }), []);
+});
+
+const PREV_DM = '0x710cb1bF08C234Df397e0910331e0A29710EF4F7';
+const legacyAllowed = { LEGACY_VAULT_KEY_BINDINGS: 'allow-until-rebind', LEGACY_VAULT_KEY_DELEGATION_MANAGERS: PREV_DM };
+
+test('a production estate that allows pre-reset vault-key bindings fails the shape (spec 448, second live defect)', () => {
+  const f = vaultSettingFindings({ ...base, stage: 'production', vaultSettings: legacyAllowed });
+  assert.equal(f.length, 1);
+  assert.equal(f[0].what, 'vaultSettings.LEGACY_VAULT_KEY_BINDINGS');
+  assert.match(f[0].detail, /production/);
+  assert.deepEqual(vaultSettingFindings({ ...base, stage: 'production' }), []);
+  assert.deepEqual(vaultSettingFindings({ ...base, stage: 'development', vaultSettings: legacyAllowed }, '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490'), []);
+});
+
+test('a legacy allowance must name a real previous manager, never the current one; a stray value is a finding', () => {
+  const dev = { ...base, stage: 'development' as const };
+  assert.equal(vaultSettingFindings({ ...dev, vaultSettings: { LEGACY_VAULT_KEY_BINDINGS: 'allow-until-rebind' } }).length, 1);
+  assert.equal(vaultSettingFindings({ ...dev, vaultSettings: { ...legacyAllowed, LEGACY_VAULT_KEY_DELEGATION_MANAGERS: 'nope' } }).length, 1);
+  assert.equal(vaultSettingFindings({ ...dev, vaultSettings: legacyAllowed }, PREV_DM.toLowerCase()).length, 1);
+  assert.equal(vaultSettingFindings({ ...dev, vaultSettings: { ...legacyAllowed, LEGACY_VAULT_KEY_BINDINGS: 'true' } }).length, 1);
+  assert.equal(vaultSettingFindings({ ...dev, vaultSettings: { LEGACY_VAULT_KEY_DELEGATION_MANAGERS: PREV_DM } }).length, 1);
+});
+
+test('the declared vault settings are what the vault deploys with: faithnet and impact-agent allow until re-bind, every other estate declares nothing', () => {
+  for (const d of readDeclarations()) {
+    assert.deepEqual(vaultSettingFindings(d), [], d.id);
+    const want = deriveVaultVars(d);
+    const vault = wranglerVars('apps/vault/wrangler.toml', d.id);
+    assert.equal(vault.LEGACY_VAULT_KEY_BINDINGS, want.LEGACY_VAULT_KEY_BINDINGS, d.id);
+    assert.equal(vault.LEGACY_VAULT_KEY_DELEGATION_MANAGERS, want.LEGACY_VAULT_KEY_DELEGATION_MANAGERS, d.id);
+    if (d.id === 'faithnet' || d.id === 'impact-agent') assert.deepEqual(want, legacyAllowed, d.id);
+    else assert.deepEqual(want, {}, d.id);
+  }
 });
