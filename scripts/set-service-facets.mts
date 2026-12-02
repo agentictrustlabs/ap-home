@@ -22,7 +22,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
 const CHAIN_ID = 34348;
-const INDEXER = 'https://demo-discovery-indexer-faithnet.richardpedersen3.workers.dev';
 const REGISTRY_URN = 'urn:ap:registry:faithnet-agents' as RegistryId;
 /**
  * ANY FIXTURE SERVICE, not only Ligonier.
@@ -114,9 +113,9 @@ if (calls.length) {
   let txHash: string | undefined; let lastErr = '';
   for (let i = 0; i < 4 && !txHash; i++) {
     if (i) await new Promise((r) => setTimeout(r, 3000));
-    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: SA, callData }) }));
+    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: SA, callData, session: si.homeSession }) }));
     if (!b.ok || !b.userOpHash) { lastErr = `${b.error ?? ''} ${b.detail ?? JSON.stringify(b).slice(0, 200)}`; continue; }
-    const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: await sign(b.userOpHash as Hex) } }) }));
+    const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: await sign(b.userOpHash as Hex) }, session: si.homeSession }) }));
     if (s.ok) txHash = s.transactionHash; else lastErr = `${s.error ?? ''} ${s.detail ?? JSON.stringify(s).slice(0, 200)}`;
   }
   if (!txHash) { console.error(`✗ the facets did not land: ${lastErr}`); process.exit(1); }
@@ -126,7 +125,6 @@ if (calls.length) {
 const after = await naming.getRecords(NAME);
 console.log(`  records: a2aEndpoint ${after.a2aEndpoint ?? '-'} · siteUrl ${after.siteUrl ?? '-'} · displayName ${after.displayName ?? '-'}`);
 console.log(`  profile: capabilities "${await current('atl:capabilities')}" · languages "${await current('atl:languages')}" · focusAreas "${await current('atl:focusAreas')}"`);
-const proj = await j(await fetch(`${INDEXER}/project`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agents: [SA, ...(note.org?.sa ? [note.org.sa] : [])] }) }));
-console.log(`  indexer: ${JSON.stringify(proj).slice(0, 200)}`);
+// No indexer call: the indexer has no public hostname (audit P9-3); its one-minute watcher projects the change.
 const n = JSON.parse(readFileSync(NOTE, 'utf8')); n.service = { ...n.service, host: HOST, facets: FACETS, registry: REGISTRY_URN, facetsAt: new Date().toISOString() }; writeFileSync(NOTE, JSON.stringify(n, null, 2) + '\n');
-console.log('✓ facets written and projected');
+console.log('✓ facets written (the indexer watcher projects them)');
