@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: 22
-      - run: pnpm install --no-frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run the live gates against faithnet
         # Spec 395 W2 — a read-only app token for the chain's RPC gateway, so the counterparty gate confirms the
         # transaction and the mandate's revocation state from the chain itself (rate control, never authority).

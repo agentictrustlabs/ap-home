@@ -1,0 +1,35 @@
+# GitHub settings this repository's workflows assume (owner-only)
+
+Workflow files cannot set these; a repository admin must. Until they are set, the controls in `.github/workflows/*`
+are advisory (audit P7-4).
+
+## Branch protection / ruleset on `master`
+
+- Require a pull request before merging, with at least 1 approving review; dismiss stale approvals; block force pushes
+  and deletion.
+- Require status checks to pass: `ci / check` (`.github/workflows/ci.yml`); require branches to be up to date.
+- Apply to administrators too. The one-click build (`estate-oneclick`) pushes generated configuration to `master` as
+  `github-actions`: allow that actor to bypass the pull-request rule in the ruleset (and nobody else), or change that
+  push to a pull request.
+- Vercel production deploys from `master`: in the Vercel project settings enable "Only deploy production when checks
+  pass" (or move to a promote-after-CI flow), so a red `master` commit is not served.
+
+## Environments (Settings > Environments)
+
+| Environment | Holds (move from repository secrets) | Protection |
+| --- | --- | --- |
+| `estate-oneclick` (exists) | `AZURE_CREDENTIALS`, `CLOUDFLARE_API_TOKEN`, `VERCEL_TOKEN`, `ESTATE_FUNDER_PRIVATE_KEY`, `NAMING_CLERK_PRIVATE_KEY`, `BUILD_CALLBACK_SECRET`, `BUILD_STATE_SECRET`, `TOWN_RPC_URL`, `AP_TOWN_PUSH_TOKEN`, `ESTATE_GEMINI_API_KEY`, `ESTATE_INFERENCE_APP_KEY`, `ESTATE_BUILD_KEY` | required reviewers; deployment branches = `master` only; prevent self-review |
+| `estate-deploy` (NEW — create it) | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` for `estate-deploy.yml` | required reviewers; deployment branches = `master` only |
+| `Production – *` (Vercel-created) | n/a | add the same required-checks / branch rule |
+
+Repository-level secrets are readable by a workflow on ANY branch a write-access account pushes; environment secrets
+only by a job that declares the environment and passes its protection rules. After moving the secrets, delete the
+repository-level copies. Also scope Vercel environment variables for the Home to `production` only (the one-click
+builder sets them for `production` and `preview`, so a preview build of any branch receives the broker signing key,
+the custody bridge secret and the persona keys).
+
+## Actions
+
+- Settings > Actions > General: "Allow actions created by GitHub, and verified creators" or an allow-list of the
+  SHAs the workflows pin; "Require approval for all outside collaborators"; default `GITHUB_TOKEN` permissions =
+  read-only.

@@ -55,6 +55,18 @@ faithchain, and it deploys from [`ap-town`](https://github.com/agentictrustlabs/
 - **Faithnet's Playwright coverage lives in the wrong repository.** 17 files in ap-demos `tests/e2e-sso` test
   faithnet; there is no `tests/` directory here. They were kept there when the estate around them was retired,
   rather than deleted. Moving them is an open job.
+- **Dependencies are locked.** `pnpm-lock.yaml` is committed; CI, the Vercel build and the one-click build install it
+  with `--frozen-lockfile --ignore-scripts` (`pnpm.onlyBuiltDependencies` allow-lists the only two packages with
+  install scripts, `esbuild` and `workerd`, for a local `pnpm install`). Workers deploy with the workspace-pinned
+  `wrangler` (`pnpm exec wrangler`; the root pins the same `4.93.0` as the apps) — nothing is fetched with `npx -y`.
+  **Move the `@agenticprimitives/*` pins with `pnpm pins:bump`** (`ap upgrade --pin newest`: rewrites every pin and
+  `agentic.lock.json` to one coherent set, runs `pnpm install` + `dedupe`, then `ap doctor`); for a specific version
+  `pnpm exec ap upgrade --pin <version>`. Commit the pins and the lockfile together. Advisories: `pnpm audit --prod`.
+- **The hand deploy is guarded.** Each app's `deploy` script (`pnpm --filter @ap-home/<app> run deploy -- --env <id>`)
+  first runs `scripts/guard-deploy.mjs`, which refuses unless `HEAD` is exactly `origin/master` and the tree is
+  clean. A development estate or a deliberate exception: `AP_DEPLOY_OVERRIDE="<why>"` (printed, not silent). A bare
+  `wrangler deploy` typed by hand bypasses it; GitHub's required reviews on `master` and the owner settings in
+  `docs/runbooks/github-settings.md` are what actually gate what reaches a live estate.
 - **Deploy from a tree that is up to date with `origin/master`.** On 2026-10-13 a deploy from a tree that
   predated a merged PR put a retired `global-church` executor back into `EXECUTORS` in production. `git fetch`
   and merge before `wrangler deploy`; the config is in the file, so a stale file is a stale deployment.
