@@ -86,6 +86,8 @@ export type AskReplyVariant =
        *  true (spec 357 §4). Display only; it decides nothing. */
       evidence?: AskEvidence[] }
   | { kind: 'authority_required'; runRef: string; requirement: MandateRequirementV1; delegate: Address; delegator: Address; capability: string; stepRef: string; summary: string;
+      /** The agent's word that this step is its playbook's hand-off to a specialist (`H4_HANDOFF_PIN`, below). */
+      handoffException?: { id: string; executor: string };
       /** Spec 402 W4 — the required capability's REVIEW component, rendered before she signs. */
       interaction?: { review?: string; navigationTarget?: string };
       /** What the ASKER is to the delegator, derived by the agent from evidence the chain confirms
@@ -821,10 +823,17 @@ export function mandateCaveats(requirement: MandateRequirementV1, enforcers: Rec
  *  authority for "this sentence, any plan" — the intent-only binding rule 4 makes an explicit opt-out, never a default.
  *  So a requirement without it is refused here, before anything is built or signed. Also refused: a deployment with no
  *  `DigestBindingEnforcer`, which cannot bind a mandate to anything. */
-export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string): void {
+export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string, handoff?: { id?: string; executor?: string }): void {
   if (/^0x0{40}$/i.test(digestBinding)) throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
-  if (!/^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''))) throw new Error('the agent asked for a mandate not bound to a checked plan — nothing was signed');
+  if (/^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''))) return;
+  // TEMPORARY EXCEPTION (audit 2026-12-02 H-4, `H4_HANDOFF_PIN`): a step the agent's playbook hands to a specialist is
+  // minted intent-only until the delegation pin can judge a parent's plan binding at the specialist. Only when the agent
+  // says so for this step, naming the specialist, and still binding the intent; the hand-off's receipt records it.
+  if (handoff?.id === H4_HANDOFF_PIN && typeof handoff.executor === 'string' && handoff.executor && /^0x[0-9a-fA-F]{64}$/.test(String(requirement.intentDigest ?? ''))) return;
+  throw new Error('the agent asked for a mandate not bound to a checked plan — nothing was signed');
 }
+/** The one named exception to rule 4 the Home honours (see `assertPlanBound`). Remove when the delegation pin moves. */
+export const H4_HANDOFF_PIN = 'H-4/handoff-pin';
 
 const EXECUTE_BATCH = parseAbi(['function executeBatch((address target, uint256 value, bytes data)[] calls)']);
 const PACKED_USER_OP = {
@@ -936,7 +945,7 @@ export async function mintApprovedMandate(
     // that names payload classes on an estate without it cannot be minted honestly, and the handler says so.
     ...(/^0x0{40}$/i.test(CONTRACTS.payloadClassesEnforcer) ? {} : { payloadClasses: CONTRACTS.payloadClassesEnforcer }),
   };
-  assertPlanBound(reply.requirement, CONTRACTS.digestBindingEnforcer);
+  assertPlanBound(reply.requirement, CONTRACTS.digestBindingEnforcer, reply.handoffException);
   const also = alsoApprovedLines(reply);
   const seen = new Set(shown.map((d) => d.toLowerCase()));
   const unshown = also.filter((a) => !seen.has(a.digest.toLowerCase()));
@@ -984,7 +993,7 @@ export async function mintMandate(
     payment: CONTRACTS.paymentEnforcer,
     digestBinding: CONTRACTS.digestBindingEnforcer,
   };
-  assertPlanBound(reply.requirement, enforcers.digestBinding);
+  assertPlanBound(reply.requirement, enforcers.digestBinding, reply.handoffException);
   const caveats = mandateCaveats(reply.requirement, enforcers as never);
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let salt = 0n;

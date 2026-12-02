@@ -176,3 +176,24 @@ describe('voice approval with siblings (audit P6-2 review — restore before rol
     expect(signed).toBe(1);
   });
 });
+
+describe('the one named exception: the playbook\'s hand-off to a specialist (audit H-4, `H4_HANDOFF_PIN`)', () => {
+  const unplanned = (extra: Record<string, unknown> = {}) => { const r = { ...reply(), ...extra }; delete (r.requirement as { planDigest?: string }).planDigest; return r; };
+  it('a step the agent names as its declared hand-off is minted intent-only, binding the intent', async () => {
+    let signed = 0;
+    const w = await mintMandate(unplanned({ handoffException: { id: 'H-4/handoff-pin', executor: 'coach.svc' } }) as never, async () => { signed++; return `0x${'11'.repeat(65)}`; });
+    expect(signed).toBe(1);
+    expect(readDigestBindings(w.caveats as never, DB)).toEqual({ intent: `0x${'ab'.repeat(32)}` });
+  });
+  it('the exception does not widen: another id, no executor, or no intent digest still refuses and signs nothing', async () => {
+    let signed = 0;
+    const sign = async () => { signed++; return '0x' as const; };
+    for (const extra of [{ handoffException: { id: 'H-4/other', executor: 'coach.svc' } }, { handoffException: { id: 'H-4/handoff-pin' } }, {}]) {
+      await expect(mintMandate(unplanned(extra) as never, sign)).rejects.toThrow(/not bound to a checked plan/);
+    }
+    const noIntent = unplanned({ handoffException: { id: 'H-4/handoff-pin', executor: 'coach.svc' } });
+    delete (noIntent.requirement as { intentDigest?: string }).intentDigest;
+    await expect(mintMandate(noIntent as never, sign)).rejects.toThrow(/not bound to a checked plan/);
+    expect(signed).toBe(0);
+  });
+});

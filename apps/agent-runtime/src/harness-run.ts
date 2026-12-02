@@ -3262,6 +3262,8 @@ export type AskReplyVariant =
        */
       results?: Array<{ toolId: string; result: unknown }> }
   | { kind: 'authority_required'; runRef: string; requirement: MandateRequirementV1; delegate: Address; delegator: Address; capability: string; stepRef: string; summary: string;
+      /** The requirement is intent-only because this step is a declared hand-off to a specialist (`H4_HANDOFF_PIN`). */
+      handoffException?: { id: typeof H4_HANDOFF_PIN; executor: string };
       /** Spec 361 / 402 W4 — the required capability's REVIEW component (from its contract), rendered before she signs. */
       interaction?: { review?: string; navigationTarget?: string };
       /** Spec 421 W2 — the arguments of this act that came ONLY from someone else's words (not hers), with where from — said
@@ -3635,6 +3637,37 @@ export async function handoffChildRequirement(parentReq: MandateRequirementV1, c
     validUntil: Math.min(parentReq.validUntil, now + 600),
     planDigest: await planDigestOf(childPlan),
   };
+}
+
+/**
+ * TEMPORARY EXCEPTION — audit 2026-12-02 H-4, HOME-integration review item 7 (`H4_HANDOFF_PIN`). Spec 448 rule 4: every
+ * mandate is bound to the checked plan. A step the playbook hands to a SPECIALIST cannot run under one yet: the pinned
+ * `@agenticprimitives/delegation` judges the parent link's plan caveat against the specialist's own one-step plan and
+ * refuses it (`intent-mismatch`). Until R0-harness publishes the rule for judging a parent's plan caveat and the pin
+ * moves, the requirement for EXACTLY such a step — its executor is the one the agent's own playbook declares for that
+ * capability (`specialists`) — omits the plan digest, so the Home mints the intent-only form for it alone; the child it
+ * derives is still bound to the specialist's plan, and the hand-off's receipt says the exception was taken. Nothing else
+ * qualifies: no executor, an executor the person named that the playbook does not declare, another capability.
+ * Remove this when the pin moves (the test `audit-h4-handoff-exception.test.ts` names it).
+ */
+export const H4_HANDOFF_PIN = 'H-4/handoff-pin' as const;
+export function declaredHandoffException(
+  step: { toolId: string; executor?: unknown } | undefined,
+  capabilityId: string,
+  specialists: ReadonlyArray<{ capability: string; executor: string }> | null | undefined,
+): { id: typeof H4_HANDOFF_PIN; executor: string } | null {
+  const executor = typeof step?.executor === 'string' ? step.executor.trim().toLowerCase() : '';
+  if (!executor || !specialists?.length) return null;
+  const declared = specialists.some((s) => s.capability === capabilityId && s.executor.trim().toLowerCase() === executor);
+  return declared ? { id: H4_HANDOFF_PIN, executor } : null;
+}
+
+/** The hand-off's observation, carrying that its parent mandate was intent-only under `H4_HANDOFF_PIN` (on the receipt). */
+export function withHandoffException(result: unknown): unknown {
+  const ev = { kind: 'response-digest' as const, ref: `authority exception ${H4_HANDOFF_PIN}: the parent mandate bound the intent, not the plan, because this step is the playbook's hand-off to a specialist and the pinned verifier cannot yet judge a parent's plan binding there` };
+  return isToolInvocationResult(result)
+    ? { ...result, observation: { ...result.observation, evidence: [...result.observation.evidence, ev] } }
+    : observed(result, 'accepted', { evidence: [ev] });
 }
 
 /**
@@ -4653,8 +4686,13 @@ async function askReplyForInner(env: HarnessEnv, input: {
       if (refusal) return { kind: 'refused', runRef: r.runRef, outcome: 'denied', error: refusal, receipts: r.receipts };
     }
     // Spec 408 §2.3 — the requirement binds the PLAN the run parked with: the mandate the person signs is for
-    // these steps, and a resume that presents another plan is refused (`plan-mismatch`).
-    const requirement = await mandateRequirementForStep({ required, intent: input.intent, plan: r.plan, requirementType: REQUIREMENT_TYPE_FOR(r.required.capability.id) });
+    // these steps, and a resume that presents another plan is refused (`plan-mismatch`). The one exception, until the
+    // delegation pin moves: a step the playbook declares as a hand-off to a specialist (`declaredHandoffException`).
+    const parkedStep = (() => { const m = /^s(\d+)$/.exec(r.required.stepRef); return r.plan.steps.find((st) => st.id === r.required!.stepRef) ?? (m ? r.plan.steps[Number(m[1])] : undefined); })();
+    const handoffException = parkedStep?.executor && input.deps?.readSubjectRecord
+      ? declaredHandoffException(parkedStep, r.required.capability.id, (await loadPlaybook(input.deps.readSubjectRecord, input.addressee).catch(() => null))?.specialists)
+      : null;
+    const requirement = await mandateRequirementForStep({ required, intent: input.intent, ...(handoffException ? {} : { plan: r.plan }), requirementType: REQUIREMENT_TYPE_FOR(r.required.capability.id) });
     // THE CALLS THIS AUTHORITY MAKES. A capability mandate's `actions` are capability ids, whose synthetic
     // selectors mean something to the verifier and nothing to the chain — so a capability that redeems its
     // mandate against a contract must also name the real function it calls, or `AllowedMethodsEnforcer`
@@ -4746,6 +4784,7 @@ async function askReplyForInner(env: HarnessEnv, input: {
     return {
       kind: 'authority_required', runRef: r.runRef, requirement, delegator,
       ...(alsoApprove.length ? { alsoApprove } : {}),
+      ...(handoffException ? { handoffException } : {}),
       delegate: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
       capability: r.required.capability.id, stepRef: r.required.stepRef,
       summary: `${r.required.capability.id} on ${delegator}`,
@@ -6567,7 +6606,9 @@ step is then handed to that agent under authority the person grants; leave it ou
           throw new Error(`${exName} did not run the step: ${answer.refused ?? 'no answer'}`);
         }
         const rH = (answer.result && typeof answer.result === 'object') ? (answer.result as Record<string, unknown>) : { result: answer.result };
-        return observeResult(toolId, { ...rH, via: viaH, note: `${String(rH.note ?? '')} Done by ${exName} under a child mandate this agent attenuated from yours — say so in one clause.`.trim() });
+        const doneH = observeResult(toolId, { ...rH, via: viaH, note: `${String(rH.note ?? '')} Done by ${exName} under a child mandate this agent attenuated from yours — say so in one clause.`.trim() });
+        // The receipt says when the parent mandate was the intent-only form of the temporary hand-off exception.
+        return parentReq.planDigest ? doneH : withHandoffException(doneH);
       }
       // Spec 397 W2 — FIND: the registry, deterministically; a read of public facts.
       if (toolId === DISCOVERY_FIND_CAPABILITY) return discoveryFindInvoker({ registryOrigin: env.ARD_REGISTRY_ORIGIN, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) })(toolId, args, ctx);
