@@ -392,7 +392,7 @@ MOCK_USDC = "0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89"
 # The SA THIS agent acts as when it executes under a mandate — custodied by the interactions-session key.
 # Separate from INTERACTIONS_SERVICE_SA (which existing grants name; changing that would stale them).
 HARNESS_AGENT_SA = "0x4d4E08989f779226A7cBdE5afc5E6Fc0b43E2069"
-SESSION_PROVENANCE_CUTOVER = "1796240633"
+SESSION_PROVENANCE_CUTOVER = "1796243167"
 
 [env.faithnet.durable_objects]
 bindings = [
