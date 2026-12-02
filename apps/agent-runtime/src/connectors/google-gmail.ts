@@ -67,12 +67,21 @@ export async function readThread(env: TokenEnv, sa: Address, id: string, f: type
   return { id, subject: messages[0]?.subject ?? '(no subject)', messages, link: `https://mail.google.com/mail/u/0/#all/${id}` };
 }
 
+/** The MIME header block, refusing a header field that carries a line break (audit P3c-14): a CR or LF in To, Cc or
+ *  Subject would start another header — a recipient the structured fields never showed. */
+export function mimeHeaderLines(input: { to: string; subject: string; cc?: string }): string[] {
+  for (const [name, v] of [['to', input.to], ['subject', input.subject], ['cc', input.cc ?? '']] as const) {
+    if (/[\r\n]/.test(v)) throw new Error(`the ${name} field carries a line break — a header field is one line`);
+  }
+  return [`To: ${input.to}`, ...(input.cc ? [`Cc: ${input.cc}`] : []), `Subject: ${input.subject}`, 'Content-Type: text/plain; charset="UTF-8"', 'MIME-Version: 1.0'];
+}
+
 /** Create a DRAFT — the write, under the person's mandate. Needs the compose scope. Never sends. */
 export async function createDraft(env: TokenEnv, sa: Address, input: { to: string; subject: string; body: string; threadId?: string; cc?: string }, f: typeof fetch = fetch): Promise<{ draftId: string; messageId: string; link: string } | null> {
   const got = await accessFor(env, sa, f);
   if (!got) return null;
   if (!hasScope(got.scope, GMAIL_SCOPE_COMPOSE)) throw new Error('mail was connected read-only — reconnect it with permission to write drafts');
-  const lines = [`To: ${input.to}`, ...(input.cc ? [`Cc: ${input.cc}`] : []), `Subject: ${input.subject}`, 'Content-Type: text/plain; charset="UTF-8"', 'MIME-Version: 1.0', '', input.body];
+  const lines = [...mimeHeaderLines(input), '', input.body];
   const payload = { message: { raw: utf8ToB64url(lines.join('\r\n')), ...(input.threadId ? { threadId: input.threadId } : {}) } };
   const d = await api(got.access, '/drafts', { method: 'POST', body: JSON.stringify(payload) }, f);
   const message = d.message as { id?: string } | undefined;
@@ -93,7 +102,7 @@ export async function sendMessage(env: TokenEnv, sa: Address, input: SendInput, 
     return { messageId: String(d.id ?? ''), threadId: String(d.threadId ?? ''), link: `https://mail.google.com/mail/u/0/#sent/${String(d.threadId ?? d.id ?? '')}`, sentAs: 'draft' };
   }
   if (!input.to.trim() || !input.subject.trim() || !input.body.trim()) throw new Error('a message needs to, subject and body');
-  const lines = [`To: ${input.to}`, ...(input.cc ? [`Cc: ${input.cc}`] : []), `Subject: ${input.subject}`, 'Content-Type: text/plain; charset="UTF-8"', 'MIME-Version: 1.0', '', input.body];
+  const lines = [...mimeHeaderLines(input), '', input.body];
   const m = await api(got.access, '/messages/send', { method: 'POST', body: JSON.stringify({ raw: utf8ToB64url(lines.join('\r\n')), ...(input.threadId ? { threadId: input.threadId } : {}) }) }, f);
   return { messageId: String(m.id ?? ''), threadId: String(m.threadId ?? ''), link: `https://mail.google.com/mail/u/0/#sent/${String(m.threadId ?? m.id ?? '')}`, sentAs: 'message' };
 }
