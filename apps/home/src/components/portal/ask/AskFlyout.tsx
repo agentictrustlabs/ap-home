@@ -30,7 +30,7 @@ import { nameLabel } from '../../../lib/domain';
 import { activateVault, resolveVia, signHashFor } from '../../../home/onboarding';
 import { useVoice, blobToBase64 } from './useVoice';
 import { yesNo, matchChoice, listenAfter, plainSpeech, navigationIntent, closestOption } from './voice-text';
-import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
+import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, alsoApprovedLines, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
 import type { AskSelection } from '../../../home/ask-selection';
 import { resolveNavigationTarget } from '../../../lib/interaction-registry';
 import { resultApp, reviewApp } from './interaction-apps';
@@ -619,7 +619,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
 
   /** Grant the authority the agent said it needs — signed by the credential that custodies the DELEGATOR
    *  (the parent), which for a steward is their own. Then run the same ask again, with it. */
-  const grant = async (reply: Extract<AskReply, { kind: 'authority_required' }>, state: AskTurnState) => {
+  const grant = async (reply: Extract<AskReply, { kind: 'authority_required' }>, state: AskTurnState, shown: readonly `0x${string}`[] = []) => {
     setBusy('Granting authority…');
     setErr(null);
     try {
@@ -636,7 +636,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
       // also needs the org→invitee grant) approveHashes them all in one org userOp — one signature covers
       // the mandate AND the rest, and the run finds the grant already approved instead of prompting again.
       const wire = reply.alsoApprove?.length
-        ? await mintApprovedMandate(reply, await signAs(reply.delegator), session!)
+        ? await mintApprovedMandate(reply, await signAs(reply.delegator), session!, shown)
         : await mintMandate(reply, await signAs(reply.delegator));
       setThread((t) => [...t, { role: 'agent', text: `Authority granted: ${capabilityWords(reply.capability)}, for this request.` }]);
       setPending(null);
@@ -860,7 +860,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         )}
         {pending?.reply.kind === 'authority_required' && (
           <AuthorityCard
-            reply={pending.reply} busy={busy} onGrant={() => grant(pending.reply as never, pending.state)} onCancel={() => { setPending(null); if (focused) window.close(); }}
+            reply={pending.reply} busy={busy} onGrant={(shown) => grant(pending.reply as never, pending.state, shown)} onCancel={() => { setPending(null); if (focused) window.close(); }}
             chosen={chosen}
             checkCustody={async (delegator) => canGrantAs(delegator, await connectedCredential(via, agentAddress as Address, session!.token))}
             onRequest={(text) => { setPending(null); setQ(text); }}
@@ -1345,7 +1345,8 @@ function ReplyView({ reply, realm, addressee, onNext }: { reply: AskReply; realm
  *  for a reason. */
 function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest, chosen }: {
   reply: Extract<AskReply, { kind: 'authority_required' }>; busy: string | null;
-  onGrant: () => void; onCancel: () => void;
+  /** `shown` = the co-approved digests this card rendered; the mint refuses any it was not handed (audit P6-2). */
+  onGrant: (shown: `0x${string}`[]) => void; onCancel: () => void;
   /** The way out of a dead end: prefill the composer with a request to whoever CAN grant. Prefilled and
    *  never auto-sent — a message sent on someone's behalf without them reading it is its own overreach. */
   onRequest: (text: string) => void;
@@ -1356,6 +1357,26 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
   checkCustody: (delegator: Address) => Promise<boolean>;
 }) {
   const d = describeRequirement(reply);
+  // EVERYTHING THE ONE SIGNATURE APPROVES IS ON THIS CARD (audit 2026-12-02 P6-2): the mandate, and each sibling digest
+  // the agent asked to approve with it, in its words and as the digest itself. Only what is rendered is handed back.
+  let also: Array<{ purpose: string; digest: `0x${string}` }> = [];
+  let alsoError: string | null = null;
+  try { also = alsoApprovedLines(reply); } catch (e) { alsoError = e instanceof Error ? e.message : String(e); }
+  const alsoBlock = (also.length > 0 || alsoError) && (
+    <div style={{ marginTop: 8 }} data-testid="ask-also-approve">
+      {alsoError
+        ? <p style={{ fontSize: 12, color: '#991b1b', margin: 0 }}>{alsoError}</p>
+        : <>
+            <div className="muted" style={{ fontSize: 11.5 }}>The same signature also approves:</div>
+            {also.map((a) => (
+              <div key={a.digest} style={{ fontSize: 12, marginTop: 2 }}>
+                • {a.purpose} <span className="muted" style={{ fontFamily: 'monospace', fontSize: 10.5, wordBreak: 'break-all' }}>{a.digest}</span>
+              </div>
+            ))}
+          </>}
+    </div>
+  );
+  const grantShown = () => onGrant(also.map((a) => a.digest));
   // TWO HALVES OF ONE HONEST ANSWER (spec 353 S5). The chain says whether this person can grant; the
   // agent's derived standing says what they ARE and who would have to act instead. Either alone leaves a
   // person stuck: "you can't" with no route, or "you're a member" with a button that will fail.
@@ -1405,8 +1426,9 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
             ? <>You&rsquo;ll be friends once they add you too. Friends see each other&rsquo;s name and what each other shares.</>
             : <>You&rsquo;ll stop seeing what each other shares. You can add them again later.</>}
         </p>
+        {alsoBlock}
         <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-          <BusyButton busy={busy === 'Granting authority…'} busyLabel={friendAct === 'add' ? 'Adding… (up to a minute or two)' : 'Removing… (up to a minute or two)'} onClick={onGrant} className="btn primary" data-testid="ask-grant" style={{ fontSize: 15, padding: '10px 18px' }}>
+          <BusyButton busy={busy === 'Granting authority…'} busyLabel={friendAct === 'add' ? 'Adding… (up to a minute or two)' : 'Removing… (up to a minute or two)'} onClick={grantShown} disabled={!!alsoError} className="btn primary" data-testid="ask-grant" style={{ fontSize: 15, padding: '10px 18px' }}>
             {friendAct === 'add' ? <>Yes, add them</> : <>Yes, remove them</>}
           </BusyButton>
           <button type="button" className="btn ghost" onClick={onCancel} disabled={!!busy}>Not now</button>
@@ -1464,8 +1486,9 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
           ? <>You are granting it as a steward of <AgentName address={d.delegator} />. You can revoke it on chain at any time.</>
           : <>You are granting it because your credential custodies <AgentName address={d.delegator} />. You can revoke it on chain at any time.</>}
       </p>
+      {alsoBlock}
       <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        <BusyButton busy={busy === 'Granting authority…'} busyLabel="Granting…" onClick={onGrant} className="btn primary" data-testid="ask-grant">Grant &amp; continue</BusyButton>
+        <BusyButton busy={busy === 'Granting authority…'} busyLabel="Granting…" onClick={grantShown} disabled={!!alsoError} className="btn primary" data-testid="ask-grant">Grant &amp; continue</BusyButton>
         <button type="button" className="btn ghost" onClick={onCancel} disabled={!!busy}>Not now</button>
       </div>
     </div>
