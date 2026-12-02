@@ -22,11 +22,12 @@ import {
   SESSION_AUDIENCE_ENFORCER,
   VAULT_KEY_USE_ENFORCER,
   VAULT_RECORD_SCOPE_ENFORCER,
+  decodeVaultRecordScopeTerms,
 } from '@agenticprimitives/delegation';
 
 export type VaultAuthorityKind = 'record' | 'entitlement-admin';
 
-interface TokenCaveat { enforcer?: unknown }
+interface TokenCaveat { enforcer?: unknown; terms?: unknown }
 interface TokenDelegation { delegator?: unknown; delegate?: unknown; caveats?: unknown }
 export interface PresentedTokenClaims {
   delegation: { delegator: string; delegate: string; caveats: TokenCaveat[] };
@@ -83,7 +84,22 @@ export function holderBinding(token: unknown, kind: VaultAuthorityKind): HolderB
   for (const [enforcer, what] of NOT_VAULT_AUTHORITY) {
     if (enforcers.includes(enforcer)) return { ok: false, reason: `${what} is not vault authority` };
   }
-  const recordScoped = enforcers.includes(VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
+  // A record scope is vault authority only when it names something. A scope caveat whose terms decode to no grant
+  // is surfaced by the verifier as NO `recordScopes` at all, which the matcher reads as unrestricted — so a marker that
+  // grants zero records would otherwise unlock every record (audit CR-3). Such a caveat, or one that does not decode,
+  // refuses the whole token; a grant with no resource or no op counts for nothing.
+  let recordScoped = false;
+  for (const c of claims.delegation.caveats) {
+    if (typeof c?.enforcer !== 'string' || c.enforcer.toLowerCase() !== VAULT_RECORD_SCOPE_ENFORCER.toLowerCase()) continue;
+    let grants: ReadonlyArray<{ resources: readonly string[]; ops: readonly string[] }>;
+    try {
+      grants = decodeVaultRecordScopeTerms(c.terms as `0x${string}`);
+    } catch {
+      return { ok: false, reason: 'a record scope that does not decode is not vault authority' };
+    }
+    if (grants.length === 0) return { ok: false, reason: 'a record scope that grants no record is not vault authority' };
+    if (grants.some((g) => g.resources.length > 0 && g.ops.length > 0)) recordScoped = true;
+  }
   const toolScoped = enforcers.includes(MCP_TOOL_SCOPE_ENFORCER.toLowerCase());
   if (kind === 'entitlement-admin' ? !toolScoped : !recordScoped && !toolScoped) {
     return {

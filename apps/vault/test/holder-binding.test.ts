@@ -9,7 +9,7 @@
 // `vault_key_unauthorized` because the test owner has no vault-key binding — an answer only an AUTHENTICATED call gets.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts';
-import { recoverAddress, serializeSignature, toFunctionSelector, type Hex } from 'viem';
+import { recoverAddress, serializeSignature, toFunctionSelector, encodeAbiParameters, type Hex } from 'viem';
 import {
   buildSessionDelegation, buildCaveat, buildVaultKeyUseCaveat, buildVaultRecordScopeCaveat, buildMcpToolScopeCaveat,
   encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms,
@@ -221,5 +221,115 @@ describe.skipIf(!d1Available)('the public native door applies the same binding a
     const grant = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 22n));
     const r = await native(honestSessionKey, await token(grant, honestSessionKey), 'get_pii');
     expect(r.body).toMatchObject({ ok: false, error: 'record_scope_denied' });
+  });
+});
+
+// ── INT-vault: the record-scope marker and every sensitive tool on both public doors (audit CR-3 / P1-6) ──────────
+
+/** A VAULT_RECORD_SCOPE caveat whose terms decode to ZERO grants (the builder refuses to make one; a signer can). */
+const emptyRecordScope = () => ({
+  enforcer: buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:notes'], ops: ['read'] }]).enforcer,
+  terms: encodeAbiParameters([{ type: 'tuple[]', components: [{ name: 'server', type: 'string' }, { name: 'resources', type: 'string[]' }, { name: 'ops', type: 'string[]' }] }], [[]]),
+  args: '0x' as Hex,
+});
+
+describe.skipIf(!d1Available)('a record-scope marker that grants zero records is not vault authority (audit CR-3)', () => {
+  it.each(['get_vault_record', 'set_vault_record', 'list_vault_record', 'get_pii', 'get_org_sensitive', 'get_entitled_record'])(
+    '/tools/%s refuses a delegation whose record scope names nothing, presented by its own delegate (audit CR-3)',
+    async (tool) => {
+      const grant = await personSigns(root(honestSessionKey.address, [window(), emptyRecordScope()], 31n));
+      const r = await post(tool, { token: await token(grant, honestSessionKey), args: { recordType: 'notes', data: { x: 1 }, owner: victim.address } });
+      expect(r.status).toBe(401);
+      expect(String(r.body.detail)).toMatch(/grants no record/);
+    },
+  );
+
+  it('an empty record scope does not lift the entitlement-admin refusal beside a tool scope (audit CR-3)', async () => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), buildMcpToolScopeCaveat(['list_org_entitlements']), emptyRecordScope()], 32n));
+    expect((await post('list_org_entitlements', { token: await token(grant, honestSessionKey) })).status).toBe(401);
+  });
+
+  it('a non-empty record scope beside it still serves (control)', async () => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 33n));
+    const r = await post('get_vault_record', { token: await token(grant, honestSessionKey), args: { recordType: 'notes' } });
+    expect(r.status).toBe(200);
+  });
+});
+
+describe.skipIf(!d1Available)('every sensitive tool on /mcp/native and /mcp/v2 holds the binding and the record scope (audit CR-3 / P1-6)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
+      const req = JSON.parse(init?.body ?? '{}');
+      const one = (q: { id: number; method: string }) => ({ jsonrpc: '2.0', id: q.id, result: q.method === 'eth_chainId' ? '0x863c' : '0x' + '1'.padStart(64, '0') });
+      return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const proof = (signer: typeof attacker, tok: string, tool: string, args: Record<string, unknown>) => {
+    const now = Date.now();
+    return buildInvocationProof({
+      chainId: CHAIN, audience: AUD, principal: victim.address, sessionKey: signer.address, operation: tool,
+      args: { args }, rawDelegationToken: tok, requestId: crypto.randomUUID(), issuedAt: now, expiresAt: now + 60_000,
+      sign: (digest) => signer.sign({ hash: digest }),
+    });
+  };
+  const native = async (signer: typeof attacker, tok: string, tool: string, args: Record<string, unknown> = {}) => {
+    const r = await app.fetch(new Request('https://mcp.test/mcp/native', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: tok, invocationProof: await proof(signer, tok, tool, args), tool, args }),
+    }), { ...env, DEMO_NATIVE_MCP_ENABLED: 'true' } as never);
+    return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
+  };
+  const v2 = async (signer: typeof attacker, tok: string, tool: string) => {
+    const r = await app.fetch(new Request('https://mcp.test/mcp/v2', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: { token: tok, invocationProof: await proof(signer, tok, tool, {}) } } }),
+    }), { ...env, DEMO_NATIVE_MCP_ENABLED: 'true' } as never);
+    return (await r.json().catch(() => ({}))) as { result?: unknown; error?: { message?: string } };
+  };
+  const NATIVE_TOOLS: Array<[string, Record<string, unknown>]> = [
+    ['get_pii', {}], ['get_org_sensitive', {}], ['get_vault_record', { recordType: 'other' }],
+    ['list_vault_record', {}], ['set_vault_record', { recordType: 'other', data: { x: 1 } }],
+  ];
+
+  it.each(NATIVE_TOOLS)('/mcp/native %s refuses an oversight wire presented by a key that is not its delegate (audit CR-3)', async (tool, args) => {
+    const site = await personSigns(root('0x00000000000000000000000000000000000000b2', [window(), buildCaveat(ENF.value, encodeValueTerms(0n))], 41n));
+    expect((await native(attacker, await token(site, attacker), tool, args)).status).toBe(401);
+  });
+
+  it.each(NATIVE_TOOLS)('/mcp/native %s refuses a record scope that names nothing (audit CR-3)', async (tool, args) => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), emptyRecordScope()], 42n));
+    expect((await native(honestSessionKey, await token(grant, honestSessionKey), tool, args)).status).toBe(401);
+  });
+
+  it.each(NATIVE_TOOLS.filter(([t]) => t !== 'list_vault_record'))('/mcp/native %s refuses a delegation scoped to another record (audit P1-6)', async (tool, args) => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 43n));
+    const r = await native(honestSessionKey, await token(grant, honestSessionKey), tool, args);
+    expect(r.body).toMatchObject({ ok: false });
+    expect(String(r.body.error)).toMatch(/record_scope_denied|scope/);
+  });
+
+  it.each(['get_pii', 'get_org_sensitive'])('/mcp/v2 %s refuses a key that is not the delegate, and audits the refusal (audit CR-3 / P1-6)', async (tool) => {
+    const site = await personSigns(root('0x00000000000000000000000000000000000000b2', [window(), buildCaveat(ENF.value, encodeValueTerms(0n))], 44n));
+    const out = await v2(attacker, await token(site, attacker), tool);
+    expect(out.result).toBeUndefined();
+    expect(out.error?.message).toBe('authorization failed');
+    const rows = await (env.DB as { prepare: (q: string) => { all: () => Promise<{ results: unknown[] }> } })
+      .prepare(`SELECT action FROM audit_events WHERE action = 'vault.holder-binding.reject'`).all();
+    expect(rows.results.length).toBeGreaterThan(0);
+  });
+
+  it.each(['get_pii', 'get_org_sensitive'])('/mcp/v2 %s refuses a record scope that names nothing (audit CR-3)', async (tool) => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), emptyRecordScope()], 45n));
+    const out = await v2(honestSessionKey, await token(grant, honestSessionKey), tool);
+    expect(out.result).toBeUndefined();
+    expect(out.error?.message).toBe('authorization failed');
+  });
+
+  it.each(['get_pii', 'get_org_sensitive'])('/mcp/v2 %s refuses a delegation scoped to another record (audit P1-6)', async (tool) => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 46n));
+    const out = await v2(honestSessionKey, await token(grant, honestSessionKey), tool);
+    expect(out.result).toBeUndefined();
+    expect(String(out.error?.message)).toMatch(/record_scope_denied|authorization failed/);
   });
 });

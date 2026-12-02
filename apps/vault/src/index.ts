@@ -1340,7 +1340,14 @@ app.post('/mcp/v2', async (c) => {
       if (!a.token) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'token required');
       if (!a.invocationProof) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'invocation proof required');
       const binding = holderBinding(a.token, 'record');
-      if (!binding.ok) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'authorization failed');
+      if (!binding.ok) {
+        // Audited like every other door's refusal, then answered without the reason (JSON-RPC callers learn nothing more).
+        await auditSink.write(buildEvent({
+          action: 'vault.holder-binding.reject', outcome: 'denied', correlationId,
+          actor: { type: 'service', id: 'unknown' }, subject: { type: 'tool', id: name }, audience: c.env.MCP_AUDIENCE, reason: binding.reason,
+        })).catch(() => {});
+        throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'authorization failed');
+      }
       const spec =
         name === 'get_org_sensitive'
           ? { resource: RESOURCE_ORG_SENSITIVE, classification: 'regulated.high' as const, toolName: 'get_org_sensitive', servedBy: 'demo-mcp:get_org_sensitive (mcp/v2)' }
