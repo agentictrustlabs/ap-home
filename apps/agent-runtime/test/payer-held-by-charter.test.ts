@@ -34,18 +34,23 @@ const REAL_EDGE = {
 const NAMES: Record<string, string> = { [DUES_FUND]: 'alice-dues-fund.treasury', [ORG_TREASURY]: 'imbnet-dues.treasury' };
 const REFUSED = 'session_leaf_required — interactions vault access needs a re-enable to custody the DEL-001 session leaf (server-mint retired — CRIT-2)';
 
-function chain(opts: { edge?: typeof REAL_EDGE | null; payerRole?: boolean } = {}) {
+function chain(opts: { edge?: typeof REAL_EDGE | null; payerRole?: boolean; spamBefore?: number; edgesUnreadable?: boolean } = {}) {
   const edge = opts.edge === undefined ? REAL_EDGE : opts.edge;
+  // Spam: PROPOSED edges anyone may append naming her as object (AgentRelationship.proposeEdge needs only the subject).
+  const spam = Array.from({ length: opts.spamBefore ?? 0 }, (_, i) => `0x${(i + 1).toString(16).padStart(64, '0')}`);
   return async (a: { functionName: string; args: unknown[] }): Promise<unknown> => {
-    if (a.functionName === 'getEdgesByObject') return String(a.args[0]).toLowerCase() === ALICE && edge ? [EDGE_ID] : [];
-    if (a.functionName === 'getEdge') return edge;
+    if (a.functionName === 'getEdgesByObject') {
+      if (opts.edgesUnreadable) throw new Error('rpc down');
+      return String(a.args[0]).toLowerCase() === ALICE ? [...spam, ...(edge ? [EDGE_ID] : [])] : [];
+    }
+    if (a.functionName === 'getEdge') return a.args[0] === EDGE_ID ? edge : { ...REAL_EDGE, edgeId: a.args[0], subject: '0x00000000000000000000000000000000000000ee', status: 1 };
     if (a.functionName === 'getEdgeByTriple') return String(a.args[0]).toLowerCase() === DUES_FUND && String(a.args[1]).toLowerCase() === ALICE && edge ? EDGE_ID : `0x${'0'.repeat(64)}`;
     if (a.functionName === 'hasRole') return !!opts.payerRole && a.args[1] === ROLE.PRIMARY_PAYER;
     throw new Error(`unexpected read ${a.functionName}`);
   };
 }
 
-function lookups(opts: { edge?: typeof REAL_EDGE | null; vaultRows?: Record<string, unknown> | null; payerRole?: boolean; resolved?: Array<Record<string, unknown>> } = {}) {
+function lookups(opts: { edge?: typeof REAL_EDGE | null; vaultRows?: Record<string, unknown> | null; payerRole?: boolean; spamBefore?: number; edgesUnreadable?: boolean; resolved?: Array<Record<string, unknown>> } = {}) {
   const readContract = chain(opts);
   const vault = opts.vaultRows === undefined ? null : opts.vaultRows;
   return {
@@ -67,13 +72,26 @@ const env = { CHAIN_ID: '34348', DELEGATION_MANAGER: '0x'.padEnd(42, '1'), MOCK_
 const where = { stepRef: 's0', toolId: 'treasury.payment.execute', capabilityId: 'treasury.payment.execute', authorityArg: 'payer', subject: ALICE, required: ['payer', 'payee', 'amount'] };
 const pay = { payee: ORG_TREASURY, usdc: '5' };
 
+const READ_EMPTY = { orgs: {} };
+
 describe('the payer she did not name — her own treasury, by the edge', () => {
-  it('resolves to the treasury chartered under her even when her own records cannot be read', async () => {
+  it('her records READ (holding no row for it): the treasury chartered under her is the payer, cited as on chain', async () => {
     const resolved: Array<Record<string, unknown>> = [];
-    const out = await resolveStepArgs({ ...pay }, env, lookups({ resolved }), where);
+    const out = await resolveStepArgs({ ...pay }, env, lookups({ resolved, vaultRows: READ_EMPTY }), where);
     expect(out.payer).toBe(DUES_FUND);
     expect(resolved.find((r) => r.arg === 'payer')).toMatchObject({ agent: DUES_FUND, label: 'alice-dues-fund.treasury' });
     expect(String(resolved.find((r) => r.arg === 'payer')?.hint)).toContain('chartered under you, on chain');
+  });
+
+  it('her records UNREAD (the live state): NOT picked for her — asked, with what could not be read, the treasury offered (review A-1)', async () => {
+    const e = await resolveStepArgs({ ...pay }, env, lookups(), where).catch((x) => x);
+    expect(isInputRequired(e)).toBe(true);
+    const req = (e as { request: { prompt: string; fields: Array<{ type: string; choices?: Array<{ value: string; hint: string }> }> } }).request;
+    expect(req.prompt).toMatch(/^Your own records could not be read \(your agent’s signing session has expired/);
+    expect(req.prompt).toContain('cannot tell they are all of them');
+    expect(req.fields[0]!.type).toBe('choice');
+    expect(req.fields[0]!.choices?.map((c) => c.value)).toEqual([DUES_FUND]);
+    expect(req.fields[0]!.choices?.[0]?.hint).toContain('chartered under you, on chain');
   });
 
   it('with a vault-only treasury beside it, her DECLARED primary payer (on the edge) decides', async () => {
@@ -86,14 +104,31 @@ describe('the payer she did not name — her own treasury, by the edge', () => {
     const e = await resolveStepArgs({ ...pay }, env, lookups({ edge: { ...REAL_EDGE, status: 1 } }), where).catch((x) => x);
     expect(isInputRequired(e)).toBe(true);
     const prompt = (e as { request: { prompt: string } }).request.prompt;
-    expect(prompt).toContain('No treasury is chartered under you on chain');
+    expect(prompt).toContain('No treasury is chartered under you on chain that I could see');
     expect(prompt).toContain('signing session has expired');
     expect(prompt).not.toMatch(/^You have no treasury/);
   });
 
   it('NEGATIVE: no edge and her records READ with nothing in them — the plain answer stands', async () => {
-    const e = await resolveStepArgs({ ...pay }, env, lookups({ edge: null, vaultRows: { orgs: {} } }), where).catch((x) => x);
+    const e = await resolveStepArgs({ ...pay }, env, lookups({ edge: null, vaultRows: READ_EMPTY }), where).catch((x) => x);
     expect((e as { request: { prompt: string } }).request.prompt).toBe('You have no treasury to be paying from. Which agent should be?');
+  });
+});
+
+describe('every edge naming her is read, to a stated bound (review A-2)', () => {
+  it('twenty spam PROPOSED edges ahead of hers no longer hide it (the old reader stopped at 12)', async () => {
+    const out = await resolveStepArgs({ ...pay }, env, lookups({ vaultRows: READ_EMPTY, spamBefore: 20 }), where);
+    expect(out.payer).toBe(DUES_FUND);
+  });
+  it('past the bound (256) it says it could not enumerate them — never "you have none"', async () => {
+    const e = await resolveStepArgs({ ...pay }, env, lookups({ vaultRows: READ_EMPTY, spamBefore: 300 }), where).catch((x) => x);
+    const prompt = (e as { request: { prompt: string } }).request.prompt;
+    expect(prompt).toContain('only the first 256 of the 301 edges naming you on chain could be enumerated');
+    expect(prompt).not.toMatch(/^You have no treasury/);
+  });
+  it('an unreadable edge list is said as unreadable, not as none', async () => {
+    const e = await resolveStepArgs({ ...pay }, env, lookups({ vaultRows: READ_EMPTY, edgesUnreadable: true }), where).catch((x) => x);
+    expect((e as { request: { prompt: string } }).request.prompt).toContain('the edges naming you on chain could not be read');
   });
 });
 

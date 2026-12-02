@@ -28,10 +28,19 @@ export const CHARTERED_UNDER_SOURCE = 'chartered-under';
 export interface HeldOptions { rolesOf?: (agent: string) => Promise<readonly string[]> }
 
 /** Her agents of `type`: her private tier's rows, then every ACTIVE `ap:charteredUnder` edge she is the object of. */
-export async function heldAgentsOfType(subject: string, type: string, lookups: PartyLookups, opts: HeldOptions = {}): Promise<HeldCandidate[]> {
+export async function heldAgentsOfType(subject: string, type: string, lookups: PartyLookups, opts: HeldOptions = {}): Promise<HeldCandidates> {
   const me = subject.toLowerCase();
   const own = await ownAgentsOfType(me, type, lookups).catch(() => [] as HeldCandidate[]);
-  const chartered = await (lookups.charteredAgents?.(me, type) ?? Promise.resolve([])).catch(() => []);
+  // WHAT COULD NOT BE LOOKED AT — her own records (refused) and the edges naming her (unreadable, or past the scan bound).
+  // A list with a gap is never "all of hers": the caller asks rather than picks, and never says "none" (review A-1, A-2).
+  const gaps: string[] = [];
+  const unread = await privateTierUnreadable(me, lookups);
+  if (unread) gaps.push(`your own records could not be read (${unread})`);
+  let chartered: Awaited<ReturnType<NonNullable<PartyLookups['charteredAgents']>>> = [];
+  try { chartered = (await lookups.charteredAgents?.(me, type)) ?? []; } catch { gaps.push('the edges naming you on chain could not be read'); }
+  const scan = (chartered as { scanned?: { read: number; of: number; failed?: boolean } }).scanned;
+  if (scan?.failed) gaps.push('the edges naming you on chain could not be read');
+  else if (scan && scan.read < scan.of) gaps.push(`only the first ${scan.read} of the ${scan.of} edges naming you on chain could be enumerated`);
   const seen = new Set(own.map((c) => c.agent.toLowerCase()));
   const out: HeldCandidate[] = [...own];
   for (const c of chartered) {
@@ -56,8 +65,11 @@ export async function heldAgentsOfType(subject: string, type: string, lookups: P
       if (roles.length) out[i] = { ...c, roles };
     }
   }
-  return out;
+  return Object.defineProperty(out, 'gaps', { value: gaps, enumerable: false }) as HeldCandidates;
 }
+
+/** Her held agents, with what could NOT be looked at (`gaps`, non-enumerable: empty ⇒ the list is all of them). */
+export type HeldCandidates = HeldCandidate[] & { readonly gaps: readonly string[] };
 
 /** The words for where a held agent was found, appended to the package's hint (which has none for the edge). */
 export function heldHint(c: HeldCandidate, base: string): string {

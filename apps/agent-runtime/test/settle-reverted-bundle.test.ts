@@ -14,6 +14,10 @@ import { detectInnerOpFailure } from '../src/index.js';
 
 const HARNESS_SA = '0x4d4e08989f779226a7cbde5afc5e6fc0b43e2069' as const;
 const OP_NONCE = 2471n;
+/** EntryPoint.getUserOpHash of OUR op (the treasury.fund op inside 0x69b3c260…), read on chain. */
+const OUR_OP_HASH = '0xc913cb08b88be36389c46db41a8f561d5e8e0ba6b6330e37e25ba0e73bfd3c27' as const;
+/** The OTHER run's op that landed at the same nonce (topic1 of its UserOperationEvent; getUserOpHash agrees). */
+const THEIR_OP_HASH = '0x696273c8783c749ccd5591cb569370ba0590f7876063460cc834bb7cc4588cdd' as const;
 
 /** Ours: the treasury.fund bundle — status 0, no logs (the replay reverts FailedOp(0, "AA25 invalid account nonce")). */
 const OURS_REVERTED = {
@@ -33,7 +37,8 @@ const THEIRS_LANDED = {
   ],
 } as const;
 
-const judge = (r: unknown) => detectInnerOpFailure(r as never, { sender: HARNESS_SA });
+/** The judge executeAsServiceSa uses: our op by its OWN hash, never "an op of this sender" (review B-1). */
+const judge = (r: unknown) => detectInnerOpFailure(r as never, { sender: HARNESS_SA, userOpHash: OUR_OP_HASH });
 
 describe('the reverted bundle of 2026-12-02 (tx 0x69b3c260…)', () => {
   it('carries no op of ours — the judge says so', () => {
@@ -46,17 +51,39 @@ describe('the reverted bundle of 2026-12-02 (tx 0x69b3c260…)', () => {
     expect(out.attempts).toBe(1);
   });
 
-  it('negative twin: the op that DID land is ours when its receipt carries our UserOperationEvent (success)', async () => {
-    expect(judge(THEIRS_LANDED)).toMatchObject({ ok: true, matched: true });
+  it('ANOTHER run’s op of the same harness SA, landed at our nonce, is NOT ours — superseded, never "here" (review B-1)', async () => {
+    // A replaced send hands back the replacement's receipt; matching on the sender alone read it as our success.
+    expect(detectInnerOpFailure(THEIRS_LANDED as never, { sender: HARNESS_SA })).toMatchObject({ ok: true, matched: true }); // the old, sender-only judge
+    expect(judge(THEIRS_LANDED)).toMatchObject({ ok: false, matched: false });
     const out = await submitUntilRun({ submit: async () => THEIRS_LANDED, judge, nonceNow: async () => OP_NONCE + 1n, opNonce: OP_NONCE });
-    expect(out.ran).toBe('here');
+    expect(out.ran).toBe('superseded');
   });
 
-  it('only a send we never saw answer leaves "elsewhere" possible — and that is not a success', async () => {
+  it('positive twin: that receipt IS a success for the op whose hash it carries', async () => {
+    const theirs = (r: unknown) => detectInnerOpFailure(r as never, { sender: HARNESS_SA, userOpHash: THEIR_OP_HASH });
+    const out = await submitUntilRun({ submit: async () => THEIRS_LANDED, judge: theirs, nonceNow: async () => OP_NONCE + 1n, opNonce: OP_NONCE });
+    expect(out).toMatchObject({ ran: 'here', inner: { ok: true, matched: true } });
+  });
+
+  it('a send that timed out (a slow block) and LANDED our op is judged by its late receipt: here, not "uncertain" (review B-2)', async () => {
+    // Ours landed in a successful bundle whose receipt names our hash: the same real receipt with our hash in topic 1.
+    const OURS_LANDED = { ...THEIRS_LANDED, logs: THEIRS_LANDED.logs.map((l) => (l.topics[1] === THEIR_OP_HASH ? { ...l, topics: [l.topics[0], OUR_OP_HASH, ...l.topics.slice(2)] } : l)) };
+    let n = 0;
+    let land!: (r: unknown) => void;
+    const slow = new Promise<unknown>((r) => { land = r; });
+    const out = await submitUntilRun({
+      submit: async () => { if (n++ === 0) { setTimeout(() => land(OURS_LANDED), 30); return slow as never; } return OURS_REVERTED; },
+      judge, nonceNow: async () => OP_NONCE + 1n, opNonce: OP_NONCE, sendTimeoutMs: 5, lateReceiptMs: 2_000,
+    });
+    expect(out.ran).toBe('here');
+    expect(out.inner).toMatchObject({ ok: true, matched: true });
+  });
+
+  it('a send that never answered at all, with the nonce moved: "elsewhere" after the bounded wait — and that is not a success', async () => {
     let n = 0;
     const out = await submitUntilRun({
       submit: async () => { if (n++ === 0) throw new Error('no receipt in 25 s'); return OURS_REVERTED; },
-      judge, nonceNow: async () => (n === 0 ? OP_NONCE : OP_NONCE + 1n), opNonce: OP_NONCE,
+      judge, nonceNow: async () => (n === 0 ? OP_NONCE : OP_NONCE + 1n), opNonce: OP_NONCE, lateReceiptMs: 10,
     });
     expect(out.ran).toBe('elsewhere');
   });
@@ -72,5 +99,18 @@ describe('the service SA’s submit (executeAsServiceSa) — every value-moving 
   });
   it('returns a hash only after the judged receipt names our op and says success', () => {
     expect(body).toMatch(/if \(!inner\.ok\) throw new Error\(`redemption reverted on chain/);
+  });
+  it('judges the receipt by OUR userOpHash, not the shared sender alone (review B-1)', () => {
+    expect(body).toMatch(/judge: \(r\) => detectInnerOpFailure\([^)]*\{ sender, userOpHash: userOpHash as Hex \}\)/);
+  });
+});
+
+describe('/harness/authorize (a person’s own approval op)', () => {
+  const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const route = src.slice(src.indexOf("app.post('/harness/authorize'"), src.indexOf("app.post('/harness/authorize'") + 9000);
+  it('computes the op’s own hash and judges by it, and answers superseded with 409 (review B-1)', () => {
+    expect(route).toMatch(/const opHash = \(await pubN\.readContract\(\{ address: c\.env\.ENTRY_POINT as Address, abi: entryPointAbi, functionName: 'getUserOpHash'/);
+    expect(route).toMatch(/detectInnerOpFailure\(r as never, \{ sender: delegator, userOpHash: opHash \}\)/);
+    expect(route).toMatch(/sent\.ran === 'superseded'\) return c\.json\([^]*?409\)/);
   });
 });

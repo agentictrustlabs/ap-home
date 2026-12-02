@@ -204,7 +204,7 @@ export interface LibraryToolDeps {
   approvedHash?: (owner: string, digest: Hex) => Promise<boolean>;
   /** Slice S4 — revoke a grant ON CHAIN as its owner (`revokeDelegationByOwner` with the full struct, the owner's SA reached
    *  by redeeming the presented mandate — access.grant.revoke's path). Absent ⇒ a revoke is refused. */
-  revokeOnChain?: (grant: LibraryGrantWire, args: Record<string, unknown>, ctx: Parameters<ToolInvoker>[2]) => Promise<{ txHash: string }>;
+  revokeOnChain?: (grant: LibraryGrantWire, args: Record<string, unknown>, ctx: Parameters<ToolInvoker>[2]) => Promise<{ txHash: string; alreadyRedeemed?: true }>;
   /** Slice S5 — SEND a granted read to the publisher's agent AS `sender` (the A2A delegated-task rail, signed under the
    *  sender's own signing wire) and collect the publisher's artifact. Absent ⇒ library.granted.fetch is refused. */
   fetchGranted?: GrantedReadSender;
@@ -1109,8 +1109,8 @@ export async function revokeLibraryGrant(deps: LibraryToolDeps, owner: string, l
     return done({ alreadyRevoked: true });
   }
   if (!deps.revokeOnChain) return refuse('this agent cannot revoke on chain here');
-  const { txHash } = await deps.revokeOnChain(rec.grant, args, ctx);
+  const { txHash, alreadyRedeemed } = await deps.revokeOnChain(rec.grant, args, ctx);
   rec.revokedAt = new Date().toISOString(); rec.revokedBy = String(person ?? '').toLowerCase(); rec.revokeTx = txHash;
   await write();
-  return done({ txHash });
+  return done({ ...(txHash ? { txHash } : {}), ...(alreadyRedeemed ? { alreadyRedeemed } : {}) });
 }

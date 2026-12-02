@@ -21,6 +21,7 @@ import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeV
 import type { DelegationWireV1 } from '@agenticprimitives/a2a';
 import { isInvitationToken, redeemInvitation, revocableGrantOf, type RedeemResult } from './friend-invitations.js';
 import { verifyAllowingSettle } from './chain-settle.js';
+import { redeemOnce } from './redemption-reconcile.js';
 
 export const FRIEND_ADD_CAPABILITY = 'person.friend.add' as const;
 export const FRIEND_REMOVE_CAPABILITY = 'person.friend.remove' as const;
@@ -375,7 +376,10 @@ export function friendRemoveInvoker(deps: FriendDeps, presented: MandatePresenta
       : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
     const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], dm, 0n, inner] });
     const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-    const { txHash } = await deps.executeAsServiceSa(serviceSa, callData);
+    // At most once in effect: a revoke already on chain is not sent again, and a failed send is judged by the step nonce.
+    const executeAs = deps.executeAsServiceSa;
+    const sent = await redeemOnce({ ...(deps.readContract ? { readContract: deps.readContract } : {}), digestBinding: deps.enforcers.digestBinding, delegationManager: dm, chainId: Number(deps.env.CHAIN_ID), wire, caveats, redeemer: serviceSa }, () => executeAs(serviceSa, callData));
+    const txHash = 'txHash' in sent ? sent.txHash : undefined;
     const withdrawnAt = Date.now();
     const next: FriendOfferRecordV1 = { ...rec, status: 'withdrawn', withdrawnAt };
     let wrote = await deps.writeSubjectRecord(me, friendOfferRecordType(friend), next, ctx.operationId);
@@ -388,6 +392,6 @@ export function friendRemoveInvoker(deps: FriendDeps, presented: MandatePresenta
         if (kept.ok) wrote = { ok: true, error: 'recorded on your older friend record; turn your storage on again to move it' };
       }
     }
-    return { removed: true, friend, type: rec.friendType, grantDigest: rec.grantDigest, txHash, recorded: wrote.ok, ...(wrote.ok ? (wrote.error ? { warning: wrote.error } : {}) : { error: wrote.error }), note: 'your grant is revoked on chain — they can no longer see your profile, and they see the friendship has ended' };
+    return { removed: true, friend, type: rec.friendType, grantDigest: rec.grantDigest, ...(txHash ? { txHash } : { alreadyRedeemed: true }), recorded: wrote.ok, ...(wrote.ok ? (wrote.error ? { warning: wrote.error } : {}) : { error: wrote.error }), note: 'your grant is revoked on chain — they can no longer see your profile, and they see the friendship has ended' };
   };
 }

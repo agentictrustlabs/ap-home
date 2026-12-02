@@ -131,7 +131,8 @@ import { checkGroundedComposition, groundedFallback } from '@agenticprimitives/c
 import { KB_QUESTION_TOOL, kbQuestionAvailable, KB_RETRIEVE_TOOL } from '@agenticprimitives/context';
 import { VAULT_QUESTION_TOOL, vaultQuestionAvailable } from '@agenticprimitives/context';
 import { resolveParty, candidateHint, choicesFor, VALUE_ARGS, type PartyLookups } from '@agenticprimitives/context';
-import { heldAgentsOfType, heldByName, heldHint, privateTierUnreadable, type HeldOptions } from './held-agents.js';
+import { heldAgentsOfType, heldByName, heldHint, type HeldCandidates, type HeldOptions } from './held-agents.js';
+import { redeemOnce, type RedemptionProbe } from './redemption-reconcile.js';
 import { decide, PAYMENT_SOURCE_ACCOUNT, PAYMENT_RECIPIENT, argTypesFor, readValue, isFlagTrue } from '@agenticprimitives/ontology';
 import { buildAskVocabulary, type AskCapabilityLike, type SurfaceCeremony, type SurfaceDescriptor, type SurfaceRiskTier } from '@agenticprimitives/surface-catalog';
 import type { ResolvedParty } from '@agenticprimitives/context';
@@ -1894,8 +1895,10 @@ export function fundInvoker(deps: HarnessDeps, env: HarnessEnv, presented: Manda
     const mint = encodeFunctionData({ abi: MINT_ABI, functionName: 'mint', args: [treasury, amount] });
     const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], asset, 0n, mint] });
     const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-    const { txHash } = await deps.executeAsServiceSa(serviceSa, callData);
-    return { txHash, treasury, asset, amount: amount.toString(), funder: wire.delegator };
+    // AT MOST ONCE IN EFFECT (redemption-reconcile.ts): a fund that already landed is not minted again, and a send that
+    // failed or is uncertain is judged by the enforcer's step nonce before it is called a failure.
+    const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+    return { ...sent, treasury, asset, amount: amount.toString(), funder: wire.delegator };
   };
 }
 
@@ -2022,6 +2025,7 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     const serviceSa = (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address;
     const digest = intentDigest(ctx.intent);
     const txHashes: string[] = [];
+    const reconciled: string[] = [];
     for (const [k, call] of calls.entries()) {
       // R917-C-4: one step, several redemptions (clear the previous primary, mark the new one) — each is its own
       // single-use nonce (`<stepRef>#<k>`), so a replay of the step reverts on chain and the two calls do not.
@@ -2030,10 +2034,11 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
         : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
       const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], call.target, 0n, call.data] });
       const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-      const { txHash } = await deps.executeAsServiceSa(serviceSa, callData);
-      txHashes.push(txHash);
+      const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+      if ('txHash' in sent) txHashes.push(sent.txHash); else reconciled.push(call.what);
     }
-    return { declared: on, role: roleWord, treasury, owner, txHash: txHashes[txHashes.length - 1] ?? null, ...(txHashes.length > 1 ? { txHashes } : {}) };
+    // Every redemption either sent here (a hash) or found already on chain (reconciled — no hash of ours to show).
+    return { declared: on, role: roleWord, treasury, owner, ...(txHashes.length ? { txHash: txHashes[txHashes.length - 1] } : { alreadyRedeemed: true }), ...(txHashes.length > 1 ? { txHashes } : {}), ...(reconciled.length ? { reconciled } : {}) };
   };
 }
 
@@ -2101,8 +2106,8 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     const grant = found.wire as unknown as { delegator: string; delegate: string; authority: string; caveats: Array<{ enforcer: string; terms: string; args?: string }>; salt: string; signature: string };
     if (grant.delegator.toLowerCase() !== holder) throw new Error('that grant was issued by someone else — it is not yours to revoke');
 
-    const { txHash } = await revokeByOwnerUnderMandate(deps, env, presented, grant, args, ctx);
-    return { revoked: true, app, grantHash: found.hash, txHash, holder };
+    const { txHash, alreadyRedeemed } = await revokeByOwnerUnderMandate(deps, env, presented, grant, args, ctx);
+    return { revoked: true, app, grantHash: found.hash, ...(txHash ? { txHash } : {}), ...(alreadyRedeemed ? { alreadyRedeemed } : {}), holder };
   };
 }
 
@@ -2115,7 +2120,7 @@ export async function revokeByOwnerUnderMandate(
   deps: HarnessDeps, env: HarnessEnv, presented: MandatePresentation,
   grant: { delegator: string; delegate: string; authority: string; caveats: Array<{ enforcer: string; terms: string; args?: string }>; salt: string; signature: string },
   args: Record<string, unknown>, ctx: Parameters<ToolInvoker>[2],
-): Promise<{ txHash: string }> {
+): Promise<{ txHash: string; alreadyRedeemed?: true }> {
   const wire = presented.wire as Delegation;
   const inner = encodeFunctionData({
     abi: REVOKE_BY_OWNER_ABI, functionName: 'revokeDelegationByOwner',
@@ -2133,7 +2138,37 @@ export async function revokeByOwnerUnderMandate(
     : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
   const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], dm, 0n, inner] });
   const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-  return deps.executeAsServiceSa(serviceSa, callData);
+  const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+  // A revoke already on chain has no hash of ours; the grant IS revoked, which is what the callers record.
+  return 'txHash' in sent ? sent : { txHash: '', alreadyRedeemed: true };
+}
+
+/** The question asked when her holdings could not all be looked at (review A-1): the ones that could, as choices, and
+ *  what was not read — the same question the readable case asks when she holds several, never a pick made for her. */
+async function partialHoldingsQuestion(
+  mine: HeldCandidates, type: string, arg: string, out: Record<string, unknown>, lookups: PartyLookups,
+  where: { stepRef: string; toolId: string },
+): Promise<InputRequired> {
+  const needs = /^\d+$/.test(String(out.amount ?? ''))
+    ? { amount: BigInt(String(out.amount)), display: `${(Number(out.amount) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 })} USDC` }
+    : undefined;
+  const choices = await choicesFor(mine, lookups, needs);
+  const plural = type === 'treasury' ? 'treasuries' : `${type}s`;
+  const gaps = mine.gaps.join(', and ');
+  return new InputRequired({
+    kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
+    prompt: `${gaps.charAt(0).toUpperCase()}${gaps.slice(1)}, so I can see only ${mine.length === 1 ? `one of your ${plural}` : `${mine.length} of your ${plural}`} and cannot tell they are all of them. Which ${type} should be ${partyWord(arg)}?`,
+    fields: [{ name: arg, label: partyWord(arg), type: 'choice', required: true, choices: choices.map((c) => { const m = mine.find((x) => x.agent.toLowerCase() === String(c.value).toLowerCase()); return m ? { ...c, hint: heldHint(m, c.hint) } : c; }), allowOther: true }],
+  });
+}
+
+/** How a harness redemption is identified at the digest-binding enforcer (redemption-reconcile.ts). */
+function redemptionProbe(deps: Pick<HarnessDeps, 'readContract'>, env: HarnessEnv, wire: Delegation, caveats: RedemptionProbe['caveats'], redeemer: Address): RedemptionProbe {
+  return {
+    ...(deps.readContract ? { readContract: deps.readContract as RedemptionProbe['readContract'] } : {}),
+    digestBinding: harnessEnforcers(env).digestBinding, delegationManager: env.DELEGATION_MANAGER as Address,
+    chainId: Number(env.CHAIN_ID), wire, caveats, redeemer,
+  };
 }
 
 /**
@@ -2944,6 +2979,7 @@ export function observeResult(toolId: string, result: unknown): unknown {
   const str = (k: string): string | undefined => (typeof r[k] === 'string' && (r[k] as string).length ? (r[k] as string) : undefined);
   const txHash = str('txHash');
   if (txHash) return observed(result, 'confirmed', { providerRef: txHash, evidence: [{ kind: 'chain-read', ref: 'the bundler client waited for the transaction receipt before returning' }] });
+  if (r.alreadyRedeemed === true) return observed(result, 'confirmed', { ...(str('effectIdentity') ? { providerRef: str('effectIdentity') } : {}), evidence: [{ kind: 'reconcile', ref: 'DigestBindingEnforcer.isUsed: this step\'s redemption is already on chain' }] });
   if (r.alreadySettled === true) return observed(result, 'confirmed', { ...(str('effectIdentity') ? { providerRef: str('effectIdentity') } : {}), evidence: [{ kind: 'reconcile', ref: 'PaymentEnforcer.isNonceUsed: this exact payment had already settled' }] });
   if ((r.sent === true || r.posted === true) && str('messageId')) return observed(result, 'committed', { providerRef: str('messageId'), evidence: [{ kind: 'response-digest', ref: 'the sender\'s object delivered to the recipient\'s gate and recorded the envelope' }] });
   if (str('record') && (r.kept === true || r.remembered === true || r.updated === true || r.changed === true || r.forgotten === true || r.cleared === true)) return observed(result, 'committed', { providerRef: str('record'), evidence: [{ kind: 'response-digest', ref: `the vault answered ok for ${str('record')}` }] });
@@ -4032,8 +4068,13 @@ export async function resolveStepArgs(
     // one of THEIR agents that is — the typed suffix already says which. Never a widening: their tree only.
     else if (types?.length && isAsker && !types.includes('me')) {
       let found = false;
+      const gapsSeen: string[] = [];
       for (const type of types) {
         const mine = await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject));
+        // ONE RULE, NO FALLBACK (review A-1): a list with a gap — her records unread, the edges naming her not all read —
+        // is not all of hers, so nothing is picked from it for her. She is asked, told what could not be looked at.
+        if (mine.gaps.length) gapsSeen.push(...mine.gaps.filter((g) => !gapsSeen.includes(g)));
+        if (mine.gaps.length && mine.length) throw await partialHoldingsQuestion(mine, type, arg, out, lookups, where);
         if (mine.length === 1) {
           const c = mine[0]!;
           lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: heldHint(c, candidateHint(c)) });
@@ -4111,12 +4152,11 @@ export async function resolveStepArgs(
       // seven treasuries sat untouched. It succeeded, which was the worst part: the money left an account
       // nobody meant to spend from and the run said "done".
       if (!found) {
-        // NEVER "you have none" about records nobody read: her own tier refused (an expired signing session) is said.
-        const unread = await privateTierUnreadable(where.subject, lookups);
+        // NEVER "you have none" about records nobody read: what could not be looked at is said instead (held-agents.ts).
         throw new InputRequired({
           kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
-          prompt: unread
-            ? `No ${types[0]} is chartered under you on chain, and your own records could not be read (${unread}), so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
+          prompt: gapsSeen.length
+            ? `No ${types[0]} is chartered under you on chain that I could see, and ${gapsSeen.join(', and ')}, so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
             : `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
           fields: [{
             name: arg, label: partyWord(arg), type: 'text', required: true,
@@ -4365,8 +4405,13 @@ export async function resolveStepArgs(
     // one of THEIR agents that is — the typed suffix already says which. Never a widening: their tree only.
     else if (types?.length && isAsker && !types.includes('me')) {
       let found = false;
+      const gapsSeen: string[] = [];
       for (const type of types) {
         const mine = await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject));
+        // ONE RULE, NO FALLBACK (review A-1): a list with a gap — her records unread, the edges naming her not all read —
+        // is not all of hers, so nothing is picked from it for her. She is asked, told what could not be looked at.
+        if (mine.gaps.length) gapsSeen.push(...mine.gaps.filter((g) => !gapsSeen.includes(g)));
+        if (mine.gaps.length && mine.length) throw await partialHoldingsQuestion(mine, type, arg, out, lookups, where);
         if (mine.length === 1) {
           const c = mine[0]!;
           lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: heldHint(c, candidateHint(c)) });
@@ -4443,12 +4488,11 @@ export async function resolveStepArgs(
       // seven treasuries sat untouched. It succeeded, which was the worst part: the money left an account
       // nobody meant to spend from and the run said "done".
       if (!found) {
-        // NEVER "you have none" about records nobody read: her own tier refused (an expired signing session) is said.
-        const unread = await privateTierUnreadable(where.subject, lookups);
+        // NEVER "you have none" about records nobody read: what could not be looked at is said instead (held-agents.ts).
         throw new InputRequired({
           kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
-          prompt: unread
-            ? `No ${types[0]} is chartered under you on chain, and your own records could not be read (${unread}), so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
+          prompt: gapsSeen.length
+            ? `No ${types[0]} is chartered under you on chain that I could see, and ${gapsSeen.join(', and ')}, so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
             : `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
           fields: [{
             name: arg, label: partyWord(arg), type: 'text', required: true,

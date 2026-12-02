@@ -56,6 +56,10 @@ export async function submitUntilRun<R>(input: {
   /** How long one send may wait for its receipt. A replaced transaction is never mined, and the receipt wait would sit
    *  out its own default (3 minutes, seen live) — past the Home proxy's 2 minutes, a 502 to the person. */
   sendTimeoutMs?: number;
+  /** Before answering `elsewhere`, how long the sends that timed out are still waited on for their receipt (judged like
+   *  any other). A slow block is the commonest "no receipt in 25 s", and its op ran HERE — answering "uncertain" for it
+   *  turned a landed fund into a failed one, which a re-plan mints again (review B-2). */
+  lateReceiptMs?: number;
 }): Promise<{ receipt: R | null; inner: Judged; ran: 'here' | 'elsewhere' | 'superseded' | 'not-run'; attempts: number; error?: string }> {
   const tries = input.tries ?? 3;
   /** Sends whose outcome we never saw (no receipt): the only place our op could have run unseen. */
@@ -63,16 +67,22 @@ export async function submitUntilRun<R>(input: {
   // A send that THROWS (the shared relayer's nonce taken under it: "nonce too low", a replaced transaction) is the
   // same unknown as a receipt without our op — the nonce decides — never a bare 500 to the person.
   let error: string | undefined;
+  /** Submissions that timed out, still running: their receipts may yet arrive. */
+  const pending: Promise<R>[] = [];
   const send = async (): Promise<{ receipt: R | null; inner: Judged }> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = input.sendTimeoutMs ?? SEND_TIMEOUT_MS;
     const timedOut = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no receipt in ${Math.round(limit / 1000)} s`)), limit); });
-    try { const r = await Promise.race([input.submit(), timedOut]); return { receipt: r, inner: input.judge(r) }; }
+    const submitted = input.submit();
+    try { const r = await Promise.race([submitted, timedOut]); return { receipt: r, inner: input.judge(r) }; }
     catch (e) {
       // Over the fee ceiling (userop-fee-cap.ts): refused before anything was sent, and the same op would be refused
       // again, so it is a final answer for the caller, never an unknown to resend.
       if (e instanceof UserOpFeeCapError) throw e;
-      error = e instanceof Error ? e.message : String(e); unseen++; return { receipt: null, inner: { ok: false, matched: false } };
+      error = e instanceof Error ? e.message : String(e); unseen++;
+      if (/^no receipt in /.test(error)) pending.push(submitted);
+      submitted.catch(() => undefined);
+      return { receipt: null, inner: { ok: false, matched: false } };
     }
     finally { clearTimeout(timer); }
   };
@@ -80,8 +90,29 @@ export async function submitUntilRun<R>(input: {
   for (let attempt = 1; ; attempt++) {
     if (inner.ok || inner.matched !== false) return { receipt, inner, ran: 'here', attempts: attempt };
     const now = await input.nonceNow().catch(() => null);
-    if (now !== null && now > input.opNonce) return { receipt, inner, ran: unseen > 0 ? 'elsewhere' : 'superseded', attempts: attempt, ...(error ? { error } : {}) };
+    if (now !== null && now > input.opNonce) {
+      if (unseen === 0) return { receipt, inner, ran: 'superseded', attempts: attempt, ...(error ? { error } : {}) };
+      // A send we never saw answer may have run OUR op — its receipt is the only evidence, so wait for it (bounded).
+      const late = await lateReceipt(pending, input.judge, input.lateReceiptMs ?? LATE_RECEIPT_MS);
+      if (late) return { receipt: late.receipt, inner: late.inner, ran: 'here', attempts: attempt };
+      return { receipt, inner, ran: 'elsewhere', attempts: attempt, ...(error ? { error } : {}) };
+    }
     if (attempt >= tries) return { receipt, inner, ran: 'not-run', attempts: attempt, ...(error ? { error } : {}) };
     ({ receipt, inner } = await send());
   }
+}
+
+/** Bounded wait for a timed-out send's receipt. */
+export const LATE_RECEIPT_MS = 20_000;
+async function lateReceipt<R>(pending: Promise<R>[], judge: (r: R) => Judged, ms: number): Promise<{ receipt: R; inner: Judged } | null> {
+  if (!pending.length) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((r) => { timer = setTimeout(() => r(null), ms); });
+  const judged = pending.map((p) => p.then((receipt) => { const inner = judge(receipt); return inner.ok || inner.matched !== false ? { receipt, inner } : null; }, () => null));
+  // The first send whose receipt names our op answers; one that does not is no answer, and the wait goes on.
+  const firstOurs = new Promise<{ receipt: R; inner: Judged } | null>((resolve) => {
+    let left = judged.length;
+    for (const j of judged) void j.then((v) => { if (v) resolve(v); else if (--left === 0) resolve(null); });
+  });
+  try { return await Promise.race([firstOurs, deadline]); } finally { clearTimeout(timer); }
 }

@@ -4519,11 +4519,14 @@ app.post('/harness/authorize', async (c) => {
     // Sent until it has RUN: a receipt without our op may be a replaced send whose approval never ran (chain-settle.ts).
     const opNonce = BigInt(body.userOp.nonce!);
     const pubN = createPublicClient({ transport: http(c.env.RPC_URL!) });
+    // The op's own hash, as the EntryPoint computes it (the signature is not part of it).
+    const opHash = (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: entryPointAbi, functionName: 'getUserOpHash', args: [op] })) as Hex;
     let sent: Awaited<ReturnType<typeof submitUntilRun>>;
     try {
       sent = await submitUntilRun({
         submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount)).receipt,
-        judge: (r) => detectInnerOpFailure(r as never, { sender: delegator }),
+        // Matched on this op's own hash (review B-1), not on the sender alone.
+        judge: (r) => detectInnerOpFailure(r as never, { sender: delegator, userOpHash: opHash }),
         nonceNow: async () => (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [delegator, opNonce >> 64n] })) as bigint,
         opNonce,
       });
@@ -7448,7 +7451,9 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
       const pubN = createPublicClient({ transport: http(env.RPC_URL!) });
       const sent = await submitUntilRun({
         submit: async () => (await accountClient(env).submitCallUserOp({ ...userOp, signature }, relayerAccount)).receipt,
-        judge: (r) => detectInnerOpFailure(r as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender }),
+        // OUR op, by its hash — never "an op of this sender": the harness SA is one account for every run, and a replaced
+        // send's receipt can carry ANOTHER run's op of the same sender (review B-1).
+        judge: (r) => detectInnerOpFailure(r as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender, userOpHash: userOpHash as Hex }),
         nonceNow: async () => (await pubN.readContract({ address: env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [sender, opNonce >> 64n] })) as bigint,
         opNonce,
       });
@@ -8763,6 +8768,8 @@ app.post('/session/direct-deploy', async (c) => {
       args: [params, timelockOverrides, salt],
     });
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    // A reverted deploy created nothing — never `ok` (review B-4).
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'direct_deploy_reverted', deployedAddress: predicted, transactionHash: hash, status: receipt.status }, 502);
     return c.json({
       ok: true,
       deployedAddress: predicted,
@@ -10662,6 +10669,8 @@ app.post('/session/custody-schedule', async (c) => {
       args: [account, action, args, quorumSigs],
     });
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_schedule_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
   } catch (e) {
     console.error('[demo-a2a] custody-schedule failed:', e);
@@ -10706,6 +10715,8 @@ app.post('/session/custody-apply', async (c) => {
       args: [account, changeId, quorumSigs],
     });
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_apply_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
   } catch (e) {
     console.error('[demo-a2a] custody-apply failed:', e);
@@ -11854,6 +11865,7 @@ app.post('/admin/topup-paymaster', async (c) => {
       return c.json({ ok: false, error: 'topup_send_failed', detail: String(e) }, 500);
     }
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'topup_reverted', transactionHash: hash, status: receipt.status }, 502);
     // Poll for the new deposit to propagate — even with the same RPC,
     // balanceOf can lag the tx by a block or two and report stale.
     let depositAfter = depositBefore;

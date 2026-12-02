@@ -73,7 +73,7 @@ describe('a send that throws', () => {
 
 describe('a send that never confirms (a replaced transaction is never mined)', () => {
   it('is given up on after its limit, and the nonce decides — here it ran elsewhere', async () => {
-    const out = await submitUntilRun({ submit: () => new Promise<number>(() => {}), judge: () => ({ ok: true }), nonceNow: async () => 8n, opNonce: 7n, sendTimeoutMs: 10 });
+    const out = await submitUntilRun({ submit: () => new Promise<number>(() => {}), judge: () => ({ ok: true }), nonceNow: async () => 8n, opNonce: 7n, sendTimeoutMs: 10, lateReceiptMs: 10 });
     expect(out).toMatchObject({ ran: 'elsewhere', attempts: 1 });
   });
   it('never confirming and never running is said, in bounded time', async () => {
