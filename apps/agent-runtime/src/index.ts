@@ -11182,48 +11182,6 @@ app.post('/mcp/org/sensitive', async (c) => {
   }
 });
 
-// ─── Home community-profile proxy (spec 278 + spec 288 §6) ────────────────
-//
-// The Personal Trust Home (demo-sso-next) reads/writes the member's OWN `vault:impact-profile` record.
-// It has no client-side delegation for the member (owner-own), so this is the through-a2a replacement for
-// the home's former browser → /mcp-bind/mcp direct OAuth call (ADR-0044): the browser POSTs the principal
-// to /a2a/mcp/profile/* (admission-gated like every other /mcp/* data route), and demo-a2a forwards to
-// demo-mcp's service-MAC `/tools/{get,set}_impact_profile` (NOT the gateway-gated /mcp ingress — so it works
-// edge-required). demo-a2a is the trusted service-MAC caller asserting the principal (parity with the open
-// OAuth mint). demo-mcp still fail-closes on the per-person vault-key binding.
-async function forwardMcpServiceMac(
-  env: Env,
-  toolName: 'get_impact_profile' | 'set_impact_profile',
-  toolArgs: Record<string, unknown>,
-  correlationId: string,
-  auditSink: ReturnType<typeof buildAuditSink>,
-): Promise<Response> {
-  const requestBody = JSON.stringify({ args: toolArgs });
-  const macProvider = isAgenticKms(env)
-    ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(env), auditSink })
-    : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: env.A2A_MAC_SECRET ?? '' }, auditSink });
-  const macHeaders = await generateServiceMac({
-    ctx: { audience: MCP_AUDIENCE, service: 'a2a-to-mcp', route: toolName, bodyDigest: bodyDigestHex(requestBody) },
-    provider: macProvider,
-  });
-  const reqInit: RequestInit = {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-A2A-Mac': macHeaders.mac,
-      'X-A2A-Mac-Nonce': macHeaders.nonce,
-      'X-A2A-Mac-Timestamp': macHeaders.timestamp,
-      'X-A2A-Mac-Key-Id': macHeaders.keyId,
-      'X-Correlation-Id': correlationId,
-    },
-    body: requestBody,
-  };
-  const mcpRes = env.MCP
-    ? await env.MCP.fetch(new Request(`https://internal/tools/${toolName}`, reqInit))
-    : await fetch(`${env.MCP_URL}/tools/${toolName}`, reqInit);
-  return new Response(await mcpRes.text(), { status: mcpRes.status, headers: { 'Content-Type': 'application/json' } });
-}
-
 // APP-PROFILE-1 / spec 323 W2 (V-1 remediation): the owner-own `/mcp/profile/{get,set}` routes are DELETED. Owner-own
 // community-profile read/write is now a DELEGATION-authorized, self-gated record on the person's
 // InteractionsDO (`/interactions/<sa>/record.{get,put}`, recordType `impact-profile`), the same

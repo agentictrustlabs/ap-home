@@ -82,7 +82,7 @@ const post = async (tool: string, body: Record<string, unknown>) => {
     headers: { 'content-type': 'application/json', 'X-A2A-Mac': mac.mac, 'X-A2A-Mac-Nonce': mac.nonce, 'X-A2A-Mac-Timestamp': mac.timestamp, 'X-A2A-Mac-Key-Id': mac.keyId },
     body: raw,
   }), env as never);
-  return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
 };
 
 const leafFor = async (sessionKey: Hex, presentsTo: Hex[]) => personSigns(buildSessionDelegation({
@@ -148,5 +148,12 @@ describe.skipIf(!d1Available)('a delegation is never a bearer credential at the 
     const r = await post('list_org_entitlements', { token: await token(admin, honestSessionKey) });
     expect(r.status).toBe(200);
     expect(r.body.ok).toBe(true);
+  });
+});
+
+describe.skipIf(!d1Available)('no vault route takes its principal from the body (audit P1-8)', () => {
+  it.each(['get_impact_profile', 'set_impact_profile'])('/tools/%s does not exist (audit P1-8)', async (tool) => {
+    const r = await post(tool, { args: { principal: victim.address, data: { email: 'x@example.test' } } });
+    expect(r.status).toBe(404);
   });
 });
