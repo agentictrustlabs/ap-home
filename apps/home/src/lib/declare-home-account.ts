@@ -20,7 +20,6 @@ import type { ContractCall } from '@agenticprimitives/agent-account';
 import type { Address } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS } from './chain';
 import { executeCalls, type SignHash } from '../connect-client';
-import { requestReindex } from './reindex';
 
 export const caip10Of = (chainId: number, address: string): string => `eip155:${chainId}:${address.toLowerCase()}`;
 
@@ -90,6 +89,5 @@ export async function declareHomeAccount(
   if (!calls.length) return { ok: true, written };
   const res = await executeCalls(sa, signHash, calls);
   if (!res.ok) return res;
-  requestReindex([sa]);
   return { ...res, written };
 }
