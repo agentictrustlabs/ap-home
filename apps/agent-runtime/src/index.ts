@@ -11066,12 +11066,10 @@ export function forgetBudgetedToken(token: string): void {
   for (const [key, hit] of mintedTokens) if (hit.token === token) mintedTokens.delete(key);
 }
 
-/** CRIT-2 W3 (audit 2026-07-13) — SERVER-SIDE client-mint for the A2aTaskDO seams (orchestrate + FR-3.4
- *  entitlement-VC). There is no browser to sign a DEL-001 self-leaf here, so possession is proven with a
- *  per-call spec-287 `AgenticInvocationProofV1`: mint a token signed by a DO-held KMS session key (the
- *  interactions-session key) + a proof over the EXACT call, forwarded over the MAC /tools path where
- *  demo-mcp verifies it under `requireInvocationProof` (withProof). The bound alternative to
- *  callMcpToolViaDelegation (server-mint, DEMO_ALLOW_SERVER_MINT). Mirrors the native path; no server-mint. */
+/** Server-side mint for a delegation this runtime HOLDS: its delegate is the interactions-session key, so the token
+ *  this key signs is the delegate presenting its own grant (the vault's direct binding form) — plus a per-call
+ *  spec-287 `AgenticInvocationProofV1` over the exact call, verified by demo-mcp under `requireInvocationProof`.
+ *  Any other delegation is refused: a caller that holds a delegation presents its own delegate-signed token. */
 export async function callMcpToolWithProof(args: {
   env: Env;
   toolName: 'get_profile' | 'get_pii' | 'get_org_sensitive' | 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'get_entitled_record' | 'manage_entitlement_group';
@@ -11081,6 +11079,15 @@ export async function callMcpToolWithProof(args: {
   const auditSink = buildAuditSink(args.env);
   const correlationId = crypto.randomUUID();
   const signer = await interactionsSessionAccount(args.env);
+  // Audit CR-3 (spec 448 rule 2): this runtime presents only a delegation whose DELEGATE is its own session key — a
+  // grant the principal issued to this runtime. Signing a token for anyone else's delegation would turn a copy of it
+  // into a credential; the vault refuses such a token too, so this is refused here before anything is signed.
+  if (String(args.delegation.delegate).toLowerCase() !== String(signer.address).toLowerCase()) {
+    return new Response(
+      JSON.stringify({ ok: false, error: 'not_this_runtimes_delegation', detail: "the delegation's delegate is not this runtime's session key; the delegate presents its own token" }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
   const signRaw = signer.sign; // the KMS viem account implements raw-digest sign (kms-viem-account.ts)
   if (!signRaw) throw new Error('interactions-session KMS account lacks raw-digest sign (invocation proof, W3)');
   const principal = args.delegation.delegator as Address;
@@ -11139,17 +11146,7 @@ app.post('/mcp/person/pii', async (c) => {
         correlationId: crypto.randomUUID(),
       });
     }
-    if (!body?.delegation || !body?.requester) {
-      return c.json({ ok: false, error: 'bad_body' }, 400);
-    }
-    // CRIT-2 W6 — server-side client-mint via DO-side invocation proof (no server-mint). The first-party
-    // Act6 demo uses the native invocation-proof path; this {delegation,requester} entry proves possession
-    // server-side over the caller's authenticated session.
-    return await callMcpToolWithProof({
-      env: c.env,
-      toolName: 'get_pii',
-      delegation: body.delegation,
-    });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json(
       { ok: false, error: 'pii_lookup_failed', detail: e instanceof Error ? e.message : String(e) },
@@ -11176,15 +11173,7 @@ app.post('/mcp/org/sensitive', async (c) => {
         correlationId: crypto.randomUUID(),
       });
     }
-    if (!body?.delegation || !body?.requester) {
-      return c.json({ ok: false, error: 'bad_body' }, 400);
-    }
-    // CRIT-2 W6 — server-side client-mint via DO-side invocation proof (no server-mint). See /mcp/person/pii.
-    return await callMcpToolWithProof({
-      env: c.env,
-      toolName: 'get_org_sensitive',
-      delegation: body.delegation,
-    });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json(
       { ok: false, error: 'org_data_failed', detail: e instanceof Error ? e.message : String(e) },
@@ -11244,11 +11233,10 @@ async function forwardMcpServiceMac(
 
 // ─── Generic per-agent vault proxy (spec 247) ─────────────────────────────
 //
-// get/set/list arbitrary JSON in an agent's OWN demo-mcp vault. The caller
-// presents a delegation the OWNER issued (delegator = owner, delegate =
-// requester); callMcpToolViaDelegation verifies it, mints a token with
-// sub = owner, and demo-mcp keys the record by that owner. recordType/data
-// ride in the forwarded tool args.
+// get/set/list arbitrary JSON in an agent's OWN demo-mcp vault. The caller presents a delegation token its
+// DELEGATE signed (directly, or under a principal-signed DEL-001 leaf); demo-mcp verifies the holder binding and
+// keys the record by the delegator. A bare `{delegation, requester}` body is refused (audit CR-3): a copy of a
+// signed delegation is not a credential. recordType/data ride in the forwarded tool args.
 
 app.post('/mcp/vault/get', async (c) => {
   try {
@@ -11271,18 +11259,7 @@ app.post('/mcp/vault/get', async (c) => {
         correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    // CRIT-2 W6a — server-side CLIENT-MINT: prove possession with a DO-side invocation proof (the a2a's
-    // interactions-session KMS key) over the exact call instead of server-mint. Same posture as the
-    // A2aTaskDO seams (W3). The Home's browser vault-client presents {delegation, requester} over its
-    // authenticated CSRF session; the a2a re-verifies the delegation (ERC-1271) + mints token+proof — no
-    // DEMO_ALLOW_SERVER_MINT. (Full delegate-possession would need browser-mint infra in demo-sso-next.)
-    return await callMcpToolWithProof({
-      env: c.env,
-      toolName: 'get_vault_record',
-      delegation: body.delegation,
-      toolArgs: { recordType: body.recordType },
-    });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'vault_get_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11310,13 +11287,7 @@ app.post('/mcp/vault/get-many', async (c) => {
         correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    return await callMcpToolWithProof({
-      env: c.env,
-      toolName: 'get_vault_records',
-      delegation: body.delegation,
-      toolArgs: { recordTypes: body.recordTypes },
-    });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'vault_get_many_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11344,14 +11315,7 @@ app.post('/mcp/vault/set', async (c) => {
         correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    // CRIT-2 W6a — server-side client-mint via DO-side invocation proof (see /mcp/vault/get). No server-mint.
-    return await callMcpToolWithProof({
-      env: c.env,
-      toolName: 'set_vault_record',
-      delegation: body.delegation,
-      toolArgs: { recordType: body.recordType, data: body.data },
-    });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'vault_set_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11375,15 +11339,7 @@ app.post('/mcp/vault/list', async (c) => {
         correlationId: crypto.randomUUID(),
       });
     }
-    if (!body?.delegation || !body?.requester) {
-      return c.json({ ok: false, error: 'bad_body' }, 400);
-    }
-    // CRIT-2 W6a — server-side client-mint via DO-side invocation proof (see /mcp/vault/get). No server-mint.
-    return await callMcpToolWithProof({
-      env: c.env,
-      toolName: 'list_vault_record',
-      delegation: body.delegation,
-    });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'vault_list_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11394,9 +11350,7 @@ app.post('/mcp/vault/list', async (c) => {
 // issue/revoke/list/group: the ORG (or group owner) presents its own authority (a delegation whose
 // DELEGATOR is the org — e.g. the org→person stewardship grant), so demo-mcp recovers principal = the
 // org (the issuer). get: the MEMBER presents THEIR OWN session delegation, so principal = the member
-// (the entitlement actor). Both request shapes of the vault routes are supported: a client-minted
-// `token` (forwarded with the DEL-001 binding enforced) or `{delegation, requester}` (CRIT-2 W6a —
-// server-side client-mint via the DO-side invocation proof; no server-mint).
+// (the entitlement actor). The caller presents a delegate-signed `token`; demo-mcp enforces the holder binding.
 
 app.post('/mcp/entitlement/issue', async (c) => {
   try {
@@ -11422,8 +11376,7 @@ app.post('/mcp/entitlement/issue', async (c) => {
         enforceBinding: true, auditSink: buildAuditSink(c.env), correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    return await callMcpToolWithProof({ env: c.env, toolName: 'issue_org_entitlement', delegation: body.delegation, toolArgs });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'entitlement_issue_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11439,8 +11392,7 @@ app.post('/mcp/entitlement/revoke', async (c) => {
         enforceBinding: true, auditSink: buildAuditSink(c.env), correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    return await callMcpToolWithProof({ env: c.env, toolName: 'revoke_org_entitlement', delegation: body.delegation, toolArgs: { id: body.id } });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'entitlement_revoke_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11455,8 +11407,7 @@ app.post('/mcp/entitlement/list', async (c) => {
         enforceBinding: true, auditSink: buildAuditSink(c.env), correlationId: crypto.randomUUID(),
       });
     }
-    if (!body?.delegation || !body?.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    return await callMcpToolWithProof({ env: c.env, toolName: 'list_org_entitlements', delegation: body.delegation });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'entitlement_list_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11475,8 +11426,7 @@ app.post('/mcp/entitled/get', async (c) => {
         enforceBinding: true, auditSink: buildAuditSink(c.env), correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    return await callMcpToolWithProof({ env: c.env, toolName: 'get_entitled_record', delegation: body.delegation, toolArgs });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'entitled_get_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
@@ -11497,8 +11447,7 @@ app.post('/mcp/entitlement/group', async (c) => {
         enforceBinding: true, auditSink: buildAuditSink(c.env), correlationId: crypto.randomUUID(),
       });
     }
-    if (!body.delegation || !body.requester) return c.json({ ok: false, error: 'bad_body' }, 400);
-    return await callMcpToolWithProof({ env: c.env, toolName: 'manage_entitlement_group', delegation: body.delegation, toolArgs });
+    return c.json({ ok: false, error: 'token_required', detail: 'present a delegation token signed by the delegate; a bare delegation is not a credential' }, 400);
   } catch (e) {
     return c.json({ ok: false, error: 'entitlement_group_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
