@@ -139,13 +139,41 @@ function contentRecordType(uri: string, principal: Address): string {
   // strip the `vault:` prefix — get/set_vault_record take the bare recordType (demo-mcp re-adds it).
   return toVaultRecordResource(ref, principal).replace(/^vault:/, '');
 }
+/** A task's MCP call, naming the principal the A2A gate verified (`ctx.principal`, the root of the admitted grant chain). */
+export type McpCallWithCaller = Parameters<McpClient['callTool']>[0] & { caller?: string };
+
+const A2A_MCP_TOOLS = new Set(['get_profile', 'get_pii', 'get_org_sensitive', 'get_vault_record', 'set_vault_record', 'list_vault_record']);
+
+/**
+ * MCP seam (ADR-0044 / ADR-0041) — the `orchestrate` and content skills compose MCP tools through this, ALWAYS under the
+ * task's delegation and for the VERIFIED caller the handler names (audit CR-3, spec 448 rule 2): the vault-token mint
+ * exercises a grant only for the caller that issued it, so a call that names none is refused here, before anything is
+ * signed. Fail-closed: an unexposed tool, no delegation, no caller, or a tool-level error throws.
+ */
+export function a2aMcpSeam(env: Env, call: typeof callMcpToolWithProof): McpClient {
+  return {
+    callTool: async (input) => {
+      const { tool, toolArgs, delegation, caller } = input as McpCallWithCaller;
+      if (!A2A_MCP_TOOLS.has(tool)) throw new Error(`mcp tool not exposed by this agent: ${tool}`);
+      if (!delegation) throw new Error(`orchestrated MCP call requires a task delegation (tool ${tool})`);
+      if (!caller || !/^0x[0-9a-fA-F]{40}$/.test(caller)) throw new Error(`orchestrated MCP call names no verified caller (tool ${tool})`);
+      const wire = { ...delegation, salt: delegation.salt.toString() } as unknown as IncomingDelegation;
+      // `caller` is the verified-caller argument of `callMcpToolWithProof` (audit CR-3, the vault area's change).
+      const resp = await call({ env, toolName: tool as Parameters<typeof callMcpToolWithProof>[0]['toolName'], delegation: wire, toolArgs, caller: caller as Address } as Parameters<typeof callMcpToolWithProof>[0]);
+      const j = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!resp.ok || (j && j.ok === false)) throw new Error(`mcp ${tool} failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
+      return j;
+    },
+  };
+}
+
 function makeContentSkills(): SkillHandler[] {
   return [
     {
       skill: A2A_CONTENT_INTENTS.accessRequest,
       handle: async (ctx) => {
         const uri = (ctx.input as { resource?: string } | null)?.resource ?? '';
-        const record = await ctx.mcp.callTool({ tool: 'get_vault_record', toolArgs: { recordType: contentRecordType(uri, ctx.principal) }, delegation: ctx.delegation });
+        const record = await ctx.mcp.callTool({ tool: 'get_vault_record', toolArgs: { recordType: contentRecordType(uri, ctx.principal) }, delegation: ctx.delegation, caller: ctx.principal } as McpCallWithCaller);
         return { state: 'completed', artifactIds: [await ctx.emitArtifact({ artifactKind: 'content.record', body: record })] };
       },
     },
@@ -153,7 +181,7 @@ function makeContentSkills(): SkillHandler[] {
       skill: A2A_CONTENT_INTENTS.skillPublishRequest,
       handle: async (ctx) => {
         const input = (ctx.input as { resource?: string; release?: unknown } | null) ?? {};
-        await ctx.mcp.callTool({ tool: 'set_vault_record', toolArgs: { recordType: contentRecordType(input.resource ?? '', ctx.principal), record: input.release ?? null }, delegation: ctx.delegation });
+        await ctx.mcp.callTool({ tool: 'set_vault_record', toolArgs: { recordType: contentRecordType(input.resource ?? '', ctx.principal), record: input.release ?? null }, delegation: ctx.delegation, caller: ctx.principal } as McpCallWithCaller);
         return { state: 'completed', artifactIds: [await ctx.emitArtifact({ artifactKind: 'skill.release', body: input.release ?? null })] };
       },
     },
@@ -371,7 +399,7 @@ function makeOrchestrateSkill(env: Env, agentSA: Address): SkillHandler {
         goal,
         principal: ctx.principal,
         // The invoker IS the authority boundary: every composed MCP call rides the TASK's delegation.
-        invoke: async (toolId, toolArgs) => ctx.mcp.callTool({ tool: toolId, toolArgs, delegation: ctx.delegation }),
+        invoke: async (toolId, toolArgs) => ctx.mcp.callTool({ tool: toolId, toolArgs, delegation: ctx.delegation, caller: ctx.principal } as McpCallWithCaller),
       });
 
       // skill-provenance/v1 — tag the artifact with the verifiable SKILL.md that
@@ -687,29 +715,17 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     //    own namespace. No DO signing key needed — the delegation is pre-signed (SR-8).
     //  • without one → the agent's private DO-storage store (its own artifacts), keyed by owner.
     const env = this.env;
-    const toWire = (d: Delegation): IncomingDelegation => ({ ...d, salt: d.salt.toString() } as unknown as IncomingDelegation);
     const vault: VaultClient = {
       write: async ({ owner, recordType, data, delegation }) => {
-        if (delegation) {
-          const resp = await callMcpToolWithProof({ env, toolName: 'set_vault_record', delegation: toWire(delegation), toolArgs: { recordType, data } });
-          if (!resp.ok) throw new Error(`a2a vault write via delegation failed (HTTP ${resp.status})`);
-          return { owner, recordType };
-        }
+        // No delegated write here (audit CR-3, spec 448 rule 2): this port carries no verified caller, and nothing calls it
+        // with a delegation (the a2a package writes the agent's own message bodies). A delegated vault write is a handler's
+        // `ctx.mcp.callTool`, which names the gate-verified principal.
+        if (delegation) throw new Error('a2a vault write via a delegation is not offered — use the task\'s MCP seam, which names its verified caller');
         await this.state.storage.put(`vault:${owner.toLowerCase()}:${recordType}`, data);
         return { owner, recordType };
       },
       read: async (ref, opts) => {
-        if (opts?.delegation) {
-          const resp = await callMcpToolWithProof({ env, toolName: 'get_vault_record', delegation: toWire(opts.delegation), toolArgs: { recordType: ref.recordType } });
-          const j = (await resp.json().catch(() => null)) as { ok?: boolean; data?: unknown; error?: unknown } | null;
-          // ADR-0013 — a soft failure (non-2xx from a rate-limited verify/decrypt, or `{ok:false}`) MUST throw,
-          // never masquerade as an empty record (the "saw it, then it went away" bug). `null` is an answer only
-          // for a genuine absent record (`data===null`); mirrors the `mcp` seam below + interactions-do read.
-          if (!resp.ok || (j && j.ok === false)) {
-            throw new Error(`a2a vault read via delegation failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
-          }
-          return j?.data ?? null;
-        }
+        if (opts?.delegation) throw new Error('a2a vault read via a delegation is not offered — use the task\'s MCP seam, which names its verified caller');
         return (await this.state.storage.get(`vault:${ref.owner.toLowerCase()}:${ref.recordType}`)) ?? null;
       },
     };
@@ -735,25 +751,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     // the task's delegation (passed by the handler, symmetric with the vault seam). The delegation is the
     // authority; the planner only chose WHICH tool. Fail-closed: a tool call without a delegation, an
     // unauthorized grant, or a tool-level error throws → the loop observes the failure.
-    const ALLOWED_MCP_TOOLS = new Set(['get_profile', 'get_pii', 'get_org_sensitive', 'get_vault_record', 'set_vault_record', 'list_vault_record']);
-    type DelegatedToolName = Parameters<typeof callMcpToolWithProof>[0]['toolName'];
-    const mcp: McpClient = {
-      callTool: async ({ tool, toolArgs, delegation }) => {
-        if (!ALLOWED_MCP_TOOLS.has(tool)) throw new Error(`mcp tool not exposed by this agent: ${tool}`);
-        if (!delegation) throw new Error(`orchestrated MCP call requires a task delegation (tool ${tool})`);
-        const resp = await callMcpToolWithProof({
-          env,
-          toolName: tool as DelegatedToolName,
-          delegation: toWire(delegation),
-          toolArgs,
-        });
-        const j = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
-        if (!resp.ok || (j && j.ok === false)) {
-          throw new Error(`mcp ${tool} failed (HTTP ${resp.status})${j?.error ? `: ${String(j.error)}` : ''}`);
-        }
-        return j;
-      },
-    };
+    const mcp: McpClient = a2aMcpSeam(env, callMcpToolWithProof);
 
     this.agent = createA2aAgent({
       agentSA, chainId, delegationManager: dm,
