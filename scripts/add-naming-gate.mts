@@ -5,6 +5,7 @@
  */
 import { createPublicClient, http, parseAbi, encodeFunctionData, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { keySession } from './lib/home-session.mts';
 import { readFileSync, existsSync } from 'node:fs';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
@@ -73,9 +74,12 @@ const post = async (path: string, body: unknown) => {
   return result;
 };
 const callData = buildExecuteBatchCallData(todo.map(({ address }) => ({ to: address, value: 0n, data: encodeFunctionData({ abi, functionName: 'setGate', args: [gate!, true] }) })));
-const built = await post('/account/build-call-userop', { sender: governor, callData });
+// the runtime wants a Home session of someone who may act for naming.svc: the clerk key custodies it, so SIWE as that key
+process.env.CHAIN_ID ??= String(town.chain.id);
+const session = await keySession(home, 'naming.svc', clerk);
+const built = await post('/account/build-call-userop', { sender: governor, callData, session });
 const signature = await clerk.signMessage({ message: { raw: built.userOpHash as Hex } });
-const submitted = await post('/account/submit-call-userop', { userOp: { ...built.userOp, signature } });
+const submitted = await post('/account/submit-call-userop', { userOp: { ...built.userOp, signature }, session });
 if (!submitted.transactionHash) throw new Error('the town relayer returned no transaction hash');
 console.log(`setGate transaction: ${submitted.transactionHash}`);
 for (let i = 0; i < 15; i++) {

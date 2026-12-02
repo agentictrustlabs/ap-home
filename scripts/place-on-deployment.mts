@@ -67,10 +67,10 @@ for (const name of names) {
   let txHash: string | undefined; let lastErr = '';
   for (let i = 0; i < 4 && !txHash; i++) {
     if (i) await new Promise((r) => setTimeout(r, 2500));
-    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: sa, callData }) }));
+    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: sa, callData, session: si.homeSession }) }));
     if (!b.ok || !b.userOpHash) { lastErr = `${b.error ?? ''} ${b.detail ?? JSON.stringify(b).slice(0, 200)}`; continue; }
     const signature = await sign(b.userOpHash as Hex);
-    const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature } }) }));
+    const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature }, session: si.homeSession }) }));
     if (s.ok) txHash = s.transactionHash; else lastErr = `${s.error ?? ''} ${s.detail ?? JSON.stringify(s).slice(0, 200)}`;
   }
   if (!txHash) { console.log(`  ✗ the record write did not go through: ${lastErr}`); continue; }

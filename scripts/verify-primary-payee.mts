@@ -40,10 +40,10 @@ const nathan = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POS
 /** Run one call as Alice's SA, signed by her credential. */
 async function asAlice(to: Address, data: Hex): Promise<string> {
   const callData = encodeFunctionData({ abi: EXECUTE, functionName: 'execute', args: [to, 0n, data] });
-  const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: ALICE, callData }) })) as { ok?: boolean; userOpHash?: Hex; userOp?: Record<string, unknown>; error?: string };
+  const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: ALICE, callData, session: alice.homeSession }) })) as { ok?: boolean; userOpHash?: Hex; userOp?: Record<string, unknown>; error?: string };
   if (!b.ok || !b.userOpHash) throw new Error(`build: ${b.error ?? '?'}`);
   const sig = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${alice.homeSession}` }, body: JSON.stringify({ digest: b.userOpHash }) })) as { signature?: Hex };
-  const out = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: sig.signature } }) })) as { ok?: boolean; transactionHash?: string; error?: string; detail?: string };
+  const out = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: sig.signature }, session: alice.homeSession }) })) as { ok?: boolean; transactionHash?: string; error?: string; detail?: string };
   if (!out.ok) throw new Error(`submit: ${out.error ?? ''} ${out.detail ?? ''}`);
   return out.transactionHash ?? '';
 }

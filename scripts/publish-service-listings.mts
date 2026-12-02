@@ -35,9 +35,9 @@ const pc = createPublicClient({ transport: http('https://a2a.faithnet.io/rpc') }
 const execute = async (calls: Array<{chainId: number; to: Address; value: string; data: Hex}>) => {
  if (calls.some(x => x.chainId !== 34348)) throw Error('Unexpected publication chain');
  const callData = buildExecuteBatchCallData(calls.map(x => ({ to: x.to, value: BigInt(x.value), data: x.data })));
- const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: agent, callData }) }));
+ const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: agent, callData, session: si.homeSession }) }));
  if (!b.ok || !b.userOpHash) throw Error(`Build refused: ${b.error ?? b.detail}`);
- const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: await sign(b.userOpHash) } }) }));
+ const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: await sign(b.userOpHash) }, session: si.homeSession }) }));
  if (!s.ok || !s.transactionHash) throw Error(`Publication refused: ${s.error ?? s.detail}`);
  const receipt = await pc.waitForTransactionReceipt({ hash: s.transactionHash });
  if (receipt.status !== 'success') throw Error('Publication transaction reverted');

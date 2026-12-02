@@ -212,10 +212,10 @@ console.log('\n── N1.b: the custodian revokes the wire; the next request is 
 const EXECUTE = [{ type: 'function', name: 'execute', stateMutability: 'nonpayable', inputs: [{ type: 'address' }, { type: 'uint256' }, { type: 'bytes' }], outputs: [] }] as const;
 const revoke = buildRevokeDelegationCall(wireDelegation, DM);
 const callData = encodeFunctionData({ abi: EXECUTE, functionName: 'execute', args: [revoke.to, 0n, revoke.data] });
-const built = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: SVC, callData }) })) as { ok?: boolean; userOpHash?: Hex; userOp?: Record<string, unknown>; error?: string; detail?: string };
+const built = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: SVC, callData, session: token }) })) as { ok?: boolean; userOpHash?: Hex; userOp?: Record<string, unknown>; error?: string; detail?: string };
 if (!built.ok || !built.userOpHash) throw new Error(`build-call-userop: ${built.error ?? ''} ${built.detail ?? ''}`);
 const opSig = await custodianSign(built.userOpHash);
-const submitted = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...built.userOp, signature: opSig } }) })) as { ok?: boolean; transactionHash?: string; status?: string; error?: string; detail?: string };
+const submitted = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...built.userOp, signature: opSig }, session: token }) })) as { ok?: boolean; transactionHash?: string; status?: string; error?: string; detail?: string };
 console.log(`  revokeDelegationByOwner from ${SVC.slice(0, 10)}… → ${submitted.ok ? `✓ ${submitted.transactionHash} (${submitted.status})` : `✗ ${submitted.error ?? ''} ${submitted.detail ?? ''}`}`);
 if (!submitted.ok) throw new Error('the revocation did not land');
 const afterRaw = body('what can you tell me');

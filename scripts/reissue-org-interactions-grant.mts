@@ -39,9 +39,12 @@ if (a.ok !== true) throw new Error(`authorize build: ${JSON.stringify(a).slice(0
 const b = await post('/harness/authorize', { session: steward.bearer, delegator: org, userOp: a.userOp, signature: await steward.signDigest(a.userOpHash) });
 if (b.ok !== true) throw new Error(`authorize submit: ${JSON.stringify(b).slice(0, 300)}`);
 console.log(`approved on chain: grant ${ix.digest.slice(0, 14)}… + ${leaves.length} leaf rung${leaves.length === 1 ? '' : 's'}`);
+// the runtime wants a Home session of someone who may act for the org: the steward's (custody counts), plus her stewardship wire
+const related = (await j(await fetch(`${HOME}/connect/related-orgs?surface=any`, { headers: { authorization: `Bearer ${steward.bearer}` } }))) as { orgs?: Array<{ orgAgent: string; stewardshipDelegation?: unknown }> };
+const stewardship = (related.orgs ?? []).find((o) => o.orgAgent.toLowerCase() === org)?.stewardshipDelegation;
 let g: Record<string, unknown> = {};
 for (let i = 0; i < 8; i++) {
-  g = await post(`/interactions/${org}/grant`, { delegation: toWire(ix.delegation), sessionLeaves: leaves.map((l) => toWire(l.delegation)) });
+  g = await post(`/interactions/${org}/grant`, { delegation: toWire(ix.delegation), sessionLeaves: leaves.map((l) => toWire(l.delegation)), session: steward.bearer, ...(stewardship ? { stewardship } : {}) });
   if (g.ok === true) break;
   console.log(`  grant attempt ${i + 1}: ${JSON.stringify(g).slice(0, 140)}`);
   await new Promise((r) => setTimeout(r, 4000));

@@ -55,7 +55,7 @@ for (const handle of HANDLES) {
     const res = await j(await fetch(`${HOME}/a2a/interactions/${principal}/grant`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token ?? '' },
-      body: JSON.stringify({ delegation: grant, ...(sessionLeaf ? { sessionLeaf } : {}) }),
+      body: JSON.stringify({ delegation: grant, ...(sessionLeaf ? { sessionLeaf } : {}), session: token }),
     }));
     const status = await j(await fetch(`${HOME}/a2a/interactions/${principal}/status`, {
       method: 'POST', headers: { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token ?? '' },

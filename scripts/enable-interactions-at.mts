@@ -32,7 +32,7 @@ const { grant, sessionLeaf } = await buildInteractionsGrantForScript(principal, 
 const csrfRes = await fetch(`${A2A}/auth/csrf`, { headers: { origin: HOME } });
 const csrf = (await j(csrfRes)) as { token?: string };
 const H = { 'content-type': 'application/json', origin: HOME, cookie: (csrfRes.headers.get('set-cookie') ?? '').split(';')[0], 'x-csrf-token': csrf.token ?? '' };
-const res = await j(await fetch(`${A2A}/interactions/${principal}/grant`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: grant, ...(sessionLeaf ? { sessionLeaf } : {}) }) }));
+const res = await j(await fetch(`${A2A}/interactions/${principal}/grant`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: grant, ...(sessionLeaf ? { sessionLeaf } : {}), session: si.homeSession }) }));
 const status = await j(await fetch(`${A2A}/interactions/${principal}/status`, { method: 'POST', headers: H, body: JSON.stringify({ session: si.homeSession }) }));
 console.log(`${orgName ?? handle} ${principal} at ${A2A}: grant=${JSON.stringify(res).slice(0, 160)} current=${status.current ?? JSON.stringify(status).slice(0, 120)}`);
 if (res.ok !== true) process.exit(1);
@@ -43,7 +43,7 @@ if (res.ok !== true) process.exit(1);
 const DELIVERY_SA = (process.env.DELIVERY_SA ?? process.env.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA ?? '') as `0x${string}`;
 if (!/^0x[0-9a-fA-F]{40}$/.test(DELIVERY_SA)) throw new Error('DELIVERY_SA (or NEXT_PUBLIC_INTERACTIONS_SERVICE_SA) required for the delivery plane');
 const dd = await issueInboxDeliveryDelegation(principal as `0x${string}`, DELIVERY_SA, MCP_SERVER_ID, sign as never);
-const dres = await j(await fetch(`${A2A}/interactions/${principal}/grant.delivery.put`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: toWire(dd) }) }));
+const dres = await j(await fetch(`${A2A}/interactions/${principal}/grant.delivery.put`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: toWire(dd), session: si.homeSession }) }));
 const after = await j(await fetch(`${A2A}/interactions/${principal}/status`));
 console.log(`  delivery plane: ${JSON.stringify(dres).slice(0, 160)} deliveryGranted=${after.deliveryGranted}`);
 if (after.deliveryGranted !== true) process.exit(1);

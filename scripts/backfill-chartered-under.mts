@@ -68,12 +68,12 @@ const H = { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-to
 async function executeAs(sender: Address, to: Address, data: Hex, token: string): Promise<string> {
   const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [to, 0n, data] });
   for (let attempt = 0; attempt < 4; attempt++) {
-    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender, callData }) })) as
+    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender, callData, session: token }) })) as
       { ok?: boolean; userOpHash?: Hex; userOp?: Record<string, unknown>; error?: string; detail?: string };
     if (!b.ok || !b.userOpHash || !b.userOp) { if (attempt === 3) throw new Error(`build: ${b.error ?? ''} ${b.detail ?? ''}`); continue; }
     const sig = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ digest: b.userOpHash }) })) as { signature?: Hex; error?: string };
     if (!sig.signature) throw new Error(`persona-sign refused: ${sig.error ?? 'no signature'}`);
-    const out = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: sig.signature } }) })) as
+    const out = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: sig.signature }, session: token }) })) as
       { ok?: boolean; transactionHash?: string; error?: string; detail?: string };
     if (out.ok) return out.transactionHash ?? '(no tx hash)';
     // A nonce collision is the one worth retrying: two ops from the same sender race on the EntryPoint.

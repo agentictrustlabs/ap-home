@@ -1,7 +1,7 @@
 // Spec 448 §D — the demo settings are part of the estate declaration. Run: pnpm exec tsx --test scripts/estate-demo-settings.test.mts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEMO_SETTINGS, demoSettingFindings, deriveHomeVars, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
+import { DEMO_SETTINGS, demoSettingFindings, deployedHomeSettingFindings, deriveHomeVars, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
 import { buildDeclaration } from './estate-oneclick/declaration.mts';
 
 const base: EstateDeclaration = { id: 'x', homeHost: 'www.x.test', zone: 'x.test', town: 'faithchain' };
@@ -38,4 +38,16 @@ test('an undeclared stage or a value that is not exactly "true"/"false" is a fin
   assert.ok(demoSettingFindings(base).some((f) => f.what === 'stage'));
   const f = demoSettingFindings({ ...base, stage: 'development', homeSettings: { DEMO_PERSONAS_ENABLED: ' true ', DEMO_PERSONA_SYSTEM_SIGNING: 'TRUE' } });
   assert.deepEqual(f.map((x) => x.what).sort(), ['homeSettings.DEMO_PERSONAS_ENABLED', 'homeSettings.DEMO_PERSONA_SYSTEM_SIGNING']);
+});
+
+test('a deployed Home is compared with the declaration, and each drift names the command that writes it (HOME-integration item 6)', () => {
+  const d = { ...base, id: 'faithnet', stage: 'development' as const, homeSettings: { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' } };
+  assert.deepEqual(deployedHomeSettingFindings(d, { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' }, 'https://h'), []);
+  const off = deployedHomeSettingFindings(d, { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'true' }, 'https://h');
+  assert.equal(off.length, 1);
+  assert.equal(off[0].what, 'deployed DEMO_PERSONAS_ENABLED');
+  assert.match(off[0].detail, /npx tsx scripts\/estate-oneclick\/demo-people\.mts --estate faithnet --redeploy/);
+  const silent = deployedHomeSettingFindings(d, undefined, 'https://h');
+  assert.equal(silent.length, 1);
+  assert.match(silent[0].detail, /reports no demo settings/);
 });

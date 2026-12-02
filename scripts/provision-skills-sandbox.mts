@@ -4,9 +4,12 @@
 //
 //   SVC_KEY_FILE=<{address,privateKey}> SERVICE_SA=0x… BASE_SEPOLIA_RPC=… \
 //     pnpm exec tsx scripts/provision-skills-sandbox.mts create-org
+// The runtime wants a Home session on every sponsored call and grant: also set HOME_URL (the Home) and SERVICE_NAME (the
+// skills service agent's registered name — its custodian key is SVC_KEY_FILE) and CHAIN_ID; the session is SIWE as that key.
 import { readFileSync } from 'node:fs';
 import { createPublicClient, http, encodeFunctionData, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { keySession } from './lib/home-session.mts';
 import { baseSepolia } from 'viem/chains';
 import { buildApproveHashCall, readApprovalScheme, contractsGenerationOf } from '@agenticprimitives/agent-account';
 import { buildApprovedSiteDelegation, buildApprovedInteractionsDelegation, buildApprovedSessionDelegation, buildVaultKeyAuthorization, APPROVED_HASH_SENTINEL, toWire } from '../apps/home/src/lib/delegation';
@@ -39,7 +42,15 @@ async function csrf() {
   if (!m || !(body.token ?? body.csrf)) throw new Error('csrf failed');
   return { token: (body.token ?? body.csrf)!, cookie: `agentic-csrf=${m[1]}` };
 }
+let homeSession = '';
+async function sessionOnce(): Promise<string> {
+  if (homeSession) return homeSession;
+  const home = (process.env.HOME_URL ?? '').replace(/\/$/, ''); const name = process.env.SERVICE_NAME ?? '';
+  if (!home || !name) throw new Error('HOME_URL and SERVICE_NAME (the skills service agent\'s name, custodied by SVC_KEY_FILE) are required: the runtime asks for a Home session on every call');
+  return (homeSession = await keySession(home, name, account));
+}
 async function post(path: string, body: unknown, s: { token: string; cookie: string }) {
+  body = { ...(body as object), session: await sessionOnce() };
   const res = await fetch(`${DEMO_A2A_URL}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: DEMO_ORIGIN, 'X-CSRF-Token': s.token, Cookie: s.cookie },

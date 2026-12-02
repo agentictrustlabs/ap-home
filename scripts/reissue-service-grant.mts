@@ -52,7 +52,7 @@ const csrfRes = await fetch(`${HOME}/a2a/auth/csrf`, { headers: { origin: HOME }
 const csrf = (await j(csrfRes)) as { token?: string };
 const H = { 'content-type': 'application/json', origin: HOME, cookie: (csrfRes.headers.get('set-cookie') ?? '').split(';')[0], 'x-csrf-token': csrf.token ?? '' };
 const before = await j(await fetch(`${HOME}/a2a/interactions/${who.address}/status`, { method: 'POST', headers: H, body: JSON.stringify({ session: token }) }));
-const res = await j(await fetch(`${HOME}/a2a/interactions/${who.address}/grant`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: grant, ...(sessionLeaf ? { sessionLeaf } : {}) }) }));
+const res = await j(await fetch(`${HOME}/a2a/interactions/${who.address}/grant`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: grant, ...(sessionLeaf ? { sessionLeaf } : {}), session: token }) }));
 const after = await j(await fetch(`${HOME}/a2a/interactions/${who.address}/status`, { method: 'POST', headers: H, body: JSON.stringify({ session: token }) }));
 console.log(`${who.label} by ${by}: before current=${before.current} → grant=${JSON.stringify(res).slice(0, 120)} → after current=${after.current}`);
 if (!res.ok) process.exit(1);

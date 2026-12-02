@@ -67,10 +67,10 @@ for (const handle of HANDLES) {
     let ok = false; let lastErr = '';
     for (let i = 0; i < 4 && !ok; i++) {
       if (i) await new Promise((r) => setTimeout(r, 2500));
-      const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: sa, callData }) }));
+      const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender: sa, callData, session: token }) }));
       if (!b.ok || !b.userOpHash) { lastErr = `${b.error ?? ''} ${b.detail ?? ''}`; continue; }
       const signature = await sign(b.userOpHash as Hex);
-      const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature } }) }));
+      const s = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature }, session: token }) }));
       if (s.ok) { ok = true; txHash = s.transactionHash; } else lastErr = `${s.error ?? ''} ${s.detail ?? ''}`;
     }
     if (!ok) throw new Error(`the record write did not go through: ${lastErr}`);

@@ -24,8 +24,10 @@ import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
 import { issueInteractionsDelegation, toWire } from '../apps/home/src/lib/delegation.js';
 import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery.js';
+import { personaSession } from './lib/home-session.mts';
 import { decodeVaultRecordScopeTerms, VAULT_RECORD_SCOPE_ENFORCER } from '@agenticprimitives/delegation';
 
+const HOME = (process.env.HOME_URL ?? 'https://www.faithnet.me').replace(/\/$/, '');
 const A2A = process.env.A2A_BASE ?? 'https://demo-a2a-production.richardpedersen3.workers.dev';
 const INTERACTIONS_SERVICE_SA = (process.env.INTERACTIONS_SERVICE_SA
   ?? '0x39508624387fed3b9d6dd15ba86d3ace8a3f0a6a') as Address;
@@ -92,7 +94,8 @@ async function main() {
     const res = await fetch(`${A2A}/interactions/${t.sa.toLowerCase()}/grant`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ delegation: toWire(delegation) }),
+      // the runtime wants a Home session of someone who may act for the org: the custodian persona, signed in AS the org it custodies
+      body: JSON.stringify({ delegation: toWire(delegation), session: await personaSession(HOME, custodianHandle, t.sa) }),
     });
     const out = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || out.ok !== true) { console.log(`   ✗ ${out.error ?? `HTTP ${res.status}`}\n`); failed++; continue; }

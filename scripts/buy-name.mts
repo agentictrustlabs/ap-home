@@ -87,11 +87,11 @@ const executeAs = async (sender: Address, calls: Array<{ to: Address; value: big
   let last = 'execute failed';
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 2500));
-    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender, callData }) }));
+    const b = await j(await fetch(`${HOME}/a2a/account/build-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ sender, callData, session: who.homeSession }) }));
     if (b?.ok !== true || !b.userOpHash || !b.userOp) { last = [b?.error, b?.detail].filter(Boolean).join(' — ') || `build failed (${b?._status ?? '?'})`; continue; }
     const s = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${who.homeSession}` }, body: JSON.stringify({ digest: b.userOpHash }) }));
     if (!s?.signature) fail(`persona-sign refused the ${what} op: ${JSON.stringify(s).slice(0, 200)}`);
-    const out = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: s.signature } }) }));
+    const out = await j(await fetch(`${HOME}/a2a/account/submit-call-userop`, { method: 'POST', headers: H, body: JSON.stringify({ userOp: { ...b.userOp, signature: s.signature }, session: who.homeSession }) }));
     if (out?.ok === true) { console.log(`  ${what} → tx ${String(out.transactionHash).slice(0, 18)}…`); return out.transactionHash as Hex; }
     last = [out?.error, out?.detail].filter(Boolean).join(' — ') || `submit failed (${out?._status ?? '?'})`;
   }

@@ -79,7 +79,7 @@ for(const handle of ((process.argv.includes('--sources-only')||process.argv.incl
   if(process.argv.includes('--sources-only'))continue;
   const {grant,sessionLeaf}=await buildInteractionsGrantForScript(owner,sign,async path=>json(await fetch(home+'/a2a'+path)));
   const cr=await fetch(home+'/a2a/auth/csrf',{headers:{origin:home}}),csrf=await json(cr);
-  await json(await fetch(home+`/a2a/interactions/${owner}/grant`,{method:'POST',headers:{'content-type':'application/json',origin:home,cookie:(cr.headers.get('set-cookie')??'').split(';')[0]??'','x-csrf-token':csrf.token??''},body:JSON.stringify({delegation:grant,sessionLeaf})}));
+  await json(await fetch(home+`/a2a/interactions/${owner}/grant`,{method:'POST',headers:{'content-type':'application/json',origin:home,cookie:(cr.headers.get('set-cookie')??'').split(';')[0]??'','x-csrf-token':csrf.token??''},body:JSON.stringify({delegation:grant,sessionLeaf,session:login.homeSession})}));
   console.log(JSON.stringify({handle,owner,skill:role==='org'?'church.context.prepare':'faith.context.prepare',installed:true}));
  }
  if(process.argv.includes('--install-only'))continue;

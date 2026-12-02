@@ -77,6 +77,19 @@ export const demoSettingFindings = (d: EstateDeclaration): { what: string; detai
   return out;
 };
 
+/** The exact command that writes an estate's declared demo settings to its Home and redeploys it (spec 448 §D). */
+export const demoSettingsWriteCommand = (d: Pick<EstateDeclaration, 'id'>): string => `npx tsx scripts/estate-oneclick/demo-people.mts --estate ${d.id} --redeploy`;
+
+/** What differs between the settings a DEPLOYED Home reports (`GET /connect/demo-personas` → `settings`) and what the
+ *  estate declares (`deriveHomeVars`) — each with the command that writes the declared value. A Home that reports no
+ *  settings predates the report and is itself a finding: the declaration cannot be checked against it. */
+export const deployedHomeSettingFindings = (d: EstateDeclaration, reported: Record<string, string> | undefined, home: string): { what: string; detail: string }[] => {
+  const fix = `write them: ${demoSettingsWriteCommand(d)}`;
+  if (!reported) return [{ what: 'deployed Home settings', detail: `${home} reports no demo settings (a Home deployed before it reported them, or unreachable) — deploy the current Home, then ${fix}` }];
+  const want = deriveHomeVars(d);
+  return DEMO_SETTINGS.filter((k) => reported[k] !== want[k]).map((k) => ({ what: `deployed ${k}`, detail: `${home} runs ${reported[k] ?? '<unset>'} · the estate declares ${want[k]} — ${fix}` }));
+};
+
 export const ESTATES_DIR = 'estates';
 
 /**

@@ -29,7 +29,9 @@ import {
   toWire,
 } from '../apps/home/src/lib/delegation.js';
 import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery.js';
+import { personaSession } from './lib/home-session.mts';
 
+const HOME = (process.env.HOME_URL ?? 'https://www.faithnet.me').replace(/\/$/, '');
 const A2A = process.env.A2A_BASE ?? 'https://demo-a2a-production.richardpedersen3.workers.dev';
 const INTERACTIONS_SERVICE_SA = (process.env.INTERACTIONS_SERVICE_SA
   ?? '0x39508624387fed3b9d6dd15ba86d3ace8a3f0a6a') as Address;
@@ -68,11 +70,13 @@ const status = async () =>
     deliveryGranted?: boolean;
   };
 
+// The runtime asks for the Home session of someone who may act for the org: the custodian persona, signed in AS the org it custodies.
+let SESSION = '';
 const post = async (op: string, body: unknown): Promise<void> => {
   const res = await fetch(`${A2A}/interactions/${orgSA.toLowerCase()}/${op}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...(body as object), session: SESSION || (SESSION = await personaSession(HOME, CUSTODIAN, orgSA)) }),
   });
   const out = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
   if (!res.ok || out.ok !== true) throw new Error(`${op}: ${out.error ?? `HTTP ${res.status}`}`);

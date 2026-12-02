@@ -11,16 +11,19 @@
 //   pnpm check:estate-shape                 # vars + secrets, both estates
 //   pnpm check:estate-shape -- --no-secrets # vars only (no wrangler auth needed)
 //   pnpm check:estate-shape -- --kms        # also read the callers off the CVM (needs az)
+//   pnpm check:estate-shape -- <id> --home https://www.example.me   # also compare THAT deployed Home's demo settings
 import { execFileSync } from 'node:child_process';
 import {
   FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
   deploymentRecord, deriveVars, isTownBaseline, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
+  deployedHomeSettingFindings,
 } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
 const WANT_SECRETS = !argv.includes('--no-secrets');
 const WANT_KMS = argv.includes('--kms');
-const only = argv.find((a) => !a.startsWith('--'));
+const HOME_URL = ((i) => (i >= 0 ? argv[i + 1] : undefined))(argv.indexOf('--home'));
+const only = argv.find((a, i) => !a.startsWith('--') && argv[i - 1] !== '--home');
 
 type Finding = { estate: string; kind: string; what: string; detail: string };
 const findings: Finding[] = [];
@@ -57,6 +60,14 @@ for (const d of decls) {
   // The demo settings are the declaration's own (spec 448 §D): read before anything deployed, so an estate that is
   // not deployed yet still fails for declaring demo people on production.
   for (const f of demoSettingFindings(d)) add(d.id, 'demo-settings', f.what, f.detail);
+  // A declaration is not a deployment: with --home, the deployed Home's own report of the two settings is compared too.
+  if (HOME_URL) {
+    if (decls.length !== 1) { console.error('--home compares ONE estate: name it (pnpm check:estate-shape -- <id> --home <url>)'); process.exit(2); }
+    const r = await fetch(`${HOME_URL.replace(/\/$/, '')}/connect/demo-personas`).catch((e: unknown) => ({ ok: false, status: 0, json: async () => ({ error: String(e) }) }) as unknown as Response);
+    const body = (await r.json().catch(() => ({}))) as { settings?: Record<string, string> };
+    for (const f of deployedHomeSettingFindings(d, body.settings, HOME_URL)) add(d.id, 'demo-settings', f.what, f.detail);
+    if (body.settings) console.log(`✓ ${d.id}: deployed Home ${HOME_URL} reports ${JSON.stringify(body.settings)}`);
+  }
   const runtime = wranglerVars(RUNTIME_TOML, d.id);
   const vault = wranglerVars(VAULT_TOML, d.id);
   if (!Object.keys(runtime).length) { add(d.id, 'not-deployed', `[env.${d.id}.vars]`, `absent from ${RUNTIME_TOML}`); continue; }

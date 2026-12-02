@@ -81,9 +81,16 @@ export const onRequestOptions = async (): Promise<Response> => new Response(null
 /** The roster an app renders on its "step in as a demo user" screen, plus what an app needs to run
  *  ceremonies FOR these people: `custodian` is the on-chain custodian EOA (public — a gasless deploy
  *  names it in `custodians: [...]`), `custodies` is the seed's list of orgs they hold. Never keys. */
+/** The two estate settings this Home runs with, as `check:estate-shape --home <url>` compares them with the estate's
+ *  declaration (spec 448 §D): each exactly "true" or reported "false". Booleans only — no key, no persona. */
+export const demoSettingsOf = (env: FnContext['env']): { DEMO_PERSONAS_ENABLED: 'true' | 'false'; DEMO_PERSONA_SYSTEM_SIGNING: 'true' | 'false' } => ({
+  DEMO_PERSONAS_ENABLED: demoPersonasEnabled(env) ? 'true' : 'false',
+  DEMO_PERSONA_SYSTEM_SIGNING: env.DEMO_PERSONA_SYSTEM_SIGNING === 'true' ? 'true' : 'false',
+});
 export const onRequestGet = async ({ env }: FnContext): Promise<Response> =>
-  !demoPersonasEnabled(env) ? json({ error: 'demo personas are not enabled on this Home' }, 404) : json({
+  !demoPersonasEnabled(env) ? json({ error: 'demo personas are not enabled on this Home', settings: demoSettingsOf(env) }, 404) : json({
     ok: true,
+    settings: demoSettingsOf(env),
     personas: listDemoPersonas(env).map((p) => ({
       handle: p.handle,
       sa: p.sa,

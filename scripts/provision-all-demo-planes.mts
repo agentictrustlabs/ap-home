@@ -119,12 +119,12 @@ for (const handle of HANDLES) {
       if (needIx) {
         const d = await issueInteractionsDelegation(t.sa as Address, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, sign);
         const leaf = await issueSessionDelegation(t.sa as Address, sk.address as Address, sign, [INTERACTIONS_SERVICE_SA]); // spec 408 §2.1
-        const res = await j(await fetch(`${HOME}/a2a/interactions/${t.sa}/grant`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: toWire(d), sessionLeaf: toWire(leaf) }) }));
+        const res = await j(await fetch(`${HOME}/a2a/interactions/${t.sa}/grant`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: toWire(d), sessionLeaf: toWire(leaf), session: token }) }));
         if (res.ok !== true) throw new Error(`grant: ${res.error ?? JSON.stringify(res).slice(0, 100)}`);
       }
       if (needDl) {
         const d = await issueInboxDeliveryDelegation(t.sa as Address, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, sign);
-        const res = await j(await fetch(`${HOME}/a2a/interactions/${t.sa}/grant.delivery.put`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: toWire(d) }) }));
+        const res = await j(await fetch(`${HOME}/a2a/interactions/${t.sa}/grant.delivery.put`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: toWire(d), session: token }) }));
         if (res.ok !== true) throw new Error(`delivery: ${res.error ?? JSON.stringify(res).slice(0, 100)}`);
       }
       const after = await j(await fetch(`${HOME}/a2a/interactions/${t.sa}/status`, { method: 'POST', headers: H, body: JSON.stringify({ session: token }) })) as { granted?: boolean; current?: boolean; deliveryGranted?: boolean };
