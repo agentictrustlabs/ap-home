@@ -183,7 +183,7 @@ export async function deriveSubjectCustodian(
 export async function verifyHomeSession(
   token: string,
   env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string },
-): Promise<{ ok: true; sa: Address; caip: string } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
   if (!token) return { ok: false, status: 401, error: 'missing session' };
   let keys: VerifyKey[];
@@ -214,7 +214,31 @@ export async function verifyHomeSession(
   if (!v.ok) return { ok: false, status: 401, error: `invalid session: ${v.reason}` };
   const sa = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in session sub' };
-  return { ok: true, sa, caip: v.session.sub };
+  return { ok: true, sa, caip: v.session.sub, principal: { kind: String(v.session.principal?.kind ?? ''), id: String(v.session.principal?.id ?? '') } };
+}
+
+/**
+ * A HOME SESSION THAT REACHES THE PERSON'S OWN RECORDS (audit CR-5, runtime half). A session whose credential is an
+ * EOA (`siwe-eoa` — what a wallet sign-in AND the Home's demo/persona sign-in mint) names that EOA as its principal;
+ * it is the person's own only when that EOA custodies the session's subject ON CHAIN. A roster persona's seeded key
+ * custodies the persona (and the persona's own other names), a wallet custodies its owner; the `demo-signin as=`
+ * session minted for someone else's address carries a key that custodies nothing there, and is refused. Other
+ * credential kinds are not minted by the persona path and pass on the session alone, as before.
+ * `isCustodian` failing (a chain read error) refuses: no read, no records.
+ */
+export async function verifyOwnRecordsSession(
+  token: string,
+  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string },
+  isCustodian: (account: Address, credential: Address) => Promise<boolean>,
+): Promise<{ ok: true; sa: Address; caip: string } | { ok: false; status: number; error: string }> {
+  const who = await verifyHomeSession(token, env);
+  if (!who.ok) return who;
+  if (who.principal.kind === 'siwe-eoa') {
+    const eoa = who.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
+    const custodies = eoa ? await isCustodian(who.sa, eoa).catch(() => false) : false;
+    if (!custodies) return { ok: false, status: 403, error: 'this session\'s credential does not custody the agent it names — a person\'s own records are reached only by her own credential' };
+  }
+  return { ok: true, sa: who.sa, caip: who.caip };
 }
 
 /** Verify a REGISTERED relying app's OIDC id_token (e.g. the uupg tracker driving the org's discussion

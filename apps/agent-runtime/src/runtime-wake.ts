@@ -52,8 +52,35 @@ export function parseRuntimeHost(v: unknown): RuntimeHostV1 | null {
   const h = v as { v?: unknown; kind?: unknown; url?: unknown };
   if (h.v !== 1) return null;
   if (h.kind === 'container') return { v: 1, kind: 'container' };
-  if (h.kind === 'url' && typeof h.url === 'string' && /^https?:\/\/\S+$/.test(h.url)) return { v: 1, kind: 'url', url: h.url.replace(/\/$/, '') };
+  if (h.kind === 'url' && typeof h.url === 'string' && isPublicHttpsUrl(h.url)) return { v: 1, kind: 'url', url: h.url.replace(/\/$/, '') };
   return null;
+}
+
+/** A wake carries a bearer, so a URL host is https to a public name: no plain http, no loopback, no private or
+ *  link-local address literal, no `.internal` / `.local` name (audit P4-5). */
+function isPublicHttpsUrl(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const [a, b] = h.split('.').map(Number) as [number, number];
+    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return false;
+  }
+  if (h.includes(':') && (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80'))) return false;
+  return true;
+}
+
+/**
+ * The bearer a URL-hosted runtime is woken with: ITS OWN secret, HMAC-SHA256(deployment wake secret, member), never
+ * the deployment-wide secret every Container shares (audit P4-5). The custodian is given it once, at `runtime.host.put`,
+ * and configures it as that host's `AP_RUNTIME_WAKE_SECRET`; learning it opens only that member's host.
+ */
+export async function memberWakeSecret(deploymentSecret: string, member: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(deploymentSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`ap.runtime-wake.member:${member.toLowerCase()}`));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** Enqueue one wake. Absent binding ⇒ nothing (the runtime polls) — said in the log, never a fallback to polling here. */
@@ -67,7 +94,9 @@ export async function enqueueRuntimeWake(env: Env, wake: Omit<WakeMessageV1, 'v'
 export async function deliverRuntimeWake(env: Env, wake: WakeMessageV1, fetchImpl: typeof fetch = fetch): Promise<WakeReceiptV1> {
   const body = JSON.stringify({ v: 1, member: wake.memberName ?? wake.member, conversationId: wake.conversationId, messageId: wake.messageId });
   // RUNB (spec 445): the runtime-member serves /wake only to a caller that holds the shared wake secret (Bearer).
-  const wakeSecret = (env as unknown as { AP_RUNTIME_WAKE_SECRET?: string }).AP_RUNTIME_WAKE_SECRET;
+  // The Container (reached only through the binding) holds the deployment secret; a URL host is sent its own.
+  const deploymentSecret = (env as unknown as { AP_RUNTIME_WAKE_SECRET?: string }).AP_RUNTIME_WAKE_SECRET;
+  const wakeSecret = deploymentSecret && wake.host.kind === 'url' ? await memberWakeSecret(deploymentSecret, wake.member) : deploymentSecret;
   const init: RequestInit = { method: 'POST', headers: { 'content-type': 'application/json', ...(wakeSecret ? { authorization: `Bearer ${wakeSecret}` } : {}) }, body };
   let res: Response | null = null; let error: string | undefined;
   try {

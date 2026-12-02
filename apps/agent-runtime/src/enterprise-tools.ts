@@ -41,6 +41,9 @@ export const DISCOVERY_FIND_TOOL: ToolSpec = {
 
 export const ENGAGEMENT_INVOKE_TOOL: ToolSpec = {
   id: ENGAGEMENT_INVOKE_CAPABILITY,
+  // Audit P4-3 — its arguments leave this run for another party: after untrusted content the loop parks it for a
+  // confirmation bound to what would leave (RUN-4), as external.agent.ask.
+  outbound: { partyArg: 'agent' },
   answers: ['ask them', 'engage', 'what does the ministry say'],
   // The imperatives that name an engagement (spec 379's rule for a read that claims a verb): "ask ligonier.svc for …"
   // is an instruction, and this read IS what was instructed — sending the words to that agent discharges it.

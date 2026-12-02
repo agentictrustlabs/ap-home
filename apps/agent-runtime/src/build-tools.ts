@@ -11,6 +11,7 @@ import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import type { BuildArtifactRecordV1 } from '@agenticprimitives/harness';
 import { GITHUB_PR_OPEN } from './connectors/github-tools.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
+import { connectorHolder, type HolderStanding } from './connectors/holder.js';
 import { intentDigest } from '@agenticprimitives/delegation';
 import { githubApi, githubTokenFor, parseRepo, readPullRequest, mergePullRequest, type GithubEnv } from './connectors/github.js';
 
@@ -68,6 +69,7 @@ export interface BuildToolDeps {
   readRecords?: (subject: string, recordTypes: string[]) => Promise<Record<string, unknown>>;
   readSubjectRecord?: (subject: string, recordType: string) => Promise<unknown>;
   writeSubjectRecord?: (subject: string, recordType: string, record: unknown) => Promise<{ ok: boolean; error?: string }>;
+  stewardOf?: HolderStanding['stewardOf'];
   fetch?: typeof fetch;
 }
 
@@ -107,22 +109,17 @@ async function archiveOf(env: BuildEnv, f: typeof fetch, token: string, reposito
   return { base64: btoa(s), commit: head.data.sha, bytes: buf.byteLength };
 }
 
-/** Whose workspace: the mandate's delegator for an act, `workspace` for a read, else the addressee. */
-async function workspaceOf(deps: BuildToolDeps, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined): Promise<`0x${string}`> {
-  const fromMandate = presented?.wire?.delegator;
-  const raw = String(args.workspace ?? fromMandate ?? addressee ?? '').trim();
-  let address = /^0x[0-9a-fA-F]{40}$/.test(raw) ? raw.toLowerCase() : '';
-  if (!address && raw && deps.resolveName) address = ((await deps.resolveName(raw).catch(() => null)) ?? '').toLowerCase();
-  if (!address) throw new Error('which workspace? — name the organization the repository is attached to (workspace)');
-  if (fromMandate && fromMandate.toLowerCase() !== address) throw new Error(`the mandate is ${fromMandate}'s, but the workspace asked for is ${address}'s — a build is authorized by the workspace it is for`);
-  return address as `0x${string}`;
+/** Whose workspace — `connectorHolder`: an act is the mandate's delegator's; a read is the asker's own workspace or one the
+ *  asker stewards on chain-confirmed evidence (default: the addressee). Never an argument alone. */
+async function workspaceOf(deps: BuildToolDeps, toolId: string, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined, asker: string | undefined): Promise<`0x${string}`> {
+  return (await connectorHolder({ args, argName: 'workspace', act: BUILD_ACTS.has(toolId), mandate: presented, fallback: addressee, standing: { asker, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'workspace' })).address;
 }
 
 interface ServiceArtifact { type: 'ap.build.artifact.v1'; runId: string; repository: string; base: string; task: string; files: Array<{ path: string; content: string }>; summary: string; evidence: { command: string; exitCode: number; ran: boolean; outputTail: string; durationMs: number }; model: { provider: string; model: string }; sandbox: { image: string; sdk: string; cloneMs: number; totalMs: number }; at: string; workItem?: string }
 
-export function buildInvoker(deps: BuildToolDeps, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined): ToolInvoker {
+export function buildInvoker(deps: BuildToolDeps, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined, asker?: string): ToolInvoker {
   return async (toolId, args, ctx) => {
-    const workspace = await workspaceOf(deps, args, presented, addressee);
+    const workspace = await workspaceOf(deps, toolId, args, presented, addressee, asker);
     switch (toolId) {
       case BUILD_RUN: {
         const { BUILD_SERVICE_URL: url, BUILD_SERVICE_TOKEN: token } = deps.env;

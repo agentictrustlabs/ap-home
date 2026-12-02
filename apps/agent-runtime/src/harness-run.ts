@@ -65,6 +65,7 @@ import { connectorStatus } from './connectors/google-token.js';
 import { MEMORY_TOOLS, MEMORY_ACTS, MEMORY_LIST_TOOL, MEMORY_REMEMBER, memoryFactsInvoker, memoryProposalFor, connectorMemoryProposal } from './memory-facts-tools.js';
 import { ROUTINE_TOOLS, ROUTINE_ACTS, ROUTINE_LIST, routineInvoker, compiledRoutine } from './routine-tools.js';
 import { WEB_TOOLS, webReadInvoker } from './web-read.js';
+import { requirePersonsTurn } from './persons-turn.js';
 import { WEB_SEARCH_TOOLS, webSearchInvoker } from './web-search.js';
 import { BUILD_TOOLS, BUILD_ACTS, buildInvoker } from './build-tools.js';
 import { executorInvokeInvoker, readExecutors, type ExecutorSessionSeam } from './executor-invoke.js';
@@ -1512,6 +1513,9 @@ export function suppliedApprovalsPort(
   /** Spec 376 — the keyring, so a CHILD mandate's approval can be judged over its PARENT's reference: the
    *  second party approved the person's mandate for this step; a child derived from it inherits that. */
   presentedAll?: MandatePresentation[],
+  /** Does `approver` hold `role` over `party`, on evidence the chain confirms? The only role a policy here names is
+   *  `steward` (`stewardshipOver`). Absent ⇒ no role-named obligation can be discharged (audit H-9). */
+  holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>,
 ): ApprovalPort {
   const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   return {
@@ -1545,18 +1549,40 @@ export function suppliedApprovalsPort(
       const standingOwners = new Set([person, req.step.capability.authority, req.step.capability.resource].filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase()));
       const standingByHer = !!parentWire && typeof parentWire.delegator === 'string' && standingOwners.has(parentWire.delegator.toLowerCase())
         && (() => { try { return isStandingWire(parentWire, harnessEnforcers(env).digestBinding); } catch { return false; } })();
+      // WHO MAY APPROVE (audit H-9). The obligation names agents, or a ROLE over the step's authority party. A role is
+      // evaluated: the approver must hold it on chain-confirmed evidence, and must not be the requester (the asker, or
+      // the delegator of the mandate under judgement) — a second party is a second person. The one explicit exception
+      // is a step whose authority party IS the asker (her own mail, her own payment): she is that party's only steward,
+      // and her own signature is recorded as `approval:self`. An obligation naming neither agents nor a known role, or a
+      // deployment with no signature validator, discharges nothing.
+      const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
+      const requesters = new Set([person, (leaf as { delegator?: string } | undefined)?.delegator].filter((x): x is string => typeof x === 'string' && x.length > 0).map((x) => x.toLowerCase()));
+      const selfParty = !!person && party === person.toLowerCase();
       for (const ob of req.obligations) {
         if (ob.kind === 'second-party-approval' && standingByHer && parentRef) { records.push(`approval:standing:${parentRef.toLowerCase()}`); continue; }
         const allowed = (ob.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
-        const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()) && (allowed.length === 0 || allowed.includes(a.approver.toLowerCase())));
+        const role = (ob.dischargeableBy as { role?: string }).role;
+        if (!allowed.length && role !== 'steward') return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) names ${role ? `the role "${role}", which this agent cannot evaluate` : 'no approver and no role'} — not discharged` };
+        if (!validator) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) cannot be judged: no signature validator is configured` };
+        const qualifies = async (approver: string): Promise<'self' | 'role' | 'named' | null> => {
+          const a = approver.toLowerCase();
+          if (allowed.length) return allowed.includes(a) ? 'named' : null;
+          if (selfParty && a === party) return 'self';
+          if (requesters.has(a) || a === party || !/^0x[0-9a-f]{40}$/.test(party)) return null;
+          return holdsRole && (await holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
+        };
+        const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()));
         let discharged = false;
         let sawInvalid = false;
+        let sawUnqualified = false;
         for (const a of candidates) {
-          if (!validator) break;
+          const how = await qualifies(a.approver);
+          if (!how) { sawUnqualified = true; continue; }
           const ok = await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [a.approver, a.digest, a.signature] }).catch(() => false);
-          if (ok === true) { records.push(`approval:${a.approver.toLowerCase()}:${a.digest}`); discharged = true; break; }
+          if (ok === true) { records.push(`approval:${how === 'role' ? 'steward:' : how === 'self' ? 'self:' : ''}${a.approver.toLowerCase()}:${a.digest}`); discharged = true; break; }
           sawInvalid = true;
         }
+        if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${party || 'the step'}, or is the requester` };
         if (discharged) continue;
         // A signature was offered and did not verify: that is a refusal, not a question to ask again.
         if (sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approval did not verify against its approver` };
@@ -1564,8 +1590,10 @@ export function suppliedApprovalsPort(
           status: 'pending', resumeToken: req.stepRef,
           prompt: {
             kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
-            prompt: `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
-            digest: want, signer: allowed[0] ?? person ?? '',
+            prompt: selfParty || allowed.length
+              ? `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`
+              : `This needs a steward of ${party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`,
+            digest: want, signer: allowed[0] ?? (selfParty ? person ?? '' : ''),
             payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id },
           },
         };
@@ -2167,6 +2195,9 @@ export function householdRecordInvoker(deps: HarnessDeps, person: Address | unde
     // words of the sentence ("my daughter" reads oddly on a payment card six weeks later), and it is a
     // fact anyone could read — nothing private is being added by naming a named agent.
     const label = String(args.label ?? '').trim() || (await deps.nameOf?.(member).catch(() => null)) || '';
+    // A household member is a private-tier resolution source ("pay my daughter"): written on her own turn only, and read
+    // back when anything untrusted was read first (audit P4-4), as every other self-acting write.
+    requirePersonsTurn({ ctx, toolId, what: `record ${label || member} in your household` });
     const out = await deps.recordHouseholdMember(person.toLowerCase(), {
       member,
       ...(label ? { label } : {}),
@@ -2285,6 +2316,9 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
       if (!read.ok) throw new Error(`"${read.said}" ${read.because} — give it in full, like name@example.org`);
       fields.email = read.value;
     }
+    // Her contact details are where her notices are mailed: changed on her own turn only, read back when the value is not
+    // in her own words or anything untrusted was read first (audit P4-4).
+    requirePersonsTurn({ ctx, toolId, what: `change your profile (${Object.keys(fields).join(', ')})`, ...(fields.email ? { saidWords: fields.email } : {}) });
     const out = await deps.mergeProfile(person.toLowerCase(), fields);
     if (!out.ok) throw new Error(out.error ?? 'the profile could not be written');
     return {
@@ -2461,7 +2495,12 @@ export async function authorityPartyFor(
 
 /** The invoker: informational tools go to the existing MCP path; the payment tool redeems on chain; the
  *  team tool builds a genesis the connected user signs. */
-export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInput: MandatePresentation | MandatePresentation[] | null, mcpInvoke: ToolInvoker, person?: Address, session?: string, surface?: AskScopeV1, addressee?: Address, playbook?: { capabilityIds: Set<string>; tools?: Record<string, DefinitionToolV1> } | null): ToolInvoker {
+/** The locally handled tools whose arguments leave for a destination the model names: the web read (a URL), the web
+ *  search (a query to a search provider) and an external MCP connector's tools. Refused on an unattended run. */
+export const UNATTENDED_REFUSED = (toolId: string): boolean =>
+  WEB_TOOLS.some((t) => t.id === toolId) || WEB_SEARCH_TOOLS.some((t) => t.id === toolId) || isMcpTool(toolId);
+
+export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInput: MandatePresentation | MandatePresentation[] | null, mcpInvoke: ToolInvoker, person?: Address, session?: string, surface?: AskScopeV1, addressee?: Address, playbook?: { capabilityIds: Set<string>; tools?: Record<string, DefinitionToolV1> } | null, unattended?: boolean): ToolInvoker {
   const presentedAll: MandatePresentation[] = presentedInput == null ? [] : Array.isArray(presentedInput) ? presentedInput : [presentedInput];
   // Non-payment invokers redeem the single mandate the turn presented (unchanged). The PAYMENT invoker
   // redeems the one whose caveat names the step's payee — the same selection the verifier used, so what
@@ -2471,12 +2510,29 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
   // and each derivation is the caller's links plus chain reads. Held for THIS run only — never across requests, so a
   // revoked wire is seen by the next ask — and a derivation that failed is not kept (the step fails closed, the next asks again).
   const libraryStewardship = new Map<string, Promise<{ steward: boolean; because: string }>>();
+  // Whose connector a READ may reach (audit CR-4 / P3b-2, `connectors/holder.ts`): the asker's own, or an agent the asker
+  // stewards — the same chain-confirmed stewardship test, and the same per-run memo, as a Library write.
+  const stewardOf = async (who: string, owner: string): Promise<boolean> => {
+    if (!deps.readSubjectRecord) return false;
+    const key = `${who.toLowerCase()}:${owner.toLowerCase()}`;
+    let once = libraryStewardship.get(key);
+    if (!once) {
+      once = stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, who, owner);
+      libraryStewardship.set(key, once);
+      once.catch(() => { libraryStewardship.delete(key); });
+    }
+    return (await once.catch(() => ({ steward: false }))).steward;
+  };
   const raw: ToolInvoker = async (toolId, args, ctx) => {
     // Spec 396 W3 — the DO calls this step makes are charged to it on the run's bill.
     setBillStep(ctx.step.id ?? `s${ctx.index}`);
     // Spec 401 §10 — a step named before a capability was renamed (a run parked as `person.contact.invite`) runs as
     // the capability it now is, under its current argument names.
     if (canonicalCapabilityId(toolId) !== toolId) { args = canonicalArgs(toolId, args); toolId = canonicalCapabilityId(toolId); }
+    // With no person present, the run's words may be a third party's (a mail, a message, a webhook) and no gate reads
+    // them as such; a tool that sends its arguments to a destination the model chose (a URL, a search engine, an
+    // external MCP server) is a channel out, and refuses here as every MCP-backed tool already does (audit H-5 / P4-1).
+    if (unattended && UNATTENDED_REFUSED(toolId)) return { refused: `${toolId} is not available to an unattended run — a person asks that` };
     // Unreachable for a capability tool (the loop refuses or reports before invoking one without a
     // mandate); explicit so a future caller cannot make it reachable quietly.
     if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new Error(`${toolId} requires a mandate and none was presented`);
@@ -2601,8 +2657,8 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (FAITH_TOOLS.some((t) => t.id === toolId)) return faithInvoker({ ...(deps.survey ? { survey: deps.survey } : {}), ...(deps.readRecords ? { readRecords: deps.readRecords } : {}), ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.writeSubjectRecord ? { writeSubjectRecord: deps.writeSubjectRecord } : {}) }, person, addressee)(toolId, args, ctx);
     if (CHURCH_HOME_TOOLS.some((t) => t.id === toolId)) return churchHomeInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.writeSubjectRecord ? { writeSubjectRecord: deps.writeSubjectRecord } : {}), ...(deps.publicReadFetch ? { fetch: deps.publicReadFetch } : {}) }, person, addressee)(toolId, args, ctx);
     if (PREFERENCES_TOOLS.some((t) => t.id === toolId)) return preferencesInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.writeSubjectRecord ? { writeSubjectRecord: deps.writeSubjectRecord } : {}) }, person, addressee)(toolId, args, ctx);
-    if (MAIL_DRIVE_TOOLS.some((t) => t.id === toolId)) return mailDriveInvoker({ env: env as never, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
-    if (CALENDAR_TOOLS.some((t) => t.id === toolId)) return calendarInvoker({ env: env as never, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
+    if (MAIL_DRIVE_TOOLS.some((t) => t.id === toolId)) return mailDriveInvoker({ env: env as never, stewardOf, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
+    if (CALENDAR_TOOLS.some((t) => t.id === toolId)) return calendarInvoker({ env: env as never, stewardOf, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
     // The publisher contract, read by the owner's own agent over the whole Library (the private lane): the reader's
     // workspace asks it as the person for her marks at a verse; a stranger gets the public lane at the A2A door instead.
     if (PUBLISHER_TOOLS.some((t) => t.id === toolId)) { if (!deps.readSubjectRecord) throw new Error('the private tier is not configured'); return publisherRead({ readSubjectRecord: deps.readSubjectRecord }, (addressee ?? person) as string, 'private', toolId, args); }
@@ -2630,9 +2686,9 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
         ...(deps.fetchGrantedRead ? { fetchGranted: deps.fetchGrantedRead } : {}),
       }, addressee, person)(toolId, args, ctx);
     }
-    if (isMcpTool(toolId) || toolId === MCP_CONNECTORS_LIST) return mcpConnectorInvoker({ env: env as never, readConnectors: (h) => mcpConnectorsOf(deps, h), ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, addressee)(toolId, args, ctx);
-    if (BUILD_TOOLS.some((t) => t.id === toolId)) return buildInvoker({ env: env as never, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}), ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), ...(deps.survey ? { survey: deps.survey } : {}), ...(deps.readRecords ? { readRecords: deps.readRecords } : {}), ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.writeSubjectRecord ? { writeSubjectRecord: deps.writeSubjectRecord } : {}) }, (presented ?? null) as never, addressee)(toolId, args, ctx);
-    if (GITHUB_TOOLS.some((t) => t.id === toolId)) return githubInvoker({ env: env as unknown as Record<string, unknown>, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}), ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
+    if (isMcpTool(toolId) || toolId === MCP_CONNECTORS_LIST) return mcpConnectorInvoker({ env: env as never, stewardOf, readConnectors: (h) => mcpConnectorsOf(deps, h), ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, addressee, person)(toolId, args, ctx);
+    if (BUILD_TOOLS.some((t) => t.id === toolId)) return buildInvoker({ env: env as never, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}), ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), ...(deps.survey ? { survey: deps.survey } : {}), ...(deps.readRecords ? { readRecords: deps.readRecords } : {}), ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.writeSubjectRecord ? { writeSubjectRecord: deps.writeSubjectRecord } : {}), stewardOf }, (presented ?? null) as never, addressee, person)(toolId, args, ctx);
+    if (GITHUB_TOOLS.some((t) => t.id === toolId)) return githubInvoker({ env: env as unknown as Record<string, unknown>, stewardOf, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}), ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
     if (toolId === PROFILE_UPDATE_CAPABILITY) return profileUpdateInvoker(deps, person)(toolId, args, ctx);
     if (toolId === HOUSEHOLD_RECORD_CAPABILITY) return householdRecordInvoker(deps, person)(toolId, args, ctx);
     if (toolId === STANDING_INSTRUCTION_CAPABILITY) return standingInstructionInvoker(deps, person, addressee)(toolId, args, ctx);
@@ -2974,6 +3030,9 @@ export interface HarnessRunInput {
   runRef?: string;
   /** The MCP-backed invoker for informational tools (the existing orchestrate path). */
   mcpInvoke: ToolInvoker;
+  /** No person is present (a trigger, a routine, a message, a webhook, a routed task): the run's text may be a third
+   *  party's, so the tools that carry arguments to a destination the model names refuse (`UNATTENDED_REFUSED`). */
+  unattended?: boolean;
 }
 
 /**
@@ -6218,7 +6277,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     for (const t of tools) { if (seen.has(t.id)) twice.add(t.id); seen.add(t.id); }
     if (twice.size) throw new Error(`harness offer lists a tool twice: ${[...twice].join(', ')} — an act must not also be in the read list`);
   }
-  const harnessLocal = harnessInvoker(deps, env, presentedList, input.mcpInvoke, input.person, input.session, input.surface, input.addressee, playbook);
+  const harnessLocal = harnessInvoker(deps, env, presentedList, input.mcpInvoke, input.person, input.session, input.surface, input.addressee, playbook, input.unattended === true);
   // THE ADDRESSEE'S OWN MEMORY of a skill family, in its own vault — read for advice (memoised a minute, like
   // its playbook), written by a review (and the memo dropped, so the next hand's advice sees this round).
   const memoryOwner = input.addressee ? String(input.addressee).toLowerCase() : null;
@@ -6719,7 +6778,9 @@ step is then handed to that agent under authority the person grants; leave it ou
         }
       },
       mandateVerifier: verifier, policyEvaluator: policy,
-      approvalPort: suppliedApprovalsPort(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList), receiptSink,
+      approvalPort: suppliedApprovalsPort(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
+        async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
+          && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward), receiptSink,
       // Spec 410 §3 — RECONCILE BEFORE ACT, per effect kind. Asked before every non-read step whether THIS operation
       // already happened; a lost response after a commit is found here and never becomes a second effect.
       reconcile: harnessReconcilePort(deps, env, presentedList, input.intent, String(input.addressee ?? '').toLowerCase(), { ...(input.routedAt ? { routedAt: input.routedAt } : {}) }),

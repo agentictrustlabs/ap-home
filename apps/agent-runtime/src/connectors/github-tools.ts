@@ -6,6 +6,7 @@
 import { ADAPTER, CARRIES } from '../adapter-declarations.js';
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import { intentDigest } from '@agenticprimitives/delegation';
+import { connectorHolder, type HolderStanding } from './holder.js';
 import { githubApi, githubTokenFor, parseRepo, readRepo, listRepositories, openPullRequest, commentOnPullRequest, readPullRequest, mergePullRequest, type GithubEnv } from './github.js';
 
 export const GITHUB_REPO_READ = 'github.repo.read' as const;
@@ -16,7 +17,7 @@ export const GITHUB_PR_READ = 'github.pr.read' as const;
 export const GITHUB_PR_MERGE = 'github.pr.merge' as const;
 export const GITHUB_ACTS = new Set<string>([GITHUB_PR_OPEN, GITHUB_PR_COMMENT, GITHUB_PR_MERGE]);
 
-const holderArg = { holder: { type: 'string', description: 'Whose GitHub connector — the organization (or person) the repository belongs to, a name or address' } };
+const holderArg = { holder: { type: 'string', description: 'Whose GitHub connector — the organization (or person) the repository belongs to, a name or address; for a read, the asker or an agent the asker stewards' } };
 
 export const GITHUB_TOOLS: ToolSpec[] = [
   {
@@ -75,24 +76,20 @@ export interface GithubToolDeps {
   nameOf?: (address: string) => Promise<string | null>;
   resolveName?: (name: string) => Promise<string | null>;
   fetch?: typeof fetch;
+  stewardOf?: HolderStanding['stewardOf'];
 }
 
-/** The subject whose connector: the mandate's delegator for an act, `holder` for a read; resolved to a NAME, because the
- *  secret is keyed by the subject's typed name. */
-async function subjectOf(deps: GithubToolDeps, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, person: string | undefined): Promise<{ address: string; name: string | null }> {
-  const fromMandate = presented?.wire?.delegator;
-  const raw = String(args.holder ?? fromMandate ?? person ?? '').trim();
-  let address = /^0x[0-9a-fA-F]{40}$/.test(raw) ? raw.toLowerCase() : '';
-  if (!address && raw && deps.resolveName) address = ((await deps.resolveName(raw).catch(() => null)) ?? '').toLowerCase();
-  if (!address) throw new Error('whose GitHub connector? — name the organization (holder)');
-  if (fromMandate && fromMandate.toLowerCase() !== address) throw new Error(`the mandate is ${fromMandate}'s, but the connector asked for is ${address}'s — an act on a connector is authorized by its holder`);
+/** The subject whose connector — `connectorHolder` decides the address (an act: the mandate's delegator; a read: the asker
+ *  or an agent the asker stewards) — resolved to a NAME, because the secret is keyed by the subject's typed name. */
+async function subjectOf(deps: GithubToolDeps, toolId: string, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, person: string | undefined): Promise<{ address: string; name: string | null }> {
+  const { address, raw } = await connectorHolder({ args, act: GITHUB_ACTS.has(toolId), mandate: presented, fallback: person, standing: { asker: person, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'GitHub connector' });
   const name = /^0x/.test(raw) || !raw ? (deps.nameOf ? await deps.nameOf(address).catch(() => null) : null) : raw.toLowerCase();
   return { address, name };
 }
 
 export function githubInvoker(deps: GithubToolDeps, presented: { wire?: { delegator?: string } } | null, person: string | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
-    const subject = await subjectOf(deps, args, presented, person);
+    const subject = await subjectOf(deps, toolId, args, presented, person);
     const token = githubTokenFor(deps.env, subject.name);
     if (!token) return { refused: `${subject.name ?? subject.address} holds no GitHub connector on this deployment — a steward connects one (the credential is kept by the platform, never by an agent)` };
     const holder = subject.address;

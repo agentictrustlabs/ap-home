@@ -8,6 +8,7 @@ import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import { searchThreads, readThread, createDraft, sendMessage, deleteDraft } from './google-gmail.js';
 import { searchFiles, readFile } from './google-drive.js';
 import { connectorStatus, type TokenEnv } from './google-token.js';
+import { connectorHolder, type HolderStanding } from './holder.js';
 
 export const GMAIL_THREADS_SEARCH = 'gmail.threads.search' as const;
 export const GMAIL_THREAD_READ = 'gmail.thread.read' as const;
@@ -18,7 +19,7 @@ export const DRIVE_FILE_READ = 'drive.file.read' as const;
 export const GMAIL_DRAFT_DELETE = 'gmail.draft.delete' as const;
 export const MAIL_DRIVE_ACTS = new Set<string>([GMAIL_DRAFT_CREATE, GMAIL_MESSAGE_SEND, GMAIL_DRAFT_DELETE]);
 
-const holderArg = { holder: { type: 'string', description: 'Whose account — the person it belongs to (defaults to the asker)' } };
+const holderArg = { holder: { type: 'string', description: 'Whose account — the asker\'s own, or an agent the asker stewards (defaults to the asker)' } };
 
 export const MAIL_DRIVE_TOOLS: ToolSpec[] = [
   {
@@ -78,21 +79,12 @@ export const MAIL_DRIVE_TOOLS: ToolSpec[] = [
   },
 ];
 
-export interface MailDriveDeps { env: TokenEnv; resolveName?: (name: string) => Promise<string | null>; fetch?: typeof fetch }
+export interface MailDriveDeps { env: TokenEnv; resolveName?: (name: string) => Promise<string | null>; fetch?: typeof fetch; stewardOf?: HolderStanding['stewardOf'] }
 
-async function holderOf(deps: MailDriveDeps, args: Record<string, unknown>, presented: { wire?: { delegator?: string } } | null, person: string | undefined): Promise<`0x${string}`> {
-  const fromMandate = presented?.wire?.delegator;
-  const raw = String(args.holder ?? fromMandate ?? person ?? '').trim();
-  let address = /^0x[0-9a-fA-F]{40}$/.test(raw) ? raw.toLowerCase() : '';
-  if (!address && raw && deps.resolveName) address = ((await deps.resolveName(raw).catch(() => null)) ?? '').toLowerCase();
-  if (!address) throw new Error('whose account? — name the person (holder)');
-  if (fromMandate && fromMandate.toLowerCase() !== address) throw new Error(`the mandate is ${fromMandate}'s, but the account asked for is ${address}'s — an act on a connector is authorized by its holder`);
-  return address as `0x${string}`;
-}
 
 export function mailDriveInvoker(deps: MailDriveDeps, presented: { wire?: { delegator?: string } } | null, person: string | undefined): ToolInvoker {
   return async (toolId, args) => {
-    const holder = await holderOf(deps, args, presented, person);
+    const { address: holder } = await connectorHolder({ args, act: MAIL_DRIVE_ACTS.has(toolId), mandate: presented, fallback: person, standing: { asker: person, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) }, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'mail or drive account' });
     const f = deps.fetch ?? fetch;
     const notConnected = (what: string) => ({ refused: `${what} is not connected — connect it at the Home (Connected → ${what === 'Gmail' ? 'Gmail' : 'Google Drive'})`, holder, connected: false });
     switch (toolId) {

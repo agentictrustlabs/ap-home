@@ -18,7 +18,7 @@ describe('build.run — the workspace\'s act in the Build service\'s sandbox (sp
   });
   it('calls the service under the bearer, returns the artifact with a digest, and PROPOSES the PR — never opens it', async () => {
     const calls: Array<{ url: string; auth: string | undefined; body: Record<string, unknown> }> = [];
-    const inv = buildInvoker({ env, fetch: service(calls), nameOf: async () => 'missio-nexus.org' }, { wire: { delegator: ORG } }, ORG);
+    const inv = buildInvoker({ env, fetch: service(calls), nameOf: async () => 'missio-nexus.org' }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     const r = await inv(BUILD_RUN, { repository: 'acme/site', task: 'add CONTRIBUTING.md', workspace: ORG }, {} as never) as { built: boolean; workspace: string; artifact: { digest: string; model: string; files: unknown[] }; record: string; next: { capability: string; args: Record<string, unknown> }; answer: string };
     expect(calls[0]!.url).toBe('https://build.example/runs'); expect(calls[0]!.auth).toBe('Bearer t'); expect(calls[0]!.body.repository).toBe('acme/site');
     expect(r.built).toBe(true); expect(r.workspace).toBe(ORG); expect(r.record).toBe('build.run:build-1'); expect(r.artifact.digest).toMatch(/^sha256:[0-9a-f]{64}$/); expect(r.artifact.model).toBe('xai/grok-4.20-0309-non-reasoning');
@@ -28,22 +28,22 @@ describe('build.run — the workspace\'s act in the Build service\'s sandbox (sp
   });
   it('the mandate binds the workspace: another workspace\'s ask under this mandate is refused; a malformed repository never reaches the service', async () => {
     const calls: Array<{ url: string; auth: string | undefined; body: Record<string, unknown> }> = [];
-    const inv = buildInvoker({ env, fetch: service(calls) }, { wire: { delegator: ORG } }, ORG);
+    const inv = buildInvoker({ env, fetch: service(calls) }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     await expect(inv(BUILD_RUN, { repository: 'acme/site', task: 'x', workspace: '0x' + 'a'.repeat(40) }, {} as never)).rejects.toThrow(/mandate is/);
     await expect(inv(BUILD_RUN, { repository: 'not-a-repo', task: 'x', workspace: ORG }, {} as never)).rejects.toThrow(/owner\/name/);
     expect(calls).toHaveLength(0);
   });
   it('no service configured ⇒ a stated refusal; a service failure is said, never dressed as a build', async () => {
-    const none = buildInvoker({ env: {} }, { wire: { delegator: ORG } }, ORG);
+    const none = buildInvoker({ env: {} }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     expect(((await none(BUILD_RUN, { repository: 'a/b', task: 'x', workspace: ORG }, {} as never)) as { refused: string }).refused).toMatch(/no Build service/);
-    const bad = buildInvoker({ env, fetch: service([], 502) }, { wire: { delegator: ORG } }, ORG);
+    const bad = buildInvoker({ env, fetch: service([], 502) }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     const r = (await bad(BUILD_RUN, { repository: 'a/b', task: 'x', workspace: ORG }, {} as never)) as { built?: boolean; refused: string };
     expect(r.built).toBeUndefined(); expect(r.refused).toMatch(/429/);
   });
   it('the declared effect lands the artifact in the WORKSPACE\'s vault as build.run:<id>, field names the T-box\'s', async () => {
     const writes: Array<{ subject: string; key: string; record: Record<string, unknown> }> = [];
     const sink = declaredEffectSink({ writeSubjectRecord: async (subject, key, record) => { writes.push({ subject, key, record: record as Record<string, unknown> }); return { ok: true }; } }, {});
-    const inv = buildInvoker({ env, fetch: service([]), resolveName: async (n) => (n === 'missio nexus' ? ORG : null) }, { wire: { delegator: ORG } }, ORG);
+    const inv = buildInvoker({ env, fetch: service([]), resolveName: async (n) => (n === 'missio nexus' ? ORG : null) }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     const result = await inv(BUILD_RUN, { repository: 'acme/site', task: 'add CONTRIBUTING.md', workspace: 'missio nexus' }, {} as never);
     await sink.discharge({ runRef: 'run-1', stepRef: 's1', effect: { on: 'success', produces: 'BuildArtifact', recipientArg: 'workspace', deliverTo: ['workspace'], surface: ['record', 'thread'] }, step: { args: { workspace: 'missio nexus' } }, result, receipt: { authority: { presentedRef: '0xabc' } } } as never);
     expect(writes).toHaveLength(1); expect(writes[0]!.subject).toBe(ORG); expect(writes[0]!.key).toBe('build.run:build-1');
@@ -51,7 +51,7 @@ describe('build.run — the workspace\'s act in the Build service\'s sandbox (sp
   });
   it('build.run.list reads the workspace\'s records, newest first, filtered by repository', async () => {
     const rec = (id: string, repo: string, at: string) => ({ type: 'ap.build-artifact.v1', runId: id, workspace: ORG, repository: repo, base: 'main', task: 't', summary: 's', files: [{ path: 'a', content: '' }], evidence: { command: 'npm test', exitCode: 1, ran: true, outputTail: '', durationMs: 1 }, model: 'm', digest: 'd', runRef: 'r', mandateRef: null, builtAt: at });
-    const inv = buildInvoker({ env, survey: async () => [{ recordType: 'build.run:b1', updatedAt: '2026-09-14' }, { recordType: 'build.run:b2', updatedAt: '2026-09-15' }, { recordType: 'inbox.data' }], readRecords: async (_s, keys) => Object.fromEntries(keys.map((k) => [k, k === 'build.run:b1' ? rec('b1', 'acme/site', '2026-09-14T00:00:00Z') : rec('b2', 'acme/docs', '2026-09-15T00:00:00Z')])) }, null, ORG);
+    const inv = buildInvoker({ env, survey: async () => [{ recordType: 'build.run:b1', updatedAt: '2026-09-14' }, { recordType: 'build.run:b2', updatedAt: '2026-09-15' }, { recordType: 'inbox.data' }], readRecords: async (_s, keys) => Object.fromEntries(keys.map((k) => [k, k === 'build.run:b1' ? rec('b1', 'acme/site', '2026-09-14T00:00:00Z') : rec('b2', 'acme/docs', '2026-09-15T00:00:00Z')])) }, null, ORG, ORG /* the asker: the holder itself */);
     const all = (await inv(BUILD_RUN_LIST, { workspace: ORG }, {} as never)) as { runs: Array<{ runId: string; evidence: { exitCode: number } }> };
     expect(all.runs.map((r) => r.runId)).toEqual(['b2', 'b1']); expect(all.runs[0]!.evidence.exitCode).toBe(1);
     const one = (await inv(BUILD_RUN_LIST, { workspace: ORG, repository: 'acme/site' }, {} as never)) as { runs: Array<{ runId: string }> };
@@ -83,14 +83,14 @@ describe('B2 · B4 · B5 — an archive under the workspace\'s credential, revie
 
   it('B2: with the workspace\'s connector the repository reaches the service as an ARCHIVE fetched here — the credential is on the API hop only, never the codeload hop, never the sandbox', async () => {
     const calls: string[] = [];
-    const inv = buildInvoker({ env: envWithForge, fetch: forge(calls), nameOf }, { wire: { delegator: ORG } }, ORG);
+    const inv = buildInvoker({ env: envWithForge, fetch: forge(calls), nameOf }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     const r = (await inv(BUILD_RUN, { repository: 'acme/site', task: 'x', workspace: ORG }, {} as never)) as { built: boolean; source: string; baseCommit: string };
     expect(r.built).toBe(true); expect(r.source).toBe('archive'); expect(r.baseCommit).toBe('basebase0000');
     const runCall = calls.find((c) => c.includes('build.example/runs'))!; expect(runCall).toBeTruthy();
     expect(calls.some((c) => c.includes('/tarball/main'))).toBe(true); expect(calls.some((c) => c.startsWith('GET https://codeload.example/'))).toBe(true);
   });
   it('B4: build.review returns the recorded evidence APART from the model\'s assertion, and the forge\'s checks on the PR opened from the run', async () => {
-    const inv = buildInvoker({ env: envWithForge, fetch: forge([]), nameOf, readSubjectRecord: async (s, k) => (s === ORG && k === 'build.run:build-1' ? record : null) }, null, ORG);
+    const inv = buildInvoker({ env: envWithForge, fetch: forge([]), nameOf, readSubjectRecord: async (s, k) => (s === ORG && k === 'build.run:build-1' ? record : null) }, null, ORG, ORG /* the asker: the holder itself */);
     const r = (await inv('build.review', { runId: 'build-1', workspace: ORG }, {} as never)) as { evidence: { exitCode: number; recorded: boolean }; assertion: { summary: string; note: string }; pullRequest: { number: number; headSha: string; checksVerdict: string }; ready: boolean; answer: string };
     expect(r.evidence).toMatchObject({ exitCode: 0, recorded: true }); expect(r.assertion.summary).toContain('tests pass'); expect(r.assertion.note).toMatch(/assertion, apart from the evidence/);
     expect(r.pullRequest).toMatchObject({ number: 7, headSha: 'deadbeefcafe0000', checksVerdict: 'pass' }); expect(r.ready).toBe(true);
@@ -99,7 +99,7 @@ describe('B2 · B4 · B5 — an archive under the workspace\'s credential, revie
   it('B5: build.promote merges only under a mandate whose ask names the run AND the commit at the PR head; a wrong commit or an ask without them is refused; the tuple is recorded', async () => {
     const writes: Array<{ key: string; record: Record<string, unknown> }> = [];
     const deps = { env: envWithForge, fetch: forge([]), nameOf, readSubjectRecord: async (s: string, k: string) => (s === ORG && k === 'build.run:build-1' ? record : null), writeSubjectRecord: async (_s: string, key: string, rec: unknown) => { writes.push({ key, record: rec as Record<string, unknown> }); return { ok: true }; } };
-    const inv = buildInvoker(deps, { wire: { delegator: ORG } }, ORG);
+    const inv = buildInvoker(deps, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     const wrong = (await inv('build.promote', { runId: 'build-1', commit: 'aaaaaaa', workspace: ORG }, { intent: { goal: 'promote build-1 aaaaaaa' } } as never)) as { refused: string };
     expect(wrong.refused).toMatch(/the tuple names commit aaaaaaa/);
     await expect(inv('build.promote', { runId: 'build-1', commit: 'deadbeef', workspace: ORG }, { intent: { goal: 'ship it' } } as never)).rejects.toThrow(/must name the build run/);
@@ -109,10 +109,10 @@ describe('B2 · B4 · B5 — an archive under the workspace\'s credential, revie
   });
   it('B5 twin: failing checks refuse the promotion before the forge merges; no PR from the run refuses', async () => {
     const calls: string[] = [];
-    const inv = buildInvoker({ env: envWithForge, fetch: forge(calls, { checks: [{ name: 'ci', status: 'completed', conclusion: 'failure' }] }), nameOf, readSubjectRecord: async () => record, writeSubjectRecord: async () => ({ ok: true }) }, { wire: { delegator: ORG } }, ORG);
+    const inv = buildInvoker({ env: envWithForge, fetch: forge(calls, { checks: [{ name: 'ci', status: 'completed', conclusion: 'failure' }] }), nameOf, readSubjectRecord: async () => record, writeSubjectRecord: async () => ({ ok: true }) }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     await expect(inv('build.promote', { runId: 'build-1', commit: 'deadbeef', workspace: ORG }, { intent: { goal: 'promote build-1 deadbeef' } } as never)).rejects.toThrow(/checks failing/);
     expect(calls.some((c) => c.startsWith('PUT') && c.endsWith('/merge'))).toBe(false);
-    const none = buildInvoker({ env, nameOf, readSubjectRecord: async () => record }, { wire: { delegator: ORG } }, ORG);
+    const none = buildInvoker({ env, nameOf, readSubjectRecord: async () => record }, { wire: { delegator: ORG } }, ORG, ORG /* the asker: the holder itself */);
     expect(((await none('build.promote', { runId: 'build-1', commit: 'deadbeef', workspace: ORG }, { intent: { goal: 'promote build-1 deadbeef' } } as never)) as { refused: string }).refused).toMatch(/no GitHub connector/);
   });
 });

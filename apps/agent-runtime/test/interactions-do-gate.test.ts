@@ -513,13 +513,12 @@ describe('org content accepts either identity, still gated on stewardship', () =
     expect(r.status).toBe(401);
   });
 
-  it('lets a relying id_token for the PRINCIPAL past the gate, as a Home session already did', async () => {
-    // Self-access: the person's own content, reached by an app they authorized. Past the gate means
-    // not-401; 409 downstream is provisioning (no interactions grant), which is reached only AFTER
-    // authorization.
+  it('REFUSES a relying id_token for the PRINCIPAL\'s own content (audit H-10): an app reads her records under its own grant', async () => {
+    // Inverted 2026-12-02: self-access through an app ran under the person's DELIVERY grant — her whole Library, no
+    // app grant. The person's own Home session keeps it (that branch is unchanged).
     const token = await relying(caip(MEMBER));
     const r = await call('content.get', token, MEMBER);
-    expect(r.status).not.toBe(401);
+    expect(r.status).toBe(401);
   });
 
   it('REFUSES a relying id_token for someone ELSE against a person principal', async () => {
@@ -548,8 +547,8 @@ describe('org content accepts either identity, still gated on stewardship', () =
     expect(other.status).toBe(401);
   });
 
-  it('lets the principal past the gate for the batch read, as for the single one', async () => {
+  it('holds the batch read to the same rule: an app is refused the principal\'s own content (audit H-10)', async () => {
     const r = await call('content.getMany', await relying(caip(MEMBER)), MEMBER);
-    expect(r.status).not.toBe(401);
+    expect(r.status).toBe(401);
   });
 });

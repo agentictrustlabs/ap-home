@@ -112,8 +112,16 @@ const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 
 /** Stable JSON keccak — the body integrity hash. The sender computes `bodyHash` the same way. */
 const hashBody = (data: unknown): Hex => keccak256(toBytes(JSON.stringify(data ?? null)));
 
+/** THE OWN-GRANT BELT (audit H-13): a skill that spends this agent's own grants, wires, name or private playbook runs
+ *  only under a grant this agent signed (the A2A gate's principal is the delegator, and admits any delegator). */
+export function ownGrantRefusal(principal: string, agentSA: string, skill: string): { state: 'failed'; error: string } | null {
+  return principal.toLowerCase() === agentSA.toLowerCase() ? null : { state: 'failed', error: `${skill} grant must be signed by this agent (delegator mismatch)` };
+}
+
 /** echo — the live proof-of-life skill: deposit the input as an artifact in the agent's vault. The
- *  full lifecycle (authorize → submitted → working → completed → poll) runs over real infra. */
+ *  full lifecycle (authorize → submitted → working → completed → poll) runs over real infra.
+ *  PUBLIC BY DEFINITION (audit H-13): any admitted caller under its OWN grant; it reads nothing of this agent's and
+ *  spends no grant of this agent's — the artifact is the caller's input, returned. */
 const echo: SkillHandler = {
   skill: 'echo',
   handle: async (ctx) => ({ state: 'completed', artifactIds: [await ctx.emitArtifact({ artifactKind: 'echo', body: ctx.input })] }),
@@ -335,7 +343,10 @@ function makeEndeavorStateSkill(env: Env, agentSA: Address): SkillHandler {
 // ── The Ring-0 agentic model (ADR-0044) ──────────────────────────────────────────────────────────────
 /** The `orchestrate` skill — the intent-task entry point. Reads a GOAL, plans which MCP tool composes to
  *  satisfy it (shared core in ./orchestration), runs it under the TASK's delegation (every call rides
- *  on-chain authority — the invoker wraps `ctx.mcp.callTool`), and emits the result as an artifact. */
+ *  on-chain authority — the invoker wraps `ctx.mcp.callTool`), and emits the result as an artifact.
+ *  PUBLIC BY DEFINITION (audit H-13): an admitted caller's grant need not be this agent's — every data call is under
+ *  the caller's OWN delegation (`ctx.delegation`, principal = its delegator), so the run reaches the caller's records,
+ *  never this agent's; the model turn is metered per principal by the gate's budget. */
 function makeOrchestrateSkill(env: Env, agentSA: Address): SkillHandler {
   return {
     skill: 'orchestrate',
@@ -785,9 +796,13 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         // THE RELAY, registered inline because it needs `this` — the dispatch and collect it
         // composes are the same methods the step loop uses, so a relayed call and an endeavor-driven
         // one take exactly one path.
+        // Both relay methods spend THIS organization's dispatch grant, routing wire and name, so the presented grant
+        // must be this organization's own (delegator = this agent — the operational grant it minted to the holder),
+        // as for `endeavor.request`. A grant a stranger signed that merely names this agent is not (audit H-13).
         {
           skill: 'archetype.relay',
           handle: async (ctx) => {
+            { const refused = ownGrantRefusal(ctx.principal, agentSA, 'archetype.relay'); if (refused) return refused; }
             const out = await this.handleArchetypeRelay(ctx.input);
             if (!out.ok) return { state: 'failed', error: out.error };
             await ctx.emitArtifact({ artifactKind: 'archetype.relay', body: { taskId: out.taskId }, bodyContentType: 'application/json' });
@@ -797,6 +812,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         {
           skill: 'archetype.relayResult',
           handle: async (ctx) => {
+            { const refused = ownGrantRefusal(ctx.principal, agentSA, 'archetype.relayResult'); if (refused) return refused; }
             const out = await this.handleArchetypeRelayResult(ctx.input);
             await ctx.emitArtifact({ artifactKind: 'archetype.relayResult', body: out, bodyContentType: 'application/json' });
             return { state: 'completed' };

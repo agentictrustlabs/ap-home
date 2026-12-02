@@ -13,6 +13,9 @@ const XAI_RESPONSES = 'https://api.x.ai/v1/responses';
 export const WEB_SEARCH_TOOLS: ToolSpec[] = [
   {
     id: WEB_SEARCH,
+    // Audit P4-3 — its arguments leave this run for another party: after untrusted content the loop parks it for a
+    // confirmation bound to what would leave (RUN-4), as external.agent.ask.
+    outbound: true,
     // NEVER a bare "who is" / "what is": question admission (spec 371) holds a plan to the read whose `answers` name the
     // question, and those two words are every records question there is — "who is the steward of soup-kitchen.org" was
     // refused for not searching the web (caught by the estate ledger, 2026-09-15). The web is asked for BY NAME.

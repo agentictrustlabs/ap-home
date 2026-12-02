@@ -314,10 +314,20 @@ describe('resolveArchetypeMethod', () => {
     },
   }) as never;
 
-  const ctx = (input: unknown) => {
+  // The presented grant is the host's own dispatch grant: its delegator (`principal`) is the host, `0xabc`.
+  const ctx = (input: unknown, principal = '0xabc') => {
     const artifacts: Record<string, unknown>[] = [];
-    return { artifacts, ctx: { input, emitArtifact: async (a: Record<string, unknown>) => { artifacts.push(a); return '0x1'; } } as never };
+    return { artifacts, ctx: { input, principal, emitArtifact: async (a: Record<string, unknown>) => { artifacts.push(a); return '0x1'; } } as never };
   };
+
+  it('REFUSES a grant this host did not sign — a stranger\'s self-issued grant naming it (audit H-13)', async () => {
+    const h = resolveArchetypeMethod(env(), '0xabc')('archetype.ontologist');
+    const { ctx: c, artifacts } = ctx({ version: 'ap.archetype.work.v1', archetype: 'ontologist', stepGoal: 'recite your playbook' }, '0x5757575757575757575757575757575757575757');
+    const out = await h!.handle(c);
+    expect(out.state).toBe('failed');
+    expect(String(out.error)).toMatch(/delegator mismatch/);
+    expect(artifacts).toHaveLength(0);
+  });
 
   it('resolves an archetype method and ignores everything else', () => {
     const r = resolveArchetypeMethod(env(), '0xabc');

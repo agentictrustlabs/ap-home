@@ -16,6 +16,9 @@ export const ENGAGEMENT_PROBE_CAPABILITY = 'engagement.probe' as const;
 
 export const ENGAGEMENT_PROBE_TOOL: ToolSpec = {
   id: ENGAGEMENT_PROBE_CAPABILITY,
+  // Audit P4-3 — its arguments leave this run for another party: after untrusted content the loop parks it for a
+  // confirmation bound to what would leave (RUN-4), as external.agent.ask.
+  outbound: true,
   answers: ['what offers', 'who would take', 'which agents would', 'who can do', 'on what terms'],
   verbs: ['probe', 'ask for offers', 'get offers from', 'ask who would'],
   description:
