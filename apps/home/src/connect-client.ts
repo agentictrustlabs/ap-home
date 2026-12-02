@@ -596,10 +596,10 @@ export async function claimName(
 //      claim batched after `register`.
 // A ticket is asked for first; a refused ticket (the domain rule) ends here with the gate's words.
 
-export type PurchaseRefusal = { ok: false; error: string; refused?: 'domain'; domain?: string; need?: 'email' | 'verify' };
+export type PurchaseRefusal = { ok: false; error: string; refused?: 'domain' | 'type'; domain?: string; need?: 'email' | 'verify' | 'declare' };
 
 /** Ask this Home's naming gate for a ticket. `email` is the person's answer to the domain rule, when asked. */
-export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; custodian?: ConnectedCredential | null }):
+export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null }):
   Promise<{ ok: true; subregistry: Address; price: number; domain: string | null; ticket: ClaimTicketV1; signature: Hex } | PurchaseRefusal> {
   const res = await fetch('/connect/naming-ticket', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(input) });
   const b = (await res.json().catch(() => ({}))) as { ok?: boolean; preview?: boolean; error?: string; detail?: string; domain?: string; need?: 'email' | 'verify'; subregistry?: Address; price?: number; ticket?: Record<string, string>; signature?: Hex };
@@ -608,7 +608,7 @@ export async function requestClaimTicket(token: string, input: { label: string; 
     return { ok: true, subregistry: b.subregistry, price: b.price ?? 0, domain: b.domain ?? null, signature: '0x' as Hex, ticket: null as unknown as ClaimTicketV1 };
   }
   if (!res.ok || !b.ok || !b.ticket || !b.signature || !b.subregistry) {
-    return { ok: false, error: b.detail ?? b.error ?? `ticket refused (HTTP ${res.status})`, ...(b.error === 'domain_protected' ? { refused: 'domain' as const, domain: b.domain, need: b.need } : {}) };
+    return { ok: false, error: b.detail ?? b.error ?? `ticket refused (HTTP ${res.status})`, ...(b.error === 'domain_protected' ? { refused: 'domain' as const, domain: b.domain, need: b.need } : b.error === 'type_undeclared' ? { refused: 'type' as const, need: 'declare' as const } : {}) };
   }
   const t = b.ticket;
   return {
@@ -630,14 +630,25 @@ export async function purchaseName(input: {
   const { token, owner, payer, label, tld, coin, email, custodian, signPayer, signOwner, serviceRole, onStep, records } = input;
   const clean = label.trim().toLowerCase();
   onStep?.('Asking your Home for a ticket…');
-  const t = await requestClaimTicket(token, { label: clean, tld, owner, payer, ...(email ? { email } : {}), ...(custodian ? { custodian } : {}) });
+  const ask = () => requestClaimTicket(token, { label: clean, tld, owner, payer, ...(email ? { email } : {}), ...(custodian ? { custodian } : {}) });
+  let t = await ask();
+  // The gate signs only for an owner whose declared type is the one `.<tld>` names (spec 346 §2.3). An agent that
+  // never declared one declares it first, as itself, then asks again.
+  let declared = false;
+  if (!t.ok && t.refused === 'type' && isAgentTld(tld)) {
+    onStep?.(`Declaring what kind of agent this is…`);
+    const d = await executeCalls(owner, signOwner, await declareTypeCalls(owner, tld, serviceRole));
+    if (!d.ok) return { ok: false, error: `could not declare the agent's type: ${d.error}` };
+    declared = true;
+    t = await ask();
+  }
   if (!t.ok) return t;
   onStep?.(`Paying ${t.price} SHQ from your treasury and claiming ${clean}.${tld}…`);
   const pay = await executeCalls(payer, signPayer, buildPricedClaimCalls({ subregistry: t.subregistry, coin, ticket: t.ticket, gateSignature: t.signature }));
   if (!pay.ok) return { ok: false, error: `the purchase did not go through: ${pay.error}` };
   const node = namehash(`${clean}.${tld}`) as Hex;
   onStep?.(`Presenting ${clean}.${tld}…`);
-  const declare = isAgentTld(tld) ? await declareTypeCalls(owner, tld, serviceRole) : [];
+  const declare = isAgentTld(tld) && !declared ? await declareTypeCalls(owner, tld, serviceRole) : [];
   const agentKind = isAgentTld(tld) ? rootClassForDerivedType(derivedTypeForTld(tld as never)) : 'person';
   const present = await executeCalls(owner, signOwner, [...declare, buildSetPrimaryNameCall({ registry: CONTRACTS.agentNameRegistry, node }), ...buildNameRecordCalls(node, owner, { agentKind, ...(records?.displayName?.trim() ? { displayName: records.displayName.trim().slice(0, 80) } : {}), ...(records?.description?.trim() ? { description: records.description.trim().slice(0, 280) } : {}) })]);
   if (!present.ok) return { ok: false, error: `the name is bought and registered, but presenting it failed: ${present.error}. Present it from the Naming page.` };
