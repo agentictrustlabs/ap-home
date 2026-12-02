@@ -18,7 +18,7 @@ F=".estate-${EST}.local"
 set -a; . "./$F"; set +a
 put() { local cfg="$1" name="$2" why="$3"; local val="${!name:-}"
   if [ -z "$val" ]; then echo "  skip  $name — $why"; return; fi
-  printf '%s' "$val" | npx -y wrangler secret put "$name" --env "$EST" -c "$cfg" >/dev/null && echo "  set   $name"; }
+  printf '%s' "$val" | pnpm exec wrangler secret put "$name" --env "$EST" -c "$cfg" >/dev/null && echo "  set   $name"; }
 
 echo "imb-vault (apps/vault) — the record:"
 for n in RPC_URL A2A_MAC_SECRET GATEWAY_ASSERTION_SECRET OAUTH_SIGNING_SECRET DEMO_VAULT_LOCAL_KEK_SECRET; do

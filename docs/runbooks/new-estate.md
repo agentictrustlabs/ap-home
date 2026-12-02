@@ -137,9 +137,9 @@ redeploy vault + runtime. Keep the tokens in `.akcs-<estate>-ceremony.local.json
 
 ## 5. The Home (Vercel)
 
-Project `<estate>-home`, root `apps/home`, branch of your choice. **⚠ `pnpm-lock.yaml` is gitignored here on
-purpose**, so a build resolves fresh: every `@agenticprimitives/*` pin must be a published version whose peers
-resolve, or the build fails before it starts.
+Project `<estate>-home`, root `apps/home`, branch of your choice. **`pnpm-lock.yaml` is committed**, and the build
+installs it frozen: every `@agenticprimitives/*` pin must be a published version whose peers resolve. After changing
+a pin run `pnpm pins:bump` (or `pnpm install`) and commit the regenerated lock with it.
 
 Env (sensitive): the broker/session/CSRF secrets from `.estate-<estate>.local`, `RPC_URL` (the gateway token),
 `A2A_CUSTODY_URL` + `A2A_CUSTODY_BRIDGE_SECRET` (the runtime's half), `NAMING_GATE_PRIVATE_KEY` (§7),

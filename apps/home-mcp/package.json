@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy:faithnet": "wrangler deploy --env faithnet",
+    "deploy:faithnet": "node ../../scripts/guard-deploy.mjs && wrangler deploy --env faithnet",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
@@ -16,7 +16,7 @@
     "@agenticprimitives/delegation": "1.0.0-alpha.48",
     "@agenticprimitives/mcp-oauth": "0.0.0-alpha.23",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
-    "hono": "4.13.0",
+    "hono": "4.13.23",
     "viem": "2.52.2"
   },
   "devDependencies": {

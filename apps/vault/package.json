@@ -7,7 +7,7 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev --port 8788 --persist-to ../../.wrangler/state-mcp",
-    "deploy": "wrangler deploy",
+    "deploy": "node ../../scripts/guard-deploy.mjs && wrangler deploy",
     "d1:migrate:local": "wrangler d1 migrations apply demo-mcp --local --persist-to ../../.wrangler/state-mcp",
     "d1:migrate:remote": "wrangler d1 migrations apply demo-mcp --remote",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -35,9 +35,9 @@
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.45",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.22",
     "@modelcontextprotocol/sdk": ">=1.29.0 <2",
-    "hono": "4.13.0",
+    "hono": "4.13.23",
     "viem": "2.52.2",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",
