@@ -22,7 +22,8 @@ import type { Address, Hex } from '@agenticprimitives/types';
 import type { FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { demoCustodianAddress } from '../_lib/demo-custody';
-import { demoPersonaFor, signDigestAsDemoPersona } from '../_lib/demo-custody';
+import { demoPersonaFor, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
+import { bearerMatches } from './demo-accounts';
 import { issueInboxDeliveryDelegation, issueInteractionsDelegation, issueSessionDelegation, toWire } from '../../src/lib/delegation';
 import { DELIVERY_SERVICE_SA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } from '../../src/lib/inbox-delivery';
 
@@ -39,8 +40,8 @@ const serviceSa = (v: string | undefined): Address | undefined =>
 
 export const onRequestPut = async ({ request, env }: FnContext): Promise<Response> => {
   const secret = env.DEMO_SIGNER_SECRET;
-  if (!secret) return json({ error: 'demo signer not enabled' }, 404);
-  if ((request.headers.get('authorization') ?? '') !== `Bearer ${secret}`) return json({ error: 'unauthorized' }, 401);
+  if (!secret || !demoPersonasEnabled(env)) return json({ error: 'demo signer not enabled' }, 404);
+  if (!bearerMatches(request.headers.get('authorization') ?? '', secret)) return json({ error: 'unauthorized' }, 401);
 
   const body = (await request.json().catch(() => null)) as { handle?: string; agent?: string; target?: string; force?: boolean } | null;
   const persona = demoPersonaFor(env, (body?.agent ?? body?.handle ?? '').trim());

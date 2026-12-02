@@ -1,17 +1,14 @@
 'use client';
 // Two-party agreement CONSENT signing at a party's Impact home (RW1-1 / ADR-0027).
 //
-// A relying app (e.g. JP Adopt) has a fully-specified agreement whose on-chain joint
-// assertion requires BOTH parties to consent. Each party is sent here with the canonical
-// consent digest + a human-readable summary; they review and sign with THEIR credential
-// (passkey / wallet / Google KMS). We produce an ERC-1271 signature that validates under
-// the party SA on-chain, and redirect back to the relying app with:
-//   `?consent_state=&consent_party=&consent_digest=&consent_sig=`
-// The relying app stores the signature; when both parties have signed, the issuer publishes
-// the joint assertion and the AttestationRegistry recomputes the digest + verifies both sigs.
-//
-// Unlike /wea-sign (a doc-hash RECEIPT) this is a real cryptographic signature over a digest
-// the relying app supplies — nothing is granted, scoped, or revocable (it is not a delegation).
+// A relying app (e.g. JP Adopt) has a fully-specified agreement whose on-chain joint assertion requires BOTH parties
+// to consent. Each party is sent here with the agreement's FIELDS — the two parties, which one is signing, the
+// agreement commitment and the credential hash. This page computes the consent digest ITSELF from those fields
+// (`src/lib/consent.ts`, the AttestationRegistry's own JOINT_CONSENT_TYPEHASH over this deployment's chain and
+// registry), shows every field it covers, and signs only that. A request that hands over a ready-made `digest` is
+// refused (spec 448 rule 11; audit 2026-12-02 H-14): a digest the person cannot see the meaning of could be anything,
+// a delegation of her whole account included. It redirects back with
+//   `?consent_state=&consent_party=&consent_digest=&consent_sig=`.
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSession } from '../../../src/context/session';
@@ -19,60 +16,29 @@ import { signConsent, type Via } from '../../../src/home/onboarding';
 import { relyingAllowed } from '../../../src/components/onboarding/useEnrollReq';
 import { whitelabel } from '../../../src/whitelabel/config';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
-import type { Address, Hex } from '@agenticprimitives/types';
+import { parseConsentRequest, type ConsentRequest } from '../../../src/lib/consent';
+import { CHAIN_ID, CONTRACTS } from '../../../src/lib/chain';
 
-interface ConsentRequest {
-  appId: string;
-  appLabel: string;
-  returnUrl: string;
-  state: string;
-  /** The canonical consent digest (bytes32) the party signs. */
-  digest: Hex;
-  /** The party SA the signature must validate under (person home, or a stewarded org). */
-  party: Address;
-  /** Human-readable agreement summary shown to the party. */
-  label: string;
-}
-
-function sameOrigin(a: string, b: string): boolean {
-  try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
-}
-
-function parseConsentRequest(): ConsentRequest | null {
-  if (typeof window === 'undefined') return null;
-  const u = new URL(window.location.href);
-  const app = u.searchParams.get('app');
-  const returnUrl = u.searchParams.get('return');
-  const state = u.searchParams.get('state');
-  const digest = u.searchParams.get('digest');
-  const party = u.searchParams.get('party');
-  const label = u.searchParams.get('label') ?? 'a two-party agreement';
-  if (!app || !returnUrl || !state || !digest || !party) return null;
-  if (!relyingAllowed(returnUrl)) return null;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(digest)) return null;
-  if (!/^0x[0-9a-fA-F]{40}$/.test(party)) return null;
-  const appConfig = whitelabel.relyingApps.find((a) => a.client_id === app);
-  if (!appConfig) return null;
-  if (!appConfig.redirect_uris.some((r) => sameOrigin(r, returnUrl))) return null;
-  return {
-    appId: app,
-    appLabel: appConfig.name ?? app,
-    returnUrl,
-    state,
-    digest: digest as Hex,
-    party: party as Address,
-    label,
-  };
+function readRequest(): { request: ConsentRequest | null; error: string | null } {
+  if (typeof window === 'undefined') return { request: null, error: null };
+  const r = parseConsentRequest(window.location.href, {
+    chainId: CHAIN_ID,
+    registry: CONTRACTS.attestationRegistry,
+    appFor: (id) => whitelabel.relyingApps.find((a) => a.client_id === id) ?? null,
+    returnAllowed: relyingAllowed,
+  });
+  return r.ok ? { request: r.request, error: null } : { request: null, error: r.error };
 }
 
 export default function ConsentSignPage() {
   const { agentAddress, session } = useSession();
   const [request, setRequest] = useState<ConsentRequest | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => { setRequest(parseConsentRequest()); }, []);
+  useEffect(() => { const r = readRequest(); setRequest(r.request); setRefusal(r.error); }, []);
 
   const via = useMemo<Via>(() => {
     const v = (session?.via ?? 'passkey').toLowerCase();
@@ -109,7 +75,7 @@ export default function ConsentSignPage() {
     return (
       <SectionShell title="Agreement consent" description="This page signs your consent to a specific agreement at your home.">
         <div role="status" style={errorStyle}>
-          No valid consent request. Open this from the app that is asking for your agreement consent.
+          {refusal ?? 'No valid consent request. Open this from the app that is asking for your agreement consent.'}
         </div>
       </SectionShell>
     );
@@ -138,10 +104,22 @@ export default function ConsentSignPage() {
       <form onSubmit={handleSubmit} style={formStyle}>
         <div style={textBoxStyle}>
           <h3 style={textHeadStyle}>What you are consenting to</h3>
-          <p style={{ color: 'var(--c-g700, #334155)', marginTop: '.6rem', lineHeight: 1.6 }}>{request.label}</p>
+          <p style={{ color: 'var(--c-g700, #334155)', marginTop: '.6rem', lineHeight: 1.6 }}>
+            A joint agreement between the two parties below, anchored as the agreement and credential named here. Your
+            signature is over exactly these fields, and over nothing else.
+          </p>
           <dl style={metaStyle}>
-            <div style={metaRow}><dt style={metaDt}>Consenting as</dt><dd style={metaDd}>{request.party}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Consent digest</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem', wordBreak: 'break-all' }}>{request.digest}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Asked by</dt><dd style={metaDd}>{request.appLabel} ({request.appId})</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Party 1</dt><dd style={metaDd}>{request.fields.party1}{request.fields.party1.toLowerCase() === request.party.toLowerCase() ? ' — signing here' : ''}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Party 2</dt><dd style={metaDd}>{request.fields.party2}{request.fields.party2.toLowerCase() === request.party.toLowerCase() ? ' — signing here' : ''}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Agreement</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.fields.agreementCommitment}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Credential</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.fields.credentialHash}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Verified by</dt><dd style={metaDd}>the attestation registry {request.fields.verifyingContract} on chain {request.fields.chainId}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Expires</dt><dd style={metaDd}>Never by itself — the agreement it joins can be revoked by either party on chain.</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Consent digest (computed here)</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem', wordBreak: 'break-all' }}>{request.digest}</dd></div>
+            {request.appDescription && (
+              <div style={metaRow}><dt style={metaDt}>How {request.appLabel} describes it (its words — not part of what you sign)</dt><dd style={metaDd}>{request.appDescription}</dd></div>
+            )}
           </dl>
         </div>
 

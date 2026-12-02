@@ -28,6 +28,9 @@ vi.mock('../lib/relationships-doc', () => ({
   mergeRelationshipEntry: async () => undefined,
 }));
 
+// A persona's self link is written only on the session credential's on-chain custody of it (audit CR-5); here the
+// creator's credential custodies the persona it chartered.
+vi.mock('../_lib/session-custody', () => ({ sessionCustodies: async () => true }));
 import { onRequestGet as relatedGet, onRequestPost as relatedPost } from './related-orgs';
 import { onRequestPost as workspaceInvite } from './workspace-invite';
 import { stewardControl } from './org-invite';

@@ -11,7 +11,7 @@
 // in the org's vault — the same hook the flyout runs, because the recorder must not care which surface
 // asked.
 import type { Address } from '@agenticprimitives/types';
-import { mintApprovedMandate, type AskReply } from './ask';
+import { alsoApprovedLines, mintApprovedMandate, type AskReply } from './ask';
 import { recordInvitation, invitationOf, type IssuedInvitation } from './ask-record';
 import type { SignHash } from './resolution';
 import { ensureCsrfToken, csrfHeaders } from '../csrf';
@@ -40,6 +40,9 @@ export async function inviteThroughHarness(input: {
   role?: string;
   session: { token: string };
   signHash: SignHash;
+  /** Shows the person every digest the one signature co-approves (with its words) and answers whether to go on.
+   *  Default: the browser's own confirmation dialog listing them; no dialog ⇒ nothing is signed (audit P6-2). */
+  confirmAlso?: (lines: Array<{ purpose: string; digest: string }>) => boolean | Promise<boolean>;
 }): Promise<{ ok: true; recorded: boolean; invitation?: IssuedInvitation; emailDelivery?: { ok: boolean; delivery?: string; error?: string } } | { ok: false; error: string }> {
   const { org, invitee, session, signHash } = input;
   // Household facets (spec 368): how the invitee is related, carried on the invitation and the membership.
@@ -59,8 +62,17 @@ export async function inviteThroughHarness(input: {
     return { ok: false, error: 'the agent did not name the invitation grant for one-prompt approval — not proceeding to a two-prompt ceremony' };
   }
 
+  // WHAT THE ONE SIGNATURE ALSO APPROVES is shown before it is made (audit 2026-12-02 P6-2): every sibling digest, in
+  // the agent's words, or nothing is signed.
+  let lines: Array<{ purpose: string; digest: `0x${string}` }>;
+  try { lines = alsoApprovedLines(rep); } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  const confirmAlso = input.confirmAlso ?? ((ls: Array<{ purpose: string; digest: string }>) =>
+    typeof window !== 'undefined' && typeof window.confirm === 'function'
+      && window.confirm(`One signature will also approve:\n\n${ls.map((l) => `• ${l.purpose}\n  ${l.digest}`).join('\n')}\n\nSign?`));
+  if (!(await confirmAlso(lines))) return { ok: false, error: 'not signed — the additional approvals were declined' };
+
   // THE prompt: one org userOp approves the mandate + the grant.
-  const wire = await mintApprovedMandate(rep, signHash, session);
+  const wire = await mintApprovedMandate(rep, signHash, session, lines.map((l) => l.digest));
 
   // Turn 2 — the run finds the grant approved on chain and completes without asking again.
   const t2 = await askTurn({ session: session.token, addressee: org.toLowerCase(), runRef: rep.runRef, presented: wire });

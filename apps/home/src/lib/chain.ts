@@ -165,6 +165,8 @@ export const CONTRACTS = {
   // only where the harness is deployed; absent ⇒ the Ask cannot mint authority here (and says so).
   digestBindingEnforcer: addr('digestBindingEnforcer'),
   payloadClassesEnforcer: addr('payloadClassesEnforcer'), // spec 410 §7 (generation 3)
+  // The joint-agreement registry a two-party consent is verified by (/consent-sign computes its consent digest).
+  attestationRegistry: addr('attestationRegistry'),
 } as const satisfies Record<string, Address>;
 
 /** Spec 445 (audit RUNC-1) — the contracts the organization's OVERSIGHT wire is built from, in the shape

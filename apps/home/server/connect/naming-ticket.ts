@@ -6,15 +6,15 @@
 //   3. signs a ClaimTicketV1 (EIP-712, under the priced subregistry's domain) with the gate key.
 // The ticket carries the label, the owner, the payer, the price and the DOMAIN (as a hash) — never the email. The
 // chain enforces the ticket; the gate decides nothing about authority, only whether this Home vouches for the claim.
-import { CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient, CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
 import { keccak256, toBytes, zeroHash, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, PRICED_SUBREGISTRIES } from '../../src/lib/chain';
-import { demoPersonaFor, demoCustodianAddress } from '../_lib/demo-custody';
-import { createPublicClient, http } from 'viem';
-import { DEFAULT_RPC_URL } from '../../src/lib/chain';
-import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
+import { demoPersonaFor } from '../_lib/demo-custody';
+import { CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
+import { sessionCustodies } from '../_lib/session-custody';
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 
@@ -22,10 +22,16 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', ...cors } });
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
-const CUSTODY_ABI = [
-  { type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ name: 'account', type: 'address' }], outputs: [{ type: 'bool' }] },
-  { type: 'function', name: 'hasPasskey', stateMutability: 'view', inputs: [{ name: 'credentialIdDigest', type: 'bytes32' }], outputs: [{ type: 'bool' }] },
-] as const;
+/** The owner's declared `atl:agentType` record, read from the profile resolver (spec 346 §2.3). A read that fails is
+ *  null — and a null record is refused below, never treated as "any type". */
+async function readOwnerType(env: { RPC_URL?: string }, owner: Address): Promise<DerivedTypeRecord | null> {
+  try {
+    return await new AgentNamingClient({
+      rpcUrl: env.RPC_URL || DEFAULT_RPC_URL, chainId: CHAIN_ID,
+      registry: CONTRACTS.agentNameRegistry, universalResolver: CONTRACTS.agentNameUniversalResolver, profileResolver: CONTRACTS.agentProfileResolver,
+    }).readDerivedType(owner);
+  } catch { return null; }
+}
 
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const TICKET_TTL_S = 15 * 60;
@@ -84,7 +90,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!v.ok) return json({ error: 'unauthorized' }, 401);
   const person = (v.session.sub as string).split(':').pop()!.toLowerCase() as Address;
 
-  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean; custodian?: { kind: 'eoa'; address: string } | { kind: 'passkey'; digest: string } };
+  // `custodian` in the body is IGNORED (audit 2026-12-02 H-15): custodians are public, so a named one proves nothing.
+  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean };
   const label = (body.label ?? '').trim().toLowerCase();
   const tld = (body.tld ?? '').trim().toLowerCase();
   const owner = (body.owner ?? '').toLowerCase() as Address;
@@ -96,21 +103,23 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // NAMING IS A CUSTODY ACT, not an authorization (owner, 2026-10-06): a name is claimed by the agent's own
   // custodian, who signs the operation. So the one question here is "does this session's credential custody the
   // owner?", answered by the owner's account on chain (`isCustodian` / `hasPasskey`) — never by a delegation, a
-  // relationship record or a claim in the request. The signed-in person custodies itself by definition; a demo
-  // persona's custodian is the key this Home holds for it; any other session names the credential it will sign
-  // with and the chain says whether it is a custodian.
-  let yours = owner === person;
-  if (!yours) {
-    const persona = demoPersonaFor(env, person);
-    const cred = persona ? { kind: 'eoa' as const, address: demoCustodianAddress(persona) } : body.custodian ?? null;
-    if (cred) {
-      const pc = createPublicClient({ transport: http(((env as { RPC_URL?: string }).RPC_URL || DEFAULT_RPC_URL)) });
-      yours = cred.kind === 'eoa'
-        ? await pc.readContract({ address: owner, abi: CUSTODY_ABI, functionName: 'isCustodian', args: [cred.address as Address] }).catch(() => false) as boolean
-        : await pc.readContract({ address: owner, abi: CUSTODY_ABI, functionName: 'hasPasskey', args: [cred.digest as Hex] }).catch(() => false) as boolean;
-    }
-  }
+  // relationship record or a claim in the request. The signed-in person custodies itself by definition; for any
+  // other owner the credential is the one the VERIFIED SESSION names (a demo persona's session names its seeded
+  // custodian EOA), never one in the body (audit 2026-12-02 H-15).
+  const yours = owner === person || (await sessionCustodies(env as never, v.session, token, resolveOrigin(request, env), owner));
   if (!yours) return json({ error: 'not_yours', detail: 'A name is claimed by its agent’s custodian. This session’s credential does not custody that agent.' }, 403);
+
+  // THE SUFFIX NAMES THE OWNER'S TYPE (spec 346 §2.3; audit 2026-12-02 P8-6): the owner's on-chain `atl:agentType`
+  // must be the type `.<tld>` names. An undeclared type is refused (the purchase declares it first); a preview, which
+  // signs nothing, says so instead.
+  const typed = await readOwnerType(env as { RPC_URL?: string }, owner);
+  if (!typed) return json({ error: 'type_unreadable', detail: 'This agent’s type could not be read from the chain just now; try again in a moment.' }, 503);
+  const violations = validateTypedClaim({ name: `${label}.${tld}`, subject: { agentType: typed.agentType, serviceRole: typed.serviceRole, agentSubtype: typed.agentSubtype } });
+  const undeclared = typed.agentType === null;
+  if (!undeclared && violations.length > 0) {
+    return json({ error: 'type_mismatch', detail: `.${tld} names a different kind of agent than this one (${typed.agentType}).`, violations: violations.map((x) => x.code) }, 403);
+  }
+  if (undeclared && !body.preview) return json({ error: 'type_undeclared', need: 'declare', detail: `This agent has not declared its type; declare it as the kind .${tld} names, then ask again.` }, 409);
 
   let price: number;
   try { price = priceOf(label, tld)!; } catch (err) { return json({ error: 'bad_label', detail: String((err as Error).message) }, 400); }
@@ -139,7 +148,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   }
 
   // A preview runs every check and signs nothing — what the purchase card shows before the person presses Buy.
-  if (body.preview) return json({ ok: true, preview: true, subregistry, price, domain });
+  if (body.preview) return json({ ok: true, preview: true, subregistry, price, domain, ...(undeclared ? { declare: true } : {}) });
 
   const gate = privateKeyToAccount(key as Hex);
   const ticket: ClaimTicketV1 = {

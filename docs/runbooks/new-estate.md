@@ -213,6 +213,15 @@ Writes `demo/personas.<estate>.json` (0600, gitignored — it holds custodian ke
 `DEMO_PERSONA_KEYS` on the Home (**merge, never replace**, if the Home already has a roster). A demo person's agent
 is never also their organization's.
 
+The roster is read only when the Home also has **`DEMO_PERSONAS_ENABLED=true`** (spec 448 rule 3; default off — keys
+alone enable nothing). With it off, `/connect/demo-personas`, `demo-signin`, `demo-sign`, `persona-sign`,
+`demo-selves`, `demo-provision` and every persona branch answer 404 / "not a persona". Never set it on an estate that
+holds real people. `demo-signin {as}` signs in only as an agent the persona's own roster entry lists under
+`custodies: [{sa, name}]` (a chartered second name of theirs included) — a `related:` link in the Home no longer
+counts. A roster entry whose key holds a role beyond its own account (governance/deployer, a naming service's or a
+treasury's custodian) carries `"systemRole": true`; its key then signs nothing through `persona-sign`/`demo-sign`
+unless the Home also sets `DEMO_PERSONA_SYSTEM_SIGNING=true`.
+
 Then walk one person through the live Home — headless works: `POST /connect/demo-signin {handle, client_id}` →
 open `/you#session=<homeSession>&via=Wallet` → `/vault-key` (check the box, "Sign + activate vault": the click
 signs the owner-control proof, provisions the KEK on the tenant, binds) → `/profile` ("Turn on storage" — a

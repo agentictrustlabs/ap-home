@@ -19,6 +19,7 @@ import { orgCommonNameFields, sanitizeOrgProfileProjection } from '../../src/lib
 import { isMarkedMember, linkMaySteward, markMember, verifiedStewardship } from '../_lib/steward-record';
 import { verifyOrgGrantToMember } from '../_lib/verify-stewardship';
 import type { IncomingDelegation } from '../_lib/verify-delegation';
+import { sessionCustodies } from '../_lib/session-custody';
 
 /** The `aud` of a JWT without verifying it (only used to pick which expectedAud to verify against). */
 function unverifiedAud(token: string): string | null {
@@ -110,6 +111,11 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     const raw = await env.AUTH_CODES.get(`related:${custodian}:${forRaw}`);
     const link = raw ? (JSON.parse(raw) as { kind?: string; relationship?: string; status?: string }) : null;
     if (!link || (link.kind ?? '').toLowerCase() !== 'person' || (link.relationship ?? '').toLowerCase() !== 'self') return jsonCors({ error: 'not a person of yours — your Home lists no person-class agent of yours at that address' }, request, 403);
+    // The link is the caller's own say-so; the chain decides. Another person's tree is read only by a credential that
+    // custodies that person (audit 2026-12-02 CR-5).
+    if (!(await sessionCustodies(env, v.session, token, resolveOrigin(request, env), forRaw as Address))) {
+      return jsonCors({ error: 'not a person of yours — your credential does not custody that agent', code: 'not_custodian' }, request, 403);
+    }
     person = forRaw;
   }
 
@@ -519,6 +525,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const auth = request.headers.get('authorization') ?? '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   const sig = (body?.sig ?? '') as Hex;
+  // The verified session of the bearer path, kept for the custody proof a `self` link needs below.
+  let bearerSession: Parameters<typeof sessionCustodies>[1] | null = null;
 
   if (bearer) {
     // Home-session path: the token's `sub` IS the authority; it must equal `person`.
@@ -532,6 +540,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!sessionPerson || sessionPerson !== person) {
       return jsonCors({ error: 'session does not control this person' }, request, 401);
     }
+    bearerSession = v.session;
     // spec 275 MAM-D6: an org-treasury's PARENT must be an org the person already controls
     // (present in their tree) — never an arbitrary address. Person-parented kinds are implicitly fine.
     const parent = (body?.parent ?? person).toLowerCase();
@@ -731,6 +740,15 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     asked === 'member' || stored === 'member' ? 'member'
     : asked === 'self' || stored === 'self' ? 'self'
     : (asked ?? stored ?? 'steward');
+  // ── A `self` LINK IS A CUSTODY CLAIM (audit 2026-12-02 CR-5) ──────────────────────────────────────────────────
+  // "This agent is another name of mine" is believed by other surfaces, so it is written only when the chain agrees:
+  // the credential behind this session custodies the linked agent (`isCustodian` / `hasPasskey`, the session's own
+  // credential — never one the body names). The signed-write path proves the person consented, not that the agent is
+  // theirs, so it cannot newly claim one. A link already recorded as `self` keeps it (a rename is not a new claim).
+  if (relationship === 'self' && stored !== 'self') {
+    const proved = bearer && bearerSession ? await sessionCustodies(env, bearerSession, bearer, resolveOrigin(request, env), org as Address) : false;
+    if (!proved) return jsonCors({ error: 'not another name of yours — your credential does not custody that agent on chain', code: 'not_custodian' }, request, 403);
+  }
   const displayName = typeof body?.displayName === 'string' ? body.displayName.trim().slice(0, 80) : '';
   // spec 342 — validate the projected status against the closed codelist; absent leaves the
   // existing value alone (a partial re-save must not silently reactivate a retired org).

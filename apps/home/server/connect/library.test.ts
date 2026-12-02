@@ -57,6 +57,7 @@ beforeAll(async () => {
     DEMO_SSO_AUD: 'demo-sso',
     RPC_URL: 'http://localhost:0',
     // Register the demo user as a custodied persona so the grant can server-side-sign the entitlement VC.
+    DEMO_PERSONAS_ENABLED: 'true',
     DEMO_PERSONA_KEYS: JSON.stringify({ [DEMO_SA]: `0x${'11'.repeat(32)}` }),
     // no A2A_CUSTODY_URL → capability-record read/write no-op; the KV cache is authoritative for the test.
   };

@@ -796,6 +796,36 @@ export async function canGrantAs(delegator: Address, credential: AskCredential):
 }
 
 /**
+ * THE CAVEATS A ROOT MANDATE CARRIES — the handler's bounds, then one digest binding per digest the requirement names,
+ * exactly as `deriveMandate` builds a child's: the intent, and the projection / offer / PLAN when the requirement
+ * names them (spec 408 §2.3; spec 448 rule 4; audit 2026-12-02 H-4). The plan binding is what makes the mandate the
+ * act: the run's checked plan — steps, tool ids and arguments as written — so another plan, a repeated step or a
+ * second run of the same sentence is refused (`plan-mismatch`) rather than re-spending this signature.
+ */
+export function mandateCaveats(requirement: MandateRequirementV1, enforcers: Record<string, Address>): Caveat[] {
+  const handler = requirement.type === PAYMENT_TYPE ? paymentHandler : capabilityHandler;
+  const n = requirement.maxRedemptions;
+  const bind = (kind: 'intent' | 'projection' | 'offer' | 'plan', d: Hex | undefined): Caveat[] => (d ? [buildDigestBindingCaveat(enforcers.digestBinding as Address, kind, d, n)] : []);
+  return [
+    ...handler.toCaveats(requirement, enforcers as never),
+    ...bind('intent', requirement.intentDigest as Hex),
+    ...bind('projection', requirement.projectionDigest as Hex | undefined),
+    ...bind('offer', requirement.offerDigest as Hex | undefined),
+    ...bind('plan', requirement.planDigest as Hex | undefined),
+  ];
+}
+
+/** The digests a one-prompt batch co-approves besides the mandate, each with the words the card shows for it.
+ *  A sibling with no words, or a digest that is not 32 bytes, cannot be shown and is refused (audit 2026-12-02 P6-2). */
+export function alsoApprovedLines(reply: Extract<AskReply, { kind: 'authority_required' }>): Array<{ purpose: string; digest: Hex }> {
+  return (reply.alsoApprove ?? []).map((a) => {
+    const purpose = typeof a?.purpose === 'string' ? a.purpose.trim() : '';
+    if (!purpose || !/^0x[0-9a-fA-F]{64}$/.test(String(a?.digest ?? ''))) throw new Error('the agent asked to approve something it did not describe — nothing was signed');
+    return { purpose, digest: a.digest as Hex };
+  });
+}
+
+/**
  * Mint the mandate the agent said it would need, and sign it as the DELEGATOR.
  *
  * The caveats are built HERE from the requirement — not accepted from the server — so what the person's
@@ -816,6 +846,9 @@ export async function mintApprovedMandate(
   reply: Extract<AskReply, { kind: 'authority_required' }>,
   signHash: SignHash,
   session: { token: string },
+  /** The co-approved digests the card SHOWED the person (`alsoApprovedLines`, rendered). Any the reply carries that
+   *  are not here are refused before anything is signed (audit 2026-12-02 P6-2). */
+  shown: readonly Hex[],
 ): Promise<DelegationWire> {
   const enforcers = {
     delegationManager: CONTRACTS.delegationManager, timestamp: CONTRACTS.timestampEnforcer,
@@ -825,17 +858,17 @@ export async function mintApprovedMandate(
     // that names payload classes on an estate without it cannot be minted honestly, and the handler says so.
     ...(/^0x0{40}$/i.test(CONTRACTS.payloadClassesEnforcer) ? {} : { payloadClasses: CONTRACTS.payloadClassesEnforcer }),
   };
-  const handler = reply.requirement.type === PAYMENT_TYPE ? paymentHandler : capabilityHandler;
-  const caveats: Caveat[] = [
-    ...handler.toCaveats(reply.requirement, enforcers as never),
-    buildDigestBindingCaveat(enforcers.digestBinding, 'intent', reply.requirement.intentDigest as Hex, reply.requirement.maxRedemptions),
-  ];
+  const also = alsoApprovedLines(reply);
+  const seen = new Set(shown.map((d) => d.toLowerCase()));
+  const unshown = also.filter((a) => !seen.has(a.digest.toLowerCase()));
+  if (unshown.length) throw new Error(`the agent asked to approve ${unshown.length} more thing(s) than this card showed — nothing was signed`);
+  const caveats = mandateCaveats(reply.requirement, enforcers as never);
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let salt = 0n;
   for (const b of bytes) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const mandateDigest = hashDelegation(mandate, CHAIN_ID, CONTRACTS.delegationManager);
-  const digests = [mandateDigest, ...(reply.alsoApprove ?? []).map((a) => a.digest as Hex)];
+  const digests = [mandateDigest, ...also.map((a) => a.digest)];
 
   const j = async (r: Response) => (await r.json().catch(() => ({}))) as Record<string, unknown>;
   await ensureCsrfToken();
@@ -872,11 +905,7 @@ export async function mintMandate(
   if (/^0x0{40}$/i.test(enforcers.digestBinding)) {
     throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
   }
-  const handler = reply.requirement.type === PAYMENT_TYPE ? paymentHandler : capabilityHandler;
-  const caveats: Caveat[] = [
-    ...handler.toCaveats(reply.requirement, enforcers as never),
-    buildDigestBindingCaveat(enforcers.digestBinding, 'intent', reply.requirement.intentDigest as Hex, reply.requirement.maxRedemptions),
-  ];
+  const caveats = mandateCaveats(reply.requirement, enforcers as never);
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let salt = 0n;
   for (const b of bytes) salt = (salt << 8n) | BigInt(b);

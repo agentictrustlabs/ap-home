@@ -77,6 +77,8 @@ if (have.has('DEMO_PERSONA_KEYS')) {
   vars.push({ key: 'DEMO_PERSONA_KEYS', value: JSON.stringify(roster), type: 'sensitive', target });
 }
 vars.push({ key: 'NEXT_PUBLIC_ENABLE_DEMO_PEOPLE', value: 'true', type: 'plain', target });
+// The roster is inert without this (spec 448 rule 3): a development estate says in words that it has demo people.
+vars.push({ key: 'DEMO_PERSONAS_ENABLED', value: 'true', type: 'plain', target });
 if (!have.has('GOOGLE_CLIENT_ID')) vars.push({ key: 'NEXT_PUBLIC_CREDENTIAL_METHODS', value: 'email', type: 'plain', target });
 
 const put = await vercel(`/v10/projects/${project}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
