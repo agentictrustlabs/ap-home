@@ -86,7 +86,7 @@ import { MEMBER_CONSULT_TOOL, consultAskOf } from './member-consult.js';
 import { ENGAGEMENT_PROBE_TOOL } from './engagement-probe.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { relationshipCredentialDigest, termsDigestOf, type RelationshipCredentialBodyV1 } from '@agenticprimitives/agent-relationships';
-import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround } from '@agenticprimitives/orchestration';
+import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf } from '@agenticprimitives/orchestration';
 import { holdModeOf, stepsUnderHold } from './skeleton-hold.js';
 import { chainProceedModeOf, stepsUnderChainProceed } from './chain-proceed.js';
 import { recentParties, conversationForPrompt, preferredChoice as pickPreferred, CONFIRMATION_RECORD, standingFor, declareInstruction, forgetInstruction, instructionContextOf, STANDING_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1 } from '@agenticprimitives/context';
@@ -3613,6 +3613,22 @@ export function plannerDoctrineOf(instructions: string): { text: string; chars: 
 }
 
 /**
+ * THE CHILD MANDATE OF A HAND-OFF (spec 376; spec 448 rule 4). The specialist runs exactly `childPlan`, and its verifier
+ * binds the child to the digest of the plan it receives — so the child carries THAT digest, never the parent's (a
+ * copied parent binding names a plan the specialist never runs, and the child is refused `plan-mismatch` there). The
+ * window narrows to ten minutes inside the parent's; intent, type, actions and locations are the parent's.
+ */
+export async function handoffChildRequirement(parentReq: MandateRequirementV1, childPlan: Plan, now: number): Promise<MandateRequirementV1> {
+  const { planDigest: _parentPlan, ...rest } = parentReq;
+  return {
+    ...rest,
+    validAfter: Math.max(parentReq.validAfter ?? 0, now - 60),
+    validUntil: Math.min(parentReq.validUntil, now + 600),
+    planDigest: await planDigestOf(childPlan),
+  };
+}
+
+/**
  * Spec 376 W2 — THE PLAYBOOK'S SPECIALISTS applied to a plan: a step of a capability the playbook hands to a
  * specialist gets that executor, BY NAME (resolved in the agent's own tier before it runs). A step that
  * already names one keeps it — the person's words outrank the rule. Nothing here is authority: the parent
@@ -6506,12 +6522,8 @@ step is then handed to that agent under authority the person grants; leave it ou
         // chain. The specialist's run is admitted against the parent's intent, verbatim.
         const stepWords = `${tool ? toolWordsFor(tool) : toolId}: ${Object.entries(args).map(([k, v]) => `${k} ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ')}`;
         const subIntent = { goal: input.intent.goal, ...(input.intent.context ? { context: input.intent.context as Record<string, unknown> } : {}) };
-        const now = Math.floor(Date.now() / 1000);
-        const requirement: MandateRequirementV1 = {
-          ...parentReq,
-          validAfter: Math.max(parentReq.validAfter ?? 0, now - 60),
-          validUntil: Math.min(parentReq.validUntil, now + 600),
-        };
+        const childPlan: Plan = { steps: [{ toolId, args, id: 's0' }] };
+        const requirement = await handoffChildRequirement(parentReq, childPlan, Math.floor(Date.now() / 1000));
         let saltH = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) saltH = (saltH << 8n) | BigInt(b);
         const derived = deriveMandate({ parent, parentRequirement: parentReq, requirement, grantee: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address, enforcers: enforcersH as never, chainId, delegationManager: dm, salt: saltH });
         if (!derived.ok) throw new Error(`the child mandate could not be derived: ${derived.reason}`);
@@ -6525,7 +6537,7 @@ step is then handed to that agent under authority the person grants; leave it ou
         // with the step, re-keyed to the one step the specialist runs: an approval given for the person's
         // mandate is inherited by the child derived from it (the executor's port judges it over the parent).
         const carried = inputsFor(ctx.supplied, stepRefH).map((x) => ({ ...x, stepRef: 's0' }));
-        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: { steps: [{ toolId, args, id: 's0' }] }, presented: [wireOf(child), wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
+        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: childPlan, presented: [wireOf(child), wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
         const exName = answer.via.name ?? (await deps.nameOf?.(executor).catch(() => null)) ?? executor;
         if (answer.via.runRef) handedOff.set(stepRefH, { agent: executor, runRef: answer.via.runRef, childRef });
         const viaH = { ...answer.via, agent: executor, observedVia: 'handoff' as const, childRef };
