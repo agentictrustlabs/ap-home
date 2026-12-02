@@ -156,7 +156,7 @@ function requiredAuditSink(env: Env): AuditSink {
 
 /** Emit a required (fail-hard) audit event; returns false if it could not commit
  *  (the caller must then fail closed and NOT release plaintext). */
-async function recordRequiredRelease(
+export async function recordRequiredRelease(
   env: Env,
   correlationId: string | undefined,
   ev: { principal: string; resource: string; servedBy: string; fields?: string[]; classification: string; grantId?: string; jti?: string },
