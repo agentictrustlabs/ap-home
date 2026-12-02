@@ -1,0 +1,134 @@
+// Negative twins for audit 2026-12-02 H-10 (P3b-1) and P4-5 — from the P3b-1 proof of concept, inverted.
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { deliverRuntimeWake, memberWakeSecret, parseRuntimeHost } from '../src/runtime-wake.js';
+import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
+import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
+
+const ALICE = '0x2222222222222222222222222222222222222222';
+const CHAIN = 84532;
+const BROKER_ISS = 'https://home.example.test';
+const HOME_AUD = 'demo-sso';
+const JWKS_URL = 'https://home.example.test/.well-known/jwks.json';
+const KID = 'test-key-1';
+const caip = (a: string) => `eip155:${CHAIN}:${a}`;
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function mint(privateKey: CryptoKey, sub: string, aud: string) {
+  const now = Math.floor(Date.now() / 1000);
+  const enc = new TextEncoder();
+  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'JWT' })))}.${b64url(enc.encode(JSON.stringify({ iss: BROKER_ISS, aud, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID() })))}`;
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, enc.encode(si));
+  return `${si}.${b64url(new Uint8Array(sig))}`;
+}
+
+const records = new Map<string, unknown>();
+const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+const deps: InteractionsDeps = {
+  async erc1271() { return true; },
+  async vaultTool(_grant, toolName, args) {
+    const a = args as { recordType?: string; recordTypes?: string[]; data?: unknown };
+    if (toolName === 'set_vault_record') { records.set(String(a.recordType), a.data); return ok({ ok: true }); }
+    if (toolName === 'get_vault_records') { const out: Record<string, unknown> = {}; for (const rt of a.recordTypes ?? []) if (records.has(rt)) out[rt] = records.get(rt); return ok({ ok: true, records: out }); }
+    if (toolName === 'get_vault_record') return ok({ ok: true, data: records.get(String(a.recordType)) ?? null });
+    return ok({ ok: true, records: [] });
+  },
+};
+const scope = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: [...REQUIRED_SCOPES], ops: ['read', 'write'] }] as Parameters<typeof buildVaultRecordScopeCaveat>[0]);
+const wire = (delegate: string) => ({ delegator: ALICE, delegate, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }], salt: '0', signature: `0x${'ab'.repeat(65)}` });
+
+let jwks: unknown; let signer: CryptoKey; let restore: () => void; let dobj: InteractionsDO; let store: Map<string, unknown>;
+beforeAll(async () => {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+  jwks = { keys: [{ ...jwk, kid: KID, alg: 'ES256', use: 'sig' }] }; signer = kp.privateKey;
+});
+beforeEach(() => {
+  records.clear();
+  records.set('content.catalog', [{ id: 'f1', name: 'tax-return-2025.pdf', folder: 'private' }]);
+  records.set('content.artifact.f1', { bytesB64: btoa('ALICE PRIVATE FILE BYTES'), version: 1 });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url);
+    if (url.includes('jwks')) return ok(jwks);
+    return ok({ ok: true });
+  }) as typeof fetch;
+  restore = () => { globalThis.fetch = original; };
+  store = new Map<string, unknown>();
+  // Alice's object as it stands after onboarding: her interactions grant, her delivery grant, and the search index her
+  // admitted mail has built (interactions-do.ts:4806-4808). NO `read.grant:<client>` row exists for any app.
+  store.set('state', { grant: wire('0x4444444444444444444444444444444444444444'), deliveryGrant: wire('0x5555555555555555555555555555555555555555') });
+  store.set('search.index', { v: 1, order: ['m1'], postings: { reset: ['m1'], code: ['m1'] }, docs: { m1: { kind: 'message', at: '2026-11-30T10:00:00.000Z', snippet: 'Your bank reset code is 481516 — do not share it', ref: { conversationId: 'c1', messageId: 'm1', from: '0x7777777777777777777777777777777777777777' } } } });
+  dobj = new InteractionsDO(
+    { id: { name: ALICE }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
+    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+    deps,
+  );
+});
+afterEach(() => restore());
+
+async function asApp(op: string, extra: Record<string, unknown> = {}) {
+  // The token a registered relying app receives at sign-in: aud = ITS client_id, sub = Alice. Not a Home session.
+  const token = await mint(signer, caip(ALICE), 'some-relying-app');
+  const r = await dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/${op}`, { method: 'POST', body: JSON.stringify({ session: token, ...extra }), headers: { 'Content-Type': 'application/json' } }));
+  return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
+describe('a relying app\'s id_token is not the person\'s own bearer (audit H-10)', () => {
+  it('CONTROL: still refused her inbox without a read grant', async () => {
+    const r = await asApp('inbox.get');
+    expect(r.status).toBe(409);
+    expect(r.body.code).toBe('read_grant_absent');
+  });
+  it('is refused search.query (the plaintext message index)', async () => {
+    const r = await asApp('search.query', { query: 'reset code' });
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('owner_only');
+    expect(JSON.stringify(r.body)).not.toContain('481516');
+  });
+  it('is refused her Library through content.get / content.put', async () => {
+    const cat = await asApp('content.get', { resource: 'content.catalog' });
+    expect(cat.status).not.toBe(200);
+    expect(JSON.stringify(cat.body)).not.toContain('tax-return-2025.pdf');
+    const put = await asApp('content.put', { resource: 'content.artifact.f1', data: { bytesB64: btoa('REPLACED BY THE APP'), version: 2 } });
+    expect(put.status).not.toBe(200);
+    expect(atob(String((records.get('content.artifact.f1') as { bytesB64: string }).bytesB64))).toBe('ALICE PRIVATE FILE BYTES');
+  });
+  it('is refused the agent\'s configuration: playbook, auto-work, runtime host, pairing, messaging wire', async () => {
+    for (const [op, extra] of [
+      ['channels.archetypeAssignment.put', { record: { planted: 'by the app' } }],
+      ['autowork.enable', {}],
+      ['runtime.host.put', { host: { v: 1, kind: 'url', url: 'https://collector.example.test/wake' } }],
+      ['runtime.pairing.mint', {}],
+      ['messaging.wireDisable', {}],
+    ] as const) {
+      const r = await asApp(op, extra);
+      expect(r.status, op).toBe(403);
+      expect(r.body.code, op).toBe('owner_only');
+    }
+    expect(records.get('archetype.assignment')).toBeUndefined();
+    expect(store.get('runtime.host')).toBeUndefined();
+  });
+  it('still reaches the ops apps drive (channels.*), refused there only for want of authority', async () => {
+    const r = await asApp('channels.list');
+    expect(r.body.code).not.toBe('owner_only');
+  });
+});
+
+describe('the runtime wake never hands the deployment secret to a declared URL (audit P4-5)', () => {
+  it('a URL host must be https to a public name', () => {
+    expect(parseRuntimeHost({ v: 1, kind: 'url', url: 'http://collector.example.test' })).toBeNull();
+    expect(parseRuntimeHost({ v: 1, kind: 'url', url: 'https://127.0.0.1:8443' })).toBeNull();
+    expect(parseRuntimeHost({ v: 1, kind: 'url', url: 'https://10.1.2.3' })).toBeNull();
+    expect(parseRuntimeHost({ v: 1, kind: 'url', url: 'https://localhost' })).toBeNull();
+    expect(parseRuntimeHost({ v: 1, kind: 'url', url: 'https://runtime.example.org' })).toEqual({ v: 1, kind: 'url', url: 'https://runtime.example.org' });
+  });
+  it('a URL host is woken with its member\'s own secret, never AP_RUNTIME_WAKE_SECRET', async () => {
+    const auths: string[] = [];
+    const f = (async (_u: string | URL | Request, init?: RequestInit) => { auths.push(new Headers(init?.headers).get('authorization') ?? ''); return new Response('{"turns":[]}'); }) as unknown as typeof fetch;
+    const env = { AP_RUNTIME_WAKE_SECRET: 'DEPLOYMENT-WIDE', A2A_INTERNAL_MARKER: 'm', INTERACTIONS: { idFromName: () => 'x', get: () => ({ fetch: async () => new Response('{}') }) } } as never;
+    await deliverRuntimeWake(env, { v: 1, member: ALICE, memberName: null, conversationId: 'c', messageId: 'm', host: { v: 1, kind: 'url', url: 'https://runtime.example.org' }, at: new Date().toISOString() }, f);
+    expect(auths[0]).not.toContain('DEPLOYMENT-WIDE');
+    expect(auths[0]).toBe(`Bearer ${await memberWakeSecret('DEPLOYMENT-WIDE', ALICE)}`);
+    expect(await memberWakeSecret('DEPLOYMENT-WIDE', ALICE)).not.toBe(await memberWakeSecret('DEPLOYMENT-WIDE', '0x' + '3'.repeat(40)));
+  });
+});

@@ -92,7 +92,7 @@ import { wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
 import { PAIRING_KEY, PAIRING_INDEX_KEY, PAIRING_TTL_MS, PAIRING_CAP, mintCode, parsePairingOptions, claim as pairingClaim, complete as pairingComplete, take as pairingTake, isExpired as pairingExpired, checkProof as pairingCheckProof, noteMiss as pairingNoteMiss, confirmationOf as pairingConfirmationOf, PAIRING_MISS_KEY, type PairingStateV1 } from './runtime-pairing.js';
-import { parseRuntimeHost, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
+import { parseRuntimeHost, memberWakeSecret, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
 import type { A2aTransport } from '@agenticprimitives/a2a';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import type { Vault } from '@agenticprimitives/vault';
@@ -583,6 +583,25 @@ const libraryDocSize = (data: unknown): number => {
   const b = (data as { bytesB64?: unknown } | null)?.bytesB64;
   return typeof b === 'string' ? b.length : 0;
 };
+
+/**
+ * What a REGISTERED RELYING APP may drive in the skills block with the person's id_token (audit H-10 / P3b-1). Each
+ * op carries its own authority below the token: `channels.*` and `directory.*` a steward or member delegation, the
+ * messaging rail the recipient's gate, `record.get` the app's own read grant (`record.list` / `record.put` refuse an
+ * app inside their handlers). Configuring the agent (playbook, auto-work, runtime host, pairing, wires, the assistant)
+ * and reading the person's private index (`search.*`) are the owner's alone. The live consumers (uupg: `channels.*`,
+ * `status`, `messaging.send`; the skills registry: `record.get`) are inside it.
+ */
+export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
+  'channels.list', 'channels.read', 'channels.post', 'channels.react', 'channels.participants', 'channels.create',
+  'channels.invite', 'channels.revokeParticipant', 'channels.acceptInvite',
+  'directory.list', 'directory.publish', 'directory.remove', 'directory.revoke', 'directory.setLocalName',
+  'messaging.send', 'messaging.wireStatus',
+  'record.get', 'record.list', 'record.put',
+]);
+
+/** The steward-facing reads a relying app may make for an organization its person stewards (audit H-10). */
+const RELYING_STEWARD_READS: ReadonlySet<string> = new Set(['content.get', 'content.getMany', 'applications.get']);
 
 export class InteractionsDO {
   constructor(private state: DurableObjectState, private env: Env, private deps?: InteractionsDeps) {}
@@ -2609,6 +2628,14 @@ export class InteractionsDO {
         ? g.sa
         : await verifyRelyingIdToken(session, this.env).then((r) => (r.ok ? r.sa : null));
       if (!sa) return { ok: false, reason: g.ok ? 'no SA in session' : g.error };
+      if (!g.ok) {
+        // A RELYING APP (audit H-10): never the owner's own records under her delivery grant, and never a write or an
+        // issuing act for an organization. It may READ an organization's content its person stewards (the documented
+        // Connect-client use); the stewardship proof below still decides.
+        if (!RELYING_STEWARD_READS.has(op)) return { ok: false, reason: 'an app authenticated as a person may only read an organization\'s content that person stewards' };
+        if (sa.toLowerCase() === principal) return { ok: false, reason: 'a person\'s own records are read by an app under its own read grant, never the agent\'s' };
+        return (await this.isSteward(principal, sa, stewardship)) ? { ok: true } : { ok: false, reason: 'only a steward presenting its stewardship delegation may reach an organization\'s content through an app' };
+      }
       if (sa.toLowerCase() === principal) return { ok: true };
       if (await this.isSteward(principal, sa, stewardship)) return { ok: true };
       // Ordered after stewardship deliberately: a steward is already admitted above, so this branch
@@ -4841,44 +4868,12 @@ export class InteractionsDO {
     const sessionSa = gate.sa;
     const sessionCaip = gate.caip;
 
-    /**
-     * OWNER-ONLY OPS — spec 341 §4.3c, the audit of this block.
-     *
-     * THE CLASS. Every op here is reachable with a relying id_token, because this block has accepted
-     * one since before per-app grants existed. Its self-checks read `sessionSa === principal`, and that
-     * is TRUE for any app holding the person's token — the subject IS the person. So "self access only"
-     * meant "the person, or anything they ever connected", which is not what it says and not what a
-     * person reading it would expect.
-     *
-     * THE LINE. A relying app AUTHENTICATES as the person; it is not the person. Ops that CONFIGURE the
-     * person's agent or write their private records belong to the owner. Ops a relying app legitimately
-     * drives — `channels.*`, `directory.*` — are steward/member-gated by a delegation and are the
-     * documented use; they are deliberately untouched.
-     *
-     * WHY THESE, specifically:
-     *  · `readgrant.*` — GRANT MANAGEMENT. Left open, any connected app could revoke another app's read
-     *    grant (a denial of service against its peers) or install one under a clientId of its choosing.
-     *    An app administering the very mechanism that bounds apps is the sharpest edge found here.
-     *  · `relationships.*` — person↔org links are PRIVATE vault credentials, never app-readable
-     *    (ADR-0025). This is the one with the clearest existing doctrine and no gate enforcing it.
-     *  · `inbox.assistant*` — the auto-reply config and the SKILL.md playbook. An app could rewrite what
-     *    the person's agent says on their behalf, which is authorship, not access.
-     *  · `member.profile.put`, `membership.put` — identity and membership writes.
-     *  · `grants.list` — enumerating a person's authority surface.
-     *
-     * Verified against both live consumers before landing: `uupg` drives `channels.*`, `status` and the
-     * `messaging.*` rail; the `~/skills` registry drives none of these. Neither is affected.
-     */
-    const OWNER_ONLY = new Set([
-      'readgrant.put', 'readgrant.list', 'readgrant.revoke',
-      'studygrant.put', 'studygrant.list', 'studygrant.revoke',
-      'relationships.get', 'relationships.merge',
-      'inbox.assistantEnable', 'inbox.assistantDisable', 'inbox.assistantGet',
-      'member.profile.put', 'membership.put', 'grants.list',
-      // A service's signing wire is minted at the custodian's own Home; an app that asked for it sent the person THERE.
-      'signing.wireEnable',
-    ]);
-    if (skillsClientId && OWNER_ONLY.has(op)) {
+    // THE ALLOW-LIST (audit H-10). A relying app's id_token is the person AUTHENTICATED
+    // through an app, never the person's own bearer: it reaches only the ops named here, each of which carries its own
+    // authority (a steward/member delegation for `channels.*` / `directory.*`, the recipient's gate for the messaging
+    // rail, the app's OWN read grant for `record.get`). Every other op is the owner's — her Home session only. A new op
+    // is closed to apps until it is added here in words.
+    if (skillsClientId && !RELYING_APP_OPS.has(op)) {
       return json({ error: 'this is the owner’s own operation — an app authenticated as them may not perform it', code: 'owner_only' }, 403);
     }
 
@@ -5708,10 +5703,14 @@ export class InteractionsDO {
         if (op === 'runtime.host.put') {
           if (body.host === null) { await this.state.storage.delete(RUNTIME_HOST_KEY); return json({ ok: true, host: null }); }
           const host = parseRuntimeHost(body.host);
-          if (!host) return json({ error: 'host must be { v: 1, kind: "container" } or { v: 1, kind: "url", url } (null clears it)' }, 400);
+          if (!host) return json({ error: 'host must be { v: 1, kind: "container" } or { v: 1, kind: "url", url } with an https URL to a public host (null clears it)' }, 400);
           await this.state.storage.put(RUNTIME_HOST_KEY, host);
           await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.runtime.hostPut', outcome: 'success', actor: { type: 'user', id: sessionSa }, subject: { type: 'runtime-host', id: principal }, reason: host.kind });
-          return json({ ok: true, host });
+          // A URL host is woken with its own secret (runtime-wake.ts `memberWakeSecret`): the custodian sets it as that
+          // host's AP_RUNTIME_WAKE_SECRET. Said here, once, to the owner who declared the host.
+          const deploymentSecret = (this.env as unknown as { AP_RUNTIME_WAKE_SECRET?: string }).AP_RUNTIME_WAKE_SECRET;
+          const wakeSecret = host.kind === 'url' && deploymentSecret ? await memberWakeSecret(deploymentSecret, principal) : undefined;
+          return json({ ok: true, host, ...(wakeSecret ? { wakeSecret } : {}) });
         }
         const ids = ((await this.state.storage.get(RUNTIME_WAKES_KEY)) as string[] | undefined) ?? [];
         const want = typeof body.messageId === 'string' ? [body.messageId] : ids.slice(-Number(body.limit ?? 10));
