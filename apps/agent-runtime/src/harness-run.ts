@@ -65,6 +65,7 @@ import { connectorStatus } from './connectors/google-token.js';
 import { MEMORY_TOOLS, MEMORY_ACTS, MEMORY_LIST_TOOL, MEMORY_REMEMBER, memoryFactsInvoker, memoryProposalFor, connectorMemoryProposal } from './memory-facts-tools.js';
 import { ROUTINE_TOOLS, ROUTINE_ACTS, ROUTINE_LIST, routineInvoker, compiledRoutine } from './routine-tools.js';
 import { WEB_TOOLS, webReadInvoker } from './web-read.js';
+import { requirePersonsTurn } from './persons-turn.js';
 import { WEB_SEARCH_TOOLS, webSearchInvoker } from './web-search.js';
 import { BUILD_TOOLS, BUILD_ACTS, buildInvoker } from './build-tools.js';
 import { executorInvokeInvoker, readExecutors, type ExecutorSessionSeam } from './executor-invoke.js';
@@ -2194,6 +2195,9 @@ export function householdRecordInvoker(deps: HarnessDeps, person: Address | unde
     // words of the sentence ("my daughter" reads oddly on a payment card six weeks later), and it is a
     // fact anyone could read — nothing private is being added by naming a named agent.
     const label = String(args.label ?? '').trim() || (await deps.nameOf?.(member).catch(() => null)) || '';
+    // A household member is a private-tier resolution source ("pay my daughter"): written on her own turn only, and read
+    // back when anything untrusted was read first (audit P4-4), as every other self-acting write.
+    requirePersonsTurn({ ctx, toolId, what: `record ${label || member} in your household` });
     const out = await deps.recordHouseholdMember(person.toLowerCase(), {
       member,
       ...(label ? { label } : {}),
@@ -2312,6 +2316,9 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
       if (!read.ok) throw new Error(`"${read.said}" ${read.because} — give it in full, like name@example.org`);
       fields.email = read.value;
     }
+    // Her contact details are where her notices are mailed: changed on her own turn only, read back when the value is not
+    // in her own words or anything untrusted was read first (audit P4-4).
+    requirePersonsTurn({ ctx, toolId, what: `change your profile (${Object.keys(fields).join(', ')})`, ...(fields.email ? { saidWords: fields.email } : {}) });
     const out = await deps.mergeProfile(person.toLowerCase(), fields);
     if (!out.ok) throw new Error(out.error ?? 'the profile could not be written');
     return {
