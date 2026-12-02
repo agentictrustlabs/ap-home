@@ -2,6 +2,7 @@
 // `withDelegation` is replaced by a stand-in that hands the handler a verified principal and the record scopes
 // under test, so what runs is each route's own handler — the code that decides.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { MCP_TOOL_SCOPE_ENFORCER, VAULT_RECORD_SCOPE_ENFORCER } from '@agenticprimitives/delegation';
 
 const PRINCIPAL = '0x1111111111111111111111111111111111111111';
 const OTHER = '0x2222222222222222222222222222222222222222';
@@ -18,6 +19,12 @@ vi.mock('@agenticprimitives/mcp-runtime', async (orig) => {
   };
 });
 
+// A token-shaped string for the vault's pre-verification holder check (src/holder-binding.ts): the root names the
+// signing key as its delegate and carries a positive vault capability. The verifier itself is stubbed above.
+const KEY = '0x3333333333333333333333333333333333333333';
+const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const TOKEN = `${b64({ sessionKeyAddress: KEY, delegation: { delegator: PRINCIPAL, delegate: KEY, caveats: [{ enforcer: VAULT_RECORD_SCOPE_ENFORCER }, { enforcer: MCP_TOOL_SCOPE_ENFORCER }] } })}.c2ln`;
+
 const db = {
   prepare: () => ({
     bind: () => ({ all: async () => ({ results: [] }), run: async () => ({ success: true }), first: async () => null }),
@@ -30,7 +37,7 @@ async function tool(name: string, args: Record<string, unknown> = {}) {
   const app = (await import('../src/index.js')).default as { fetch: (r: Request, e: never) => Promise<Response> };
   const r = await app.fetch(new Request(`https://mcp.example.test/tools/${name}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'X-A2A-Mac': 'm', 'X-A2A-Mac-Nonce': 'n', 'X-A2A-Mac-Timestamp': String(Date.now()), 'X-A2A-Mac-Key-Id': 'k' },
-    body: JSON.stringify({ token: 't', args }),
+    body: JSON.stringify({ token: TOKEN, args }),
   }), env);
   return (await r.json()) as { ok?: boolean; error?: string };
 }

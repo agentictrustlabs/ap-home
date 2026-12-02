@@ -20,6 +20,7 @@ import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import type { AkcsProtectionLevel } from '@agenticprimitives/key-custody';
 import { executeGcpProvision, createGcpRestStepExecutor, sanitizeKeyId } from '@agenticprimitives/key-custody/provision-gcp';
 import { declareTool } from '@agenticprimitives/tool-policy';
+import { holderBinding } from './holder-binding.js';
 import {
   createConsoleAuditSink,
   composeSinks,
@@ -704,11 +705,8 @@ function baseConfig(env: Env): McpResourceVerifyConfig {
     // delegation is issued, so ERC-1271 verification against the live
     // on-chain contract is the production-grade behavior.
     //
-    // DEL-001 (ADR-0036): the delegation library now ENFORCES the session-delegate binding by default.
-    // This base (persona / non-client-minted) path issues UNBOUND tokens (the demo's deterministic
-    // operator-key story — accepted testnet hole C-1), so it EXPLICITLY opts out. Client-minted vault
-    // calls use `vaultConfig`, which keeps the default (binding enforced). The opt-out is greppable.
-    allowUnboundSessionToken: true,
+    // DEL-001 (ADR-0036): the session-delegate binding stays the library default (enforced). A route never
+    // verifies under this config alone — it verifies under `boundConfig`, which names the binding form.
     // spec 289 §5 (W1+W2+W3) — route the revocation + acceptance + SIGNATURE reads through the resilient
     // chain-state port (per-provider circuit-breaker + timeout + the revocation bounded-freshness/monotonic
     // invariant + divergence evidence) instead of the inline single-client reads. Falls back to inline when
@@ -725,31 +723,36 @@ function baseConfig(env: Env): McpResourceVerifyConfig {
   };
 }
 
-// DEL-001 (spec 270 v4) — the verify config for a vault call, ENFORCING the session-key↔delegator
-// binding when the request is client-minted. demo-a2a sets `enforceBinding` ONLY on the forwarded
-// client-mint path (per-source binding); the persona/admin path leaves it false, so those tokens
-// (no leaf) keep verifying under the legacy config. The signal rides the service-MAC-authenticated
-// body, so it's unforgeable. When enforcing, we ALSO switch to the UniversalSignatureValidator so the
-// leaf validates under any connection strategy. (With the spec-289 §5 W3 signature reader wired in
-// baseConfig, the leaf signature routes through the resilient port — which validates via the same USV and
-// enforces `requireDeployed`; this `universalSignatureValidator` field remains the inline fallback for when
-// the reader can't be built.) A `""`/unset USV is treated as undefined (wrangler binds empty strings).
-function vaultConfig(env: Env, enforceBinding: boolean | undefined): McpResourceVerifyConfig {
-  if (!enforceBinding) return baseConfig(env);
+// The verify config for a presented token, in the binding form `holderBinding` decided (src/holder-binding.ts).
+// Every vault route goes through this; no caller-supplied flag selects the form (audit CR-3 / spec 448 rule 2).
+//   leaf   — the package enforces DEL-001: a principal-signed leaf whose delegate is the token's signer and whose
+//            audience admits the root's delegate. The UniversalSignatureValidator validates the leaf under any
+//            connection strategy; unset ⇒ refuse (thrown inside the route's try, mapped to 500).
+//   direct — the token's signer IS the root's delegate (checked on the claims; the package then verifies the token
+//            signature against that key and the root signature against its delegator). No leaf exists to verify,
+//            so the package's leaf requirement is lifted for this form only.
+function boundConfig(env: Env, binding: { form: 'leaf' | 'direct' }): McpResourceVerifyConfig {
+  if (binding.form === 'direct') return { ...baseConfig(env), allowUnboundSessionToken: true };
   const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
-  if (!usv) {
-    // Fail-closed: the caller asked us to enforce binding but we have no validator to do it with.
-    // Thrown inside the route's try → mapped to a 500 (rejects the call) rather than verifying weakly.
-    throw new Error('binding enforcement requested but UNIVERSAL_SIGNATURE_VALIDATOR is unset (fail-closed)');
-  }
-  return {
-    ...baseConfig(env),
-    // DEL-001 (ADR-0036): client-mint path — ENFORCE the binding (the library default). We override
-    // baseConfig's persona opt-out back to false so an unbound token on this path is REJECTED, and wire
-    // the UniversalSignatureValidator so the leaf validates under any connection strategy.
-    allowUnboundSessionToken: false,
-    universalSignatureValidator: usv as Address,
-  };
+  if (!usv) throw new Error('session-leaf verification needs UNIVERSAL_SIGNATURE_VALIDATOR, which is unset (fail-closed)');
+  return { ...baseConfig(env), allowUnboundSessionToken: false, universalSignatureValidator: usv as Address };
+}
+
+/** A token refused before verification: audited, and answered as an authentication failure. */
+async function holderRefused(
+  c: { env: Env; req: { header: (k: string) => string | undefined; path: string }; json: (b: unknown, s: 401) => Response },
+  reason: string,
+): Promise<Response> {
+  await buildAuditSink(c.env).write(buildEvent({
+    action: 'vault.holder-binding.reject',
+    outcome: 'denied',
+    correlationId: getCorrelationId(c),
+    actor: { type: 'service', id: 'unknown' },
+    subject: { type: 'tool', id: c.req.path.split('/').pop() ?? '' },
+    audience: c.env.MCP_AUDIENCE,
+    reason,
+  })).catch(() => {});
+  return c.json({ error: 'auth failed', detail: reason, code: 'auth-failed' }, 401);
 }
 
 // CRIT-2 W3 (audit 2026-07-13) — the a2a-task-do SERVER-SIDE seams (orchestrate + FR-3.4 entitlement-VC)
@@ -770,7 +773,7 @@ function withProof(env: Env, base: McpResourceVerifyConfig, invocationProof: Age
 // so the tool route handlers don't need to re-read the body (Hono
 // consumes the stream on first read).
 interface Variables {
-  parsedBody: { token?: string; args?: Record<string, unknown>; enforceBinding?: boolean; invocationProof?: AgenticInvocationProofV1 };
+  parsedBody: { token?: string; args?: Record<string, unknown>; invocationProof?: AgenticInvocationProofV1 };
 }
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -905,11 +908,13 @@ app.post('/tools/get_profile', async (c) => {
   // Body parsed by the service-mac middleware; we read from context.
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
 
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: Record<string, unknown> };
   const handler = withDelegation<Args>(
-    withProof(c.env, baseConfig(c.env), body.invocationProof),
+    withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
     async ({ principal, recordScopes }) => {
       if (!recordScopeAllows(c.env, recordScopes, RESOURCE_PROFILE, 'read')) return { ok: false, error: 'record_scope_denied', served_by: 'demo-mcp:get_profile' };
       // Profile lives in the encrypted vault (resource `profile`, pii.low). spec 278:
@@ -964,10 +969,12 @@ declareTool({ name: 'get_pii' }, GET_PII_CLASSIFICATION);
 app.post('/tools/get_pii', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { fields?: string[]; purpose?: string } };
   const handler = withDelegation<Args>(
-    withProof(c.env, baseConfig(c.env), body.invocationProof),
+    withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
     async ({ principal, args, grants, recordScopes }) => {
       if (!recordScopeAllows(c.env, recordScopes, RESOURCE_PERSON_PII, 'read')) return { ok: false, error: 'record_scope_denied', served_by: 'demo-mcp:get_pii' };
       const r = await readSensitive(
@@ -1019,10 +1026,12 @@ declareTool({ name: 'get_org_sensitive' }, GET_ORG_SENSITIVE_CLASSIFICATION);
 app.post('/tools/get_org_sensitive', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { fields?: string[]; purpose?: string } };
   const handler = withDelegation<Args>(
-    withProof(c.env, baseConfig(c.env), body.invocationProof),
+    withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
     async ({ principal, args, grants, recordScopes }) => {
       if (!recordScopeAllows(c.env, recordScopes, RESOURCE_ORG_SENSITIVE, 'read')) return { ok: false, error: 'record_scope_denied', served_by: 'demo-mcp:get_org_sensitive' };
       const r = await readSensitive(
@@ -1109,15 +1118,17 @@ app.post('/mcp/native', async (c) => {
   // GatewayAssertion (spec 288 §4/§6) — admission proof; the full Web3 authority still runs below.
   const gaNative = await checkGatewayAssertion(c, rawText, { path: '/mcp/native', operationId: 'mcp.native' });
   if (gaNative) return gaNative;
+  const binding = holderBinding(reqBody.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
 
   const auditSink = buildAuditSink(c.env);
   const correlationId = getCorrelationId(c);
   const environment =
     typeof process !== 'undefined' && process.env?.NODE_ENV === 'production' ? 'production' : 'development';
 
-  // The public native config: baseConfig + the spec-287 gate + the validator.
+  // The public native config: the holder-bound config + the spec-287 gate + the validator.
   const nativeCfg: McpResourceVerifyConfig = {
-    ...baseConfig(c.env),
+    ...boundConfig(c.env, binding),
     requireInvocationProof: true,
     universalSignatureValidator: usv as Address,
   };
@@ -1125,11 +1136,12 @@ app.post('/mcp/native', async (c) => {
   type Args = { args?: { fields?: string[]; purpose?: string } };
   const TOOLS: Record<
     string,
-    { classification: typeof GET_PII_CLASSIFICATION; run: (principal: Address, args: Args['args'], grants?: DataScopeGrant[]) => Promise<unknown> }
+    { classification: typeof GET_PII_CLASSIFICATION; run: (principal: Address, args: Args['args'], grants?: DataScopeGrant[], recordScopes?: VaultRecordScopeGrant[]) => Promise<unknown> }
   > = {
     get_pii: {
       classification: GET_PII_CLASSIFICATION,
-      run: async (principal, args, grants) => {
+      run: async (principal, args, grants, recordScopes) => {
+        if (!recordScopeAllows(c.env, recordScopes, RESOURCE_PERSON_PII, 'read')) return { ok: false, error: 'record_scope_denied', served_by: 'demo-mcp:get_pii (native)' };
         const r = await readSensitive(
           c.env,
           { principal, args, grants, correlationId, audience: c.env.MCP_AUDIENCE },
@@ -1141,7 +1153,8 @@ app.post('/mcp/native', async (c) => {
     },
     get_org_sensitive: {
       classification: GET_ORG_SENSITIVE_CLASSIFICATION,
-      run: async (principal, args, grants) => {
+      run: async (principal, args, grants, recordScopes) => {
+        if (!recordScopeAllows(c.env, recordScopes, RESOURCE_ORG_SENSITIVE, 'read')) return { ok: false, error: 'record_scope_denied', served_by: 'demo-mcp:get_org_sensitive (native)' };
         const r = await readSensitive(
           c.env,
           { principal, args, grants, correlationId, audience: c.env.MCP_AUDIENCE },
@@ -1153,12 +1166,12 @@ app.post('/mcp/native', async (c) => {
     },
   };
   // Spec 433 W2 — a SELF-HOSTED agent writes its own run records here: the only public door to a vault write. Verified as
-  // the runtime's writes are, with the DEL-001 binding ENFORCED (`vaultConfig(env, true)`: the token's signer must be the
-  // delegate of a principal-signed leaf whose audience admits the grant's delegate) and the per-call invocation proof;
-  // the grant's record-scope caveat decides what may be written. A token with no such leaf is refused.
+  // the runtime's writes are, with the holder binding enforced (the token's signer is the delegate of a principal-signed
+  // delegation — `holderBinding` above) and the per-call invocation proof; the grant's record-scope caveat decides what
+  // may be written.
   if (reqBody.tool === 'set_vault_record') {
     const writeHandler = withDelegation<SetVaultRecordArgs>(
-      withProof(c.env, vaultConfig(c.env, true), reqBody.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), reqBody.invocationProof),
       async ({ principal, args, recordScopes }) => enforceBudget(c.env, principal, 'set_vault_record', reqBody.invocationProof!.requestId, () => setVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:set_vault_record (native)')),
       { toolName: 'set_vault_record', classification: SET_VAULT_RECORD_CLASSIFICATION, auditSink, correlationId, environment },
     );
@@ -1180,13 +1193,13 @@ app.post('/mcp/native', async (c) => {
   // WRITE its own records here and not read them back, which quietly meant the vault could not be the record for
   // any service that rebuilds from its own records — it had to keep a second, authoritative copy somewhere the
   // owner does not control, and that is exactly what ADR-0055 forbids. Same pipeline as the write above: the
-  // DEL-001 binding ENFORCED (`vaultConfig(env, true)`), the per-call invocation proof, and the grant's record
+  // holder binding enforced (`holderBinding` above), the per-call invocation proof, and the grant's record
   // scope deciding what may be read. A write-only grant reads nothing and lists nothing, so adding this widens no
   // existing credential — `recordScopeAllows(..., 'read')` is the same check the MAC routes make.
   if (reqBody.tool === 'get_vault_record' || reqBody.tool === 'list_vault_record') {
     const isGet = reqBody.tool === 'get_vault_record';
     const readHandler = withDelegation<{ args?: { recordType?: string } }>(
-      withProof(c.env, vaultConfig(c.env, true), reqBody.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), reqBody.invocationProof),
       async ({ principal, args, recordScopes }) => enforceBudget(c.env, principal, reqBody.tool!, reqBody.invocationProof!.requestId, () => (
         isGet
           ? getVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:get_vault_record (native)')
@@ -1213,7 +1226,7 @@ app.post('/mcp/native', async (c) => {
 
   const handler = withDelegation<Args>(
     nativeCfg,
-    async ({ principal, args, grants }) => enforceBudget(c.env, principal, reqBody.tool!, reqBody.invocationProof!.requestId, () => entry.run(principal, args, grants)),
+    async ({ principal, args, grants, recordScopes }) => enforceBudget(c.env, principal, reqBody.tool!, reqBody.invocationProof!.requestId, () => entry.run(principal, args, grants, recordScopes)),
     { toolName: reqBody.tool, classification: entry.classification, auditSink, correlationId, environment },
   );
   try {
@@ -1325,6 +1338,8 @@ app.post('/mcp/v2', async (c) => {
       const a = (params?.arguments ?? {}) as { token?: string; invocationProof?: AgenticInvocationProofV1; fields?: string[]; purpose?: string };
       if (!a.token) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'token required');
       if (!a.invocationProof) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'invocation proof required');
+      const binding = holderBinding(a.token, 'record');
+      if (!binding.ok) throw new RpcError(RPC_ERROR.INVALID_PARAMS, 'authorization failed');
       const spec =
         name === 'get_org_sensitive'
           ? { resource: RESOURCE_ORG_SENSITIVE, classification: 'regulated.high' as const, toolName: 'get_org_sensitive', servedBy: 'demo-mcp:get_org_sensitive (mcp/v2)' }
@@ -1334,12 +1349,14 @@ app.post('/mcp/v2', async (c) => {
       // decision (allow AND deny); the holder carries the public receipt back
       // into the response `_meta.ap_receipt`.
       const { receipts, holder } = await buildReceiptsConfig(c.env, { correlationId });
-      const nativeCfg: McpResourceVerifyConfig = { ...baseConfig(c.env), requireInvocationProof: true, universalSignatureValidator: usv as Address, receipts };
+      const nativeCfg: McpResourceVerifyConfig = { ...boundConfig(c.env, binding), requireInvocationProof: true, universalSignatureValidator: usv as Address, receipts };
       const handler = withDelegation<ToolArgs>(
         nativeCfg,
-        async ({ principal, args, grants }) =>
-          enforceBudget(c.env, principal, name, a.invocationProof!.requestId, () =>
-            readSensitive(c.env, { principal, args, grants, correlationId, audience: c.env.MCP_AUDIENCE }, spec),
+        async ({ principal, args, grants, recordScopes }) =>
+          enforceBudget(c.env, principal, name, a.invocationProof!.requestId, async () =>
+            recordScopeAllows(c.env, recordScopes, spec.resource, 'read')
+              ? readSensitive(c.env, { principal, args, grants, correlationId, audience: c.env.MCP_AUDIENCE }, spec)
+              : { ok: false, error: 'record_scope_denied', served_by: spec.servedBy },
           ),
         { toolName: name, classification, auditSink, correlationId, environment },
       );
@@ -1385,11 +1402,13 @@ declareTool({ name: 'get_vault_record' }, GET_VAULT_RECORD_CLASSIFICATION);
 app.post('/tools/get_vault_record', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { recordType?: string } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => getVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:get_vault_record'),
       {
         toolName: 'get_vault_record',
@@ -1416,11 +1435,13 @@ declareTool({ name: 'get_vault_records' }, GET_VAULT_RECORD_CLASSIFICATION);
 app.post('/tools/get_vault_records', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { recordTypes?: string[] } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         const recordTypes = Array.isArray(args?.recordTypes) ? args!.recordTypes!.filter((r): r is string => typeof r === 'string') : [];
         if (recordTypes.length === 0) return { ok: true, owner: principal, records: {}, served_by: 'demo-mcp:get_vault_records' };
@@ -1526,10 +1547,12 @@ async function listVaultRecordRun(env: Env, principal: Address, recordScopes: Pa
 app.post('/tools/set_vault_record', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   try {
     const handler = withDelegation<SetVaultRecordArgs>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => setVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:set_vault_record'),
       {
         toolName: 'set_vault_record',
@@ -1561,11 +1584,13 @@ for (const [tool, op] of [['get_catalog_records', 'read'], ['catalog_commit', 'w
   app.post(`/tools/${tool}`, async (c) => {
     const body = c.get('parsedBody');
     if (!body?.token) return c.json({ error: 'token required' }, 400);
+    const binding = holderBinding(body.token, 'record');
+    if (!binding.ok) return holderRefused(c, binding.reason);
     const auditSink = buildAuditSink(c.env);
     const servedBy = `demo-mcp:${tool}`;
     try {
       const handler = withDelegation<{ args?: Record<string, unknown> }>(
-        withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+        withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
         async ({ principal, args, recordScopes }) => {
           const resource = `${VAULT_RECORD_PREFIX}${CATALOG_RECORD}`;
           if (!recordScopeAllows(c.env, recordScopes, resource, op)) return { ok: false, error: 'record_scope_denied', served_by: servedBy };
@@ -1598,11 +1623,13 @@ declareTool({ name: 'list_vault_record' }, LIST_VAULT_RECORD_CLASSIFICATION);
 app.post('/tools/list_vault_record', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: Record<string, unknown> };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       // spec 278: listing the owner's own records still requires the vault-key binding (the listing comes from the
       // per-person-KEK vault). `vault:` prefix → 'internal'.
       async ({ principal, recordScopes }) => listVaultRecordRun(c.env, principal, recordScopes, 'demo-mcp:list_vault_record'),
@@ -1684,11 +1711,13 @@ async function readEntitledRecord(
 app.post('/tools/issue_org_entitlement', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'entitlement-admin');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { subject?: string; subjectGroup?: string; recordType?: string; fields?: string[]; actions?: string[]; classificationCeiling?: string; purpose?: string; ttlSeconds?: number } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         if (Array.isArray(recordScopes)) return entitlementAdminRefused('issue_org_entitlement');
         const org = principal; // the issuer — recovered from the org's presented (stewardship) authority
@@ -1746,11 +1775,13 @@ app.post('/tools/issue_org_entitlement', async (c) => {
 app.post('/tools/revoke_org_entitlement', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'entitlement-admin');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { id?: string } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         if (Array.isArray(recordScopes)) return entitlementAdminRefused('revoke_org_entitlement');
         const id = args?.id;
@@ -1783,11 +1814,13 @@ app.post('/tools/revoke_org_entitlement', async (c) => {
 app.post('/tools/list_org_entitlements', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'entitlement-admin');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: Record<string, unknown> };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, recordScopes }) => {
         if (Array.isArray(recordScopes)) return entitlementAdminRefused('list_org_entitlements');
         const rows = await c.env.DB.prepare(
@@ -1826,11 +1859,13 @@ app.post('/tools/list_org_entitlements', async (c) => {
 app.post('/tools/manage_entitlement_group', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'entitlement-admin');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { groupId?: string; members?: string[]; op?: 'set' | 'add' } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         if (Array.isArray(recordScopes)) return entitlementAdminRefused('manage_entitlement_group');
         const owner = principal.toLowerCase();
@@ -1873,11 +1908,13 @@ app.post('/tools/manage_entitlement_group', async (c) => {
 app.post('/tools/get_entitled_record', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { owner?: string; recordType?: string; fields?: string[]; purpose?: string } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, vaultConfig(c.env, body.enforceBinding), body.invocationProof),
+      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         const actor = principal; // the MEMBER reading — recovered from their own session delegation
         const owner = args?.owner;
@@ -2405,10 +2442,12 @@ declareTool({ name: 'update_profile' }, UPDATE_PROFILE_CLASSIFICATION);
 app.post('/tools/update_profile', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
+  const binding = holderBinding(body.token, 'record');
+  if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
   type Args = { args?: { full_name?: string; email?: string; phone?: string | null; notes?: string | null } };
   const handler = withDelegation<Args>(
-    withProof(c.env, baseConfig(c.env), body.invocationProof),
+    withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
     async ({ principal, args, recordScopes }) => {
       if (!recordScopeAllows(c.env, recordScopes, RESOURCE_PROFILE, 'write')) return { ok: false, error: 'record_scope_denied', served_by: 'demo-mcp:update_profile' };
       const gate = await authorizePersonVaultOp(c.env, principal, RESOURCE_PROFILE, 'write', 'pii.low');

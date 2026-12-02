@@ -1,0 +1,152 @@
+// A delegation is never a bearer credential at the vault (audit CR-3 / P1-home-vault-1; spec 448 rule 2).
+//
+// Drives the Worker's real routes (service-MAC dev bypass, real D1 SQL over node:sqlite, the package's real token
+// verification) with the chain reader stubbed to the answers the chain gives for a GENUINE person-signed, unrevoked
+// delegation. The four objects a person signs for other purposes — a session leaf, a relying-site oversight wire, an
+// ask-as-me wire, a vault-key authorization — are presented by a key that is not their delegate, exactly as the
+// runtime's former `{delegation, requester}` path did. Every one must be refused at the auth layer. A properly bound
+// token (leaf form or direct form) must still pass it: those reach the handler, which then answers
+// `vault_key_unauthorized` because the test owner has no vault-key binding — an answer only an AUTHENTICATED call gets.
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts';
+import { recoverAddress, serializeSignature, toFunctionSelector, type Hex } from 'viem';
+import {
+  buildSessionDelegation, buildCaveat, buildVaultKeyUseCaveat, buildVaultRecordScopeCaveat, buildMcpToolScopeCaveat,
+  encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms,
+  hashDelegation, mintDelegationToken, ROOT_AUTHORITY, type Delegation,
+} from '@agenticprimitives/delegation';
+import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtime';
+import { buildMacProvider } from '@agenticprimitives/key-custody';
+import { migratedD1, d1Available } from './support/d1.js';
+
+const stubReader = {
+  async verifySmartAgentSignature(i: { signer: Hex; digest: Hex; signature: Hex }) {
+    const who = await recoverAddress({ hash: i.digest, signature: i.signature }).catch(() => '0x');
+    return { valid: who.toLowerCase() === i.signer.toLowerCase(), deployed: true, evidence: { chainId: 1, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: 0, source: 'test-stub' } };
+  },
+  async isDelegationRevoked() { return { revoked: false, evidence: { chainId: 1, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: 0, source: 'test-stub' } }; },
+  async isSessionDelegationAccepted() { return { accepted: true, evidence: { chainId: 1, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: 0, source: 'test-stub' } }; },
+};
+vi.mock('@agenticprimitives/chain-state', async (orig) => ({ ...(await orig<object>()), createChainAuthorityReader: () => stubReader }));
+vi.mock('@agenticprimitives/chain-state-viem', async (orig) => ({ ...(await orig<object>()), createViemChainProvider: () => ({}) }));
+
+const CHAIN = 34348;
+const DM = '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490' as const;
+const ENF = {
+  timestamp: '0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293', allowedTargets: '0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088',
+  allowedMethods: '0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e', value: '0x147Bfc8736cC01566896442dac46499987C21E0d',
+} as const;
+const AUD = 'urn:mcp:server:person';
+
+const victimKey = generatePrivateKey();
+const victim = privateKeyToAccount(victimKey);           // stands for the person SA (the stub recovers its signature)
+const honestSessionKey = privateKeyToAccount(generatePrivateKey());
+const attacker = privateKeyToAccount(generatePrivateKey());
+const now = Math.floor(Date.now() / 1000);
+
+async function personSigns(d: Delegation): Promise<Delegation> {
+  return { ...d, signature: serializeSignature(await sign({ hash: hashDelegation(d, CHAIN, DM), privateKey: victimKey })) };
+}
+const root = (delegate: Hex, caveats: Delegation['caveats'], salt: bigint): Delegation =>
+  ({ delegator: victim.address, delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' });
+
+async function token(delegation: Delegation, signer: typeof attacker, sessionDelegation?: Delegation): Promise<string> {
+  const { token } = await mintDelegationToken(
+    { iss: 't', aud: AUD, sub: delegation.delegator, delegation, sessionKeyAddress: signer.address, ...(sessionDelegation ? { sessionDelegation } : {}), ttlSeconds: 300, usageLimit: 10 } as never,
+    (message: string) => signer.signMessage({ message }),
+  );
+  return token;
+}
+
+let app: { fetch: (r: Request, e: never) => Promise<Response> };
+let env: Record<string, unknown>;
+beforeEach(async () => {
+  vi.resetModules();
+  app = (await import('../src/index.js')).default as never;
+  env = {
+    DB: migratedD1().db, MCP_AUDIENCE: AUD, A2A_MAC_SECRET: MAC_SECRET, CHAIN_ID: String(CHAIN), RPC_URL: 'http://rpc.invalid',
+    DELEGATION_MANAGER: DM, UNIVERSAL_SIGNATURE_VALIDATOR: '0x00000000000000000000000000000000000000f1',
+    TIMESTAMP_ENFORCER: ENF.timestamp, VALUE_ENFORCER: ENF.value, ALLOWED_TARGETS_ENFORCER: ENF.allowedTargets, ALLOWED_METHODS_ENFORCER: ENF.allowedMethods,
+  };
+});
+const MAC_SECRET = '11'.repeat(32);
+/** What the runtime's forwardMcpToken sends: the body under a service MAC (the vault's /tools/* door). */
+const post = async (tool: string, body: Record<string, unknown>) => {
+  const raw = JSON.stringify(body);
+  const mac = await generateServiceMac({
+    ctx: { audience: AUD, service: 'a2a-to-mcp', route: tool, bodyDigest: bodyDigestHex(raw) },
+    provider: buildMacProvider(AUD, { backend: 'local-aes', config: { sessionSecretHex: MAC_SECRET } }),
+  });
+  const r = await app.fetch(new Request(`https://mcp.test/tools/${tool}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-A2A-Mac': mac.mac, 'X-A2A-Mac-Nonce': mac.nonce, 'X-A2A-Mac-Timestamp': mac.timestamp, 'X-A2A-Mac-Key-Id': mac.keyId },
+    body: raw,
+  }), env as never);
+  return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+};
+
+const leafFor = async (sessionKey: Hex, presentsTo: Hex[]) => personSigns(buildSessionDelegation({
+  delegator: victim.address, sessionKeyAddress: sessionKey, presentsTo, validUntil: now + 3600,
+  enforcers: { timestamp: ENF.timestamp, value: ENF.value }, chainId: CHAIN, delegationManager: DM,
+}).leaf);
+const window = () => buildCaveat(ENF.timestamp, encodeTimestampTerms(0, now + 3600));
+const recordScope = () => buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:notes'], ops: ['read', 'write'] }]);
+
+describe.skipIf(!d1Available)('a delegation is never a bearer credential at the vault (audit CR-3)', () => {
+  it('refuses a session leaf presented as the root — by a stranger and by its own session key (audit CR-3)', async () => {
+    const leaf = await leafFor(honestSessionKey.address, ['0x00000000000000000000000000000000000000a1']);
+    for (const signer of [attacker, honestSessionKey]) {
+      const r = await post('set_vault_record', { token: await token(leaf, signer), args: { recordType: 'notes', data: { x: 1 } } });
+      expect(r.status).toBe(401);
+    }
+  });
+
+  it('refuses a relying-site oversight wire presented by a key that is not its delegate (audit CR-3)', async () => {
+    const site = await personSigns(root('0x00000000000000000000000000000000000000b2', [window(), buildCaveat(ENF.value, encodeValueTerms(0n)), buildCaveat(ENF.allowedTargets, encodeAllowedTargetsTerms(['0x00000000000000000000000000000000000000c3']))], 2n));
+    expect((await post('set_vault_record', { token: await token(site, attacker), args: { recordType: 'notes', data: 1 } })).status).toBe(401);
+  });
+
+  it('refuses the ask-as-me wire as vault authority (audit CR-3)', async () => {
+    const ask = await personSigns(root('0x00000000000000000000000000000000000000d4', [window(), buildCaveat(ENF.allowedMethods, encodeAllowedMethodsTerms([toFunctionSelector('harness.ask()')])), buildCaveat(ENF.allowedTargets, encodeAllowedTargetsTerms([victim.address]))], 3n));
+    expect((await post('get_vault_record', { token: await token(ask, attacker), args: { recordType: 'notes' } })).status).toBe(401);
+  });
+
+  it('refuses the vault-key authorization as vault or entitlement authority (audit CR-3)', async () => {
+    const vka = await personSigns(root('0xAE7ABD2B536d4B7bC9A530CBB81470810492957C', [buildVaultKeyUseCaveat({ vaultId: 'demo-mcp', kmsKeyRef: 'akcs:x', resources: ['vault:*'], classificationCeiling: 'regulated.high', ops: ['read', 'write'], noSubdelegation: true })], 4n));
+    expect((await post('issue_org_entitlement', { token: await token(vka, attacker), args: { subject: attacker.address, recordType: 'notes' } })).status).toBe(401);
+    expect((await post('list_vault_record', { token: await token(vka, attacker), args: {} })).status).toBe(401);
+  });
+
+  it('refuses a record-scoped grant presented by a key that is not its delegate, whatever the body asks (audit CR-3)', async () => {
+    const grant = await personSigns(root('0x00000000000000000000000000000000000000e5', [window(), recordScope()], 5n));
+    for (const enforceBinding of [undefined, false]) {
+      const r = await post('get_vault_record', { token: await token(grant, attacker), args: { recordType: 'notes' }, enforceBinding });
+      expect(r.status).toBe(401);
+    }
+  });
+
+  it('serves a record-scoped grant presented by its own delegate (direct form)', async () => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 6n));
+    const r = await post('get_vault_record', { token: await token(grant, honestSessionKey), args: { recordType: 'notes' } });
+    expect(r.status).toBe(200);
+    expect(r.body.error).toBe('vault_key_unauthorized'); // authenticated; the owner simply has no vault-key binding
+  });
+
+  it('serves a record-scoped grant presented under a principal-signed session leaf (leaf form)', async () => {
+    const delegate = '0x00000000000000000000000000000000000000e7' as Hex;
+    const grant = await personSigns(root(delegate, [window(), recordScope()], 7n));
+    const leaf = await leafFor(honestSessionKey.address, [delegate]);
+    const r = await post('get_vault_record', { token: await token(grant, honestSessionKey, leaf), args: { recordType: 'notes' } });
+    expect(r.status).toBe(200);
+    expect(r.body.error).toBe('vault_key_unauthorized');
+  });
+
+  it('administers entitlements only under a tool scope that names the tool, presented by its delegate', async () => {
+    const recordScoped = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 8n));
+    expect((await post('list_org_entitlements', { token: await token(recordScoped, honestSessionKey) })).status).toBe(401);
+    const admin = await personSigns(root(honestSessionKey.address, [window(), buildMcpToolScopeCaveat(['list_org_entitlements'])], 9n));
+    const r = await post('list_org_entitlements', { token: await token(admin, honestSessionKey) });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+  });
+});
