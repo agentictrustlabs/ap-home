@@ -25,13 +25,31 @@ function onImpactHost(): boolean {
   }
 }
 
-/** How long the COOKIE stays: 30 days. Not how long a person is recognized: the cookie only carries the session
- *  token, the token lasts one hour, nothing renews it, and `/me/profile` refuses it after that (spec 445 §3.1). So
- *  recognition lasts the hour, for every credential. Whether it should last longer is spec 445 §3.3, an owner decision. */
-const SSO_MAX_AGE_SEC = 60 * 60 * 24 * 30;
+/** The longest the COOKIE may stay, whatever the token says (a decade-long operator token included). */
+const SSO_MAX_AGE_CAP_SEC = 60 * 60 * 24 * 30;
 
-export function setSsoCookie(token: string, via: string, maxAgeSec = SSO_MAX_AGE_SEC): void {
+/** THE COOKIE LIVES AS LONG AS THE BEARER IT CARRIES, never longer (audit 2026-12-02 P6-3): the token's own `exp`,
+ *  capped at 30 days. A token with no readable `exp` (not a session) gets 0 — the cookie is not written. Before this the
+ *  cookie stayed 30 days around a one-hour token, so an expired bearer sat in a script-readable, cross-site cookie. */
+export function ssoCookieMaxAge(token: string, nowSec = Math.floor(Date.now() / 1000)): number {
   try {
+    const seg = (token.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/');
+    const exp = (JSON.parse(atob(seg + '='.repeat((4 - (seg.length % 4)) % 4))) as { exp?: unknown }).exp;
+    if (typeof exp !== 'number' || !Number.isFinite(exp)) return 0;
+    return Math.max(0, Math.min(SSO_MAX_AGE_CAP_SEC, Math.floor(exp - nowSec)));
+  } catch {
+    return 0;
+  }
+}
+
+// What must stay as it is until spec 445 W7 lands a server-set session cookie: the cookie is written and read by
+// client script (the portal and RecognizedEnroll restore a session across subdomains from it), so it cannot be
+// HttpOnly; and it is SameSite=None because FedCM's credentialed fetches to /fedcm/accounts and /fedcm/assertion are
+// cross-site by construction (a Lax cookie is not sent). The per-origin localStorage copy (SESSION_KEY) has thirteen
+// readers and goes with the same wave.
+export function setSsoCookie(token: string, via: string, maxAgeSec = ssoCookieMaxAge(token)): void {
+  try {
+    if (maxAgeSec <= 0) return;
     const value = encodeURIComponent(JSON.stringify({ t: token, v: via, e: DEPLOYMENT_EPOCH }));
     if (!onImpactHost()) {
       // Dev / local-stack hosts (e.g. localhost:5373): the parent-domain cookie can't stick (wrong
