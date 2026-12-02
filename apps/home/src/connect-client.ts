@@ -1219,18 +1219,22 @@ async function postWithCsrf(path: string, body: unknown): Promise<Response> {
   return send();
 }
 
-async function deployAgent(
+export async function deployAgent(
   deployBody: Record<string, unknown>,
   signHash: SignHash,
+  /** The signed-in person's Home session. A deploy made under it (an organization, team, treasury) is hers and is not
+   *  counted against the estate's sign-up quota; without it the runtime treats the deploy as a sign-up. */
+  session?: string,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
-  const buildRes = await postWithCsrf('/a2a/session/deploy', deployBody);
+  const withSession = session ? { session } : {};
+  const buildRes = await postWithCsrf('/a2a/session/deploy', { ...deployBody, ...withSession });
   if (buildRes.status === 409) return { ok: false, error: 'paymaster not enabled' };
   const built = (await buildRes.json()) as { ok?: boolean; userOpHash?: Hex; userOp?: Record<string, unknown>; error?: string };
   if (!buildRes.ok || !built.ok || !built.userOpHash || !built.userOp) {
     return { ok: false, error: built.error ?? `deploy build failed (HTTP ${buildRes.status})` };
   }
   const signature = await signHash(built.userOpHash);
-  const submitRes = await postWithCsrf('/a2a/session/deploy/submit', { userOp: { ...built.userOp, signature } });
+  const submitRes = await postWithCsrf('/a2a/session/deploy/submit', { userOp: { ...built.userOp, signature }, ...withSession });
   const submitted = (await submitRes.json()) as {
     ok?: boolean;
     deployedAddress?: Address;
@@ -1488,7 +1492,7 @@ export async function createChildAgentForSite(
   onStep?.(cOpts.nameLater ? 'Deploying your organization (unnamed) — all access grants…' : 'Deploying your organization — name + all access grants…');
   // deploy + claim + approve all grants — ONE signature, on the member's resolved credential rail (the
   // deployBody + signHash chosen above by `via`: eoa for wallet, passkey otherwise).
-  const dep = await deployAgent({ ...deployBody, callData: deployCallData }, signHash);
+  const dep = await deployAgent({ ...deployBody, callData: deployCallData }, signHash, cOpts.sessionToken);
   if (!dep.ok) return { ok: false, error: `agent deploy failed: ${dep.error}` };
 
   // spec 253 — the org's site / broker / stewardship grants are validated via the on-chain
@@ -1798,7 +1802,7 @@ export async function createManagedAgent(
 
   onStep?.(wantName ? 'Deploying your agent — name + access grant…' : 'Deploying your agent (unnamed)…');
   // deploy + claim exact name + approve stewardship — ONE signature from the root credential.
-  const dep = await deployAgent({ ...deployBody, callData: deployCallData }, signHash);
+  const dep = await deployAgent({ ...deployBody, callData: deployCallData }, signHash, sessionToken);
   if (!dep.ok) return { ok: false, error: `agent deploy failed: ${dep.error}` };
 
   // MAM-INV-1 — the SA must be deployed AND RPC-visible before it counts as "created" (SEC-011).

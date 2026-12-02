@@ -43,11 +43,11 @@ async function session(sub: string) {
 }
 const kv = () => { const m = new Map<string, string>(); return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => { m.set(k, v); } }; };
 const env = (over: Record<string, unknown> = {}) => ({ CHAIN_ID: String(CHAIN), RPC_URL: RPC, ALLOWED_ORIGINS: ORIGIN, CSRF_SECRET: 'ab'.repeat(32), BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', PAYMASTER: '0x' + '1'.repeat(40), ENTRY_POINT: '0x' + '3'.repeat(40), ...over }) as unknown as Parameters<typeof app.fetch>[1];
-async function post(path: string, body: unknown, e = env()) {
+async function post(path: string, body: unknown, e = env(), headers: Record<string, string> = {}) {
   const t = await app.fetch(new Request('https://a2a.example.test/auth/csrf', { headers: { origin: ORIGIN } }), e);
   const token = ((await t.json().catch(() => ({}))) as { token?: string }).token ?? '';
   const cookie = (t.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-  return app.fetch(new Request(`https://a2a.example.test${path}`, { method: 'POST', headers: { origin: ORIGIN, cookie, 'x-csrf-token': token, 'content-type': 'application/json' }, body: JSON.stringify(body) }), e);
+  return app.fetch(new Request(`https://a2a.example.test${path}`, { method: 'POST', headers: { origin: ORIGIN, cookie, 'x-csrf-token': token, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), e);
 }
 
 describe('a sponsored call is for the account whose session asks (audit H-16)', () => {
@@ -74,14 +74,40 @@ describe('sign-up sponsorship is capped per estate and relays only a deploy (aud
     const r = await post('/session/deploy/submit', { userOp: { sender: VICTIM, initCode: '0x', nonce: '0', preVerificationGas: '0' } });
     expect(r.status).toBe(400);
   });
-  it('/session/deploy counts against the estate\'s daily quota', async () => {
+  // A deploy userOp shape that passes the route's own checks and reaches the quota (relaying it then fails in this test).
+  const deployOp = () => ({ sender: VICTIM, initCode: '0x' + 'ab'.repeat(40), nonce: '0', preVerificationGas: '0' });
+  it('a pre-session sign-up deploy SUBMITTED for sponsorship counts against the estate\'s daily quota (REVIEW2 HOME-integration quota)', async () => {
     const e = env({ BRIDGE_NONCES: kv(), SIGNUP_DEPLOY_DAILY_QUOTA: '1' });
-    const first = await post('/session/deploy', { custodians: [ALICE] }, e);
-    expect(first.status).not.toBe(429);
-    const second = await post('/session/deploy', { custodians: [ALICE] }, e);
-    expect(second.status).toBe(429);
+    expect((await post('/session/deploy/submit', { userOp: deployOp() }, e)).status).not.toBe(429);
+    expect((await post('/session/deploy/submit', { userOp: deployOp() }, e)).status).toBe(429);
     // No counter bound: refused, never uncounted.
-    expect((await post('/session/deploy', { custodians: [ALICE] })).status).toBe(503);
+    expect((await post('/session/deploy/submit', { userOp: deployOp() })).status).toBe(503);
+  });
+  it('anonymous BUILD requests do not spend the estate\'s quota: the day\'s sign-up survives any number of them (REVIEW2 HOME-integration quota)', async () => {
+    const e = env({ BRIDGE_NONCES: kv(), SIGNUP_DEPLOY_DAILY_QUOTA: '1' });
+    for (let i = 0; i < 5; i++) expect((await post('/session/deploy', { custodians: [ALICE] }, e, { 'cf-connecting-ip': `198.51.100.${i}` })).status).not.toBe(429);
+    expect((await post('/session/deploy/submit', { userOp: deployOp() }, e)).status).not.toBe(429);
+  });
+  it('anonymous BUILD requests are limited per source address by the rate limiter (REVIEW2 HOME-integration quota)', async () => {
+    const e = env({ BRIDGE_NONCES: kv() });
+    const from = { 'cf-connecting-ip': '203.0.113.77' };
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) statuses.push((await post('/session/deploy', { custodians: [ALICE] }, e, from)).status);
+    expect(statuses.slice(0, 30)).not.toContain(429);
+    expect(statuses[30]).toBe(429);
+    // Another address is not held back by the first one's requests.
+    expect((await post('/session/deploy', { custodians: [ALICE] }, e, { 'cf-connecting-ip': '203.0.113.78' })).status).not.toBe(429);
+  });
+  it('a deploy made under a verified Home session (an organization, team or treasury) is not counted (REVIEW2 HOME-integration quota)', async () => {
+    const e = env({ BRIDGE_NONCES: kv(), SIGNUP_DEPLOY_DAILY_QUOTA: '1' });
+    for (let i = 0; i < 3; i++) {
+      expect((await post('/session/deploy', { custodians: [ALICE], session: await session(ALICE) }, e)).status).not.toBe(429);
+      expect((await post('/session/deploy/submit', { userOp: deployOp(), session: await session(ALICE) }, e)).status).not.toBe(429);
+    }
+    // ... and the estate's sign-up for the day is still there.
+    expect((await post('/session/deploy/submit', { userOp: deployOp() }, e)).status).not.toBe(429);
+    // A presented session that does not verify is refused, never counted as a sign-up instead.
+    expect((await post('/session/deploy/submit', { userOp: deployOp(), session: 'not-a-session' }, e)).status).toBe(401);
   });
 });
 

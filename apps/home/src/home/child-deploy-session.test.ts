@@ -1,0 +1,26 @@
+// REVIEW2 HOME-integration (quota): an organization, team or treasury a signed-in person deploys carries her Home
+// session on both the build and the submit, so the runtime does not count it against the estate's sign-up quota.
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}), invalidateCsrfCache: () => {}, resetCsrf: () => {} }));
+const { deployAgent } = await import('../connect-client');
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('a child deploy is made under the person\'s session (REVIEW2 HOME-integration quota)', () => {
+  it('build and submit both carry the session; without one (sign-up) neither does', async () => {
+    for (const session of ['home-session-token', undefined]) {
+      const bodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        bodies.push({ url, body: JSON.parse(String(init?.body ?? '{}')) });
+        return url.endsWith('/submit')
+          ? new Response(JSON.stringify({ ok: true, deployedAddress: '0x' + '4'.repeat(40) }))
+          : new Response(JSON.stringify({ ok: true, userOpHash: '0x' + '1'.repeat(64), userOp: { sender: '0x' + '4'.repeat(40) } }));
+      }));
+      const r = await deployAgent({ initMethod: 'eoa', owner: '0x' + '2'.repeat(40), salt: '7' }, async () => '0xsig', session);
+      expect(r.ok).toBe(true);
+      expect(bodies.map((b) => b.url)).toEqual(['/a2a/session/deploy', '/a2a/session/deploy/submit']);
+      for (const b of bodies) expect(b.body.session).toBe(session);
+    }
+  });
+});

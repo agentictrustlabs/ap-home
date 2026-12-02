@@ -7974,21 +7974,34 @@ async function sponsoredSessionRefusal(env: Env, session: unknown, account: stri
   return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
 }
 
-/** The per-estate cap on sign-up sponsorship (spec 448 §0): `/session/deploy` and its submit run before any session
- *  exists, so each is counted per UTC day against `SIGNUP_DEPLOY_DAILY_QUOTA` (the estate's declaration; 200 when the
- *  estate declares none) in the estate's KV. No KV bound: no count can be kept, so refused. */
+/** The per-estate cap on sign-up sponsorship (spec 448 §0). It counts ONE thing: a pre-session sign-up deploy actually
+ *  SUBMITTED for sponsorship (`/session/deploy/submit` with no session), per UTC day against `SIGNUP_DEPLOY_DAILY_QUOTA`
+ *  (the estate's declaration; 200 when the estate declares none) in the estate's KV. A build relays nothing and is
+ *  limited per source address instead (`checkRateLimit`), so anonymous builds cannot spend the estate's day; a deploy
+ *  made under a verified Home session (an organization, team or treasury a signed-in person creates) is that person's,
+ *  not a sign-up, and is not counted. No KV bound: no count can be kept, so a pre-session submit is refused. */
 export const SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT = 200;
-async function signupQuotaRefusal(env: Env, kind: 'build' | 'submit'): Promise<{ status: 429 | 503; error: string } | null> {
+async function signupQuotaRefusal(env: Env): Promise<{ status: 429 | 503; error: string } | null> {
   const kv = env.BRIDGE_NONCES;
   if (!kv) return { status: 503, error: 'sign-up sponsorship is capped per estate and this deployment keeps no counter (BRIDGE_NONCES)' };
   const declared = Number(env.SIGNUP_DEPLOY_DAILY_QUOTA ?? '');
   const limit = Number.isFinite(declared) && declared > 0 ? Math.floor(declared) : SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT;
-  const key = `quota:signup-deploy:${kind}:${new Date().toISOString().slice(0, 10)}`;
+  const key = `quota:signup-deploy:submit:${new Date().toISOString().slice(0, 10)}`;
   const used = Number((await kv.get(key)) ?? '0') || 0;
   if (used >= limit) return { status: 429, error: `this estate's sign-up sponsorship for today is used up (${limit}); try again tomorrow` };
   await kv.put(key, String(used + 1), { expirationTtl: 2 * 86_400 });
   return null;
 }
+/** WHO a `/session/deploy*` call is made under: a verified Home session (`'session'`), none (`'sign-up'`), or a session
+ *  that was presented and does not verify — refused, never treated as a sign-up (one mechanism, ADR-0013). */
+async function deployCaller(env: Env, session: unknown): Promise<'session' | 'sign-up' | { status: number; error: string }> {
+  if (session === undefined || session === null || session === '') return 'sign-up';
+  if (typeof session !== 'string') return { status: 400, error: 'session must be a Home session token' };
+  const who = await verifyHomeSession(session, env);
+  return who.ok ? 'session' : { status: who.status, error: who.error };
+}
+const clientAddress = (c: { req: { header(n: string): string | undefined } }): string =>
+  c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'unknown';
 
 app.post('/session/deploy', async (c) => {
   if (!c.env.PAYMASTER) {
@@ -8012,7 +8025,12 @@ app.post('/session/deploy', async (c) => {
     callData?: Hex;
   } | null;
   if (!body) return c.json({ error: 'body required' }, 400);
-  { const q = await signupQuotaRefusal(c.env, 'build'); if (q) return c.json({ error: q.error }, q.status); }
+  {
+    const caller = await deployCaller(c.env, (body as { session?: unknown }).session);
+    if (typeof caller === 'object') return c.json({ error: caller.error }, caller.status as 401);
+    // A build relays nothing: an anonymous one is limited per source address, never against the estate's day.
+    if (caller === 'sign-up' && !checkRateLimit(`signup-build:${clientAddress(c)}`)) return c.json({ error: 'rate limit exceeded' }, 429);
+  }
   const salt = body.salt ? BigInt(body.salt) : 0n;
   // Normalize legacy + new shapes into PersonAgentSpec inputs.
   const custodians: Address[] =
@@ -8133,12 +8151,17 @@ app.post('/session/deploy/submit', async (c) => {
     return c.json({ error: 'paymaster not configured' }, 409);
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const body = (await c.req.json().catch(() => null)) as { userOp?: any } | null;
+  const body = (await c.req.json().catch(() => null)) as { userOp?: any; session?: unknown } | null;
   if (!body?.userOp) return c.json({ error: 'userOp required' }, 400);
   // The pre-session route relays only a DEPLOY (audit H-16): a userOp with no initCode is a call on an existing account,
   // which goes through /account/submit-call-userop with that account's session.
   if (!/^0x[0-9a-fA-F]{42,}$/.test(String(body.userOp.initCode ?? ''))) return c.json({ error: 'not a deploy: this route relays only a userOp that creates its account (initCode)' }, 400);
-  { const q = await signupQuotaRefusal(c.env, 'submit'); if (q) return c.json({ error: q.error }, q.status); }
+  {
+    const caller = await deployCaller(c.env, body.session);
+    if (typeof caller === 'object') return c.json({ error: caller.error }, caller.status as 401);
+    // Only a sign-up's submit is counted: one made under a verified session is that person's own deploy.
+    if (caller === 'sign-up') { const q = await signupQuotaRefusal(c.env); if (q) return c.json({ error: q.error }, q.status); }
+  }
 
   // Re-hydrate bigints from string transit.
   const signedUserOp = {
