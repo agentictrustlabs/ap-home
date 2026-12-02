@@ -28,10 +28,12 @@ export interface Recognition {
   /** When the credential was proved, in seconds. */
   auth_time: number;
   epoch?: string;
+  /** Spec 448 rule 3 — the session this cookie was minted beside was made by a demo key; what it later mints says so. */
+  made_by?: string;
 }
 
 type Ctx = { request: Request; env: Pick<Env, 'AUTH_CODES'> & Partial<Env> };
-type Proved = { sub: string; principal: { kind: string }; assurance: string; ttlSeconds: number };
+type Proved = { sub: string; principal: { kind: string; madeBy?: string }; assurance: string; ttlSeconds: number };
 
 async function hashOf(sid: string): Promise<string> {
   const d = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(sid));
@@ -135,7 +137,7 @@ export async function withRecognition(res: Response, ctx: Ctx, proved: Proved): 
     if (proved.assurance !== 'onchain-confirmed') return await clearRecognition(res, ctx);
     const ttl = Math.min(proved.ttlSeconds, MAX_TTL_SECONDS);
     const sid = newSid();
-    const rec: Recognition = { sub: proved.sub, cred: proved.principal.kind, auth_time: Math.floor(Date.now() / 1000), ...(DEPLOYMENT_EPOCH ? { epoch: DEPLOYMENT_EPOCH } : {}) };
+    const rec: Recognition = { sub: proved.sub, cred: proved.principal.kind, auth_time: Math.floor(Date.now() / 1000), ...(DEPLOYMENT_EPOCH ? { epoch: DEPLOYMENT_EPOCH } : {}), ...(proved.principal.madeBy ? { made_by: proved.principal.madeBy } : {}) };
     await env.AUTH_CODES.put(KEY(await hashOf(sid)), JSON.stringify(rec), { expirationTtl: ttl });
     const old = readSid(request);
     if (old) await env.AUTH_CODES.delete(KEY(await hashOf(old)));

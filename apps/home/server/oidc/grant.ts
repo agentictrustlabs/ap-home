@@ -19,7 +19,7 @@
 // The OIDC code (not the token) is what travels back in the redirect/popup; /token does
 // the PKCE exchange.
 
-import { mintIdToken, newAuthCode } from '@agenticprimitives/connect';
+import { newAuthCode } from '@agenticprimitives/connect';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { getServer, json, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { verifyDelegation, type IncomingDelegation } from '../_lib/verify-delegation';
@@ -35,6 +35,7 @@ import { isRememberedTemplate, termsFor } from '../../src/lib/consent-terms';
 import { resolveClient } from '../_lib/oidc-registry';
 import { nextAppGrantRow, readRows } from './app-grant-row';
 import { readRecognition } from '../_lib/recognition';
+import { DEMO_MARK, demoKeySigned, mintIdTokenWithProvenance } from '../_lib/demo-provenance';
 
 const CODE_TTL_MS = 300_000; // 5 min PKCE exchange window
 
@@ -185,7 +186,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // Already gated at /oidc/authorize-grant against the client's registered `idTokenClaims`, so an
   // unpermitted client's grant carries '' here and the claim is simply absent from the payload.
   const profileEmail = (grant.profile_email ?? '').trim();
-  const idToken = await mintIdToken(
+  // Spec 448 rule 3 — the person's consent here is the delegation's signature; when a demo persona's key made it, the
+  // app's id_token says so (and its renewals, through the binding below).
+  const demo = await demoKeySigned(env, v.digest, body.delegation.signature);
+  const idToken = await mintIdTokenWithProvenance(
     {
       iss,
       sub,
@@ -199,6 +203,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       ttlSeconds: ttl,
     },
     signer,
+    demo,
   );
 
   // SEC-002 closure: bind the canonical delegation digest to its originating client.
@@ -212,7 +217,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     // on every one after — the seat label would vanish the moment the app refreshed its session.
     // The email rides it for exactly the same reason as the name: a silent re-auth mints from this
     // record, so leaving it off would put the claim on the first token and on none of the ones after.
-    JSON.stringify({ client_id: grant.client_id, agent_name: grant.agent_name, profile_name: profileName, profile_email: profileEmail }),
+    JSON.stringify({ client_id: grant.client_id, agent_name: grant.agent_name, profile_name: profileName, profile_email: profileEmail, ...(demo ? { made_by: DEMO_MARK } : {}) }),
     { expirationTtl: ttl },
   );
 

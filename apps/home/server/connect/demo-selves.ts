@@ -2,14 +2,16 @@
 //
 // The person-class agents a demo account STEERS — its personas (persona.ttl pn:PersonaAgent: a trail name,
 // a professional name, a character in a play), recorded in the account's own Home as `kind: person,
-// relationship: self` by the charter ceremony and custodied by the same seeded key. This is exactly the set
-// `POST /connect/demo-signin { handle, as }` validates its `as` against (demo-accounts.ts), so an app can
-// offer a custodian the personas they may come in AS and never show one the sign-in would refuse.
+// relationship: self` by the charter ceremony and custodied by the same seeded key. The Home record only NOMINATES
+// a candidate; each is listed only when the persona's key is a custodian of it ON CHAIN — the same test
+// `POST /connect/demo-signin { handle, as }` applies (demo-accounts.ts `personaMayBe`) — so an app never offers a
+// name the sign-in would refuse (spec 448 §D; an old KV-only self whose custody was never written is not offered).
 //
 // Public, like /connect/demo-personas: naming an account's selves discloses no key and authorizes nothing —
-// coming in AS one still goes through demo-signin, which re-checks the same `related:` record.
+// coming in AS one still goes through demo-signin, which re-reads the chain.
 import { demoPersonaFor } from '../_lib/demo-custody';
 import type { FnContext } from '../_lib/server-broker';
+import { personaMayBe } from './demo-accounts';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
@@ -45,5 +47,6 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     cursor = 'list_complete' in page && page.list_complete ? undefined : (page as { cursor?: string }).cursor;
   } while (cursor);
 
-  return json({ selves });
+  const held = await Promise.all(selves.map((x) => personaMayBe(env, persona, x.sa)));
+  return json({ selves: selves.filter((_, i) => held[i]) });
 };

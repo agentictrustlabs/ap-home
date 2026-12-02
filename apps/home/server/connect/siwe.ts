@@ -17,6 +17,7 @@ import { getServer, type FnContext } from '../_lib/server-broker';
 import { withRecognition } from '../_lib/recognition';
 import { recordCredentialFacet } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { withDemoMark } from '../_lib/demo-provenance';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 
 // CORS-enabled (spec 247) so a relying app (demo-jp) can drive a one-click SIWE
@@ -72,12 +73,13 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!v.ok) return json({ error: `SIWE verify failed: ${v.reason}` }, request, 401);
 
   const eoa = v.address;
-  const principal: CredentialPrincipal = {
+  // A demo persona's key is a wallet too; its session says it was a demo key (spec 448 rule 3).
+  const principal: CredentialPrincipal = withDemoMark(env, {
     kind: 'siwe-eoa',
     id: eoa,
     assurance: 'onchain-confirmed',
     role: 'custody-grade',
-  };
+  });
 
   // Derive the deterministic SA for this EOA (mode 0, salt 0, custodian = eoa) and
   // confirm on-chain. Already deployed + custodian → reconnect; else → bootstrap.

@@ -17,6 +17,7 @@
 // the token cannot be replayed to an app the Home does not know. Nothing here is a grant: the executor
 // re-runs its own authority server-side (ADR-0041 — the bearer is an ingress envelope).
 import { importJwks, mintIdToken } from '@agenticprimitives/connect';
+import { idTokenIsDemo, mintIdTokenWithProvenance, principalIsDemo } from '../_lib/demo-provenance';
 import { verifySession } from '../_lib/home-session';
 import { appMayBear, verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
@@ -64,6 +65,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss });
   // A token minted from an app's token expires no later than the token presented.
   let notAfter: number | null = null;
+  // Spec 448 rule 3 — a token minted from a demo-made session or a demo-marked app token is marked too.
+  let demo = v.ok && principalIsDemo(env, (v.session as { principal?: { kind?: string; id?: string; madeBy?: string } }).principal);
   if (!v.ok) {
     const aud = unverifiedAud(token);
     if (aud && (await resolveClient(env, aud))) {
@@ -80,6 +83,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // Read only after the token verified (signature, issuer, audience, expiry), so the expiry is ours, not the caller's.
       const exp = payloadOf(token)?.exp;
       if (v.ok) notAfter = typeof exp === 'number' && Number.isFinite(exp) ? exp : 0;
+      if (v.ok) demo = idTokenIsDemo(token) || principalIsDemo(env, (v.session as { principal?: { kind?: string; id?: string; madeBy?: string } }).principal);
     }
   }
   if (!v.ok) return json({ error: 'session not verified' }, 401);
@@ -101,9 +105,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   }
   const ttl = notAfter === null ? ID_TOKEN_TTL : Math.min(ID_TOKEN_TTL, notAfter - Math.floor(Date.now() / 1000));
   if (ttl <= 0) return json({ error: 'session not verified' }, 401);
-  const idToken = await mintIdToken(
+  const idToken = await mintIdTokenWithProvenance(
     { iss: resolveOrigin(request, env), sub: sub as Parameters<typeof mintIdToken>[0]['sub'], aud: clientId, ttlSeconds: ttl, ...(agentName ? { agentName } : {}) },
     signer,
+    demo,
   );
   return json({ id_token: idToken, expires_in: ttl, sub, aud: clientId });
 };
