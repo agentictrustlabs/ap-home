@@ -37,6 +37,7 @@ import {
   createD1AuditSink,
   hasSigVerdict,
   putSigVerdict,
+  revokeVaultKeyBindingRow,
 } from './db';
 import {
   RESOURCE_PROFILE,
@@ -90,7 +91,7 @@ import {
   MCP_OAUTH_SCOPES,
 } from '@agenticprimitives/mcp-oauth';
 import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken } from './oauth';
-import { verifyPrincipalControlProof, verifyProvisionControlProof } from './principal-proof';
+import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof } from './principal-proof';
 
 // Per-request audit sink (audit C3 pass 3b). composeSinks fans out to:
 //   - console (surfaces in `wrangler tail` for live ops debugging)
@@ -1982,7 +1983,7 @@ const OAUTH_CORS_PATHS = [
   // (demo-web-pro), so its endpoints need the same cross-origin treatment as the OAuth ingress.
   // These carry no ambient authority: provision is fail-closed behind DEMO_VAULT_PROVISION_ENABLED,
   // and bind is gated by the person-SA signature it carries (verified server-side via ERC-1271).
-  '/custody/vault-key/is-bound', '/custody/vault-key/server-info', '/custody/vault-key/provision', '/custody/vault-key/bind',
+  '/custody/vault-key/is-bound', '/custody/vault-key/server-info', '/custody/vault-key/provision', '/custody/vault-key/bind', '/custody/vault-key/revoke',
   // NOTE: /mcp/native gets the same treatment but is registered directly ABOVE its route — Hono
   // dispatches in registration order, and the route is declared earlier in this file than this block.
 ];
@@ -2079,6 +2080,34 @@ app.post('/custody/vault-key/bind', async (c) => {
     console.error('[vault-key] bind failed:', e instanceof Error ? e.message : String(e));
     return c.json({ ok: false, error: 'bind_failed', detail: 'the vault key could not be bound; try again' }, 500);
   }
+});
+
+// The owner withdraws this vault's permission to wield her key (audit P1-3). Proof of control: the owner SA signs
+// revokeChallengeHash(owner, this server, issuedAt) — verified by ERC-1271 through the UniversalSignatureValidator, ±300 s.
+// The binding's `revoked_at` is set, so every vault op for her fails closed until she signs a NEW authorization (a
+// revoked one is never bound again). Revoking the authorization's hash on the DelegationManager has the same effect
+// within one verdict term (SIG_VERDICT_TTL_SECONDS), because every use re-asks the chain after that term.
+app.post('/custody/vault-key/revoke', async (c) => {
+  let body: Record<string, unknown> = {};
+  try { body = (await c.req.json()) as Record<string, unknown>; } catch { return c.json({ error: 'malformed body' }, 400); }
+  const owner = typeof body.owner === 'string' && /^0x[0-9a-fA-F]{40}$/.test(body.owner) ? body.owner : undefined;
+  if (!owner) return c.json({ error: 'invalid_request', error_description: 'owner (0x address) required' }, 400);
+  const issuedAt = typeof body.issuedAt === 'number' ? body.issuedAt : Number(body.issuedAt);
+  const proof = await verifyRevokeControlProof(
+    { RPC_URL: c.env.RPC_URL, UNIVERSAL_SIGNATURE_VALIDATOR: c.env.UNIVERSAL_SIGNATURE_VALIDATOR },
+    owner, vaultServerId(c.env), issuedAt, typeof body.proof === 'string' ? body.proof : undefined, Math.floor(Date.now() / 1000),
+  );
+  if (!proof.ok) return c.json({ error: 'unauthorized', error_description: proof.reason }, 401);
+  const revoked = await revokeVaultKeyBindingRow(c.env.DB, owner, vaultServerId(c.env));
+  await buildAuditSink(c.env).write(buildEvent({
+    action: 'custody.vault-key.revoke',
+    outcome: 'success',
+    correlationId: getCorrelationId(c),
+    actor: { type: 'user', id: owner.toLowerCase() },
+    subject: { type: 'vault-key-binding', id: `${owner.toLowerCase()}:${vaultServerId(c.env)}` },
+    context: { revoked },
+  }));
+  return c.json({ ok: true, owner: owner.toLowerCase(), server_id: vaultServerId(c.env), revoked });
 });
 
 // spec 278 — one-click ceremony support. The two values a person used to hand-enter are both

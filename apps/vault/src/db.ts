@@ -497,6 +497,17 @@ export async function putVaultKeyBindingRow(
     .run();
 }
 
+/** Withdraw an owner's vault-key binding on this server (the owner's revoke ceremony, audit P1-3). Every vault op
+ *  reads only a row whose `revoked_at` is NULL, so this stops the host wielding her key at once. Returns whether a live
+ *  binding was withdrawn. Re-binding needs a NEW signed authorization (the bind route refuses a revoked one). */
+export async function revokeVaultKeyBindingRow(db: D1Database, owner: string, serverId: string): Promise<boolean> {
+  const r = await db
+    .prepare('UPDATE vault_key_bindings SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE owner_address = ? AND server_id = ? AND revoked_at IS NULL')
+    .bind(owner.toLowerCase(), serverId)
+    .run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
 // ─── Durable signature-verdict cache (migration 0012) ────────────────────────
 // Cross-isolate cache of POSITIVE + deployed delegation signature verdicts. It removes the per-op ERC-1271 RPC that made
 // valid vault reads intermittently flake.

@@ -22,6 +22,7 @@ import {
 import {
   hashDelegation,
   decodeVaultKeyUseTerms,
+  decodeTimestampTerms,
   buildVaultKeyUseCaveat,
   VAULT_KEY_USE_ENFORCER,
   ROOT_AUTHORITY,
@@ -33,10 +34,10 @@ import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import { cachingDekWrapper } from './dek-cache';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
-import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, type VaultKeyBindingRow } from './db.js';
+import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, hasSigVerdict, putSigVerdict, type VaultKeyBindingRow } from './db.js';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
-import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI } from '@agenticprimitives/chain-state-viem';
+import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI, isRevokedAbi as DM_IS_REVOKED_ABI } from '@agenticprimitives/chain-state-viem';
 
 /** The host id a person SA authorizes in its VaultKeyBinding — the `server` every record-scope grant names and
  *  the key of every binding row. A DEPLOYMENT's name for its vault (`VAULT_SERVER_ID` in wrangler vars): a second
@@ -61,6 +62,8 @@ export interface VaultKeyEnv extends AkcsEnv {
   DEMO_VAULT_LOCAL_KEK_SECRET?: string;
   /** This vault's own key address (the delegate a VaultKeyAuthorization must name). Set on generation 4. */
   VAULT_KEY_SERVER_DELEGATE?: string;
+  /** The TimestampEnforcer — a signed validity window on the authorization bounds the binding's expiry. */
+  TIMESTAMP_ENFORCER?: string;
 }
 
 // ─── DEV-ONLY local per-person KEKs ─────────────────────────────────────────────────────────────
@@ -305,34 +308,40 @@ export function buildVaultKeyVerifier(env: VaultKeyEnv, opts: { trustPin?: boole
       if (grant.noSubdelegation !== true) return false;
       if (del.delegator.toLowerCase() !== binding.ownerPersonSA.toLowerCase()) return false;
 
-      // DURABLE, CROSS-ISOLATE SHORT-CIRCUIT (2026-07-11 hardening) — the ROOT of the read flakiness
-      // was an on-chain isValidSig RPC on EVERY vault op; under load the free RPC rate-limited and a
-      // valid authorization intermittently verified false. But the binding is PERSISTED only after a
-      // bind-time ERC-1271 verify (verifyAndStoreBinding), and `authorizationHash` pins the exact
-      // authorization that was verified. If the presented authorization hashes to that pin, its
-      // signature was already proven at bind time — no per-op chain read. The pin lives in D1 (the
-      // binding row every op already reads), so this is consistent across ALL isolates, not a warm-
-      // isolate memo. This also aligns with ADR-0011 (a signed delegation stays valid after the
-      // signer rotates credentials — re-verifying live could wrongly reject it). A HASH MISMATCH (a
-      // different/tampered authorization than the one bound) falls through to the real on-chain check.
+      // THE CHAIN DECIDES, ON A BOUNDED TERM (audit P1-3). The authorization is the person's standing permission for
+      // this host to unwrap her records, so it lasts exactly as long as the chain says it does: its signature must
+      // still verify (a recovery retires the credential that made it — recovery re-approves nothing) and its hash must
+      // not be revoked on the DelegationManager. A positive answer for the BOUND authorization (presented hash == the
+      // binding's pin) is remembered in D1 for SIG_VERDICT_TTL_SECONDS — the same term a delegation-signature verdict
+      // has — and then asked again. A miss, a different authorization, or bind time (`trustPin: false`) asks the chain.
       const presentedHash = (await sha256Hex(canonicalize(delegationToWire(del)))) as Sha256;
-      if (trustPin && presentedHash === binding.authorizationHash) return true;
+      const pinned = presentedHash === binding.authorizationHash;
+      const verdictKey = `vault-key-authorization:${presentedHash}`;
+      if (trustPin && pinned && (await hasSigVerdict(env.DB, verdictKey))) return true;
 
-      // Fallback: the presented authorization is NOT the pinned one — verify it on-chain. Fail-closed
-      // on a missing validator (we will not accept an authorization we can't verify).
       const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
       if (!usv) {
         throw new Error('buildVaultKeyVerifier: UNIVERSAL_SIGNATURE_VALIDATOR is required to verify the vault-key authorization signature (fail-closed).');
       }
       const digest = hashDelegation(del, Number(env.CHAIN_ID), env.DELEGATION_MANAGER as Address);
       const client = createPublicClient({ transport: http(env.RPC_URL) });
-      const ok = (await client.readContract({
-        address: usv as Address,
-        abi: USV_ISVALIDSIG_ABI,
-        functionName: 'isValidSig',
-        args: [del.delegator as Address, digest, del.signature],
-      })) as boolean;
-      return ok === true;
+      const [ok, revoked] = await Promise.all([
+        client.readContract({
+          address: usv as Address,
+          abi: USV_ISVALIDSIG_ABI,
+          functionName: 'isValidSig',
+          args: [del.delegator as Address, digest, del.signature],
+        }) as Promise<boolean>,
+        client.readContract({
+          address: env.DELEGATION_MANAGER as Address,
+          abi: DM_IS_REVOKED_ABI,
+          functionName: 'isRevoked',
+          args: [digest],
+        }) as Promise<boolean>,
+      ]);
+      if (ok !== true || revoked !== false) return false;
+      if (trustPin && pinned) await putSigVerdict(env.DB, verdictKey, Number(env.CHAIN_ID)).catch(() => {});
+      return true;
     },
   });
 }
@@ -395,6 +404,15 @@ function p_delegationManager(env: Pick<VaultKeyEnv, 'DELEGATION_MANAGER'>): Addr
 /** The Home issues 90 days; anything far beyond that is not a binding a person asked for. */
 const MAX_BINDING_DAYS = 400;
 
+/** The validUntil (ms) of the authorization's signed timestamp caveat, or null when it carries none. */
+function signedValidUntilMs(authorization: Delegation, timestampEnforcer: string | undefined): number | null {
+  const enf = (timestampEnforcer ?? '').trim().toLowerCase();
+  if (!enf) return null;
+  const caveat = authorization?.caveats?.find((c) => c.enforcer?.toLowerCase() === enf);
+  if (!caveat) return null;
+  return Number(decodeTimestampTerms(caveat.terms).validUntil) * 1000;
+}
+
 /** The VAULT_KEY_USE terms the authorization actually carries (what the owner signed), or null. */
 function signedVaultKeyUse(authorization: Delegation): ReturnType<typeof decodeVaultKeyUseTerms> | null {
   const caveat = authorization?.caveats?.find((c) => c.enforcer?.toLowerCase() === VAULT_KEY_USE_ENFORCER.toLowerCase());
@@ -429,11 +447,17 @@ export async function verifyAndStoreBinding(
     const delegate = String((input.authorization as { delegate?: unknown }).delegate ?? '').toLowerCase();
     if (delegate !== serverKey) return { ok: false, reason: "the authorization's delegate is not this vault's key" };
   }
-  // The expiry is NOT in the signed terms (the authorization carries one caveat and no time bound), so it cannot be
-  // compared with anything. Bound it instead: a real date, in the future, at most MAX_BINDING_DAYS out.
-  const until = Date.parse(input.expiresAt);
+  // A real date, in the future, at most MAX_BINDING_DAYS out — and, when the authorization carries a signed timestamp
+  // caveat, no later than the validUntil the owner signed (audit P1-3): the body may shorten the term, never extend it.
+  let until = Date.parse(input.expiresAt);
   if (!Number.isFinite(until) || until <= Date.now()) return { ok: false, reason: 'expiresAt is not a future date' };
   if (until > Date.now() + MAX_BINDING_DAYS * 86_400_000) return { ok: false, reason: `expiresAt is more than ${MAX_BINDING_DAYS} days out` };
+  const signedUntil = signedValidUntilMs(input.authorization, env.TIMESTAMP_ENFORCER);
+  if (signedUntil !== null) {
+    if (signedUntil <= Date.now()) return { ok: false, reason: 'the authorization’s signed validity has ended' };
+    if (until > signedUntil) until = signedUntil;
+  }
+  input = { ...input, expiresAt: new Date(until).toISOString() };
   const candidate: VaultKeyBindingV1 = {
     type: 'VaultKeyBindingV1',
     vaultId: input.vaultId,

@@ -125,3 +125,26 @@ export async function verifyProvisionControlProof(
   if (Math.abs(nowSeconds - issuedAt) > MINT_PROOF_MAX_SKEW_SECONDS) return { ok: false, reason: 'proof_stale' };
   return verifyControlProofHash(env, owner, provisionChallengeHash(owner, issuedAt), proof);
 }
+
+/**
+ * Canonical revoke challenge (audit P1-3). Withdrawing the vault's permission to wield an owner's key is the owner's
+ * act: the caller signs this with the owner SA. Binds the owner, the server whose binding is withdrawn, and `issuedAt`
+ * (freshness), so a proof for one vault never withdraws another's and a stale one is refused.
+ */
+export function revokeChallengeHash(owner: string, serverId: string, issuedAt: number): `0x${string}` {
+  return keccak256(toBytes(['demo-mcp:vault-key-revoke:v1', owner.toLowerCase(), serverId, String(issuedAt)].join('\n')));
+}
+
+/** Verify the caller controls `owner` before withdrawing that owner's vault-key binding. Fail-closed like the others. */
+export async function verifyRevokeControlProof(
+  env: PrincipalProofEnv,
+  owner: string,
+  serverId: string,
+  issuedAt: number,
+  proof: string | undefined,
+  nowSeconds: number,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!Number.isFinite(issuedAt)) return { ok: false, reason: 'issued_at_required' };
+  if (Math.abs(nowSeconds - issuedAt) > MINT_PROOF_MAX_SKEW_SECONDS) return { ok: false, reason: 'proof_stale' };
+  return verifyControlProofHash(env, owner, revokeChallengeHash(owner, serverId, issuedAt), proof);
+}
