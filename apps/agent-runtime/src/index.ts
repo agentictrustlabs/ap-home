@@ -419,6 +419,8 @@ export interface Env {
   // Bridge anti-replay nonce store (audit M-1) — cross-isolate single-use via KV. Optional: when unbound
   // (e.g. local dev) the bridge falls back to the per-isolate in-memory store.
   BRIDGE_NONCES?: KVNamespace;
+  /** Spec 448 §0 — sign-up sponsorship (`/session/deploy`, its submit) per UTC day; the estate declares it. */
+  SIGNUP_DEPLOY_DAILY_QUOTA?: string;
   /**
    * spec 347 §8.1 — serving-plane CACHE of RELEASED A2A Agent Cards, keyed `released-card:<sa lowercase>`
    * → the exact released bytes (JSON: `{ digest, releaseId, bytes }`). The RECORD is the release in the
@@ -4406,6 +4408,10 @@ app.post('/harness/authorize', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const delegator = body.delegator.toLowerCase() as Address;
+  // Audit H-16: the sponsored delegator is one the session stands for, never a body field alone; Phase B submits only
+  // that account's op.
+  if (!(await sessionStandsFor(c.env, who, delegator))) return c.json({ ok: false, error: 'this session is not for the delegator named: only its own session, a custodian or a steward asks for its sponsorship' }, 403);
+  if (body.userOp && String(body.userOp.sender ?? '').toLowerCase() !== delegator) return c.json({ ok: false, error: 'the userOp is not the delegator\'s' }, 400);
 
   let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
   if (c.env.PAYMASTER_VERIFYING_SIGNER) {
@@ -7856,6 +7862,47 @@ app.post('/auth/siwe-verify', async (c) => {
  *
  * No-op (returns 409) if PAYMASTER env is unset.
  */
+/**
+ * WHO A SPONSORED OR RELAYED CALL IS FOR (audit H-16, spec 448 §0). Every sponsored userOp and relayed transaction except
+ * sign-up's first deploy requires the Home session of the account it is for, in the body as `session`: its subject IS
+ * the account, a custodian of it on chain (the subject, or the session's own EOA credential), or a verified steward of
+ * it. The account's own signature still decides what runs; this decides whose sponsorship pays for asking.
+ */
+async function sessionStandsFor(env: Env, who: { sa: string; principal: { kind: string; id: string } }, account: string): Promise<boolean> {
+  const a = account.toLowerCase();
+  const sa = who.sa.toLowerCase();
+  if (sa === a) return true;
+  const isCust = custodianReader(env);
+  if (await isCust(a as Address, sa as Address).catch(() => false)) return true;
+  const eoa = who.principal.kind === 'siwe-eoa' ? who.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] : undefined;
+  if (eoa && (await isCust(a as Address, eoa as Address).catch(() => false))) return true;
+  return mayOverseeAgent(env, sa as Address, a as Address).catch(() => false);
+}
+type SponsorRefusal = { status: 401 | 403 | 503 | 400; error: string };
+async function sponsoredSessionRefusal(env: Env, session: unknown, account: string | ((who: { sa: string; principal: { kind: string; id: string } }) => Promise<boolean>)): Promise<SponsorRefusal | null> {
+  if (typeof session !== 'string' || !session) return { status: 401, error: 'a Home session is required: a sponsored or relayed call is made for the account whose session asks' };
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok) return { status: (who.status === 403 ? 403 : who.status === 503 ? 503 : who.status === 400 ? 400 : 401), error: who.error };
+  const stands = typeof account === 'string' ? (/^0x[0-9a-fA-F]{40}$/.test(account) && (await sessionStandsFor(env, who, account))) : await account(who);
+  return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
+}
+
+/** The per-estate cap on sign-up sponsorship (spec 448 §0): `/session/deploy` and its submit run before any session
+ *  exists, so each is counted per UTC day against `SIGNUP_DEPLOY_DAILY_QUOTA` (the estate's declaration; 200 when the
+ *  estate declares none) in the estate's KV. No KV bound: no count can be kept, so refused. */
+export const SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT = 200;
+async function signupQuotaRefusal(env: Env, kind: 'build' | 'submit'): Promise<{ status: 429 | 503; error: string } | null> {
+  const kv = env.BRIDGE_NONCES;
+  if (!kv) return { status: 503, error: 'sign-up sponsorship is capped per estate and this deployment keeps no counter (BRIDGE_NONCES)' };
+  const declared = Number(env.SIGNUP_DEPLOY_DAILY_QUOTA ?? '');
+  const limit = Number.isFinite(declared) && declared > 0 ? Math.floor(declared) : SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT;
+  const key = `quota:signup-deploy:${kind}:${new Date().toISOString().slice(0, 10)}`;
+  const used = Number((await kv.get(key)) ?? '0') || 0;
+  if (used >= limit) return { status: 429, error: `this estate's sign-up sponsorship for today is used up (${limit}); try again tomorrow` };
+  await kv.put(key, String(used + 1), { expirationTtl: 2 * 86_400 });
+  return null;
+}
+
 app.post('/session/deploy', async (c) => {
   if (!c.env.PAYMASTER) {
     return c.json({ error: 'paymaster not configured', detail: 'set PAYMASTER env to enable lazy deploy' }, 409);
@@ -7878,6 +7925,7 @@ app.post('/session/deploy', async (c) => {
     callData?: Hex;
   } | null;
   if (!body) return c.json({ error: 'body required' }, 400);
+  { const q = await signupQuotaRefusal(c.env, 'build'); if (q) return c.json({ error: q.error }, q.status); }
   const salt = body.salt ? BigInt(body.salt) : 0n;
   // Normalize legacy + new shapes into PersonAgentSpec inputs.
   const custodians: Address[] =
@@ -8000,6 +8048,10 @@ app.post('/session/deploy/submit', async (c) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const body = (await c.req.json().catch(() => null)) as { userOp?: any } | null;
   if (!body?.userOp) return c.json({ error: 'userOp required' }, 400);
+  // The pre-session route relays only a DEPLOY (audit H-16): a userOp with no initCode is a call on an existing account,
+  // which goes through /account/submit-call-userop with that account's session.
+  if (!/^0x[0-9a-fA-F]{42,}$/.test(String(body.userOp.initCode ?? ''))) return c.json({ error: 'not a deploy: this route relays only a userOp that creates its account (initCode)' }, 400);
+  { const q = await signupQuotaRefusal(c.env, 'submit'); if (q) return c.json({ error: q.error }, q.status); }
 
   // Re-hydrate bigints from string transit.
   const signedUserOp = {
@@ -8128,10 +8180,12 @@ app.post('/account/build-call-userop', async (c) => {
   const body = (await c.req.json().catch(() => null)) as {
     sender?: Address;
     callData?: Hex;
+    session?: string;
   } | null;
   if (!body?.sender || !body?.callData) {
     return c.json({ error: 'sender + callData required' }, 400);
   }
+  { const r = await sponsoredSessionRefusal(c.env, body.session, body.sender); if (r) return c.json({ error: r.error }, r.status); }
 
   try {
     // Audit C2 verifying-paymaster mode (same as /session/deploy).
@@ -8190,8 +8244,9 @@ app.post('/account/submit-call-userop', async (c) => {
     return c.json({ error: 'paymaster not configured' }, 409);
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const body = (await c.req.json().catch(() => null)) as { userOp?: any } | null;
+  const body = (await c.req.json().catch(() => null)) as { userOp?: any; session?: string } | null;
   if (!body?.userOp) return c.json({ error: 'userOp required' }, 400);
+  { const r = await sponsoredSessionRefusal(c.env, body.session, String(body.userOp.sender ?? '')); if (r) return c.json({ error: r.error }, r.status); }
 
   const signedUserOp = {
     ...body.userOp,
@@ -8425,6 +8480,15 @@ app.post('/session/direct-deploy', async (c) => {
       };
     } catch (e) {
       return badInputResponse(c, e) as Response;
+    }
+
+    // Audit H-16: a relayed deploy is asked by a Home session whose subject, or whose own EOA credential, is one of the
+    // new account's custodians (the account it is for has no session of its own yet).
+    {
+      const custodians = new Set(params.custodians.map((x) => x.toLowerCase()));
+      const r = await sponsoredSessionRefusal(c.env, body.session, async (who) => custodians.has(who.sa.toLowerCase())
+        || (who.principal.kind === 'siwe-eoa' && custodians.has((who.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase())));
+      if (r) return c.json({ ok: false, error: r.error }, r.status);
     }
 
     // R5.12d: KMS-backed relayer for funded direct-deploy ops.
@@ -10359,7 +10423,6 @@ async function relayDeployer(env: Env, sink: AuditSink) {
 
 app.post('/session/custody-schedule', async (c) => {
   try {
-    const deployer = await relayDeployer(c.env, buildAuditSink(c.env));
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return c.json({ ok: false, error: 'bad_body' }, 400);
     let custodyPolicy: Address;
@@ -10384,6 +10447,9 @@ app.post('/session/custody-schedule', async (c) => {
     } catch (e) {
       return badInputResponse(c, e) as Response;
     }
+    // Audit H-16: relayed for the account whose Home session asks (its own, a custodian's or a steward's).
+    { const r = await sponsoredSessionRefusal(c.env, body.session, account); if (r) return c.json({ ok: false, error: r.error }, r.status); }
+    const deployer = await relayDeployer(c.env, buildAuditSink(c.env));
 
     const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     const wallet = createWalletClient({ account: deployer, chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
@@ -10406,7 +10472,6 @@ app.post('/session/custody-schedule', async (c) => {
 
 app.post('/session/custody-apply', async (c) => {
   try {
-    const deployer = await relayDeployer(c.env, buildAuditSink(c.env));
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return c.json({ ok: false, error: 'bad_body' }, 400);
     let custodyPolicy: Address;
@@ -10426,6 +10491,9 @@ app.post('/session/custody-apply', async (c) => {
     } catch (e) {
       return badInputResponse(c, e) as Response;
     }
+    // Audit H-16: relayed for the account whose Home session asks (its own, a custodian's or a steward's).
+    { const r = await sponsoredSessionRefusal(c.env, body.session, account); if (r) return c.json({ ok: false, error: r.error }, r.status); }
+    const deployer = await relayDeployer(c.env, buildAuditSink(c.env));
 
     const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     const wallet = createWalletClient({ account: deployer, chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
