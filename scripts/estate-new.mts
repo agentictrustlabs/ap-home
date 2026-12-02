@@ -360,4 +360,4 @@ for (const [i, st] of steps.entries()) {
 
 console.log();
 if (stopped) console.log(`${label('stopped at the first step that is not mine to run.')} Do it, then run this again — every step is idempotent.`);
-else console.log(`${label(`estate ${ID} is built and matches the shape.`)} Deploy it: cd apps/vault && node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env ${ID} (then agent-runtime via its deploy script, edge as the vault, home-mcp; never pnpm run deploy -- --env for the vault or edge: wrangler drops --env after the forwarded --).`);
+else console.log(`${label(`estate ${ID} is built and matches the shape.`)} Deploy it: pnpm --filter @ap-home/vault run deploy -- --env ${ID} (then agent-runtime, edge, home-mcp: each runs the deploy guard).`);

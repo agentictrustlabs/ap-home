@@ -11,14 +11,12 @@ holder binding; demo-session marks and the session cut-over; plan-bound mandates
 (`H-4/handoff-pin`); a sponsored deploy is either the person's own (her session's credential custodies the new account,
 capped per person per day) or a sign-up (counted against the estate's day and limited per source address).
 
-**Never run `pnpm --filter @ap-home/vault run deploy -- --env <id>` (or `edge`).** Those two apps' `deploy` script is
-`guard-deploy.mjs && wrangler deploy`. pnpm forwards the `--` literally, and wrangler ignores every flag after it. The
-result is the TOP-LEVEL config deployed as a new Worker named `demo-mcp` (or `demo-edge`), against a localhost RPC,
-with `--env` silently dropped. The test-one rehearsal did exactly this on 2026-12-02 and had to delete the Worker it
-made. Run the guard, then wrangler, from the app folder:
-`AP_DEPLOY_OVERRIDE="estate=<id> <why>" node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env <id>`.
-The runtime's `deploy` (`scripts/deploy.mts`) strips the `--` and is safe as written. Before the PR is merged, every
-hand deploy needs `AP_DEPLOY_OVERRIDE="estate=<id> <why>"`: the guard refuses any commit that is not `origin/master`.
+**Deploy commands.** Every app deploys with `pnpm --filter @ap-home/<app> run deploy -- --env <id>` (`vault`, `edge`,
+`home-mcp` through `scripts/wrangler-deploy.mjs`; the runtime through `scripts/deploy.mts`). Both drop the literal `--`
+pnpm forwards, and refuse to run without an `--env` declared in the app's wrangler.toml. Before 2026-12-02 the vault's and
+edge's script ended in a bare `wrangler deploy`: wrangler ignored `--env` after the forwarded `--` and deployed the
+TOP-LEVEL config as a new Worker (`demo-mcp`), which the test-one rehearsal did and had to delete. Before the PR is merged,
+every hand deploy needs `AP_DEPLOY_OVERRIDE="estate=<id> <why>"`: the guard refuses any commit that is not `origin/master`.
 
 ## 0. Before anything is deployed
 
@@ -49,9 +47,8 @@ hand deploy needs `AP_DEPLOY_OVERRIDE="estate=<id> <why>"`: the guard refuses an
    writes fail, so deploy straight after.
 5. Confirm `TIMESTAMP_ENFORCER` is set in `[env.<id>.vars]` of `apps/vault/wrangler.toml`. Deploy the vault from
    `apps/vault`:
-   `AP_DEPLOY_OVERRIDE="estate=<id> <why>" node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env <id>`
-   (NOT `pnpm --filter … run deploy -- --env`; see the top). Check that the Worker it names is `<id>`'s vault, then
-   check `/health` for `catalogDoor: ap.catalog.paged.v2`.
+   `AP_DEPLOY_OVERRIDE="estate=<id> <why>" pnpm --filter @ap-home/vault run deploy -- --env <id>`. Check that the Worker it
+   names is `<id>`'s vault, then check `/health` for `catalogDoor: ap.catalog.paged.v2`.
 
 ## 2. Runtime and Home, in one window
 

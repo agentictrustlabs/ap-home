@@ -7,7 +7,7 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev --port 8789 --persist-to ../../.wrangler/state-edge",
-    "deploy": "node ../../scripts/guard-deploy.mjs && wrangler deploy",
+    "deploy": "node ../../scripts/guard-deploy.mjs && node ../../scripts/wrangler-deploy.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

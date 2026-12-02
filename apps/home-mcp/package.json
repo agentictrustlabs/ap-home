@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy:faithnet": "node ../../scripts/guard-deploy.mjs && wrangler deploy --env faithnet",
+    "deploy": "node ../../scripts/guard-deploy.mjs && node ../../scripts/wrangler-deploy.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

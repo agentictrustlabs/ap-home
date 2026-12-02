@@ -3,9 +3,7 @@
 // edited deployment (2026-10-13: a stale tree put a retired executor back into production).
 //
 //   pnpm --filter @ap-home/agent-runtime run deploy -- --env faithnet     (each app's `deploy` script runs this first)
-//   vault / edge: cd apps/<app> && node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env faithnet
-//   (NOT `pnpm run deploy -- --env` for those two: their script ends in a bare `wrangler deploy`, pnpm forwards the `--`,
-//   and wrangler ignores --env after it — the top-level config deploys as a new Worker. test-one rehearsal, 2026-12-02.)
+//   vault / edge / home-mcp then run scripts/wrangler-deploy.mjs (drops the forwarded `--`, refuses an undeclared --env).
 //
 // Development estate / deliberate exception: AP_DEPLOY_OVERRIDE="estate=<id> <reason>" or "<commit sha> <reason>" — the reason is printed and the deploy
 // proceeds. It cannot stop a bare `wrangler deploy` typed by hand; that is why the apps' deploy scripts route here.
