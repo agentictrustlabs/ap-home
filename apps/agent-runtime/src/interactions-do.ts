@@ -567,6 +567,8 @@ export interface InteractionsDeps {
   sessionKeyAddress?(): Promise<string>;
   /** Whether this principal is a service agent. Default: `principalIsService` (derived type, else a `.svc` name). */
   isService?(principal: string): Promise<boolean>;
+  /** AgentAccount.isCustodian(credential) on `account`. Default: a chain read via `env.RPC_URL`. */
+  isCustodian?(account: Address, credential: Address): Promise<boolean>;
 }
 
 /** The records `libraryDocs` keeps: the Library's index and its documents' records. */
@@ -645,6 +647,28 @@ export class InteractionsDO {
 
   private pub() {
     return createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) });
+  }
+
+  /** Positive custody answers, briefly (30 s): `sa:eoa` → expiry. A refusal is never remembered. */
+  private custodyMemo = new Map<string, number>();
+  /**
+   * A Home session minted against an EOA credential (`siwe-eoa`: a wallet sign-in, and the Home's demo/persona sign-in)
+   * stands for its subject only when that EOA custodies the subject ON CHAIN (audit CR-5, runtime half). A persona's
+   * seeded key custodies the persona; the `demo-signin as=` session for someone else's address does not. Other
+   * credential kinds pass on the session alone. A failed chain read refuses.
+   */
+  private async sessionCredentialHolds(gate: { sa: string; principal?: { kind: string; id: string } }): Promise<boolean> {
+    if (gate.principal?.kind !== 'siwe-eoa') return true;
+    const eoa = gate.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
+    if (!eoa) return false;
+    const key = `${gate.sa.toLowerCase()}:${eoa}`;
+    if ((this.custodyMemo.get(key) ?? 0) > Date.now()) return true;
+    const abi = [{ type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
+    const ok = this.deps?.isCustodian
+      ? await this.deps.isCustodian!(gate.sa as Address, eoa as Address).catch(() => false)
+      : await this.pub().readContract({ address: gate.sa as Address, abi, functionName: 'isCustodian', args: [eoa as Address] }).then((r) => r === true).catch(() => false);
+    if (ok) this.custodyMemo.set(key, Date.now() + 30_000);
+    return ok;
   }
 
   /** spec 327 §3 — post-commit org-assistant dispatch. Fire-and-forget (the member's post already
@@ -2544,6 +2568,7 @@ export class InteractionsDO {
       // the other fails, and a bad token does NOT fall through to the secret.
       const home = await verifyHomeSession(session, this.env);
       if (home.ok) {
+        if (!(await this.sessionCredentialHolds(home))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
         if (home.sa.toLowerCase() === principal) {
           // The person's own control plane. No clientId ⇒ the read runs under the principal's own grant.
           return { ok: true };
@@ -2628,6 +2653,7 @@ export class InteractionsDO {
         ? g.sa
         : await verifyRelyingIdToken(session, this.env).then((r) => (r.ok ? r.sa : null));
       if (!sa) return { ok: false, reason: g.ok ? 'no SA in session' : g.error };
+      if (g.ok && !(await this.sessionCredentialHolds(g))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
       if (!g.ok) {
         // A RELYING APP (audit H-10): never the owner's own records under her delivery grant, and never a write or an
         // issuing act for an organization. It may READ an organization's content its person stewards (the documented
@@ -4865,6 +4891,9 @@ export class InteractionsDO {
       if (relying.ok) { gate = relying; skillsClientId = relying.clientId; }
     }
     if (!gate.ok) return json({ error: gate.error }, gate.status);
+    if (!asSelfInternal && !skillsClientId && !(await this.sessionCredentialHolds(gate as { sa: string; principal?: { kind: string; id: string } }))) {
+      return json({ error: 'this session\'s credential does not custody the agent it names', code: 'credential_not_custodian' }, 403);
+    }
     const sessionSa = gate.sa;
     const sessionCaip = gate.caip;
 

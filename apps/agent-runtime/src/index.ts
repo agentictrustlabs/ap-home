@@ -103,6 +103,7 @@ import {
   verifyCustodySession,
   verifyHomeSession,
   verifyRelyingIdToken,
+  verifyOwnRecordsSession,
   deriveSubjectCustodian,
   timingSafeEqual,
   caip10,
@@ -2119,6 +2120,18 @@ app.post('/harness/runs', async (c) => {
  * whole reason a remembered choice is evidence rather than authority is that the person can overrule it —
  * by choosing differently (a new confirmation replaces the old) or by clearing it here.
  */
+/** The session gate of the person's OWN-RECORDS routes (memory, preferences, instructions, confirmations, connectors,
+ *  imports): a verified Home session whose credential custodies its subject on chain (`verifyOwnRecordsSession`, audit
+ *  CR-5). */
+const ownRecordsSession = (token: string | undefined, env: Env) => verifyOwnRecordsSession(String(token ?? ''), env, custodianReader(env));
+/** `isCustodian(credential)` on the account, read from the chain. */
+export function custodianReader(env: { RPC_URL?: string; CHAIN_ID?: string }): (account: Address, credential: Address) => Promise<boolean> {
+  return async (account, credential) => {
+    const pub = createPublicClient({ chain: chainFor(env as Env), transport: http(env.RPC_URL) });
+    const abi = [{ type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
+    return (await pub.readContract({ address: account, abi, functionName: 'isCustodian', args: [credential] })) === true;
+  };
+}
 const confirmationEntries = (prefs: unknown) => {
   const entries = prefs && typeof prefs === 'object' && (prefs as ConfirmationPreferencesV1).type === 'ap.context.confirmation-preferences.v1'
     ? (prefs as ConfirmationPreferencesV1).entries : [];
@@ -2127,7 +2140,7 @@ const confirmationEntries = (prefs: unknown) => {
 app.post('/harness/confirmations', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string } | null;
   if (!body?.session) return c.json({ ok: false, error: 'session is required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
@@ -2143,7 +2156,7 @@ app.post('/harness/confirmations/forget', async (c) => {
   if (!body?.session) return c.json({ ok: false, error: 'session is required' }, 400);
   const scope = body.scope;
   if (!scope?.word || !scope.capability || !scope.arg) return c.json({ ok: false, error: 'scope { word, capability, arg[, context] } is required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
@@ -2171,7 +2184,7 @@ const instructionEntries = (rec: unknown) => {
 app.post('/harness/memory', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string } | null;
   if (!body?.session) return c.json({ ok: false, error: 'session is required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
@@ -2185,7 +2198,7 @@ app.post('/harness/memory', async (c) => {
 app.post('/harness/memory/forget', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string; id?: string } | null;
   if (!body?.session || !body.id) return c.json({ ok: false, error: 'session and id are required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
@@ -2202,7 +2215,7 @@ app.post('/harness/memory/forget', async (c) => {
 app.post('/harness/preferences', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string; set?: { notify?: { email?: boolean | null; routines?: boolean | null }; answer?: { style?: 'brief' | 'full' | null; language?: string | null; callMe?: string | null } } } | null;
   if (!body?.session) return c.json({ ok: false, error: 'session is required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
@@ -2224,7 +2237,7 @@ app.post('/harness/preferences', async (c) => {
 app.post('/harness/connectors/mcp', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string; op?: 'attach' | 'list' | 'remove'; holder?: string; name?: string; url?: string; token?: string | null; reads?: string[]; id?: string; replace?: boolean } | null;
   if (!body?.session || !body.op) return c.json({ ok: false, error: 'session and op are required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const me = String(who.sa).toLowerCase() as Address;
   const holder = (body.holder && /^0x[0-9a-fA-F]{40}$/.test(body.holder) ? body.holder.toLowerCase() : me) as Address;
@@ -2350,7 +2363,7 @@ app.post('/harness/ops', async (c) => {
 app.post('/harness/records/import', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string; recordType?: string; record?: unknown } | null;
   if (!body?.session || !body.recordType || body.record === undefined) return c.json({ ok: false, error: 'session, recordType and record are required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const me = String(who.sa).toLowerCase() as Address;
   const key = String(body.recordType);
@@ -2370,7 +2383,7 @@ app.post('/harness/records/import', async (c) => {
 app.post('/harness/instructions', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string } | null;
   if (!body?.session) return c.json({ ok: false, error: 'session is required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
@@ -2382,7 +2395,7 @@ app.post('/harness/instructions/forget', async (c) => {
   if (!body?.session) return c.json({ ok: false, error: 'session is required' }, 400);
   const scope = body.scope;
   if (!scope?.capability || !scope.arg) return c.json({ ok: false, error: 'scope { capability, arg, context? } is required' }, 400);
-  const who = await verifyHomeSession(body.session, c.env);
+  const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
   if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);

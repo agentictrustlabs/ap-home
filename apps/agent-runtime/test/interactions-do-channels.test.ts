@@ -41,11 +41,13 @@ async function brokerKey() {
   return { privateKey: kp.privateKey, jwks: { keys: [{ ...jwk, kid: KID, alg: 'ES256', use: 'sig' }] } };
 }
 
+// The person's own Home session (an AgentSession). Before audit H-10 these ops also answered a relying app's id_token,
+// which is what a bare `typ: JWT` token here was verified as; owner ops are the Home session's now.
 async function mint(privateKey: CryptoKey, sub: string) {
   const now = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
-  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'JWT' })))}.${b64url(
-    enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID() })),
+  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(
+    enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred-1', assurance: 'onchain-confirmed', role: 'custody-grade' } })),
   )}`;
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, enc.encode(si));
   return `${si}.${b64url(new Uint8Array(sig))}`;
