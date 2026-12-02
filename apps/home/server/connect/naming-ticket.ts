@@ -103,10 +103,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // NAMING IS A CUSTODY ACT, not an authorization (owner, 2026-10-06): a name is claimed by the agent's own
   // custodian, who signs the operation. So the one question here is "does this session's credential custody the
   // owner?", answered by the owner's account on chain (`isCustodian` / `hasPasskey`) — never by a delegation, a
-  // relationship record or a claim in the request. The signed-in person custodies itself by definition; for any
-  // other owner the credential is the one the VERIFIED SESSION names (a demo persona's session names its seeded
-  // custodian EOA), never one in the body (audit 2026-12-02 H-15).
-  const yours = owner === person || (await sessionCustodies(env as never, v.session, token, resolveOrigin(request, env), owner));
+  // relationship record or a claim in the request. The credential is the one the VERIFIED SESSION names (a demo
+  // persona's session names its seeded custodian EOA), never one in the body (audit 2026-12-02 H-15) — and the
+  // question is asked for the session's OWN agent too: a login-grade session names no custody credential, and a
+  // credential since removed from the account custodies nothing now (H-15 review).
+  const yours = await sessionCustodies(env as never, v.session, token, resolveOrigin(request, env), owner);
   if (!yours) return json({ error: 'not_yours', detail: 'A name is claimed by its agent’s custodian. This session’s credential does not custody that agent.' }, 403);
 
   // THE SUFFIX NAMES THE OWNER'S TYPE (spec 346 §2.3; audit 2026-12-02 P8-6): the owner's on-chain `atl:agentType`

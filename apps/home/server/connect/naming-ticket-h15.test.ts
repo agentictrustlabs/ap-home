@@ -46,6 +46,7 @@ const ask = (body: Record<string, unknown>) => onRequestPost({
 
 beforeEach(() => {
   custodied.clear(); types.clear();
+  custodied.add(PERSON); // the session's credential custodies its own agent on chain (asked, never assumed)
   // DNS answers "no such domain" for the protecting-domain check.
   vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ Status: 3 }), { headers: { 'content-type': 'application/dns-json' } }));
   types.set(PERSON, { agentType: 'person', serviceRole: null, agentSubtype: null, agentKind: null });

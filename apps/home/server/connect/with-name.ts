@@ -16,6 +16,8 @@ import { withRecognition } from '../_lib/recognition';
 import { recordCredentialFacet } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { qualifiedAgentName as fullName } from '../../src/lib/domain';
+import { signingCredential } from '../_lib/signing-credential';
+import { withDemoMark } from '../_lib/demo-provenance';
 
 
 
@@ -106,8 +108,20 @@ const onRequestPostImpl = async ({ request, env }: FnContext): Promise<Response>
           : `The signature was rejected on chain. If your device skipped its PIN or biometric check, use a phone passkey instead.`;
       return json({ error: `that passkey is not a custodian of ${name}`, detail }, 403);
     }
-    principal = { kind: 'passkey', id: body.credentialIdDigest, assurance: 'onchain-confirmed', role: 'custody-grade' };
+    // The session names the credential that SIGNED — read from the verified signature and held to the account on chain
+    // — never the `credentialIdDigest` the request supplied beside it (audit 2026-12-02 CR-5 / H-15 review). An ECDSA
+    // signature made by a custodian EOA is a wallet credential, and the session says so.
+    const signed = await signingCredential(accounts, agent, body.challenge as Hex, body.signature as Hex);
+    if (!signed) return json({ error: `could not tell which credential of ${name} signed` }, 401);
+    if (signed.kind === 'passkey' && signed.digest.toLowerCase() !== body.credentialIdDigest.toLowerCase()) {
+      return json({ error: 'the passkey that signed is not the passkey named' }, 401);
+    }
+    principal = signed.kind === 'passkey'
+      ? { kind: 'passkey', id: signed.digest, assurance: 'onchain-confirmed', role: 'custody-grade' }
+      : { kind: 'siwe-eoa', id: signed.address, assurance: 'onchain-confirmed', role: 'custody-grade' };
   }
+  // A demo persona's key authenticates like any wallet; the session says it was a demo key (spec 448 rule 3).
+  principal = withDemoMark(env, principal);
 
   const sub = toCanonicalAgentId(CHAIN_ID, agent);
   const { signer } = await getServer(env);
