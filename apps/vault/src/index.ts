@@ -576,11 +576,11 @@ async function sigVerdictKey(input: SignatureInput): Promise<string> {
  * counterfactual verdict re-checks). Revocation + acceptance PASS THROUGH unchanged — they MUST stay
  * fresh (ADR-0013 revocation-freshness invariant; a durable "not revoked" would never expire).
  */
-/** The isolate's copy of the durable verdicts. The D1 row says a signature was valid on chain and is kept
- *  forever (a signature over a fixed digest does not become invalid), so remembering the same fact here for
- *  a bounded while weakens nothing — and it turns the two D1 round trips every gated call paid for the root
- *  and the leaf into none. Bounded in size and in time; a miss here still goes to D1, then to the chain. */
-const SIG_VERDICT_MEMO_MS = 10 * 60_000;
+/** The isolate's copy of the durable verdicts. The D1 row says a signature was valid on chain within its TTL (db.ts:
+ *  a smart account's signature stops being valid when the custodian who made it is retired, so no verdict is kept
+ *  forever); remembering it here for no longer than that weakens nothing — and it turns the two D1 round trips every
+ *  gated call paid for the root and the leaf into none. Bounded in size and in time; a miss goes to D1, then the chain. */
+const SIG_VERDICT_MEMO_MS = 5 * 60_000; // ≤ the durable TTL (db.ts SIG_VERDICT_TTL_SECONDS): never trusted longer in an isolate than in D1
 const SIG_VERDICT_MEMO_MAX = 5_000;
 const sigVerdictMemo = new Map<string, number>();
 function sigVerdictRemembered(key: string): boolean {

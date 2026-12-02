@@ -505,24 +505,34 @@ export async function putVaultKeyBindingRow(
 }
 
 // ─── Durable signature-verdict cache (migration 0012) ────────────────────────
-// Cross-isolate cache of POSITIVE + deployed delegation signature verdicts. A valid signature over a
-// fixed digest is immutable and a deployed SA never un-deploys, so a verdict cached here is authoritative
-// forever — it removes the per-op ERC-1271 RPC that made valid vault reads intermittently flake. Only
-// `valid && deployed` verdicts are written (monotonic); revocation is checked live elsewhere.
+// Cross-isolate cache of POSITIVE + deployed delegation signature verdicts. It removes the per-op ERC-1271 RPC that made
+// valid vault reads intermittently flake.
+//
+// A VERDICT EXPIRES (spec 447 §3.5; GC's upgrade rehearsal, 2026-11-30). This cache used to be kept forever, on the
+// premise that "a valid signature over a fixed digest is immutable". That holds for an EOA, not for a smart account:
+// once a custodian is RETIRED, the account's ERC-1271 stops accepting that custodian's signatures (and its approved
+// hashes are keyed by the custody epoch), so a forever-cached "valid" kept a delegation signed by a retired credential
+// working here indefinitely. A verdict is now trusted for SIG_VERDICT_TTL_SECONDS after it was verified, then re-verified
+// on chain; a fresh verification refreshes it. Delegation-manager changes need no key change: the digest is EIP-712 over
+// the manager's own domain, so a delegation signed for another manager is a different digest and misses.
+// Revocation is checked live elsewhere, as before.
 
-/** True if this exact (signer, digest, signature) was already verified valid+deployed on-chain. */
-export async function hasSigVerdict(db: D1Database, verdictKey: string): Promise<boolean> {
+/** How long a positive verdict is trusted before the chain is asked again (bounds a retired credential's afterlife). */
+export const SIG_VERDICT_TTL_SECONDS = 15 * 60;
+
+/** True if this exact (signer, digest, signature) was verified valid+deployed on-chain within the TTL. */
+export async function hasSigVerdict(db: D1Database, verdictKey: string, ttlSeconds: number = SIG_VERDICT_TTL_SECONDS): Promise<boolean> {
   const row = await db
-    .prepare('SELECT 1 AS ok FROM delegation_sig_verdicts WHERE verdict_key = ?')
-    .bind(verdictKey)
+    .prepare("SELECT 1 AS ok FROM delegation_sig_verdicts WHERE verdict_key = ? AND verified_at >= datetime('now', ?)")
+    .bind(verdictKey, `-${Math.max(0, Math.floor(ttlSeconds))} seconds`)
     .first<{ ok: number }>();
   return row != null;
 }
 
-/** Record a positive+deployed verdict (idempotent). Best-effort; never overwrites. */
+/** Record a positive+deployed verdict, stamping (or re-stamping) when it was verified. Best-effort. */
 export async function putSigVerdict(db: D1Database, verdictKey: string, chainId: number): Promise<void> {
   await db
-    .prepare('INSERT OR IGNORE INTO delegation_sig_verdicts (verdict_key, chain_id) VALUES (?, ?)')
+    .prepare('INSERT INTO delegation_sig_verdicts (verdict_key, chain_id, verified_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(verdict_key) DO UPDATE SET verified_at = CURRENT_TIMESTAMP, chain_id = excluded.chain_id')
     .bind(verdictKey, chainId)
     .run();
 }
