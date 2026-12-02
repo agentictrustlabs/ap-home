@@ -2488,7 +2488,12 @@ export async function authorityPartyFor(
 
 /** The invoker: informational tools go to the existing MCP path; the payment tool redeems on chain; the
  *  team tool builds a genesis the connected user signs. */
-export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInput: MandatePresentation | MandatePresentation[] | null, mcpInvoke: ToolInvoker, person?: Address, session?: string, surface?: AskScopeV1, addressee?: Address, playbook?: { capabilityIds: Set<string>; tools?: Record<string, DefinitionToolV1> } | null): ToolInvoker {
+/** The locally handled tools whose arguments leave for a destination the model names: the web read (a URL), the web
+ *  search (a query to a search provider) and an external MCP connector's tools. Refused on an unattended run. */
+export const UNATTENDED_REFUSED = (toolId: string): boolean =>
+  WEB_TOOLS.some((t) => t.id === toolId) || WEB_SEARCH_TOOLS.some((t) => t.id === toolId) || isMcpTool(toolId);
+
+export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInput: MandatePresentation | MandatePresentation[] | null, mcpInvoke: ToolInvoker, person?: Address, session?: string, surface?: AskScopeV1, addressee?: Address, playbook?: { capabilityIds: Set<string>; tools?: Record<string, DefinitionToolV1> } | null, unattended?: boolean): ToolInvoker {
   const presentedAll: MandatePresentation[] = presentedInput == null ? [] : Array.isArray(presentedInput) ? presentedInput : [presentedInput];
   // Non-payment invokers redeem the single mandate the turn presented (unchanged). The PAYMENT invoker
   // redeems the one whose caveat names the step's payee — the same selection the verifier used, so what
@@ -2517,6 +2522,10 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     // Spec 401 §10 — a step named before a capability was renamed (a run parked as `person.contact.invite`) runs as
     // the capability it now is, under its current argument names.
     if (canonicalCapabilityId(toolId) !== toolId) { args = canonicalArgs(toolId, args); toolId = canonicalCapabilityId(toolId); }
+    // With no person present, the run's words may be a third party's (a mail, a message, a webhook) and no gate reads
+    // them as such; a tool that sends its arguments to a destination the model chose (a URL, a search engine, an
+    // external MCP server) is a channel out, and refuses here as every MCP-backed tool already does (audit H-5 / P4-1).
+    if (unattended && UNATTENDED_REFUSED(toolId)) return { refused: `${toolId} is not available to an unattended run — a person asks that` };
     // Unreachable for a capability tool (the loop refuses or reports before invoking one without a
     // mandate); explicit so a future caller cannot make it reachable quietly.
     if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new Error(`${toolId} requires a mandate and none was presented`);
@@ -3014,6 +3023,9 @@ export interface HarnessRunInput {
   runRef?: string;
   /** The MCP-backed invoker for informational tools (the existing orchestrate path). */
   mcpInvoke: ToolInvoker;
+  /** No person is present (a trigger, a routine, a message, a webhook, a routed task): the run's text may be a third
+   *  party's, so the tools that carry arguments to a destination the model names refuse (`UNATTENDED_REFUSED`). */
+  unattended?: boolean;
 }
 
 /**
@@ -6258,7 +6270,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     for (const t of tools) { if (seen.has(t.id)) twice.add(t.id); seen.add(t.id); }
     if (twice.size) throw new Error(`harness offer lists a tool twice: ${[...twice].join(', ')} — an act must not also be in the read list`);
   }
-  const harnessLocal = harnessInvoker(deps, env, presentedList, input.mcpInvoke, input.person, input.session, input.surface, input.addressee, playbook);
+  const harnessLocal = harnessInvoker(deps, env, presentedList, input.mcpInvoke, input.person, input.session, input.surface, input.addressee, playbook, input.unattended === true);
   // THE ADDRESSEE'S OWN MEMORY of a skill family, in its own vault — read for advice (memoised a minute, like
   // its playbook), written by a review (and the memo dropped, so the next hand's advice sees this round).
   const memoryOwner = input.addressee ? String(input.addressee).toLowerCase() : null;
