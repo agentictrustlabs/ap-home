@@ -17,6 +17,9 @@ export const HARNESS_CONSULT_DEADLINE_MS = 45_000;
 
 export const MEMBER_CONSULT_TOOL: ToolSpec = {
   id: MEMBER_CONSULT_CAPABILITY,
+  // Audit P4-3 — its arguments leave this run for another party: after untrusted content the loop parks it for a
+  // confirmation bound to what would leave (RUN-4), as external.agent.ask.
+  outbound: { partyArg: 'respondent' },
   answers: ['what members say', 'what each member says', 'what the members said', 'what members answered', 'availability of members'],
   // The imperatives that name a consultation of the members (spec 379's rule: a read may claim a verb).
   verbs: ['ask each', 'ask every', 'ask all', 'consult', 'poll', 'survey'],

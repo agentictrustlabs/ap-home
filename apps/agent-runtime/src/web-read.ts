@@ -18,6 +18,9 @@ const MAX_HOPS = 5;
 export const WEB_TOOLS: ToolSpec[] = [
   {
     id: WEB_PAGE_READ,
+    // Audit P4-3 — its arguments leave this run for another party: after untrusted content the loop parks it for a
+    // confirmation bound to what would leave (RUN-4), as external.agent.ask.
+    outbound: true,
     answers: ['read this page', 'what does this page say', 'what does the article say', 'summarize this link', 'what is on this site', 'open this url', 'look at this link', 'read the url'],
     description: 'READS one public web page by `url` (http or https) as text — its title and main body, capped — so the answer can cite what the page says. A lookup, as anyone on the web: no account of the person\'s, no scripts run, nothing is submitted. A page that cannot be reached, is not text, or is on a private network is said so, never guessed.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The page, as a full http(s) URL' } }, required: ['url'] },

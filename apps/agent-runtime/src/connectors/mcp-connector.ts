@@ -205,9 +205,10 @@ export function mcpConnectorTools(records: McpConnectorRecordV1[]): ToolSpec[] {
     // The compiled contract's interaction binding (spec 361): the same result app for every external tool — the
     // server's words rendered as evidence — and the Connected screen as where the connector lives.
     const interaction = { result: 'McpToolCard', navigationTarget: 'connected' };
+    // Audit P4-3 — every tool of an external server sends its arguments to that server: outbound, read or act.
     return kind === 'read'
-      ? { id, answers: [`${words(t.name)} on ${r.name}`, `${r.name} ${words(t.name)}`, ...(t.description ? [t.description.slice(0, 80).toLowerCase()] : [])], description: desc, inputSchema: schema, establishes: 'lookup', interaction }
-      : { id, verbs: [`${words(t.name)} on ${r.name}`, `${r.name} ${words(t.name)}`], description: desc, inputSchema: schema, capability: { id, action: 'call', resourceArg: 'holder', authorityArg: 'holder' }, risk: 'high', establishes: 'submission', adapter: ADAPTER.unknown, interaction: { ...interaction, review: 'McpToolReview' } };
+      ? { id, outbound: true, answers: [`${words(t.name)} on ${r.name}`, `${r.name} ${words(t.name)}`, ...(t.description ? [t.description.slice(0, 80).toLowerCase()] : [])], description: desc, inputSchema: schema, establishes: 'lookup', interaction }
+      : { id, outbound: true, verbs: [`${words(t.name)} on ${r.name}`, `${r.name} ${words(t.name)}`], description: desc, inputSchema: schema, capability: { id, action: 'call', resourceArg: 'holder', authorityArg: 'holder' }, risk: 'high', establishes: 'submission', adapter: ADAPTER.unknown, interaction: { ...interaction, review: 'McpToolReview' } };
   }));
 }
 
