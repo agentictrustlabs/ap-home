@@ -37,7 +37,9 @@ import {
   createD1AuditSink,
   hasSigVerdict,
   putSigVerdict,
-  revokeVaultKeyBindingRow,
+  revokeVaultKeyAuthorization,
+  spendVaultKeyRevokeNonce,
+  getVaultKeyBindingRow as liveVaultKeyBindingRow,
 } from './db';
 import {
   RESOURCE_PROFILE,
@@ -67,7 +69,7 @@ import { defineSurface, buildMcpToolsList, buildMcpServerCapabilities, mcpListCa
 import { createChainAuthorityReader, type ChainAuthorityReader, type SignatureInput } from '@agenticprimitives/chain-state';
 import { createMemorySoftRateLimiter, type SoftRateLimiter } from '@agenticprimitives/rate-control';
 import { createViemChainProvider } from '@agenticprimitives/chain-state-viem';
-import { vaultRecordScopeAllows } from '@agenticprimitives/delegation';
+import { vaultRecordScopeAllows, hashDelegation } from '@agenticprimitives/delegation';
 import type { Delegation, AgenticInvocationProofV1, DataScopeGrant, VaultRecordScopeGrant } from '@agenticprimitives/delegation';
 
 // Spec 290 §8 — the per-SA hard-budget Durable Object must be exported from the Worker entry so CF can
@@ -2109,21 +2111,33 @@ app.post('/custody/vault-key/revoke', async (c) => {
   try { body = (await c.req.json()) as Record<string, unknown>; } catch { return c.json({ error: 'malformed body' }, 400); }
   const owner = typeof body.owner === 'string' && /^0x[0-9a-fA-F]{40}$/.test(body.owner) ? body.owner : undefined;
   if (!owner) return c.json({ error: 'invalid_request', error_description: 'owner (0x address) required' }, 400);
+  // The proof names the authorization it withdraws (its signed digest) and a one-time nonce (audit P1-3).
+  const digest = typeof body.authorizationDigest === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.authorizationDigest) ? body.authorizationDigest.toLowerCase() : undefined;
+  const nonce = typeof body.nonce === 'string' && /^[0-9A-Za-z_-]{16,128}$/.test(body.nonce) ? body.nonce : undefined;
+  if (!digest || !nonce) return c.json({ error: 'invalid_request', error_description: 'authorizationDigest (0x…32 bytes) and nonce required' }, 400);
   const issuedAt = typeof body.issuedAt === 'number' ? body.issuedAt : Number(body.issuedAt);
   const proof = await verifyRevokeControlProof(
     { RPC_URL: c.env.RPC_URL, UNIVERSAL_SIGNATURE_VALIDATOR: c.env.UNIVERSAL_SIGNATURE_VALIDATOR },
-    owner, vaultServerId(c.env), issuedAt, typeof body.proof === 'string' ? body.proof : undefined, Math.floor(Date.now() / 1000),
+    owner, vaultServerId(c.env), digest, nonce, issuedAt, typeof body.proof === 'string' ? body.proof : undefined, Math.floor(Date.now() / 1000),
   );
   if (!proof.ok) return c.json({ error: 'unauthorized', error_description: proof.reason }, 401);
-  const revoked = await revokeVaultKeyBindingRow(c.env.DB, owner, vaultServerId(c.env));
+  if (!(await spendVaultKeyRevokeNonce(c.env.DB, owner, nonce))) return c.json({ error: 'unauthorized', error_description: 'proof_replayed' }, 401);
+  // The live binding must carry the authorization the proof names; a proof for an authorization since replaced
+  // withdraws nothing (it is still recorded as revoked, so it can never be bound again).
+  const live = await liveVaultKeyBindingRow(c.env.DB, owner, vaultServerId(c.env));
+  const liveDigest = live ? (live.authorization_digest ?? (() => {
+    try { const w = JSON.parse(live.authorization_json) as Record<string, unknown>; return hashDelegation({ ...w, salt: BigInt(String(w.salt)) } as never, Number(c.env.CHAIN_ID), c.env.DELEGATION_MANAGER as Address).toLowerCase(); } catch { return null; }
+  })()) : null;
+  const revoked = await revokeVaultKeyAuthorization(c.env.DB, owner, vaultServerId(c.env), digest, liveDigest === digest && live && !live.authorization_digest ? live.authorization_json : null);
   await buildAuditSink(c.env).write(buildEvent({
     action: 'custody.vault-key.revoke',
     outcome: 'success',
     correlationId: getCorrelationId(c),
     actor: { type: 'user', id: owner.toLowerCase() },
     subject: { type: 'vault-key-binding', id: `${owner.toLowerCase()}:${vaultServerId(c.env)}` },
-    context: { revoked },
+    context: { revoked, authorizationDigest: digest },
   }));
+  if (!revoked) return c.json({ ok: false, error: 'not_the_live_binding', owner: owner.toLowerCase(), server_id: vaultServerId(c.env), revoked: false }, 409);
   return c.json({ ok: true, owner: owner.toLowerCase(), server_id: vaultServerId(c.env), revoked });
 });
 

@@ -426,6 +426,8 @@ export interface VaultKeyBindingRow {
   expires_at: string;
   authorization_json: string; // the signed VaultKeyAuthorization delegation (JSON)
   authorization_hash: string;
+  /** hashDelegation(authorization) — what the owner signed; the key revocation is recorded under (migration 0016). */
+  authorization_digest: string | null;
   created_at: string;
   updated_at: string;
   revoked_at: string | null;
@@ -440,7 +442,8 @@ export async function getVaultKeyBindingRow(
   return (
     (await db
       .prepare(
-        'SELECT * FROM vault_key_bindings WHERE owner_address = ? AND server_id = ? AND revoked_at IS NULL',
+        `SELECT * FROM vault_key_bindings WHERE owner_address = ? AND server_id = ? AND revoked_at IS NULL
+           AND (authorization_digest IS NULL OR authorization_digest NOT IN (SELECT auth_digest FROM vault_key_revocations))`,
       )
       .bind(owner.toLowerCase(), serverId)
       .first<VaultKeyBindingRow>()) ?? null
@@ -461,15 +464,18 @@ export async function getAnyVaultKeyBindingRow(
   );
 }
 
-/** Upsert a vault-key binding (created by the connected-custodian ceremony, P5). */
+/** Upsert a vault-key binding (created by the connected-custodian ceremony, P5) — unless its authorization's digest has
+ *  been revoked. The revocation test is IN the statement, so a revoke that lands between a bind's checks and this write
+ *  still wins (audit P1-3). Returns false when the digest is revoked and nothing was written. */
 export async function putVaultKeyBindingRow(
   db: D1Database,
-  row: Omit<VaultKeyBindingRow, 'created_at' | 'updated_at' | 'revoked_at'>,
-): Promise<void> {
-  await db
+  row: Omit<VaultKeyBindingRow, 'created_at' | 'updated_at' | 'revoked_at' | 'authorization_digest'> & { authorization_digest: string },
+): Promise<boolean> {
+  const r = await db
     .prepare(
-      `INSERT INTO vault_key_bindings (owner_address, server_id, vault_id, kms_key_ref, allowed_resources, classification_ceiling, ops, expires_at, authorization_json, authorization_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO vault_key_bindings (owner_address, server_id, vault_id, kms_key_ref, allowed_resources, classification_ceiling, ops, expires_at, authorization_json, authorization_hash, authorization_digest)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM vault_key_revocations WHERE auth_digest = ?)
        ON CONFLICT(owner_address, server_id) DO UPDATE SET
          vault_id = excluded.vault_id,
          kms_key_ref = excluded.kms_key_ref,
@@ -479,6 +485,7 @@ export async function putVaultKeyBindingRow(
          expires_at = excluded.expires_at,
          authorization_json = excluded.authorization_json,
          authorization_hash = excluded.authorization_hash,
+         authorization_digest = excluded.authorization_digest,
          updated_at = CURRENT_TIMESTAMP,
          revoked_at = NULL`,
     )
@@ -493,17 +500,43 @@ export async function putVaultKeyBindingRow(
       row.expires_at,
       row.authorization_json,
       row.authorization_hash,
+      row.authorization_digest,
+      row.authorization_digest,
     )
     .run();
+  return (r.meta?.changes ?? 0) > 0;
 }
 
-/** Withdraw an owner's vault-key binding on this server (the owner's revoke ceremony, audit P1-3). Every vault op
- *  reads only a row whose `revoked_at` is NULL, so this stops the host wielding her key at once. Returns whether a live
- *  binding was withdrawn. Re-binding needs a NEW signed authorization (the bind route refuses a revoked one). */
-export async function revokeVaultKeyBindingRow(db: D1Database, owner: string, serverId: string): Promise<boolean> {
+/** Is this signed authorization (by digest) revoked here? */
+export async function isVaultKeyAuthorizationRevoked(db: D1Database, digest: string): Promise<boolean> {
+  return (await db.prepare('SELECT 1 AS r FROM vault_key_revocations WHERE auth_digest = ?').bind(digest).first<{ r: number }>()) != null;
+}
+
+/** Spend a revoke proof's nonce. False when it was already spent (a replay). */
+export async function spendVaultKeyRevokeNonce(db: D1Database, owner: string, nonce: string): Promise<boolean> {
+  const r = await db.prepare('INSERT OR IGNORE INTO vault_key_revoke_nonces (nonce, owner_address) VALUES (?, ?)').bind(nonce, owner.toLowerCase()).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+/** Withdraw ONE signed authorization (the owner's revoke ceremony, audit P1-3): record its digest as revoked — after
+ *  which no binding carrying it is served or written — and stamp the binding row that carries it. A binding to a
+ *  different authorization (a replacement the owner bound since) is not touched. Returns whether a live binding
+ *  carrying `digest` was withdrawn. */
+export async function revokeVaultKeyAuthorization(
+  db: D1Database,
+  owner: string,
+  serverId: string,
+  digest: string,
+  legacyAuthorizationJson: string | null,
+): Promise<boolean> {
+  await db.prepare('INSERT OR IGNORE INTO vault_key_revocations (auth_digest, owner_address, server_id) VALUES (?, ?, ?)').bind(digest, owner.toLowerCase(), serverId).run();
   const r = await db
-    .prepare('UPDATE vault_key_bindings SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE owner_address = ? AND server_id = ? AND revoked_at IS NULL')
-    .bind(owner.toLowerCase(), serverId)
+    .prepare(
+      `UPDATE vault_key_bindings SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, authorization_digest = ?
+        WHERE owner_address = ? AND server_id = ? AND revoked_at IS NULL
+          AND (authorization_digest = ? OR (authorization_digest IS NULL AND authorization_json = ?))`,
+    )
+    .bind(digest, owner.toLowerCase(), serverId, digest, legacyAuthorizationJson ?? '')
     .run();
   return (r.meta?.changes ?? 0) > 0;
 }

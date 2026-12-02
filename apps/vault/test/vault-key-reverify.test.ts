@@ -6,7 +6,7 @@
 // revoked) once the verdict term (SIG_VERDICT_TTL_SECONDS, the delegation-signature term) has passed; the owner can
 // withdraw the binding (`/custody/vault-key/revoke`, proof of control); a signed validity window bounds the expiry.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildVaultKeyUseCaveat, buildCaveat, encodeTimestampTerms } from '@agenticprimitives/delegation';
+import { buildVaultKeyUseCaveat, buildCaveat, encodeTimestampTerms, hashDelegation } from '@agenticprimitives/delegation';
 import { canonicalize, sha256Hex } from '@agenticprimitives/key-authorization';
 import { buildVaultKeyVerifier, verifyAndStoreBinding, type VaultKeyEnv } from '../src/vault-key';
 import { getVaultKeyBindingRow, SIG_VERDICT_TTL_SECONDS } from '../src/db';
@@ -113,7 +113,7 @@ describe.skipIf(!d1Available)('the owner withdraws the binding (audit P1-3)', ()
 
   it('sets revoked_at on proof of control, and the binding stops resolving (audit P1-3)', async () => {
     await bound();
-    const r = await revoke({ owner: OWNER, issuedAt: Math.floor(Date.now() / 1000), proof: '0xabcd' });
+    const r = await revoke({ owner: OWNER, issuedAt: Math.floor(Date.now() / 1000), proof: '0xabcd', authorizationDigest: hashDelegation(authorization(), 28191, DM as never), nonce: crypto.randomUUID() });
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ ok: true, revoked: true });
     expect(await getVaultKeyBindingRow(env.DB, OWNER, 'home-vault-test')).toBeNull();
@@ -122,8 +122,9 @@ describe.skipIf(!d1Available)('the owner withdraws the binding (audit P1-3)', ()
   it('refuses without a valid owner proof and leaves the binding live', async () => {
     await bound();
     chain.signed = false;
-    expect((await revoke({ owner: OWNER, issuedAt: Math.floor(Date.now() / 1000), proof: '0xabcd' })).status).toBe(401);
-    expect((await revoke({ owner: OWNER, issuedAt: Math.floor(Date.now() / 1000) - 3600, proof: '0xabcd' })).status).toBe(401);
+    const named = { authorizationDigest: hashDelegation(authorization(), 28191, DM as never) };
+    expect((await revoke({ owner: OWNER, issuedAt: Math.floor(Date.now() / 1000), proof: '0xabcd', ...named, nonce: crypto.randomUUID() })).status).toBe(401);
+    expect((await revoke({ owner: OWNER, issuedAt: Math.floor(Date.now() / 1000) - 3600, proof: '0xabcd', ...named, nonce: crypto.randomUUID() })).status).toBe(401);
     expect(await getVaultKeyBindingRow(env.DB, OWNER, 'home-vault-test')).not.toBeNull();
   });
 });
