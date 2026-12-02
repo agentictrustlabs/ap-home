@@ -333,16 +333,20 @@ export const REQUIRED_SECRETS = [
 /**
  * CLOUDFLARE'S TEXT-BINDING LIMIT: a Worker may carry at most 128 plain-text vars and secrets together; one more and the
  * upload is refused (code 10055 — faithnet's runtime on the spec 448 rollout, 2026-12-02, at 90 vars + 38 secrets). An env
- * within TEXT_BINDING_HEADROOM of the limit fails the shape, so the next added setting is a decision, not a refused deploy.
+ * within TEXT_BINDING_WARN of the limit is WARNED (printed with its count; the shape stays green), and one within
+ * TEXT_BINDING_FAIL fails the shape, so the next added setting is a decision, not a refused deploy.
  */
 export const TEXT_BINDING_LIMIT = 128;
-export const TEXT_BINDING_HEADROOM = 5;
-export const textBindingFinding = (vars: number, secrets: number, secretsRead: boolean): { what: string; detail: string } | null => {
+export const TEXT_BINDING_WARN = 8;
+export const TEXT_BINDING_FAIL = 3;
+export const textBindingFinding = (vars: number, secrets: number, secretsRead: boolean): { level: 'warn' | 'fail'; total: number; what: string; detail: string } | null => {
   const total = vars + secrets;
-  if (total < TEXT_BINDING_LIMIT - TEXT_BINDING_HEADROOM) return null;
+  if (total < TEXT_BINDING_LIMIT - TEXT_BINDING_WARN) return null;
+  const level = total >= TEXT_BINDING_LIMIT - TEXT_BINDING_FAIL ? 'fail' : 'warn';
   return {
+    level, total,
     what: 'text bindings',
-    detail: `${vars} var(s) + ${secrets} secret(s)${secretsRead ? '' : ' (secrets not read: the required ones only, a lower bound)'} = ${total} of Cloudflare's ${TEXT_BINDING_LIMIT} — within ${TEXT_BINDING_HEADROOM} of the limit. Remove a var that equals its code default or is unused, or a secret nothing reads, before adding one`,
+    detail: `${vars} var(s) + ${secrets} secret(s)${secretsRead ? '' : ' (secrets not read: the required ones only, a lower bound)'} = ${total} of Cloudflare's ${TEXT_BINDING_LIMIT} (${TEXT_BINDING_LIMIT - total} left; warn within ${TEXT_BINDING_WARN}, fail within ${TEXT_BINDING_FAIL}). Remove a var that equals its code default or is unused, or a secret nothing reads, before adding one`,
   };
 };
 

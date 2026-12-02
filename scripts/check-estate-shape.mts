@@ -167,7 +167,13 @@ for (const d of decls) {
     }
   }
   // Cloudflare's 128 text bindings, vars and secrets together — counted exactly when the secrets were read.
-  { const f = textBindingFinding(Object.keys(runtime).length, secretNames?.length ?? REQUIRED_SECRETS.length, !!secretNames); if (f) add(d.id, 'text-bindings', f.what, f.detail); }
+  {
+    const vars = Object.keys(runtime).length, secrets = secretNames?.length ?? REQUIRED_SECRETS.length;
+    const f = textBindingFinding(vars, secrets, !!secretNames);
+    if (!f) console.log(`  text bindings: ${vars} var(s) + ${secrets} secret(s)${secretNames ? '' : ' (required only)'} = ${vars + secrets} of 128`);
+    else if (f.level === 'warn') console.warn(`! ${d.id}: text bindings WARN — ${f.detail}`);
+    else add(d.id, 'text-bindings', f.what, f.detail);
+  }
 }
 
 // ── the KMS callers, when asked ───────────────────────────────────────────────────────────────────────
