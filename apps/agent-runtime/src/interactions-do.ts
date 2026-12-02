@@ -2061,7 +2061,10 @@ export class InteractionsDO {
   private async invitedMemberIsCurrent(grant: IncomingDelegation, member: string): Promise<boolean> {
     const a = member.toLowerCase();
     try {
-      const inv = await this.readDoc<{ status?: unknown } | null>(grant, `org.invite:agent:${a}`, null);
+      // `org.invite:*` lives in the DELIVERY grant's record scope (the wire `invite.put` writes it under), not the
+      // interactions grant's — read it there, or a split-grant organization refuses every legitimate member agent.
+      const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      const inv = await this.readDoc<{ status?: unknown } | null>(st.deliveryGrant ?? grant, `org.invite:agent:${a}`, null);
       if (!inv || inv.status === 'removed' || inv.status === 'declined') return false;
       const rec = await this.readDoc<{ endedAt?: unknown } | null>(grant, `org.membership:member:${a}`, null);
       return !rec?.endedAt;
@@ -5019,9 +5022,8 @@ export class InteractionsDO {
         // record. The organization must have admitted them: its member-access grant to them (from an invitation), or their
         // stewardship of it (the creator's first membership, a steward's self-add) - the same two a self-published listing
         // needs (SEC-H1), presented by the caller and re-verified here on chain.
-        const admitted =
-          (await this.hasMemberAccess(principal, sessionSa, body.memberAccess as IncomingDelegation | undefined)) ||
-          (await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined));
+        const asSteward = await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined);
+        const admitted = asSteward || (await this.hasMemberAccess(principal, sessionSa, body.memberAccess as IncomingDelegation | undefined));
         if (!admitted) {
           return json({ ok: false, code: 'not_admitted', error: 'this organization has not admitted you - its member-access grant (an invitation) or your stewardship is required' }, 403);
         }
@@ -5048,6 +5050,17 @@ export class InteractionsDO {
           // "Could not look" is not "was not offered": a claimed role is refused as unverifiable, never as a lie.
           if (!inviteReadable && claimsRole) return json({ ok: false, code: 'role_unverifiable', error: 'could not read the invitation this role is recorded from — try again' }, 503);
           const existing = await this.readDoc<{ endedAt?: unknown; roleAssignment?: Partial<AssignedRoleFields> | null } | null>(grant, memberKey, null).catch(() => null);
+          // AN ENDED MEMBERSHIP IS REOPENED BY THE ORGANIZATION, never by a wire that outlived it (audit P3-4 review): the
+          // member-access grant from the old invitation stays live until revoked, so it re-admits nobody once the record
+          // says `endedAt`. A steward reopens it, or an invitation the organization stored AFTER the ending and has not
+          // withdrawn ("invite them back").
+          if (existing && typeof existing.endedAt === 'string' && existing.endedAt && !asSteward) {
+            const endedAt = Date.parse(existing.endedAt);
+            const raw = (invite as { createdAt?: unknown } | null)?.createdAt;
+            const invitedAt = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw) : NaN;
+            const freshInvite = !!invite && invite.status !== 'removed' && invite.status !== 'declined' && Number.isFinite(invitedAt) && Number.isFinite(endedAt) && invitedAt > endedAt;
+            if (!freshInvite) return json({ ok: false, code: 'membership_ended', error: 'that membership has ended — the organization invites them back' }, 409);
+          }
           const role = resolveAssignedRole({ claimed, invite, existing, now: new Date().toISOString() });
           if (!role.ok) return json({ ok: false, code: role.code, error: role.error }, 403);
           const stamped = { ...record, roleAssignment: { ...withoutRoleFields(record.roleAssignment as Record<string, unknown>), ...role.fields } };
@@ -6518,7 +6531,11 @@ export class InteractionsDO {
         const policy = channelParticipationPolicy(entry);
         const topicInvites = (await this.readDoc<DiscussionInvitationRowV1[]>(grant, DISCUSSION_INVITATIONS_RESOURCE, []))
           .filter((i) => i.topicId === channelId && i.status === 'invited');
-        const invitedHere = topicInvites.some((i) => i.invitedAgent.toLowerCase() === sessionSa.toLowerCase());
+        // The invitation authorizes only the invitee's own accept and the roster of the room it is for, and never for a
+        // member whose membership this organization ended (audit P3b-4 review): an ending outranks a pending invitation.
+        const invitedHere = (op === 'channels.acceptInvite' || op === 'channels.participants')
+          && topicInvites.some((i) => i.invitedAgent.toLowerCase() === sessionSa.toLowerCase())
+          && !(await this.membershipEnded(grant, sessionSa));
         // Accept / roster for an invitee is authorized by the invitation. Member-access (no listing)
         // is enough to see who is in a room they can already read — the listing gate made grant-holders
         // look like the room was empty and hid their own join banner.
