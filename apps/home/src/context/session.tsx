@@ -216,7 +216,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       .then((r) => { if (r && !r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
     // Spec 448 §0 / §D — the organizations this person stewards get the same coverage check, so a grant missing a scope
     // the Home now issues (the steward-managed families) is re-issued before the organization's pages read anything.
-    // PROMPTLESS custody only (KMS / social / demo persona): nobody is surprised by a prompt on a page load.
+    // PROMPTLESS custody only (KMS / social / demo persona): nobody is surprised by a prompt on a page load. A passkey or
+    // wallet steward is offered the re-issue by the organization page that is refused (`GrantScopeOfferHost`).
     void (async () => {
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
       const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });

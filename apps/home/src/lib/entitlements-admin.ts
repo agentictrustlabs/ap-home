@@ -14,6 +14,7 @@ import { signHashFor, type Via } from '../home/onboarding';
 import { ensureCsrfToken, csrfHeaders } from '../csrf';
 import { SESSION_KEY } from '../context/session';
 import { readSsoCookie } from './sso-cookie';
+import { isScopeDenied, recoverScope } from './scope-recovery';
 
 const A2A = '/a2a';
 
@@ -50,9 +51,16 @@ async function agentOp(agent: Address, op: string, body: Record<string, unknown>
   return (await r.json().catch(() => ({}))) as Record<string, unknown>;
 }
 
-/** The organization's own object, presented the organization's oversight wire to the person. */
-const orgOp = (auth: OrgAuthority, action: 'issue' | 'revoke' | 'list' | 'group', args: Record<string, unknown>) =>
-  agentOp(auth.stewardship.delegator as Address, `steward.entitlement.${action}`, { stewardship: auth.stewardship, args });
+/** The organization's own object, presented the organization's oversight wire to the person. A refusal for want of a
+ *  record scope the organization's grant predates waits for the re-issue offer and is tried once more when it was
+ *  re-issued (`scope-recovery.ts`). */
+const orgOp = async (auth: OrgAuthority, action: 'issue' | 'revoke' | 'list' | 'group', args: Record<string, unknown>) => {
+  const org = auth.stewardship.delegator as Address;
+  const once = () => agentOp(org, `steward.entitlement.${action}`, { stewardship: auth.stewardship, args });
+  const j = await once();
+  if (j.ok !== true && isScopeDenied([j.error, j.detail].filter(Boolean).join(' ')) && (await recoverScope(org))) return once();
+  return j;
+};
 
 /** The org's authority for issuer ops — its oversight (stewardship) wire to the person (delegator = org, delegate = the
  *  person). It is shown to the organization's own object as evidence of who is asking; `requester` is that person SA. */

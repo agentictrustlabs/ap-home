@@ -6,6 +6,7 @@
 import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SessionProvider, useSession } from '../../src/context/session';
+import { GrantScopeOfferHost } from '../../src/components/portal/GrantScopeOfferHost';
 import { activateVaultIfNeeded } from '../../src/home/onboarding';
 import { EntryExperience } from '../../src/components/onboarding/EntryExperience';
 import { takeAppRequestReturn } from '../../src/lib/app-request';
@@ -187,6 +188,8 @@ function Gate({ children }: { children: ReactNode }) {
         </div>
       )}
       {content}
+      {/* REVIEW2 HOME-integration B1 — the one offer to re-issue an organization's grant that predates a record scope. */}
+      {phase === 'authed' && <GrantScopeOfferHost />}
     </>
   );
 }

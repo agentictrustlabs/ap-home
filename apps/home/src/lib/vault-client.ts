@@ -12,6 +12,7 @@ import type { DelegationWire } from './delegation';
 import { ensureCsrfToken, csrfHeaders } from '../csrf';
 import { SESSION_KEY } from '../context/session';
 import { readSsoCookie } from './sso-cookie';
+import { withScopeRecovery } from './scope-recovery';
 
 function homeBearer(): string {
   try {
@@ -28,7 +29,17 @@ export function stewardBody(d: DelegationWire, extra: Record<string, unknown>, s
   return { session, ...(self ? {} : { stewardship: d, scopedAccess: d }), ...extra };
 }
 
-async function agentOp(
+/** One op on the agent's own object. A refusal for want of a record scope its grant predates waits for the steward's
+ *  answer to the re-issue offer and is tried once more when the grant was re-issued (`scope-recovery.ts`). */
+function agentOp(
+  d: DelegationWire,
+  op: 'steward.record.get' | 'steward.record.put' | 'steward.record.list',
+  extra: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return withScopeRecovery(d.delegator, () => agentOpOnce(d, op, extra));
+}
+
+async function agentOpOnce(
   d: DelegationWire,
   op: 'steward.record.get' | 'steward.record.put' | 'steward.record.list',
   extra: Record<string, unknown>,

@@ -1833,7 +1833,8 @@ export async function activateInteractionsIfNeeded(
  * 448 §0 among them) answers `record_scope_denied` until it is re-issued; `activateInteractionsIfNeeded` re-issues
  * exactly when the organization's object reports a scope missing (`grant-coverage.ts`) and is otherwise one read. Run
  * once per session for PROMPTLESS custody only — KMS / social homes and demo personas, whose custodian signs without a
- * device prompt; a passkey or wallet steward is asked at its next deliberate visit to the organization instead. The
+ * device prompt. A passkey or wallet steward is never prompted on a page load: the first organization page refused
+ * `record_scope_denied` offers it the one-signature re-issue instead (`grant-scope-offer.ts`, `GrantScopeOfferHost`). The
  * signature is the steward's custodian's, valid at the organization only because it custodies it on chain.
  * Returns the organizations it asked about.
  */
@@ -1854,4 +1855,31 @@ export async function refreshStewardedGrantCoverage(input: {
     if (!r.ok) failed.push({ agent: o.agent, error: r.error });
   }
   return { checked: orgs.map((o) => o.agent), failed };
+}
+
+/**
+ * RE-ISSUE AN ORGANIZATION'S INTERACTIONS GRANT ALONE — one signature (REVIEW2 HOME-integration B1). The grant is what
+ * names the record scopes; the session leaves the organization's object already holds are independent of them and are
+ * kept (the object replaces leaves only when new ones are posted). Signed by the session's credential as a custodian of
+ * the organization; the object verifies it (ERC-1271), refuses a grant without the current scope set, and stores it
+ * only for a session that may act for the organization.
+ */
+export async function reissueInteractionsGrantOnly(org: Address, via: Via, auth: Auth): Promise<Result<object>> {
+  if (!INTERACTIONS_SERVICE_SA) return { ok: false, error: 'this Home has no interactions service agent configured' };
+  try {
+    const signHash = await signHashFor(via, org, auth);
+    const delegation = await issueInteractionsDelegation(org, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash);
+    await ensureCsrfToken();
+    const res = await fetch(`/a2a/interactions/${org.toLowerCase()}/grant`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json', ...csrfHeaders() },
+      body: JSON.stringify({ ...sessionField(auth.token), delegation: toWire(delegation) }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || data.ok !== true) return { ok: false, error: data.error ?? `the organization's agent did not store the grant (HTTP ${res.status})` };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'the grant could not be re-issued' };
+  }
 }

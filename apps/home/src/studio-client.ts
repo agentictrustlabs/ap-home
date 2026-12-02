@@ -51,6 +51,7 @@ import type { DelegationWire } from './lib/delegation';
 import { executeCalls, type SignHash } from './connect-client';
 import { ensureCsrfToken, csrfHeaders } from './csrf';
 import { SESSION_KEY } from './context/session';
+import { withScopeRecovery } from './lib/scope-recovery';
 import { readSsoCookie } from './lib/sso-cookie';
 
 export type { DelegationWire, SignHash };
@@ -178,7 +179,13 @@ function homeBearer(): string {
   return readSsoCookie()?.token ?? '';
 }
 
-async function studioCall<T>(op: string, d: DelegationWire, args: Record<string, unknown>): Promise<T> {
+/** A refusal for want of a record scope the agent's grant predates waits for the re-issue offer and is tried once more
+ *  when it was re-issued (`lib/scope-recovery.ts`). */
+function studioCall<T>(op: string, d: DelegationWire, args: Record<string, unknown>): Promise<T> {
+  return withScopeRecovery(d.delegator as Address, () => studioCallOnce<T>(op, d, args));
+}
+
+async function studioCallOnce<T>(op: string, d: DelegationWire, args: Record<string, unknown>): Promise<T> {
   await ensureCsrfToken();
   const r = await fetch(`/a2a/agent-cards/${op}`, {
     method: 'POST',
