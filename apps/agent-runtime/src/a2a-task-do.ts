@@ -18,7 +18,7 @@ import { putRecord } from './run-records.js';
 import { createPublicClient, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { chainFor, chainIdOf } from './chain';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
-import { makeLibraryGrantedReadSkill } from './library-tools.js';
+import { makeLibraryGrantedReadSkill, LIBRARY_GRANTED_READ } from './library-tools.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { vaultServerId } from './vault-server-id.js';
 import { checkSessionWireShape } from '@agenticprimitives/a2a';
@@ -116,6 +116,24 @@ const hashBody = (data: unknown): Hex => keccak256(toBytes(JSON.stringify(data ?
  *  only under a grant this agent signed (the A2A gate's principal is the delegator, and admits any delegator). */
 export function ownGrantRefusal(principal: string, agentSA: string, skill: string): { state: 'failed'; error: string } | null {
   return principal.toLowerCase() === agentSA.toLowerCase() ? null : { state: 'failed', error: `${skill} grant must be signed by this agent (delegator mismatch)` };
+}
+
+/**
+ * THE SKILLS THAT TAKE ANOTHER DELEGATOR'S GRANT, named (spec 448 §0: "this agent's own grants only" is the default;
+ * accepting another delegator's grant is the named option). Each one's handler carries its own authority below the gate:
+ * a delivery is admitted by the recipient's own wire; an application, like mail, carries no write authority; a content
+ * request reads the requester's own records under its own grant; the consult answers under the member's consultability
+ * grant; a granted Library read re-decides its grant whole; `echo` and `orchestrate` are declared public in words.
+ * Every other handler — including one registered tomorrow — runs only under this agent's own grant (audit H-13).
+ */
+export const ACCEPTS_OTHER_DELEGATORS: ReadonlySet<string> = new Set([
+  'echo', 'orchestrate', A2A_CONTENT_INTENTS.accessRequest, A2A_CONTENT_INTENTS.skillPublishRequest, CONSULT_SKILL_ID,
+  'org.apply', 'messaging.deliver', 'interactions.respond', 'interactions.deliverCredential', LIBRARY_GRANTED_READ,
+]);
+
+/** Every handler not named in ACCEPTS_OTHER_DELEGATORS refuses a grant this agent did not sign, before it runs. */
+export function ownGrantByDefault(handlers: SkillHandler[], agentSA: string, accepts: ReadonlySet<string> = ACCEPTS_OTHER_DELEGATORS): SkillHandler[] {
+  return handlers.map((h) => (accepts.has(h.skill) ? h : { ...h, handle: async (ctx) => ownGrantRefusal(ctx.principal, agentSA, h.skill) ?? h.handle(ctx) }));
 }
 
 /** echo — the live proof-of-life skill: deposit the input as an artifact in the agent's vault. The
@@ -790,7 +808,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // that has no gate — it never runs it unpaid — and resumes a parked payment once via `settlePayment` →
       // `PaymentGate.verifySettlement`. Pricing an archetype therefore needs a gate wired here first.
       resolveHandler: resolveArchetypeMethod(this.env, agentSA),
-      checks, handlers: [echo,
+      checks, handlers: ownGrantByDefault([echo,
         // THE RELAY, registered inline because it needs `this` — the dispatch and collect it
         // composes are the same methods the step loop uses, so a relayed call and an endeavor-driven
         // one take exactly one path.
@@ -845,7 +863,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
           if (!resp.ok || !out.ok) throw new Error(out.error ?? `application append failed (${resp.status})`);
         }),
         ...makeMessagingSkills(agentSA, (recipient, envelope, body, admitted) => this.admitInbound(recipient, envelope, body, admitted)),
-      ], vault, mcp, hashBody, budget,
+      ], agentSA), vault, mcp, hashBody, budget,
       // spec 303 W3 — mint verification receipts at the message/send +
       // resubmit terminals; the accept receipt rides the send result so the
       // SENDER retains it, and rows persist to D1 (migration 0002).

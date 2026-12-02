@@ -108,9 +108,40 @@ describe('a relying app\'s id_token is not the person\'s own bearer (audit H-10)
     expect(records.get('archetype.assignment')).toBeUndefined();
     expect(store.get('runtime.host')).toBeUndefined();
   });
-  it('still reaches the ops apps drive (channels.*), refused there only for want of authority', async () => {
+  it('CONTROL (not a twin — it passes on the base too): channels.* still reach their own membership gate', async () => {
     const r = await asApp('channels.list');
-    expect(r.body.code).not.toBe('owner_only');
+    expect(r.status).toBe(403);
+    expect(String(r.body.error)).toMatch(/join this community first/);
+  });
+  it('is refused inbox.put before the object\'s friend-request copy is touched (audit H-10 review)', async () => {
+    store.set('friend-requests', [{ from: '0x' + '7'.repeat(40), at: '2026-11-30T00:00:00Z' }]);
+    // The app holds a READ grant over the inbox (the reviewer's case): unrevoked, scoped to vault:inbox.data, read only.
+    const readScope = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:inbox.data'], ops: ['read'] }] as Parameters<typeof buildVaultRecordScopeCaveat>[0]);
+    store.set('read.grant:some-relying-app', { wire: { ...wire('0x6666666666666666666666666666666666666666'), caveats: [{ enforcer: readScope.enforcer, terms: readScope.terms, args: '0x' }] }, hash: '0x' + '1'.repeat(64), clientId: 'some-relying-app', storedAt: '2026-11-30T00:00:00Z' });
+    (dobj as unknown as { pub: () => unknown }).pub = () => ({ readContract: async () => false });
+    const before = JSON.stringify(store.get('friend-requests'));
+    const r = await asApp('inbox.put', { doc: { friendRequests: [] } });
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('owner_only');
+    expect(JSON.stringify(store.get('friend-requests'))).toBe(before);
+  });
+  it('is refused an organization\'s content and applications even when its person stewards the organization (audit H-10 review)', async () => {
+    const ORG = '0x' + '9'.repeat(40);
+    const orgStore = new Map<string, unknown>();
+    orgStore.set('state', { grant: { ...wire('0x4444444444444444444444444444444444444444'), delegator: ORG }, deliveryGrant: { ...wire('0x5555555555555555555555555555555555555555'), delegator: ORG } });
+    const org = new InteractionsDO(
+      { id: { name: ORG }, storage: { async get(k: string) { return orgStore.get(k); }, async put(k: string, v: unknown) { orgStore.set(k, v); }, async delete(k: string) { orgStore.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
+      { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+      deps,
+    );
+    // Alice IS a verified steward of the organization: her Home session would be admitted. Her app's token is not.
+    (org as unknown as { isSteward: () => Promise<boolean> }).isSteward = async () => true;
+    const token = await mint(signer, caip(ALICE), 'some-relying-app');
+    for (const [op, extra] of [['content.get', { resource: 'content.catalog' }], ['content.getMany', { resources: ['content.catalog'] }], ['applications.get', {}]] as const) {
+      const r = await org.fetch(new Request(`https://do.test/interactions/${ORG}/${op}`, { method: 'POST', body: JSON.stringify({ session: token, stewardship: wire(ALICE), ...extra }), headers: { 'Content-Type': 'application/json' } }));
+      expect(r.status, op).toBe(401);
+      expect(JSON.stringify(await r.json()), op).not.toContain('tax-return-2025.pdf');
+    }
   });
 });
 

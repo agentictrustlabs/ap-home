@@ -602,8 +602,6 @@ export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
   'record.get', 'record.list', 'record.put',
 ]);
 
-/** The steward-facing reads a relying app may make for an organization its person stewards (audit H-10). */
-const RELYING_STEWARD_READS: ReadonlySet<string> = new Set(['content.get', 'content.getMany', 'applications.get']);
 
 export class InteractionsDO {
   constructor(private state: DurableObjectState, private env: Env, private deps?: InteractionsDeps) {}
@@ -2689,22 +2687,16 @@ export class InteractionsDO {
   ): Promise<{ ok: true; scopedGrants?: VaultRecordScopeGrant[] } | { ok: false; reason: string }> {
     if (session) {
       const g = await this.homeSession(session);
-      // Home session first, exactly as `ownerOrBridge` orders them. Still not a fallback chain: both
-      // branches end in the SAME steward check, and a token that verifies as neither fails closed
-      // here rather than reaching the bridge.
-      const sa = g.ok
-        ? g.sa
-        : await verifyRelyingIdToken(session, this.env).then((r) => (r.ok ? r.sa : null));
-      if (!sa) return { ok: false, reason: g.ok ? 'no SA in session' : g.error };
-      if (g.ok && !(await this.sessionCredentialHolds(g))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
+      // Only the Home session reaches here (audit H-10, spec 448 rule 3 / §0): an app authenticated as a person is not
+      // that person's bearer, and stewardship is the person's relationship to the organization, never the app's. An
+      // organization's content runs under the organization's own grant, so a relying app's token reaches none of it —
+      // the steward reads it at her Home, through the organization's own agent.
       if (!g.ok) {
-        // A RELYING APP (audit H-10): never the owner's own records under her delivery grant, and never a write or an
-        // issuing act for an organization. It may READ an organization's content its person stewards (the documented
-        // Connect-client use); the stewardship proof below still decides.
-        if (!RELYING_STEWARD_READS.has(op)) return { ok: false, reason: 'an app authenticated as a person may only read an organization\'s content that person stewards' };
-        if (sa.toLowerCase() === principal) return { ok: false, reason: 'a person\'s own records are read by an app under its own read grant, never the agent\'s' };
-        return (await this.isSteward(principal, sa, stewardship)) ? { ok: true } : { ok: false, reason: 'only a steward presenting its stewardship delegation may reach an organization\'s content through an app' };
+        const app = await verifyRelyingIdToken(session, this.env);
+        return { ok: false, reason: app.ok ? 'an app authenticated as a person does not hold that person\'s stewardship — an organization\'s content is read by its steward, not through an app' : g.error };
       }
+      const sa = g.sa;
+      if (!(await this.sessionCredentialHolds(g))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
       if (sa.toLowerCase() === principal) return { ok: true };
       if (await this.isSteward(principal, sa, stewardship)) return { ok: true };
       // Ordered after stewardship deliberately: a steward is already admitted above, so this branch
@@ -3051,6 +3043,11 @@ export class InteractionsDO {
         // `bg` unions three gate shapes and only one carries grants; narrow explicitly rather than
         // by `in`, which widens to `{}` here and would silently type the merge's input as unknown.
         scopedGrants = (bg as { scopedGrants?: VaultRecordScopeGrant[] }).scopedGrants ?? null;
+        // An app reads the owner's records under its own READ grant; it writes none of them (audit H-10). Refused here,
+        // before any object state (the friend-request copy `inbox.put` keeps) is touched.
+        if (callerClientId && (op === 'inbox.put' || op === 'controlevents.append' || op === 'dm.body.put')) {
+          return json({ error: 'this is the owner’s own operation — an app authenticated as them may not perform it', code: 'owner_only' }, 403);
+        }
       }
       const st0 = ((await this.state.storage.get('state')) ?? {}) as StoredState;
       let g = st0.grant;
