@@ -42,7 +42,7 @@ on the estate signs in again (step 7).
    publish, issue and revoke without it.
    The sign-up quota (`SIGNUP_DEPLOY_DAILY_QUOTA`, default 200 a UTC day) counts only pre-session sign-up deploys
    SUBMITTED for sponsorship (`/session/deploy/submit` with no session). Builds are not counted (an anonymous build is
-   limited to 30 a minute per source address), and an organization, team or treasury a signed-in person deploys carries
+   limited per source address by the runtime's rate limiter: 30 a minute per address, per Worker isolate), and an organization, team or treasury a signed-in person deploys carries
    her session and is not counted. Size it to the sign-ups you expect in a day. The day's count is the KV key
    `quota:signup-deploy:submit:<YYYY-MM-DD>` in `BRIDGE_NONCES`; to reset it:
    `npx wrangler kv key delete --env <id> --binding BRIDGE_NONCES --remote "quota:signup-deploy:submit:$(date -u +%F)"`
@@ -58,8 +58,8 @@ on the estate signs in again (step 7).
      before the runtime deploy in step 8. The value lives in the toml so every later `wrangler deploy` keeps it. Never
      set it in the Cloudflare dashboard: the toml declares the env's vars, so the next deploy wipes a dashboard var.
      `pnpm check:estate-shape -- <id>` fails a deployment that disagrees with the declaration. The script takes only
-     whole unix seconds, because a value the runtime cannot parse signs every real person out. Effect: the runtime refuses every Home
-     session with no provenance claim issued before `T`. That covers the runtime's routes ONLY.
+     whole unix seconds, because a value the runtime cannot parse signs every real person out. Effect: the runtime
+     refuses every Home session with no provenance claim issued before `T`. That covers the runtime's routes ONLY.
    - **b. Rotate the Home's session-signing key.** The cut-over does not reach the Home's own server routes, where old
      demo sessions stay valid up to 12 h. It also does not reach relying-app id_tokens minted by the old
      `demo-signin as=<anyone>`, which live 7 days by default and up to 30. Only a new signing key ends those. In the
