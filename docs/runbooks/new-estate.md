@@ -84,7 +84,7 @@ that registry is the estate's own). `SA_BUDGET` is bound across Workers with `sc
 
 ```
 scripts/set-estate-secrets.sh <estate>                      # each secret to only the Workers that share it
-wrangler deploy --env <estate> -c apps/vault/wrangler.toml   # then agent-runtime, edge, home-mcp (order matters)
+pnpm --filter @ap-home/vault run deploy -- --env <estate>   # then agent-runtime, edge, home-mcp (order matters; each runs the deploy guard)
 wrangler d1 migrations apply <vault db> --remote -c apps/vault/wrangler.toml --env <estate>
 ```
 

@@ -64,7 +64,7 @@ faithchain, and it deploys from [`ap-town`](https://github.com/agentictrustlabs/
   `pnpm exec ap upgrade --pin <version>`. Commit the pins and the lockfile together. Advisories: `pnpm audit --prod`.
 - **The hand deploy is guarded.** Each app's `deploy` script (`pnpm --filter @ap-home/<app> run deploy -- --env <id>`)
   first runs `scripts/guard-deploy.mjs`, which refuses unless `HEAD` is exactly `origin/master` and the tree is
-  clean. A development estate or a deliberate exception: `AP_DEPLOY_OVERRIDE="<why>"` (printed, not silent). A bare
+  clean. A development estate or a deliberate exception: `AP_DEPLOY_OVERRIDE="estate=<id> <why>"` or `"<commit sha> <why>"` (it must name the estate or commit it covers; printed, not silent). A bare
   `wrangler deploy` typed by hand bypasses it; GitHub's required reviews on `master` and the owner settings in
   `docs/runbooks/github-settings.md` are what actually gate what reaches a live estate.
 - **Deploy from a tree that is up to date with `origin/master`.** On 2026-10-13 a deploy from a tree that
@@ -93,7 +93,7 @@ Bring up a new estate (or rebuild this one's keys, which orphans every account t
 ```
 npx tsx scripts/bootstrap-estate.mts --estate <name>   # keys + the two service agents, on chain
 scripts/set-estate-secrets.sh <name>                   # the secrets, each to only the Workers that share it
-wrangler deploy --env <name> -c apps/vault/wrangler.toml   # then agent-runtime, edge, home-mcp
+pnpm --filter @ap-home/vault run deploy -- --env <name>   # then agent-runtime, edge, home-mcp
 wrangler d1 migrations apply demo-mcp-<name> --remote -c apps/vault/wrangler.toml --env <name>
 ```
 

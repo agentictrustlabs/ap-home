@@ -26,6 +26,9 @@ for (const f of files) {
 const ask = readFileSync('.github/workflows/ask-truth-nightly.yml', 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 if (/continue-on-error/.test(ask)) bad.push('ask-truth-nightly has continue-on-error (P7-5)');
 if (!/set -o pipefail/.test(ask)) bad.push('ask-truth-nightly step lacks pipefail (P7-5)');
+if (/--filter @ap-home\/home\.\.\./.test(readFileSync('apps/home/vercel.json', 'utf8'))) bad.push('apps/home/vercel.json filters the install: next build type-checks files from apps/agent-runtime (needs a whole-workspace install)');
+if (/exec wrangler deploy/.test(readFileSync('scripts/estate-new.mts', 'utf8'))) bad.push('scripts/estate-new.mts tells the operator to run wrangler deploy past the deploy guard');
+if (!/overrideCovers/.test(readFileSync('scripts/guard-deploy.mjs', 'utf8'))) bad.push('guard-deploy accepts a bare AP_DEPLOY_OVERRIDE');
 for (const g of ['scripts/guard-deploy.mjs']) if (!existsSync(g)) bad.push(`${g} missing`);
 
 if (bad.length) { console.error(bad.map((b) => `✗ ${b}`).join('\n')); process.exit(1); }

@@ -1,7 +1,7 @@
 # The Home on Vercel — project `faithnet-home` (`https://www.faithnet.me`)
 
 Root directory `apps/home`, builds `master` of this repository. `apps/home/vercel.json` names the install and build
-(`cd ../.. && npx -y pnpm@9.15.0 install --frozen-lockfile --ignore-scripts --filter @ap-home/home...` / `… run build:home`).
+(`cd ../.. && npx -y pnpm@9.15.0 install --frozen-lockfile --ignore-scripts` / `… run build:home`).
 The repository COMMITS `pnpm-lock.yaml`: a build installs exactly what the lockfile records (audit P7-3), with no
 dependency install script run. To move the `@agenticprimitives/*` pins, run `pnpm pins:bump` (DEPLOYER.md) and commit
 the lockfile with the pins. If Vercel reports `ERR_PNPM_OUTDATED_LOCKFILE`, the lock was not regenerated — run
