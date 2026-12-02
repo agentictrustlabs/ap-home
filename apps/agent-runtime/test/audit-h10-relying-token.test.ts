@@ -163,3 +163,22 @@ describe('the runtime wake never hands the deployment secret to a declared URL (
     expect(await memberWakeSecret('DEPLOYMENT-WIDE', ALICE)).not.toBe(await memberWakeSecret('DEPLOYMENT-WIDE', '0x' + '3'.repeat(40)));
   });
 });
+
+describe('a URL host is never woken unauthenticated, nor through a redirect (audit P4-5 review)', () => {
+  const wake = { v: 1, member: ALICE, memberName: null, conversationId: 'c', messageId: 'm', host: { v: 1, kind: 'url', url: 'https://runtime.example.org' }, at: new Date().toISOString() } as const;
+  const baseEnv = { A2A_INTERNAL_MARKER: 'm', INTERACTIONS: { idFromName: () => 'x', get: () => ({ fetch: async () => new Response('{}') }) } };
+  it('with no wake secret configured nothing is sent', async () => {
+    const sent: string[] = [];
+    const f = (async (u: string | URL | Request) => { sent.push(String(u)); return new Response('{"turns":[]}'); }) as unknown as typeof fetch;
+    const r = await deliverRuntimeWake(baseEnv as never, wake as never, f);
+    expect(sent).toHaveLength(0);
+    expect(r.outcome).toBe('unreachable');
+  });
+  it('a redirect is not followed', async () => {
+    const inits: RequestInit[] = [];
+    const f = (async (_u: string | URL | Request, init?: RequestInit) => { inits.push(init ?? {}); return new Response(null, { status: 307, headers: { location: 'http://169.254.169.254/' } }); }) as unknown as typeof fetch;
+    const r = await deliverRuntimeWake({ ...baseEnv, AP_RUNTIME_WAKE_SECRET: 'S' } as never, wake as never, f);
+    expect(inits[0]?.redirect).toBe('manual');
+    expect(r.outcome).toBe('unreachable');
+  });
+});
