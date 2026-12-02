@@ -129,7 +129,7 @@ export async function commentOnPullRequest(io: ForgeIo, number: number, body: st
 }
 
 /** The evidence a promotion reads: the PR's state, its binding, its checks (the forge's tests), its reviews. */
-export async function readPullRequest(io: ForgeIo, number: number): Promise<{ number: number; title: string; state: string; merged: boolean; mergeable: boolean | null; url: string; branch: string; headSha: string; binding: { intentDigest: string; runRef: string } | null; checks: Array<{ name: string; status: string; conclusion: string | null }>; reviews: Array<{ user: string; state: string }>; comments: number }> {
+export async function readPullRequest(io: ForgeIo, number: number): Promise<{ number: number; title: string; state: string; merged: boolean; mergeable: boolean | null; url: string; branch: string; headSha: string; binding: { intentDigest: string; runRef: string } | null; checks: Array<{ name: string; status: string; conclusion: string | null }>; reviews: Array<{ user: string; state: string }>; comments: number; checksRead: boolean }> {
   const repo = `/repos/${io.repo.owner}/${io.repo.name}`;
   const pr = await io.api.call<{ number: number; title: string; state: string; merged: boolean; mergeable: boolean | null; html_url: string; head: { ref: string; sha: string }; body?: string; comments?: number; message?: string }>('GET', `${repo}/pulls/${number}`);
   if (!pr.ok) throw new Error(`GitHub: pull request ${number} not read (${pr.data?.message ?? pr.status})`);
@@ -138,21 +138,27 @@ export async function readPullRequest(io: ForgeIo, number: number): Promise<{ nu
   return {
     number: pr.data.number, title: pr.data.title, state: pr.data.state, merged: pr.data.merged, mergeable: pr.data.mergeable, url: pr.data.html_url, branch: pr.data.head.ref, headSha: pr.data.head.sha,
     binding: prBindingOf(pr.data.body), checks: checks.data?.check_runs ?? [], reviews: (Array.isArray(reviews.data) ? reviews.data : []).map((r) => ({ user: r.user?.login ?? '?', state: r.state })), comments: pr.data.comments ?? 0,
+    checksRead: checks.ok && Array.isArray(checks.data?.check_runs),
   };
 }
 
 /** PROMOTION BOUND TO AN INTENT: merge only when the PR's binding names the intent digest the mandate is bound to. */
-export async function mergePullRequest(io: ForgeIo, number: number, mandateIntentDigest: string, opts: { requireChecks?: boolean } = {}): Promise<{ merged: boolean; sha?: string; url: string; binding: { intentDigest: string; runRef: string } }> {
+export async function mergePullRequest(io: ForgeIo, number: number, mandateIntentDigest: string, opts: { requireChecks?: boolean; expectedHeadSha?: string } = {}): Promise<{ merged: boolean; sha?: string; url: string; binding: { intentDigest: string; runRef: string } }> {
   const pr = await readPullRequest(io, number);
+  // THE AUTHORIZED COMMIT IS THE ONE MERGED (audit P3c-5): the head is compared here and named to the forge's conditional
+  // merge (`sha`), so a push between the check and the merge makes the forge refuse instead of merging another commit.
+  const expected = opts.expectedHeadSha?.toLowerCase();
+  if (expected && pr.headSha.toLowerCase() !== expected) throw new Error(`promotion refused: pull request #${number} is now at ${pr.headSha.slice(0, 12)}, not the authorized ${expected.slice(0, 12)}`);
   if (!pr.binding) throw new Error(`pull request #${number} carries no ap:intent binding — it was not opened by a run, and a promotion is bound to the intent that opened the work`);
   if (pr.binding.intentDigest !== mandateIntentDigest.toLowerCase()) throw new Error(`promotion refused: the mandate is bound to intent ${mandateIntentDigest.slice(0, 14)}…, but pull request #${number} was opened under ${pr.binding.intentDigest.slice(0, 14)}… — a merge is authorized for the work it names, not for another`);
   if (pr.merged) return { merged: true, url: pr.url, binding: pr.binding };
   if (opts.requireChecks) {
+    if (!pr.checksRead) throw new Error(`promotion refused: the forge's checks for #${number} could not be read — unread is not passing`);
     const failing = pr.checks.filter((c) => c.status === 'completed' && c.conclusion && !['success', 'neutral', 'skipped'].includes(c.conclusion));
     const pending = pr.checks.filter((c) => c.status !== 'completed');
     if (failing.length || pending.length) throw new Error(`promotion refused: checks ${failing.length ? `failing (${failing.map((c) => c.name).join(', ')})` : `still running (${pending.map((c) => c.name).join(', ')})`}`);
   }
-  const r = await io.api.call<{ merged?: boolean; sha?: string; message?: string }>('PUT', `/repos/${io.repo.owner}/${io.repo.name}/pulls/${number}/merge`, { merge_method: 'squash', commit_title: `${pr.title} (#${number})`, commit_message: `promoted under intent ${pr.binding.intentDigest} · run ${pr.binding.runRef}` });
+  const r = await io.api.call<{ merged?: boolean; sha?: string; message?: string }>('PUT', `/repos/${io.repo.owner}/${io.repo.name}/pulls/${number}/merge`, { merge_method: 'squash', commit_title: `${pr.title} (#${number})`, commit_message: `promoted under intent ${pr.binding.intentDigest} · run ${pr.binding.runRef}`, ...(expected ? { sha: pr.headSha } : {}) });
   if (!r.ok || !r.data.merged) throw new Error(`GitHub: merge refused (${r.data?.message ?? r.status})`);
   return { merged: true, ...(r.data.sha ? { sha: r.data.sha } : {}), url: pr.url, binding: pr.binding };
 }
