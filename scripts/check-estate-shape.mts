@@ -93,6 +93,17 @@ for (const d of decls) {
       const got = runtime[k];
       if (got !== undefined && got.toLowerCase() !== want.toLowerCase()) add(d.id, 'chain-record', k, `record says ${want} · deployed ${got} (${file})`);
     }
+    // THE VAULT READS THE SAME RECORD (spec 447 §3.5). It verifies every delegation and every vault-key authorization
+    // against DELEGATION_MANAGER — the EIP-712 domain the Home signed under. A vault on another manager than the record
+    // the Home bundles answers every bind and read with a bare 401 (the July 2026 incident). Every contract address the
+    // vault declares must be the record's, and it must declare the manager.
+    if (!vault.DELEGATION_MANAGER) add(d.id, 'vault', 'DELEGATION_MANAGER', `absent — the vault cannot verify a delegation (record says ${fromRecord.DELEGATION_MANAGER})`);
+    for (const [k, want] of Object.entries(fromRecord)) {
+      if (k === 'CHAIN_ID' || k === 'CONTRACTS_GENERATION' || k === 'PERMISSIONLESS_SUBREGISTRIES' || k === 'PRICED_SUBREGISTRIES') continue;
+      const got = vault[k];
+      if (got !== undefined && got.toLowerCase() !== want.toLowerCase()) add(d.id, 'vault', k, `record says ${want} · vault declares ${got} (${file})`);
+    }
+    if (vault.CHAIN_ID !== undefined && vault.CHAIN_ID !== fromRecord.CHAIN_ID) add(d.id, 'vault', 'CHAIN_ID', `record says ${fromRecord.CHAIN_ID} · vault declares ${vault.CHAIN_ID} (${file})`);
   }
 
   // posture — identical on every estate, and each one a security claim
