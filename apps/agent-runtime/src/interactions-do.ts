@@ -2455,6 +2455,15 @@ export class InteractionsDO {
   }
 
 
+  /** DelegationManager.isRevoked(digest); an unreadable answer is revoked (fail closed). */
+  private async wireRevoked(digest: Hex): Promise<boolean> {
+    try {
+      return this.deps?.isRevoked
+        ? await this.deps.isRevoked(digest)
+        : (await this.pub().readContract({ address: this.env.DELEGATION_MANAGER as Address, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [digest] })) as boolean;
+    } catch { return true; }
+  }
+
   /** Does the stored grant cover the CURRENT wave's scope set? Stale ⇒ steward re-enables. */
   private grantIsCurrent(grant: IncomingDelegation): boolean {
     const cav = (grant.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
@@ -2806,6 +2815,12 @@ export class InteractionsDO {
       if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) {
         return json({ error: 'grant signature failed verification against the delegator' }, 403);
       }
+      // A stored grant replaces the principal's whole interactions plane, and this op takes no session (the enable
+      // ceremony stores it before one exists). So it stores only a wire that is LIVE and COMPLETE: one revoked on chain,
+      // or one that does not carry the current scope set (an older or a narrower wire — a per-app read grant shares this
+      // delegate), is refused rather than stored stale (audit P3-6).
+      if (!this.grantIsCurrent(wire)) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
+      if (await this.wireRevoked(digest)) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
       // NEW-H6 (Phase B): pin the delegate to the configured interactions service SA. `vaultFor` runs every
       // op as requester=grant.delegate, so a grant issued to any OTHER delegate would route the principal's
       // entire vault surface through the wrong delegate. Inert until provisioned (INTERACTIONS_SERVICE_SA
@@ -2859,6 +2874,7 @@ export class InteractionsDO {
       const d: Delegation = { ...wire, salt: BigInt(wire.salt), caveats: wire.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
       const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
       if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) return json({ error: 'delivery grant signature failed verification against the delegator' }, 403);
+      if (await this.wireRevoked(digest)) return json({ error: 'this delivery grant is revoked on chain — not stored' }, 403);
       // NEW-H6 (Phase B): pin the delivery delegate to the configured delivery service SA (inert until provisioned).
       const expectedDeliverySa = (this.env.DELIVERY_SERVICE_SA ?? '').toLowerCase();
       if (/^0x[0-9a-f]{40}$/.test(expectedDeliverySa) && wire.delegate.toLowerCase() !== expectedDeliverySa) {
