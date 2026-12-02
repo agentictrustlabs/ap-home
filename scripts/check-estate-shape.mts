@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
-  deploymentRecord, deriveVars, isTownBaseline, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
+  deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
   deployedHomeSettingFindings,
 } from './estate-shape.mts';
 
@@ -147,6 +147,7 @@ for (const d of decls) {
   console.log(`✓ ${d.id}: ${Object.keys(runtime).length} runtime var(s) + ${Object.keys(vault).length} vault var(s) read`);
 
   // secrets — by NAME only; a value is never read, printed or compared
+  let secretNames: string[] | null = null;
   if (WANT_SECRETS) {
     let names: string[] | null = null;
     try {
@@ -156,6 +157,7 @@ for (const d of decls) {
       // NOT a silent fallback (ADR-0013): a check that could not run says so and fails, rather than passing quietly.
       add(d.id, 'secrets-unreadable', 'wrangler secret list', 'could not be read — this says nothing about the estate; re-run with wrangler auth, or --no-secrets to skip deliberately');
     }
+    secretNames = names;
     if (names) {
       for (const [k, why] of Object.entries(FORBIDDEN_SECRETS)) {
         if (names.includes(k)) add(d.id, 'FORBIDDEN-SECRET', k, `present — ${why} (441 D3)`);
@@ -164,6 +166,8 @@ for (const d of decls) {
       console.log(`  ${names.length} secret(s) present by name`);
     }
   }
+  // Cloudflare's 128 text bindings, vars and secrets together — counted exactly when the secrets were read.
+  { const f = textBindingFinding(Object.keys(runtime).length, secretNames?.length ?? REQUIRED_SECRETS.length, !!secretNames); if (f) add(d.id, 'text-bindings', f.what, f.detail); }
 }
 
 // ── the KMS callers, when asked ───────────────────────────────────────────────────────────────────────
@@ -210,7 +214,7 @@ if (!findings.length) {
   process.exit(0);
 }
 console.log(`\n${findings.length} drift(s) — spec 441 §5 is this list:\n`);
-const order = ['FORBIDDEN-SECRET', 'demo-settings', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
+const order = ['FORBIDDEN-SECRET', 'text-bindings', 'demo-settings', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
 for (const f of [...findings].sort((a, b) => (order.indexOf(a.kind) + 99 * +(order.indexOf(a.kind) < 0)) - (order.indexOf(b.kind) + 99 * +(order.indexOf(b.kind) < 0)))) {
   console.log(`✗ [${f.estate}] ${f.kind} ${f.what}\n    ${f.detail}`);
 }

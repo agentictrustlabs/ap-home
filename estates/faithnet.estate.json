@@ -57,14 +57,12 @@
     "GATHER_DIGEST_MAX": "120000",
     "GATHER_RECORD_CLIP": "60000",
     "ORCHESTRATION_GEMINI_STRONG_MODEL": "gemini-3.1-pro-preview",
-    "ORCHESTRATION_GROQ_TPM": "8000",
     "ORCHESTRATION_MODEL": "claude-haiku-5-5",
     "WARM_AGENTS": "0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4759263a325836886486b",
     "ORCHESTRATION_LLM": "gemini,anthropic",
     "ISSUANCE_EVIDENCE_ISSUER": "https://presentation-release.faithnet.internal",
     "ISSUANCE_EVIDENCE_AUDIENCE": "akcs-pilot-evidence",
     "READER_PASS": "{\"issuer\":\"0xcab776281f18151d7fcaec035d9b871769e2d6db\",\"treasury\":\"0xed3383cad2d7b95f29586d2037326b029ba82b69\",\"priceUnits\":\"1000000\",\"days\":30,\"demoFund\":true,\"audience\":\"https://scripture.faithnet.io\"}",
-    "ORCHESTRATION_ANTHROPIC_STRONG_MODEL": "claude-sonnet-5-5",
     "READER_HUDDLE_PRINCIPAL": "0x5dd5f3db5085604b0f6a907bbb35ae645afd307f"
   },
   "runtimeSettings": {
