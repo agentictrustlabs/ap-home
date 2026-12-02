@@ -232,7 +232,7 @@ const steps: Step[] = [
     title: `mint the two caller tokens and set them as AKCS_TOKEN on each Worker`,
     why: 'one credential per Worker, never shared — the finding that took ap-federation condition 1 a day to close',
     command: `${OPERATOR.replace('operator', 'dev')} mint-token --signing-key /etc/akcs/issuer/issuer-signing-key.pem --kid akcs-pilot-1 --issuer ${ISSUER} --audience akcs-pilot --subject ${ID}-vault --ttl-secs 31536000\n` +
-      `  (then: cd apps/vault && npx wrangler secret put AKCS_TOKEN --env ${ID}; same for ${ID}-runtime in apps/agent-runtime)`,
+      `  (then: cd apps/vault && pnpm exec wrangler secret put AKCS_TOKEN --env ${ID}; same for ${ID}-runtime in apps/agent-runtime)`,
     // A secret's VALUE is never readable back, but its NAME is — which is enough to know whether the step
     // was done, and is all this tool ever asks for.
     done: () => ['apps/vault', 'apps/agent-runtime'].every((d) => {
@@ -248,8 +248,8 @@ const steps: Step[] = [
     kind: 'operator',
     title: `a WRITE-capable app token on the town's chain gateway for ${ID}-runtime (RPC_URL secret)`,
     why: 'a runtime that relays userOps needs writeRps > 0 on its gateway token (one-click trap 12); a read-only row fails exactly like a missing signing purpose, in front of it, and nothing names the cause',
-    command: `cd ../ap-town/apps/chain-gateway && TOKEN=$(openssl rand -base64 32 | tr -d '=/+') && npx wrangler kv key put --binding TOKENS --env ${decl.town === 'faithchain' ? 'faithnet' : decl.town} "t:$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)" '{"app":"${ID}-runtime","readRps":20,"writeRps":20}'\n` +
-      `  (then: cd apps/agent-runtime && npx wrangler secret put RPC_URL --env ${ID}   # <gateway host>/?k=$TOKEN)`,
+    command: `cd ../ap-town/apps/chain-gateway && TOKEN=$(openssl rand -base64 32 | tr -d '=/+') && pnpm exec wrangler kv key put --binding TOKENS --env ${decl.town === 'faithchain' ? 'faithnet' : decl.town} "t:$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)" '{"app":"${ID}-runtime","readRps":20,"writeRps":20}'\n` +
+      `  (then: cd apps/agent-runtime && pnpm exec wrangler secret put RPC_URL --env ${ID}   # <gateway host>/?k=$TOKEN)`,
     done: () => {
       try {
         const out = execFileSync('npx', ['wrangler', 'secret', 'list', '--env', ID!], { cwd: 'apps/agent-runtime', encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -356,4 +356,4 @@ for (const [i, st] of steps.entries()) {
 
 console.log();
 if (stopped) console.log(`${label('stopped at the first step that is not mine to run.')} Do it, then run this again — every step is idempotent.`);
-else console.log(`${label(`estate ${ID} is built and matches the shape.`)} Deploy it: cd apps/vault && npx wrangler deploy --env ${ID} (then apps/agent-runtime).`);
+else console.log(`${label(`estate ${ID} is built and matches the shape.`)} Deploy it: pnpm --filter @ap-home/vault run deploy -- --env ${ID} (then agent-runtime, edge, home-mcp: each runs the deploy guard).`);

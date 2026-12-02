@@ -30,12 +30,12 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6 (R917-A-12: SHA-pinned)
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (R917-A-12: SHA-pinned)
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: 22
-      - run: pnpm install --no-frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run the live gates against faithnet
         # Spec 395 W2 — a read-only app token for the chain's RPC gateway, so the counterparty gate confirms the
         # transaction and the mandate's revocation state from the chain itself (rate control, never authority).
@@ -74,7 +74,7 @@ jobs:
         run: |
           pnpm check:live-gates-trend | tee live-gates-trend.txt
           cat live-gates-trend.md >> "$GITHUB_STEP_SUMMARY" || true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: live-gates-report

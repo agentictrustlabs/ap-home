@@ -7,7 +7,7 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev --port 8787 --persist-to ../../.wrangler/state-a2a",
-    "deploy": "tsx scripts/deploy.mts",
+    "deploy": "node ../../scripts/guard-deploy.mjs && tsx scripts/deploy.mts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
@@ -60,9 +60,9 @@
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.22",
     "@ap-home/shared": "workspace:*",
     "@cloudflare/containers": "0.3.7",
-    "hono": "4.13.0",
+    "hono": "4.13.23",
     "viem": "2.52.2",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@agenticprimitives/estate-projection": "0.0.0-alpha.23",

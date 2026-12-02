@@ -84,7 +84,7 @@ that registry is the estate's own). `SA_BUDGET` is bound across Workers with `sc
 
 ```
 scripts/set-estate-secrets.sh <estate>                      # each secret to only the Workers that share it
-wrangler deploy --env <estate> -c apps/vault/wrangler.toml   # then agent-runtime, edge, home-mcp (order matters)
+pnpm --filter @ap-home/vault run deploy -- --env <estate>   # then agent-runtime, edge, home-mcp (order matters; each runs the deploy guard)
 wrangler d1 migrations apply <vault db> --remote -c apps/vault/wrangler.toml --env <estate>
 ```
 
@@ -137,9 +137,9 @@ redeploy vault + runtime. Keep the tokens in `.akcs-<estate>-ceremony.local.json
 
 ## 5. The Home (Vercel)
 
-Project `<estate>-home`, root `apps/home`, branch of your choice. **⚠ `pnpm-lock.yaml` is gitignored here on
-purpose**, so a build resolves fresh: every `@agenticprimitives/*` pin must be a published version whose peers
-resolve, or the build fails before it starts.
+Project `<estate>-home`, root `apps/home`, branch of your choice. **`pnpm-lock.yaml` is committed**, and the build
+installs it frozen: every `@agenticprimitives/*` pin must be a published version whose peers resolve. After changing
+a pin run `pnpm pins:bump` (or `pnpm install`) and commit the regenerated lock with it.
 
 Env (sensitive): the broker/session/CSRF secrets from `.estate-<estate>.local`, `RPC_URL` (the gateway token),
 `A2A_CUSTODY_URL` + `A2A_CUSTODY_BRIDGE_SECRET` (the runtime's half), `NAMING_GATE_PRIVATE_KEY` (§7),

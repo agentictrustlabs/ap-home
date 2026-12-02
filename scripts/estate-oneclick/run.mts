@@ -32,7 +32,7 @@
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { buildDeclaration, workerNames, type Hosts } from './declaration.mts';
 import { stampEnvBlock, appendBlock, fillPlaceholders, TOML_PATHS, commonRuntimeKeys, type App } from './env-blocks.mts';
 import { townRow, addEstateRow } from './town-row.mts';
@@ -215,9 +215,9 @@ const writeDecl = (d: unknown) => writeFileSync(DECL, `${JSON.stringify(d, null,
 const names = workerNames(request.id);
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
 const ctx = makeCtx();
-const wrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('npx', ['-y', 'wrangler', ...args], o);
-// ap-town pins wrangler 3, whose `kv key` has no --remote; npx would pick that local copy. Name v4 for the town's KV.
-const townWrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('npx', ['-y', 'wrangler@4', ...args], o);
+const wrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('npx', ['--no', 'wrangler', ...args], o);
+// ap-town pins wrangler 3, whose `kv key` has no --remote: the town KV calls use THIS repo's pinned wrangler binary by path. `npx --no` never fetches an unpinned copy (audit P7-3).
+const townWrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh(resolve(process.cwd(), 'node_modules/.bin/wrangler'), args, o);
 const putSecret = (app: App, name: string, value: string) => wrangler(['secret', 'put', name, '--env', request.id, '-c', TOML_PATHS[app]], { input: value, secret: true });
 // From the Worker's own folder: a stamped `[env.<id>.build]` command (the runtime's vault preflight) runs relative to it.
 /**
@@ -752,7 +752,7 @@ const steps: Record<string, Step> = {
         const dir = join(AP_TOWN, f.replace(/\/wrangler\.toml$/, ''));
         const pkgJson = existsSync(join(dir, 'package.json')) ? JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) : {};
         if (pkgJson.scripts?.[`deploy:${twe}`]) ctx.sh('pnpm', [`deploy:${twe}`], { cwd: dir });
-        else ctx.sh('npx', ['-y', 'wrangler', 'deploy', '--env', twe], { cwd: dir });
+        else ctx.sh('npx', ['--no', 'wrangler', 'deploy', '--env', twe], { cwd: dir });
       }
     },
   },

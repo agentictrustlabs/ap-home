@@ -4,8 +4,8 @@ name: Ask truthfulness (nightly)
 #
 # Every case memorialises a real incident in which every authority gate held and the ANSWER lied. The
 # suite is deterministic (no model judges a model) but its subject is a deployed agent over a moving
-# estate, so like the Echidna nightly it is ARTIFACT-ONLY at first (continue-on-error) — a red night is
-# visible in the morning without breaking the bar. Graduates to blocking once the track record earns it.
+# estate. It FAILS the workflow when a case fails (audit P7-5: it was job-level continue-on-error, so 59 of 59
+# runs read "success" and carried no information).
 #
 # No secrets: the demo personas sign in openly (they are a published cast; demo/personas.json).
 
@@ -17,17 +17,21 @@ on:
 jobs:
   ask-truth:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    # P7-5: no job-level continue-on-error — a red night is red.
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6 (R917-A-12: SHA-pinned)
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (R917-A-12: SHA-pinned)
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: 22
-      - run: pnpm install --no-frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run the truth set against faithnet
-        run: pnpm check:ask-truth | tee ask-truth-report.txt
+        run: |
+          set -o pipefail
+          pnpm check:ask-truth | tee ask-truth-report.txt
       - name: Summary
         if: always()
         run: |
@@ -35,7 +39,7 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -30 ask-truth-report.txt >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ask-truth-report
