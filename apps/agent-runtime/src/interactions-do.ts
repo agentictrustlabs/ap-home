@@ -97,7 +97,7 @@ import type { A2aTransport } from '@agenticprimitives/a2a';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import type { Vault } from '@agenticprimitives/vault';
 
-import { caip10, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
+import { caip10, demoSessionHolds, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
 import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hmac';
 // Hoisted-function import from index.js — the documented safe cycle (see a2a-task-do.ts:38).
 import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, type Env, type IncomingDelegation } from './index.js';
@@ -649,26 +649,24 @@ export class InteractionsDO {
     return createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) });
   }
 
-  /** Positive custody answers, briefly (30 s): `sa:eoa` → expiry. A refusal is never remembered. */
-  private custodyMemo = new Map<string, number>();
-  /**
-   * A Home session minted against an EOA credential (`siwe-eoa`: a wallet sign-in, and the Home's demo/persona sign-in)
-   * stands for its subject only when that EOA custodies the subject ON CHAIN (audit CR-5, runtime half). A persona's
-   * seeded key custodies the persona; the `demo-signin as=` session for someone else's address does not. Other
-   * credential kinds pass on the session alone. A failed chain read refuses.
-   */
-  private async sessionCredentialHolds(gate: { sa: string; principal?: { kind: string; id: string } }): Promise<boolean> {
-    if (gate.principal?.kind !== 'siwe-eoa') return true;
-    const eoa = gate.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
-    if (!eoa) return false;
-    const key = `${gate.sa.toLowerCase()}:${eoa}`;
-    if ((this.custodyMemo.get(key) ?? 0) > Date.now()) return true;
+  /** `isCustodian` on chain (the injected reader in tests). */
+  private custodyCheck = (account: Address, credential: Address): Promise<boolean> => {
     const abi = [{ type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
-    const ok = this.deps?.isCustodian
-      ? await this.deps.isCustodian!(gate.sa as Address, eoa as Address).catch(() => false)
-      : await this.pub().readContract({ address: gate.sa as Address, abi, functionName: 'isCustodian', args: [eoa as Address] }).then((r) => r === true).catch(() => false);
-    if (ok) this.custodyMemo.set(key, Date.now() + 30_000);
-    return ok;
+    return this.deps?.isCustodian
+      ? this.deps.isCustodian(account, credential)
+      : this.pub().readContract({ address: account, abi, functionName: 'isCustodian', args: [credential] }).then((r) => r === true);
+  };
+  /** Verify a Home session here: a demo-marked session stands only for what the persona's key custodies on chain
+   *  (spec 448 §D, `demoSessionHolds`). */
+  private homeSession(token: string) { return verifyHomeSession(token, this.env, { isCustodian: this.custodyCheck }); }
+  /**
+   * A Home session stands for its subject (audit CR-5, spec 448 §D): a session the Home marked as made by a demo
+   * persona only when the persona's key custodies the subject ON CHAIN. Unmarked sessions — passkey, OIDC, an ordinary
+   * wallet — pass on the verified session. A failed chain read refuses.
+   */
+  private async sessionCredentialHolds(gate: { sa: string; principal?: { kind: string; id: string; madeBy?: string } }): Promise<boolean> {
+    if (!gate.principal) return true;
+    return demoSessionHolds(gate.sa as Address, gate.principal, this.custodyCheck);
   }
 
   /** spec 327 §3 — post-commit org-assistant dispatch. Fire-and-forget (the member's post already
@@ -2611,7 +2609,7 @@ export class InteractionsDO {
       // Caller-selected, never a fallback (ADR-0013): a request carrying `session` takes this path and
       // fails closed here; one carrying the SEC-010 envelope takes the bridge. Neither is tried after
       // the other fails, and a bad token does NOT fall through to the secret.
-      const home = await verifyHomeSession(session, this.env);
+      const home = await this.homeSession(session);
       if (home.ok) {
         if (!(await this.sessionCredentialHolds(home))) return { ok: false, reason: 'this session\'s credential does not custody the agent it names' };
         if (home.sa.toLowerCase() === principal) {
@@ -2690,7 +2688,7 @@ export class InteractionsDO {
     scoped?: { readonly wire: IncomingDelegation | undefined; readonly resource: string; readonly op: 'read' | 'write' | 'delete' },
   ): Promise<{ ok: true; scopedGrants?: VaultRecordScopeGrant[] } | { ok: false; reason: string }> {
     if (session) {
-      const g = await verifyHomeSession(session, this.env);
+      const g = await this.homeSession(session);
       // Home session first, exactly as `ownerOrBridge` orders them. Still not a fallback chain: both
       // branches end in the SAME steward check, and a token that verifies as neither fails closed
       // here rather than reaching the bridge.
@@ -4935,14 +4933,14 @@ export class InteractionsDO {
     if (asSelfInternal) op = 'messaging.send';
     let gate = asSelfInternal
       ? { ok: true as const, sa: principal as Address, caip: caip10(chainIdOf(this.env), principal as Address) }
-      : await verifyHomeSession(String(body.session ?? ''), this.env);
+      : await this.homeSession(String(body.session ?? ''));
     /** The relying app that called, when one did. Null for the person's own Home (spec 341 §4.3b). */
     let skillsClientId: string | null = null;
-    if (!gate.ok) {
+    if (!gate.ok && gate.status !== 403) {
       const relying = await verifyRelyingIdToken(String(body.session ?? ''), this.env);
       if (relying.ok) { gate = relying; skillsClientId = relying.clientId; }
     }
-    if (!gate.ok) return json({ error: gate.error }, gate.status);
+    if (!gate.ok) return json({ error: gate.error, ...(gate.status === 403 ? { code: 'credential_not_custodian' } : {}) }, gate.status);
     if (!asSelfInternal && !skillsClientId && !(await this.sessionCredentialHolds(gate as { sa: string; principal?: { kind: string; id: string } }))) {
       return json({ error: 'this session\'s credential does not custody the agent it names', code: 'credential_not_custodian' }, 403);
     }

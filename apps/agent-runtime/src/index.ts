@@ -1606,7 +1606,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
      */
     verifySession: async (token) => {
       const home = await verifyHomeSession(token, c.env);
-      if (home.ok) return home;
+      if (home.ok || home.status === 403) return home;
       const relying = await verifyRelyingIdToken(token, c.env);
       return relying.ok ? { ok: true, sa: relying.sa, caip: relying.caip } : home;
     },
@@ -11993,6 +11993,7 @@ async function presenceCaller(c: { req: { header: (n: string) => string | undefi
   if (!bearer) return { ok: false, status: 401, error: 'a session is required' };
   const home = await verifyHomeSession(bearer, c.env);
   if (home.ok) return { ok: true, sa: home.sa, app: 'home' };
+  if (home.status === 403) return home; // a verified Home session that does not stand for its subject is not an app token
   const app = await verifyRelyingIdToken(bearer, c.env);
   if (app.ok) return { ok: true, sa: app.sa, app: app.clientId };
   return { ok: false, status: app.status, error: app.error };

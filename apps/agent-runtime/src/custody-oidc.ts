@@ -22,6 +22,7 @@ import { deriveSubjectSigner, type AgenticKmsConfig, type KmsBackend } from '@ag
 import { createKmsViemAccount } from '@agenticprimitives/key-custody/kms-viem';
 import type { AuditSink } from '@agenticprimitives/audit';
 import type { Address, Hex } from '@agenticprimitives/types';
+import { createPublicClient, http } from 'viem';
 
 export interface OidcSubject {
   iss: string;
@@ -177,13 +178,52 @@ export async function deriveSubjectCustodian(
   };
 }
 
+/** The mark the Home puts on every session a demo persona's key authenticated (spec 448 rule 3; ap-home
+ *  `server/_lib/demo-provenance.ts`): `principal.madeBy === "demo-persona"`, carried in the signed payload. */
+export const DEMO_SESSION_MARK = 'demo-persona';
+
+export type CustodianCheck = (account: Address, credential: Address) => Promise<boolean>;
+
+/** `isCustodian(credential)` on the account itself, read from the chain this runtime is configured for. */
+export function chainCustodianReader(env: { RPC_URL?: string }): CustodianCheck | null {
+  if (!env.RPC_URL) return null;
+  const abi = [{ type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
+  return async (account, credential) => {
+    const pub = createPublicClient({ transport: http(env.RPC_URL) });
+    return (await pub.readContract({ address: account as `0x${string}`, abi, functionName: 'isCustodian', args: [credential as `0x${string}`] })) === true;
+  };
+}
+
+/** Positive custody answers, briefly (30 s): `sa:eoa` → expiry. A refusal is never remembered. */
+const demoCustodyMemo = new Map<string, number>();
+
+/**
+ * A DEMO-MARKED session stands for its subject only when the persona's key (the session's `siwe-eoa` credential)
+ * custodies that subject ON CHAIN (spec 448 §D, audit CR-5): the persona itself, or any organization, treasury or
+ * service agent her key custodies. Anything else — `as=` someone her key does not custody, a marked principal that
+ * names no EOA, a chain that cannot be read — is refused. An unmarked session is not judged here.
+ */
+export async function demoSessionHolds(sa: Address, principal: { kind: string; id: string; madeBy?: string }, isCustodian: CustodianCheck | null): Promise<boolean> {
+  if (principal.madeBy !== DEMO_SESSION_MARK) return true;
+  const eoa = principal.kind === 'siwe-eoa' ? principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() : undefined;
+  if (!eoa || !isCustodian) return false;
+  const key = `${sa.toLowerCase()}:${eoa}`;
+  if ((demoCustodyMemo.get(key) ?? 0) > Date.now()) return true;
+  const ok = await isCustodian(sa, eoa as Address).catch(() => false);
+  if (ok) demoCustodyMemo.set(key, Date.now() + 30_000);
+  return ok;
+}
+
 /** GENERAL Home-session verification (spec 322 W2 — the interaction skills' caller gate): any
  *  principal kind (passkey / oidc / wallet), broker-JWKS-verified. Returns the session's SA.
- *  Distinct from verifyCustodySession, which additionally enforces the custody-grade OIDC gate. */
+ *  Distinct from verifyCustodySession, which additionally enforces the custody-grade OIDC gate.
+ *  Every route that takes a person's session takes it here, so the demo rule (`demoSessionHolds`) is applied here,
+ *  once, for all of them: a demo-marked session is a session exactly for what the persona's key custodies on chain. */
 export async function verifyHomeSession(
   token: string,
-  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string },
-): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string } } | { ok: false; status: number; error: string }> {
+  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
+  opts: { isCustodian?: CustodianCheck } = {},
+): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
   if (!token) return { ok: false, status: 401, error: 'missing session' };
   let keys: VerifyKey[];
@@ -214,30 +254,26 @@ export async function verifyHomeSession(
   if (!v.ok) return { ok: false, status: 401, error: `invalid session: ${v.reason}` };
   const sa = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in session sub' };
-  return { ok: true, sa, caip: v.session.sub, principal: { kind: String(v.session.principal?.kind ?? ''), id: String(v.session.principal?.id ?? '') } };
+  const raw = v.session.principal as { kind?: unknown; id?: unknown; madeBy?: unknown } | undefined;
+  const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}) };
+  if (!(await demoSessionHolds(sa, principal, opts.isCustodian ?? chainCustodianReader(env)))) {
+    return { ok: false, status: 403, error: 'a demo persona\'s session stands only for an agent her key custodies on chain' };
+  }
+  return { ok: true, sa, caip: v.session.sub, principal };
 }
 
 /**
- * A HOME SESSION THAT REACHES THE PERSON'S OWN RECORDS (audit CR-5, runtime half). A session whose credential is an
- * EOA (`siwe-eoa` — what a wallet sign-in AND the Home's demo/persona sign-in mint) names that EOA as its principal;
- * it is the person's own only when that EOA custodies the session's subject ON CHAIN. A roster persona's seeded key
- * custodies the persona (and the persona's own other names), a wallet custodies its owner; the `demo-signin as=`
- * session minted for someone else's address carries a key that custodies nothing there, and is refused. Other
- * credential kinds are not minted by the persona path and pass on the session alone, as before.
- * `isCustodian` failing (a chain read error) refuses: no read, no records.
+ * A HOME SESSION THAT REACHES THE PERSON'S OWN RECORDS (audit CR-5, runtime half). The same verification every route
+ * uses (`verifyHomeSession`, which holds a demo-marked session to what the persona's key custodies on chain). Kept as
+ * its own name so the own-records routes say which rule they rely on; `isCustodian` is the chain read.
  */
 export async function verifyOwnRecordsSession(
   token: string,
-  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string },
-  isCustodian: (account: Address, credential: Address) => Promise<boolean>,
+  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
+  isCustodian: CustodianCheck,
 ): Promise<{ ok: true; sa: Address; caip: string } | { ok: false; status: number; error: string }> {
-  const who = await verifyHomeSession(token, env);
+  const who = await verifyHomeSession(token, env, { isCustodian });
   if (!who.ok) return who;
-  if (who.principal.kind === 'siwe-eoa') {
-    const eoa = who.principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
-    const custodies = eoa ? await isCustodian(who.sa, eoa).catch(() => false) : false;
-    if (!custodies) return { ok: false, status: 403, error: 'this session\'s credential does not custody the agent it names — a person\'s own records are reached only by her own credential' };
-  }
   return { ok: true, sa: who.sa, caip: who.caip };
 }
 
