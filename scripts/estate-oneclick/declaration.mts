@@ -18,6 +18,8 @@
 // estate that later moves its Home to its own domain moves its residents' passkeys with it, which means each of
 // them enrolls again. The site says so before the button is pressed.
 
+import { DEVELOPMENT_HOME_SETTINGS } from '../estate-shape.mts';
+
 export const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
 
 /** The ids that are never an estate's: the town's own words, and the two estates that already exist. */
@@ -97,6 +99,9 @@ export function buildDeclaration(input: OneClickInputs) {
     _zone: 'No zone of its own: the runtime\'s workers.dev host is where its agents answer, so it is the zone (impact-agent\'s altZones precedent).',
     town: input.town ?? 'faithchain',
     kmsTenant: id,
+    _stage: 'spec 448 §D — a one-click estate is a DEVELOPMENT estate: its Home carries demo people and their keys sign. The builder writes homeSettings to the Home.',
+    stage: 'development' as const,
+    homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
     estateName: `${id}.estate`,
     _estateName: 'The agent that IS this estate on faithchain, as faithnet.estate is faithnet\'s. Chosen by the person who asked for it.',
     hosts,

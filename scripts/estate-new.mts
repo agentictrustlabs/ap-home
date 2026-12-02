@@ -27,7 +27,7 @@
 //   npx tsx scripts/estate-new.mts --id <id> --run --only <step>
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { deriveVars, POSTURE, readDeclarations, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
+import { DEVELOPMENT_HOME_SETTINGS, deriveVars, POSTURE, readDeclarations, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
 const arg = (k: string): string | undefined => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -70,6 +70,8 @@ if (!existsSync(DECL(ID))) {
   const decl: EstateDeclaration & Record<string, unknown> = {
     _: 'spec 441 — THE ESTATE\'S DECLARATION, written by scripts/estate-new.mts. Five inputs, the agents the build charters, and this estate\'s own extras. Everything else is DERIVED (scripts/estate-shape.mts) or the town\'s, and `pnpm check:estate-shape` fails when the deployment disagrees.',
     id: ID, homeHost, zone, town, kmsTenant: arg('kms-tenant') ?? ID,
+    _stage: 'spec 448 §D — a DEVELOPMENT estate (demo people on). An estate that will hold real people declares stage "production" and both homeSettings "false".',
+    stage: 'development', homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
     altZones: [], extraOrigins: [],
     _agents: 'OUTPUTS of the build: this estate charters its own. Reusing another estate\'s interactions SA does not make a second estate (439 §7.13).',
     agents: {},

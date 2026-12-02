@@ -5,6 +5,12 @@
   "zone": "faithnet.io",
   "town": "faithchain",
   "kmsTenant": "faithnet",
+  "_stage": "spec 448 §D — a DEVELOPMENT estate: its Home carries demo people (DEMO_PERSONAS_ENABLED) and their keys sign system ceremonies (DEMO_PERSONA_SYSTEM_SIGNING). The builder writes homeSettings to the Home. A production estate declares stage \"production\" and both settings \"false\"; `pnpm check:estate-shape` fails it otherwise.",
+  "stage": "development",
+  "homeSettings": {
+    "DEMO_PERSONAS_ENABLED": "true",
+    "DEMO_PERSONA_SYSTEM_SIGNING": "true"
+  },
   "_callerSubjects": "The two KMS caller subjects this estate holds. Re-bound 2026-10-14 through `bind-caller --profile estate-vault|estate-runtime`, so these are the shape every estate gets rather than a hand-derived set — 8 operations and 6, down from 11 each. The superseded `demo-mcp-faithnet-vault-5` / `demo-a2a-faithnet-runtime-6` are disabled on the CVM.",
   "callerSubjects": {
     "vault": "faithnet-vault",

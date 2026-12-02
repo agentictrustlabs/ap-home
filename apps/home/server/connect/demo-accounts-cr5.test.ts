@@ -59,6 +59,11 @@ describe('demo personas are OFF unless DEMO_PERSONAS_ENABLED=true (audit CR-5)',
   it('"1" or "yes" is not "true"', async () => {
     expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: '1' }) } as never)).status).toBe(404);
   });
+  it('" true " and "TRUE" are not "true" — the match is exact, untrimmed (spec 448 §D)', async () => {
+    expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: ' true ' }) } as never)).status).toBe(404);
+    expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: 'TRUE' }) } as never)).status).toBe(404);
+    expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: 'true' }) } as never)).status).toBe(200);
+  });
 });
 
 describe('demo-signin mints only for a roster persona or what its OWN entry custodies (audit CR-5)', () => {

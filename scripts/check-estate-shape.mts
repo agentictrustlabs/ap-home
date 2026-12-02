@@ -13,7 +13,7 @@
 //   pnpm check:estate-shape -- --kms        # also read the callers off the CVM (needs az)
 import { execFileSync } from 'node:child_process';
 import {
-  FORBIDDEN_SECRETS, POSTURE, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
+  FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
   deploymentRecord, deriveVars, isTownBaseline, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
 } from './estate-shape.mts';
 
@@ -54,6 +54,9 @@ for (const [town, ids] of byTown) {
 
 // ── per estate ────────────────────────────────────────────────────────────────────────────────────────
 for (const d of decls) {
+  // The demo settings are the declaration's own (spec 448 §D): read before anything deployed, so an estate that is
+  // not deployed yet still fails for declaring demo people on production.
+  for (const f of demoSettingFindings(d)) add(d.id, 'demo-settings', f.what, f.detail);
   const runtime = wranglerVars(RUNTIME_TOML, d.id);
   const vault = wranglerVars(VAULT_TOML, d.id);
   if (!Object.keys(runtime).length) { add(d.id, 'not-deployed', `[env.${d.id}.vars]`, `absent from ${RUNTIME_TOML}`); continue; }
@@ -195,7 +198,7 @@ if (!findings.length) {
   process.exit(0);
 }
 console.log(`\n${findings.length} drift(s) — spec 441 §5 is this list:\n`);
-const order = ['FORBIDDEN-SECRET', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
+const order = ['FORBIDDEN-SECRET', 'demo-settings', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
 for (const f of [...findings].sort((a, b) => (order.indexOf(a.kind) + 99 * +(order.indexOf(a.kind) < 0)) - (order.indexOf(b.kind) + 99 * +(order.indexOf(b.kind) < 0)))) {
   console.log(`✗ [${f.estate}] ${f.kind} ${f.what}\n    ${f.detail}`);
 }

@@ -8,6 +8,12 @@
   "deployment": "hopechain",
   "_kmsTenant": "`imb`, not `impact-agent`: the tenant was named before the rule that a tenant is named for its estate. Renaming a tenant re-roots every derivation under it, so the name stays and this field says why.",
   "kmsTenant": "imb",
+  "_stage": "spec 448 §D — a DEVELOPMENT estate: its Home carries demo people (DEMO_PERSONAS_ENABLED) and their keys sign system ceremonies (DEMO_PERSONA_SYSTEM_SIGNING). The builder writes homeSettings to the Home. A production estate declares stage \"production\" and both settings \"false\"; `pnpm check:estate-shape` fails it otherwise.",
+  "stage": "development",
+  "homeSettings": {
+    "DEMO_PERSONAS_ENABLED": "true",
+    "DEMO_PERSONA_SYSTEM_SIGNING": "true"
+  },
   "_callerSubjects": "The two KMS caller subjects this estate actually holds. A new estate gets `<id>-vault` / `<id>-runtime` from the builder; these two predate the convention, and renaming a caller means re-binding and re-minting its token for no gain. Recorded so the builder verifies what exists instead of demanding a rename. imb-runtime-4 replaced imb-runtime-3 on 2026-10-15: the old binding refused SIGNING_PURPOSE EIP155_TRANSACTION, so the relay could not send a transaction on any chain; the new one names it explicitly beside the estate-runtime profile.",
   "callerSubjects": {
     "vault": "imb-vault-3",

@@ -40,7 +40,7 @@ import { sealForOwner, openSealedWith, keyFingerprint } from './custody.mts';
 import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
-import { deriveVars, readDeclarations, wranglerVars } from '../estate-shape.mts';
+import { deriveHomeVars, deriveVars, readDeclarations, wranglerVars } from '../estate-shape.mts';
 import { loadTown } from './town.mts';
 import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -676,6 +676,8 @@ const steps: Record<string, Step> = {
         // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
         // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
         NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
+        // Spec 448 §D — the demo settings are the declaration's (a one-click estate is declared development: both on).
+        ...deriveHomeVars(d),
       };
       const vars = [
         ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production', 'preview'] })),

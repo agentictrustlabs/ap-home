@@ -283,6 +283,7 @@ if (LOCAL) {
     const roster = JSON.parse(readFileSync(localRoster, 'utf8')) as Record<string, { chainId?: number }>;
     homeVars.DEMO_PERSONA_KEYS = JSON.stringify(roster);
     homeVars.DEMO_PERSONAS_ENABLED = 'true'; // the roster is inert without it (spec 448 rule 3)
+    homeVars.DEMO_PERSONA_SYSTEM_SIGNING = 'true'; // a local stack is a development estate (spec 448 §D)
     homeVars.DEMO_SIGNER_SECRET = 'local-demo-signer-' + 'ab'.repeat(16);
   } else {
     console.warn('gen-dev-vars: demo/personas.local.json missing — quick-connect (demo personas) stays off. Run: pnpm --filter @ap-home/home exec tsx scripts/provision-demo-personas-local.ts');
