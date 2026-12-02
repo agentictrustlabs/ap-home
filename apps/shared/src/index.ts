@@ -91,10 +91,33 @@ export const APP_FAITH_READ_SCOPES = [
   ...['church','campus','service','event','sermon','sermon-insight','podcast','community','group','study','serve','strategy','resource','journey','prayer','reading'].map(name => `vault:church.${name}:*`),
 ] as const;
 
+/** Spec 448 §0 — the organization records a STEWARD manages through the organization's own agent (its InteractionsDO
+ *  reads and writes them under the organization's interactions grant, after verifying the steward's oversight wire):
+ *  the profile and lifecycle a steward edits, an alliance's member list, a workspace's governance pair, the mission
+ *  registry's records, the Card Studio's records, the person's own steward projection, and the entitlement
+ *  administration capability (`vault:entitlements.admin`, judged by the vault). ADDITIVE, never REQUIRED_SCOPES: a grant
+ *  signed before this line keeps working and is re-issued by the Home's coverage check. */
+export const APP_STEWARD_RECORD_SCOPES = [
+  'vault:org.profile', 'vault:org.lifecycle', 'vault:impact-alliance-members', 'vault:impact-relationships',
+  'vault:workspace:*', 'vault:workspace.governor', 'vault:cardroom.mission.*', 'vault:agent-cards:*',
+] as const;
+export const ENTITLEMENT_ADMIN_SCOPE = 'vault:entitlements.admin' as const;
+
+/** May a steward WRITE `recordType` (bare, no `vault:`) through the organization's agent? Exactly the families above —
+ *  a steward never writes the interaction plane's own records (board, inbox, directory) around its object. */
+export function stewardWritableRecord(recordType: string): boolean {
+  return APP_STEWARD_RECORD_SCOPES.some((scope) => {
+    const bare = scope.slice('vault:'.length);
+    return bare.endsWith('*') ? recordType.startsWith(bare.slice(0, -1)) && recordType.length > bare.length - 1 : recordType === bare;
+  });
+}
+
 export const INTERACTIONS_APP_SCOPES: ReadonlyArray<RecordScopeSpec> = [
   { resources: [...APP_COORDINATION_READ_SCOPES, ...APP_OWN_NAMESPACE_READ_SCOPES, ...APP_FAITH_READ_SCOPES], ops: ['read'] },
   { resources: [...APP_OWN_NAMESPACE_SEED_SCOPES, ...APP_ASSESSMENT_SCOPES, ...APP_DOMAIN_RECORD_SCOPES, ...APP_CREDENTIAL_SCOPES, ...APP_IDENTITY_SCOPES, ...APP_FRIENDSHIP_SCOPES, ...APP_AGREEMENT_SCOPES], ops: ['read', 'write'] },
   { resources: [...APP_LEGACY_CONTACT_MIGRATION_SCOPES], ops: ['read', 'write', 'delete'] },
+  { resources: [...APP_STEWARD_RECORD_SCOPES], ops: ['read', 'write', 'delete'] },
+  { resources: [ENTITLEMENT_ADMIN_SCOPE], ops: ['read', 'write'] },
 ];
 
 // Spec 445 (audit RUNC-1) — the oversight wire's targets, shared by the code that mints it and the code that

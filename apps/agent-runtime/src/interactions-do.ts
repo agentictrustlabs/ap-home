@@ -28,7 +28,7 @@ import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
 import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
-import { oversightContractsFromEnv } from '@ap-home/shared';
+import { oversightContractsFromEnv, stewardWritableRecord } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import { buildMountedGatewayDeps } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
@@ -546,7 +546,8 @@ const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), 
  * runtime switch here would be a way to disable ERC-1271 verification in production.
  */
 /** The vault tools this object calls. `get_catalog_records` / `catalog_commit` are the paged Library index's own door. */
-export type VaultToolName = 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit';
+export type VaultToolName = 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit'
+  | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'manage_entitlement_group';
 
 export interface InteractionsDeps {
   /** ERC-1271 verification. Default: a chain read via `env.RPC_URL`. */
@@ -6848,6 +6849,66 @@ export class InteractionsDO {
           if (LIBRARY_DOC.test(recordType) && recordType !== CATALOG_RECORD) this.libraryDocs.delete(recordType);
         }
         return json({ ok: true });
+      }
+
+      // ── Spec 448 §0 — STEWARD ACCESS THROUGH THE ORGANIZATION'S OWN AGENT. ──
+      // The Home's organization screens (profile, lists, held-agent Library, alliances, entitlements, household, workspace
+      // governor, mission registry, Card Studio) read and write the organization's vault HERE, under the grant this object
+      // holds for the organization, after this object verifies who is asking: the organization itself (its own session), or
+      // a person presenting the organization's oversight wire to them (`isSteward`: shape, signature, unrevoked). The wire is
+      // the proof of who the caller is to the organization; it is never presented to the vault (audit CR-3, rule 2).
+      // A member may READ one record its member-access wire names (`hasScopedAccess`); nothing else. Writes are limited to
+      // the steward-managed families (`stewardWritableRecord`), so a steward never writes the board, inbox or directory
+      // around this object. The vault still judges every record against the organization's grant.
+      if (op.startsWith('steward.record.') || op.startsWith('steward.entitlement.')) {
+        const owner = sessionSa.toLowerCase() === principal.toLowerCase();
+        const steward = owner || (await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined));
+        const recordType = String(body.recordType ?? '');
+        if (!steward) {
+          const memberRead = op === 'steward.record.get' && recordType
+            && (await this.hasScopedAccess(principal, sessionSa, body.scopedAccess as IncomingDelegation | undefined, recordType, 'read')).ok;
+          if (!memberRead) return json({ error: 'only this organization, or a verified steward of it, may do this', code: 'not_a_steward' }, 403);
+        }
+        const audited = (action: string, subject: string) => audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: `interactions.${action}`, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject: { type: 'record', id: subject } }).catch(() => {});
+        const toolJson = async (resp: Response): Promise<Response> => {
+          const out = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+          return json(out, resp.ok ? (out.ok === false ? 400 : 200) : resp.status);
+        };
+        if (op === 'steward.record.get') {
+          if (!recordType) return json({ error: 'recordType required' }, 400);
+          const r = await this.vaultFor(grant).read<unknown>({ owner: '', resource: recordType });
+          return json({ ok: true, data: r?.data ?? null });
+        }
+        if (op === 'steward.record.getMany') {
+          const types = Array.isArray(body.recordTypes) ? (body.recordTypes as unknown[]).map(String).filter(Boolean) : [];
+          if (!types.length) return json({ ok: true, records: {} });
+          if (types.length > 64) return json({ error: 'at most 64 recordTypes' }, 400);
+          const resp = await this.vaultRaw(grant).callTool('get_vault_records', { recordTypes: types });
+          const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; records?: Record<string, unknown>; error?: string };
+          if (!resp.ok || out.ok === false) return json({ error: out.error ?? `vault read failed (${resp.status})` }, resp.ok ? 400 : resp.status);
+          return json({ ok: true, records: out.records ?? {} });
+        }
+        if (op === 'steward.record.list') {
+          return json({ ok: true, records: (await this.vaultFor(grant).list('')).map((r: { resource: string; updatedAt: string }) => ({ record_type: r.resource, updated_at: r.updatedAt })) });
+        }
+        if (op === 'steward.record.put') {
+          if (!recordType) return json({ error: 'recordType required' }, 400);
+          if (!stewardWritableRecord(recordType)) return json({ error: `${recordType} is not a steward-managed record`, code: 'not_steward_writable' }, 400);
+          if (body.data === undefined) return json({ error: 'data required (null removes the record)' }, 400);
+          await audited('steward.record.put', recordType);
+          await this.vaultFor(grant).write({ owner: '', resource: recordType, data: body.data, classification: 'internal' } as never);
+          return json({ ok: true });
+        }
+        // Entitlement administration: the vault judges the organization's grant against `vault:entitlements.admin`.
+        const ENT: Record<string, VaultToolName> = {
+          'steward.entitlement.issue': 'issue_org_entitlement', 'steward.entitlement.revoke': 'revoke_org_entitlement',
+          'steward.entitlement.list': 'list_org_entitlements', 'steward.entitlement.group': 'manage_entitlement_group',
+        };
+        const tool = ENT[op];
+        if (!tool) return json({ error: `unknown op ${op}` }, 400);
+        const args = (body.args && typeof body.args === 'object' ? body.args : {}) as Record<string, unknown>;
+        if (tool !== 'list_org_entitlements') await audited(op, String(args.id ?? args.groupId ?? args.subject ?? args.subjectGroup ?? ''));
+        return toolJson(await this.vaultRaw(grant).callTool(tool, args));
       }
 
       // ── OrganizationMembership record (spec 324 W3) — STRICTLY self; the AUTHORITATIVE membership Situation
