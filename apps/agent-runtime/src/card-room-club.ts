@@ -118,7 +118,18 @@ export async function clubTurn(deps: ClubDeps, input: { caller: string; club: st
     const agent = typeof m.agent === 'string' && /^0x[0-9a-fA-F]{40}$/.test(m.agent) ? lc(m.agent) : null;
     // THE SUBJECT OF MEMBERSHIP IS THE GOVERNOR — one pointer read, remembered with the rest of the club's
     // reads, before the roster and the standing are asked for. A club with no pointer answers itself.
-    const { subject: holder, governor } = await remember(`club-governor:${club}`, () => governingSubjectOf(deps.readRecord, club as Address));
+    const pointed = await remember(`club-governor:${club}`, () => governingSubjectOf(deps.readRecord, club as Address));
+    // THE POINTER IS THE CLUB'S WORD; THE GOVERNOR MUST SAY IT TOO (audit P3c-4). A club's steward can write any address
+    // into its `workspace.governor`, so the roster is read from the governor only when the governor's own vault holds
+    // the workspace record naming this club (written by workspace-create, spec 424). Unconfirmed ⇒ no governor's roster.
+    const confirmed = pointed.governor
+      ? await remember(`club-governor-confirmed:${club}:${pointed.governor}`, async () => {
+          const rec = (await deps.readRecord(pointed.governor!, `workspace:${club}`).catch(() => null)) as { workspace?: unknown; governor?: unknown } | null;
+          return !!rec && lc(String(rec.workspace ?? '')) === club && lc(String(rec.governor ?? '')) === lc(pointed.governor!);
+        })
+      : true;
+    const holder = confirmed ? pointed.subject : (club as Address);
+    const governor = confirmed ? pointed.governor : null;
     // THE PERSON'S STANDING is derived beside the records, not after them — it depends on their tree and the
     // chain, not on anything read here. A positive answer is remembered a minute; `none` is asked again. The
     // memo is keyed by the club AND the holder: a club whose pointer moves must not answer from the old one.
