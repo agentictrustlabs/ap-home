@@ -314,7 +314,15 @@ export async function publicLibraryRead(deps: LibraryToolDeps, owner: string, to
   if (matches.length > 1) return { read: false, owner, which: matches.slice(0, 8).map(shelfView), refused: `${matches.length} public documents match — which one? ${matches.slice(0, 8).map(pathOf).join(' · ')}` };
   const entry = matches[0]!;
   const meta = shelfView(entry);
-  const rec = (await deps.readSubjectRecord(owner, `content.artifact.${entry.id}`).catch(() => null)) as LibraryEntry | null;
+  const rec = (await deps.readSubjectRecord(owner, `content.artifact.${entry.id}`).catch(() => null)) as (LibraryEntry & { commitment?: string }) | null;
+  // THE BODY SERVED IS THE ONE THE PUBLIC ENTRY NAMES (audit P3c-1). The catalog and the body are written apart, and a
+  // public reader takes no lock: a body whose version or commitment is not the public entry's (a re-save in flight, or
+  // one whose catalog update failed — possibly to private) is not served under this entry.
+  const recCommit = rec?.commitment ?? rec?.contentCommitment;
+  const entryCommit = entry.contentCommitment ?? entry.commitment;
+  if (rec && ((rec.version !== undefined && Number(rec.version) !== Number(entry.version ?? 1)) || (!!recCommit && !!entryCommit && recCommit !== entryCommit) || (!!entryCommit && !recCommit && rec.version !== undefined))) {
+    return { read: false, named: true, owner, file: meta, untrusted: true, note: 'the stored body is not the version the shelf lists', answer: `${pathOf(entry)} is being changed — try again in a moment.` };
+  }
   const body = rec?.bytesB64 ?? entry.bytesB64;
   if (!body) return { read: false, named: true, owner, file: meta, untrusted: true, note: entry.pointer ? `the document lives at ${entry.pointer}, outside this vault` : 'the record carries no body', answer: `${pathOf(entry)} is on the shelf but its body is not here.` };
   if (!isText(entry)) {
