@@ -19,7 +19,10 @@
 // pointed at someone else's agent.
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address, Hex } from '@agenticprimitives/types';
-import type { FnContext } from '../_lib/server-broker';
+import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
+import { mintAgentSession } from '@agenticprimitives/connect';
+import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
+import { DEMO_MARK } from '../_lib/demo-provenance';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { demoCustodianAddress } from '../_lib/demo-custody';
 import { demoPersonaFor, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
@@ -55,7 +58,8 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
     // The seed's `custodies` list is a CACHE of what this person held when they were seeded — an org
     // they created since (a new hotspot) can't be in it. The chain is the authority: ask the account
     // whether this demo custodian is one of its custodians. Fail-closed on a read error.
-    let owns = target === persona.sa.toLowerCase() || (persona.custodies ?? []).some((o) => o.sa.toLowerCase() === target);
+    // The roster's `custodies` is a display hint, never the answer (spec 448 §D): only the chain is.
+    let owns = target === persona.sa.toLowerCase();
     if (!owns) {
       try {
         const accounts = new AgentAccountClient({
@@ -76,6 +80,15 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   const deliverySa = serviceSa(DELIVERY_SERVICE_SA ?? env.DELIVERY_SERVICE_SA);
   const base = a2aBase(env);
   const sign = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(persona, digest);
+  // The grant store requires the Home session of the account it is for (spec 448 §0). There is no person here — the
+  // shared secret is the caller — so the Home mints the same short, demo-MARKED session demo-signin would give this
+  // persona for `principal` (whose custody by the persona's key was just read on chain).
+  const { signer } = await getServer(env);
+  const session = await mintAgentSession({
+    sub: toCanonicalAgentId(CHAIN_ID, principal),
+    principal: { kind: 'siwe-eoa', id: demoCustodianAddress(persona), assurance: 'onchain-confirmed', role: 'custody-grade', madeBy: DEMO_MARK } as never,
+    assurance: 'onchain-confirmed', aud: env.DEMO_SSO_AUD ?? 'demo-sso', iss: resolveOrigin(request, env), ttlSeconds: 300,
+  }, signer);
 
   // Presence check first: /status is an open read, and re-issuing is only worth a signature when the
   // plane is missing or the caller forces a scope refresh.
@@ -104,7 +117,7 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
       const r = await fetch(`${base}/interactions/${principal.toLowerCase()}/grant`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ delegation: toWire(delegation), ...(sessionLeaf ? { sessionLeaf } : {}) }),
+        body: JSON.stringify({ delegation: toWire(delegation), ...(sessionLeaf ? { sessionLeaf } : {}), session }),
       });
       const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       out.interactions = r.ok && j.ok ? 'granted' : `failed: ${String(j.error ?? r.status)}`;
@@ -121,7 +134,7 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
       const r = await fetch(`${base}/interactions/${principal.toLowerCase()}/grant.delivery.put`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ delegation: toWire(delegation) }),
+        body: JSON.stringify({ delegation: toWire(delegation), session }),
       });
       const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       out.delivery = r.ok && j.ok ? 'granted' : `failed: ${String(j.error ?? r.status)}`;
