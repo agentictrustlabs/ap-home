@@ -23,7 +23,8 @@ const ALICE = '0x1111111111111111111111111111111111111111' as Address;
 const TREAS = '0x2222222222222222222222222222222222222222' as Address;
 const PAYEE = '0x3333333333333333333333333333333333333333' as Address;
 const KEY = '0x4444444444444444444444444444444444444444' as Address;
-const USDC = '0x5555555555555555555555555555555555555555' as Address;
+// The estate's payment coin, so the words read its decimals and symbol from the coin record (audit P6-4).
+const USDC = '0xdaE09066A2cc32f6203605619137dcF01A9B49Ae' as Address;
 
 describe('act-as-me set', () => {
   it('lists only acts: a read (informational) and an instruction are never offered', () => {

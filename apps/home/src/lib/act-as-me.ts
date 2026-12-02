@@ -15,6 +15,8 @@ import type { AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-cla
 import type { Address, Hex } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS } from './chain';
 import { APPROVED_HASH_SENTINEL } from './delegation';
+import { formatUnits, parseUnits } from 'viem';
+import { COINS, type Coin } from './coins';
 
 export const ACT_TEMPLATE = 'act-as-me' as const;
 export const ACT_VALIDITY_SECONDS = 60 * 60 * 24 * 30;
@@ -87,12 +89,30 @@ export async function signActAsMeSet(set: ReturnType<typeof buildActAsMeSet>, si
   return set.standing.map((s) => signedStandingWire(s, APPROVED_HASH_SENTINEL));
 }
 
-/** Plain words for a wire's bounds, for the consent and the Connected pane. */
-export function actWireWords(s: { capability: string; requirement: { limits?: Record<string, unknown> } }, decimals = 6, symbol = 'USDC'): string {
-  const lim = s.requirement.limits as { payee?: string; maxAmount?: string } | undefined;
+/** The coin record for an asset this Home knows (address, symbol, decimals), or null. */
+export function coinFor(asset: string | undefined): Coin | null {
+  const a = (asset ?? '').toLowerCase();
+  return COINS.find((c) => c.address.toLowerCase() === a) ?? null;
+}
+
+/** A cap typed in whole units ("5", "2.5") as atomic units of `coin`, exactly (string arithmetic, never a float), or
+ *  null when it is not a positive amount the coin can express (audit 2026-12-02 P6-4). */
+export function capUnits(text: string, coin: Pick<Coin, 'decimals'>): bigint | null {
+  const t = text.trim();
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(t);
+  if (!m || (m[2]?.length ?? 0) > coin.decimals) return null;
+  const v = parseUnits(t, coin.decimals);
+  return v > 0n ? v : null;
+}
+
+/** Plain words for a wire's bounds, for the consent and the Connected pane — in the decimals and symbol of the asset
+ *  the wire names, read from this Home's coin record (never an assumed 6 / USDC). */
+export function actWireWords(s: { capability: string; requirement: { limits?: Record<string, unknown> } }): string {
+  const lim = s.requirement.limits as { payee?: string; maxAmount?: string; asset?: string } | undefined;
   if (s.capability === PAYMENT_CAPABILITY && lim?.maxAmount) {
-    const n = Number(BigInt(lim.maxAmount)) / 10 ** decimals;
-    return `pay ${lim.payee ? `${lim.payee.slice(0, 6)}…${lim.payee.slice(-4)}` : 'the named payee'} up to ${n} ${symbol} per payment`;
+    const coin = coinFor(lim.asset);
+    const amount = coin ? `${formatUnits(BigInt(lim.maxAmount), coin.decimals)} ${coin.symbol}` : `${lim.maxAmount} atomic units of ${lim.asset ?? 'an unknown asset'}`;
+    return `pay ${lim.payee ? `${lim.payee.slice(0, 6)}…${lim.payee.slice(-4)}` : 'the named payee'} up to ${amount} per payment`;
   }
   return s.capability;
 }

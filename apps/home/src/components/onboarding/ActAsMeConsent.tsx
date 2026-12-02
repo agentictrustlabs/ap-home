@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import type { AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
-import { actCapabilitiesOf, PAYMENT_CAPABILITY, type ActChoice } from '../../lib/act-as-me';
+import { actCapabilitiesOf, capUnits, coinFor, PAYMENT_CAPABILITY, type ActChoice } from '../../lib/act-as-me';
 import { CONTRACTS } from '../../lib/chain';
 import { listManagedAgents } from '../../connect-client';
 import { Loading } from '../shared/Loading';
@@ -57,11 +57,14 @@ export function ActAsMeConsent({ token, agent, onChange }: { token: string; agen
     let problem: string | null = null;
     for (const id of checked) {
       if (id === PAYMENT_CAPABILITY) {
-        const n = Number(cap);
+        // The cap in the asset's own decimals, from the coin record, by exact string arithmetic (audit P6-4).
+        const coin = coinFor(CONTRACTS.mockUsdc);
+        const units = coin ? capUnits(cap, coin) : null;
         if (!treasury) problem = 'choose the treasury the payments come from';
         else if (!payeeAgent) problem = 'name the one payee (an address, or a registry name)';
-        else if (!Number.isFinite(n) || n <= 0) problem = 'set a cap above zero';
-        else out.push({ capability: id, payment: { treasury: treasury as Address, payee: payeeAgent, asset: CONTRACTS.mockUsdc as Address, maxAmount: BigInt(Math.round(n * 1_000_000)) } });
+        else if (!coin) problem = 'this Home does not know the payment coin’s decimals';
+        else if (units === null) problem = `set a cap above zero, with at most ${coin.decimals} decimal places`;
+        else out.push({ capability: id, payment: { treasury: treasury as Address, payee: payeeAgent, asset: coin.address as Address, maxAmount: units } });
       } else out.push({ capability: id });
     }
     return { choices: out, problem };
