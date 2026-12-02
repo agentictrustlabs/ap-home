@@ -4403,10 +4403,11 @@ export async function resolveStepArgs(
         lookups.onResolved?.({ arg: key, raw, agent: room, hint: 'the agent you are asking', via: 'context' });
         continue;
       }
-      // THE ACTING PARTY SHE NAMED, when it is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE):
-      // exact name → address → membership in what she holds. A public name she holds nothing behind stays a question.
-      if (key === where.authorityArg && where.subject) {
-        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? ((where.capabilityId ?? where.toolId) === PRIMARY_ACCEPT_CAPABILITY ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
+      // A PARTY SHE NAMED that is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE): exact name →
+      // address → membership in what she holds. The acting party ("pay from alice-dues-fund.treasury") and the treasury a
+      // primary mark is about alike. A public name she holds nothing behind stays a question.
+      if (where.subject) {
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? (key === 'treasury' ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
         if (held) {
           out[key] = held.agent;
           lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
@@ -4656,10 +4657,11 @@ export async function resolveStepArgs(
         lookups.onResolved?.({ arg: key, raw, agent: room, hint: 'the agent you are asking', via: 'context' });
         continue;
       }
-      // THE ACTING PARTY SHE NAMED, when it is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE):
-      // exact name → address → membership in what she holds. A public name she holds nothing behind stays a question.
-      if (key === where.authorityArg && where.subject) {
-        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? ((where.capabilityId ?? where.toolId) === PRIMARY_ACCEPT_CAPABILITY ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
+      // A PARTY SHE NAMED that is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE): exact name →
+      // address → membership in what she holds. The acting party ("pay from alice-dues-fund.treasury") and the treasury a
+      // primary mark is about alike. A public name she holds nothing behind stays a question.
+      if (where.subject) {
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? (key === 'treasury' ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
         if (held) {
           out[key] = held.agent;
           lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });

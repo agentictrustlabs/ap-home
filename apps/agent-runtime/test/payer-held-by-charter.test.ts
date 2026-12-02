@@ -144,3 +144,19 @@ describe('the payer she NAMED', () => {
     expect((e as { request: { prompt: string } }).request.prompt).toContain('nothing you hold links you to it');
   });
 });
+
+describe('the treasury a primary mark is about, named in full', () => {
+  const declareWhere = { stepRef: 's0', toolId: 'treasury.primary.declare', capabilityId: 'treasury.primary.declare', authorityArg: 'holder', subject: ALICE, required: ['treasury'] };
+  it('binds to her own chartered treasury without a question (live 2026-12-02: "is a public name, and nothing you hold links you to it")', async () => {
+    const out = await resolveStepArgs({ treasury: 'alice-dues-fund.treasury', role: 'payer', holder: ALICE }, env, lookups({ vaultRows: READ_EMPTY }), declareWhere);
+    expect(out.treasury).toBe(DUES_FUND);
+  });
+  it('the treasury’s half (no ontology row for it) binds the same way', async () => {
+    const out = await resolveStepArgs({ treasury: 'alice-dues-fund.treasury', role: 'payer' }, env, lookups({ vaultRows: READ_EMPTY }), { ...declareWhere, toolId: 'treasury.primary.accept', capabilityId: 'treasury.primary.accept', authorityArg: 'treasury' });
+    expect(out.treasury).toBe(DUES_FUND);
+  });
+  it('NEGATIVE TWIN: a treasury she does not hold, named, stays a question', async () => {
+    const e = await resolveStepArgs({ treasury: 'imbnet-dues.treasury', role: 'payer', holder: ALICE }, env, lookups({ vaultRows: READ_EMPTY }), declareWhere).catch((x) => x);
+    expect(isInputRequired(e)).toBe(true);
+  });
+});
