@@ -35,9 +35,9 @@ beforeEach(() => {
 });
 afterEach(() => { restore(); delete process.env.CSRF_SECRET; });
 
-async function session(sub: string) {
+async function session(sub: string, role: 'custody-grade' | 'login-grade' = 'custody-grade') {
   const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
-  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: ALICE_PASSKEY, assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: ALICE_PASSKEY, assurance: 'onchain-confirmed', role } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }
@@ -123,5 +123,16 @@ describe('relayed custody changes and direct deploys are for the account whose s
   it('direct-deploy refuses a session that is none of the new account\'s custodians', async () => {
     const r = await post('/session/direct-deploy', { custodians: [VICTIM], salt: '1', session: await session(ALICE) });
     expect(r.status).toBe(403);
+  });
+});
+
+describe('the Home asks the one predicate (REVIEW2 HOME-integration B3)', () => {
+  const ask = async (account: string, role?: 'custody-grade' | 'login-grade') => (await (await post('/session/may-act-for', { session: await session(ALICE, role), account })).json()) as { ok: boolean; may?: boolean; by?: string };
+  it('/session/may-act-for answers mayActFor for the asking session, at custody grade only', async () => {
+    expect(await ask(ALICE)).toMatchObject({ ok: true, may: true, by: 'self' });
+    expect(await ask(TREASURY)).toMatchObject({ ok: true, may: true, by: 'custody' });
+    expect(await ask(VICTIM)).toMatchObject({ ok: true, may: false });
+    expect(await ask(ALICE, 'login-grade')).toMatchObject({ ok: true, may: false });
+    expect((await post('/session/may-act-for', { session: 'forged', account: ALICE })).status).toBe(401);
   });
 });

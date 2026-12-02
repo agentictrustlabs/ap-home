@@ -40,6 +40,7 @@ const ALLOWLIST = {
   'link-failed': { class: 'ephemeral', why: 'link-attempt failure marker' },
   'rag-nonce': { class: 'ephemeral', why: 'related-agents signed-write one-shot nonce' },
   'fedcm-grant-nonce': { class: 'ephemeral', why: 'FedCM grant nonce' },
+  'resolution-grant': { class: 'ephemeral', why: 'which agent ISSUED a private-resolution grant this Home forwarded (spec 338 W6-b; REVIEW2 HOME-integration B3): `{issuer}` only, keyed by sha256(grantId) so the capability is never stored; TTL = the grant\'s expiry + 1 day. Read only to decide whose session may revoke it. A lost entry refuses a revoke at this Home (the grant still expires on its own); it grants nothing.' },
   'wsinvite': { class: 'ephemeral', why: 'P4 workspace-member invite stash: custodian-signed grant in transit between the invite and join ceremonies; single-use (deleted on claim), 7-day TTL; carries no authority of its own' },
   // ── Rebuildable caches / projections (canonical home is the vault/DO/KB/chain) ──
   // HOME-PORT-2 (2026-07-12): this table classifies by PREFIX NAME; a 'cache' rationale is a REVIEWER

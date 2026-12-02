@@ -9,12 +9,19 @@
 // ON-CHAIN before storing. If the Home signed on the user's behalf, the whole "the principal
 // authorized this" claim would collapse into "the Home said so".
 //
-// So: the Home is a courier for the operator token. Every authority decision happens elsewhere —
-// signature at the Worker, on-chain; delegation at the origin (ADR-0056).
+// So: the Home is a courier for the operator token. The authority over a grant or publication is its signature,
+// verified at the Worker on chain; delegation at the origin (ADR-0056). What the Home decides is WHOSE session may
+// spend the operator token on which agent's behalf (spec 448 rule 1, REVIEW2 HOME-integration B3): a publish or an
+// issue only for an agent the session may act for (`mayActFor`, at custody grade), and a revoke only for a grant whose
+// ISSUER the session may act for — the issuer read from this Home's own record of the grant it forwarded, keyed by the
+// grant id's digest, never from the request. The resolver's revoke checks only the operator token, so without this any
+// signed-in person could withdraw anyone's grant by id.
 
 import { importJwks } from '@agenticprimitives/connect';
+import type { Address } from 'viem';
 import { verifySession } from '../_lib/home-session';
-import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
+import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
+import { sessionMayActFor } from '../_lib/session-custody';
 
 interface ResolutionEnv {
   /** Live Worker origins. Absent ⇒ the feature reports itself unconfigured rather than half-working. */
@@ -68,13 +75,15 @@ async function forward(
  * Handle one resolution action on behalf of an authenticated Home session.
  *
  * The session proves WHO is driving the Home UI. It does NOT authorize the publication or grant —
- * their own signatures do, verified on-chain by the Workers. Requiring a session here is an
- * anti-abuse measure on the operator token, not an authority check.
+ * their own signatures do, verified on-chain by the Workers. What the session decides is whose operator-token spend
+ * this is: only for an agent it may act for (see the header).
  */
 export async function handleResolution(
   ctx: FnContext,
   token: string | undefined,
   payload: ResolutionAction,
+  /** Test seam: the predicate (default: the runtime's `mayActFor` through `sessionMayActFor`). */
+  deps: { mayActFor?: (account: Address) => Promise<boolean> } = {},
 ): Promise<{ status: number; body: unknown }> {
   const env = ctx.env as FnContext['env'] & ResolutionEnv;
   const cfg = resolutionConfig(env);
@@ -98,7 +107,8 @@ export async function handleResolution(
     );
   }
 
-  // Everything below spends an operator token — require a live Home session.
+  // Everything below spends an operator token — require a live Home session, and one that may act for the agent the
+  // action is about.
   if (!token) return { status: 401, body: { ok: false, error: 'unauthorized' } };
   try {
     const { jwks } = await getServer(env);
@@ -112,6 +122,9 @@ export async function handleResolution(
   } catch {
     return { status: 401, body: { ok: false, error: 'unauthorized' } };
   }
+  const origin = resolveOrigin(ctx.request, env);
+  const mayAct = deps.mayActFor ?? ((account: Address) => sessionMayActFor(env as never, token, origin, account));
+  const notYours = (what: string) => ({ status: 403, body: { ok: false, error: 'not_yours', detail: `${what} This session may act only for its own agent, one its credential custodies on chain, or one it stewards — signed in with a custody credential.` } });
 
   const json = (t: string, b: unknown): RequestInit => ({
     method: 'POST',
@@ -120,28 +133,64 @@ export async function handleResolution(
   });
 
   switch (payload.action) {
-    case 'publish':
+    case 'publish': {
       // Already signed by the principal. The Worker re-verifies on-chain before storing.
+      const agent = addressOf((payload.publication as { agentId?: unknown } | null)?.agentId);
+      if (!agent) return { status: 400, body: { ok: false, error: 'malformed', detail: 'publication.agentId (CAIP-10) is required' } };
+      if (!(await mayAct(agent))) return notYours('A publication is posted only for an agent you act for.');
       return forward(`${cfg.publicationsUrl}/v1/publications`, json(cfg.publishToken, payload.publication));
+    }
 
-    case 'issue':
+    case 'issue': {
       // Already signed by the ISSUER over `grantBody()`. The Worker verifies that signature on-chain,
       // and — when the grant's signed `authorityRef` commits to one — re-hashes the delegation and
       // checks its caveats, revocation and signature too. The operator token only gates the write.
-      return forward(
+      const grant = (payload.grant ?? null) as { issuer?: unknown; grantId?: unknown; constraints?: { expiresAt?: unknown } } | null;
+      const issuer = addressOf(grant?.issuer);
+      const grantId = typeof grant?.grantId === 'string' ? grant.grantId : '';
+      if (!issuer || !grantId) return { status: 400, body: { ok: false, error: 'malformed', detail: 'grant.issuer (CAIP-10) and grant.grantId are required' } };
+      if (!(await mayAct(issuer))) return notYours('A grant is issued only by an agent you act for.');
+      const out = await forward(
         `${cfg.resolverUrl}/v1/private/grants`,
         json(cfg.issueToken, { grant: payload.grant, delegation: payload.delegation }),
       );
+      // The resolver verified the issuer's signature before accepting, so the issuer recorded here is the signer's.
+      if (out.status >= 200 && out.status < 300 && (out.body as { ok?: unknown } | null)?.ok !== false) {
+        const expires = Date.parse(String(grant?.constraints?.expiresAt ?? ''));
+        const ttl = Math.max(60, Math.ceil(((Number.isFinite(expires) ? expires : Date.now() + 30 * 86_400_000) - Date.now()) / 1000) + 86_400);
+        await env.AUTH_CODES.put(`resolution-grant:${await grantIdDigest(grantId)}`, JSON.stringify({ issuer }), { expirationTtl: ttl });
+      }
+      return out;
+    }
 
-    case 'revoke':
+    case 'revoke': {
+      if (typeof payload.grantId !== 'string' || !payload.grantId) return { status: 400, body: { ok: false, error: 'malformed' } };
+      // WHOSE grant this is comes from the record this Home kept when it forwarded the issue — never the request.
+      const raw = await env.AUTH_CODES.get(`resolution-grant:${await grantIdDigest(payload.grantId)}`);
+      const issuer = raw ? addressOf((JSON.parse(raw) as { issuer?: unknown }).issuer) : null;
+      if (!issuer) return { status: 404, body: { ok: false, error: 'unknown_grant', detail: 'This Home has no record of issuing that grant, so it cannot say whose it is and will not revoke it.' } };
+      if (!(await mayAct(issuer))) return notYours('A grant is revoked only by an agent that may act for its issuer.');
       return forward(
         `${cfg.resolverUrl}/v1/private/grants/revoke`,
         json(cfg.issueToken, { grantId: payload.grantId }),
       );
+    }
 
     default:
       return { status: 400, body: { ok: false, error: 'malformed' } };
   }
+}
+
+/** The address a CAIP-10 id (`eip155:<chain>:0x…`) or a bare address names; null otherwise. */
+function addressOf(v: unknown): Address | null {
+  const m = String(v ?? '').match(/(?:^|:)(0x[0-9a-fA-F]{40})$/);
+  return m ? (m[1]!.toLowerCase() as Address) : null;
+}
+
+/** The key this Home keeps a grant's issuer under: sha256 of the id, so the record never holds the capability itself. */
+async function grantIdDigest(grantId: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(grantId));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 // ─── Route adapters (mirrors the other connect routes) ──────────────────────

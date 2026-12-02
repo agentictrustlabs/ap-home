@@ -7966,6 +7966,26 @@ async function sessionStandsFor(env: Env, who: { sa: string; principal: { kind: 
   return (await mayActFor(mayActForDeps(env), await actorOfSession(env, who, token), account).catch(() => ({ ok: false }))).ok;
 }
 type SponsorRefusal = { status: 401 | 403 | 503 | 400; error: string };
+/**
+ * POST /session/may-act-for  { session, account } → { ok, may, by?, because }
+ *
+ * THE ONE PREDICATE, asked by the Home's own server routes (`apps/home/server/_lib/session-custody.ts`
+ * `sessionMayActFor`): may the person behind this verified Home session act for `account` — the account itself, a
+ * credential that custodies it on chain, or a verified steward (`mayActFor`, stands-for.ts). Only a CUSTODY-GRADE
+ * session is asked at all; a login-grade one answers `may: false`. It answers about the asking session only, so it
+ * discloses nothing the session could not already learn by trying the act.
+ */
+app.post('/session/may-act-for', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { session?: string; account?: string } | null;
+  const account = String(body?.account ?? '').toLowerCase();
+  if (!body?.session || !/^0x[0-9a-f]{40}$/.test(account)) return c.json({ ok: false, error: 'session and account (address) are required' }, 400);
+  const who = await verifyHomeSession(body.session, c.env);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  if (who.principal?.role !== 'custody-grade') return c.json({ ok: true, may: false, because: 'a login-grade session acts for no account; sign in with a custody credential' });
+  const r = await mayActFor(mayActForDeps(c.env), await actorOfSession(c.env, who, body.session), account).catch((e: unknown) => ({ ok: false as const, because: e instanceof Error ? e.message : String(e) }));
+  return c.json(r.ok ? { ok: true, may: true, by: r.by, because: r.because } : { ok: true, may: false, because: r.because });
+});
+
 async function sponsoredSessionRefusal(env: Env, session: unknown, account: string | ((who: { sa: string; principal: { kind: string; id: string; role?: string } }, token: string) => Promise<boolean>)): Promise<SponsorRefusal | null> {
   if (typeof session !== 'string' || !session) return { status: 401, error: 'a Home session is required: a sponsored or relayed call is made for the account whose session asks' };
   const who = await verifyHomeSession(session, env);

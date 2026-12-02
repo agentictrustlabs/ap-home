@@ -77,3 +77,35 @@ export async function sessionCustodies(
   if (!cred) return false;
   return (deps.custodies ?? credentialCustodies)(env, account, cred);
 }
+
+/**
+ * MAY THIS SESSION ACT FOR `account`? — the runtime's one predicate (`mayActFor`, `apps/agent-runtime/src/stands-for.ts`:
+ * the account itself, a credential that custodies it on chain, or a verified steward), asked of the runtime at
+ * `/session/may-act-for` rather than re-implemented here, because stewardship is read from the person's own records
+ * through her agent. CUSTODY GRADE ONLY: a login-grade session is answered "no" by the runtime. Anything but an explicit
+ * yes — unconfigured, unreachable, refused — is "no" (spec 448 rule 1; ADR-0013).
+ */
+export async function sessionMayActFor(
+  env: SessionCustodyEnv,
+  token: string,
+  origin: string,
+  account: Address,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const a2a = env.A2A_CUSTODY_URL?.trim().replace(/\/$/, '');
+  if (!a2a || !token || !/^0x[0-9a-fA-F]{40}$/.test(account)) return false;
+  try {
+    const csrfRes = await fetchFn(`${a2a}/auth/csrf`, { headers: { origin } });
+    const csrf = (await csrfRes.json().catch(() => ({}))) as { token?: string };
+    if (!csrf.token) return false;
+    const r = await fetchFn(`${a2a}/session/may-act-for`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin, 'x-csrf-token': csrf.token, cookie: (csrfRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '' },
+      body: JSON.stringify({ session: token, account: account.toLowerCase() }),
+    });
+    const b = (await r.json().catch(() => ({}))) as { ok?: boolean; may?: boolean };
+    return r.ok && b.ok === true && b.may === true;
+  } catch {
+    return false;
+  }
+}
