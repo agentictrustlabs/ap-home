@@ -909,7 +909,7 @@ function deployFailureDetail(inner: InnerOpResult & { notDeployed?: boolean; mat
   return 'inner userOp reverted';
 }
 
-function detectInnerOpFailure(
+export function detectInnerOpFailure(
   receipt: {
     logs?: ReadonlyArray<{ address?: string; topics?: ReadonlyArray<string>; data?: string }>;
   },
@@ -4535,6 +4535,9 @@ app.post('/harness/authorize', async (c) => {
     const receipt = (sent.receipt ?? { transactionHash: '0x' }) as { transactionHash: Hex };
     const inner = sent.inner as ReturnType<typeof detectInnerOpFailure>;
     if (sent.ran === 'not-run') return c.json({ ok: false, error: `your approval did not reach the chain (sent ${sent.attempts} times${sent.error ? `; ${sent.error.slice(0, 160)}` : `; tx ${receipt.transactionHash}`}) — nothing was approved, so try again` }, 503);
+    // Another op of this account spent the nonce first (chain-settle.ts): this approval ran nowhere, and the same signed op
+    // can never run — sign again.
+    if (sent.ran === 'superseded') return c.json({ ok: false, error: `your approval did not run: another operation of your account used the same nonce first (tx ${receipt.transactionHash} reverted) — nothing was approved, so sign again` }, 409);
     if (sent.ran === 'elsewhere') return c.json({ ok: true, txHash: receipt.transactionHash, ranElsewhere: true });
     /**
      * A RECEIPT WITH NOBODY'S EVENT IN IT IS NOT A REVERT (2026-09-17). A shared bundler batches, and the
@@ -7450,7 +7453,11 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
         opNonce,
       });
       const receipt = (sent.receipt ?? { transactionHash: '0x' }) as { transactionHash: Hex };
-      if (sent.ran === 'elsewhere') return { txHash: receipt.transactionHash as Hex };
+      // NEVER a success without our op in a receipt (chain-settle.ts). This account is shared by every run, so a moved
+      // nonce is another run's op as often as ours: `superseded` ran nothing of ours; `elsewhere` (a send we never saw
+      // answer) may have — the step fails as UNCERTAIN, naming what to check, rather than reporting done.
+      if (sent.ran === 'superseded') throw new Error(`the redemption did not run: another operation of this agent used the same nonce (${opNonce}) first, and tx ${receipt.transactionHash} reverted — nothing changed; ask again`);
+      if (sent.ran === 'elsewhere') throw new Error(`effect uncertain: the redemption's send got no receipt${sent.error ? ` (${sent.error.slice(0, 120)})` : ''} and this agent's nonce has since moved — it may or may not have run; check the account before asking again`);
       if (sent.ran === 'not-run') throw new Error(`the redemption did not reach the chain (sent ${sent.attempts} times${sent.error ? `; ${sent.error.slice(0, 160)}` : `; tx ${receipt.transactionHash}`}) — nothing changed`);
       const inner = sent.inner as ReturnType<typeof detectInnerOpFailure>;
       // An inner revert is a FAILED step, thrown so the loop records it — never a silent success with a tx hash.

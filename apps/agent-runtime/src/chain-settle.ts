@@ -31,8 +31,17 @@ export async function verifyAllowingSettle(
  * handleOps send can be replaced by another path's transaction with the same nonce; the receipt handed back then holds
  * no UserOperationEvent of ours — and the approval it carried never ran (the next ask read "delegation signature did
  * not verify", and kept reading it: waiting does not land an op that was dropped). The account's own nonce says which:
- * unmoved ⇒ it did not run, and the same signed op (still valid — its nonce is the account's) is sent again; moved ⇒
- * it ran in some other transaction, and that is success.
+ * unmoved ⇒ it did not run, and the same signed op (still valid — its nonce is the account's) is sent again.
+ *
+ * MOVED IS NOT "IT RAN" (found live, 2026-12-02, tx 0x69b3c260…). The harness's service SA is ONE account shared by every
+ * run on the estate, and every op it builds reads the same nonce key — three concurrent runs built three DIFFERENT ops at
+ * nonce 2471; one landed (0x3b9f2c25…), the other two bundles reverted `FailedOp(0, "AA25 invalid account nonce")` (status
+ * 0, no logs). The nonce had moved, so this read "it ran elsewhere", and `treasury.fund` reported `done` with the failed
+ * transaction's hash. A moved nonce says SOME op of the account ran, never that ours did. Ours can only have run in a
+ * send whose receipt we never saw (it threw, or timed out); when every send came back with a receipt and none carries our
+ * op, our op ran nowhere — `superseded`: the nonce was spent by another op, nothing of ours changed, and the same signed op
+ * can never be sent again (its nonce is gone). `elsewhere` is kept ONLY for the receipt-less case, and it is a possibility,
+ * not a proof — a caller that moves value says the outcome is uncertain rather than done.
  */
 /** Three sends of this fit inside the Home proxy's 120 s with room for the reads around them. */
 export const SEND_TIMEOUT_MS = 25_000;
@@ -47,8 +56,10 @@ export async function submitUntilRun<R>(input: {
   /** How long one send may wait for its receipt. A replaced transaction is never mined, and the receipt wait would sit
    *  out its own default (3 minutes, seen live) — past the Home proxy's 2 minutes, a 502 to the person. */
   sendTimeoutMs?: number;
-}): Promise<{ receipt: R | null; inner: Judged; ran: 'here' | 'elsewhere' | 'not-run'; attempts: number; error?: string }> {
+}): Promise<{ receipt: R | null; inner: Judged; ran: 'here' | 'elsewhere' | 'superseded' | 'not-run'; attempts: number; error?: string }> {
   const tries = input.tries ?? 3;
+  /** Sends whose outcome we never saw (no receipt): the only place our op could have run unseen. */
+  let unseen = 0;
   // A send that THROWS (the shared relayer's nonce taken under it: "nonce too low", a replaced transaction) is the
   // same unknown as a receipt without our op — the nonce decides — never a bare 500 to the person.
   let error: string | undefined;
@@ -61,7 +72,7 @@ export async function submitUntilRun<R>(input: {
       // Over the fee ceiling (userop-fee-cap.ts): refused before anything was sent, and the same op would be refused
       // again, so it is a final answer for the caller, never an unknown to resend.
       if (e instanceof UserOpFeeCapError) throw e;
-      error = e instanceof Error ? e.message : String(e); return { receipt: null, inner: { ok: false, matched: false } };
+      error = e instanceof Error ? e.message : String(e); unseen++; return { receipt: null, inner: { ok: false, matched: false } };
     }
     finally { clearTimeout(timer); }
   };
@@ -69,7 +80,7 @@ export async function submitUntilRun<R>(input: {
   for (let attempt = 1; ; attempt++) {
     if (inner.ok || inner.matched !== false) return { receipt, inner, ran: 'here', attempts: attempt };
     const now = await input.nonceNow().catch(() => null);
-    if (now !== null && now > input.opNonce) return { receipt, inner, ran: 'elsewhere', attempts: attempt };
+    if (now !== null && now > input.opNonce) return { receipt, inner, ran: unseen > 0 ? 'elsewhere' : 'superseded', attempts: attempt, ...(error ? { error } : {}) };
     if (attempt >= tries) return { receipt, inner, ran: 'not-run', attempts: attempt, ...(error ? { error } : {}) };
     ({ receipt, inner } = await send());
   }

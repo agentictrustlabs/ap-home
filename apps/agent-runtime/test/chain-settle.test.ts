@@ -41,10 +41,11 @@ describe('a userOp that is not in its receipt', () => {
     const out = await submitUntilRun({ submit: async () => ++sends, judge: (n) => (n < 2 ? NOT_IN_IT : OURS), nonceNow: async () => 7n, opNonce: 7n });
     expect(out.ran).toBe('here'); expect(sends).toBe(2);
   });
-  it('ran in another transaction (the nonce moved): success, not sent twice', async () => {
+  it('the nonce moved but every send came back without our op: SUPERSEDED — another op spent it, ours ran nowhere', async () => {
+    // Was 'elsewhere' (success). A moved nonce says some op of the account ran, not that ours did (2026-12-02, AA25).
     let sends = 0;
     const out = await submitUntilRun({ submit: async () => ++sends, judge: () => NOT_IN_IT, nonceNow: async () => 8n, opNonce: 7n });
-    expect(out.ran).toBe('elsewhere'); expect(sends).toBe(1);
+    expect(out.ran).toBe('superseded'); expect(sends).toBe(1);
   });
   it('never runs: said so after a bounded number of sends — never reported as done', async () => {
     let sends = 0;
