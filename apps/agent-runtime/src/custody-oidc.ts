@@ -219,8 +219,10 @@ export async function demoSessionHolds(sa: Address, principal: { kind: string; i
  * sessions (`principal.madeBy`) issued demo sessions WITHOUT the mark, valid up to `HOME_SESSION_TTL` (12 h), and an
  * unmarked session is not judged by `demoSessionHolds`. With `SESSION_PROVENANCE_CUTOVER` set to the Home's deploy
  * instant (unix seconds or an ISO date), a session carrying NO provenance claim and issued before it must sign in again.
- * Unset: no cut-over (the deploy checklist sets it, or rotates the Home's session-signing key instead). A value that does
- * not parse refuses every unmarked session rather than none (fail closed).
+ * Unset: no cut-over. It is declared per estate (`runtimeSettings` in the estate declaration, written into the runtime's
+ * vars by `deriveVars`); it covers the runtime's routes only, so the deploy also rotates the Home's session-signing key,
+ * which is what ends the Home's own sessions and old relying-app id_tokens. A value that does not parse refuses every
+ * unmarked session rather than none (fail closed).
  */
 export function predatesProvenance(madeBy: unknown, iat: number | undefined, cutover: string | undefined): boolean {
   const c = (cutover ?? '').trim();

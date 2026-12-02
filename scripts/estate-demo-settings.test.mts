@@ -1,7 +1,10 @@
 // Spec 448 §D — the demo settings are part of the estate declaration. Run: pnpm exec tsx --test scripts/estate-demo-settings.test.mts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEMO_SETTINGS, demoSettingFindings, deployedHomeSettingFindings, deriveHomeVars, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
+import { DEMO_SETTINGS, demoSettingFindings, deployedHomeSettingFindings, deriveHomeVars, deriveVars, readDeclarations, runtimeSettingFindings, setWranglerVar, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildDeclaration } from './estate-oneclick/declaration.mts';
 
 const base: EstateDeclaration = { id: 'x', homeHost: 'www.x.test', zone: 'x.test', town: 'faithchain' };
@@ -50,4 +53,34 @@ test('a deployed Home is compared with the declaration, and each drift names the
   const silent = deployedHomeSettingFindings(d, undefined, 'https://h');
   assert.equal(silent.length, 1);
   assert.match(silent[0].detail, /reports no demo settings/);
+});
+
+test('the session cut-over is part of the declaration: deriveVars writes it into the runtime\'s vars (REVIEW2 HOME-integration B2)', () => {
+  const d = buildDeclaration({ name: 'Grace Chapel', requestedBy: `0x${'a'.repeat(40)}`, workersSubdomain: 'acct' }) as unknown as EstateDeclaration;
+  const at = d.runtimeSettings?.SESSION_PROVENANCE_CUTOVER ?? '';
+  assert.match(at, /^\d{10}$/);
+  assert.deepEqual(runtimeSettingFindings(d), []);
+  assert.equal(deriveVars(d).SESSION_PROVENANCE_CUTOVER, at);
+  // Undeclared: nothing derived (an existing estate until estate-session-cutover.mts declares it).
+  assert.equal(deriveVars(base).SESSION_PROVENANCE_CUTOVER, undefined);
+});
+
+test('a cut-over the runtime would not parse as unix seconds is a finding — it would sign every person out (REVIEW2 HOME-integration B2)', () => {
+  for (const v of ['2026-12-02T10:00:00Z', ' 1764669600', 'soon', '']) {
+    assert.equal(runtimeSettingFindings({ ...base, runtimeSettings: { SESSION_PROVENANCE_CUTOVER: v } }).length, 1, JSON.stringify(v));
+  }
+});
+
+test('setWranglerVar writes the declared value into [env.<id>.vars], adding or replacing it, and nothing else (REVIEW2 HOME-integration B2)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cutover-'));
+  const toml = join(dir, 'wrangler.toml');
+  const original = '[env.x]\nname = "x"\n\n[env.x.vars]\nESTATE_ID = "x"\nCHAIN_ID = "34348"\n\n[env.x.durable_objects]\nbindings = []\n\n[env.y.vars]\nESTATE_ID = "y"\n';
+  writeFileSync(toml, original);
+  assert.deepEqual(setWranglerVar(toml, 'x', 'SESSION_PROVENANCE_CUTOVER', '1764669600'), { before: undefined, changed: true });
+  assert.deepEqual(wranglerVars(toml, 'x'), { ESTATE_ID: 'x', CHAIN_ID: '34348', SESSION_PROVENANCE_CUTOVER: '1764669600' });
+  assert.deepEqual(wranglerVars(toml, 'y'), { ESTATE_ID: 'y' });
+  assert.deepEqual(setWranglerVar(toml, 'x', 'SESSION_PROVENANCE_CUTOVER', '1764670000'), { before: '1764669600', changed: true });
+  assert.equal(wranglerVars(toml, 'x').SESSION_PROVENANCE_CUTOVER, '1764670000');
+  assert.match(readFileSync(toml, 'utf8'), /\[env\.x\.durable_objects\]\nbindings = \[\]/);
+  assert.throws(() => setWranglerVar(toml, 'z', 'SESSION_PROVENANCE_CUTOVER', '1'), /no \[env\.z\.vars\]/);
 });

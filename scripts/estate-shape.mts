@@ -15,7 +15,7 @@
 // plus TOWN_BASELINE: the settings that belong to the TOWN an estate stands in (its chain's contracts, its shared
 // services, the harness defaults it runs). Identical across every estate of the same town, which is why a
 // difference between two estates of one town is drift rather than a choice.
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type EstateDeclaration = {
@@ -44,6 +44,47 @@ export type EstateDeclaration = {
   stage?: EstateStage;
   /** The Home settings the declaration decides (spec 448 §D) — the builder writes them to the Home, never a hand. */
   homeSettings?: Partial<Record<DemoSetting, string>>;
+  /** Runtime settings the declaration decides (spec 448 CR-5): derived into `[env.<id>.vars]` by `deriveVars`, so the
+   *  builder writes them and the next `wrangler deploy` keeps them; `check:estate-shape` compares the deployment. */
+  runtimeSettings?: Partial<Record<RuntimeDeclaredSetting, string>>;
+};
+
+/** `SESSION_PROVENANCE_CUTOVER` — unix seconds. A Home session with no provenance claim issued before it is refused by the
+ *  runtime (`predatesProvenance`, apps/agent-runtime/src/custody-oidc.ts). A value the runtime cannot parse refuses EVERY
+ *  such session — every real person signed out — so the declaration takes only whole unix seconds. */
+export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER'] as const;
+export type RuntimeDeclaredSetting = (typeof RUNTIME_DECLARED_SETTINGS)[number];
+
+/** What is wrong with a declaration's runtime settings: the cut-over, when declared, is whole unix seconds. */
+export const runtimeSettingFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const v = d.runtimeSettings?.SESSION_PROVENANCE_CUTOVER;
+  if (v === undefined) return [];
+  return /^\d{10}$/.test(v) ? [] : [{ what: 'runtimeSettings.SESSION_PROVENANCE_CUTOVER', detail: `declared ${JSON.stringify(v)} — must be whole unix seconds (a value the runtime cannot parse signs every person out)` }];
+};
+
+/**
+ * Write one var into a wrangler.toml's `[env.<id>.vars]` — replaced where it is, appended to the table where it is not.
+ * The table must exist (an estate not yet stamped is the builder's to create, not this). Returns what changed.
+ */
+export const setWranglerVar = (tomlPath: string, env: string, key: string, value: string): { before: string | undefined; changed: boolean } => {
+  const lines = readFileSync(tomlPath, 'utf8').split('\n');
+  const start = lines.findIndex((l) => l.trim() === `[env.${env}.vars]`);
+  if (start < 0) throw new Error(`${tomlPath} has no [env.${env}.vars] — stamp the estate first`);
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) if (lines[i].trim().startsWith('[')) { end = i; break; }
+  const want = `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
+  const before = wranglerVars(tomlPath, env)[key];
+  const at = lines.slice(start + 1, end).findIndex((l) => new RegExp(`^${key}\\s*=`).test(l.trim()));
+  if (at >= 0) {
+    if (lines[start + 1 + at].trim() === want) return { before, changed: false };
+    lines[start + 1 + at] = want;
+  } else {
+    let last = end - 1;
+    while (last > start && !lines[last].trim()) last--;
+    lines.splice(last + 1, 0, want);
+  }
+  writeFileSync(tomlPath, lines.join('\n'));
+  return { before, changed: true };
 };
 
 export type EstateStage = 'development' | 'production';
@@ -135,6 +176,7 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   };
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
+  for (const k of RUNTIME_DECLARED_SETTINGS) { const v = d.runtimeSettings?.[k]; if (v !== undefined) vars[k] = v; }
   return vars;
 };
 

@@ -102,6 +102,8 @@ export function buildDeclaration(input: OneClickInputs) {
     _stage: 'spec 448 §D — a one-click estate is a DEVELOPMENT estate: its Home carries demo people and their keys sign. The builder writes homeSettings to the Home.',
     stage: 'development' as const,
     homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
+    _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. Declared here so deriveVars writes it into the runtime\'s [env.<id>.vars] and every deploy keeps it; scripts/estate-session-cutover.mts moves it.',
+    runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)) },
     estateName: `${id}.estate`,
     _estateName: 'The agent that IS this estate on faithchain, as faithnet.estate is faithnet\'s. Chosen by the person who asked for it.',
     hosts,
