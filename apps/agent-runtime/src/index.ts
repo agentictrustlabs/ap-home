@@ -2341,14 +2341,25 @@ app.post('/harness/ops', async (c) => {
     const governed = await Promise.all(rows.filter((r) => /workspace/i.test(String(r.kind ?? '')) || /\.workspace$/i.test(String((r as { name?: string }).name ?? '')))
       .map(async (r) => (governorOf(await deps.readSubjectRecord?.(r.agent.toLowerCase(), WORKSPACE_GOVERNOR_RECORD).catch(() => null)) === org ? r.agent.toLowerCase() : null)));
     const within = new Set<string>([org, ...governed.filter((x): x is string => !!x)]);
+    // A row of the caller's own record is her note, not evidence (audit CR-4, rule 1): an agent joins the view only when
+    // the charter wire it carries — the agent's grant to the parent it names — verifies on chain.
+    const verifyCharter = mayActForDeps(c.env).stewardship.verifyStewardship!;
     for (let grew = true; grew;) {
       grew = false;
-      for (const r of rows) { const a = r.agent.toLowerCase(); if (!within.has(a) && r.parent && within.has(r.parent.toLowerCase())) { within.add(a); grew = true; } }
+      for (const r of rows) {
+        const a = r.agent.toLowerCase(); const parent = r.parent?.toLowerCase();
+        if (within.has(a) || !parent || !within.has(parent) || !r.stewardshipDelegation) continue;
+        if (await verifyCharter({ org: a as Address, person: parent as Address, wire: r.stewardshipDelegation }).catch(() => false)) { within.add(a); grew = true; }
+      }
     }
     agents = [...within];
   } else {
+    // Every agent she may act for (`mayActFor`) — never a row that merely SAYS steward (audit CR-4, rule 1).
     const doc = await deps.readSubjectRecord?.(me, 'relationships.data').catch(() => null);
-    agents = [me, ...relationshipRows(doc).filter((r) => r.relationship === 'steward').map((r) => r.agent.toLowerCase())];
+    const actor = await actorOfSession(c.env, who, String(body.session));
+    const candidates = [...new Set(relationshipRows(doc).filter((r) => r.relationship === 'steward').map((r) => r.agent.toLowerCase()))].slice(0, 64);
+    const held = await Promise.all(candidates.map(async (a) => ((await mayOverseeAgent(c.env, actor, a as Address).catch(() => false)) ? a : null)));
+    agents = [me, ...held.filter((x): x is string => !!x)];
   }
   if (body.rebuild) {
     // Bounded per call: eight agents at a time (one DO read + one D1 batch each); the Home walks the rest.
@@ -4208,6 +4219,9 @@ app.post('/harness/durable', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
+  // A durable run is the addressee's own work under its own executor: started only by a session that may act for it
+  // (`mayActFor` — the agent, its custodian, its verified steward), never for an address a body names (audit CR-4).
+  if (!(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, body.session), addressee).catch(() => false))) return c.json({ ok: false, error: 'only the agent itself, its custodian or its steward starts a durable run on it' }, 403);
   const runRef = `drun-${crypto.randomUUID()}`;
   const now = Date.now();
   // The checkpoint FIRST, then the instance: if the create's response is lost the run record already
@@ -4563,6 +4577,9 @@ app.post('/harness/approve', async (c) => {
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const addressee = body.addressee.toLowerCase() as Address;
+  // Whose approval this is comes from the session (audit CR-4, rule 1): the approver it names is one the session may act
+  // for — the person herself, or an account her credential custodies. The signature is still judged by the approval port.
+  if (!(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, body.session), String(body.approval.approver).toLowerCase() as Address).catch(() => false))) return c.json({ ok: false, error: 'you may deliver only your own approval' }, 403);
   const stored = await runStoreFor(c.env as never).load(addressee, body.runRef).catch(() => null);
   if (!stored) return c.json({ ok: false, error: 'no such run' }, 404);
   if (stored.executor !== 'workflow') return c.json({ ok: false, error: 'this run is not advancing durably' }, 409);
@@ -4944,23 +4961,10 @@ app.post('/resolution/grant', async (c) => {
   const requester = body.requester.toLowerCase() as Address;
   const wants = String(body.wants ?? 'treasury').toLowerCase();
 
-  // OWNERSHIP, on chain and not on their word: the issuer's credential must custody the target. A tree
-  // row saying it is theirs is their own note about themselves (the same rule standing applies).
-  const custodies = await (async () => {
-    try {
-      const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
-      const abi = [{ type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
-      // The person's SA custodies its children in this estate; ask the target whether the owner is a
-      // custodian of it, which is the same question the Home asks before offering to sign as an agent.
-      return (await pub.readContract({ address: target, abi, functionName: 'isCustodian', args: [owner] })) === true;
-    } catch { return false; }
-  })();
-  const charteredHere = await (async () => {
-    const out = await callInteractionsInternal(c.env, owner, 'internal.coordination.vaultRead', { recordType: 'relationships.data' }).catch(() => null);
-    const doc = (out as { data?: unknown } | null)?.data;
-    return relationshipRows(doc).some((r) => r.agent === target && r.parent?.toLowerCase() === owner);
-  })();
-  if (!custodies && !charteredHere) {
+  // OWNERSHIP, on chain and not on their word (audit CR-4, rule 1): the session may act for the target (`mayActFor` —
+  // the target itself, a target her credential custodies, or one she verifiably stewards). A tree row saying it is
+  // theirs is their own note about themselves, and an agent is never a custodian, so neither is asked.
+  if (!(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, body.session), target).catch(() => false))) {
     return c.json({ ok: false, error: 'you can only give someone a way to reach an agent of your own' }, 403);
   }
 
@@ -9585,6 +9589,11 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
     const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived person SA' }, 403);
+    }
+    // The parent the new agent's stewardship grant names is one this person may act for (audit CR-4, rule 1): herself, an
+    // organization her C_sub custodies, or one she verifiably stewards — never an address the body names alone.
+    if (!(await mayOverseeAgent(c.env, { sa: person.toLowerCase() as Address, credential: { kind: 'eoa', address: cSub.toLowerCase() as Address } }, body.parent.toLowerCase() as Address).catch(() => false))) {
+      return c.json({ ok: false, error: 'parent_not_yours', detail: 'the parent must be you, or an agent you custody or steward' }, 403);
     }
 
     // Child SA: same custodian C_sub, a DISTINCT non-zero salt (never name-derived — ADR-0010).

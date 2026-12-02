@@ -30,6 +30,7 @@ const PUBLISHER = privateKeyToAccount(PUBLISHER_PK).address.toLowerCase() as Add
 const WORKSPACE = privateKeyToAccount(WORKSPACE_PK).address.toLowerCase() as Address; // the .svc SA (its custodian's key)
 const SESSION_KEY = privateKeyToAccount(SESSION_PK).address.toLowerCase() as Address;
 const PERSON = ('0x' + 'c3'.repeat(20)) as Address; // the custodian person, signed in at Home
+const PERSON_PASSKEY = ('0x' + 'c4'.repeat(32)) as Hex; // her passkey — a custodian of the .svc on chain
 const CHAIN = 84532;
 const DM = ('0x' + 'd0'.repeat(20)) as Address;
 const VAULT = 'demo-mcp';
@@ -53,7 +54,7 @@ let jwks: unknown;
 let brokerSigner: CryptoKey;
 async function mint(sub: string) {
   const enc = new TextEncoder();
-  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub: `eip155:${CHAIN}:${sub}`, iat: NOW, exp: NOW + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'test', assurance: 'onchain-confirmed' } })))}`;
+  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub: `eip155:${CHAIN}:${sub}`, iat: NOW, exp: NOW + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: PERSON_PASSKEY, assurance: 'onchain-confirmed', role: 'custody-grade' } })))}`;
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, brokerSigner, enc.encode(si));
   return `${si}.${b64url(new Uint8Array(sig))}`;
 }
@@ -107,6 +108,10 @@ function workspaceObject(o: { isService?: boolean; seed?: Record<string, unknown
       isRevoked: async (d) => revoked.has(d.toLowerCase()),
       sessionKeyAddress: async () => SESSION_KEY,
       isService: async () => o.isService ?? true,
+      // the person's passkey custodies the .svc she chartered (what entitles her to read and clear its wires)
+      hasPasskey: async (account, digest) => account.toLowerCase() === WORKSPACE && digest.toLowerCase() === PERSON_PASSKEY,
+      isCustodian: async () => false,
+      readLinks: async () => null,
     },
   );
   const call = async (op: string, body: Record<string, unknown>, as: Address = PERSON) => {
@@ -359,5 +364,17 @@ describe('the org routing wire is ONE PER RECEIVING AGENT (RUN-9, owner decision
     expect(serviceWireTarget(orgOnly, E.allowedTargets)).toBe(WORKSPACE.toLowerCase()); // == the org ⇒ routing-enable refuses ("name the RECEIVING agent")
     expect(serviceWireTarget(await wireOf({ selectors: consult, targets: [MEMBER_A, MEMBER_B] }), E.allowedTargets)).toBeNull();
     expect(serviceWireTarget(await wireOf({ selectors: consult, targets: [MEMBER_B] }), E.allowedTargets)).toBe(MEMBER_B.toLowerCase());
+  });
+});
+
+describe('the agent\'s signing wires are its own business (audit CR-4, rule 1 — HOME-integration sweep)', () => {
+  it('a session that neither is, custodies nor stewards the agent cannot read or clear them', async () => {
+    const w = workspaceObject();
+    const someoneElse = ('0x' + '9e'.repeat(20)) as Address;
+    const obj = new InteractionsDO({ storage: { async get() { return undefined; }, async put() {}, async delete() {}, async list() { return new Map(); } } } as never, w.env as never, { erc1271: async () => true, isRevoked: async () => false, hasPasskey: async () => false, isCustodian: async () => false, readLinks: async () => null });
+    const r = await obj.fetch(new Request(`https://do/interactions/${WORKSPACE}/signing.wireStatus`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: await mint(someoneElse), target: PUBLISHER }) }));
+    expect(r.status).toBe(403);
+    const c = await obj.fetch(new Request(`https://do/interactions/${WORKSPACE}/signing.wireClear`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: await mint(someoneElse), target: PUBLISHER }) }));
+    expect(c.status).toBe(403);
   });
 });

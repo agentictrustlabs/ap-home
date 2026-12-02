@@ -2451,6 +2451,13 @@ export class InteractionsDO {
     const ADDR = /^0x[0-9a-fA-F]{40}$/;
     const askedTarget = typeof body.target === 'string' && ADDR.test(body.target) ? body.target.toLowerCase() : null;
     if (typeof body.target === 'string' && body.target && !askedTarget) return json({ error: 'target must be the receiving agent\'s address' }, 400);
+    // Reading or clearing this agent's signing wires is the agent's own business (audit CR-4, rule 1): a session that may
+    // act for it (`mayActFor`). Enabling one is judged below by the wire's own delegator.
+    if (op !== 'signing.wireEnable' && sessionSa.toLowerCase() !== principal.toLowerCase()) {
+      const g = await this.homeSession(String(body.session ?? ''));
+      const actor = g.ok ? await this.sessionActor(g, String(body.session ?? '')) : { sa: sessionSa };
+      if (!(await mayActFor(this.mayActForDeps(), actor, principal).catch(() => ({ ok: false }))).ok) return json({ error: 'only this agent, its custodian or its steward reads or clears its signing wires' }, 403);
+    }
     const rec = askedTarget ? ((await this.state.storage.get(serviceWireKey(askedTarget))) as ServiceSigningWireRecord | undefined) : undefined;
     const sessionKeyOf = async (): Promise<string | null> => {
       try { return (this.deps?.sessionKeyAddress ? await this.deps.sessionKeyAddress() : (await interactionsSessionAccount(this.env)).address).toLowerCase(); } catch { return null; }
