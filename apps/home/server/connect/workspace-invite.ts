@@ -17,6 +17,7 @@ import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 import { markMember } from '../_lib/steward-record';
+import { verifyDelegation } from '../_lib/verify-delegation';
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -108,11 +109,15 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!body?.delegation || typeof body.delegation !== 'object') {
     return jsonCors({ error: 'delegation (wire form) required' }, request, 400);
   }
-  const linkRaw = await env.AUTH_CODES.get(`related:${person}:${workspace}`);
-  const link = linkRaw ? (JSON.parse(linkRaw) as { relationship?: string }) : null;
-  if (!link || (link.relationship ?? 'steward') !== 'steward') {
-    return jsonCors({ error: 'only a steward of this workspace may invite into it' }, request, 403);
+  // Whose invitation this is comes from verified evidence, never from a link the caller wrote about herself (audit CR-4,
+  // rule 1): the grant she stashes must be the WORKSPACE's own — delegator the workspace, delegate the member named,
+  // signed under the workspace's ERC-1271 (which only its custodian can make) and live. A stranger cannot produce one.
+  const d = body.delegation as { delegator?: string; delegate?: string };
+  if (String(d.delegator ?? '').toLowerCase() !== workspace || String(d.delegate ?? '').toLowerCase() !== member) {
+    return jsonCors({ error: 'the invitation grant must be from this workspace to the member it names' }, request, 403);
   }
+  const signed = await verifyDelegation(env, body.delegation as never).catch(() => ({ ok: false as const, reason: 'unverifiable' }));
+  if (!signed.ok) return jsonCors({ error: `only this workspace's custodian or steward may invite into it (the grant does not verify: ${signed.reason})` }, request, 403);
   await env.AUTH_CODES.put(
     key(member),
     JSON.stringify({
