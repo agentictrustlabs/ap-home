@@ -252,6 +252,8 @@ export const CHILD_AGENT_TLD: Record<string, string> = Object.fromEntries(CHILD_
 export const ORG_INVITE_CAPABILITY = 'organization.membership.invite' as const;
 /** The "pay me here" preference (`ap:primaryPayee` on the public charteredUnder edge). Spec 355/361. */
 export const PRIMARY_PAYEE_CAPABILITY = 'treasury.primary.declare' as const;
+/** The treasury's own half of a primary mark (generation 4 — both parties add a role on an ACTIVE edge). */
+export const PRIMARY_ACCEPT_CAPABILITY = 'treasury.primary.accept' as const;
 /** WHO CAN READ MY RECORDS — the person's own audit of the apps they have authorized (spec 341 §4.3). */
 export const ACCESS_LIST_CAPABILITY = 'access.grants.list' as const;
 /** …AND STOP THEM. On-chain revocation of one grant they issued — the authority kill, not a local drop. */
@@ -694,6 +696,28 @@ export const HARNESS_ACTION_TOOLS: ToolSpec[] = [
     capability: { id: PRIMARY_PAYEE_CAPABILITY, action: 'declare', resourceArg: 'record', authorityArg: 'holder', redeemsOnChain: true }, // spec 408 §2.2
     // A preference is not a payment: it moves nothing and can be reversed by the same person in one act.
     // It IS public and it IS on chain, which is why it takes a mandate rather than nothing at all.
+    risk: 'medium',
+    interaction: { navigationTarget: 'treasuries' },
+  },
+  {
+    // THE TREASURY'S HALF of a primary mark (generation 4: a role on an ACTIVE edge needs both parties). Added to a plan
+    // after `treasury.primary.declare` (pairPrimaryMarkHalves); signed under the treasury's own mandate.
+    id: PRIMARY_ACCEPT_CAPABILITY,
+    adapter: ADAPTER.chain,
+    verbs: ['confirm the primary mark as the treasury'],
+    description:
+      'The treasury\'s own agreement to a primary mark its owner proposed (role "payer" or "payee"). Args: treasury '
+      + '(ADDRESS or NAME), role. Signed by the TREASURY\'s custody under its own mandate; it only joins a mark the '
+      + 'owner already proposed, and authorizes no spending.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        treasury: { type: 'string', description: 'The treasury whose half this is — address or name' },
+        role: { type: 'string', description: '"payee" (default) or "payer" — the same role the owner proposed' },
+      },
+      required: ['treasury'],
+    },
+    capability: { id: PRIMARY_ACCEPT_CAPABILITY, action: 'accept', resourceArg: 'record', authorityArg: 'treasury', redeemsOnChain: true },
     risk: 'medium',
     interaction: { navigationTarget: 'treasuries' },
   },
@@ -1909,6 +1933,10 @@ const REL_ROLE_ABI = [
   { type: 'function', name: 'hasRole', stateMutability: 'view', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [{ type: 'bool' }] },
   { type: 'function', name: 'addRole', stateMutability: 'nonpayable', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [] },
   { type: 'function', name: 'removeRole', stateMutability: 'nonpayable', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [] },
+  // Generation 4 (AgentRelationship.sol, spec 445 / REG-9): on a CONFIRMED or ACTIVE edge a role needs BOTH parties — the
+  // first `addRole` records a PROPOSAL (`RoleProposed`, readable here), the role joins (`RoleAdded`, `hasRole` true) only
+  // when the counterparty makes the same call.
+  { type: 'function', name: 'roleProposedBy', stateMutability: 'view', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [{ type: 'address' }] },
 ] as const;
 const ZERO_EDGE = `0x${'0'.repeat(64)}` as Hex;
 
@@ -2013,11 +2041,15 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
       }
     }
     const already = await hasRole(edgeId);
+    // HER HALF MAY ALREADY BE ON CHAIN (a proposal from an earlier ask): a second `addRole` from her reverts
+    // `RoleAwaitingCounterparty`, so it is not sent again — the treasury's half is what is missing.
+    const proposer = on && !already ? await roleProposer(deps, relationships, edgeId, roleHash) : null;
+    const herHalfStands = proposer === owner;
     if (already === on && !calls.length) {
       // Nothing to do is not a failure, and pretending a transaction happened would be a claim.
       return { declared: on, role: roleWord, alreadySet: true, treasury, owner };
     }
-    if (already !== on) {
+    if (already !== on && !herHalfStands) {
       calls.push({ target: relationships, what: on ? 'marked' : 'cleared', data: encodeFunctionData({ abi: REL_ROLE_ABI, functionName: on ? 'addRole' : 'removeRole', args: [edgeId, roleHash] }) });
     }
 
@@ -2038,8 +2070,91 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
       if ('txHash' in sent) txHashes.push(sent.txHash); else reconciled.push(call.what);
     }
     // Every redemption either sent here (a hash) or found already on chain (reconciled — no hash of ours to show).
-    return { declared: on, role: roleWord, treasury, owner, ...(txHashes.length ? { txHash: txHashes[txHashes.length - 1] } : { alreadyRedeemed: true }), ...(txHashes.length > 1 ? { txHashes } : {}), ...(reconciled.length ? { reconciled } : {}) };
+    const sent = { ...(txHashes.length ? { txHash: txHashes[txHashes.length - 1] } : calls.length ? { alreadyRedeemed: true } : {}), ...(txHashes.length > 1 ? { txHashes } : {}), ...(reconciled.length ? { reconciled } : {}) };
+    // THE CHAIN SAYS WHETHER IT IS DECLARED, never the transaction (2026-12-02: tx 0xd3b16930… "declared" a primary payer
+    // that the generation-4 record held only as a proposal). Clearing is one party's act; marking needs both.
+    if (!on) return { declared: false, cleared: !(await hasRole(edgeId)), role: roleWord, treasury, owner, ...sent };
+    if (await hasRole(edgeId)) return { declared: true, role: roleWord, treasury, owner, ...sent };
+    const nowProposer = await roleProposer(deps, relationships, edgeId, roleHash);
+    return {
+      declared: false, proposed: nowProposer === owner, role: roleWord, treasury, owner, ...sent,
+      awaiting: { party: treasury, capability: PRIMARY_ACCEPT_CAPABILITY, why: `the ${roleWord} mark is proposed by you; it joins the record only when the treasury adds it too — that half is signed by the treasury's custody` },
+      note: nowProposer === owner
+        ? `Proposed, not yet declared: the treasury itself must also add the ${roleWord} mark (its custody signs that half).`
+        : `Not declared: the record holds no ${roleWord} mark and no proposal of yours.`,
+    };
   };
+}
+
+/** Who proposed `role` on this edge and is waiting for the counterparty (generation 4), or null. */
+async function roleProposer(deps: Pick<HarnessDeps, 'readContract'>, relationships: Address, edgeId: Hex, role: Hex): Promise<string | null> {
+  const who = String((await deps.readContract({ address: relationships, abi: REL_ROLE_ABI, functionName: 'roleProposedBy', args: [edgeId, role] }).catch(() => null)) ?? '').toLowerCase();
+  return /^0x[0-9a-f]{40}$/.test(who) && !/^0x0{40}$/.test(who) ? who : null;
+}
+
+/**
+ * `treasury.primary.accept` — THE TREASURY'S HALF of a primary mark (generation 4: a role on an ACTIVE edge needs both
+ * parties). Signed under the TREASURY's mandate — its custody's signature, its own authority, never folded into the
+ * owner's — and it only ever JOINS a mark the owner proposed: with no proposal of the owner's on the record, it refuses,
+ * so a treasury cannot impose itself as anyone's primary account. Result is read back from the chain: `declared` only when
+ * `hasRole` says so.
+ */
+export function primaryAcceptInvoker(deps: HarnessDeps, env: HarnessEnv, presented: MandatePresentation): ToolInvoker {
+  return async (_toolId, args, ctx) => {
+    const wire = presented.wire as Delegation;
+    const relationships = (env.AGENT_RELATIONSHIP ?? '').toLowerCase() as Address;
+    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new Error('the relationship record is not configured on this deployment');
+    const treasury = await partyAddress(args.treasury, deps, 'the treasury');
+    if (wire.delegator.toLowerCase() !== treasury) throw new Error(`the treasury's half is signed under the treasury's own mandate (${treasury}); this mandate is ${wire.delegator}'s`);
+    const owner = String((await deps.ownerOf?.(treasury).catch(() => null)) ?? '').toLowerCase() as Address;
+    if (!/^0x[0-9a-f]{40}$/.test(owner)) return { declared: false, treasury, note: 'that treasury is chartered under nobody on the public record, so there is no mark to join' };
+    const roleWord = /^pay(er|ing|s)?$|from|spend/i.test(String(args.role ?? '')) ? 'payer' : 'payee';
+    const roleHash = roleWord === 'payer' ? ROLE.PRIMARY_PAYER : ROLE.PRIMARY_PAYEE;
+    const edgeId = await deps.readContract({ address: relationships, abi: REL_ROLE_ABI, functionName: 'getEdgeByTriple', args: [treasury, owner, RELATIONSHIP_TYPE.CHARTERED_UNDER] }).catch(() => null) as Hex | null;
+    if (!edgeId || edgeId === ZERO_EDGE) return { declared: false, treasury, owner, note: 'no charteredUnder edge between the treasury and its owner' };
+    const joined = async () => (await deps.readContract({ address: relationships, abi: REL_ROLE_ABI, functionName: 'hasRole', args: [edgeId, roleHash] }).catch(() => false)) === true;
+    if (await joined()) return { declared: true, alreadySet: true, role: roleWord, treasury, owner };
+    const proposer = await roleProposer(deps, relationships, edgeId, roleHash);
+    if (proposer !== owner) {
+      return { declared: false, proposed: false, role: roleWord, treasury, owner, note: `the owner has not proposed the ${roleWord} mark — a treasury only joins one its owner asked for` };
+    }
+    const dm = env.DELEGATION_MANAGER as Address;
+    const serviceSa = (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address;
+    const digest = intentDigest(ctx.intent);
+    const caveats = wire.caveats.map((c) => (c.enforcer.toLowerCase() === harnessEnforcers(env).digestBinding.toLowerCase()
+      ? { enforcer: c.enforcer, terms: c.terms as Hex, args: digestBindingArgsFor(c, stepDigests(args, digest, ctx.step.idempotencyKey ?? ctx.step.id ?? `s${ctx.index}`, ctx.planDigest as Hex | undefined, contractsGenerationOf({ contractsGeneration: env.CONTRACTS_GENERATION }))) }
+      : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
+    const add = encodeFunctionData({ abi: REL_ROLE_ABI, functionName: 'addRole', args: [edgeId, roleHash] });
+    const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], relationships, 0n, add] });
+    const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
+    const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+    const ok = await joined();
+    return { declared: ok, role: roleWord, treasury, owner, ...sent, ...(ok ? {} : { note: `the treasury's half was sent but the ${roleWord} mark has not joined the record` }) };
+  };
+}
+
+/**
+ * ONE ASK, BOTH HALVES (generation 4). A primary mark ON needs the owner's `addRole` AND the treasury's. The owner's step
+ * is followed, in the same plan, by the treasury's own step — its own mandate, signed by the treasury's custody (the
+ * value-rail rule: two authorities are two signatures, never one folded into the other). Deterministic and idempotent: a
+ * plan that already carries the treasury's half for that treasury is left as it is. Clearing is one party's act and is
+ * not paired.
+ */
+export function pairPrimaryMarkHalves<P extends { steps: Array<{ id?: string; toolId: string; args?: Record<string, unknown> }> }>(plan: P): P {
+  const steps: P['steps'] = [];
+  const src = plan.steps;
+  for (let i = 0; i < src.length; i++) {
+    const st = src[i]!;
+    steps.push(st);
+    if (st.toolId !== PRIMARY_PAYEE_CAPABILITY) continue;
+    const a = st.args ?? {};
+    if (a.on !== undefined && !isFlagTrue(a.on)) continue;
+    const t = String(a.treasury ?? '').toLowerCase();
+    const paired = src.some((o) => o.toolId === PRIMARY_ACCEPT_CAPABILITY && String(o.args?.treasury ?? '').toLowerCase() === t);
+    if (!t || paired) continue;
+    steps.push({ id: `${st.id ?? `s${i}`}-treasury-half`, toolId: PRIMARY_ACCEPT_CAPABILITY, args: { treasury: a.treasury, ...(a.role !== undefined ? { role: a.role } : {}) } });
+  }
+  return steps.length === src.length ? plan : { ...plan, steps };
 }
 
 const REVOKE_BY_OWNER_ABI = [{
@@ -2624,7 +2739,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (unattended && UNATTENDED_REFUSED(toolId)) return { refused: `${toolId} is not available to an unattended run — a person asks that` };
     // Unreachable for a capability tool (the loop refuses or reports before invoking one without a
     // mandate); explicit so a future caller cannot make it reachable quietly.
-    if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new Error(`${toolId} requires a mandate and none was presented`);
+    if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === PRIMARY_ACCEPT_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new Error(`${toolId} requires a mandate and none was presented`);
     if (toolId === ASK_CLARIFY_TOOL.id) {
       const ids = Array.isArray(args.options) ? (args.options as unknown[]).map(String).slice(0, 2) : [];
       const purposes = Array.isArray(args.purposes) ? (args.purposes as unknown[]).map(String) : [];
@@ -2734,6 +2849,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     }
     if (toolId === 'treasury.fund') return fundInvoker(deps, env, presented!)(toolId, args, ctx);
     if (toolId === PRIMARY_PAYEE_CAPABILITY) return primaryPayeeInvoker(deps, env, presented!)(toolId, args, ctx);
+    if (toolId === PRIMARY_ACCEPT_CAPABILITY) return primaryAcceptInvoker(deps, env, presented!)(toolId, args, ctx);
     if (toolId === ACCESS_REVOKE_CAPABILITY) return accessRevokeInvoker(deps, env, presented!, person)(toolId, args, ctx);
     if (toolId === ACCESS_AUDIT_CAPABILITY) return accessAuditInvoker(deps, person)(toolId, args, ctx);
     // Spec 400 W3/W4 — GitHub as a connector: reads under the holder's connector, acts under the holder's mandate.
@@ -3217,6 +3333,7 @@ export const CAPABILITY_WORDS: Record<string, string> = {
   'messaging.topic.post': 'post in a topic',
   'resolution.invitation.request': 'ask someone how to reach an agent of theirs',
   'treasury.primary.declare': 'say which treasury receives payments to you',
+  'treasury.primary.accept': 'agree, as the treasury, to the primary mark its owner proposed',
   'access.grants.list': 'say which apps can read your records',
   'access.grants.audit': 'list every grant this agent issued',
   'github.pr.open': 'open a pull request on GitHub',
@@ -3513,6 +3630,7 @@ const RESOURCE_ARG_FOR: Record<string, string> = {
   // The CALL's target: the relationship record. See the pin in `resolveStepArgs` for why the treasury,
   // which is what the statement is ABOUT, cannot be the caveat's location.
   'treasury.primary.declare': 'record',
+  'treasury.primary.accept': 'record',
   // Likewise: a revocation is a call to the DelegationManager, and WHICH grant it kills travels in the
   // calldata. The caveat bounds the contract; the invoker bounds the grant to one the person issued.
   'access.grant.revoke': 'manager',
@@ -4288,7 +4406,7 @@ export async function resolveStepArgs(
       // THE ACTING PARTY SHE NAMED, when it is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE):
       // exact name → address → membership in what she holds. A public name she holds nothing behind stays a question.
       if (key === where.authorityArg && where.subject) {
-        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? [], lookups, heldOptions(lookups, env, where.subject));
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? ((where.capabilityId ?? where.toolId) === PRIMARY_ACCEPT_CAPABILITY ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
         if (held) {
           out[key] = held.agent;
           lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
@@ -4541,7 +4659,7 @@ export async function resolveStepArgs(
       // THE ACTING PARTY SHE NAMED, when it is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE):
       // exact name → address → membership in what she holds. A public name she holds nothing behind stays a question.
       if (key === where.authorityArg && where.subject) {
-        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? [], lookups, heldOptions(lookups, env, where.subject));
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? ((where.capabilityId ?? where.toolId) === PRIMARY_ACCEPT_CAPABILITY ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
         if (held) {
           out[key] = held.agent;
           lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
@@ -4598,7 +4716,7 @@ export async function resolveStepArgs(
 
   // The RECORD a standing preference is written in: the relationship record, because a caveat cannot
   // narrow to one edge and the treasury the statement is ABOUT travels in the calldata.
-  if (where?.capabilityId === PRIMARY_PAYEE_CAPABILITY && env.AGENT_RELATIONSHIP) {
+  if ((where?.capabilityId === PRIMARY_PAYEE_CAPABILITY || where?.capabilityId === PRIMARY_ACCEPT_CAPABILITY) && env.AGENT_RELATIONSHIP) {
     out.record = String(env.AGENT_RELATIONSHIP).toLowerCase();
   }
 
@@ -5223,6 +5341,7 @@ export const CAPABILITY_CEREMONIES: Record<string, string[]> = {
   'gmail.draft.delete': ['signature'],
   'resolution.invitation.request': ['signature'],   // the mandate — asking is an act of yours too
   'treasury.primary.declare': ['signature'],        // the mandate — a public statement of yours
+  'treasury.primary.accept': ['signature'],         // the TREASURY's mandate — its custody signs its own half
   'access.grant.revoke': ['signature'],             // the mandate — taking authority back is an act too
   [LIBRARY_GRANT_ISSUE]: ['signature'],              // slice S4 — the owner's mandate, and the owner's signature on the grant
   [LIBRARY_GRANT_REVOKE]: ['signature'],             // slice S4 — the owner's mandate for the on-chain revoke
@@ -5246,6 +5365,8 @@ const ONCHAIN_CALLS_FOR: Record<string, readonly Hex[]> = {
   // `addRole(bytes32,bytes32)` / `removeRole(bytes32,bytes32)` on the relationship record — a switch
   // clears the previous primary in the same mandate, so both are named.
   [PRIMARY_PAYEE_CAPABILITY]: [methodSelectorOf('addRole(bytes32,bytes32)'), methodSelectorOf('removeRole(bytes32,bytes32)')],
+  // The treasury's half only ever ADDS the mark its owner proposed.
+  [PRIMARY_ACCEPT_CAPABILITY]: [methodSelectorOf('addRole(bytes32,bytes32)')],
   // `revokeDelegationByOwner((address,address,bytes32,(address,bytes,bytes)[],uint256,bytes))` — the
   // authority kill. The struct shape is the DelegationManager's, so the selector is computed from it
   // rather than written down: a hand-copied selector is a revocation that reverts.
@@ -5589,6 +5710,8 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   if (input.plan?.steps.some((st) => canonicalCapabilityId(st.toolId) !== st.toolId)) {
     input = { ...input, plan: { ...input.plan, steps: input.plan.steps.map((st) => ({ ...st, toolId: canonicalCapabilityId(st.toolId), ...(st.args ? { args: canonicalArgs(st.toolId, st.args) } : {}) })) } };
   }
+  // Generation 4 — a primary mark is two halves, two mandates, one plan (pairPrimaryMarkHalves).
+  if (input.plan) { const paired = pairPrimaryMarkHalves(input.plan); if (paired !== input.plan) input = { ...input, plan: paired }; }
   const resolved: ResolvedParties = new Map();
   const events: RunEvent[] = [];
   const chainId = Number(env.CHAIN_ID);
@@ -6281,7 +6404,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       } }
     : offerBound;
   const boundPlanner: Planner = { plan: async (pin) => {
-    const proposed = await boundPlanner0.plan(pin);
+    const proposed = pairPrimaryMarkHalves(await boundPlanner0.plan(pin));
     const p = input.faithCollaborationRole === 'synthesis' ? {...proposed,steps:[...(['church','church-comparison','scripture'] as const).map(section=>({id:'faith-'+section,toolId:FAITH_CONTRIBUTIONS_TOOL.id,args:{section}})),...proposed.steps.filter(st=>st.toolId!==FAITH_CONTRIBUTIONS_TOOL.id)]} : proposed;
     if (pin.continuation) trace.continuations = [...(trace.continuations ?? []), { steps: p.steps.map((st) => ({ toolId: st.toolId })) }];
     return p;
