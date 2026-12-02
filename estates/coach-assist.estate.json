@@ -37,5 +37,8 @@
     "EMAIL_FROM_NAME": "coach assist"
   },
   "requestedBy": "0x89360a88cba349835ee08a105290ee1da427a34b",
-  "createdBy": "createestate.faithnet.town"
+  "createdBy": "createestate.faithnet.town",
+  "runtimeSettings": {
+    "SESSION_PROVENANCE_CUTOVER": "1796244701"
+  }
 }
