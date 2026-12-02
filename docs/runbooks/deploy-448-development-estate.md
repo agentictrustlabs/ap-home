@@ -11,12 +11,26 @@ holder binding; demo-session marks and the session cut-over; plan-bound mandates
 (`H-4/handoff-pin`); a sponsored deploy is either the person's own (her session's credential custodies the new account,
 capped per person per day) or a sign-up (counted against the estate's day and limited per source address).
 
+**Never run `pnpm --filter @ap-home/vault run deploy -- --env <id>` (or `edge`).** Those two apps' `deploy` script is
+`guard-deploy.mjs && wrangler deploy`. pnpm forwards the `--` literally, and wrangler ignores every flag after it. The
+result is the TOP-LEVEL config deployed as a new Worker named `demo-mcp` (or `demo-edge`), against a localhost RPC,
+with `--env` silently dropped. The test-one rehearsal did exactly this on 2026-12-02 and had to delete the Worker it
+made. Run the guard, then wrangler, from the app folder:
+`AP_DEPLOY_OVERRIDE="estate=<id> <why>" node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env <id>`.
+The runtime's `deploy` (`scripts/deploy.mts`) strips the `--` and is safe as written. Before the PR is merged, every
+hand deploy needs `AP_DEPLOY_OVERRIDE="estate=<id> <why>"`: the guard refuses any commit that is not `origin/master`.
+
 ## 0. Before anything is deployed
 
 1. On the merged branch: `pnpm install --frozen-lockfile --ignore-scripts && pnpm typecheck && pnpm -r test && pnpm run test:estate-scripts`
    and `NEXT_PUBLIC_CHAIN_ID=<chain> pnpm build:home`. All green, counts recorded in the PR.
 2. Run the §D demo-persona smoke on the estate **as it is now** and keep the log: sign in as a persona, act as a
    chartered organization, send a message, pay from a treasury, issue a credential, buy a name. This is the "before".
+   There is no live script for it. The §D smoke exists only as the in-memory test
+   `apps/home/server/connect/demo-persona-smoke-448.test.ts`, and the live gates (`scripts/live-gates.json`) all target
+   faithnet. Drive it by hand or with `scripts/lib/home-session.mts` `personaSession`. It needs the Home to have demo
+   people (`GET https://<home-host>/connect/demo-personas` lists them). test-one had none on 2026-12-02 (see step 8.1),
+   so its rehearsal could exercise only unauthenticated and forged-session probes.
 3. Read the deployed Home's demo settings against the declaration:
    `pnpm check:estate-shape -- <id> --home https://<home-host>`. Before this deploy the Home reports no settings
    (expected, listed as a finding); after step 8 it must be clean (step 9).
@@ -24,8 +38,20 @@ capped per person per day) or a sign-up (counted against the estate's day and li
 ## 1. Vault (first — the runtime and Home depend on its doors)
 
 4. Apply D1 migrations `0015` (retires every `group:` grant; issuers re-issue with `subjectGroupOwner`) and
-   `0016_vault_key_revocations.sql` on the estate's vault database.
-5. Confirm `TIMESTAMP_ENFORCER` is set on the vault env. Deploy the vault.
+   `0016_vault_key_revocations.sql` on the estate's vault database. From `apps/vault`, with `--remote` (wrangler 4
+   applies to the LOCAL store without it):
+   `pnpm exec wrangler d1 migrations list <db> --remote --env <id>` (expect exactly 0015 and 0016 pending), then
+   `pnpm exec wrangler d1 migrations apply <db> --remote --env <id>`. `<db>` is `database_name` under
+   `[[env.<id>.d1_databases]]`: `test-one-db` for test-one, `demo-mcp-faithnet` for faithnet.
+   To count what 0015 will retire first:
+   `pnpm exec wrangler d1 execute <db> --remote --env <id> --command "SELECT count(*) FROM entitlements_issued WHERE actor LIKE 'group:%' AND status='granted'"`.
+   Until the vault deploy that follows, the OLD vault code runs on the new `entitlement_groups` key and its roster
+   writes fail, so deploy straight after.
+5. Confirm `TIMESTAMP_ENFORCER` is set in `[env.<id>.vars]` of `apps/vault/wrangler.toml`. Deploy the vault from
+   `apps/vault`:
+   `AP_DEPLOY_OVERRIDE="estate=<id> <why>" node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env <id>`
+   (NOT `pnpm --filter … run deploy -- --env`; see the top). Check that the Worker it names is `<id>`'s vault, then
+   check `/health` for `catalogDoor: ap.catalog.paged.v2`.
 
 ## 2. Runtime and Home, in one window
 
@@ -85,7 +111,14 @@ on the estate signs in again (step 7).
      vercel env add BROKER_PRIVATE_JWK production       # paste the JWK; mark it Sensitive
      vercel env add BROKER_KID production               # paste the kid
      ```
-     Do the same for `preview` if the project has preview targets. For a one-click estate, also replace
+     Do the same for `preview` if the project has preview targets. The `vercel env` commands need a folder linked to
+     that ONE project. Without a link, the Vercel REST call does the same in one step and keeps each variable's id:
+     `POST https://api.vercel.com/v10/projects/<project id>/env?upsert=true&teamId=<team>`, with the body
+     `[{"key":"BROKER_PRIVATE_JWK","value":"<jwk>","type":"sensitive","target":["production","preview"]},{"key":"BROKER_KID","value":"<kid>","type":"plain","target":["production","preview"]}]`.
+     Pipe the generator's output straight into that body; never print it or put it in a file. Changing an env variable
+     builds nothing. Vercel cannot read back the old sensitive key, so there is no restoring it. But an instant rollback
+     (promote) of the previous production deployment serves that deployment's env snapshot, which carries the OLD key.
+     A Home rollback therefore restores old-key behaviour by itself. For a one-click estate, also replace
      `BROKER_PRIVATE_JWK` and `BROKER_KID` in its custody file `.estate-<id>.local`. Otherwise a resumed build
      reinstalls the old key. The new key takes effect with the Home deploy in step 8. `/jwks` then publishes only the
      new key, so every token the old key signed fails everywhere it is verified: the Home, the runtime, home-mcp and
@@ -94,6 +127,8 @@ on the estate signs in again (step 7).
      Nothing they own changes. For up to 5 minutes after the Home deploy, a runtime isolate may still hold the old key
      (its JWKS cache). Anyone who signs in during that window gets "unauthorized" from their agent until it refreshes.
      Running the runtime deploy once more right after the Home is live starts fresh isolates and closes the window.
+     (On test-one, 2026-12-02, the runtime refused the old kid within 20 s of the Home going live, with
+     `no key for kid "<old kid>"`. The second runtime deploy was not needed there.)
    Write `T` and the new `kid` in the deploy log.
 8. Deploy, in this order, in one window:
    1. Write the declared demo settings to the Home WITHOUT deploying it:
@@ -101,15 +136,40 @@ on the estate signs in again (step 7).
       `FUNDER_PRIVATE_KEY`, `VERCEL_TOKEN`, `VERCEL_TEAM_ID`). It writes `DEMO_PERSONAS_ENABLED` and
       `DEMO_PERSONA_SYSTEM_SIGNING` from the declaration, exactly `"true"` on a development estate. No `--redeploy`
       here: that flag builds the Home at once, before the runtime.
-   2. The runtime, from the merged commit that carries step 7a's toml line:
-      `pnpm --filter @ap-home/agent-runtime run deploy -- --env <id>`.
-   3. The Home, straight after: `npx tsx scripts/estate-oneclick/demo-people.mts --estate <id> --redeploy` (rewrites
-      the same settings, then builds `master`). If the Home's Vercel project builds on every push to `master`, the
-      merge itself deploys the Home. In that case run 8.1 and 8.2 from the PR's head commit (the commit that will be
-      merged) BEFORE merging, then merge.
+      The script refuses to start without `RPC_URL` (a write-token gateway URL) and `FUNDER_PRIVATE_KEY`, even when
+      it will only write settings. A Home with no `DEMO_PERSONA_KEYS` (test-one on 2026-12-02) also gets FOUR NEW
+      persona accounts created on chain. If you hold neither credential, or do not want personas made, write the two
+      settings directly. Use the same upsert as step 7b, plain, targets `["production","preview"]`, with the values
+      `deriveHomeVars(<declaration>)` gives: `DEMO_PERSONAS_ENABLED` and `DEMO_PERSONA_SYSTEM_SIGNING`, both `"true"` on
+      a development estate. 7b's key and these settings can go in ONE upsert call.
+   2. The runtime, from the commit that carries step 7a's toml line (the merged commit, or the PR head before a merge
+      with `AP_DEPLOY_OVERRIDE="estate=<id> <why>"`):
+      `pnpm --filter @ap-home/agent-runtime run deploy -- --env <id>`. This app's `deploy.mts` strips the `--`.
+   3. The Home, straight after.
+      - **Merged:** `npx tsx scripts/estate-oneclick/demo-people.mts --estate <id> --redeploy`. It rewrites the same
+        settings, then builds `master`, or `$AP_HOME_REF` if set.
+      - **Every estate's Home project builds production from `master` on every push** (Vercel `productionBranch: master`).
+        Merging the PR therefore deploys EVERY estate's Home at once, faithnet's included, against whatever runtime each
+        estate is running. For an estate whose runtime must go first, run 8.1 and 8.2 from the PR's head commit BEFORE
+        merging, then merge.
+      - **Before a merge** (a rehearsal, or one estate ahead of the others): build the Home's production deployment from
+        the pushed branch head. Make one REST call, which is exactly ONE build:
+        `POST https://api.vercel.com/v13/deployments?teamId=<team>` with the body
+        `{"name":"<id>-home","project":"<project id>","target":"production","gitSource":{"type":"github","repoId":<repo id>,"ref":"<branch>","sha":"<full sha>"}}`.
+        The ids are read with `GET /v9/projects/<id>-home`: `id`, `accountId`, `link.repoId`. Poll
+        `GET /v13/deployments/<dpl id>` until `readyState` is `READY`. The project alias moves to it.
+        `demo-people.mts --redeploy` with `AP_HOME_REF=<branch>` would do the same, but it needs `RPC_URL` and
+        `FUNDER_PRIVATE_KEY` (8.1).
+      - **Record the way back first:** the current production deployment, from `GET /v4/aliases/<home-host>`
+        (`deploymentId`). Rollback is `POST /v10/projects/<project id>/promote/<that dpl id>?teamId=<team>`, an instant
+        promote with no rebuild and the old env snapshot.
 9. `pnpm check:estate-shape -- <id> --home https://<home-host>`: no `demo-settings` or `runtime-settings` finding, and
    `SESSION_PROVENANCE_CUTOVER` matches the declaration. A demo-settings finding prints the command that writes the
-   value.
+   value. That printed command uses `--redeploy`, which builds `master`; before a merge, use step 8.3's pre-merge
+   form instead. The check compares `apps/agent-runtime/wrangler.toml` with the declaration, not the DEPLOYED runtime.
+   Confirm the deployed value with
+   `pnpm exec wrangler versions view <version id> --env <id> | grep SESSION_PROVENANCE_CUTOVER` (from
+   `apps/agent-runtime`; `wrangler deployments list --env <id>` names the version).
 
 ## 3. After the deploy
 

@@ -62,7 +62,7 @@ faithchain, and it deploys from [`ap-town`](https://github.com/agentictrustlabs/
   **Move the `@agenticprimitives/*` pins with `pnpm pins:bump`** (`ap upgrade --pin newest`: rewrites every pin and
   `agentic.lock.json` to one coherent set, runs `pnpm install` + `dedupe`, then `ap doctor`); for a specific version
   `pnpm exec ap upgrade --pin <version>`. Commit the pins and the lockfile together. Advisories: `pnpm audit --prod`.
-- **The hand deploy is guarded.** Each app's `deploy` script (`pnpm --filter @ap-home/<app> run deploy -- --env <id>`)
+- **The hand deploy is guarded.** Each app's `deploy` script (the runtime: `pnpm --filter @ap-home/agent-runtime run deploy -- --env <id>`; the vault and the edge: from the app folder, `node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env <id>`. **Never** `pnpm --filter @ap-home/vault|edge run deploy -- --env <id>`: pnpm forwards the `--`, wrangler drops `--env`, and the TOP-LEVEL config is deployed as a new `demo-mcp` / `demo-edge` Worker. This happened on test-one, 2026-12-02. home-mcp has no `deploy` script: `pnpm exec wrangler deploy --env <id>` from `apps/home-mcp`)
   first runs `scripts/guard-deploy.mjs`, which refuses unless `HEAD` is exactly `origin/master` and the tree is
   clean. A development estate or a deliberate exception: `AP_DEPLOY_OVERRIDE="estate=<id> <why>"` or `"<commit sha> <why>"` (it must name the estate or commit it covers; printed, not silent). A bare
   `wrangler deploy` typed by hand bypasses it; GitHub's required reviews on `master` and the owner settings in
@@ -93,7 +93,7 @@ Bring up a new estate (or rebuild this one's keys, which orphans every account t
 ```
 npx tsx scripts/bootstrap-estate.mts --estate <name>   # keys + the two service agents, on chain
 scripts/set-estate-secrets.sh <name>                   # the secrets, each to only the Workers that share it
-pnpm --filter @ap-home/vault run deploy -- --env <name>   # then agent-runtime, edge, home-mcp
+(cd apps/vault && node ../../scripts/guard-deploy.mjs && pnpm exec wrangler deploy --env <name>)   # then agent-runtime, edge, home-mcp — never `pnpm --filter …vault run deploy -- --env`: it drops --env
 wrangler d1 migrations apply demo-mcp-<name> --remote -c apps/vault/wrangler.toml --env <name>
 ```
 
