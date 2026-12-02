@@ -622,6 +622,10 @@ export function resolveArchetypeMethod(env: ArchetypeHarnessEnv, agentSA: string
       // `skill` is the A2A WIRE FIELD (protocol vocabulary) and carries our method string.
       skill: method,
       handle: async (ctx) => {
+        // The host's opt-in is its archetype dispatch grant to the sending organization (delegator = this host); a
+        // grant a stranger signed that merely names this agent does not reach the host's private playbook or its model
+        // (audit H-13). `dispatchArchetypeWork` always presents the host's own grant.
+        if (ctx.principal.toLowerCase() !== agentSA.toLowerCase()) return { state: 'failed', error: `${method} needs this host's own dispatch grant (delegator mismatch)` };
         const parsed = parseArchetypeWorkInput(ctx.input, slug);
         if (!parsed.ok) return { state: 'failed', error: parsed.error };
         let turn: ArchetypeTurnResult;
