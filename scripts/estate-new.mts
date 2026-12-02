@@ -27,7 +27,7 @@
 //   npx tsx scripts/estate-new.mts --id <id> --run --only <step>
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { DEVELOPMENT_HOME_SETTINGS, deriveVars, POSTURE, readDeclarations, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
+import { DEVELOPMENT_HOME_SETTINGS, SESSION_DEPLOY_DAILY_CAP_DEFAULT, deriveVars, POSTURE, readDeclarations, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
 const arg = (k: string): string | undefined => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -72,8 +72,8 @@ if (!existsSync(DECL(ID))) {
     id: ID, homeHost, zone, town, kmsTenant: arg('kms-tenant') ?? ID,
     _stage: 'spec 448 §D — a DEVELOPMENT estate (demo people on). An estate that will hold real people declares stage "production" and both homeSettings "false".',
     stage: 'development', homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
-    _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. deriveVars writes it into the runtime\'s [env.<id>.vars]; scripts/estate-session-cutover.mts moves it.',
-    runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)) },
+    _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. deriveVars writes it into the runtime\'s [env.<id>.vars]; scripts/estate-session-cutover.mts moves it. SESSION_DEPLOY_DAILY_CAP: sponsored deploys one verified person makes under her own custody credential per UTC day (spec 448 §0; the runtime uses 50 when undeclared).',
+    runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)), SESSION_DEPLOY_DAILY_CAP: SESSION_DEPLOY_DAILY_CAP_DEFAULT },
     altZones: [], extraOrigins: [],
     _agents: 'OUTPUTS of the build: this estate charters its own. Reusing another estate\'s interactions SA does not make a second estate (439 §7.13).',
     agents: {},

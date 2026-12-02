@@ -18,7 +18,7 @@
 // estate that later moves its Home to its own domain moves its residents' passkeys with it, which means each of
 // them enrolls again. The site says so before the button is pressed.
 
-import { DEVELOPMENT_HOME_SETTINGS } from '../estate-shape.mts';
+import { DEVELOPMENT_HOME_SETTINGS, SESSION_DEPLOY_DAILY_CAP_DEFAULT } from '../estate-shape.mts';
 
 export const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
 
@@ -102,8 +102,8 @@ export function buildDeclaration(input: OneClickInputs) {
     _stage: 'spec 448 §D — a one-click estate is a DEVELOPMENT estate: its Home carries demo people and their keys sign. The builder writes homeSettings to the Home.',
     stage: 'development' as const,
     homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
-    _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. Declared here so deriveVars writes it into the runtime\'s [env.<id>.vars] and every deploy keeps it; scripts/estate-session-cutover.mts moves it.',
-    runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)) },
+    _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. Declared here so deriveVars writes it into the runtime\'s [env.<id>.vars] and every deploy keeps it; scripts/estate-session-cutover.mts moves it. SESSION_DEPLOY_DAILY_CAP: sponsored deploys one verified person makes under her own custody credential per UTC day (spec 448 §0; the runtime uses 50 when undeclared).',
+    runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)), SESSION_DEPLOY_DAILY_CAP: SESSION_DEPLOY_DAILY_CAP_DEFAULT },
     estateName: `${id}.estate`,
     _estateName: 'The agent that IS this estate on faithchain, as faithnet.estate is faithnet\'s. Chosen by the person who asked for it.',
     hosts,

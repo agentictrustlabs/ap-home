@@ -84,3 +84,15 @@ test('setWranglerVar writes the declared value into [env.<id>.vars], adding or r
   assert.match(readFileSync(toml, 'utf8'), /\[env\.x\.durable_objects\]\nbindings = \[\]/);
   assert.throws(() => setWranglerVar(toml, 'z', 'SESSION_PROVENANCE_CUTOVER', '1'), /no \[env\.z\.vars\]/);
 });
+
+test('the per-person deploy cap is part of the declaration: builders declare 50, deriveVars writes it, a value the runtime would not read is a finding (REVIEW2 HOME-integration Q1)', () => {
+  const d = buildDeclaration({ name: 'Grace Chapel', requestedBy: `0x${'a'.repeat(40)}`, workersSubdomain: 'acct' }) as unknown as EstateDeclaration;
+  assert.equal(d.runtimeSettings?.SESSION_DEPLOY_DAILY_CAP, '50');
+  assert.deepEqual(runtimeSettingFindings(d), []);
+  assert.equal(deriveVars(d).SESSION_DEPLOY_DAILY_CAP, '50');
+  assert.equal(deriveVars(base).SESSION_DEPLOY_DAILY_CAP, undefined);
+  for (const v of ['0', '-1', 'fifty', '', '1e3', '2.5']) {
+    assert.equal(runtimeSettingFindings({ ...base, runtimeSettings: { SESSION_DEPLOY_DAILY_CAP: v } }).length, 1, JSON.stringify(v));
+  }
+  assert.deepEqual(runtimeSettingFindings({ ...base, runtimeSettings: { SESSION_DEPLOY_DAILY_CAP: '200' } }), []);
+});

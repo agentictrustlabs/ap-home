@@ -98,14 +98,14 @@ describe('sign-up sponsorship is capped per estate and relays only a deploy (aud
     // Another address is not held back by the first one's requests.
     expect((await post('/session/deploy', { custodians: [ALICE] }, e, { 'cf-connecting-ip': '203.0.113.78' })).status).not.toBe(429);
   });
-  it('a deploy made under a verified Home session (an organization, team or treasury) is not counted (REVIEW2 HOME-integration quota)', async () => {
+  it('a deploy for VICTIM under Alice\'s session is NOT an uncounted session deploy: custody-grade is refused, login-grade is counted as a sign-up (REVIEW2 HOME-integration Q1, negative twin of the old "not counted" test)', async () => {
     const e = env({ BRIDGE_NONCES: kv(), SIGNUP_DEPLOY_DAILY_QUOTA: '1' });
-    for (let i = 0; i < 3; i++) {
-      expect((await post('/session/deploy', { custodians: [ALICE], session: await session(ALICE) }, e)).status).not.toBe(429);
-      expect((await post('/session/deploy/submit', { userOp: deployOp(), session: await session(ALICE) }, e)).status).not.toBe(429);
-    }
-    // ... and the estate's sign-up for the day is still there.
-    expect((await post('/session/deploy/submit', { userOp: deployOp() }, e)).status).not.toBe(429);
+    // Her custody-grade session, an account her credential will not custody: refused at build and at submit.
+    expect((await post('/session/deploy', { custodians: [VICTIM], session: await session(ALICE) }, e)).status).toBe(403);
+    expect((await post('/session/deploy/submit', { userOp: deployOp(), session: await session(ALICE) }, e)).status).toBe(403);
+    // Her login-grade session names no credential: the deploy is a sign-up — the day's one passes, the next is 429.
+    expect((await post('/session/deploy/submit', { userOp: deployOp(), session: await session(ALICE, 'login-grade') }, e)).status).not.toBe(429);
+    expect((await post('/session/deploy/submit', { userOp: deployOp(), session: await session(ALICE, 'login-grade') }, e)).status).toBe(429);
     // A presented session that does not verify is refused, never counted as a sign-up instead.
     expect((await post('/session/deploy/submit', { userOp: deployOp(), session: 'not-a-session' }, e)).status).toBe(401);
   });

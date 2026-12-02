@@ -8,7 +8,8 @@ who may act for the account (`apps/agent-runtime/src/stands-for.ts`: the account
 passkey, wallet / demo-persona EOA, or the key service's C_sub — custodies it on chain, or a verified steward); the
 Home's private-resolution proxy asks the same predicate before it spends the resolver's operator token; the vault's
 holder binding; demo-session marks and the session cut-over; plan-bound mandates with one named hand-off exception
-(`H-4/handoff-pin`); the sign-up quota counts only pre-session sign-ups submitted for sponsorship.
+(`H-4/handoff-pin`); a sponsored deploy is either the person's own (her session's credential custodies the new account,
+capped per person per day) or a sign-up (counted against the estate's day and limited per source address).
 
 ## 0. Before anything is deployed
 
@@ -40,12 +41,26 @@ on the estate signs in again (step 7).
    to judge her custody). `AP_RUNTIME_WAKE_SECRET` for URL-hosted runtimes. Home env: `A2A_CUSTODY_URL` must name this
    runtime — the Home's `/connect/resolution` asks it whether a session may act for a grant's issuer, and refuses every
    publish, issue and revoke without it.
-   The sign-up quota (`SIGNUP_DEPLOY_DAILY_QUOTA`, default 200 a UTC day) counts only pre-session sign-up deploys
-   SUBMITTED for sponsorship (`/session/deploy/submit` with no session). Builds are not counted (an anonymous build is
-   limited per source address by the runtime's rate limiter: 30 a minute per address, per Worker isolate), and an organization, team or treasury a signed-in person deploys carries
-   her session and is not counted. Size it to the sign-ups you expect in a day. The day's count is the KV key
-   `quota:signup-deploy:submit:<YYYY-MM-DD>` in `BRIDGE_NONCES`; to reset it:
+   Sponsored deploys (`/session/deploy` build, `/session/deploy/submit`) are one of two kinds:
+   - **Her own deploy** — the call carries a CUSTODY-GRADE Home session and the session's own credential (the passkey,
+     wallet / demo-persona EOA, or key-service C_sub that signed it) is a custodian or the initial passkey of the new
+     account, read from the deploy's init data (the build's `custodians` / `passkey`; at submit, the factory's
+     `createAgentAccount` params decoded from the initCode). This is every organization, team and treasury a signed-in
+     person creates. Counted per person per UTC day against `SESSION_DEPLOY_DAILY_CAP` (declared in the estate's
+     `runtimeSettings`, which `deriveVars` writes into `[env.<id>.vars]`; builders declare 50; undeclared, the runtime
+     uses 50). Over it: 429 "you have created the most agents this estate sponsors for one person today". KV key
+     `quota:session-deploy:<person agent, lowercase>:<YYYY-MM-DD>` in `BRIDGE_NONCES`.
+   - **A sign-up** — no session, or a session that names no credential (login-grade). Each submit is limited per source
+     address (10 an hour, IN MEMORY: it bounds one address within one Worker isolate; it does not bound an address
+     spread across isolates or colos, survives no restart, and does nothing against many addresses), then counted
+     against the estate's day: `SIGNUP_DEPLOY_DAILY_QUOTA`, default 200 a UTC day, KV key
+     `quota:signup-deploy:submit:<YYYY-MM-DD>`. Builds are not counted (30 a minute per address, per isolate). The
+     estate-wide quota is the only cross-isolate bound on sign-ups: many addresses can still use the day; size it to the
+     sign-ups you expect.
+   A custody-grade session whose credential the deploy does NOT install (an account that is not hers) is refused 403 —
+   it is never counted as a sign-up. To reset a day's count:
    `npx wrangler kv key delete --env <id> --binding BRIDGE_NONCES --remote "quota:signup-deploy:submit:$(date -u +%F)"`
+   (or `quota:session-deploy:<0xperson>:$(date -u +%F)` for one person)
    (run from `apps/agent-runtime`; wrangler 4 reads the LOCAL store without `--remote`).
 7. End every session issued before this deploy. BOTH of the following are required; neither replaces the other.
    - **a. Declare the runtime's cut-over.** Choose `T`, in whole unix seconds, at or a little after the instant the new
@@ -122,7 +137,8 @@ on the estate signs in again (step 7).
 15. Spot-check the flows the review found broken for real people. Log each receipt; these checks are the only
     end-to-end proof of the hand-off exception and of KMS charters:
     - a passkey person creates an organization with a name: reveal and purchase from the new organization, its
-      interactions and delivery grants stored, and the creation not counted against the sign-up quota;
+      interactions and delivery grants stored, and the creation counted against her own per-person cap
+      (`quota:session-deploy:<her agent>:<day>` went up by one), not against the sign-up quota;
     - a passkey steward of an organization created before this deploy opens its profile, sees the offer, signs once,
       and the profile loads;
     - a Google / email person charters a team through the Ask, and the team reports no `planesError`;

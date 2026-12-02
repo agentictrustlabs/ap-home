@@ -1222,8 +1222,9 @@ async function postWithCsrf(path: string, body: unknown): Promise<Response> {
 export async function deployAgent(
   deployBody: Record<string, unknown>,
   signHash: SignHash,
-  /** The signed-in person's Home session. A deploy made under it (an organization, team, treasury) is hers and is not
-   *  counted against the estate's sign-up quota; without it the runtime treats the deploy as a sign-up. */
+  /** The signed-in person's Home session. A deploy made under a custody-grade session whose credential the deploy installs
+   *  as custodian (an organization, team, treasury) is hers: counted against her own daily cap, not the estate's sign-up
+   *  quota. Without a session (or with a login-grade one) the runtime treats the deploy as a sign-up. */
   session?: string,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   const withSession = session ? { session } : {};

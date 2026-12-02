@@ -62,7 +62,7 @@ import {
   verifyCsrf,
   assertSessionSecrets,
 } from '@agenticprimitives/connect-auth';
-import { createPublicClient, createWalletClient, http, parseEther, encodeFunctionData, toHex, keccak256, toBytes, stringToBytes, recoverAddress, hashMessage } from 'viem';
+import { createPublicClient, createWalletClient, http, parseEther, encodeFunctionData, decodeFunctionData, toHex, keccak256, toBytes, stringToBytes, recoverAddress, hashMessage } from 'viem';
 import { buildCustodyDescriptor, type CustodyDescriptor } from '@agenticprimitives/related-agents';
 import {
   decodeGatewayAssertionToken,
@@ -92,6 +92,7 @@ import {
   buildExecuteBatchCallData,
   SaMismatchError,
   entryPointAbi,
+  agentAccountFactoryAbi,
   buildApproveHashCall as buildApproveHashKeyCall,
   readCustodyEpoch,
   contractsGenerationOf,
@@ -422,6 +423,9 @@ export interface Env {
   BRIDGE_NONCES?: KVNamespace;
   /** Spec 448 §0 — sign-up sponsorship (`/session/deploy`, its submit) per UTC day; the estate declares it. */
   SIGNUP_DEPLOY_DAILY_QUOTA?: string;
+  /** Spec 448 §0 (owner decision, REVIEW2 HOME-integration Q1) — deploys a verified person makes under her own custody
+   *  credential, per person per UTC day; the estate declares it (`runtimeSettings`), 50 when it declares none. */
+  SESSION_DEPLOY_DAILY_CAP?: string;
   /** The Home deploy instant after which every session says how it was made (audit CR-5 tail; `predatesProvenance`). */
   SESSION_PROVENANCE_CUTOVER?: string;
   /**
@@ -6458,14 +6462,14 @@ function tryUint256(s: string): bigint | null {
 const RATE_LIMIT_PER_MIN = 30;
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
-function checkRateLimit(key: string): boolean {
+function checkRateLimit(key: string, limit = RATE_LIMIT_PER_MIN, windowMs = 60_000): boolean {
   const now = Date.now();
   const bucket = rateLimitBuckets.get(key);
   if (!bucket || bucket.resetAt < now) {
-    rateLimitBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
-  if (bucket.count >= RATE_LIMIT_PER_MIN) return false;
+  if (bucket.count >= limit) return false;
   bucket.count += 1;
   return true;
 }
@@ -7994,31 +7998,75 @@ async function sponsoredSessionRefusal(env: Env, session: unknown, account: stri
   return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
 }
 
-/** The per-estate cap on sign-up sponsorship (spec 448 §0). It counts ONE thing: a pre-session sign-up deploy actually
- *  SUBMITTED for sponsorship (`/session/deploy/submit` with no session), per UTC day against `SIGNUP_DEPLOY_DAILY_QUOTA`
- *  (the estate's declaration; 200 when the estate declares none) in the estate's KV. A build relays nothing and is
- *  limited per source address instead (`checkRateLimit`), so anonymous builds cannot spend the estate's day; a deploy
- *  made under a verified Home session (an organization, team or treasury a signed-in person creates) is that person's,
- *  not a sign-up, and is not counted. No KV bound: no count can be kept, so a pre-session submit is refused. */
+/** The per-estate cap on sign-up sponsorship (spec 448 §0). It counts ONE thing: a sign-up deploy actually SUBMITTED
+ *  for sponsorship (`/session/deploy/submit` that is not an authenticated deploy, below), per UTC day against
+ *  `SIGNUP_DEPLOY_DAILY_QUOTA` (the estate's declaration; 200 when the estate declares none) in the estate's KV. Each
+ *  source address is also limited (`SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR`), so one address cannot spend the estate's day
+ *  in minutes. A build relays nothing and is limited per source address (`checkRateLimit`). No KV bound: no count can be
+ *  kept, so a sign-up submit is refused. */
 export const SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT = 200;
-async function signupQuotaRefusal(env: Env): Promise<{ status: 429 | 503; error: string } | null> {
+/** Sign-up submits from one source address, per hour. In-memory (`checkRateLimit`): it bounds one address within one
+ *  isolate, not across isolates or colos and not across a restart; the estate-wide KV quota is the cross-isolate bound. */
+export const SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR = 10;
+/** Authenticated deploys per verified person per UTC day when the estate declares no `SESSION_DEPLOY_DAILY_CAP`. */
+export const SESSION_DEPLOY_DAILY_CAP_DEFAULT = 50;
+const declaredLimit = (v: string | undefined, dflt: number): number => { const n = Number(v ?? ''); return Number.isFinite(n) && n > 0 ? Math.floor(n) : dflt; };
+async function dailyCountRefusal(env: Env, key: string, limit: number, over: string, unbound: string): Promise<{ status: 429 | 503; error: string } | null> {
   const kv = env.BRIDGE_NONCES;
-  if (!kv) return { status: 503, error: 'sign-up sponsorship is capped per estate and this deployment keeps no counter (BRIDGE_NONCES)' };
-  const declared = Number(env.SIGNUP_DEPLOY_DAILY_QUOTA ?? '');
-  const limit = Number.isFinite(declared) && declared > 0 ? Math.floor(declared) : SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT;
-  const key = `quota:signup-deploy:submit:${new Date().toISOString().slice(0, 10)}`;
-  const used = Number((await kv.get(key)) ?? '0') || 0;
-  if (used >= limit) return { status: 429, error: `this estate's sign-up sponsorship for today is used up (${limit}); try again tomorrow` };
-  await kv.put(key, String(used + 1), { expirationTtl: 2 * 86_400 });
+  if (!kv) return { status: 503, error: unbound };
+  const k = `${key}:${new Date().toISOString().slice(0, 10)}`;
+  const used = Number((await kv.get(k)) ?? '0') || 0;
+  if (used >= limit) return { status: 429, error: over };
+  await kv.put(k, String(used + 1), { expirationTtl: 2 * 86_400 });
   return null;
 }
-/** WHO a `/session/deploy*` call is made under: a verified Home session (`'session'`), none (`'sign-up'`), or a session
- *  that was presented and does not verify — refused, never treated as a sign-up (one mechanism, ADR-0013). */
-async function deployCaller(env: Env, session: unknown): Promise<'session' | 'sign-up' | { status: number; error: string }> {
+async function signupQuotaRefusal(env: Env): Promise<{ status: 429 | 503; error: string } | null> {
+  const limit = declaredLimit(env.SIGNUP_DEPLOY_DAILY_QUOTA, SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT);
+  return dailyCountRefusal(env, 'quota:signup-deploy:submit', limit, `this estate's sign-up sponsorship for today is used up (${limit}); try again tomorrow`, 'sign-up sponsorship is capped per estate and this deployment keeps no counter (BRIDGE_NONCES)');
+}
+/** The per-person cap on authenticated deploys (spec 448 §0 owner decision): counted per verified person (the session's
+ *  subject) per UTC day against `SESSION_DEPLOY_DAILY_CAP`. */
+async function sessionDeployCapRefusal(env: Env, person: string): Promise<{ status: 429 | 503; error: string } | null> {
+  const limit = declaredLimit(env.SESSION_DEPLOY_DAILY_CAP, SESSION_DEPLOY_DAILY_CAP_DEFAULT);
+  return dailyCountRefusal(env, `quota:session-deploy:${person.toLowerCase()}`, limit, `you have created the most agents this estate sponsors for one person today (${limit} a day); try again tomorrow`, 'sponsored deploys are capped per person and this deployment keeps no counter (BRIDGE_NONCES)');
+}
+
+/** The custody a deploy installs, as the factory will install it: its custodian EOAs and its initial passkey. */
+type DeployCustody = { custodians: string[]; passkey: string | null };
+const ZERO_DIGEST = /^0x0{64}$/i;
+/** The custody a deploy userOp's initCode installs: `createAgentAccount(initParams, …)` on THIS estate's factory,
+ *  decoded. Anything else (another factory, other calldata) has no custody this route can read: null. */
+function initCodeCustody(env: Env, initCode: string): DeployCustody | null {
+  const factory = String(env.AGENT_ACCOUNT_FACTORY ?? '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(factory) || initCode.slice(0, 42).toLowerCase() !== factory) return null;
+  try {
+    const d = decodeFunctionData({ abi: agentAccountFactoryAbi, data: `0x${initCode.slice(42)}` as Hex });
+    if (d.functionName !== 'createAgentAccount') return null;
+    const p = (d.args as readonly unknown[])[0] as { custodians: readonly string[]; initialPasskeyCredentialIdDigest: string };
+    const pk = String(p.initialPasskeyCredentialIdDigest).toLowerCase();
+    return { custodians: p.custodians.map((x) => String(x).toLowerCase()), passkey: ZERO_DIGEST.test(pk) ? null : pk };
+  } catch {
+    return null;
+  }
+}
+/**
+ * WHO a `/session/deploy*` call is made under (audit H-16, REVIEW2 HOME-integration Q1). AUTHENTICATED only when the
+ * presented Home session is custody-grade AND its own credential — the one that signed the session (`actorOfSession`,
+ * the notion `mayActFor` uses) — will custody the new account, read from the deploy's own init data, exactly as
+ * `/session/direct-deploy` requires. A session that verifies but names no credential (login-grade) is a sign-up:
+ * counted and limited like one. A custody-grade session whose credential the deploy does not install is refused — it
+ * asks sponsorship for an account that is not hers. A presented session that does not verify is refused, never treated
+ * as a sign-up (one mechanism, ADR-0013).
+ */
+async function deployCaller(env: Env, session: unknown, custody: DeployCustody | null): Promise<{ person: string } | 'sign-up' | { status: number; error: string }> {
   if (session === undefined || session === null || session === '') return 'sign-up';
   if (typeof session !== 'string') return { status: 400, error: 'session must be a Home session token' };
   const who = await verifyHomeSession(session, env);
-  return who.ok ? 'session' : { status: who.status, error: who.error };
+  if (!who.ok) return { status: who.status, error: who.error };
+  const cred = (await actorOfSession(env, who, session)).credential;
+  if (!cred) return 'sign-up';
+  const hers = !!custody && (cred.kind === 'eoa' ? custody.custodians.includes(cred.address.toLowerCase()) : custody.passkey === cred.digest.toLowerCase());
+  return hers ? { person: who.sa.toLowerCase() } : { status: 403, error: 'this deploy does not install the credential you signed in with as its custodian: a session asks sponsorship only for an account its own credential will custody' };
 }
 const clientAddress = (c: { req: { header(n: string): string | undefined } }): string =>
   c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'unknown';
@@ -8045,12 +8093,6 @@ app.post('/session/deploy', async (c) => {
     callData?: Hex;
   } | null;
   if (!body) return c.json({ error: 'body required' }, 400);
-  {
-    const caller = await deployCaller(c.env, (body as { session?: unknown }).session);
-    if (typeof caller === 'object') return c.json({ error: caller.error }, caller.status as 401);
-    // A build relays nothing: an anonymous one is limited per source address, never against the estate's day.
-    if (caller === 'sign-up' && !checkRateLimit(`signup-build:${clientAddress(c)}`)) return c.json({ error: 'rate limit exceeded' }, 429);
-  }
   const salt = body.salt ? BigInt(body.salt) : 0n;
   // Normalize legacy + new shapes into PersonAgentSpec inputs.
   const custodians: Address[] =
@@ -8074,6 +8116,14 @@ app.post('/session/deploy', async (c) => {
       { error: 'at least one of custodians[] or passkey must be supplied' },
       400,
     );
+  }
+  {
+    const custody: DeployCustody = { custodians: custodians.map((x) => String(x).toLowerCase()), passkey: passkeyInput?.credentialIdDigest && !ZERO_DIGEST.test(String(passkeyInput.credentialIdDigest)) ? String(passkeyInput.credentialIdDigest).toLowerCase() : null };
+    const caller = await deployCaller(c.env, (body as { session?: unknown }).session, custody);
+    if (typeof caller === 'object' && 'status' in caller) return c.json({ error: caller.error }, caller.status as 401);
+    // A build relays nothing: a sign-up's is limited per source address, an authenticated one per person; the counts are at submit.
+    const key = caller === 'sign-up' ? `signup-build:${clientAddress(c)}` : `session-build:${caller.person}`;
+    if (!checkRateLimit(key)) return c.json({ error: 'rate limit exceeded' }, 429);
   }
   // **Orphan-registry guard (ADR-0013 single mechanism, 2026-06-01).** The
   // on-chain factory mixes `rpIdHash` into the CREATE2 salt for passkey-direct
@@ -8177,10 +8227,16 @@ app.post('/session/deploy/submit', async (c) => {
   // which goes through /account/submit-call-userop with that account's session.
   if (!/^0x[0-9a-fA-F]{42,}$/.test(String(body.userOp.initCode ?? ''))) return c.json({ error: 'not a deploy: this route relays only a userOp that creates its account (initCode)' }, 400);
   {
-    const caller = await deployCaller(c.env, body.session);
-    if (typeof caller === 'object') return c.json({ error: caller.error }, caller.status as 401);
-    // Only a sign-up's submit is counted: one made under a verified session is that person's own deploy.
-    if (caller === 'sign-up') { const q = await signupQuotaRefusal(c.env); if (q) return c.json({ error: q.error }, q.status); }
+    const caller = await deployCaller(c.env, body.session, initCodeCustody(c.env, String(body.userOp.initCode)));
+    if (typeof caller === 'object' && 'status' in caller) return c.json({ error: caller.error }, caller.status as 401);
+    if (caller === 'sign-up') {
+      // A sign-up's submit: limited per source address, then counted against the estate's day.
+      if (!checkRateLimit(`signup-submit:${clientAddress(c)}`, SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR, 3_600_000)) return c.json({ error: 'too many sign-ups from this address; try again in an hour' }, 429);
+      const q = await signupQuotaRefusal(c.env); if (q) return c.json({ error: q.error }, q.status);
+    } else {
+      // An authenticated deploy (her own credential custodies it): counted against her own day.
+      const q = await sessionDeployCapRefusal(c.env, caller.person); if (q) return c.json({ error: q.error }, q.status);
+    }
   }
 
   // Re-hydrate bigints from string transit.

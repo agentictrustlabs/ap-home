@@ -52,14 +52,22 @@ export type EstateDeclaration = {
 /** `SESSION_PROVENANCE_CUTOVER` — unix seconds. A Home session with no provenance claim issued before it is refused by the
  *  runtime (`predatesProvenance`, apps/agent-runtime/src/custody-oidc.ts). A value the runtime cannot parse refuses EVERY
  *  such session — every real person signed out — so the declaration takes only whole unix seconds. */
-export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER'] as const;
+/** `SESSION_DEPLOY_DAILY_CAP` — sponsored deploys one verified person makes under her own custody credential (an
+ *  organization, team, treasury) per UTC day (spec 448 §0 owner decision; the runtime's `sessionDeployCapRefusal`). The
+ *  runtime uses 50 when the estate declares none. */
+export const SESSION_DEPLOY_DAILY_CAP_DEFAULT = '50';
+export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER', 'SESSION_DEPLOY_DAILY_CAP'] as const;
 export type RuntimeDeclaredSetting = (typeof RUNTIME_DECLARED_SETTINGS)[number];
 
-/** What is wrong with a declaration's runtime settings: the cut-over, when declared, is whole unix seconds. */
+/** What is wrong with a declaration's runtime settings: the cut-over, when declared, is whole unix seconds; the per-person
+ *  deploy cap, when declared, is a positive whole number (anything else the runtime would silently read as its default). */
 export const runtimeSettingFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const out: { what: string; detail: string }[] = [];
   const v = d.runtimeSettings?.SESSION_PROVENANCE_CUTOVER;
-  if (v === undefined) return [];
-  return /^\d{10}$/.test(v) ? [] : [{ what: 'runtimeSettings.SESSION_PROVENANCE_CUTOVER', detail: `declared ${JSON.stringify(v)} — must be whole unix seconds (a value the runtime cannot parse signs every person out)` }];
+  if (v !== undefined && !/^\d{10}$/.test(v)) out.push({ what: 'runtimeSettings.SESSION_PROVENANCE_CUTOVER', detail: `declared ${JSON.stringify(v)} — must be whole unix seconds (a value the runtime cannot parse signs every person out)` });
+  const cap = d.runtimeSettings?.SESSION_DEPLOY_DAILY_CAP;
+  if (cap !== undefined && !/^[1-9]\d{0,5}$/.test(cap)) out.push({ what: 'runtimeSettings.SESSION_DEPLOY_DAILY_CAP', detail: `declared ${JSON.stringify(cap)} — must be a positive whole number of deploys per person per day (the runtime would read anything else as ${SESSION_DEPLOY_DAILY_CAP_DEFAULT})` });
+  return out;
 };
 
 /**
