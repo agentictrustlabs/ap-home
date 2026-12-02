@@ -73,7 +73,7 @@ beforeEach(() => {
     async erc1271() { return true; },
     async isRevoked() { return false; },
     async vaultTool(_g, toolName, args) {
-      if (toolName.includes('entitlement')) { entitlementCalls.push({ tool: toolName, args }); return new Response(JSON.stringify({ ok: true, id: 'urn:ap:entitlement:1', entitlements: [] }), { status: 200 }); }
+      if (toolName.includes('entitle')) { entitlementCalls.push({ tool: toolName, args }); return new Response(JSON.stringify({ ok: true, id: 'urn:ap:entitlement:1', entitlements: [] }), { status: 200 }); }
       const r = await tools(toolName, args as Record<string, unknown>);
       return new Response(JSON.stringify(r.body), { status: r.status });
     },
@@ -133,11 +133,12 @@ describe.skipIf(!sqliteAvailable)('steward access through the organization\'s ow
     }
   });
 
-  it.each(['issue', 'revoke', 'list', 'group'])('entitlements administration (%s) — a steward reaches the vault under the organization\'s grant; a non-steward does not', async (action) => {
-    const args = { issue: { subject: STRANGER, recordType: 'org.profile' }, revoke: { id: 'urn:ap:entitlement:1' }, list: {}, group: { groupId: 'urn:alliance:x', members: [STRANGER], op: 'add' } }[action];
-    expect((await call(`steward.entitlement.${action}`, STEWARD, { ...asSteward, args })).status).toBe(200);
+  it.each(['issue', 'revoke', 'list', 'group', 'entitled'])('entitlements administration (%s) — a steward reaches the vault under the organization\'s grant; a non-steward does not', async (action) => {
+    const args = { issue: { subject: STRANGER, recordType: 'org.profile' }, revoke: { id: 'urn:ap:entitlement:1' }, list: {}, group: { groupId: 'urn:alliance:x', members: [STRANGER], op: 'add' }, entitled: { owner: OTHER_ORG, recordType: 'impact-profile' } }[action];
+    const op = action === 'entitled' ? 'steward.entitled.get' : `steward.entitlement.${action}`;
+    expect((await call(op, STEWARD, { ...asSteward, args })).status).toBe(200);
     expect(entitlementCalls).toHaveLength(1);
-    for (const extra of strangerTries()) expect((await call(`steward.entitlement.${action}`, STRANGER, { ...extra, args })).status).toBe(403);
+    for (const extra of strangerTries()) expect((await call(op, STRANGER, { ...extra, args })).status).toBe(403);
     expect(entitlementCalls).toHaveLength(1);
   });
 

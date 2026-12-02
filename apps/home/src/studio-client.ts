@@ -3,9 +3,10 @@
 // to demo-a2a — the SAME first-party per-agent record transport `lib/vault-client.ts` uses).
 //
 // WHO SIGNS WHAT (the Home is the control plane, never the authority):
-//   • the stewardship DelegationWire (delegator = the managed agent, delegate = the person) is the ONLY
-//     credential each call carries; demo-a2a forwards every vault read/write under it and demo-mcp verifies
-//     the grant per call — the Home never talks to MCP (ADR-0044);
+//   • the person's Home session says WHO is asking, and the stewardship DelegationWire (delegator = the managed
+//     agent, delegate = the person) says what they are to that agent; the agent's own object verifies both and
+//     reads/writes the Studio's records under the grant it holds (spec 448 §0) — the wire is never presented to
+//     the vault, and the Home never talks to MCP (ADR-0044);
 //   • the card JWS is produced HERE with a WebCrypto P-256 key (`signReleaseLocally`); the server verifies it
 //     and stores only the PUBLIC JWK;
 //   • the EIP-712 `SmartAgentCardBindingV1` and any registry binding-proof digest are signed by the SA's
@@ -49,6 +50,8 @@ import type { ContractCall } from '@agenticprimitives/agent-account';
 import type { DelegationWire } from './lib/delegation';
 import { executeCalls, type SignHash } from './connect-client';
 import { ensureCsrfToken, csrfHeaders } from './csrf';
+import { SESSION_KEY } from './context/session';
+import { readSsoCookie } from './lib/sso-cookie';
 
 export type { DelegationWire, SignHash };
 
@@ -164,13 +167,24 @@ export class StudioCallError extends Error {
 
 // ─── Transport ───────────────────────────────────────────────────────────────────────────────────────
 
+/** The person's Home session (local, else the parent-domain cookie). The runtime takes the CALLER from it, never from
+ *  the body (spec 448 rule 1), and the agent's own object verifies it beside the wire (audit CR-3). */
+function homeBearer(): string {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    const t = raw ? (JSON.parse(raw) as { token?: string }).token : undefined;
+    if (t) return t;
+  } catch { /* no local session — the parent-domain cookie below */ }
+  return readSsoCookie()?.token ?? '';
+}
+
 async function studioCall<T>(op: string, d: DelegationWire, args: Record<string, unknown>): Promise<T> {
   await ensureCsrfToken();
   const r = await fetch(`/a2a/agent-cards/${op}`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
-    body: JSON.stringify({ delegation: d, requester: d.delegate, args }),
+    body: JSON.stringify({ session: homeBearer(), delegation: d, args }),
   });
   const j = (await r.json().catch(() => null)) as Record<string, unknown> | null;
   if (!r.ok || !j || j.ok !== true) {

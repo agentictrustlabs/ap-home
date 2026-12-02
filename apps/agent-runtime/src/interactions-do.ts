@@ -547,7 +547,7 @@ const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), 
  */
 /** The vault tools this object calls. `get_catalog_records` / `catalog_commit` are the paged Library index's own door. */
 export type VaultToolName = 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit'
-  | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'manage_entitlement_group';
+  | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'manage_entitlement_group' | 'get_entitled_record';
 
 export interface InteractionsDeps {
   /** ERC-1271 verification. Default: a chain read via `env.RPC_URL`. */
@@ -6860,7 +6860,7 @@ export class InteractionsDO {
       // A member may READ one record its member-access wire names (`hasScopedAccess`); nothing else. Writes are limited to
       // the steward-managed families (`stewardWritableRecord`), so a steward never writes the board, inbox or directory
       // around this object. The vault still judges every record against the organization's grant.
-      if (op.startsWith('steward.record.') || op.startsWith('steward.entitlement.')) {
+      if (op.startsWith('steward.record.') || op.startsWith('steward.entitlement.') || op === 'steward.entitled.get') {
         const owner = sessionSa.toLowerCase() === principal.toLowerCase();
         const steward = owner || (await this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined));
         const recordType = String(body.recordType ?? '');
@@ -6900,14 +6900,17 @@ export class InteractionsDO {
           return json({ ok: true });
         }
         // Entitlement administration: the vault judges the organization's grant against `vault:entitlements.admin`.
+        // `steward.entitled.get` is THIS agent reading another owner's record under an entitlement that owner issued to it:
+        // the vault resolves the entitlement for this agent as the reader, under this agent's own grant.
         const ENT: Record<string, VaultToolName> = {
           'steward.entitlement.issue': 'issue_org_entitlement', 'steward.entitlement.revoke': 'revoke_org_entitlement',
           'steward.entitlement.list': 'list_org_entitlements', 'steward.entitlement.group': 'manage_entitlement_group',
+          'steward.entitled.get': 'get_entitled_record',
         };
         const tool = ENT[op];
         if (!tool) return json({ error: `unknown op ${op}` }, 400);
         const args = (body.args && typeof body.args === 'object' ? body.args : {}) as Record<string, unknown>;
-        if (tool !== 'list_org_entitlements') await audited(op, String(args.id ?? args.groupId ?? args.subject ?? args.subjectGroup ?? ''));
+        if (tool !== 'list_org_entitlements' && tool !== 'get_entitled_record') await audited(op, String(args.id ?? args.groupId ?? args.subject ?? args.subjectGroup ?? ''));
         return toolJson(await this.vaultRaw(grant).callTool(tool, args));
       }
 

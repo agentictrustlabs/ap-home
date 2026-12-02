@@ -93,6 +93,7 @@ export function OrgEntitlementsPanel({ org, stewardship, requester }: {
       // one of your OWN agents (you custody it). For anyone else's SA this fails gracefully below.
       const out = await readOrgAsMember({
         member: e.member,
+        person: requester,
         via: session.via.toLowerCase() as Via,
         token: session.token,
         owner: org,
