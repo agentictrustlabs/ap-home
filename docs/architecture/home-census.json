@@ -792,7 +792,9 @@
       ],
       "section": "398 \u00a74.5",
       "routes": [
-        "(portal)/household"
+        "(portal)/household",
+        "(portal)/household-setup",
+        "(portal)/household-steward-invitation"
       ],
       "capabilities": [
         "household.create",
