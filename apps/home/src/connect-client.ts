@@ -1,5 +1,6 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
+import { sessionField } from './lib/home-session';
 import { AGENT_REGISTRY_URN, CLAIMABLE_TLDS, NEW_PERSON_TLD, candidateNamesForLabel, nameLabel } from './lib/domain';
 import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
 import {
@@ -60,7 +61,6 @@ import { filterByLifecycle, filterMyOrgsByLifecycle, type OrgLifecycleStatus, ty
 import { buildApprovedSiteDelegation,
   buildApprovedOperationalIntentDelegation, buildApprovedOrgReadDelegation, issueOrgReadDelegation,
   toWire, type DelegationWire } from './lib/delegation';
-import { requestReindex } from './lib/reindex';
 import { buildRelatedAgentCredential, relatedAgentProofHash } from '@agenticprimitives/related-agents';
 import { demoCustodySignHash, isDemoCustodyHome } from './lib/persona-custody';
 // agent-class imports only TYPES from here, so this pair is erased at runtime and cycles nothing.
@@ -194,7 +194,7 @@ async function executeCall(
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ sender, callData }),
+      body: JSON.stringify({ sender, callData, ...sessionField() }),
     });
     const b = (await buildRes.json()) as {
       ok?: boolean;
@@ -220,7 +220,7 @@ async function executeCall(
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ userOp: { ...b.userOp, signature } }),
+      body: JSON.stringify({ userOp: { ...b.userOp, signature }, ...sessionField() }),
     });
     const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
     if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
@@ -554,7 +554,6 @@ export async function claimName(
           ]);
           if (!re.ok) return { ok: false, error: `could not present the held name: ${re.error}` };
           restored = true;
-          requestReindex([agent]);
         }
       } catch (e) {
         return { ok: false, error: `could not read or set the public name: ${String((e as Error)?.message ?? e)}` };
@@ -583,7 +582,6 @@ export async function claimName(
   if (!res.ok) return { ok: false, error: `name claim failed: ${res.error}` };
   const fin = await finishNameClaim(agent, signHash, [phases.reveal, setPrimary, ...buildNameRecordCalls(picked.node, agent, { agentKind })], onStep);
   if (!fin.ok) return fin;
-  requestReindex([agent]); // auto-index: surface the freshly-named agent in discovery immediately
   return { ok: true, name: picked.name };
 }
 
@@ -599,7 +597,7 @@ export async function claimName(
 export type PurchaseRefusal = { ok: false; error: string; refused?: 'domain' | 'type'; domain?: string; need?: 'email' | 'verify' | 'declare' };
 
 /** Ask this Home's naming gate for a ticket. `email` is the person's answer to the domain rule, when asked. */
-export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null }):
+export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** A preview for an agent not yet chartered (owner = its custodying person): the owner's type is not compared. */ child?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null }):
   Promise<{ ok: true; subregistry: Address; price: number; domain: string | null; ticket: ClaimTicketV1; signature: Hex } | PurchaseRefusal> {
   const res = await fetch('/connect/naming-ticket', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(input) });
   const b = (await res.json().catch(() => ({}))) as { ok?: boolean; preview?: boolean; error?: string; detail?: string; domain?: string; need?: 'email' | 'verify'; subregistry?: Address; price?: number; ticket?: Record<string, string>; signature?: Hex };
@@ -652,7 +650,6 @@ export async function purchaseName(input: {
   const agentKind = isAgentTld(tld) ? rootClassForDerivedType(derivedTypeForTld(tld as never)) : 'person';
   const present = await executeCalls(owner, signOwner, [...declare, buildSetPrimaryNameCall({ registry: CONTRACTS.agentNameRegistry, node }), ...buildNameRecordCalls(node, owner, { agentKind, ...(records?.displayName?.trim() ? { displayName: records.displayName.trim().slice(0, 80) } : {}), ...(records?.description?.trim() ? { description: records.description.trim().slice(0, 280) } : {}) })]);
   if (!present.ok) return { ok: false, error: `the name is bought and registered, but presenting it failed: ${present.error}. Present it from the Naming page.` };
-  requestReindex([owner]);
   return { ok: true, name: `${clean}.${tld}`, price: t.price, txHash: pay.txHash };
 }
 
@@ -1559,7 +1556,6 @@ export async function createChildAgentForSite(
   // deploy op); membership is re-minted later from the person's home or on first need.
   const membershipDelegation: DelegationWire | undefined = undefined;
 
-  requestReindex([childAgent]); // auto-index: the new org/child agent appears in discovery immediately
   return {
     ok: true,
     result: {
@@ -1864,7 +1860,6 @@ export async function createManagedAgent(
     return { ok: false, error: `agent deployed${name ? ` (${name})` : ''} but saving the link failed: ${e.error ?? save.status}` };
   }
 
-  requestReindex([child]); // auto-index: the new managed agent (treasury/org) appears in discovery now
   // spec 321/246 — the creator is the org's FIRST MEMBER: mint their membership delegation now
   // ("deferred to first need" — this is it). Best-effort inside recordOrgMembership.
   if (input.kind === 'org' || input.kind === 'team' || input.kind === 'circle' || input.kind === 'church' || input.kind === 'household') {
@@ -1921,7 +1916,6 @@ export async function nameManagedAgent(
     const e = (await save.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: `named on-chain (${claim.name}) but vault save failed: ${e.error ?? save.status}` };
   }
-  requestReindex([input.agent]); // auto-index: the now-named managed agent appears in discovery
   return { ok: true, name: claim.name };
 }
 
@@ -2024,7 +2018,6 @@ async function createManagedAgentSocial(
     if (!bought.ok) return { ok: false, error: `the ${input.kind} ${child} exists, but buying its name failed: ${'error' in bought ? bought.error : 'refused'}` };
     name = bought.name;
   }
-  requestReindex([child]); // auto-index: the new managed agent (treasury/org, Google path) appears now
   // Creator = first member (same as the device-credential path): C_sub signs, zero prompts.
   if (input.kind === 'org' || input.kind === 'household') {
     onStep?.('Adding you as the first member…');
@@ -2072,7 +2065,6 @@ async function nameManagedAgentSocial(
     const e = (await save.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: `named on-chain (${b.name}) but vault save failed: ${e.error ?? save.status}` };
   }
-  requestReindex([input.agent]); // auto-index: the now-named managed agent (Google path) appears
   return { ok: true, name: b.name };
 }
 
@@ -3131,7 +3123,6 @@ export async function registerAgent(
   const executeData = encodeFunctionData({ abi: PAY_EXECUTE_ABI, functionName: 'execute', args: [call.to, 0n, call.data] });
   const res = await executeCall(sa, signHash, executeData);
   if (!res.ok) return res;
-  requestReindex([sa]); // auto-index: re-project so the `registry` facet flips to registered in discovery
   return { ok: true, txHash: res.txHash, cardHash, bindingProofHash };
 }
 
@@ -3372,7 +3363,6 @@ export async function setCapabilities(
   calls.push({ to: resolver, value: 0n, data: encodeFunctionData({ abi: agentProfileResolverAbi, functionName: 'setStringProperty', args: [sa, ATL_CAPABILITIES, value] }) });
   const res = await executeCall(sa, signHash, buildExecuteBatchCallData(calls));
   if (!res.ok) return res;
-  requestReindex([sa]); // auto-index: project the published ids so the matcher ranks on them
   return { ok: true, txHash: res.txHash };
 }
 

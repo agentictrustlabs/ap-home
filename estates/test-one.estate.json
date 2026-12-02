@@ -8,6 +8,12 @@
   "_zone": "No zone of its own: the runtime's workers.dev host is where its agents answer, so it is the zone (impact-agent's altZones precedent).",
   "town": "faithchain",
   "kmsTenant": "test-one",
+  "_stage": "spec 448 §D — a DEVELOPMENT estate: its Home carries demo people (DEMO_PERSONAS_ENABLED) and their keys sign system ceremonies (DEMO_PERSONA_SYSTEM_SIGNING). The builder writes homeSettings to the Home. A production estate declares stage \"production\" and both settings \"false\"; `pnpm check:estate-shape` fails it otherwise.",
+  "stage": "development",
+  "homeSettings": {
+    "DEMO_PERSONAS_ENABLED": "true",
+    "DEMO_PERSONA_SYSTEM_SIGNING": "true"
+  },
   "estateName": "test-one.estate",
   "_estateName": "The agent that IS this estate on faithchain, as faithnet.estate is faithnet's. Chosen by the person who asked for it.",
   "hosts": {

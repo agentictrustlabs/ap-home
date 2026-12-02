@@ -1,7 +1,8 @@
 // Audit 2026-12-02 CR-5 (Home half; P5-1 / P5b-1) — the demo-persona routes: off by default, a session only for a roster
 // persona or what its own roster entry custodies, every session marked, the shared secret compared in constant time, a
 // system-role persona's key not signing.
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { FakeChain } from '../_lib/fake-chain.test-support';
 import { generateBrokerKeypair, importJwks, verifyAgentSession } from '@agenticprimitives/connect';
 import { privateKeyToAccount } from 'viem/accounts';
 import { onRequestGet, onRequestPost, onRequestPut } from './demo-accounts';
@@ -35,7 +36,7 @@ beforeAll(async () => {
     BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)),
     BROKER_KID: 'test-broker',
     DEMO_SSO_AUD: 'demo-sso',
-    RPC_URL: 'http://localhost:0',
+    RPC_URL: 'http://chain.test',
     DEMO_SIGNER_SECRET: 'the-shared-secret',
     DEMO_PERSONA_KEYS: JSON.stringify({
       alice: { sa: ALICE, eoaPrivateKey: ALICE_KEY, name: 'Alice', custodies: [{ sa: ALICE_ORG, name: 'Alice Org' }] },
@@ -43,6 +44,15 @@ beforeAll(async () => {
     }),
   };
 });
+// The chain: alice's key custodies her organization; nobody here custodies the victim (spec 448 §D — `as` is decided by
+// on-chain custody, read at sign-in).
+beforeEach(() => {
+  const chain = new FakeChain();
+  chain.account(ALICE_ORG, { custodians: [privateKeyToAccount(ALICE_KEY as `0x${string}`).address] });
+  chain.account(VICTIM, { custodians: ['0x7777777777777777777777777777777777777777'] });
+  chain.install();
+});
+afterEach(() => { vi.unstubAllGlobals(); });
 const envOf = (extra: Record<string, unknown> = {}) => ({ ...base, AUTH_CODES: makeKV(), DEMO_PERSONAS_ENABLED: 'true', ...extra }) as never;
 const post = (env: never, body: unknown) => onRequestPost({ request: new Request(URL_, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), env } as never);
 
@@ -59,9 +69,14 @@ describe('demo personas are OFF unless DEMO_PERSONAS_ENABLED=true (audit CR-5)',
   it('"1" or "yes" is not "true"', async () => {
     expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: '1' }) } as never)).status).toBe(404);
   });
+  it('" true " and "TRUE" are not "true" — the match is exact, untrimmed (spec 448 §D)', async () => {
+    expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: ' true ' }) } as never)).status).toBe(404);
+    expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: 'TRUE' }) } as never)).status).toBe(404);
+    expect((await onRequestGet({ env: envOf({ DEMO_PERSONAS_ENABLED: 'true' }) } as never)).status).toBe(200);
+  });
 });
 
-describe('demo-signin mints only for a roster persona or what its OWN entry custodies (audit CR-5)', () => {
+describe('demo-signin mints only for a roster persona or what its key custodies on chain (audit CR-5, spec 448 §D)', () => {
   it('a self link written in the Home does not make a non-roster address signable (the P5-1 chain)', async () => {
     const env = envOf();
     // Step 2 of the forgery wrote exactly this record through /connect/related-orgs.
@@ -75,7 +90,7 @@ describe('demo-signin mints only for a roster persona or what its OWN entry cust
     expect((await post(env, { as: VICTIM, client_id: CLIENT })).status).toBe(404);
   });
 
-  it('an agent listed under the persona\'s own `custodies` is signable, and the session is marked', async () => {
+  it('an agent the persona\'s key custodies on chain is signable, and the session is marked', async () => {
     const env = envOf();
     const r = await post(env, { handle: 'alice', as: ALICE_ORG, client_id: CLIENT });
     expect(r.status).toBe(200);
@@ -88,7 +103,7 @@ describe('demo-signin mints only for a roster persona or what its OWN entry cust
       expect((v.session.principal as { madeBy?: string }).madeBy).toBe('demo-persona');
       expect(v.session.principal.id).toBe(privateKeyToAccount(ALICE_KEY as `0x${string}`).address);
     }
-    // The seam resolves the same agent through the roster.
+    // The seam resolves the same agent on chain.
     expect((await post(env, { as: ALICE_ORG, client_id: CLIENT })).status).toBe(200);
   });
 

@@ -63,9 +63,10 @@ export function makeEnv(): Env {
     ID_TOKEN_TTL_SECONDS: t(process.env.ID_TOKEN_TTL_SECONDS),
     // Shared demo people (Nathan, David…) custodied HERE so every app can sign them in and their
     // own portal can run ceremonies without a wallet. Demo keys only — never a real person's.
-    // Off unless exactly "true" (audit 2026-12-02 CR-5): keys alone enable nothing.
-    DEMO_PERSONAS_ENABLED: t(process.env.DEMO_PERSONAS_ENABLED),
-    DEMO_PERSONA_SYSTEM_SIGNING: t(process.env.DEMO_PERSONA_SYSTEM_SIGNING),
+    // Off unless exactly "true" (audit 2026-12-02 CR-5): keys alone enable nothing. Passed UNTRIMMED, deliberately:
+    // the builder writes these from the estate declaration (spec 448 §D), so " true " is a hand edit and reads as off.
+    DEMO_PERSONAS_ENABLED: process.env.DEMO_PERSONAS_ENABLED,
+    DEMO_PERSONA_SYSTEM_SIGNING: process.env.DEMO_PERSONA_SYSTEM_SIGNING,
     DEMO_PERSONA_KEYS: t(process.env.DEMO_PERSONA_KEYS),
     DEMO_PERSONA_KEYS_EXTRA: t(process.env.DEMO_PERSONA_KEYS_EXTRA),
     DEMO_PERSONA_KEYS_ADDITIONAL: t(process.env.DEMO_PERSONA_KEYS_ADDITIONAL),

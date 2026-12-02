@@ -19,13 +19,13 @@
 // same vault, same relationships, same org memberships — in every app that asks for him.
 //
 // Boundaries: OFF unless DEMO_PERSONAS_ENABLED=true and DEMO_PERSONA_KEYS is set; a session is minted only
-// for a roster persona or a Smart Agent its own roster entry lists under `custodies` — never for an address
-// a Home-side record (a `self` link) points at; every Home session minted here carries
-// `principal.madeBy = "demo-persona"` so a verifier can tell it from a credential sign-in; the delegate
+// for a roster persona or a Smart Agent the persona's key custodies ON CHAIN (read at sign-in) — never for an
+// address a Home-side record (a `self` link) or the roster's `custodies` hint points at; every Home session
+// minted here carries `principal.madeBy = "demo-persona"` and every id_token `made_by` (spec 448 rule 3); the delegate
 // comes from the CLIENT REGISTRY (never the request); and these are demo keys only — a real person's
 // custody never lives here. Anyone who can reach this endpoint can act as a demo person, which is
 // what "sign in as Nathan" means; keep real accounts out of the registry.
-import { mintAgentSession, mintIdToken } from '@agenticprimitives/connect';
+import { mintAgentSession } from '@agenticprimitives/connect';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { hashDelegation, type StandingWireV1 } from '@agenticprimitives/delegation';
 import { buildActAsMeSet, signActAsMeSet, PAYMENT_CAPABILITY, type ActChoice } from '../../src/lib/act-as-me';
@@ -42,6 +42,8 @@ import { callInteractions } from './channels';
 import { recordCredentialFacet } from '../../src/lib/kv-indexer';
 import { clientAllowsTemplate, getClient } from '../../src/lib/oidc-clients';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
+import { credentialCustodies } from '../_lib/session-custody';
+import { DEMO_MARK, mintIdTokenWithProvenance } from '../_lib/demo-provenance';
 
 const ID_TOKEN_TTL = 3600;
 const HOME_SESSION_TTL = 12 * 3600;
@@ -50,12 +52,17 @@ const SITE_DELEGATION_TTL = 12 * 3600;
 
 /** The mark every Home session minted by this route carries on its principal (spec 448 rule 3). A verifier that
  *  reaches a person's records refuses a session so marked unless its subject is a roster persona. */
-export const DEMO_SESSION_MARK = 'demo-persona' as const;
+export const DEMO_SESSION_MARK = DEMO_MARK;
 
-/** The subjects a roster persona may be signed in as: itself, and the agents its OWN roster entry lists under
- *  `custodies`. Nothing a Home record says widens it (audit 2026-12-02 CR-5). */
-export function demoSubjectsOf(persona: DemoPersona): string[] {
-  return [persona.sa.toLowerCase(), ...(persona.custodies ?? []).map((c) => String(c?.sa ?? '').toLowerCase()).filter((a) => /^0x[0-9a-f]{40}$/.test(a))];
+/** May this persona be signed in as `account`? When it IS the persona, or when the persona's key is an on-chain
+ *  custodian of `account` — read from the chain now (`isCustodian`), the way every other custody question in the Home
+ *  is answered (session-custody.ts). The roster's `custodies` list is a display hint and never the answer; a Home
+ *  record (a `self` link) never is either (spec 448 §D, audit 2026-12-02 CR-5). An unreadable chain is "no". */
+export async function personaMayBe(env: FnContext['env'], persona: DemoPersona, account: string): Promise<boolean> {
+  const a = account.toLowerCase();
+  if (a === persona.sa.toLowerCase()) return true;
+  if (!/^0x[0-9a-f]{40}$/.test(a)) return false;
+  return credentialCustodies(env, a as Address, { kind: 'eoa', address: demoCustodianAddress(persona) as Address });
 }
 
 /** Constant-time comparison of a presented bearer with the configured secret (hashes first, so lengths match). */
@@ -124,36 +131,43 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   let key = (body?.sa ?? body?.handle ?? '').trim();
   // Spec 426 — THE SESSION SEAM asks the Home only "a session for this principal at this client"; the Home
-  // resolves the CUSTODIAN from the ROSTER: the persona whose own entry lists `as` under `custodies`. A record in the
-  // Home (a `self` link any session can write) is not the roster and never answers this (audit 2026-12-02 CR-5).
+  // resolves the CUSTODIAN on chain: a roster persona whose key custodies `as` (a persona listing `as` under its
+  // `custodies` hint is asked first, then the rest). A record in the Home never answers this (spec 448 §D).
   const wantsAs = (body?.as ?? '').trim().toLowerCase();
   if (!key && /^0x[0-9a-f]{40}$/.test(wantsAs)) {
-    const p = listDemoPersonas(env).find((x) => x.sa.toLowerCase() !== wantsAs && demoSubjectsOf(x).includes(wantsAs));
-    if (!p) return json({ error: 'no demo account steers that principal' }, 404);
-    key = p.sa;
+    const all = listDemoPersonas(env);
+    const hinted = (x: DemoPersona) => (x.custodies ?? []).some((c) => String(c?.sa ?? '').toLowerCase() === wantsAs);
+    const ordered = [...all.filter(hinted), ...all.filter((x) => !hinted(x))];
+    const self = all.find((x) => x.sa.toLowerCase() === wantsAs);
+    let found: DemoPersona | undefined = self;
+    if (!found) {
+      const verdicts = await Promise.all(ordered.map((x) => personaMayBe(env, x, wantsAs)));
+      found = ordered[verdicts.indexOf(true)];
+    }
+    if (!found) return json({ error: 'no demo account custodies that principal' }, 404);
+    key = found.sa;
   }
   if (!key) return json({ error: 'handle or sa required' }, 400);
   const persona = demoPersonaFor(env, key);
   if (!persona) return json({ error: 'unknown demo account' }, 404);
 
   // SIGN IN AS AN AGENT THIS DEMO PERSON CUSTODIES (persona.ttl pn:PersonaAgent — a trail name, a character in a
-  // play — or an organization the seed gave them). `as` must be listed under `custodies` in the persona's OWN roster
-  // entry: the roster is the operator's statement of what this seeded key custodies. A `related:` link in the Home
-  // is a record any signed-in session can write about any address, so it never makes an address signable here
-  // (audit 2026-12-02 CR-5) — it only lends the display name when it agrees with the roster.
+  // play — or an organization, treasury or service agent the persona chartered). `as` is allowed when the persona's
+  // key is an on-chain custodian of it, read now — no roster edit for anything a persona charters. The roster's
+  // `custodies` entry and a `related:` link only lend the display name (spec 448 §D, audit 2026-12-02 CR-5).
   const asRaw = (body?.as ?? '').trim().toLowerCase();
   let actingSa = persona.sa as Address;
   let actingName: string | undefined = persona.name;
   if (asRaw && asRaw !== persona.sa.toLowerCase()) {
     if (!/^0x[0-9a-f]{40}$/.test(asRaw)) return json({ error: 'as must be an agent address' }, 400);
+    if (!(await personaMayBe(env, persona, asRaw))) return json({ error: 'not an agent this demo person custodies — its key is not a custodian of that address on chain' }, 403);
     const listed = (persona.custodies ?? []).find((c) => String(c?.sa ?? '').toLowerCase() === asRaw);
-    if (!listed) return json({ error: 'not an agent this demo person custodies — their roster entry does not list that address' }, 403);
     const raw = await env.AUTH_CODES.get(`related:${persona.sa.toLowerCase()}:${asRaw}`);
     let link: { orgName?: string; status?: string } | null = null;
     try { link = raw ? (JSON.parse(raw) as { orgName?: string; status?: string }) : null; } catch { link = null; }
     if (link?.status === 'deleted' || link?.status === 'inactive') return json({ error: 'that name is retired' }, 403);
     actingSa = asRaw as Address;
-    actingName = listed.name || link?.orgName || actingName;
+    actingName = listed?.name || link?.orgName || undefined;
   }
   const sa = actingSa;
   const sub = toCanonicalAgentId(CHAIN_ID, sa);
@@ -205,10 +219,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // grant_type=delegation) working for the demo session exactly as it does for a real one — and
   // keeps it FAILING for any other client, so a demo delegation can't be replayed sideways.
   const idTtl = clientSessionTtl(clientId) ?? ID_TOKEN_TTL;
-  const idToken = await mintIdToken({ iss, sub, aud: clientId, agentName: actingName, ttlSeconds: idTtl }, signer);
+  // Marked like the Home session beside it (spec 448 rule 3): the app learns this sign-in came from a demo key.
+  const idToken = await mintIdTokenWithProvenance({ iss, sub, aud: clientId, agentName: actingName, ttlSeconds: idTtl }, signer, true);
   await env.AUTH_CODES.put(
     `oidc-deleg:${digest.toLowerCase()}`,
-    JSON.stringify({ client_id: clientId, agent_name: actingName }),
+    JSON.stringify({ client_id: clientId, agent_name: actingName, made_by: DEMO_MARK }),
     { expirationTtl: DELEG_BIND_TTL_SEC },
   );
 

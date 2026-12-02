@@ -41,6 +41,7 @@ import { verifyDelegation } from './_lib/verify-delegation';
 import { readRows, type AppGrantRow } from './oidc/app-grant-row';
 import { checkWires } from './oidc/remembered';
 import { resolveOrigin, getServer, type FnContext } from './_lib/server-broker';
+import { mintIdTokenWithProvenance, principalIsDemo } from './_lib/demo-provenance';
 
 /** The home's own audience (same-origin demo; mirrors server/me/handler.ts `AUD`). */
 const HOME_AUD = 'demo-sso';
@@ -291,7 +292,9 @@ export const onAssertion = async ({ request, env }: FnContext): Promise<Response
     if (shares.name) profileName = [c.firstName, c.lastName].filter((x) => typeof x === 'string' && x.trim()).join(' ').trim().slice(0, 80);
     if (shares.email) profileEmail = String(c.email ?? '').trim().toLowerCase().slice(0, 254);
   }
-  const idToken = await mintIdToken(
+  // Spec 448 rule 3 — a FedCM token minted from a demo-made Home session is marked.
+  const demo = principalIsDemo(env, hs.principal as { kind?: string; id?: string; madeBy?: string });
+  const idToken = await mintIdTokenWithProvenance(
     {
       iss,
       sub: hs.sub as Parameters<typeof mintIdToken>[0]['sub'],
@@ -303,6 +306,7 @@ export const onAssertion = async ({ request, env }: FnContext): Promise<Response
       ...(profileEmail ? { email: profileEmail } : {}),
     },
     signer,
+    demo,
   );
 
   // ADR-0031/0032: the FedCM token is a THIN identity bootstrap — the same AgentSession id_token the

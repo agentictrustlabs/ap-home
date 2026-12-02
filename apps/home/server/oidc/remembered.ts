@@ -8,7 +8,8 @@
 //   401 { error: 'login_required' }     no live recognition
 //   200 { consent_required: <reason> }  the person is known; show the sheet
 //   200 { code }                        single-use, PKCE-bound, exactly as /oidc/grant issues one
-import { mintIdToken, newAuthCode } from '@agenticprimitives/connect';
+import { newAuthCode } from '@agenticprimitives/connect';
+import { DEMO_MARK, demoKeySigned, mintIdTokenWithProvenance } from '../_lib/demo-provenance';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
 import { covers, isRememberedTemplate, mintsPaymentAtSignIn, termsFor, wireValidUntil, type ConsentTermsV1 } from '../../src/lib/consent-terms';
@@ -222,7 +223,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   const profileName = sharesProfileName(client) ? (req.profile_name ?? '').trim().slice(0, 80) : '';
   const profileEmail = sharesEmailClaim(client) ? (req.profile_email ?? '').trim().toLowerCase().slice(0, 254) : '';
-  const idToken = await mintIdToken({
+  // Spec 448 rule 3 — a remembered sign-in of a demo-made session (the cookie says so) or over a wire a demo key
+  // signed is marked like the first one.
+  const demo = rec.made_by === DEMO_MARK || (await demoKeySigned(env, wireRef(stored.delegation), stored.delegation.signature));
+  const idToken = await mintIdTokenWithProvenance({
     iss,
     sub: toCanonicalAgentId(CHAIN_ID, stored.delegation.delegator),
     aud: req.client_id,
@@ -231,12 +235,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     ...(profileEmail ? { email: profileEmail } : {}),
     ...(profileName ? { name: profileName } : {}),
     ttlSeconds: ttl,
-  }, signer);
+  }, signer, demo);
 
   // The app's silent renewal runs on this binding, exactly as after a sheet.
   await env.AUTH_CODES.put(
     `oidc-deleg:${wireRef(stored.delegation).toLowerCase()}`,
-    JSON.stringify({ client_id: req.client_id, agent_name: agentName, profile_name: profileName, profile_email: profileEmail }),
+    JSON.stringify({ client_id: req.client_id, agent_name: agentName, profile_name: profileName, profile_email: profileEmail, ...(demo ? { made_by: DEMO_MARK } : {}) }),
     { expirationTtl: ttl },
   );
 

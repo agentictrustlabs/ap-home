@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import { deriveHomeVars, demoSettingFindings, type EstateDeclaration } from '../estate-shape.mts';
 
 export const DEMO_PEOPLE = [
   { handle: 'maya', name: 'Maya Chen', blurb: 'Demo person' },
@@ -35,6 +36,13 @@ const need = (k: string): string => { const v = process.env[k]; if (!v) { consol
 const estate = arg('estate') ?? '';
 if (!/^[a-z][a-z0-9-]{1,30}$/.test(estate)) { console.error('usage: demo-people.mts --estate <id> [--project <name>] [--redeploy] [--repo org/repo]'); process.exit(2); }
 const project = arg('project') ?? `${estate}-home`;
+// The demo settings are the DECLARATION's (spec 448 §D), never this script's: a production estate gets no demo people.
+let declaration: EstateDeclaration;
+try { declaration = JSON.parse(readFileSync(`estates/${estate}.estate.json`, 'utf8')) as EstateDeclaration; } catch { console.error(`estates/${estate}.estate.json is required — the declaration decides whether this estate has demo people`); process.exit(2); }
+const declFindings = demoSettingFindings(declaration);
+if (declFindings.length) { console.error(`estates/${estate}.estate.json: ${declFindings.map((f) => `${f.what} ${f.detail}`).join('; ')}`); process.exit(2); }
+const homeVars = deriveHomeVars(declaration);
+if (homeVars.DEMO_PERSONAS_ENABLED !== 'true') { console.error(`${estate} does not declare demo people (stage ${declaration.stage}) — nothing to do`); process.exit(2); }
 const redeploy = process.argv.includes('--redeploy');
 const repo = arg('repo') ?? 'agentictrustlabs/ap-home';
 const RPC = need('RPC_URL');
@@ -77,8 +85,8 @@ if (have.has('DEMO_PERSONA_KEYS')) {
   vars.push({ key: 'DEMO_PERSONA_KEYS', value: JSON.stringify(roster), type: 'sensitive', target });
 }
 vars.push({ key: 'NEXT_PUBLIC_ENABLE_DEMO_PEOPLE', value: 'true', type: 'plain', target });
-// The roster is inert without this (spec 448 rule 3): a development estate says in words that it has demo people.
-vars.push({ key: 'DEMO_PERSONAS_ENABLED', value: 'true', type: 'plain', target });
+// The roster is inert without these (spec 448 rule 3 / §D); their values are the declaration's.
+for (const [key, value] of Object.entries(homeVars)) vars.push({ key, value, type: 'plain', target });
 if (!have.has('GOOGLE_CLIENT_ID')) vars.push({ key: 'NEXT_PUBLIC_CREDENTIAL_METHODS', value: 'email', type: 'plain', target });
 
 const put = await vercel(`/v10/projects/${project}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });

@@ -86,16 +86,20 @@ export function mergeRegistries(primary: string | undefined, extra: string | und
   return out;
 }
 
-/** Are the demo-persona routes on for this deployment? Only when the deployment says so in words
- *  (`DEMO_PERSONAS_ENABLED=true`) — the presence of keys is not consent (audit 2026-12-02 CR-5). */
+/** Are the demo-persona routes on for this deployment? Only when the deployment says so in words — the value is
+ *  EXACTLY "true", untrimmed and case-sensitive (`" true "`, `"TRUE"`, `"1"` are off) — and the presence of keys is
+ *  not consent (audit 2026-12-02 CR-5). The value is the estate declaration's (`estates/<id>.estate.json`
+ *  `homeSettings`, spec 448 §D), written to the Home by the builder; `check:estate-shape` fails a production estate
+ *  that declares it on. */
 export function demoPersonasEnabled(env: Env): boolean {
-  return (env.DEMO_PERSONAS_ENABLED ?? '').trim() === 'true';
+  return env.DEMO_PERSONAS_ENABLED === 'true';
 }
 
-/** May this persona's custodian sign through /connect/persona-sign or /connect/demo-sign? Not when its roster entry
- *  says it holds a system role, unless the deployment separately allows that (`DEMO_PERSONA_SYSTEM_SIGNING=true`). */
+/** May this persona's custodian sign through /connect/persona-sign or /connect/demo-sign? The ESTATE decides
+ *  (`DEMO_PERSONA_SYSTEM_SIGNING`, exactly "true", declared per estate — on for every development estate): with it on,
+ *  every roster persona signs; with it off, a persona whose roster entry carries `systemRole` (data, kept) does not. */
 export function demoPersonaMaySign(env: Env, persona: DemoPersona): boolean {
-  return !persona.systemRole || (env.DEMO_PERSONA_SYSTEM_SIGNING ?? '').trim() === 'true';
+  return env.DEMO_PERSONA_SYSTEM_SIGNING === 'true' || !persona.systemRole;
 }
 
 let cached: { raw: string | undefined; extra: string | undefined; additional: string | undefined; isl: string | undefined; family: string | undefined; map: Map<string, DemoPersona> } | null = null;

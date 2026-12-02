@@ -5,7 +5,7 @@
 // every portal route shares one session via useSession().
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
-import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declareEstate } from '../connect-client';
+import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declareEstate, listManagedAgents } from '../connect-client';
 import { loadImpactProfile, isProfilePhoto } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
@@ -55,7 +55,7 @@ interface SessionCtx {
 import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
@@ -65,7 +65,8 @@ function epochStale(stored: string | undefined): boolean {
   return stored !== DEPLOYMENT_EPOCH; // stale (differs) OR unstamped (absent) → reconnect
 }
 
-export const SESSION_KEY = 'agenticprimitives:demo-sso:session';
+import { SESSION_STORAGE_KEY } from '../lib/home-session';
+export const SESSION_KEY = SESSION_STORAGE_KEY;
 /** Spec 425 — the session a person LEFT when they entered as another name of theirs (`AgentSwitcher.enterAs`).
  *  It belongs to that person's connection and to nothing after it: a disconnect drops it, and a fresh connect
  *  drops it, or the next person to connect in this browser finds "Return to your home" restoring someone else. */
@@ -209,6 +210,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // prompt for a device credential; best-effort and said (the plane keeps serving reads without a live leaf).
     const via = resolveVia((profile as { credential?: string } | null)?.credential, session.via);
     void activateInteractionsIfNeeded(addr as Address, via, { token: session.token }).then((r) => { if (!r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
+    // Spec 448 §0 / §D — the organizations this person stewards get the same coverage check, so a grant missing a scope
+    // the Home now issues (the steward-managed families) is re-issued before the organization's pages read anything.
+    // PROMPTLESS custody only (KMS / social / demo persona): nobody is surprised by a prompt on a page load.
+    void (async () => {
+      const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
+      const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
+      for (const f of r.failed) console.warn(`[interactions] ${f.agent}: grant coverage not refreshed:`, f.error);
+    })().catch(() => undefined);
     // WHOSE ESTATE THIS AGENT IS ON, said on chain (`atl:estate` = this Home's estate agent name). Every
     // estate on the chain shares the name registry, so without it a relying app handed this person's name
     // cannot tell which Home custodies them — and a wrong guess mints a second identity for the same

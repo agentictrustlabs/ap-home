@@ -17,7 +17,8 @@ import {
 } from '@agenticprimitives/evaluation';
 
 const HOME = process.env.SSO_BASE_URL ?? 'https://www.faithnet.me';
-const KB = process.env.DISCOVERY_MCP_URL ?? 'https://demo-discovery-mcp-faithnet.richardpedersen3.workers.dev';
+// The reader has no public hostname (audit P9-3): its /kb/query is served by the registry's read-only pass-through.
+const KB = process.env.DISCOVERY_MCP_URL ?? 'https://discovery-a2a.faithnet.io';
 const ORG = '0x3b99f2b452766de5df0dbcdfc676f27257151333'; // Missio Nexus — the org of the members incident
 
 const j = async (r: Response): Promise<Record<string, unknown>> => {

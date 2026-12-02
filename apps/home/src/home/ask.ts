@@ -18,13 +18,14 @@
 // The mandate is signed by the credential that custodies the DELEGATOR, which for everything a person
 // steward does is their own credential (an SA validates its custodians' signatures, ERC-1271).
 import type { RunDoorView, VariantView, ModelCallView, EngagementView, RunOperationalView, TurnCallsSource } from './run-trace-view';
-import { createPublicClient, http } from 'viem';
+import { createPublicClient, decodeFunctionData, hashTypedData, http, parseAbi } from 'viem';
+import { buildApproveHashCall, readCustodyEpoch } from '@agenticprimitives/agent-account';
 import {
   buildDigestBindingCaveat, capabilityHandler, hashDelegation, paymentHandler, ROOT_AUTHORITY,
   type Caveat, type Delegation, type MandateRequirementV1,
 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from '@agenticprimitives/types';
-import { CHAIN, CHAIN_ID, CONTRACTS } from '../lib/chain';
+import { CHAIN, CHAIN_ID, CONTRACTS, CONTRACTS_GENERATION } from '../lib/chain';
 import { toWire, type DelegationWire } from '../lib/delegation';
 import { ensureCsrfToken, csrfHeaders, invalidateCsrfCache } from '../csrf';
 import type { SignHash } from './resolution';
@@ -815,6 +816,72 @@ export function mandateCaveats(requirement: MandateRequirementV1, enforcers: Rec
   ];
 }
 
+/** A ROOT MANDATE IS PLAN-BOUND OR IT IS NOT MINTED (spec 448 rule 4; audit 2026-12-02 H-4 review). Every requirement the
+ *  runtime raises from a parked run names the checked plan's digest (`planDigest`); one that does not would sign an
+ *  authority for "this sentence, any plan" — the intent-only binding rule 4 makes an explicit opt-out, never a default.
+ *  So a requirement without it is refused here, before anything is built or signed. Also refused: a deployment with no
+ *  `DigestBindingEnforcer`, which cannot bind a mandate to anything. */
+export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string): void {
+  if (/^0x0{40}$/i.test(digestBinding)) throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
+  if (!/^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''))) throw new Error('the agent asked for a mandate not bound to a checked plan — nothing was signed');
+}
+
+const EXECUTE_BATCH = parseAbi(['function executeBatch((address target, uint256 value, bytes data)[] calls)']);
+const PACKED_USER_OP = {
+  PackedUserOperation: [
+    { type: 'address', name: 'sender' }, { type: 'uint256', name: 'nonce' }, { type: 'bytes', name: 'initCode' },
+    { type: 'bytes', name: 'callData' }, { type: 'bytes32', name: 'accountGasLimits' }, { type: 'uint256', name: 'preVerificationGas' },
+    { type: 'bytes32', name: 'gasFees' }, { type: 'bytes', name: 'paymasterAndData' },
+  ],
+} as const;
+const PAYMASTER_SIG_MAGIC = '22e325a297439656';
+
+/**
+ * THE BATCH SIGNED IS THE BATCH SHOWN (audit 2026-12-02 P6-2 review). Before the one prompt, the Home decodes the operation
+ * the runtime built and checks it is EXACTLY the approvals the card displayed: sent from the delegator, deploying nothing,
+ * whose call is `executeBatch` of one approve call per displayed digest, in order, value 0, built the way this deployment's
+ * generation approves (`buildApproveHashCall`); and that the hash it asks the credential to sign is that operation's own
+ * EntryPoint hash (v0.9 EIP-712, domain ERC4337/1 at this chain's EntryPoint), recomputed here. Anything else is refused
+ * and nothing is signed. A paymaster signature in the v0.9 suffix form is refused rather than hashed by a second rule.
+ */
+export function checkApprovalBatch(
+  built: { userOp?: Record<string, string>; userOpHash?: string },
+  expected: { delegator: Address; digests: readonly Hex[]; generation: number; epoch?: bigint },
+): Hex {
+  const op = built.userOp ?? {};
+  const refuse = (why: string): never => { throw new Error(`the approval the agent built is not the one shown (${why}) — nothing was signed`); };
+  if (String(op.sender ?? '').toLowerCase() !== expected.delegator.toLowerCase()) refuse('another sender');
+  if ((op.initCode ?? '0x') !== '0x') refuse('it deploys an account');
+  let calls: readonly { target: string; value: bigint; data: string }[];
+  try {
+    const d = decodeFunctionData({ abi: EXECUTE_BATCH, data: op.callData as Hex });
+    calls = d.args[0];
+  } catch { return refuse('not an approval batch'); }
+  const g = expected.generation;
+  const scheme = g === 1 ? { generation: 1 as const } : g === 2 ? { generation: 2 as const, epoch: expected.epoch ?? refuse('no custody epoch read') } : { generation: g as 3 | 4, account: expected.delegator };
+  const want = expected.digests.map((d) => buildApproveHashCall(CONTRACTS.approvedHashRegistry as Address, d, scheme as never));
+  if (calls.length !== want.length) refuse(`${calls.length} calls for ${want.length} approvals`);
+  calls.forEach((c, i) => {
+    if (c.target.toLowerCase() !== want[i]!.to.toLowerCase() || c.value !== 0n || c.data.toLowerCase() !== want[i]!.data.toLowerCase()) refuse(`call ${i + 1} is not approval ${i + 1}`);
+  });
+  const pmd = String(op.paymasterAndData ?? '0x').toLowerCase();
+  if (pmd.endsWith(PAYMASTER_SIG_MAGIC)) refuse('an unrecognised paymaster signature form');
+  let hash: Hex;
+  try {
+    hash = hashTypedData({
+      domain: { name: 'ERC4337', version: '1', chainId: CHAIN_ID, verifyingContract: CONTRACTS.entryPoint as Address },
+      types: PACKED_USER_OP, primaryType: 'PackedUserOperation',
+      message: {
+        sender: op.sender as Address, nonce: BigInt(op.nonce!), initCode: '0x', callData: op.callData as Hex,
+        accountGasLimits: op.accountGasLimits as Hex, preVerificationGas: BigInt(op.preVerificationGas!), gasFees: op.gasFees as Hex,
+        paymasterAndData: (op.paymasterAndData ?? '0x') as Hex,
+      },
+    });
+  } catch { return refuse('a malformed operation'); }
+  if (String(built.userOpHash ?? '').toLowerCase() !== hash.toLowerCase()) refuse('the hash to sign is not this operation\'s');
+  return hash;
+}
+
 /** The digests a one-prompt batch co-approves besides the mandate, each with the words the card shows for it.
  *  A sibling with no words, or a digest that is not 32 bytes, cannot be shown and is refused (audit 2026-12-02 P6-2). */
 export function alsoApprovedLines(reply: Extract<AskReply, { kind: 'authority_required' }>): Array<{ purpose: string; digest: Hex }> {
@@ -823,6 +890,17 @@ export function alsoApprovedLines(reply: Extract<AskReply, { kind: 'authority_re
     if (!purpose || !/^0x[0-9a-fA-F]{64}$/.test(String(a?.digest ?? ''))) throw new Error('the agent asked to approve something it did not describe — nothing was signed');
     return { purpose, digest: a.digest as Hex };
   });
+}
+
+/** WHAT A SPOKEN "APPROVE" APPROVES (audit 2026-12-02 P6-2 review): the mandate and each sibling the agent asked to
+ *  approve with it — the lines the card renders, which the voice also SAYS (`words`) before it listens. `digests` is
+ *  handed to `mintApprovedMandate` as what was shown, so a batch with siblings goes through by voice exactly as by the
+ *  button. Unreadable siblings yield none, and the mint then refuses the batch. */
+export function voiceApproval(reply: Extract<AskReply, { kind: 'authority_required' }>): { digests: Hex[]; words: string } {
+  try {
+    const also = alsoApprovedLines(reply);
+    return { digests: also.map((a) => a.digest), words: also.length ? `The same signature also approves: ${also.map((a) => a.purpose).join('; ')}.` : '' };
+  } catch { return { digests: [], words: '' }; }
 }
 
 /**
@@ -858,6 +936,7 @@ export async function mintApprovedMandate(
     // that names payload classes on an estate without it cannot be minted honestly, and the handler says so.
     ...(/^0x0{40}$/i.test(CONTRACTS.payloadClassesEnforcer) ? {} : { payloadClasses: CONTRACTS.payloadClassesEnforcer }),
   };
+  assertPlanBound(reply.requirement, CONTRACTS.digestBindingEnforcer);
   const also = alsoApprovedLines(reply);
   const seen = new Set(shown.map((d) => d.toLowerCase()));
   const unshown = also.filter((a) => !seen.has(a.digest.toLowerCase()));
@@ -878,8 +957,11 @@ export async function mintApprovedMandate(
   for (let attempt = 0; ; attempt++) {
     const a = (await j(await fetch('/a2a/harness/authorize', { method: 'POST', credentials: 'include', headers: H, body: JSON.stringify({ session: session.token, delegator: reply.delegator, digests }) }))) as { ok?: boolean; userOpHash?: `0x${string}`; userOp?: Record<string, string>; error?: string };
     if (a.ok !== true || !a.userOpHash) throw new Error(String(a.error ?? 'the approval batch could not be built'));
+    // The operation is decoded and held to what was shown before the credential sees its hash (audit P6-2 review).
+    const epoch = CONTRACTS_GENERATION === 2 ? await readCustodyEpoch(createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') }), reply.delegator) : undefined;
+    const opHash = checkApprovalBatch(a, { delegator: reply.delegator, digests, generation: CONTRACTS_GENERATION, ...(epoch !== undefined ? { epoch } : {}) });
     // THE prompt. One signature, every authority this act needs.
-    const signature = await signHash(a.userOpHash as Hex);
+    const signature = await signHash(opHash);
     const b = await j(await fetch('/a2a/harness/authorize', { method: 'POST', credentials: 'include', headers: H, body: JSON.stringify({ session: session.token, delegator: reply.delegator, userOp: a.userOp, signature }) }));
     if (b.ok === true) break;
     if (attempt >= 2) throw new Error(String(b.error ?? 'the approval batch was not accepted on chain'));
@@ -902,9 +984,7 @@ export async function mintMandate(
     payment: CONTRACTS.paymentEnforcer,
     digestBinding: CONTRACTS.digestBindingEnforcer,
   };
-  if (/^0x0{40}$/i.test(enforcers.digestBinding)) {
-    throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
-  }
+  assertPlanBound(reply.requirement, enforcers.digestBinding);
   const caveats = mandateCaveats(reply.requirement, enforcers as never);
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let salt = 0n;

@@ -1,0 +1,62 @@
+// (audit H-16 / P3-6) the sponsored userOp relay and the InteractionsDO grant store are called WITH the Home session.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('../csrf', () => ({ ensureCsrfToken: async () => undefined, csrfHeaders: () => ({ 'X-CSRF-Token': 't' }) }));
+
+const store = new Map<string, string>();
+beforeEach(() => {
+  store.clear();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
+  vi.stubGlobal('window', { location: { origin: 'https://home.test', hostname: 'home.test', host: 'home.test' } });
+  vi.stubGlobal('document', { cookie: '' });
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const SA = ('0x' + 'ab'.repeat(20)) as `0x${string}`;
+
+function recordFetch() {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const f = vi.fn(async (url: unknown, init?: RequestInit) => {
+    const u = String(url);
+    let body: Record<string, unknown> = {};
+    try { body = JSON.parse(String(init?.body ?? '{}')); } catch { /* GET */ }
+    calls.push({ url: u, body });
+    if (u.includes('/auth/csrf') || u.endsWith('/csrf')) return new Response(JSON.stringify({ token: 't' }), { status: 200 });
+    if (u.includes('/status')) return new Response(JSON.stringify({ deliveryGranted: false }), { status: 200 });
+    if (u.includes('build-call-userop')) return new Response(JSON.stringify({ ok: true, userOpHash: '0x' + '11'.repeat(32), userOp: { nonce: '0x1' } }), { status: 200 });
+    return new Response(JSON.stringify({ ok: true, transactionHash: '0x' + '22'.repeat(32) }), { status: 200 });
+  });
+  vi.stubGlobal('fetch', f);
+  return calls;
+}
+
+describe('the Home session rides sponsored and grant-store calls (audit H-16, P3-6)', () => {
+  it('executeCalls sends the session on build-call-userop and submit-call-userop', async () => {
+    store.set('agenticprimitives:demo-sso:session', JSON.stringify({ token: 'home.jwt.token', via: 'passkey' }));
+    const calls = recordFetch();
+    const { executeCalls } = await import('../connect-client');
+    const r = await executeCalls(SA, async () => ('0x' + '33'.repeat(65)) as `0x${string}`, [{ to: SA, value: 0n, data: '0x' }]);
+    expect(r.ok).toBe(true);
+    const build = calls.find((c) => c.url.endsWith('/a2a/account/build-call-userop'));
+    const submit = calls.find((c) => c.url.endsWith('/a2a/account/submit-call-userop'));
+    expect(build?.body.session).toBe('home.jwt.token');
+    expect(submit?.body.session).toBe('home.jwt.token');
+  });
+
+  it('the inbox-delivery grant store sends the session it was given', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DELIVERY_SERVICE_SA', '0x' + 'cd'.repeat(20));
+    vi.resetModules();
+    vi.doMock('../lib/delegation', async (orig) => ({
+      ...(await orig<Record<string, unknown>>()),
+      issueInboxDeliveryDelegation: async () => ({ stub: true }),
+      toWire: (d: unknown) => d,
+    }));
+    const calls = recordFetch();
+    const mod = await import('../home/onboarding');
+    const r = await mod.activateInboxDeliveryIfNeeded(SA, 'google', { token: 'home.jwt.token' }, true);
+    const put = calls.find((c) => c.url.endsWith('/grant.delivery.put'));
+    expect(put, JSON.stringify({ r, urls: calls.map((c) => c.url) })).toBeTruthy();
+    expect(put?.body.session).toBe('home.jwt.token');
+    vi.doUnmock('../lib/delegation');
+  });
+});

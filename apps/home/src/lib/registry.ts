@@ -64,6 +64,27 @@ export async function loadRegistry(): Promise<AgentRegistryRow[]> {
  *  on-chain register ceremony still gates by RB-01 / ERC-1271. */
 const custodyCache = new Map<string, boolean>();
 
+/** The discovery reader caps a custody lookup at 500 addresses per request (audit P9-3), so a long list
+ *  is split into chunks of at most that size. All-or-nothing: if ANY chunk fails the whole lookup throws,
+ *  so a partial answer is never taken for a complete one. */
+export const CUSTODY_CHUNK = 500;
+export async function lookupCustody(base: string, subjectAgents: string[], credential: string, fetchImpl: typeof fetch = fetch): Promise<Record<string, boolean>> {
+  const merged: Record<string, boolean> = {};
+  for (let i = 0; i < subjectAgents.length; i += CUSTODY_CHUNK) {
+    const chunk = subjectAgents.slice(i, i + CUSTODY_CHUNK);
+    const res = await fetchImpl(`${base}/custody`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ subjectAgents: chunk, credential }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; results?: Record<string, boolean> };
+    if (!res.ok || !body.ok || !body.results) throw new Error(`custody lookup failed (HTTP ${res.status})`);
+    Object.assign(merged, body.results);
+  }
+  return merged;
+}
+
+
 export async function markCustody(rows: AgentRegistryRow[], via: string | undefined, name: string | null, token?: string | null): Promise<AgentRegistryRow[]> {
   const cred = await resolveCredential(via, name, token);
   if (!cred) return rows;
@@ -75,15 +96,8 @@ export async function markCustody(rows: AgentRegistryRow[], via: string | undefi
   const unknown = rows.filter((r) => custodyCache.get(ck(r.subjectAgent)) === undefined);
   if (unknown.length) {
     try {
-      const res = await fetch(`${A2A_URL}/custody`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ subjectAgents: unknown.map((r) => r.subjectAgent), credential: value }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; results?: Record<string, boolean> };
-      if (res.ok && body.ok && body.results) {
-        for (const r of unknown) custodyCache.set(ck(r.subjectAgent), body.results[r.subjectAgent.toLowerCase()] === true);
-      }
+      const results = await lookupCustody(A2A_URL, unknown.map((r) => r.subjectAgent), value);
+      for (const r of unknown) custodyCache.set(ck(r.subjectAgent), results[r.subjectAgent.toLowerCase()] === true);
     } catch { /* leave rows unmarked; the on-chain register ceremony still gates by RB-01 */ }
   }
   return rows.map((r) => {

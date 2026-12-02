@@ -15,7 +15,6 @@ import {
 import type { Address } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from './chain';
 import { executeCalls, type SignHash } from '../connect-client';
-import { requestReindex } from './reindex';
 
 /** The steward-editable predicates. System predicates (addr, agentKind, custodyPolicy,
  *  passkeyCredentialDigest, connection records) keep their dedicated ceremonies. */
@@ -63,6 +62,5 @@ export async function writeNameProperties(
   }
   const calls = buildRecordCalls({ resolver: CONTRACTS.agentNameResolver, node: namehash(name), records });
   const res = await executeCalls(sa, signHash, calls);
-  if (res.ok) requestReindex([sa]); // knowledge base reflects the edit in seconds; cron watcher is backstop
   return res;
 }

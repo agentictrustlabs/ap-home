@@ -39,6 +39,42 @@ export type EstateDeclaration = {
   /** Where each Worker answers when the estate has NO zone of its own (the one-click estate, on workers.dev hosts):
    *  there is no `mcp.<zone>` or `edge.<zone>` to derive, so the builder records the four hosts it deployed to. */
   hosts?: { runtime: string; vault: string; edge: string; homeMcp: string };
+  /** What this estate is FOR (spec 448 §D). `development` estates carry demo people; a `production` estate holds
+   *  real people and never runs a demo persona route. Required: an estate that does not say is not checked green. */
+  stage?: EstateStage;
+  /** The Home settings the declaration decides (spec 448 §D) — the builder writes them to the Home, never a hand. */
+  homeSettings?: Partial<Record<DemoSetting, string>>;
+};
+
+export type EstateStage = 'development' | 'production';
+
+/** The two Home settings that turn demo people on. Each is read by the Home as exactly `"true"` — any other value,
+ *  `" true "` and `"TRUE"` included, is off (apps/home/server/_lib/demo-custody.ts). */
+export const DEMO_SETTINGS = ['DEMO_PERSONAS_ENABLED', 'DEMO_PERSONA_SYSTEM_SIGNING'] as const;
+export type DemoSetting = (typeof DEMO_SETTINGS)[number];
+
+/** The demo settings a NEW development estate is declared with: on. Demo people must keep doing on a development
+ *  estate everything they do today (spec 448 §0, 2026-12-02). */
+export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'true'> = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' };
+
+/** The Home's demo settings, as the declaration decides them. A production estate is off whatever it says (and
+ *  `demoSettingFindings` fails it for saying otherwise); a development estate gets exactly what it declares. */
+export const deriveHomeVars = (d: EstateDeclaration): Record<DemoSetting, 'true' | 'false'> => {
+  const on = (k: DemoSetting) => (d.stage === 'development' && d.homeSettings?.[k] === 'true' ? 'true' : 'false');
+  return { DEMO_PERSONAS_ENABLED: on('DEMO_PERSONAS_ENABLED'), DEMO_PERSONA_SYSTEM_SIGNING: on('DEMO_PERSONA_SYSTEM_SIGNING') };
+};
+
+/** What is wrong with a declaration's demo settings (spec 448 §D / §P): a stage must be declared; each demo setting is
+ *  declared as exactly "true" or "false"; a production estate declares both "false". Static — reads only the file. */
+export const demoSettingFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const out: { what: string; detail: string }[] = [];
+  if (d.stage !== 'development' && d.stage !== 'production') out.push({ what: 'stage', detail: `declared ${JSON.stringify(d.stage ?? null)} — must be "development" or "production"` });
+  for (const k of DEMO_SETTINGS) {
+    const v = d.homeSettings?.[k];
+    if (v !== 'true' && v !== 'false') out.push({ what: `homeSettings.${k}`, detail: `declared ${JSON.stringify(v ?? null)} — must be exactly "true" or "false"` });
+    else if (d.stage === 'production' && v === 'true') out.push({ what: `homeSettings.${k}`, detail: 'is "true" on an estate declared production — demo persona routes never run where real people live (spec 448 §P)' });
+  }
+  return out;
 };
 
 export const ESTATES_DIR = 'estates';

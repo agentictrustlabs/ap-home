@@ -9,12 +9,50 @@
 // with chainId and the registry taken from this Home's deployment, never from the request. A digest built that way is
 // a JointAgreementConsent and nothing else: it cannot be the EIP-712 hash of a delegation or a user operation, so a
 // consent signature cannot be replayed as one. A request that carries a raw `digest` is refused outright.
+//
+// THE ASSERTION THE CONSENT IS FOR (audit 2026-12-02 H-14 review). The registry's consent digest covers only the parties,
+// the agreement commitment and the credential hash — not the issuer, the schema, the credential type, the asking app or
+// an expiry — so the same two signatures could accompany a DIFFERENT issuer-authorized assertion over the same covered
+// fields. The parties' signature cannot be widened here: the registry recomputes exactly the six fields above, and a
+// digest over more would not verify. What the Home does, as far as the verifier allows: a request must name the issuer,
+// schema, credential type and an expiry; the page shows them beside the asking app; an expired or over-long request is
+// refused; and the page returns, with the signature, the issuer-assertion digest it computed from what it showed
+// (`JOINT_ISSUER_TYPEHASH`, the registry's own) so the app submits that assertion or a reviewer can see it did not.
+// Binding these fields INTO the consent the registry checks waits on the contract (a consent typehash that adds issuer,
+// schemaId, credentialType, the relying app and a validUntil, checked in `assertJointAgreement`).
 import { encodeAbiParameters, keccak256, toBytes, type Address, type Hex } from 'viem';
 
 /** Byte-equal to `AttestationRegistry.JOINT_CONSENT_TYPEHASH` and `@agenticprimitives/attestations`. */
 export const JOINT_CONSENT_TYPEHASH: Hex = keccak256(toBytes(
   'JointAgreementConsent(address party1,address party2,bytes32 agreementCommitment,bytes32 credentialHash,uint256 chainId,address verifyingContract)',
 ));
+
+/** Byte-equal to `AttestationRegistry.JOINT_ISSUER_TYPEHASH`. */
+export const JOINT_ISSUER_TYPEHASH: Hex = keccak256(toBytes(
+  'JointAgreementIssuerAttestation(address party1,address party2,address issuer,bytes32 schemaId,bytes32 credentialType,bytes32 credentialHash,bytes32 agreementCommitment,bytes32 offchainCredentialStatusList,uint256 chainId,address verifyingContract)',
+));
+
+/** What the consent is for, beyond what the registry's consent digest covers: shown, checked, returned — not yet signed. */
+export interface ConsentAssertion {
+  issuer: Address;
+  schemaId: Hex;
+  credentialType: Hex;
+  statusList: Hex;
+  relyingApp: string;
+  /** Unix seconds; the page refuses at or after it. */
+  expiresAt: number;
+}
+
+/** The issuer-assertion digest `assertJointAgreement` recomputes (ATT-1), from the consent's fields and its assertion. */
+export function jointIssuerDigest(f: JointConsentFields, a: ConsentAssertion): Hex {
+  return keccak256(encodeAbiParameters(
+    [{ type: 'bytes32' }, { type: 'address' }, { type: 'address' }, { type: 'address' }, { type: 'bytes32' }, { type: 'bytes32' }, { type: 'bytes32' }, { type: 'bytes32' }, { type: 'bytes32' }, { type: 'uint256' }, { type: 'address' }],
+    [JOINT_ISSUER_TYPEHASH, f.party1, f.party2, a.issuer, a.schemaId, a.credentialType, f.credentialHash, f.agreementCommitment, a.statusList, BigInt(f.chainId), f.verifyingContract],
+  ));
+}
+
+/** The longest a consent request may stay signable. */
+export const MAX_CONSENT_SECONDS = 366 * 24 * 3600;
 
 export interface JointConsentFields {
   party1: Address;
@@ -42,6 +80,10 @@ export interface ConsentRequest {
   fields: JointConsentFields;
   /** Computed HERE from `fields` — never read from the request. */
   digest: Hex;
+  /** The assertion the consent is for (issuer, schema, credential type, app, expiry) — shown and checked here. */
+  assertion: ConsentAssertion;
+  /** `jointIssuerDigest(fields, assertion)` — computed HERE, returned with the signature. */
+  issuerDigest: Hex;
   /** The app's own words for the agreement. Shown as the app's description; NOT part of what is signed. */
   appDescription: string | null;
 }
@@ -56,7 +98,12 @@ export interface ConsentDeps {
   appFor: (id: string) => { name?: string; redirect_uris: readonly string[] } | null;
   /** Is the return URL one this Home may send a result to? */
   returnAllowed: (url: string) => boolean;
+  /** Unix seconds now (tests pass a clock). */
+  now?: () => number;
 }
+
+/** Is this consent request still signable? (Checked when parsed and again at the moment of signing.) */
+export const consentExpired = (r: Pick<ConsentRequest, 'assertion'>, nowSec = Math.floor(Date.now() / 1000)): boolean => nowSec >= r.assertion.expiresAt;
 
 const sameOrigin = (a: string, b: string): boolean => {
   try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
@@ -82,17 +129,28 @@ export function parseConsentRequest(href: string, deps: ConsentDeps): { ok: true
   const appConfig = deps.appFor(app);
   if (!appConfig) return { ok: false, error: 'the asking app is not registered with this Home' };
   if (!deps.returnAllowed(returnUrl) || !appConfig.redirect_uris.some((r) => sameOrigin(r, returnUrl))) return { ok: false, error: 'the return address is not the asking app’s' };
+  const issuer = q('issuer'); const schema = q('schema'); const ctype = q('type'); const status = q('status') || `0x${'0'.repeat(64)}`;
+  const expires = q('expires');
+  if (!ADDR.test(issuer) || /^0x0{40}$/i.test(issuer)) return { ok: false, error: 'the request does not name the credential’s issuer' };
+  if (!B32.test(schema) || !B32.test(ctype) || !B32.test(status)) return { ok: false, error: 'the request does not name the credential’s schema and type' };
+  const nowSec = deps.now?.() ?? Math.floor(Date.now() / 1000);
+  const expiresAt = /^\d{1,12}$/.test(expires) ? Number(expires) : NaN;
+  if (!Number.isFinite(expiresAt)) return { ok: false, error: 'the request does not say when it expires' };
+  if (expiresAt <= nowSec) return { ok: false, error: 'this consent request has expired, so nothing was signed — ask the app for a new one' };
+  if (expiresAt > nowSec + MAX_CONSENT_SECONDS) return { ok: false, error: 'this consent request asks to stay open for more than a year' };
   const fields: JointConsentFields = {
     party1: party1 as Address, party2: party2 as Address,
     agreementCommitment: agreement as Hex, credentialHash: credential as Hex,
     chainId: deps.chainId, verifyingContract: deps.registry,
   };
+  const assertion: ConsentAssertion = { issuer: issuer as Address, schemaId: schema as Hex, credentialType: ctype as Hex, statusList: status as Hex, relyingApp: app, expiresAt };
   const label = q('label');
   return {
     ok: true,
     request: {
       appId: app, appLabel: appConfig.name ?? app, returnUrl, state,
       party: party as Address, fields, digest: jointConsentDigest(fields),
+      assertion, issuerDigest: jointIssuerDigest(fields, assertion),
       appDescription: label ? label.slice(0, 280) : null,
     },
   };

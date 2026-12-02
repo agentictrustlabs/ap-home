@@ -223,11 +223,14 @@ export function buildVaultKeyAuthorization(
     ops: p.ops,
     noSubdelegation: true,
   });
+  // THE TERM IS SIGNED (audit 2026-12-02 P1-3): a timestamp caveat bounds the authorization itself, so the vault holds a
+  // binding to the validUntil the owner signed rather than to an `expiresAt` that travels unsigned beside it.
+  const term = buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil));
   const d: Delegation = {
     delegator: owner,
     delegate: p.serverKey,
     authority: ROOT_AUTHORITY,
-    caveats: [caveat],
+    caveats: [caveat, term],
     salt,
     signature: '0x',
   };

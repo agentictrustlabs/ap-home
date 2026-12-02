@@ -10,7 +10,7 @@
 //
 //   2. Legacy code-exchange — the demo-sso self-login (Google / simulated /authorize) sends
 //      { code, aud } and gets { agentSession }.
-import { verifyPkceS256, mintIdToken } from '@agenticprimitives/connect';
+import { verifyPkceS256 } from '@agenticprimitives/connect';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { getServer, jsonCors as jsonCorsBase, preflight, resolveOrigin, type FnContext } from './_lib/server-broker';
 import { verifyDelegation, type IncomingDelegation } from './_lib/verify-delegation';
@@ -19,6 +19,7 @@ import { clientAllowsRedirect } from '../src/lib/oidc-clients';
 import { resolveClient, isAllowedRelyingOriginAsync } from './_lib/oidc-registry';
 import { CHAIN_ID } from '../src/lib/chain';
 import { idTokenTtl } from './_lib/session-ttl';
+import { DEMO_MARK, demoKeySigned, mintIdTokenWithProvenance } from './_lib/demo-provenance';
 import { nameClaimForIdToken } from '../src/lib/new-member';
 
 
@@ -85,14 +86,17 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // accepting an unknown delegation.
       return jsonCors({ error: 'no enrollment binding for this delegation; re-enroll required' }, request, 401);
     }
-    const bind = JSON.parse(bindRaw) as { client_id: string; agent_name?: string; profile_name?: string; profile_email?: string };
+    const bind = JSON.parse(bindRaw) as { client_id: string; agent_name?: string; profile_name?: string; profile_email?: string; made_by?: string };
     if (bind.client_id !== body.client_id) {
       return jsonCors({ error: 'delegation was issued for a different client; re-enroll required' }, request, 401);
     }
 
     const iss = resolveOrigin(request, env);
     const { signer } = await getServer(env);
-    const idToken = await mintIdToken(
+    // Spec 448 rule 3 — a renewal of a demo-made sign-in stays marked: the binding says so, or the delegation's own
+    // signature was made by a demo key.
+    const demo = bind.made_by === DEMO_MARK || (await demoKeySigned(env, v.digest, body.delegation.signature));
+    const idToken = await mintIdTokenWithProvenance(
       {
         iss,
         sub: toCanonicalAgentId(CHAIN_ID, body.delegation.delegator),
@@ -108,6 +112,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
         ttlSeconds: ttl,
       },
       signer,
+      demo,
     );
     // Refresh the binding window so a steadily-used delegation doesn't fall off the
     // cliff mid-session (same TTL semantics as the id_token).

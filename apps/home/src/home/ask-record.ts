@@ -14,7 +14,6 @@ import { buildRelatedAgentCredential, relatedAgentProofHash } from '@agenticprim
 import type { Address } from '@agenticprimitives/types';
 import { CHAIN_ID } from '../lib/chain';
 import { invalidateRelatedOrgs } from '../connect-client';
-import { requestReindex } from '../lib/reindex';
 import type { DelegationWire } from '../lib/delegation';
 
 /** What the harness returns when a `done` reply created an agent. */
@@ -119,7 +118,6 @@ export async function recordCreatedAgent(created: CreatedAgent, sessionToken: st
     }),
   }).catch((e: unknown) => ({ ok: false, status: 0, json: async () => ({ error: String(e) }) }) as unknown as Response);
   invalidateRelatedOrgs();      // this write changed the tree — the shared read must not serve the old payload
-  requestReindex([created.agent]); // public, on-chain-derived: the new agent appears in discovery (ADR-0040)
   if (!res.ok) {
     const b = (await res.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: b.error ?? `HTTP ${res.status}` };

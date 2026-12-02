@@ -39,10 +39,14 @@ export function AgentSwitcher() {
   const [open, setOpen] = useState(false);
   const { agents } = useManagedAgents(session?.token ?? null);
   const [acting, setActing] = useState(false);
+  // A refused switch is SAID, never swallowed (audit 2026-12-02 CR-5 review): demo-signin decides `as` by on-chain
+  // custody, and a name it refuses must not look like a switch that silently did nothing.
+  const [enterError, setEnterError] = useState<string | null>(null);
   useEffect(() => { try { setActing(!!localStorage.getItem(RETURN_KEY)); } catch { /* private mode */ } }, [session?.token]);
 
   const enterAs = useCallback(async (personaSa: string) => {
     if (!session || !agentAddress) return;
+    setEnterError(null);
     try {
       const res = await fetch('/connect/demo-signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sa: agentAddress, as: personaSa, client_id: 'demo-web' }) });
       const d = (await res.json().catch(() => ({}))) as { homeSession?: string; session?: string; error?: string };
@@ -53,7 +57,10 @@ export function AgentSwitcher() {
       await openSession(token, session.via, false);
       setOpen(false);
       router.push('/');
-    } catch { /* the row stays; nothing switched */ }
+    } catch (e) {
+      // The row stays; nothing switched — and the person is told why.
+      setEnterError(e instanceof Error ? e.message : 'could not enter as this name');
+    }
   }, [session, agentAddress, openSession, router]);
 
   const returnToYourHome = useCallback(async () => {
@@ -188,6 +195,7 @@ export function AgentSwitcher() {
             than the "you → …" lineage an org row carries, because there is no chain of authority to draw
             between you and yourself. */}
         {people.length > 0 && heading('Other people of yours')}
+        {enterError && <div role="alert" style={{ fontSize: '.74rem', color: 'var(--color-danger, #b42318)', padding: '.2rem .6rem' }}>{enterError}</div>}
         {people.map((who) => (
           <Row
             key={who.agent}

@@ -17,6 +17,8 @@ import type { CredentialPrincipal, Hex } from '@agenticprimitives/types';
 import { getServer, json, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { withRecognition } from '../_lib/recognition';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { signingCredential } from '../_lib/signing-credential';
+import { withDemoMark } from '../_lib/demo-provenance';
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const body = (await request.json().catch(() => null)) as
@@ -81,8 +83,18 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!(await accounts.isValidSignature(agent, body.challenge as Hex, body.signature as Hex))) {
       return json({ error: 'this passkey is not a custodian of your workspace — add it first' }, 403);
     }
-    principal = { kind: 'passkey', id: body.credentialIdDigest, assurance: 'onchain-confirmed', role: 'custody-grade' };
+    // The credential that SIGNED, from the signature, held to the agent on chain — never the supplied id (audit
+    // 2026-12-02 CR-5 / H-15 review).
+    const signed = await signingCredential(accounts, agent, body.challenge as Hex, body.signature as Hex);
+    if (!signed) return json({ error: 'could not tell which credential of your workspace signed' }, 401);
+    if (signed.kind === 'passkey' && signed.digest.toLowerCase() !== body.credentialIdDigest.toLowerCase()) {
+      return json({ error: 'the passkey that signed is not the passkey named' }, 401);
+    }
+    principal = signed.kind === 'passkey'
+      ? { kind: 'passkey', id: signed.digest, assurance: 'onchain-confirmed', role: 'custody-grade' }
+      : { kind: 'siwe-eoa', id: signed.address, assurance: 'onchain-confirmed', role: 'custody-grade' };
   }
+  principal = withDemoMark(env, principal); // spec 448 rule 3: a demo key's session says so
 
   const token = await mintAgentSession(
     { sub: agentId, principal, assurance: 'onchain-confirmed', aud: body.aud, iss, ttlSeconds: 3600 },

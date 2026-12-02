@@ -30,7 +30,7 @@ import { nameLabel } from '../../../lib/domain';
 import { activateVault, resolveVia, signHashFor } from '../../../home/onboarding';
 import { useVoice, blobToBase64 } from './useVoice';
 import { yesNo, matchChoice, listenAfter, plainSpeech, navigationIntent, closestOption } from './voice-text';
-import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, alsoApprovedLines, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
+import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
 import type { AskSelection } from '../../../home/ask-selection';
 import { resolveNavigationTarget } from '../../../lib/interaction-registry';
 import { resultApp, reviewApp } from './interaction-apps';
@@ -433,7 +433,10 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
     if (p?.reply.kind === 'authority_required') {
       setThread((t) => [...t, { role: 'you', text: `🎙 ${text}` }]);
       const yn = yesNo(text);
-      if (yn === 'yes') void grant(p.reply as never, p.state);
+      // A spoken "approve" approves what was SPOKEN and is on the card: the mandate and each sibling the agent asked to
+      // approve with it (the pending speech below names them). The same lines are handed back, so a batch with siblings
+      // goes through by voice exactly as by the button (audit 2026-12-02 P6-2 review).
+      if (yn === 'yes') void grant(p.reply as never, p.state, voiceApproval(p.reply as never).digests);
       else if (yn === 'no') { setPending(null); voice.speak('Okay — not granted.'); }
       else voice.speak('Say approve to grant it for this request, or no to cancel.', () => listenRef.current());
       return;
@@ -554,7 +557,8 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
     const key = `${pending.reply.kind}:${pending.reply.runRef}:${pending.reply.kind === 'prompt' ? pending.reply.prompt.prompt : ''}`;
     if (spokenPending.current === key) return;
     spokenPending.current = key;
-    const text = pending.reply.spoken ?? '';
+    const siblings = pending.reply.kind === 'authority_required' ? voiceApproval(pending.reply).words : '';
+    const text = [pending.reply.spoken ?? '', siblings].filter(Boolean).join(' ');
     const again = listenAfter(pending.reply);
     voice.speak(text, () => { if (again && voice.enabled && pendingRef.current) listenRef.current(); }, { append: true });
   }, [pending, voice.enabled]);

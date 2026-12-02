@@ -29,7 +29,8 @@ const reply = {
   capability: 'organization.team.create', stepRef: 's0', summary: '',
   requirement: {
     type: 'urn:ap:rar:capability', actions: ['organization.team.create'], locations: [WORKSPACE],
-    intentDigest: `0x${'ab'.repeat(32)}` as const, validAfter: NOW - 60, validUntil: NOW + 3600,
+    // Every requirement the runtime raises names the checked plan; the Home refuses one that does not (spec 448 rule 4).
+    intentDigest: `0x${'ab'.repeat(32)}` as const, planDigest: `0x${'9a'.repeat(32)}` as const, validAfter: NOW - 60, validUntil: NOW + 3600,
   },
 };
 
@@ -47,7 +48,7 @@ describe('granting the authority an Ask says it needs', () => {
     expect(decodeAllowedTargetsTerms(by('0x2156311097a936de1916a878bf53bfd43c7b5715').terms).map((t) => t.toLowerCase())).toEqual([WORKSPACE]);
     expect(Number(decodeTimestampTerms(by('0x73a7b878168b7de48677617179a8be894f0dfe96').terms).validUntil)).toBe(NOW + 3600);
     expect(readDigestBindings(wire.caveats as never, '0xa3bb9bcc9b2f6f2419e1abe5ed6fd5399b9e68e1'))
-      .toEqual({ intent: reply.requirement.intentDigest });
+      .toEqual({ intent: reply.requirement.intentDigest, plan: reply.requirement.planDigest });
 
     // …and the digest handed to the credential is the hash of THAT delegation, not something asserted.
     expect(signed).toEqual([hashDelegation({ ...wire, salt: BigInt(wire.salt) } as never, 34348, '0x710cb1bf08c234df397e0910331e0a29710ef4f7')]);

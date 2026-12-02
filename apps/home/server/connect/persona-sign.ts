@@ -17,7 +17,10 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import type { Hex } from '@agenticprimitives/types';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
-import { demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, signDigestAsDemoPersona, signTypedDataAsDemoPersona } from '../_lib/demo-custody';
+import { demoCustodianAddress, demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, listDemoPersonas, signDigestAsDemoPersona, signTypedDataAsDemoPersona, type DemoPersona } from '../_lib/demo-custody';
+import { DEMO_MARK } from '../_lib/demo-provenance';
+import { credentialCustodies } from '../_lib/session-custody';
+import type { Address } from '@agenticprimitives/types';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
@@ -42,7 +45,15 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   if (!person) return json({ error: 'no person address in token sub' }, 401);
 
-  const persona = demoPersonaFor(env, person);
+  // The persona whose key signs: the session's own subject when it is a roster persona; or, for a demo-signed
+  // session AS an agent the persona custodies (an organization, a treasury — spec 448 §D), the persona whose key
+  // minted it (`principal.id`, marked `madeBy`), and only while that key is still a custodian of the subject on chain.
+  let persona: DemoPersona | null = demoPersonaFor(env, person);
+  const pr = v.session.principal as { kind?: string; id?: string; madeBy?: string } | undefined;
+  if (!persona && pr?.madeBy === DEMO_MARK && pr.kind === 'siwe-eoa' && /^0x[0-9a-fA-F]{40}$/.test(pr.id ?? '')) {
+    const byKey = listDemoPersonas(env).find((p) => demoCustodianAddress(p).toLowerCase() === pr.id!.toLowerCase()) ?? null;
+    if (byKey && (await credentialCustodies(env, person as Address, { kind: 'eoa', address: pr.id as Address }))) persona = byKey;
+  }
   if (!persona) return json({ ok: true, persona: false });
   // A persona whose key holds a system role (a chain's governance, a naming service's custody) signs nothing here
   // unless the deployment separately allows it (audit 2026-12-02 CR-5).
