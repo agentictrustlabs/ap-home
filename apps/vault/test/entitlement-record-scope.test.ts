@@ -2,7 +2,7 @@
 // `withDelegation` is replaced by a stand-in that hands the handler a verified principal and the record scopes
 // under test, so what runs is each route's own handler — the code that decides.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { MCP_TOOL_SCOPE_ENFORCER, VAULT_RECORD_SCOPE_ENFORCER } from '@agenticprimitives/delegation';
+import { buildMcpToolScopeCaveat, buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
 
 const PRINCIPAL = '0x1111111111111111111111111111111111111111';
 const OTHER = '0x2222222222222222222222222222222222222222';
@@ -23,7 +23,7 @@ vi.mock('@agenticprimitives/mcp-runtime', async (orig) => {
 // signing key as its delegate and carries a positive vault capability. The verifier itself is stubbed above.
 const KEY = '0x3333333333333333333333333333333333333333';
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-const TOKEN = `${b64({ sessionKeyAddress: KEY, delegation: { delegator: PRINCIPAL, delegate: KEY, caveats: [{ enforcer: VAULT_RECORD_SCOPE_ENFORCER }, { enforcer: MCP_TOOL_SCOPE_ENFORCER }] } })}.c2ln`;
+const TOKEN = `${b64({ sessionKeyAddress: KEY, delegation: { delegator: PRINCIPAL, delegate: KEY, caveats: [buildVaultRecordScopeCaveat([{ server: 'any', resources: ['vault:member.profile'], ops: ['read'] }]), buildMcpToolScopeCaveat(['list_org_entitlements'])] } })}.c2ln`;
 
 const db = {
   prepare: () => ({
