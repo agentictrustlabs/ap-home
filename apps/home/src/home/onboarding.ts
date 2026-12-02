@@ -171,6 +171,44 @@ export function continueWithYouVersion(preferredName?: string, enrollStashJson?:
  *   wallet  → deploy (EOA-custodied) + claim signed by the EOA (signupWithName).
  *   google  → handled by the server (the per-subject KMS custodian signs) — wired in spec 235.
  */
+type PendingPlaneGrants = { grant?: Record<string, unknown>; 'grant.delivery.put'?: Record<string, unknown> };
+const PENDING_PLANES_KEY = (sa: string) => `ap-pending-plane-grants:${sa.toLowerCase()}`;
+function holdPendingPlaneGrants(sa: string, planes: PendingPlaneGrants): void {
+  try { localStorage.setItem(PENDING_PLANES_KEY(sa), JSON.stringify(planes)); } catch { /* storage blocked — the next load re-issues them with one prompt */ }
+}
+
+/**
+ * THE SIGN-UP'S PLANE WIRES, STORED WITH ITS FIRST SESSION (HOME-integration review item 2). The passkey / wallet sign-up
+ * folds its interactions and delivery wires into the deploy (their digests approved there, one prompt) but has no Home
+ * session to store them with until the sign-in that follows, and the runtime stores an agent's grant only for a session
+ * that may act for it. They are held in this browser and posted here, with the account's own session, the first time a
+ * session for that account loads. Each one stored is forgotten; one refused stays for the next load, said.
+ */
+export async function flushPendingPlaneGrants(sa: Address, token: string, fetchFn: typeof fetch = fetch): Promise<{ stored: string[]; failed: string[] }> {
+  let planes: PendingPlaneGrants | null = null;
+  try { planes = JSON.parse(localStorage.getItem(PENDING_PLANES_KEY(sa)) ?? 'null') as PendingPlaneGrants | null; } catch { planes = null; }
+  const out = { stored: [] as string[], failed: [] as string[] };
+  if (!planes || !token) return out;
+  await ensureCsrfToken();
+  for (const op of ['grant', 'grant.delivery.put'] as const) {
+    const body = planes[op];
+    if (!body) continue;
+    const res = await fetchFn(`/a2a/interactions/${sa.toLowerCase()}/${op}`, {
+      method: 'POST', credentials: 'include',
+      headers: { 'content-type': 'application/json', ...csrfHeaders() },
+      body: JSON.stringify({ ...body, session: token }),
+    }).catch(() => null);
+    const data = (await res?.json().catch(() => ({}))) as { ok?: boolean; error?: string } | undefined;
+    if (res?.ok && data?.ok === true) { out.stored.push(op); delete planes[op]; }
+    else { out.failed.push(op); console.warn(`[home-create] ${op} not stored yet:`, data?.error ?? res?.status); }
+  }
+  try {
+    if (planes.grant || planes['grant.delivery.put']) localStorage.setItem(PENDING_PLANES_KEY(sa), JSON.stringify(planes));
+    else localStorage.removeItem(PENDING_PLANES_KEY(sa));
+  } catch { /* storage blocked */ }
+  return out;
+}
+
 /**
  * Device-via (passkey/wallet) fast path — build the person's interactions + inbox-delivery grants as
  * `0x03` approved-hash wires so their digests can be pre-approved INSIDE the deploy userOp (spec 253),
@@ -185,6 +223,7 @@ async function buildBatchedPersonPlaneGrants(sa: Address): Promise<{ digests: He
   const digests: Hex[] = [];
   const posts: Array<() => Promise<void>> = [];
   const low = sa.toLowerCase();
+  const planes: PendingPlaneGrants = {};
   if (INTERACTIONS_SERVICE_SA) {
     const ix = buildApprovedInteractionsDelegation(sa, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID);
     digests.push(ix.digest);
@@ -197,30 +236,12 @@ async function buildBatchedPersonPlaneGrants(sa: Address): Promise<{ digests: He
         leafWire = toWire(leaf.delegation);
       }
     } catch { /* no interactions-session key → DO uses the server-mint bridge; the grant still lands */ }
-    posts.push(async () => {
-      await ensureCsrfToken();
-      const res = await fetch(`/a2a/interactions/${low}/grant`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json', ...csrfHeaders() },
-        body: JSON.stringify({ delegation: toWire(ix.delegation), ...(leafWire ? { sessionLeaf: leafWire } : {}) }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!res.ok || data.ok !== true) throw new Error(data.error ?? `interactions grant store failed (HTTP ${res.status})`);
-    });
+    planes.grant = { delegation: toWire(ix.delegation), ...(leafWire ? { sessionLeaf: leafWire } : {}) };
   }
   if (DELIVERY_SERVICE_SA) {
     const dl = buildApprovedInboxDeliveryDelegation(sa, DELIVERY_SERVICE_SA, MCP_SERVER_ID);
     digests.push(dl.digest);
-    posts.push(async () => {
-      const res = await fetch(`/a2a/interactions/${low}/grant.delivery.put`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ delegation: toWire(dl.delegation) }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!res.ok || data.ok !== true) throw new Error(data.error ?? `delivery grant store failed (HTTP ${res.status})`);
-    });
+    planes['grant.delivery.put'] = { delegation: toWire(dl.delegation) };
   }
   // VAULT-KEY fold (Phase B) — pre-derive the DETERMINISTIC KEK ref from server-info, build the vault-key
   // authorization as a 0x03 wire + the provision-challenge, and pre-approve BOTH digests in the deploy.
@@ -270,7 +291,13 @@ async function buildBatchedPersonPlaneGrants(sa: Address): Promise<{ digests: He
   return {
     digests,
     vaultFolded,
-    submit: async () => { for (const p of posts) { try { await p(); } catch (e) { console.warn('[home-create] plane wire submit deferred (recover via Enable-messaging):', e); } } },
+    submit: async () => {
+      for (const p of posts) { try { await p(); } catch (e) { console.warn('[home-create] plane wire submit deferred (recover via Enable-messaging):', e); } }
+      // The plane wires are stored WITH the new account's session (the runtime's store gate requires it). A sign-up has
+      // none yet — the session is issued by the sign-in that follows — so they wait here and go in on the first session
+      // load (`flushPendingPlaneGrants`): no second signature, since the deploy already approved their digests.
+      if (planes.grant || planes['grant.delivery.put']) holdPendingPlaneGrants(low, planes);
+    },
   };
 }
 /**
@@ -589,6 +616,29 @@ async function projectStewardRelationshipToVault(
  * private vault credential recording the link (ADR-0025) + a scoped grant for the app.
  * (Wraps createChildAgentForSite.)
  */
+/**
+ * A NEW ORGANIZATION'S FIRST WRITES, IN THE ORDER THEY DEPEND ON (HOME-integration review item 3). Its delivery grant and
+ * its interactions grant are independent and run together. Its profile seed is written THROUGH the organization's own
+ * agent (`steward.record.put`), which answers 409 "no interactions grant" until that grant is stored — so the seed waits
+ * for the interactions activation and is skipped, said, when it failed. A delivery failure fails the creation step as
+ * before; the other two are best-effort and said.
+ */
+export async function seedNewOrganization(steps: {
+  delivery: () => Promise<Result<unknown>>;
+  interactions: () => Promise<Result<unknown>>;
+  profile?: () => Promise<void>;
+}): Promise<void> {
+  const ix = steps.interactions().catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }));
+  const profile = ix.then(async (r) => {
+    if (!r.ok) { console.warn('[org-create] interactions grant not provisioned:', r.error); return; }
+    if (steps.profile) await steps.profile().catch((e: unknown) => console.warn('[org-create] org profile seed failed:', e));
+  });
+  await Promise.all([
+    steps.delivery().then((g) => { if (!g.ok) throw new Error(g.error); }),
+    profile,
+  ]);
+}
+
 export async function createOrganization(
   home: Home,
   base: string,
@@ -778,20 +828,12 @@ export async function createOrganization(
     say?.({ step: 3, total: 5, label: 'Opening its private records…', hint: 'The listing will live here — Gather27 only gets a read grant.' });
     const bound = await activateVaultIfNeeded(x.childAgent, via, auth);
     if (!bound.ok) throw new Error(bound.error);
-    // After the vault is bound, the rest is independent — run it together instead of a long queue.
-    await Promise.all([
-      activateInboxDeliveryIfNeeded(x.childAgent, via, auth).then((g) => {
-        if (!g.ok) throw new Error(g.error);
-      }),
-      activateInteractionsIfNeeded(x.childAgent, via, auth, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS).then((ix) => {
-        if (!ix.ok) console.warn('[org-create] interactions grant not provisioned:', ix.error);
-      }),
-      x.stewardshipDelegation
-        ? vaultWriteWithDelegation(x.stewardshipDelegation, 'org.profile', { v: 1, displayName: commonName || x.childName || base }).catch((e: unknown) =>
-            console.warn('[org-create] org profile seed failed:', e),
-          )
-        : Promise.resolve(),
-    ]);
+    const stewardship = x.stewardshipDelegation;
+    await seedNewOrganization({
+      delivery: () => activateInboxDeliveryIfNeeded(x.childAgent, via, auth),
+      interactions: () => activateInteractionsIfNeeded(x.childAgent, via, auth, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS),
+      ...(stewardship ? { profile: () => vaultWriteWithDelegation(stewardship, 'org.profile', { v: 1, displayName: commonName || x.childName || base }) } : {}),
+    });
     const bearer = homeBearerToken(auth);
     if (bearer) {
       say?.({ step: 4, total: 5, label: 'Recording that you oversee it…' });

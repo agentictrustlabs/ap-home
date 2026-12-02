@@ -74,6 +74,12 @@ describe('a PASSKEY person acts for what her passkey custodies (HOME-integration
     custodies.add(`${ORG}:${PASSKEY}`);
     expect(passedGate((await post('/account/build-call-userop', { sender: ORG, callData: '0x', session: await passkeySession() })).status)).toBe(true);
   });
+  it('paying from her own treasury (custodied by her passkey) passes the sponsored build and submit gates', async () => {
+    const TREASURY = '0x7777777777777777777777777777777777777777';
+    custodies.add(`${TREASURY}:${PASSKEY}`);
+    expect(passedGate((await post('/account/build-call-userop', { sender: TREASURY, callData: '0x', session: await passkeySession() })).status)).toBe(true);
+    expect(passedGate((await post('/account/submit-call-userop', { userOp: { sender: TREASURY, nonce: '0', preVerificationGas: '0' }, session: await passkeySession() })).status)).toBe(true);
+  });
   it('an organization her passkey does not custody is refused', async () => {
     custodies.add(`${ORG}:${PASSKEY}`);
     expect((await post('/account/build-call-userop', { sender: STRANGER_ORG, callData: '0x', session: await passkeySession() })).status).toBe(403);

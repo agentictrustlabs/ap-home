@@ -55,7 +55,7 @@ interface SessionCtx {
 import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, flushPendingPlaneGrants, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
@@ -209,7 +209,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // expired: without it the agent cannot sign as the person. Once per session; silent for KMS / demo custody, one
     // prompt for a device credential; best-effort and said (the plane keeps serving reads without a live leaf).
     const via = resolveVia((profile as { credential?: string } | null)?.credential, session.via);
-    void activateInteractionsIfNeeded(addr as Address, via, { token: session.token }).then((r) => { if (!r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
+    // A sign-up's plane wires (approved inside its deploy) are stored with this, its first session, BEFORE the refresh
+    // looks — so the refresh finds the grant and asks for nothing.
+    void flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
+      .then(() => activateInteractionsIfNeeded(addr as Address, via, { token: session.token }))
+      .then((r) => { if (r && !r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
     // Spec 448 §0 / §D — the organizations this person stewards get the same coverage check, so a grant missing a scope
     // the Home now issues (the steward-managed families) is re-issued before the organization's pages read anything.
     // PROMPTLESS custody only (KMS / social / demo persona): nobody is surprised by a prompt on a page load.
