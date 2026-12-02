@@ -149,7 +149,9 @@ describe('every place a Home session is minted', () => {
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : p.endsWith('.ts') && !p.endsWith('.test.ts') ? [p] : []; });
   const root = join(__dirname, '..');
   // Sessions minted where the server checked no credential: possessing a forwarded link, or naming a seeded demo account.
-  const NOT_A_CREDENTIAL = ['demo-accounts.ts']; // org-invite-redeem.ts minted from a link until 2026-11-25 (GC audit C-1); it mints nothing now
+  // demo-provision.ts mints a short demo-MARKED session only to present to the runtime's grant store (spec 448 §0) — the
+  // caller proved a shared secret, not a credential, and the session is never handed to a browser.
+  const NOT_A_CREDENTIAL = ['demo-accounts.ts', 'demo-provision.ts']; // org-invite-redeem.ts minted from a link until 2026-11-25 (GC audit C-1); it mints nothing now
   it('answers through withRecognition where the server checked a credential, and nowhere else', () => {
     const all = files(root);
     const minters = all.filter((f) => /\bmintAgentSession\s*\(/.test(readFileSync(f, 'utf8')));
