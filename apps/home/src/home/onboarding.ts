@@ -46,6 +46,7 @@ import { ESTATE_NAME, nameLabel } from '../lib/domain';
 import { mandateDelegate } from '../lib/new-member';
 import { connectWallet, personalSign } from '../lib/wallet';
 import { isDemoCustodyHome, demoCustodySignHash } from '../lib/persona-custody';
+import { agentClassOf } from '../lib/agent-class';
 import { writeOrganizationMembership } from '../lib/membership-write';
 import { getClient } from '../lib/oidc-clients';
 import { buildApprovedSiteDelegation, buildApprovedOperationalIntentDelegation, buildApprovedOrgReadDelegation, issueOrgReadDelegation, issueWorkspaceOperatingDelegation, buildApprovedSelfVaultGrant, buildApprovedSessionDelegation, buildApprovedInboxDeliveryDelegation, buildApprovedInteractionsDelegation, issueSessionDelegation, issueSiteDelegation, issuePaymentDelegation, issueInboxDeliveryDelegation, issueInteractionsDelegation, issueServiceAgentWireDelegation, issueServicePeerSessionDelegation, OPEN_DELEGATION, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, ORG_INTERACTIONS_SESSION_LEAF_LADDER_RUNGS, PERSON_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, buildVaultKeyAuthorization, APPROVED_HASH_SENTINEL, type DelegationWire, type SelfVaultGrantConfig, type VaultKeyCeremonyParams } from '../lib/delegation';
@@ -1782,4 +1783,33 @@ export async function activateInteractionsIfNeeded(
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'interactions activation failed' };
   }
+}
+
+/**
+ * THE ORGANIZATIONS A PERSON STEWARDS KEEP THEIR GRANTS CURRENT, with no manual step (spec 448 §0 / §D). An
+ * organization's interactions grant signed before the Home added a record scope (the steward-managed families of spec
+ * 448 §0 among them) answers `record_scope_denied` until it is re-issued; `activateInteractionsIfNeeded` re-issues
+ * exactly when the organization's object reports a scope missing (`grant-coverage.ts`) and is otherwise one read. Run
+ * once per session for PROMPTLESS custody only — KMS / social homes and demo personas, whose custodian signs without a
+ * device prompt; a passkey or wallet steward is asked at its next deliberate visit to the organization instead. The
+ * signature is the steward's custodian's, valid at the organization only because it custodies it on chain.
+ * Returns the organizations it asked about.
+ */
+export async function refreshStewardedGrantCoverage(input: {
+  token: string;
+  via: Via;
+  promptless: boolean;
+  list: (token: string) => Promise<Array<{ agent: Address; kind: string; relationship?: string }>>;
+  activate?: typeof activateInteractionsIfNeeded;
+}): Promise<{ checked: Address[]; failed: Array<{ agent: Address; error: string }> }> {
+  if (!input.promptless) return { checked: [], failed: [] };
+  const activate = input.activate ?? activateInteractionsIfNeeded;
+  const rows = await input.list(input.token);
+  const orgs = rows.filter((r) => agentClassOf(r.kind as never) === 'org' && (r.relationship ?? 'steward') === 'steward');
+  const failed: Array<{ agent: Address; error: string }> = [];
+  for (const o of orgs) {
+    const r = await activate(o.agent, input.via, { token: input.token }, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }));
+    if (!r.ok) failed.push({ agent: o.agent, error: r.error });
+  }
+  return { checked: orgs.map((o) => o.agent), failed };
 }
