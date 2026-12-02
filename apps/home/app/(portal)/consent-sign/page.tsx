@@ -7,8 +7,10 @@
 // (`src/lib/consent.ts`, the AttestationRegistry's own JOINT_CONSENT_TYPEHASH over this deployment's chain and
 // registry), shows every field it covers, and signs only that. A request that hands over a ready-made `digest` is
 // refused (spec 448 rule 11; audit 2026-12-02 H-14): a digest the person cannot see the meaning of could be anything,
-// a delegation of her whole account included. It redirects back with
-//   `?consent_state=&consent_party=&consent_digest=&consent_sig=`.
+// a delegation of her whole account included. The request must also name the assertion the consent is for — issuer,
+// schema, credential type, expiry — which the page shows beside the asking app and refuses once expired (H-14 review;
+// what the registry's consent digest does not yet cover is said on the page). It redirects back with
+//   `?consent_state=&consent_party=&consent_digest=&consent_sig=&consent_issuer_digest=`.
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSession } from '../../../src/context/session';
@@ -16,7 +18,7 @@ import { signConsent, type Via } from '../../../src/home/onboarding';
 import { relyingAllowed } from '../../../src/components/onboarding/useEnrollReq';
 import { whitelabel } from '../../../src/whitelabel/config';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
-import { parseConsentRequest, type ConsentRequest } from '../../../src/lib/consent';
+import { consentExpired, parseConsentRequest, type ConsentRequest } from '../../../src/lib/consent';
 import { CHAIN_ID, CONTRACTS } from '../../../src/lib/chain';
 
 function readRequest(): { request: ConsentRequest | null; error: string | null } {
@@ -48,6 +50,7 @@ export default function ConsentSignPage() {
   async function handleSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
     if (!request || !agentAddress) return;
+    if (consentExpired(request)) { setError('This consent request expired while it was open, so nothing was signed — ask the app for a new one.'); return; }
     setBusy(true);
     setError(null);
     try {
@@ -63,6 +66,7 @@ export default function ConsentSignPage() {
       ret.searchParams.set('consent_party', request.party);
       ret.searchParams.set('consent_digest', request.digest);
       ret.searchParams.set('consent_sig', out.signature);
+      ret.searchParams.set('consent_issuer_digest', request.issuerDigest);
       window.location.href = ret.toString();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'could not sign consent');
@@ -105,8 +109,8 @@ export default function ConsentSignPage() {
         <div style={textBoxStyle}>
           <h3 style={textHeadStyle}>What you are consenting to</h3>
           <p style={{ color: 'var(--c-g700, #334155)', marginTop: '.6rem', lineHeight: 1.6 }}>
-            A joint agreement between the two parties below, anchored as the agreement and credential named here. Your
-            signature is over exactly these fields, and over nothing else.
+            A joint agreement between the two parties below, anchored as the agreement and credential named here, issued
+            as described below. Your signature is over the consent digest shown, and over nothing else.
           </p>
           <dl style={metaStyle}>
             <div style={metaRow}><dt style={metaDt}>Asked by</dt><dd style={metaDd}>{request.appLabel} ({request.appId})</dd></div>
@@ -115,7 +119,11 @@ export default function ConsentSignPage() {
             <div style={metaRow}><dt style={metaDt}>Agreement</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.fields.agreementCommitment}</dd></div>
             <div style={metaRow}><dt style={metaDt}>Credential</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.fields.credentialHash}</dd></div>
             <div style={metaRow}><dt style={metaDt}>Verified by</dt><dd style={metaDd}>the attestation registry {request.fields.verifyingContract} on chain {request.fields.chainId}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Expires</dt><dd style={metaDd}>Never by itself — the agreement it joins can be revoked by either party on chain.</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Credential issuer</dt><dd style={metaDd}>{request.assertion.issuer}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Credential schema · type</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.assertion.schemaId} · {request.assertion.credentialType}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>This request expires</dt><dd style={metaDd}>{new Date(request.assertion.expiresAt * 1000).toLocaleString()} — after that it cannot be signed here. The agreement it joins can be revoked by either party on chain.</dd></div>
+            <div style={metaRow}><dt style={metaDt}>Issuer assertion (computed here, returned to {request.appLabel})</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem', wordBreak: 'break-all' }}>{request.issuerDigest}</dd></div>
+            <div style={metaRow}><dt style={metaDt}>What your signature covers</dt><dd style={metaDd}>The two parties, the agreement and the credential, on this chain and registry. The issuer, schema, type, the asking app and the expiry are shown and checked here, but the registry’s consent does not yet include them.</dd></div>
             <div style={metaRow}><dt style={metaDt}>Consent digest (computed here)</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem', wordBreak: 'break-all' }}>{request.digest}</dd></div>
             {request.appDescription && (
               <div style={metaRow}><dt style={metaDt}>How {request.appLabel} describes it (its words — not part of what you sign)</dt><dd style={metaDd}>{request.appDescription}</dd></div>
