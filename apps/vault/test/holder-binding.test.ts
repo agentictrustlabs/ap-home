@@ -7,13 +7,13 @@
 // runtime's former `{delegation, requester}` path did. Every one must be refused at the auth layer. A properly bound
 // token (leaf form or direct form) must still pass it: those reach the handler, which then answers
 // `vault_key_unauthorized` because the test owner has no vault-key binding — an answer only an AUTHENTICATED call gets.
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts';
 import { recoverAddress, serializeSignature, toFunctionSelector, type Hex } from 'viem';
 import {
   buildSessionDelegation, buildCaveat, buildVaultKeyUseCaveat, buildVaultRecordScopeCaveat, buildMcpToolScopeCaveat,
   encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms,
-  hashDelegation, mintDelegationToken, ROOT_AUTHORITY, type Delegation,
+  hashDelegation, mintDelegationToken, buildInvocationProof, ROOT_AUTHORITY, type Delegation,
 } from '@agenticprimitives/delegation';
 import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtime';
 import { buildMacProvider } from '@agenticprimitives/key-custody';
@@ -184,5 +184,42 @@ describe.skipIf(!d1Available)('an entitlement group belongs to its owner (audit 
     await post('manage_entitlement_group', { token: await adminToken(alliance, 'manage_entitlement_group'), args: { groupId: G, members: [], op: 'set' } });
     expect((await may(member.sa)).decision).toBe('deny');
     expect((await may(attacker.sa)).decision).toBe('deny');
+  });
+});
+
+describe.skipIf(!d1Available)('the public native door applies the same binding and record-scope gate (audit P1-6)', () => {
+  // The proof's signature is checked through the validator over RPC; the stub answers "valid" (an EOA's own proof).
+  beforeEach(() => {
+    vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
+      const req = JSON.parse(init?.body ?? '{}');
+      const one = (q: { id: number; method: string }) => ({ jsonrpc: '2.0', id: q.id, result: q.method === 'eth_chainId' ? '0x863c' : '0x' + '1'.padStart(64, '0') });
+      return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const native = async (signer: typeof attacker, tok: string, tool: string) => {
+    const now = Date.now();
+    const invocationProof = await buildInvocationProof({
+      chainId: CHAIN, audience: AUD, principal: victim.address, sessionKey: signer.address, operation: tool,
+      args: { args: {} }, rawDelegationToken: tok, requestId: crypto.randomUUID(), issuedAt: now, expiresAt: now + 60_000,
+      sign: (digest) => signer.sign({ hash: digest }),
+    });
+    const r = await app.fetch(new Request('https://mcp.test/mcp/native', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: tok, invocationProof, tool, args: {} }),
+    }), { ...env, DEMO_NATIVE_MCP_ENABLED: 'true' } as never);
+    return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
+  };
+
+  it('refuses get_pii for an oversight wire presented by a key that is not its delegate (audit P1-6)', async () => {
+    const site = await personSigns(root('0x00000000000000000000000000000000000000b2', [window(), buildCaveat(ENF.value, encodeValueTerms(0n))], 21n));
+    const r = await native(attacker, await token(site, attacker), 'get_pii');
+    expect(r.status).toBe(401);
+  });
+
+  it('refuses get_pii to a delegation scoped to another record (audit P1-6)', async () => {
+    const grant = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 22n));
+    const r = await native(honestSessionKey, await token(grant, honestSessionKey), 'get_pii');
+    expect(r.body).toMatchObject({ ok: false, error: 'record_scope_denied' });
   });
 });
