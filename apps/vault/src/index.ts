@@ -72,7 +72,7 @@ import type { Delegation, AgenticInvocationProofV1, DataScopeGrant, VaultRecordS
 // Spec 290 §8 — the per-SA hard-budget Durable Object must be exported from the Worker entry so CF can
 // bind it. demo-mcp hosts + enforces its own (it is the authority point — it has the verified principal).
 export { SmartAgentBudgetDO } from '@agenticprimitives/rate-control-cloudflare';
-import { demoEntitlementResolver, ledgerEntitlementResolver, buildOrgEntitlement } from './entitlements';
+import { demoEntitlementResolver, ledgerEntitlementResolver, buildOrgEntitlement, groupActorKey, writeOwnedGroupRoster } from './entitlements';
 import { buildReceiptsConfig } from './receipts';
 import { buildCredentialVerifier } from './credential-verifier';
 import type { EntitlementAction, EntitlementClassification } from '@agenticprimitives/entitlements';
@@ -1714,7 +1714,7 @@ app.post('/tools/issue_org_entitlement', async (c) => {
   const binding = holderBinding(body.token, 'entitlement-admin');
   if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
-  type Args = { args?: { subject?: string; subjectGroup?: string; recordType?: string; fields?: string[]; actions?: string[]; classificationCeiling?: string; purpose?: string; ttlSeconds?: number } };
+  type Args = { args?: { subject?: string; subjectGroup?: string; subjectGroupOwner?: string; recordType?: string; fields?: string[]; actions?: string[]; classificationCeiling?: string; purpose?: string; ttlSeconds?: number } };
   try {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
@@ -1723,12 +1723,15 @@ app.post('/tools/issue_org_entitlement', async (c) => {
         const org = principal; // the issuer — recovered from the org's presented (stewardship) authority
         const recordType = args?.recordType;
         if (!recordType) return { ok: false, error: 'recordType required' };
-        // D2: issue to a subjectGroup (group-conferred) OR a concrete member SA. Group grants store
-        // actor = 'group:<id>'; the resolver matches any reader in that group's roster.
+        // D2: issue to a subjectGroup (group-conferred) OR a concrete member SA. A group is named by the owner whose
+        // roster the grant trusts (`subjectGroupOwner`, default the issuer) and its id; the resolver matches a reader
+        // only where that owner enrolled it (audit H-11).
         const subjectGroup = typeof args?.subjectGroup === 'string' && args.subjectGroup.trim() ? args.subjectGroup.trim().toLowerCase() : undefined;
+        const groupOwner = typeof args?.subjectGroupOwner === 'string' ? args.subjectGroupOwner.trim().toLowerCase() : org.toLowerCase();
         let subject: string, actorKey: string;
         if (subjectGroup) {
-          subject = `group:${subjectGroup}`; actorKey = subject;
+          if (!/^0x[0-9a-f]{40}$/.test(groupOwner)) return { ok: false, error: 'subjectGroupOwner must be a 0x address' };
+          subject = groupActorKey(groupOwner, subjectGroup); actorKey = subject;
         } else {
           const s = args?.subject;
           if (!s || !/^0x[0-9a-fA-F]{40}$/.test(s)) return { ok: false, error: 'subject (member 0x address) or subjectGroup required' };
@@ -1752,7 +1755,7 @@ app.post('/tools/issue_org_entitlement', async (c) => {
           `INSERT INTO entitlements_issued (id, principal, actor, resource, audience, credential, issued_by, valid_until, status, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'granted', ?)`,
         ).bind(id, org.toLowerCase(), actorKey, resource, c.env.MCP_AUDIENCE, JSON.stringify(credential), org.toLowerCase(), validUntilIso ?? null, validFromIso).run();
-        return { ok: true, id, principal: org, subject, ...(subjectGroup ? { subjectGroup } : {}), resource, valid_until: validUntilIso ?? null, served_by: 'demo-mcp:issue_org_entitlement' };
+        return { ok: true, id, principal: org, subject, ...(subjectGroup ? { subjectGroup, subjectGroupOwner: groupOwner } : {}), resource, valid_until: validUntilIso ?? null, served_by: 'demo-mcp:issue_org_entitlement' };
       },
       {
         toolName: 'issue_org_entitlement',
@@ -1851,11 +1854,10 @@ app.post('/tools/list_org_entitlements', async (c) => {
   }
 });
 
-// D2 — maintain a subjectGroup roster (group-conferred entitlements). The token principal is the group
-// OWNER (e.g. an Alliance SA); it lists the member SAs that count as readers of any grant issued to
-// `group:<groupId>`. op 'set' replaces the owner's roster for the group; 'add' unions.
-// NOTE (hardening): group_id is a bare string here; a production build would bind subjectGroup to
-// (owner, id) so two owners can't collide on the same group id. Fine for the single-coalition demo.
+// D2 — maintain a subjectGroup roster (group-conferred entitlements). The token principal is the group OWNER (e.g. an
+// Alliance SA), proven by a delegation whose tool scope names this tool; it writes only its OWN roster for the id —
+// a group is (owner, id), so no caller can enrol itself in, or re-own rows of, another owner's group (audit H-11).
+// op 'set' replaces the owner's roster for the group; 'add' unions.
 app.post('/tools/manage_entitlement_group', async (c) => {
   const body = c.get('parsedBody');
   if (!body?.token) return c.json({ error: 'token required' }, 400);
@@ -1868,24 +1870,14 @@ app.post('/tools/manage_entitlement_group', async (c) => {
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         if (Array.isArray(recordScopes)) return entitlementAdminRefused('manage_entitlement_group');
-        const owner = principal.toLowerCase();
         const groupId = typeof args?.groupId === 'string' ? args.groupId.trim().toLowerCase() : '';
         if (!groupId) return { ok: false, error: 'groupId required' };
         const op = args?.op === 'add' ? 'add' : 'set';
         const members = (Array.isArray(args?.members) ? args!.members : [])
           .map((m) => String(m).toLowerCase())
           .filter((m) => /^0x[0-9a-f]{40}$/.test(m));
-        if (op === 'set') {
-          await c.env.DB.prepare(`DELETE FROM entitlement_groups WHERE group_id = ? AND owner = ?`).bind(groupId, owner).run();
-        }
-        const now = new Date().toISOString();
-        for (const mem of members) {
-          await c.env.DB.prepare(
-            `INSERT OR REPLACE INTO entitlement_groups (group_id, member, owner, created_at) VALUES (?, ?, ?, ?)`,
-          ).bind(groupId, mem, owner, now).run();
-        }
-        const cnt = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM entitlement_groups WHERE group_id = ? AND owner = ?`).bind(groupId, owner).first<{ n: number }>();
-        return { ok: true, groupId, owner: principal, members: cnt?.n ?? 0, served_by: 'demo-mcp:manage_entitlement_group' };
+        const count = await writeOwnedGroupRoster(c.env.DB, principal, groupId, members, op);
+        return { ok: true, groupId, owner: principal, members: count, served_by: 'demo-mcp:manage_entitlement_group' };
       },
       {
         toolName: 'manage_entitlement_group',

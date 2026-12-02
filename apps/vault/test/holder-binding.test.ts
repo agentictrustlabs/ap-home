@@ -157,3 +157,32 @@ describe.skipIf(!d1Available)('no vault route takes its principal from the body 
     expect(r.status).toBe(404);
   });
 });
+
+describe.skipIf(!d1Available)('an entitlement group belongs to its owner (audit H-11)', () => {
+  const party = () => { const key = generatePrivateKey(); return { key, sa: privateKeyToAccount(key).address, session: privateKeyToAccount(generatePrivateKey()) }; };
+  /** `who` grants its own session key the named admin tool (direct form), and that key presents it. */
+  async function adminToken(who: ReturnType<typeof party>, tool: string): Promise<string> {
+    const d: Delegation = { delegator: who.sa, delegate: who.session.address, authority: ROOT_AUTHORITY, caveats: [window(), buildMcpToolScopeCaveat([tool])], salt: BigInt(Math.floor(Math.random() * 1e9)), signature: '0x' };
+    const signed = { ...d, signature: serializeSignature(await sign({ hash: hashDelegation(d, CHAIN, DM), privateKey: who.key })) };
+    return token(signed, who.session);
+  }
+
+  it('a stranger cannot enrol itself in another owner’s group, nor take over its rows (audit H-11)', async () => {
+    const alliance = party(), org = party(), member = party(), attacker = party();
+    const G = 'urn:uupg:coalition';
+    const RESOURCE = 'vault:uupg:attestation-private';
+    expect((await post('manage_entitlement_group', { token: await adminToken(alliance, 'manage_entitlement_group'), args: { groupId: G, members: [member.sa], op: 'set' } })).body.ok).toBe(true);
+    expect((await post('issue_org_entitlement', { token: await adminToken(org, 'issue_org_entitlement'), args: { subjectGroup: G, subjectGroupOwner: alliance.sa, recordType: 'uupg:attestation-private' } })).body.ok).toBe(true);
+    // The attacker writes ITS OWN roster under the same id, naming itself and the legitimate member.
+    await post('manage_entitlement_group', { token: await adminToken(attacker, 'manage_entitlement_group'), args: { groupId: G, members: [attacker.sa, member.sa], op: 'add' } });
+
+    const { ledgerEntitlementResolver } = await import('../src/entitlements.js');
+    const may = (actor: string) => ledgerEntitlementResolver(env as never).resolve({ actor, principal: org.sa, audience: AUD, resource: RESOURCE, action: 'read', classification: 'internal', at: new Date() } as never);
+    expect((await may(member.sa)).decision).toBe('allow');
+    expect((await may(attacker.sa)).decision).toBe('deny');
+    // The alliance resets its roster: the member it removed loses the grant; the attacker never had it.
+    await post('manage_entitlement_group', { token: await adminToken(alliance, 'manage_entitlement_group'), args: { groupId: G, members: [], op: 'set' } });
+    expect((await may(member.sa)).decision).toBe('deny');
+    expect((await may(attacker.sa)).decision).toBe('deny');
+  });
+});
