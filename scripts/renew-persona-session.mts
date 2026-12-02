@@ -1,0 +1,59 @@
+/**
+ * RENEW A DEMO PERSONA'S SIGNING SESSION — the one documented call for tools and gates (spec 448 follow-up, 2026-12-02).
+ *
+ * A person's agent reads her own records only under a DEL-001 session leaf she signed, and a person's leaf lives 12 h.
+ * A browser Home open renews it (`session.tsx` → `activateInteractionsIfNeeded`); a tool that only ever calls
+ * `/connect/demo-signin` never did, so 12 h after the persona's last browser visit her agent answered every private read
+ * `session_leaf_required` (alice, 2026-12-02: "You have no treasury to be paying from").
+ *
+ * The Home's `/connect/demo-signin` now renews it itself for the persona's own agent (its `sessionLeaf` field says what
+ * happened) — once a Home carrying that change is deployed. Until then, and for any estate whose Home predates it, this
+ * script runs the same ceremony from outside: sign in as the persona, sign the interactions grant + a fresh leaf with the
+ * persona's key (`/connect/persona-sign`), and store them through the Home's `/a2a` proxy. Same builder, same checks at
+ * the runtime (ERC-1271 against her account). Demo personas only.
+ *
+ *   NEXT_PUBLIC_CHAIN_ID=34348 \
+ *   NEXT_PUBLIC_INTERACTIONS_SERVICE_SA=0x… NEXT_PUBLIC_DELIVERY_SERVICE_SA=0x… \
+ *   npx tsx scripts/renew-persona-session.mts --home https://www.faithnet.me --handle alice [--force]
+ *
+ * The two service agents are the estate's (faithnet: 0xae7abd2b…957c and 0x0af2455e…c57f — the values its Home build
+ * carries). They are REQUIRED here: the Home module's compiled-in default is a generation-1 address.
+ */
+import type { Address, Hex } from 'viem';
+
+const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+const HOME = (arg('home') ?? process.env.HOME_URL ?? '').replace(/\/$/, '');
+const handle = arg('handle');
+const force = process.argv.includes('--force');
+if (!HOME || !handle) { console.error('usage: renew-persona-session.mts --home https://www.<estate> --handle <persona> [--force]'); process.exit(2); }
+if (!/^0x[0-9a-fA-F]{40}$/.test(process.env.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA ?? '')) { console.error('NEXT_PUBLIC_INTERACTIONS_SERVICE_SA (the estate\'s interactions service agent) is required — there is no safe default'); process.exit(2); }
+if (!process.env.NEXT_PUBLIC_CHAIN_ID) { console.error('NEXT_PUBLIC_CHAIN_ID is required'); process.exit(2); }
+
+const { renewPersonaSessionLeafIfLapsed } = await import('../apps/home/server/_lib/persona-session-leaf.ts');
+const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _status: r.status, _raw: t.slice(0, 200) }; } };
+
+const csrfRes = await fetch(`${HOME}/a2a/auth/csrf`, { headers: { origin: HOME } });
+const csrf = (await j(csrfRes)) as { token?: string };
+const H = { 'content-type': 'application/json', origin: HOME, cookie: (csrfRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '', 'x-csrf-token': csrf.token ?? '' };
+const si = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle, client_id: 'demo-web' }) }));
+const session = String(si.homeSession ?? '');
+const agent = String(si.agent ?? '').toLowerCase() as Address;
+if (!session || !/^0x[0-9a-f]{40}$/.test(agent)) { console.error(`demo-signin for ${handle} refused: ${String(si.error ?? si._raw ?? '')}`); process.exit(1); }
+if (si.sessionLeaf) console.log(`the Home renewed it at sign-in: ${JSON.stringify(si.sessionLeaf)}`);
+
+const out = await renewPersonaSessionLeafIfLapsed(agent, session, {
+  call: async (op, body) => {
+    if (force && op === 'status') return { status: 200, body: { granted: true, current: false, leafLive: false } };
+    const r = await fetch(`${HOME}/a2a/interactions/${agent}/${op}`, { method: 'POST', headers: H, body: JSON.stringify(body) });
+    return { status: r.status, body: await j(r) };
+  },
+  get: async (path) => (await j(await fetch(`${HOME}/a2a${path}`))) as { ok?: boolean; address?: string },
+  signHash: async (digest: Hex) => {
+    const b = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session}` }, body: JSON.stringify({ digest }) }));
+    if (typeof b.signature !== 'string') throw new Error(`persona-sign refused: ${JSON.stringify(b).slice(0, 160)}`);
+    return b.signature as Hex;
+  },
+});
+const after = await j(await fetch(`${HOME}/a2a/interactions/${agent}/status`, { method: 'POST', headers: H, body: JSON.stringify({ session }) }));
+console.log(`${handle} (${agent}): ${JSON.stringify(out)} · status now granted=${String(after.granted)} current=${String(after.current)} leafLive=${String(after.leafLive)}`);
+if ('error' in out) process.exit(1);
