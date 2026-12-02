@@ -11548,6 +11548,12 @@ const TOPUP_PAYMASTER_ABI = [
 ] as const;
 
 app.post('/admin/topup-paymaster', async (c) => {
+  // AN OPERATOR'S ROUTE (audit H-16): it moves the top-up account's ETH, so it answers only a caller holding the
+  // operator credential (`Authorization: Bearer <AP_OPERATOR_TOKEN>`). Unset ⇒ the route does not exist here.
+  const operatorToken = (c.env as unknown as { AP_OPERATOR_TOKEN?: string }).AP_OPERATOR_TOKEN;
+  if (!operatorToken) return c.json({ ok: false, error: 'not_enabled' }, 404);
+  const presented = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!presented || !timingSafeEqual(presented, operatorToken)) return c.json({ ok: false, error: 'operator credential required' }, 401);
   // Outer try/catch: any uncaught throw (including unexpected runtime
   // failures from viem helpers) gets reported as JSON, not as a Cloudflare
   // text "Internal Server Error" page. The frontend parses res.json()
