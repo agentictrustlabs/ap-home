@@ -6,6 +6,7 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
+import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { keccak256, toBytes } from 'viem';
@@ -1684,7 +1685,7 @@ export async function activateInboxDeliveryIfNeeded(
     const res = await fetch(`/a2a/interactions/${recipient.toLowerCase()}/grant.delivery.put`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ delegation: toWire(delegation) }),
+      body: JSON.stringify({ delegation: toWire(delegation), ...sessionField(auth?.token) }),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || data.ok !== true) return { ok: false, error: data.error ?? `delivery-grant store failed (HTTP ${res.status})` };
@@ -1773,7 +1774,7 @@ export async function activateInteractionsIfNeeded(
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ delegation: toWire(delegation), ...(sessionLeavesWire ? { sessionLeaves: sessionLeavesWire } : sessionLeafWire ? { sessionLeaf: sessionLeafWire } : {}) }),
+      body: JSON.stringify({ ...sessionField(auth?.token), delegation: toWire(delegation), ...(sessionLeavesWire ? { sessionLeaves: sessionLeavesWire } : sessionLeafWire ? { sessionLeaf: sessionLeafWire } : {}) }),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || data.ok !== true) return { ok: false, error: data.error ?? `interactions grant store failed (HTTP ${res.status})` };

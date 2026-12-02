@@ -65,7 +65,8 @@ function epochStale(stored: string | undefined): boolean {
   return stored !== DEPLOYMENT_EPOCH; // stale (differs) OR unstamped (absent) → reconnect
 }
 
-export const SESSION_KEY = 'agenticprimitives:demo-sso:session';
+import { SESSION_STORAGE_KEY } from '../lib/home-session';
+export const SESSION_KEY = SESSION_STORAGE_KEY;
 /** Spec 425 — the session a person LEFT when they entered as another name of theirs (`AgentSwitcher.enterAs`).
  *  It belongs to that person's connection and to nothing after it: a disconnect drops it, and a fresh connect
  *  drops it, or the next person to connect in this browser finds "Return to your home" restoring someone else. */

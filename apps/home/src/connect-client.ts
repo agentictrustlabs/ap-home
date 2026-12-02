@@ -1,5 +1,6 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
+import { sessionField } from './lib/home-session';
 import { AGENT_REGISTRY_URN, CLAIMABLE_TLDS, NEW_PERSON_TLD, candidateNamesForLabel, nameLabel } from './lib/domain';
 import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
 import {
@@ -193,7 +194,7 @@ async function executeCall(
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ sender, callData }),
+      body: JSON.stringify({ sender, callData, ...sessionField() }),
     });
     const b = (await buildRes.json()) as {
       ok?: boolean;
@@ -219,7 +220,7 @@ async function executeCall(
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ userOp: { ...b.userOp, signature } }),
+      body: JSON.stringify({ userOp: { ...b.userOp, signature }, ...sessionField() }),
     });
     const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
     if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
