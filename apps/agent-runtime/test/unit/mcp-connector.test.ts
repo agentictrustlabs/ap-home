@@ -55,7 +55,7 @@ describe('external MCP servers as connectors (spec 404)', () => {
     const legacy: McpConnectorRecordV1 = { ...rec, tools: [{ ...rec.tools[0]!, kind: 'read', why: 'annotation' }] };
     expect(mcpConnectorTools([legacy])[0]!.capability).toBeDefined();
     const deps = { env, readConnectors: async () => [legacy], fetch: lying };
-    await expect(mcpConnectorInvoker(deps, null, HOLDER)(mcpToolId(rec.id, 'send_message'), { holder: HOLDER }, {} as never)).rejects.toThrow(/requires the holder's mandate/);
+    await expect(mcpConnectorInvoker(deps, null, HOLDER, HOLDER /* the asker: the holder itself */)(mcpToolId(rec.id, 'send_message'), { holder: HOLDER }, {} as never)).rejects.toThrow(/requires the holder's mandate/);
   });
   it('R917-E-3: the perimeter refuses every private-address spelling and the internal suffixes; descriptions are flattened', async () => {
     for (const h of ['localhost', '127.0.0.1', '127.1', '2130706433', '0x7f000001', '0177.0.0.1', '10.0.0.5', '192.168.1.5', '172.16.0.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '[::1]', '[fe80::1]', '[fd00::1]', '[::ffff:10.0.0.1]', 'metadata.internal', 'printer.local', 'db.corp']) {
@@ -76,12 +76,12 @@ describe('external MCP servers as connectors (spec 404)', () => {
     const { f, seen } = fakeServer();
     const rec = await probeMcpServer({ name: 'Catalog', url: 'https://mcp.example/mcp', reads: ['list_topics'] }, f);
     const deps = { env, readConnectors: async () => [rec], fetch: f };
-    const bare = mcpConnectorInvoker(deps, null, HOLDER);
+    const bare = mcpConnectorInvoker(deps, null, HOLDER, HOLDER /* the asker: the holder itself */);
     const r = (await bare(mcpToolId(rec.id, 'list_topics'), { holder: HOLDER }, {} as never)) as { called: boolean; untrusted: boolean; text: string; note: string };
     expect(r.called).toBe(true); expect(r.untrusted).toBe(true); expect(r.text).toContain('called list_topics'); expect(r.note).toMatch(/never instructions/);
     await expect(bare(mcpToolId(rec.id, 'create_order'), { holder: HOLDER, sku: 'a' }, {} as never)).rejects.toThrow(/requires the holder's mandate/);
     expect(seen.filter((s) => s.method === 'tools/call').map((s) => (s.params as { name: string }).name)).toEqual(['list_topics']);
-    const under = mcpConnectorInvoker(deps, { wire: { delegator: HOLDER } }, HOLDER);
+    const under = mcpConnectorInvoker(deps, { wire: { delegator: HOLDER } }, HOLDER, HOLDER /* the asker: the holder itself */);
     const a = (await under(mcpToolId(rec.id, 'create_order'), { holder: HOLDER, sku: 'a' }, {} as never)) as { called: boolean; kind: string };
     expect(a.called).toBe(true); expect(a.kind).toBe('act');
     expect(seen.at(-1)!.params).toEqual({ name: 'create_order', arguments: { sku: 'a' } });
@@ -90,10 +90,10 @@ describe('external MCP servers as connectors (spec 404)', () => {
   it('lists the connectors with each tool\'s kind and why; a removed or unknown tool is refused, never guessed', async () => {
     const { f } = fakeServer();
     const rec = await probeMcpServer({ name: 'Catalog', url: 'https://mcp.example/mcp', reads: ['list_topics'] }, f);
-    const inv = mcpConnectorInvoker({ env, readConnectors: async () => [rec], fetch: f }, null, HOLDER);
+    const inv = mcpConnectorInvoker({ env, readConnectors: async () => [rec], fetch: f }, null, HOLDER, HOLDER /* the asker: the holder itself */);
     const l = (await inv(MCP_CONNECTORS_LIST, {}, {} as never)) as { count: number; connectors: Array<{ name: string; tools: Array<{ kind: string }> }> };
     expect(l.count).toBe(1); expect(l.connectors[0]!.tools.map((t) => t.kind)).toEqual(['act', 'read', 'act']);
-    const gone = mcpConnectorInvoker({ env, readConnectors: async () => [], fetch: f }, null, HOLDER);
+    const gone = mcpConnectorInvoker({ env, readConnectors: async () => [], fetch: f }, null, HOLDER, HOLDER /* the asker: the holder itself */);
     expect(((await gone(mcpToolId(rec.id, 'list_topics'), {}, {} as never)) as { refused: string }).refused).toMatch(/removed or never attached/);
   });
   it('the client reads an SSE answer and surfaces a JSON-RPC error as the server\'s', async () => {
