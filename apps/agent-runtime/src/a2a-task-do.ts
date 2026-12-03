@@ -60,7 +60,7 @@ import { memberConsultGrant, orgConsultWire, readConsultArtifact, readDelegatedT
 import { recordRetention } from './run-export.js';
 import { authorityCapabilityOf, checkpointForStep, awaitingAuthorityNote, engagesProvider } from './endeavor-authority-steps.js';
 import { runEngagementCampaign, campaignNote } from './engagement-campaign.js';
-import { loadPlaybook } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
 import { discoveryFetchFor } from './context-wiring.js';
 import { scopedActionTools } from './harness-run.js';
 import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-scope.js';
@@ -1647,7 +1647,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         let because: ReturnType<typeof engagesProvider> = null;
         try {
           const deps = harnessDeps(this.env, buildAuditSink(this.env));
-          const playbook = await loadPlaybook(deps.readSubjectRecord, principal, console.log).catch(() => null);
+          const playbook = await loadPlaybook(deps.readSubjectRecord, principal, console.log).catch(playbookOrBare('engagement: own offer'));
           const own = new Set(scopedActionTools(undefined, playbook).map((t) => t.capability?.id ?? t.id));
           because = engagesProvider(step, needsAuthority, own);
           if (because) {

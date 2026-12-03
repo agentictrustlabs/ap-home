@@ -78,7 +78,7 @@ import { CHURCH_HOME_TOOLS, CHURCH_HOME_ACTS, churchHomeInvoker } from './church
 import type { TriggerScheduleV1 } from './triggers.js';
 import { factsForPrompt, factsOf, type RememberedFactsV1 } from '@agenticprimitives/context';
 import { FRIEND_ADD_TOOL, FRIEND_REMOVE_TOOL, friendArg, friendGrantFor, friendAddInvoker, friendRemoveInvoker, type FriendDeps } from './friend-offers.js';
-import { loadPlaybook, canonicalCapabilityId, canonicalArgs } from './playbook-aliases.js';
+import { loadPlaybook, loadPlaybookOutcome, playbookOrBare, canonicalCapabilityId, canonicalArgs, MISSING_ADAPTER_POLICY } from './playbook-aliases.js';
 import { FRIEND_LIST_TOOL, friendListInvoker } from './friends.js';
 import { PRESENCE_LIST_TOOL, presenceListInvoker, presencePort } from './presence.js';
 import { STANDARD_SURFACE_SKILL } from '@agenticprimitives/a2a/standard';
@@ -101,7 +101,7 @@ import { encodeAbiParameters, encodeFunctionData, keccak256, toBytes, toFunction
 import { type Plan, type Planner,
   runIntent, CONTINUE_STEP_ID, deriveArgs, type ArgDerivationV1, InputRequired, dataFor, signatureFor,
   type RunResult, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ApprovalRequest, type ApprovalRecordV1, type ApprovalVerifier, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
-import { delegationMandateVerifier, riskLadderPolicy, mandateRequirementForStep, composeOfferedTools, mergeContractTool as composeMergeContractTool, declaredEffectSink, setBillStep, declaredCapabilities, forgetMemo, type AskScopeV1 } from '@agenticprimitives/harness';
+import { delegationMandateVerifier, riskLadderPolicy, mandateRequirementForStep, composeOfferedTools, applyAdapterPolicy, mergeContractTool as composeMergeContractTool, declaredEffectSink, setBillStep, declaredCapabilities, forgetMemo, type AskScopeV1 } from '@agenticprimitives/harness';
 // Spec 353 — the scope schema is Ring 0 now (spec 399 §4); this app keeps exporting it for its callers.
 export type { AskScopeV1 } from '@agenticprimitives/harness';
 import {
@@ -3669,6 +3669,14 @@ export interface PlannerTraceV1 {
    *  validates, and a read that failed — and the Home rendered all four as "none (bare harness)", which is the
    *  sentence that sent a cold-start failure looking like a configuration one. Display only; nothing reads it. */
   playbookUnreadable?: string;
+  /** aims-w2 H7 — the assignment record EXISTS and was REFUSED (unapproved digest, mismatch, invalid definition, an act
+   *  with no adapter under 'refuse', an unreadable record): the turn ran on the bare offer, and this says so. */
+  playbookRefused?: { reason: string; detail: string; missingAdapters?: string[] };
+  /** Spec 450 §9.4 under the dated 'report' policy: the loaded playbook's acts that declare no adapter. */
+  playbookMissingAdapters?: string[];
+  /** The OFFERED acts (any source) that declare no adapter — named under 'report', withheld under 'refuse'. */
+  offerMissingAdapters?: string[];
+  offerWithheld?: string[];
   /** keccak256 of the exact system prompt the model was given (doctrine + rules + examples). */
   promptDigest: Hex;
   /** How many contract examples were rendered into that prompt. */
@@ -6018,7 +6026,13 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
           .then(([hand, style, playerRead, note, profile, days]) => studyFrom({ access: input.study!, hand, style, read: playerRead, note, profile, material: materialInput, review, days, ...(span ? { span } : {}) }));
       })()
     : null;
-  const playbook = await timed('prepare:playbook', () => loadPlaybook(rememberedRecord, String(input.addressee ?? ''), console.log).catch(() => null));
+  // aims-w2 H7 — the outcome, not a null: a REFUSED playbook is said on this run's trace (`playbookRefused`) and in the
+  // log, and the turn runs on the bare offer KNOWING it — never as an agent that has no playbook.
+  const playbookOutcome = await timed('prepare:playbook', () => loadPlaybookOutcome(rememberedRecord, String(input.addressee ?? ''), console.log));
+  const playbook = playbookOutcome.kind === 'loaded' ? playbookOutcome.playbook : null;
+  const playbookRefused = playbookOutcome.kind === 'refused'
+    ? { reason: playbookOutcome.reason, detail: playbookOutcome.detail, ...(playbookOutcome.missingAdapters?.length ? { missingAdapters: playbookOutcome.missingAdapters } : {}) }
+    : null;
   // 2026-10-14 (W0, the harness half) — RECORDS ON: `skill/record` (a comparison's toggle, or the deployment's
   // SKILL_RECORD_DEFAULT). An instruction skill's answer then ends with its typed record, which the declared record effect
   // writes to the asker's vault. The produced classes' SHAPES ride on the definition (`domainShapes`, W3); the pinned
@@ -6554,6 +6568,8 @@ step is then handed to that agent under authority the person grants; leave it ou
   const trace: PlannerTraceV1 = {
     planner: plannerUsed, ...(selected.model ? { model: selected.model } : {}), toolsExposed: [], recalledTurns: input.conversation?.turns.length ?? 0, playbook: playbook ? { archetypeId: playbook.archetypeId, archetypeVersion: playbook.archetypeVersion, digest: playbook.digest } : null,
     ...(!playbook && unreadableRecords['archetype.assignment'] ? { playbookUnreadable: unreadableRecords['archetype.assignment'] } : {}),
+    ...(playbookRefused ? { playbookRefused } : {}),
+    ...(playbook?.missingAdapters?.length ? { playbookMissingAdapters: playbook.missingAdapters } : {}),
     promptDigest: keccak256(toBytes(withPlaybook)), examplesRendered: (examples.match(/^- /gm) ?? []).length,
     ...(doctrine ? { instructionsRendered: { chars: doctrine.chars, of: doctrine.of } } : {}),
     admission: [], plan: [], bindings: [],
@@ -6621,7 +6637,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     const name = pv === 'google-gmail' ? 'Gmail' : pv === 'google-drive' ? 'Google Drive' : pv === 'google-contacts' ? 'Google Contacts' : 'Google Calendar';
     return { ...t, description: `NOT CONNECTED — ${name} is not connected for this person, so it holds nothing to find: never search it for what she refers to (her messages are in her Home inbox). Use it only if she names ${name}, to tell her to connect it. ${t.description}` };
   };
-  const tools = [
+  const composedOffer = [
     ...playbookAnswer,
     ...instructionTools,
     ...(input.faithCollaborationRole === 'synthesis' ? [FAITH_CONTRIBUTIONS_TOOL] : []),
@@ -6714,6 +6730,14 @@ step is then handed to that agent under authority the person grants; leave it ou
     // Spec 418 — planned only by the skill stage (see ASK_CLARIFY_TOOL); filtered from the planner's view below.
     ...(Object.keys(instructionSourcesOf(playbook)).length ? [ASK_CLARIFY_TOOL] : []),
   ].filter(t => !input.faithCollaborationRole || faithCollaborationTools(input.faithCollaborationRole).has(t.id));
+  // aims-w2 H7 (spec 450 §9.4, review I-2) — THE ADAPTER RULE APPLIES TO WHAT IS OFFERED, built-ins, catalog,
+  // people-group, MCP connector and connector tools alike, not only to the playbook's load: a refused playbook's bare
+  // offer must not carry acts that declare no adapter once the policy is 'refuse'. Under the dated 'report' policy
+  // (decision D2) nothing is withheld and every such act is named on the trace.
+  const adapterOffer = applyAdapterPolicy(composedOffer, MISSING_ADAPTER_POLICY);
+  const tools = adapterOffer.offered;
+  if (adapterOffer.missing.length) trace.offerMissingAdapters = adapterOffer.missing;
+  if (adapterOffer.withheld.length) trace.offerWithheld = adapterOffer.withheld;
   // ONE TOOL, ONE ENTRY. A family listed as both an act and a read reaches the planner twice, and a provider refuses the
   // whole offer for it (Gemini: "Duplicate function declaration"), so every ask on the agent fails — said here, once,
   // with the ids, instead of surfacing as a planner error on an unrelated question.
@@ -7342,7 +7366,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       const authorityArg = step.tool.capability?.authorityArg;
       const actor = authorityArg ? String(step.args?.[authorityArg] ?? '') : '';
       if (/^0x[0-9a-fA-F]{40}$/.test(actor) && actor.toLowerCase() !== String(input.addressee ?? '').toLowerCase()) {
-        const theirs = await loadPlaybook(deps.readSubjectRecord, actor, console.log).catch(() => null);
+        const theirs = await loadPlaybook(deps.readSubjectRecord, actor, console.log).catch(playbookOrBare('declared effects of the acting party'));
         if (theirs?.declaredEffects?.[capabilityId]?.length) return theirs.declaredEffects[capabilityId]!;
       }
       return playbook?.declaredEffects?.[capabilityId] ?? [];

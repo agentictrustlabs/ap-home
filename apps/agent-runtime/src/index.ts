@@ -202,7 +202,7 @@ import { stateCheckOf, recordTypeOfClass, fieldsOfShape, type DomainShapeV1 } fr
 import { workersAiTranscriber, repairTranscript, hearingVocabulary, spokenFor } from './voice.js';
 import { DECISION_POINTS } from '@agenticprimitives/ontology';
 import { billed, chargeBill, memoRead, forgetMemo, projectRunState, draftRecipe, findingsOf } from '@agenticprimitives/harness';
-import { loadPlaybook } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare, PlaybookRefusedError } from './playbook-aliases.js';
 import { cardRoomActOf, cardRoomTurn, verifyStudyGrant, type CardRoomAct, type StudyAccess } from './card-room.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { runUnderMandate, subjectRecordReader, askReplyFor, readSubjectReply, type AskReplyEnvelopeV1, type HarnessDeps, type HarnessEnv, type HarnessRunInput, type TeamGenesisDeps, type GenesisUserOpJson } from './harness-run.js';
@@ -1463,7 +1463,7 @@ async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<stri
   // BEST-EFFORT, like the label read above: a playbook that cannot be read or does not verify leaves the
   // card exactly as it was. A disclosure surface must not fail because an assignment is unreadable.
   if (ctx.agent) {
-    const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(() => null);
+    const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(playbookOrBare('agent card skills'));
     skills = withRecordMountedSkills(skills, playbook);
   }
   return buildA2aAgentCard(ctx, Number(env.CHAIN_ID), skills, env.DEMO_EDGE_URL?.trim() || undefined, !!env.SKILLS_CORPUS_URL?.trim());
@@ -1731,7 +1731,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
         // retrieved from its records, under its archetype's instructions as the system prompt plus the
         // rules that keep a fluent answer honest (`COMPOSE_RULES`). A bare agent — no assignment — gets no
         // composer and states its facts instead: plainer, never less true. Model unavailable is the same.
-        const pb = await loadPlaybook(deps.readSubjectRecord, who.toLowerCase(), console.log).catch(() => null);
+        const pb = await loadPlaybook(deps.readSubjectRecord, who.toLowerCase(), console.log).catch(playbookOrBare('composer (agent answer)'));
         const systemPrompt = [pb?.instructions, COMPOSE_RULES].filter(Boolean).join('\n\n');
         const composer = pb ? selectComposer(c.env, { systemPrompt }) : null;
         // THE REASON-CARRYING READ, because "I have none" and "I could not read mine" are different answers
@@ -2467,7 +2467,7 @@ async function cardRoomAsk(env: Env, deps: ReturnType<typeof harnessDeps>, input
     writeRecord: (owner, recordType, record) => deps.writeSubjectRecord ? deps.writeSubjectRecord(owner, recordType, record) : Promise.resolve({ ok: false, error: 'no vault' }),
     // The same careful read the ask path makes (`subjectRecordReader`): a cold refusal is said and not
     // remembered, so "this agent hands nothing to a specialist" never means "its vault could not be asked".
-    specialistsOf: async (agent) => (await loadPlaybook(subjectRecordReader(deps), agent).catch(() => null))?.specialists ?? null,
+    specialistsOf: async (agent) => (await loadPlaybook(subjectRecordReader(deps), agent).catch(playbookOrBare('specialists of')))?.specialists ?? null,
     // Remembered a minute, like the playbook: the stored wire does not change between two hands, and the
     // coach verifies it on chain at every consultation regardless — a local `studygrant.revoke` is felt
     // within the minute, an on-chain revoke at the next hand.
@@ -3356,7 +3356,7 @@ app.post('/harness/triggers/pause', async (c) => {
   if (body.budget !== undefined) {
     // Clearing a steward's budget returns the row to what the playbook declares on this trigger (spec 398 §5.4).
     const deps = harnessDeps(c.env, buildAuditSink(c.env));
-    const playbook = body.budget === null ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(() => null) : null;
+    const playbook = body.budget === null ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(playbookOrBare('trigger budget reset')) : null;
     const declared = playbook?.triggers?.find((t) => t.id === body.triggerId)?.budget ?? null;
     row = withBudget(row, body.budget === null ? null : Number(body.budget?.vaultCalls), declared);
   }
@@ -4106,7 +4106,7 @@ app.post('/harness/recipe', async (c) => {
   if (!rec) return c.json({ ok: false, error: 'no such record' }, 404);
   if (String(rec.asker ?? '').toLowerCase() !== String(who.sa).toLowerCase()) return c.json({ ok: false, error: 'this run was not yours to save' }, 403);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  const playbook = await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(() => null);
+  const playbook = await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(playbookOrBare('save run'));
   const tools = playbook?.tools ? Object.values(playbook.tools) : [];
   const observed = new Map(rec.steps.map((s) => [s.stepRef, s]));
   const out = draftRecipe({
@@ -4736,7 +4736,7 @@ async function hearingVocabularyFor(env: Env, asker: string, addressee: string):
   const addresseeName = chartered.pop() as string | null;
   for (const owned of chartered as Array<Array<{ name?: string }>>) for (const a of owned) if (a.name) names.push(a.name);
   if (addresseeName) names.push(addresseeName);
-  const playbook = /^0x[0-9a-f]{40}$/.test(addressee) ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(() => null) : null;
+  const playbook = /^0x[0-9a-f]{40}$/.test(addressee) ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(playbookOrBare('hearing vocabulary')) : null;
   const verbs = askVocabulary(playbook).map((v) => v.label);
   return hearingVocabulary({ names, verbs });
 }
@@ -4752,7 +4752,7 @@ app.get('/harness/vocabulary', async (c) => {
   let playbook: { capabilityIds: Set<string> } | null = null;
   if (/^0x[0-9a-f]{40}$/.test(agent)) {
     const deps = harnessDeps(c.env, buildAuditSink(c.env));
-    playbook = await loadPlaybook(deps.readSubjectRecord, agent, console.log).catch(() => null);
+    playbook = await loadPlaybook(deps.readSubjectRecord, agent, console.log).catch(playbookOrBare('decision policy view'));
   }
   // ── WHAT IT MAY DECIDE FOR YOU, and how (spec 363 W5) ──
   //
@@ -5284,7 +5284,10 @@ app.post('/harness/ask', async (c) => {
       if (faithCollaboration.role === 'church') {
         const storedRole = await fd.readSubjectRecordStatus!(body.addressee,'archetype.assignment');
         if (!storedRole.ok) return c.json({ok:false,error:'church_storage_unavailable',detail:'The church agent cannot read its own role. Its steward needs to renew the organization’s Home storage connection.'},503);
-        const pb = await loadPlaybook(async () => storedRole.data, body.addressee, console.log);
+        const pb = await loadPlaybook(async () => storedRole.data, body.addressee, console.log).catch((e: unknown) => {
+          if (e instanceof PlaybookRefusedError) throw new Error(`The church agent's role (its playbook) was refused: ${e.reason} — ${e.detail}`);
+          throw e;
+        });
         if (!['org', 'church'].includes(kind ?? '') || !pb?.capabilityIds.has('church.context.prepare')) throw new Error('This agent has not accepted the church faith role.');
       } else if (kind !== 'person') throw new Error('This faith contribution requires the connected person’s own agent.');
       const digest = faithCommitmentDigest(faithCollaboration);
@@ -5514,7 +5517,12 @@ app.post('/harness/ask', async (c) => {
   // Spec 415 A4 — a PLAYBOOK PIN: the comparison names the definition digest it means to run under; an agent whose
   // playbook has moved is refused with both digests named, never run under the wrong one and reported as the right one.
   if (variantReq?.playbook) {
-    const pinned = await loadPlaybook(askDeps.readSubjectRecord, addressee, console.log).catch(() => null);
+    let pinned: Awaited<ReturnType<typeof loadPlaybook>> = null;
+    try { pinned = await loadPlaybook(askDeps.readSubjectRecord, addressee, console.log); }
+    catch (e) {
+      if (e instanceof PlaybookRefusedError) return c.json({ ok: false, error: `variant.playbook: this agent's playbook was refused (${e.reason}: ${e.detail}), not ${variantReq.playbook}`, refused: 'variant.playbook-refused' }, 409);
+      throw e;
+    }
     if ((pinned?.digest ?? null) !== variantReq.playbook) return c.json({ ok: false, error: `variant.playbook: this agent's playbook is ${pinned?.digest ?? 'absent'}, not ${variantReq.playbook}`, refused: 'variant.playbook-mismatch' }, 409);
   }
   if (routedStanding) askDeps.standingContext = routedStanding;
@@ -6058,7 +6066,7 @@ app.post('/harness/ask', async (c) => {
     // `produces`, the lexicon, the record mappings — and (W3) the produced classes' SHAPES, which ride on the definition
     // (`domainShapes`) and which the pinned loader's whitelist drops, so they are read off the assignment record itself.
     // One vault read each, only under a comparison that carried the gold.
-    const goldPlaybook = outcomeGold ? await loadPlaybook(askDeps.readSubjectRecord, addressee, () => undefined).catch(() => null) : null;
+    const goldPlaybook = outcomeGold ? await loadPlaybook(askDeps.readSubjectRecord, addressee, () => undefined).catch(playbookOrBare('comparison gold')) : null;
     const askedSkills = Object.values(goldPlaybook?.tools ?? {}).filter((t) => t.execution === 'instruction').map((t) => ({ id: t.id, ...(t.produces?.length ? { produces: t.produces } : {}) }));
     const domainShapes: DomainShapeV1[] = outcomeGold && askDeps.readSubjectRecord
       ? (((await askDeps.readSubjectRecord(addressee, 'archetype.assignment').catch(() => null)) as { definition?: { domainShapes?: DomainShapeV1[] } } | null)?.definition?.domainShapes ?? []) : [];
@@ -12539,7 +12547,7 @@ async function warmReadChain(env: Env, ctx: ExecutionContext): Promise<void> {
       // The playbook + derived type: the first reads of every ask. Through the ask path's OWN reader, so a warm
       // run also fills the minute's memory the ask reads from — and so a warm read that FAILED is said here,
       // on a schedule, instead of being discovered by the first person to ask (2026-10-13).
-      loadPlaybook(subjectRecordReader(deps), sa as Address, console.warn).catch(() => null),
+      loadPlaybook(subjectRecordReader(deps), sa as Address, console.warn).catch(playbookOrBare('warm read')),
       deps.agentTypeOf?.(sa as Address).catch(() => null) ?? Promise.resolve(null),
       // The library index (`content.catalog`): the Home's cold `/connect/library` read for an org vault is
       // the remaining cold-start cost on a first load (same rows each time), so keep that exact record — and

@@ -5,7 +5,7 @@ import { scopedActionTools, subjectRecordReader } from '../src/harness-run.js';
 import { definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 
 // Spec 445 RUN-14: a playbook runs only when its digest is approved. These fixtures approve every digest; the refusal is asserted below.
-const approveAll = { isApproved: () => true };
+const approveAll = { isApproved: () => true, missingAdapter: 'report' as const };   // spec 450 §9.4: the policy is required (alpha.34)
 const loadPlaybook = (read: Parameters<typeof loadPlaybookPkg>[0], agent: string, log?: (l: string) => void) => loadPlaybookPkg(read, agent, log, approveAll);
 
 const TREASURY_DEF: AgentHarnessDefinitionV1 = {
@@ -20,7 +20,7 @@ const reader = (rec: unknown) => async (_s: string, rt: string) => (rt === 'arch
 
 describe('loadPlaybook', () => {
   it('REFUSES a playbook whose digest the deployment did not pin (RUN-14) — the bare harness stands', async () => {
-    expect(await loadPlaybookPkg(reader(record(TREASURY_DEF)), '0xAGENT', () => {}, { isApproved: () => false })).toBeNull();
+    expect(await loadPlaybookPkg(reader(record(TREASURY_DEF)), '0xAGENT', () => {}, { isApproved: () => false, missingAdapter: 'report' })).toBeNull();
   });
   it('loads a verified assignment and exposes its capabilities', async () => {
     const pb = await loadPlaybook(reader(record(TREASURY_DEF)), '0xAGENT');

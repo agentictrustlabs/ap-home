@@ -14,6 +14,9 @@ export interface PlaybookTraceView {
   playbook?: { archetypeId: string; archetypeVersion: string; digest: string } | null;
   /** Set by the runtime when the assignment record could not be READ (as opposed to not being there). */
   playbookUnreadable?: string;
+  /** aims-w2 H7 — set when the record EXISTS and was REFUSED (unapproved digest, mismatch, invalid definition, an act
+   *  with no adapter): the turn ran on the bare offer. Never rendered as "none". */
+  playbookRefused?: { reason: string; detail: string; missingAdapters?: string[] };
 }
 
 export type PlaybookSentence =
@@ -21,6 +24,8 @@ export type PlaybookSentence =
   | { kind: 'assigned'; text: string; title?: undefined }
   /** The record could not be read. NOT the same answer as having no playbook, and said so. */
   | { kind: 'unreadable'; text: string; title: string }
+  /** The record is there and was REFUSED: the agent has a playbook it is not running under. */
+  | { kind: 'refused'; text: string; title: string }
   /** Genuinely absent: the bare harness stands, which is a real and documented state. */
   | { kind: 'bare'; text: string; title?: undefined };
 
@@ -35,6 +40,14 @@ export function playbookSentence(trace: PlaybookTraceView): PlaybookSentence {
     };
   }
   // ORDER MATTERS, and this is the whole point of the module: a reason to prefer over the default.
+  if (trace.playbookRefused) {
+    const r = trace.playbookRefused;
+    return {
+      kind: 'refused',
+      text: `refused — its playbook did not load (${r.reason}); this answer used the bare harness`,
+      title: `${r.reason}: ${r.detail}${r.missingAdapters?.length ? ` (acts without an adapter: ${r.missingAdapters.join(', ')})` : ''}`,
+    };
+  }
   if (trace.playbookUnreadable) {
     return {
       kind: 'unreadable',

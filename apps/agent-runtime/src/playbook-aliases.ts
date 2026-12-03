@@ -3,9 +3,18 @@
 // capability is renamed, so without this an agent whose playbook says `person.contact.invite` would silently stop being
 // offered "add a friend" (spec 401 §10 renamed it `person.friend.add`). Behaviour only: the playbook narrows what is
 // OFFERED; the mandate gate is untouched, and an alias never adds a capability the playbook did not name.
-import { loadPlaybook as loadStoredPlaybook } from '@agenticprimitives/harness';
+import { createPlaybookLoader, type loadPlaybook as loadStoredPlaybook, type PlaybookLoadOutcome, type PlaybookRefusal } from '@agenticprimitives/harness';
 import { withCurrentDefault } from './playbook-follows-default';
 import { isApproved } from './playbook-approval';
+
+/**
+ * Spec 450 §9.4, decision D2 — what the loader does with a definition whose acts declare no adapter.
+ * `'report'`: it loads, and every such capability is named (log + `missingAdapters`). DATED TRANSITIONAL (2026-12-03,
+ * knob `missingAdapter-report`): flips to `'refuse'` in the ap-home push AFTER ~/skills S3 is published and its new
+ * digests are pinned beside the old ones (aims-w2 brief §2 C, H7/H14). Passed explicitly — the harness default is
+ * `'refuse'`, and an omitted setting on alpha.34 loaded NOTHING (every agent ran bare in silence).
+ */
+export const MISSING_ADAPTER_POLICY = 'report' as const;
 
 /** Old id → the id it now is. One direction; never a second name for a live capability. */
 export const CAPABILITY_ALIASES: Readonly<Record<string, string>> = {
@@ -60,12 +69,66 @@ export function withCapabilityAliases<T extends Scope | null>(pb: T): T {
   return { ...pb, capabilityIds, ...(tools ? { tools } : {}), ...(specialists ? { specialists } : {}), ...(declaredEffects ? { declaredEffects } : {}) } as T;
 }
 
-/** `loadPlaybook`, with the aliases applied — the one loader this runtime uses. */
-export async function loadPlaybook(...args: [read: Parameters<typeof loadStoredPlaybook>[0], agent: Parameters<typeof loadStoredPlaybook>[1], log?: Parameters<typeof loadStoredPlaybook>[2]]): Promise<Awaited<ReturnType<typeof loadStoredPlaybook>>> {
-  const [read, agent, log] = args;
-  const following: typeof read = read && (async (subject, key) => {
+type Read = ((subject: string, recordType: string) => Promise<unknown>) | undefined;
+type Log = (line: string) => void;
+
+/** A REFUSED playbook (a record exists and did not load). Never the same answer as "this agent has no playbook". */
+export class PlaybookRefusedError extends Error {
+  readonly reason: PlaybookRefusal;
+  readonly detail: string;
+  readonly agent: string;
+  readonly missingAdapters?: string[];
+  constructor(agent: string, out: Extract<PlaybookLoadOutcome, { kind: 'refused' }>) {
+    super(`the playbook of ${agent} was refused (${out.reason}): ${out.detail}`);
+    this.name = 'PlaybookRefusedError';
+    this.reason = out.reason; this.detail = out.detail; this.agent = agent;
+    if (out.missingAdapters?.length) this.missingAdapters = out.missingAdapters;
+  }
+}
+
+/**
+ * THE ONE LOADER (aims-w2 H7): harness `createPlaybookLoader` over the agent's record port, the deployment's pinned
+ * digests (`isApproved`), the corpus-follows-default read, and an EXPLICIT `missingAdapter` policy. Answers the
+ * harness's outcome — `loaded` (aliases applied) | `none` | `refused` — and says every refusal on `console.error`
+ * whatever `log` the caller passed: a refusal is never quiet.
+ */
+export async function loadPlaybookOutcome(read: Read, agent: string, log: Log = console.log): Promise<PlaybookLoadOutcome> {
+  if (!read) {
+    const out = { kind: 'refused', reason: 'record-unreadable', detail: 'no record port is bound for this agent (no vault)' } as const;
+    console.error(`[playbook] REFUSED ${agent}: ${out.reason} — ${out.detail}`);
+    return out;
+  }
+  const following = (async (subject: string, key: string) => {
     const raw = await read(subject, key);
     return key === 'archetype.assignment' ? withCurrentDefault(raw, String(agent), log) : raw;
-  }) as typeof read;
-  return withCapabilityAliases(await loadStoredPlaybook(following, agent, log, { isApproved }));
+  });
+  const loader = createPlaybookLoader({ readSubjectRecord: following, isApproved, log, missingAdapter: MISSING_ADAPTER_POLICY });
+  const out = await loader(String(agent));
+  if (out.kind === 'loaded') return { kind: 'loaded', playbook: withCapabilityAliases(out.playbook) };
+  if (out.kind === 'refused') console.error(`[playbook] REFUSED ${agent}: ${out.reason} — ${out.detail}${out.missingAdapters?.length ? ` (acts without an adapter: ${out.missingAdapters.join(', ')})` : ''}`);
+  return out;
 }
+
+/**
+ * `loadPlaybook`, with the aliases applied: the agent's playbook, or `null` when it has NONE (no assignment record).
+ * A refused playbook THROWS `PlaybookRefusedError` — a caller that runs on regardless says so in code
+ * (`playbookOrBare(where)`), never by a blanket `.catch(() => null)`.
+ */
+export async function loadPlaybook(read: Read, agent: string, log?: Log): Promise<Scope | null> {
+  const out = await loadPlaybookOutcome(read, agent, log ?? console.log);
+  if (out.kind === 'loaded') return out.playbook;
+  if (out.kind === 'none') return null;
+  throw new PlaybookRefusedError(agent, out);
+}
+
+/**
+ * The named handler for a caller that may run without the playbook when it was REFUSED (a card, a vocabulary, a warm
+ * read): it says where, loudly, and answers `null`. Any other error (a bug) is rethrown, never read as "no playbook".
+ */
+export const playbookOrBare = (where: string) => (e: unknown): null => {
+  if (e instanceof PlaybookRefusedError) {
+    console.error(`[playbook] ${where}: running WITHOUT the refused playbook of ${e.agent} (${e.reason}) — ${e.detail}`);
+    return null;
+  }
+  throw e;
+};

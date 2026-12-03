@@ -32,7 +32,7 @@ import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SC
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import { buildMountedGatewayDeps } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
-import { loadPlaybook } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
 import { classifyDivergence, recordDivergence, shouldShadow, SHADOW_INTERVAL_MS, type Divergence } from '@agenticprimitives/fabric';
 import { gatewayStage, GATEWAY_ADOPTION } from './gateway-adoption.js';
 import { verifyDelegationWire, type DelegationWireLike } from '@agenticprimitives/a2a';
@@ -4101,7 +4101,7 @@ export class InteractionsDO {
           // verified `archetype.assignment` in their own vault), never a hand-typed markdown: one playbook,
           // one source, the same one every receipt cites. Absent or unverifiable ⇒ no instructions (the
           // turn keeps its built-in default — a config default, not a fallback mechanism).
-          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log);
+          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log).catch(playbookOrBare('person assistant instructions'));
           return json({ ok: true, displayName: cfg.displayName, messages, ...(playbook ? { playbook: playbook.instructions } : {}) });
         }
         if (op === 'internal.inbox.post') {
@@ -4360,7 +4360,7 @@ export class InteractionsDO {
         }
         if (op === 'internal.consult.context') {
           // Same source as `internal.inbox.read`: the person's compiled archetype (spec 354 K3).
-          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log);
+          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log).catch(playbookOrBare('person assistant instructions'));
           const cfg = await this.readDoc<PersonAssistantV1 | null>(g, PERSON_ASSISTANT_RESOURCE, null);
           return json({
             ok: true,

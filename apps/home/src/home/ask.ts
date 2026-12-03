@@ -143,6 +143,9 @@ export interface PlannerTrace {
   /** Why there is no playbook, when the reason is that its record could not be READ (runtime, 2026-10-13).
    *  `playbook: null` has four causes and this screen used to render all four as "none (bare harness)". */
   playbookUnreadable?: string;
+  /** aims-w2 H7 — the record exists and was refused (runtime); rendered by `playbookSentence`, never as "none". */
+  playbookRefused?: { reason: string; detail: string; missingAdapters?: string[] };
+  playbookMissingAdapters?: string[];
   promptDigest: string;
   examplesRendered: number;
   admission: Array<{ refused: Array<{ code: string; message: string; stepIndex?: number; toolId?: string }>; replanned: boolean }>;
