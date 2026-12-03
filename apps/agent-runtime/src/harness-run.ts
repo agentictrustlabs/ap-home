@@ -168,6 +168,10 @@ export interface HarnessEnv {
    *  chain. The own-voice rule is untouched. Derived from the estate declaration; `check:estate-shape` refuses it on a
    *  production estate. Absent ⇒ she is asked, as before. */
   DEMO_APPROVAL_STEWARD?: string;
+  /** What this runtime's estate is FOR, from its declaration (`estates/<id>.estate.json` `stage`, derived by
+   *  `scripts/estate-shape.mts` `deriveVars`): `development` or `production`. Read by the runtime itself (review F5):
+   *  `DEMO_APPROVAL_STEWARD` is ignored unless this says exactly `development` — absent, misspelt or `production` ⇒ off. */
+  ESTATE_STAGE?: string;
   /** Spec 445 / AUTH-5 — the per-agent task objects that hold the durable mandate-use ledger (`mandate-use-ledger.ts`).
    *  Absent ⇒ a step that does not redeem on chain cannot record its use, and is refused (`single-use-unrecorded`). */
   A2A_TASKS?: DurableObjectNamespace;
@@ -1552,6 +1556,22 @@ export interface SuppliedApprovalV1 {
   signature: Hex;
 }
 
+/** THE OLDER APPROVAL DIGEST (`approvalDigestFor`) IS ACCEPTED UNTIL THIS INSTANT, and never after (aims-w2 review F1):
+ *  2026-12-17T00:00:00Z — two weeks past this branch, which covers a deploy that slips a week plus the longest a parked run
+ *  lives (24 h). New prompts never ask for it; only a run parked by the runtime before this change, or a script still
+ *  pre-supplying it, can present one. Never for a run-anchored (self-acting) step, whatever the date. */
+/** The words a person is told when her Home session leaf has lapsed (see `SessionLeafLapsedError`). */
+export const SESSION_LEAF_LAPSED_WORDS = 'Your Home session needs renewing — open your Home, then ask again. Until then your agent cannot read your records, so it will not answer as if it could.';
+/** Is this unreadable-record reason a lapsed Home session leaf (`session_leaf_required`)? */
+export const isSessionLeafLapse = (why: string): boolean => /\bsession_leaf_required\b/.test(why);
+/** Thrown before planning when her playbook is unreadable because her session leaf lapsed: a refusal with a reason. */
+export class SessionLeafLapsedError extends Error {
+  readonly code = 'session_leaf_required' as const;
+  constructor(readonly detail: string) { super(SESSION_LEAF_LAPSED_WORDS); this.name = 'SessionLeafLapsedError'; }
+}
+
+export const LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS = Date.UTC(2026, 11, 17);
+
 export function approvalDigestFor(input: { stepRef: string; mandateRef: string; intentDigest: string; capability: string; action: string; resource?: string; planDigest: string }): Hex {
   // Addresses are normalised: the planner returns whatever case the model chose, the approver signs
   // whatever case its tooling produced, and a digest that differs by case is a refusal nobody intended.
@@ -1608,7 +1628,14 @@ async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise
   const leaf = (x.presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string; delegator?: string } | undefined;
   const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
   const want = digestFor(req.evidence.mandateRef);
-  const wants = [want, ...(parentRef ? [digestFor(parentRef)] : [])].map((w) => w.toLowerCase());
+  // THE OLDER DIGEST'S WINDOW (aims-w2 review F1). `approvalDigestFor` binds no run, no arguments and no approver, so a
+  // signature over it is accepted only (a) before `LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS`, and (b) for a step that runs
+  // under a MANDATE — never for a SELF-ACTING step (run-anchored, `mandateRef: 'self'`, no mandate to spend), where nothing
+  // in that digest would stop a signature collected for one run being replayed into another with the same intent and plan.
+  const runAnchored = !member && !(typeof (req.evidence as { countedUnder?: unknown }).countedUnder === 'string' && (req.evidence as { countedUnder?: string }).countedUnder);
+  const selfActing = runAnchored && String(req.evidence.mandateRef ?? 'self').toLowerCase() === 'self';
+  const legacyOpen = !selfActing && (x.now?.() ?? Date.now()) < LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS;
+  const wants = legacyOpen ? [want, ...(parentRef ? [digestFor(parentRef)] : [])].map((w) => w.toLowerCase()) : [];
   // Spec 397 `act-as-me` — SHE DECIDED ONCE. When the step's mandate is a CHILD derived from a STANDING wire (no
   // intent binding) that the run's principal — or the treasury the step spends from — signed, the person's own
   // standing decision IS the second party for this step: the cap, the payee, the asset and the capability were
@@ -1657,14 +1684,17 @@ async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise
 }
 
 /**
- * THE DEMO STEWARD TO ASK (aims-w2 H12 × owner rule 2026-12-02), or null. Only when: the deployment declares one
- * (`DEMO_APPROVAL_STEWARD`, development estates only); the step's party is the person herself and the obligation names
+ * THE DEMO STEWARD TO ASK (aims-w2 H12 × owner rule 2026-12-02), or null. Only when: this runtime's own estate stage is
+ * `development` (`ESTATE_STAGE`, review F5) and the deployment declares a steward (`DEMO_APPROVAL_STEWARD`); the step's party is the person herself and the obligation names
  * no approver; her OWN voice cannot count because her custody holds no passkey (read from the same sourced facts the
  * loop judges her by); the steward is another account; and the steward holds the steward role over her on evidence the
  * chain confirms (`holdsRole`). Any read that fails ⇒ null (she is asked, as before). Nothing here discharges anything:
  * the steward's signature is judged by the port and the loop like every steward's.
  */
 async function demoStewardFor(x: ApprovalInputs, st: { selfParty: boolean; party: string }, allowed: string[]): Promise<string | null> {
+  // F5 — the runtime's OWN declared stage decides, beside `check:estate-shape`: a steward var set by hand on a runtime
+  // that does not say `development` does nothing.
+  if (x.env.ESTATE_STAGE !== 'development') return null;
   const steward = String(x.env.DEMO_APPROVAL_STEWARD ?? '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(steward) || !st.selfParty || allowed.length || steward === st.party || !x.holdsRole || !x.deps.principalFacts) return null;
   const facts = await x.deps.principalFacts.factsOf(st.party).catch(() => null);
@@ -6125,6 +6155,14 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   // log, and the turn runs on the bare offer KNOWING it — never as an agent that has no playbook.
   const playbookOutcome = await timed('prepare:playbook', () => loadPlaybookOutcome(rememberedRecord, String(input.addressee ?? ''), console.log));
   const playbook = playbookOutcome.kind === 'loaded' ? playbookOutcome.playbook : null;
+  // HER SESSION HAS LAPSED (deploy record alice-empty-ask-reply, 2026-12-03). Her Home session leaf lives 12 h; once it
+  // has lapsed her agent can read none of her records, so her playbook is unreadable for THAT reason — and running on as
+  // the bare assistant answered falsely ("You have no treasury to be paying from"). That is not a fallback to take: the
+  // turn is refused, in words she can act on. Any other reason a playbook is unreadable is unchanged.
+  if (!playbook) {
+    const why = unreadableRecords['archetype.assignment'] ?? '';
+    if (isSessionLeafLapse(why)) throw new SessionLeafLapsedError(why);
+  }
   const playbookRefused = playbookOutcome.kind === 'refused'
     ? { reason: playbookOutcome.reason, detail: playbookOutcome.detail, ...(playbookOutcome.missingAdapters?.length ? { missingAdapters: playbookOutcome.missingAdapters } : {}) }
     : null;

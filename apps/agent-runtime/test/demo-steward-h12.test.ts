@@ -17,12 +17,13 @@ const { harnessApprovals, runRefsFor } = await import('../src/harness-run.js');
 
 const MAYA = '0x' + 'a'.repeat(40);      // a demo persona: EOA custodian, no passkey
 const STEWARD = '0x' + '5'.repeat(40);   // the estate's demo steward
-const baseEnv = { CHAIN_ID: '84532', UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '9'.repeat(40), DIGEST_BINDING_ENFORCER: '0x' + '8'.repeat(40) };
+const baseEnv = { ESTATE_STAGE: 'development', CHAIN_ID: '84532', UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '9'.repeat(40), DIGEST_BINDING_ENFORCER: '0x' + '8'.repeat(40) };
 const tools: ToolSpec[] = [{ id: 'security.credential.add', description: 'add', capability: { id: 'security.credential.add', action: 'add' }, risk: 'high', selfAuthorized: true, inputSchema: { type: 'object', properties: { kind: {} } } }];
 const plan = [{ id: 's0', toolId: 'security.credential.add', args: { kind: 'passkey' } }];
 
-async function turn(o: { steward?: string; stewardHoldsRole?: boolean; facts?: Record<string, AccountFacts>; approvals?: unknown[]; ledger: ReturnType<typeof createMemoryMandateUseLedger>; continues: boolean }) {
-  const env = { ...baseEnv, ...(o.steward ? { DEMO_APPROVAL_STEWARD: o.steward } : {}) } as never;
+async function turn(o: { steward?: string; stage?: string | null; stewardHoldsRole?: boolean; facts?: Record<string, AccountFacts>; approvals?: unknown[]; ledger: ReturnType<typeof createMemoryMandateUseLedger>; continues: boolean }) {
+  const { ESTATE_STAGE: _dev, ...rest } = baseEnv;
+  const env = { ...rest, ...(o.stage === null ? {} : { ESTATE_STAGE: o.stage ?? 'development' }), ...(o.steward ? { DEMO_APPROVAL_STEWARD: o.steward } : {}) } as never;
   const principalFacts = await principalFactsOver(o.facts ?? { [MAYA]: { passkeys: 0, name: 'maya.me' } });
   const deps = { readContract: async () => true, authorityReads: observedActReads({ isValidSig: () => true }), principalFacts } as never;
   const holdsRole = async (role: string, approver: string, party: string) => role === 'steward' && party === MAYA && approver === STEWARD && o.stewardHoldsRole !== false;
@@ -59,12 +60,26 @@ describe('the demo steward is ASKED when a passkey-less demo persona\'s own voic
     expect(by?.[0]?.approver).toBe(STEWARD);
     expect(by?.[0]?.ownVoice).toBeUndefined();
   });
-  it('NEGATIVE TWIN: a declared steward that holds no stewardship over her on chain is not asked, and its signature counts for nothing', async () => {
+  it('NEGATIVE TWIN: a declared steward that holds no stewardship over her on chain is not asked, and ITS OWN signature over ITS OWN binding counts for nothing', async () => {
+    // F6 — the steward's signature is over the digest the loop binds for THE STEWARD as approver (the digest it would be
+    // asked to sign), so only the stewardship check can refuse it: removing that check turns this red.
+    const stewardDigest = (await turn({ ledger: createMemoryMandateUseLedger(), continues: false, steward: STEWARD })).prompt!.digest;
     const ledger = createMemoryMandateUseLedger();
     const first = await turn({ ledger, continues: false, steward: STEWARD, stewardHoldsRole: false });
     expect(first.prompt?.signer).toBe(MAYA);
-    const forced = await turn({ ledger, continues: true, steward: STEWARD, stewardHoldsRole: false, approvals: [{ approver: STEWARD, digest: first.prompt!.digest, signature: sig }] });
+    expect(stewardDigest).not.toBe(first.prompt!.digest); // a different binding (approver = steward), not her digest
+    const forced = await turn({ ledger, continues: true, steward: STEWARD, stewardHoldsRole: false, approvals: [{ approver: STEWARD, digest: stewardDigest, signature: sig }] });
     expect(forced.added).toEqual([]);
+    expect(forced.r.outcome).not.toBe('completed');
+  });
+  it('F5 — the runtime ignores a declared steward unless ITS OWN estate stage is development (production, or none declared)', async () => {
+    for (const stage of ['production', null, 'Development']) {
+      const ledger = createMemoryMandateUseLedger();
+      const first = await turn({ ledger, continues: false, steward: STEWARD, stage });
+      // Who is ASKED changes, nothing else: she is asked (the general steward rule is the same on every estate).
+      expect(first.prompt?.signer, String(stage)).toBe(MAYA);
+      expect(first.prompt?.prompt ?? '', String(stage)).not.toMatch(/demo steward/);
+    }
   });
   it('NEGATIVE TWIN: a person whose custody holds a passkey is asked herself — the steward is never put in her place', async () => {
     const ledger = createMemoryMandateUseLedger();

@@ -2,11 +2,16 @@
 // is evaluated. With NO declared policy a verified steward of the organization discharges it — the steward who asked
 // included; a second steward is required only where the organization DECLARED that policy; a key holding no role, an
 // unknown role, an empty obligation list or an unreadable policy never discharges.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
 import { suppliedApprovalsPort, harnessApprovals, approvalDigestFor } from '../src/harness-run.js';
 import { judgeApprovals, valueDigest } from '@agenticprimitives/orchestration';
 import { observedActReads } from './helpers/observed-chain.js';
+
+// These cases exercise the OLDER approval digest, accepted only inside its dated window (F1,
+// LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS): the clock is held inside it, so they keep testing what they test after that date.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-05T12:00:00Z')); });
+afterAll(() => { vi.useRealTimers(); });
 
 const ALICE = '0x' + 'a'.repeat(40);    // the asker; holds the mandate; a steward of ORG
 const STEWARD2 = '0x' + '5'.repeat(40); // a second steward of the organization

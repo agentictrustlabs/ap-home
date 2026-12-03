@@ -2,9 +2,14 @@
 // digest and the step as it stands there; the specialist judged it over its own one-step plan, so it never matched and the
 // run waited for ever. The specialist now judges the approval by the member form the verifier proved (`evidence.member`):
 // THIS step of THAT approved plan. NEGATIVE TWIN: the reviewer's two-step case (pay, then message) was `pending`.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { planDigest, planMembershipOf, judgeApprovals } from '@agenticprimitives/orchestration';
 import { observedActReads } from './helpers/observed-chain.js';
+
+// These cases exercise the OLDER approval digest, accepted only inside its dated window (F1,
+// LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS): the clock is held inside it, so they keep testing what they test after that date.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-05T12:00:00Z')); });
+afterAll(() => { vi.useRealTimers(); });
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
 const { harnessApprovals, approvalDigestFor } = await import('../src/harness-run.js');
 

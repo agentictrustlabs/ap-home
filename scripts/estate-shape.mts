@@ -223,6 +223,10 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   const origins = [home, `https://${apex}`, `https://*.${apex}`, ...(d.extraOrigins ?? []), ...DEV_ORIGINS];
   const vars: Record<string, string> = {
     ESTATE_ID: d.id,
+    // What the estate is FOR (spec 448 §D): the runtime reads its own stage (review F5) — a demo steward does nothing on a
+    // runtime that does not say `development`. Absent from the declaration ⇒ derived as `undeclared`, which is never
+    // `development`.
+    ESTATE_STAGE: d.stage ?? 'undeclared',
     AKCS_TENANT_ID: d.kmsTenant ?? d.id,
     BROKER_ISS: home,
     BROKER_JWKS_URL: `${home}/jwks`,

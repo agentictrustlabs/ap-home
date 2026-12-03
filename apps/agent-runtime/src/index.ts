@@ -193,7 +193,7 @@ import { sessionWirePrincipal, parseSessionAuthorization, STANDARD_SURFACE_SKILL
 const IS_REVOKED_ABI_FOR_STANDING = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 import { askVocabulary, commandFieldsFor, waitingOn, ACCESS_LIST_CAPABILITY, PROFILE_READ_CAPABILITY, HOUSEHOLD_READ_CAPABILITY, CAPABILITY_WORDS, type PlannerTraceV1 } from './harness-run.js';
 import { beatEntry, friendsPresence, livePresence, presencePort } from './presence.js';
-import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey } from './harness-run.js';
+import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey, SessionLeafLapsedError } from './harness-run.js';
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
 import { submitUntilRun, receiptOfRejectedOp } from './chain-settle.js';
@@ -5820,7 +5820,10 @@ app.post('/harness/ask', async (c) => {
             ? { routedAt: { ...(stored?.routedAt ?? {}), ...(reply.kind === 'authority_required' && reply.routedAt ? { [reply.stepRef]: reply.routedAt } : {}), ...(reply.kind === 'prompt' && reply.routedAt ? { [reply.prompt.stepRef]: reply.routedAt } : {}) } }
             : {}),
           ...routedAct,
-          ...(reply.kind === 'prompt' ? { awaiting: { kind: reply.prompt.kind, prompt: reply.prompt.prompt, stepRef: reply.prompt.stepRef, expiresAt: now + AWAIT_WINDOW_MS[reply.prompt.kind], ...((reply.prompt as { scope?: { word: string; capability: string; arg: string } }).scope ? { scope: (reply.prompt as { scope: { word: string; capability: string; arg: string } }).scope } : {}) } } : {}),
+          // A SIGNATURE prompt keeps WHAT is to be signed and BY WHOM (aims-w2 review B1): the Home's demo-steward route
+          // signs only a digest this parked run of the signed-in person is waiting on, for the signer it names — read back
+          // from here (`GET /harness/run`), never from the browser's word.
+          ...(reply.kind === 'prompt' ? { awaiting: { kind: reply.prompt.kind, prompt: reply.prompt.prompt, stepRef: reply.prompt.stepRef, expiresAt: now + AWAIT_WINDOW_MS[reply.prompt.kind], ...(reply.prompt.kind === 'signature' ? { digest: String((reply.prompt as { digest?: string }).digest ?? '').toLowerCase(), signer: String((reply.prompt as { signer?: string }).signer ?? '').toLowerCase() } : {}), ...((reply.prompt as { scope?: { word: string; capability: string; arg: string } }).scope ? { scope: (reply.prompt as { scope: { word: string; capability: string; arg: string } }).scope } : {}) } } : {}),
           // Spec 374 — waiting on another agent's steward: the commitment is the record, and only the
           // debtor's delivered answer moves this run (the asker cannot resume it).
           ...(reply.kind === 'waiting' ? { awaiting: { kind: 'commitment' as const, prompt: reply.text, stepRef: reply.stepRef, expiresAt: now + AWAIT_WINDOW_MS.commitment, commitment: reply.commitment } } : {}),
@@ -6209,6 +6212,11 @@ app.post('/harness/ask', async (c) => {
     }
     return c.json({ ok: true, addressee, reply: { ...reply, ...(spoken ? { spoken } : {}) }, runRef, ...(evalMarker !== undefined ? { evaluation: { held: true, note: 'an evaluation run: every self-acting write was held, no standing or act-as-me authority was applied, and model calls were limited to the marker\'s providers' } } : {}), ...(faithReceipt ? {faithReceipt} : {}), hasProvenance: hasProvenanceRef(addressee, runRef), resumable: reply.kind === 'prompt' || reply.kind === 'authority_required', ...(answer ? { subjectAnswer: answer } : {}), ...(satisfied ? { satisfiedStep: satisfied } : {}), ...(routedDelivery ? { routedDelivery } : {}), ...(waiting ? { waiting } : {}), ...(otherRuns.length ? { unfinishedRuns: shown.map((r) => ({ runRef: r.runRef, message: r.message, awaiting: r.awaiting ?? null, updatedAt: r.updatedAt, ...(isExpired(r) ? { expired: true } : {}) })), unfinishedTotal: otherRuns.length } : {}) });
   } catch (e) {
+    // Her session leaf lapsed: a refusal she can act on, in the reply the Ask renders — never a bare-assistant answer.
+    if (e instanceof SessionLeafLapsedError) {
+      const lapsedRunRef = String((body as { runRef?: string } | null)?.runRef ?? '');
+      return c.json({ ok: true, addressee: String(body?.addressee ?? '').toLowerCase(), runRef: lapsedRunRef, sessionRenewalRequired: true, reply: { kind: 'refused', runRef: lapsedRunRef, outcome: 'refused', error: e.message, reason: e.code, receipts: [] }, resumable: false });
+    }
     return c.json({ ok: false, error: 'ask_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
