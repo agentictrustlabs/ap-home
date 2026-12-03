@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const SRC = readFileSync(join(__dirname, 'with-name.ts'), 'utf8');
-const BRANCH = SRC.slice(SRC.indexOf('const verdict = await accounts.verifySignature'), SRC.indexOf('principal = { kind: \'passkey\''));
+const BRANCH = SRC.slice(SRC.indexOf('const pc = createPublicClient'), SRC.indexOf('principal = { kind: \'passkey\''));
 
 describe('with-name passkey rejection', () => {
   it('separates an unregistered credential from a rejected signature', () => {
@@ -32,7 +32,7 @@ describe('with-name passkey rejection', () => {
   it('still AUTHORIZES on the chain verdict alone', () => {
     // The extra reads pick wording. If hasPasskey ever gates the success path, a client-supplied
     // digest starts influencing authorization — it is untrusted input.
-    const guard = SRC.slice(SRC.indexOf('const verdict = await accounts.verifySignature'), SRC.indexOf('const detail'));
+    const guard = SRC.slice(SRC.indexOf('const verdict = { valid }'), SRC.indexOf('const detail'));
     expect(guard).toContain('verdict.valid');
     // hasPasskey is read INSIDE the failure branch, never as a condition for issuing a session.
     expect(SRC).not.toMatch(/if\s*\(\s*await accounts\.hasPasskey[\s\S]{0,80}status: 'issued'/);
@@ -41,7 +41,7 @@ describe('with-name passkey rejection', () => {
   it('an unreachable chain is 503, never a 403 that blames the credential', () => {
     // isValidSignature collapses transport failures into `false`, so an RPC outage used to read as
     // "that passkey is not a custodian" — sending a member off replacing a perfectly good credential.
-    expect(BRANCH).toContain('verdict.unavailable');
+    expect(BRANCH).toContain('if (chainError)');
     expect(BRANCH).toContain('503');
     expect(BRANCH).toContain('Nothing is wrong with your passkey');
   });

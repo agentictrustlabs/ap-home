@@ -11,6 +11,8 @@ import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import type { CredentialPrincipal, Hex } from '@agenticprimitives/types';
+import { createPublicClient, http, type Address } from 'viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 import { getServer, json, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { withRecognition } from '../_lib/recognition';
 import { recordCredentialFacet } from '../../src/lib/kv-indexer';
@@ -81,16 +83,29 @@ const onRequestPostImpl = async ({ request, env }: FnContext): Promise<Response>
     const cKey = `pkchallenge:${body.challenge}`;
     if (!(await env.AUTH_CODES.get(cKey))) return json({ error: 'unknown or expired challenge' }, 400);
     await env.AUTH_CODES.delete(cKey);
-    const verdict = await accounts.verifySignature(agent, body.challenge as Hex, body.signature as Hex);
-    if (verdict.unavailable) {
-      // The chain did not answer. Reporting that as "not a custodian" accuses a credential that may be
-      // perfectly good, and sends the member off replacing passkeys to fix an RPC outage. 503, not 403 —
-      // this is not a decision about them (ADR-0013: an unavailable answer is not a negative one).
+    // The account's class is asked FIRST, once (spec 448 §0: the product's one signature read). A chain that cannot be
+    // read — the code read, or the ERC-1271 read behind the classified verifier — is 503, never a 403: this is not a
+    // decision about the member (ADR-0013: an unavailable answer is not a negative one).
+    const pc = createPublicClient({ transport: http(rpcUrl) });
+    let chainError: string | null = null;
+    let valid = false;
+    try {
+      const code = await pc.getCode({ address: agent as Address });
+      const once = {
+        getCode: async () => code,
+        readContract: async (a: never) => { try { return await pc.readContract(a); } catch (e) { chainError = e instanceof Error ? e.message : String(e); throw e; } },
+      };
+      valid = await verifySignatureClassified(once, { signer: agent, digest: body.challenge, signature: body.signature }, { usv: CONTRACTS.universalSignatureValidator });
+    } catch (e) {
+      chainError = chainError ?? (e instanceof Error ? e.message : String(e));
+    }
+    if (chainError) {
       return json(
-        { error: 'could not check that passkey against the network right now', detail: `chain read failed: ${verdict.unavailable}. Nothing is wrong with your passkey — try again in a moment.` },
+        { error: 'could not check that passkey against the network right now', detail: `chain read failed: ${chainError}. Nothing is wrong with your passkey — try again in a moment.` },
         503,
       );
     }
+    const verdict = { valid };
     if (!verdict.valid) {
       // AUTHORIZATION IS THE LINE ABOVE and nothing below changes it — these reads only choose the
       // sentence. `isValidSignature` returning false covered three unrelated situations under one
