@@ -66,7 +66,8 @@
     "READER_HUDDLE_PRINCIPAL": "0x5dd5f3db5085604b0f6a907bbb35ae645afd307f"
   },
   "runtimeSettings": {
-    "SESSION_PROVENANCE_CUTOVER": "1796243167"
+    "SESSION_PROVENANCE_CUTOVER": "1796243167",
+    "DEMO_APPROVAL_STEWARD": "0x83b2f1c9a5e8ba2507ac22eda30694d12620672b"
   },
   "_vaultSettings": "spec 448 (second live defect, 2026-12-02) — this DEVELOPMENT estate's vault serves a vault-key binding its owner signed under the previous contract generation until the owner re-binds, and only while that binding verifies NOW for the owner's account under the previous DelegationManager below (revocation, a recovery and expiry still end it). The previous manager is the generation-1 DelegationManager on faithchain (34348): Ring 0 packages/contracts/deployments-faithchain.json before fd4e511bf (gen-4 faithchain manifest); this vault declared it from 9e22179e (2026-08-28) until e5816ca5 (2026-11-11). A production estate never declares this (check:estate-shape fails it).",
   "vaultSettings": {
