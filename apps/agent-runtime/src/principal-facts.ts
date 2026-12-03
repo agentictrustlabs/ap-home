@@ -32,6 +32,8 @@ const ACCOUNT_COUNTS_ABI = [
 const CUSTODY_MODE_ABI = [{ type: 'function', name: 'custodyMode', stateMutability: 'view', inputs: [{ name: 'account', type: 'address' }], outputs: [{ type: 'uint8' }] }] as const;
 
 const STATUS = ['none', 'proposed', 'active', 'revoked'] as const;
+/** At most this many `getEdge` reads in flight at once (review F8). */
+export const EDGE_READ_BATCH = 8;
 const isAddr = (a: unknown): a is Address => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a);
 
 /** Relationship type hash → the IRI the ontology names it by (the charter edge is the one fact the judgement reads). */
@@ -63,11 +65,16 @@ export function principalFactsFor(r: PrincipalFactsReads): PrincipalFactsPort | 
     edgesOf: async (agent) => {
       const ids = (await r.readContract({ address: relationships, abi: EDGES_BY_SUBJECT_ABI, functionName: 'getEdgesBySubject', args: [agent] })) as Hex[];
       if (!Array.isArray(ids)) throw new Error('the edge list was not read');
-      const edges = await Promise.all(ids.map(async (id) => {
-        const e = (await r.readContract({ address: relationships, abi: GET_EDGE_ABI, functionName: 'getEdge', args: [id] })) as { object_: string; relationshipType: string; status: number };
-        const type = String(e.relationshipType).toLowerCase();
-        return { object: String(e.object_).toLowerCase(), relations: [RELATION_IRI.get(type) ?? type], status: STATUS[Number(e.status)] ?? `status-${Number(e.status)}` };
-      }));
+      // Read completely, EDGE_READ_BATCH at a time (review F8): an account with many edges must not open hundreds of
+      // concurrent subrequests from one Worker invocation. Every edge is still read; a failed read still throws.
+      const edges: Array<{ object: string; relations: string[]; status: string }> = [];
+      for (let i = 0; i < ids.length; i += EDGE_READ_BATCH) {
+        edges.push(...await Promise.all(ids.slice(i, i + EDGE_READ_BATCH).map(async (id) => {
+          const e = (await r.readContract({ address: relationships, abi: GET_EDGE_ABI, functionName: 'getEdge', args: [id] })) as { object_: string; relationshipType: string; status: number };
+          const type = String(e.relationshipType).toLowerCase();
+          return { object: String(e.object_).toLowerCase(), relations: [RELATION_IRI.get(type) ?? type], status: STATUS[Number(e.status)] ?? `status-${Number(e.status)}` };
+        })));
+      }
       return { total: ids.length, edges };
     },
     namesOf: async (agent) => {
