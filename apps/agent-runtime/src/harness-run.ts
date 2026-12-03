@@ -100,7 +100,7 @@ registerDefaultSubsetHandlers();
 import { encodeAbiParameters, encodeFunctionData, keccak256, toBytes, toFunctionSelector, type Address, type Hex } from 'viem';
 import { type Plan, type Planner,
   runIntent, CONTINUE_STEP_ID, deriveArgs, type ArgDerivationV1, InputRequired, dataFor, signatureFor,
-  type RunResult, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
+  type RunResult, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ApprovalRequest, type ApprovalRecordV1, type ApprovalVerifier, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
 import { delegationMandateVerifier, riskLadderPolicy, mandateRequirementForStep, composeOfferedTools, mergeContractTool as composeMergeContractTool, declaredEffectSink, setBillStep, declaredCapabilities, forgetMemo, type AskScopeV1 } from '@agenticprimitives/harness';
 // Spec 353 — the scope schema is Ring 0 now (spec 399 §4); this app keeps exporting it for its callers.
 export type { AskScopeV1 } from '@agenticprimitives/harness';
@@ -1504,129 +1504,165 @@ export function harnessEnforcers(env: HarnessEnv): EnforcerAddresses {
 /** A steward's approval of ONE step, signed over the canonical approval digest. */
 export interface SuppliedApprovalV1 {
   approver: Address;
-  /** keccak256(JCS({ runRef?, stepRef, mandateRef, intentDigest, capability, action, resource })) — the
-   *  step's authority evidence, so an approval cannot be reused for a different step. */
+  /** keccak256(JCS({ runRef?, stepRef, mandateRef, intentDigest, capability, action, resource, planDigest })) — the
+   *  step's authority evidence and the plan it was checked under, so an approval cannot be reused for a different step
+   *  or a different plan (spec 448 rule 6: the approver signs `ApprovalRequest.planDigest`). */
   digest: Hex;
   signature: Hex;
 }
 
-export function approvalDigestFor(input: { stepRef: string; mandateRef: string; intentDigest: string; capability: string; action: string; resource?: string }): Hex {
+export function approvalDigestFor(input: { stepRef: string; mandateRef: string; intentDigest: string; capability: string; action: string; resource?: string; planDigest: string }): Hex {
   // Addresses are normalised: the planner returns whatever case the model chose, the approver signs
   // whatever case its tooling produced, and a digest that differs by case is a refusal nobody intended.
   const norm = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v) ? v.toLowerCase() : v ?? null);
-  const canonical = JSON.stringify({ action: input.action, capability: input.capability, intentDigest: input.intentDigest.toLowerCase(), mandateRef: input.mandateRef.toLowerCase(), resource: norm(input.resource), stepRef: input.stepRef });
+  const canonical = JSON.stringify({ action: input.action, capability: input.capability, intentDigest: input.intentDigest.toLowerCase(), mandateRef: input.mandateRef.toLowerCase(), planDigest: input.planDigest.toLowerCase(), resource: norm(input.resource), stepRef: input.stepRef });
   return keccak256(toBytes(canonical));
 }
 
+/** What an approval record carries for the verifier to judge (spec 448 rule 6). Opaque to the loop. */
+export type HarnessApprovalEvidenceV1 =
+  | { kind: 'signature'; digest: Hex; signature: Hex }
+  | { kind: 'standing'; wireRef: string };
+
+interface ApprovalInputs {
+  deps: HarnessDeps; env: HarnessEnv; approvals: SuppliedApprovalV1[]; supplied?: SuppliedInputV1[]; person?: Address;
+  presentedAll?: MandatePresentation[];
+  holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>;
+  declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>;
+}
+type Qualification = 'self' | 'role' | 'named' | null;
+/** The roles a qualification is evidence of, as the loop's `judgeApprovals` counts them: a steward (of the party, or the
+ *  party itself) holds `steward`; an approver the obligation names holds `named`. */
+const rolesOf = (how: Qualification): string[] => (how === 'role' || how === 'self' ? ['steward'] : how === 'named' ? ['named'] : []);
+
+/** Everything the port and the verifier judge an approval of THIS step by — computed the same way for both. */
+async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise<{ refused: string } | {
+  validator: Address; want: Hex; wants: string[]; party: string; selfParty: boolean; secondSteward: boolean;
+  parentRef: string | null; standingByHer: boolean; standingDelegator: string; resource: string;
+  qualifiesFor: (allowed: string[]) => (approver: string) => Promise<Qualification>;
+}> {
+  const validator = x.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
+  if (!validator) return { refused: 'approvals cannot be judged: no signature validator is configured' };
+  const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: req.stepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, planDigest: req.planDigest, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
+  const leaf = (x.presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string; delegator?: string } | undefined;
+  const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
+  const want = digestFor(req.evidence.mandateRef);
+  const wants = [want, ...(parentRef ? [digestFor(parentRef)] : [])].map((w) => w.toLowerCase());
+  // Spec 397 `act-as-me` — SHE DECIDED ONCE. When the step's mandate is a CHILD derived from a STANDING wire (no
+  // intent binding) that the run's principal — or the treasury the step spends from — signed, the person's own
+  // standing decision IS the second party for this step: the cap, the payee, the asset and the capability were
+  // hers to set, and the verifier held the child to that wire (`verifyAuthorityChain` judges THIS step against every
+  // link's caveats, refuses a child wider than its parent, and requires the chain's root to be the party whose
+  // authority the step needs). What is checked here is what the verifier does not ask: that the leaf's IMMEDIATE
+  // parent is a STANDING wire and is hers — the run's principal's, or that of the party the step spends from.
+  const parentWire = parentRef ? (x.presentedAll ?? []).find((p) => p.ref.toLowerCase() === parentRef.toLowerCase())?.wire as { delegator?: string; caveats?: Array<{ enforcer: string; terms: string; args?: string }> } | undefined : undefined;
+  const standingOwners = new Set([x.person, req.step.capability.authority, req.step.capability.resource].filter((v): v is string => typeof v === 'string').map((v) => v.toLowerCase()));
+  const standingDelegator = typeof parentWire?.delegator === 'string' ? parentWire.delegator.toLowerCase() : '';
+  const standingByHer = !!parentWire && !!standingDelegator && standingOwners.has(standingDelegator)
+    && (() => { try { return isStandingWire(parentWire, harnessEnforcers(x.env).digestBinding); } catch { return false; } })();
+  // WHO MAY APPROVE (audit H-9, spec 448 §0). The obligation names agents, or a ROLE over the step's authority party.
+  // A role is evaluated on chain-confirmed evidence. With NO declared policy, a verified steward of the party
+  // discharges it — the steward who asked included (a one-steward organization completes its own acts). Where the
+  // party DECLARED a second-steward policy, the approver must be a steward other than the requester (the asker, or
+  // the delegator of the mandate under judgement). A key holding no role, an unknown role, an unreadable policy, or a
+  // deployment with no signature validator discharges nothing.
+  const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
+  const requesters = new Set([x.person, leaf?.delegator].filter((v): v is string => typeof v === 'string' && v.length > 0).map((v) => v.toLowerCase()));
+  const selfParty = !!x.person && party === x.person.toLowerCase();
+  let policy: { secondSteward: boolean } | null = null;
+  if (x.declaredPolicy && /^0x[0-9a-f]{40}$/.test(party) && !selfParty) {
+    try { policy = await x.declaredPolicy(party); } catch (e) { return { refused: `the approval policy of ${party} could not be read (${(e as Error).message}) — not discharged` }; }
+  }
+  const secondSteward = policy?.secondSteward === true;
+  const qualifiesFor = (allowed: string[]) => async (approver: string): Promise<Qualification> => {
+    const a = approver.toLowerCase();
+    if (allowed.length) return allowed.includes(a) ? 'named' : null;
+    if (!/^0x[0-9a-f]{40}$/.test(party)) return null;
+    if (a === party) return secondSteward ? null : 'self';
+    if (secondSteward && requesters.has(a)) return null;
+    return x.holdsRole && (await x.holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
+  };
+  return { validator, want, wants, party, selfParty, secondSteward, parentRef, standingByHer, standingDelegator, resource: String(req.step.capability.resource ?? '').toLowerCase(), qualifiesFor };
+}
+
+/** Does the standing wire stand in for its signer's approval of this obligation? Exactly when its signer would qualify
+ *  to sign the approval itself (or, with no declared policy and no named approver, when it is the resource's own). */
+async function standingQualifies(st: Exclude<Awaited<ReturnType<typeof approvalSetting>>, { refused: string }>, allowed: string[]): Promise<Qualification> {
+  if (!st.standingByHer || !st.parentRef) return null;
+  if (!st.secondSteward && !allowed.length && st.standingDelegator === st.resource) return 'self';
+  return st.qualifiesFor(allowed)(st.standingDelegator);
+}
+
 /**
- * The approval port. An approval is a signature over THIS step's authority evidence, verified ERC-1271
- * against the approver, from a party the obligation names — all three, or it is not an approval.
+ * The approval port and its verifier (spec 448 rule 6, audit H-9). An approval is a signature over THIS step's
+ * authority evidence and THIS plan's digest, verified ERC-1271 against the approver, from a party the obligation
+ * names — all three, or it is not an approval.
  *
- * Approvals reach it two ways, and they are the same signature either way: pre-supplied with the ask
+ * Approvals reach the port two ways, and they are the same signature either way: pre-supplied with the ask
  * (`approvals`, how a script drives it), or SIGNED IN THE CONVERSATION — when nothing is supplied yet, the
  * port asks (spec 350 §3.5) rather than refusing an obligation nobody was given the chance to discharge.
  *
- * The asking is not a softening of the ladder. The digest is the same, the ERC-1271 check is the same, and
- * a signature over anything else discharges nothing. What changes is only that a person present at the run
- * can answer it, which is what "a second party approves" means when the second party is standing there.
+ * The port COLLECTS: it returns `ApprovalRecordV1`s. It does not decide. The loop hands every record to the verifier
+ * below with the binding the loop computed (run, step, tool, arguments, plan, obligation, approver); the verifier
+ * re-reads the evidence itself — the digest recomputed from the loop's own request, the signature checked on chain,
+ * the role read from the chain-confirmed stewardship — and only what it confirms is counted, by `judgeApprovals`,
+ * against the obligation's agents, role and threshold.
  */
-export function suppliedApprovalsPort(
+export function harnessApprovals(
   deps: HarnessDeps, env: HarnessEnv, approvals: SuppliedApprovalV1[], supplied?: SuppliedInputV1[],
   /** Who is present. An obligation that names no particular approver still has to name SOMEBODY in the
-   *  question, or the surface signs as nobody: the prompt went out with an empty `signer`, the answer came
-   *  back attributed to '', and the ERC-1271 check refused an approval the person had just given. */
+   *  question, or the surface signs as nobody. */
   person?: Address,
-  /** Spec 376 — the keyring, so a CHILD mandate's approval can be judged over its PARENT's reference: the
-   *  second party approved the person's mandate for this step; a child derived from it inherits that. */
+  /** Spec 376 — the keyring, so a CHILD mandate's approval can be judged over its PARENT's reference. */
   presentedAll?: MandatePresentation[],
   /** Does `approver` hold `role` over `party`, on evidence the chain confirms? The only role a policy here names is
    *  `steward` (`stewardshipOver`). Absent ⇒ no role-named obligation can be discharged (audit H-9). */
   holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>,
-  /** The approval policy the authority party DECLARED (spec 448 §0). `null` or unbound ⇒ no declared policy: a verified
-   *  steward of the party discharges, the requester included. `{ secondSteward: true }` ⇒ a steward other than the
-   *  requester. A read that throws refuses — an unreadable policy is not "no policy". */
+  /** The approval policy the authority party DECLARED (spec 448 §0). `null` or unbound ⇒ no declared policy. */
   declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>,
-): ApprovalPort {
-  const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
-  return {
+): { port: ApprovalPort; verifier: ApprovalVerifier } {
+  const x: ApprovalInputs = { deps, env, approvals, ...(supplied ? { supplied } : {}), ...(person ? { person } : {}), ...(presentedAll ? { presentedAll } : {}), ...(holdsRole ? { holdsRole } : {}), ...(declaredPolicy ? { declaredPolicy } : {}) };
+  // The loop's own requests, by step: the verifier judges a record against what the LOOP asked, never the port's word.
+  const asked = new Map<string, ApprovalRequest>();
+  const key = (runRef: string, stepRef: string) => `${runRef}\u0000${stepRef}`;
+  const isValidSig = async (validator: Address, approver: string, digest: Hex, signature: Hex) =>
+    (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [approver as Address, digest, signature] }).catch(() => false)) === true;
+  const port: ApprovalPort = {
     async request(req) {
+      asked.set(key(req.runRef, req.stepRef), req);
       // Rule 6: an approval is evaluated or it is not an approval — nothing to evaluate discharges nothing.
       if (!req.obligations.length) return { status: 'refused', reason: 'no obligation was presented to judge — nothing is discharged' };
-      if (!validator) return { status: 'refused', reason: 'approvals cannot be judged: no signature validator is configured' };
-      const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: req.stepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
-      const leaf = (presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string } | undefined;
-      const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
-      const want = digestFor(req.evidence.mandateRef);
-      const wants = [want, ...(parentRef ? [digestFor(parentRef)] : [])].map((w) => w.toLowerCase());
+      const st = await approvalSetting(x, req);
+      if ('refused' in st) return { status: 'refused', reason: st.refused };
       // A signature answered into THIS step counts as an approval when it is over the approval digest.
       const answered = (supplied ?? [])
-        .filter((s) => s.stepRef === req.stepRef && s.signature && wants.includes(s.signature.digest.toLowerCase()))
-        .map((s) => ({ approver: s.signature!.signer as Address, digest: s.signature!.digest as Hex, signature: s.signature!.signature as Hex }));
+        .filter((sp) => sp.stepRef === req.stepRef && sp.signature && st.wants.includes(sp.signature.digest.toLowerCase()))
+        .map((sp) => ({ approver: sp.signature!.signer as Address, digest: sp.signature!.digest as Hex, signature: sp.signature!.signature as Hex }));
       const pool = [...approvals, ...answered];
-      const records: string[] = [];
-      // Spec 397 `act-as-me` — SHE DECIDED ONCE. When the step's mandate is a CHILD derived from a STANDING wire (no
-      // intent binding) that the run's principal — or the treasury the step spends from — signed, the person's own
-      // standing decision IS the second party for this step: the cap, the payee, the asset and the capability were
-      // hers to set, and the verifier held the child to that wire. That is a fact since spec 445 §3.1 and was an
-      // assumption before it (audit H-7): `verifyAuthorityChain` judges THIS step against every link's caveats, the
-      // standing wire's included, refuses a child wider than its parent (`chain-not-attenuated`), and requires the
-      // chain's root to be the party whose authority the step needs (`chain-root-not-principal`). This port is
-      // reached only after that verdict — the loop calls `approvalPort.request` with the evidence of a `verify` that
-      // did not deny, and verifies again after the approval — so a wire that reaches here was accepted as a parent of
-      // the leaf for this step, never merely found alive. What is checked here is what the verifier does not ask:
-      // that the leaf's IMMEDIATE parent is a STANDING wire (no intent binding) and is hers — the run's principal's,
-      // or that of the party the step spends from. Recorded on the receipt by the wire's digest, so a reviewer can
-      // see which standing decision stood in. A wire whose delegator is someone else's discharges nothing — it is
-      // not her decision.
-      const parentWire = parentRef ? (presentedAll ?? []).find((p) => p.ref.toLowerCase() === parentRef.toLowerCase())?.wire as { delegator?: string; caveats?: Array<{ enforcer: string; terms: string; args?: string }> } | undefined : undefined;
-      const standingOwners = new Set([person, req.step.capability.authority, req.step.capability.resource].filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase()));
-      const standingDelegator = typeof parentWire?.delegator === 'string' ? parentWire.delegator.toLowerCase() : '';
-      const standingByHer = !!parentWire && !!standingDelegator && standingOwners.has(standingDelegator)
-        && (() => { try { return isStandingWire(parentWire, harnessEnforcers(env).digestBinding); } catch { return false; } })();
-      // WHO MAY APPROVE (audit H-9, spec 448 §0). The obligation names agents, or a ROLE over the step's authority party.
-      // A role is evaluated on chain-confirmed evidence. With NO declared policy, a verified steward of the party
-      // discharges it — the steward who asked included (a one-steward organization completes its own acts). Where the
-      // party DECLARED a second-steward policy, the approver must be a steward other than the requester (the asker, or
-      // the delegator of the mandate under judgement). A step whose authority party IS the signer (her own mail, the
-      // organization's own signature) is that party's approval. A key holding no role, an unknown role, an unreadable
-      // policy, or a deployment with no signature validator discharges nothing.
-      const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
-      const requesters = new Set([person, (leaf as { delegator?: string } | undefined)?.delegator].filter((x): x is string => typeof x === 'string' && x.length > 0).map((x) => x.toLowerCase()));
-      const selfParty = !!person && party === person.toLowerCase();
-      let policy: { secondSteward: boolean } | null = null;
-      if (declaredPolicy && /^0x[0-9a-f]{40}$/.test(party) && !selfParty) {
-        try { policy = await declaredPolicy(party); } catch (e) { return { status: 'refused', reason: `the approval policy of ${party} could not be read (${(e as Error).message}) — not discharged` }; }
-      }
-      const secondSteward = policy?.secondSteward === true;
-      const qualifiesFor = (allowed: string[]) => async (approver: string): Promise<'self' | 'role' | 'named' | null> => {
-        const a = approver.toLowerCase();
-        if (allowed.length) return allowed.includes(a) ? 'named' : null;
-        if (!/^0x[0-9a-f]{40}$/.test(party)) return null;
-        if (a === party) return secondSteward ? null : 'self';
-        if (secondSteward && requesters.has(a)) return null;
-        return holdsRole && (await holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
-      };
-      for (const ob of req.obligations) {
+      const records: ApprovalRecordV1[] = [];
+      for (const [obligationIndex, ob] of req.obligations.entries()) {
         const allowed = (ob.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
         const role = (ob.dischargeableBy as { role?: string }).role;
         if (!allowed.length && role !== 'steward') return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) names ${role ? `the role "${role}", which this agent cannot evaluate` : 'no approver and no role'} — not discharged` };
-        const qualifies = qualifiesFor(allowed);
-        // Spec 397 act-as-me: a standing wire stands in for its signer's approval — exactly when its signer would
-        // qualify to sign the approval itself.
-        const resource = String(req.step.capability.resource ?? '').toLowerCase();
-        if (ob.kind === 'second-party-approval' && standingByHer && parentRef && ((!secondSteward && !allowed.length && standingDelegator === resource) || (await qualifies(standingDelegator)))) { records.push(`approval:standing:${parentRef.toLowerCase()}`); continue; }
-        const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()));
+        const qualifies = st.qualifiesFor(allowed);
+        if (ob.kind === 'second-party-approval' && (await standingQualifies(st, allowed))) {
+          records.push({ ref: `approval:standing:${st.parentRef!.toLowerCase()}`, approver: st.standingDelegator, obligationIndex, evidence: { kind: 'standing', wireRef: st.parentRef!.toLowerCase() } satisfies HarnessApprovalEvidenceV1 });
+          continue;
+        }
+        const candidates = pool.filter((a) => st.wants.includes(a.digest.toLowerCase()));
         let discharged = false;
         let sawInvalid = false;
         let sawUnqualified = false;
         for (const a of candidates) {
           const how = await qualifies(a.approver);
           if (!how) { sawUnqualified = true; continue; }
-          const ok = await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [a.approver, a.digest, a.signature] }).catch(() => false);
-          if (ok === true) { records.push(`approval:${how === 'role' ? 'steward:' : how === 'self' ? 'self:' : ''}${a.approver.toLowerCase()}:${a.digest}`); discharged = true; break; }
+          if (await isValidSig(st.validator, a.approver, a.digest, a.signature)) {
+            records.push({ ref: `approval:${how === 'role' ? 'steward:' : how === 'self' ? 'self:' : ''}${a.approver.toLowerCase()}:${a.digest}`, approver: a.approver.toLowerCase(), obligationIndex, evidence: { kind: 'signature', digest: a.digest, signature: a.signature } satisfies HarnessApprovalEvidenceV1 });
+            discharged = true; break;
+          }
           sawInvalid = true;
         }
-        if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${party || 'the step'}, or is the requester` };
+        if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${st.party || 'the step'}, or is the requester` };
         if (discharged) continue;
         // A signature was offered and did not verify: that is a refusal, not a question to ask again.
         if (sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approval did not verify against its approver` };
@@ -1634,19 +1670,49 @@ export function suppliedApprovalsPort(
           status: 'pending', resumeToken: req.stepRef,
           prompt: {
             kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
-            prompt: selfParty || allowed.length
+            prompt: st.selfParty || allowed.length
               ? `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`
-              : secondSteward
-                ? `This needs a steward of ${party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`
-                : `This needs a steward of ${party} to approve it. Sign as its steward to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
-            digest: want, signer: allowed[0] ?? (selfParty || !secondSteward ? person ?? '' : ''),
-            payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id },
+              : st.secondSteward
+                ? `This needs a steward of ${st.party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`
+                : `This needs a steward of ${st.party} to approve it. Sign as its steward to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
+            digest: st.want, signer: allowed[0] ?? (st.selfParty || !st.secondSteward ? person ?? '' : ''),
+            payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id, planDigest: req.planDigest },
           },
         };
       }
       return { status: 'discharged', records };
     },
   };
+  const verifier: ApprovalVerifier = {
+    async verify({ record, obligation, binding }) {
+      const no = (reason: string) => ({ valid: false as const, reason });
+      const req = asked.get(key(binding.runRef, binding.stepRef));
+      if (!req) return no('no approval was asked for this step in this run');
+      if (binding.planDigest !== req.planDigest) return no('the approval is bound to another plan');
+      const st = await approvalSetting(x, req);
+      if ('refused' in st) return no(st.refused);
+      const allowed = (obligation.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
+      const approver = String(record.approver).toLowerCase();
+      const ev = record.evidence as HarnessApprovalEvidenceV1 | undefined;
+      if (ev?.kind === 'standing') {
+        if (obligation.kind !== 'second-party-approval' || ev.wireRef !== st.parentRef?.toLowerCase() || approver !== st.standingDelegator) return no('the standing wire is not this step\'s parent, or not its signer\'s');
+        const how = await standingQualifies(st, allowed);
+        return how ? { valid: true, approver, roles: rolesOf(how) } : no('the standing wire\'s signer holds no role that discharges this obligation');
+      }
+      if (ev?.kind !== 'signature' || typeof ev.digest !== 'string' || typeof ev.signature !== 'string') return no('the record carries no approval evidence');
+      if (!st.wants.includes(ev.digest.toLowerCase())) return no('the signature is over another step, mandate or plan');
+      const how = await st.qualifiesFor(allowed)(approver);
+      if (!how) return no('the approver holds no role that discharges this obligation');
+      if (!(await isValidSig(st.validator, approver, ev.digest, ev.signature))) return no('the approval signature does not verify against its approver');
+      return { valid: true, approver, roles: rolesOf(how) };
+    },
+  };
+  return { port, verifier };
+}
+
+/** The approval port alone (see `harnessApprovals`). */
+export function suppliedApprovalsPort(...args: Parameters<typeof harnessApprovals>): ApprovalPort {
+  return harnessApprovals(...args).port;
 }
 
 // The MCP server whose vault scope an org→member access grant names is the deployment's `VAULT_SERVER_ID`
@@ -5790,6 +5856,9 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     },
   };
   const policy = riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } });
+  const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
+    async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
+      && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward);
   const receiptSink: ReceiptSink = {
     async record(r: StepReceipt) {
       await deps.audit.write({
@@ -7088,9 +7157,8 @@ step is then handed to that agent under authority the person grants; leave it ou
         }
       },
       mandateVerifier: verifier, policyEvaluator: policy,
-      approvalPort: suppliedApprovalsPort(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
-        async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
-          && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward), receiptSink,
+      // Spec 448 rule 6 — the port collects approval records; the verifier judges each against the loop's binding.
+      approvalPort: approvals.port, approvalVerifier: approvals.verifier, receiptSink,
       // Spec 410 §3 — RECONCILE BEFORE ACT, per effect kind. Asked before every non-read step whether THIS operation
       // already happened; a lost response after a commit is found here and never becomes a second effect.
       reconcile: harnessReconcilePort(deps, env, presentedList, input.intent, String(input.addressee ?? '').toLowerCase(), { ...(input.routedAt ? { routedAt: input.routedAt } : {}) }),
