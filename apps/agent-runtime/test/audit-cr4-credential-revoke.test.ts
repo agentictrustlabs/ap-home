@@ -20,6 +20,7 @@ const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g,
 /** A signature the validator accepts for `signer` (over any digest — what is under test is WHO, not the hash). */
 const sigOf = (signer: string) => (`0x${signer.slice(2).toLowerCase()}${'11'.repeat(45)}`) as Hex;
 const ISVALID = parseAbi(['function isValidSig(address signer, bytes32 hash, bytes signature) returns (bool)']);
+const IS1271 = parseAbi(['function isValidSignature(bytes32 hash, bytes signature) returns (bytes4)']);
 
 let signer: CryptoKey; let jwks: unknown; let restore: () => void;
 let vaults: Map<string, Map<string, unknown>>; let surveyed: string[];
@@ -38,8 +39,13 @@ beforeEach(() => {
       const m = JSON.parse(String(init?.body ?? '{}'));
       const one = (x: { id: number; method: string; params: Array<{ to?: string; data?: string }> }) => {
         let ok = false;
+        // aims-w2 H4: every signer here is a contract account — the read asks its code first, then the ACCOUNT's own ERC-1271.
+        if (x.method === 'eth_getCode') return { jsonrpc: '2.0', id: x.id, result: '0x6001' };
         if (x.method === 'eth_call' && String(x.params[0]?.to).toLowerCase() === VALIDATOR) {
           try { const d = decodeFunctionData({ abi: ISVALID, data: x.params[0]!.data as Hex }); ok = String(d.args[2]).toLowerCase() === sigOf(String(d.args[0])); } catch { ok = false; }
+        } else if (x.method === 'eth_call') {
+          try { const d = decodeFunctionData({ abi: IS1271, data: x.params[0]!.data as Hex }); ok = String(d.args[1]).toLowerCase() === sigOf(String(x.params[0]!.to)); } catch { ok = false; }
+          if (ok) return { jsonrpc: '2.0', id: x.id, result: '0x1626ba7e' + '00'.repeat(28) };
         }
         return { jsonrpc: '2.0', id: x.id, result: '0x' + (ok ? '1' : '0').padStart(64, '0') };
       };

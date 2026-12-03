@@ -20,6 +20,8 @@ import {
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { createPublicClient, http } from 'viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 export interface IncomingDelegation {
   delegator: Address;
@@ -140,7 +142,7 @@ export async function verifyDelegation(
   let lastErr = '';
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      if (await accounts.isValidSignature(d.delegator, digest, d.signature)) return { ok: true, digest };
+      if (await verifySignatureClassified(createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) }), { signer: d.delegator, digest, signature: d.signature })) return { ok: true, digest };
     } catch (e) {
       lastErr = e instanceof Error ? e.message : String(e);
     }
@@ -153,7 +155,7 @@ export async function verifyDelegation(
 /** `DelegationManager.isRevoked(digest)`. Returns `null` when the chain could not be read —
  *  the caller stays fail-closed but reports the read failure truthfully instead of "revoked". */
 async function isRevokedOnChain(env: { RPC_URL?: string }, digest: Hex): Promise<boolean | null> {
-  const { createPublicClient, http } = await import('viem');
+
   try {
     const client = createPublicClient({ transport: http((env.RPC_URL || DEFAULT_RPC_URL)) });
     return (await client.readContract({

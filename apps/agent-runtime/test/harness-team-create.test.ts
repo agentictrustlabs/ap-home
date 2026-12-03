@@ -314,11 +314,11 @@ describe('inviting a member (organization.membership.invite)', () => {
     expect(relationshipOfferFor(env, ORG as `0x${string}`, INVITEE as `0x${string}`, validAfter, { kin: 'sibling' }).digest).toBe(offer.digest); // deterministic: the requirement and the invoker agree
     expect(relationshipOfferFor(env, ORG as `0x${string}`, INVITEE as `0x${string}`, validAfter).digest).not.toBe(offer.digest); // the terms are in the digest
     // The org approved BOTH digests in one prompt: the invoker finds the grant and the credential approved on chain.
-    const approvedAll = { readContract: async ({ functionName }: { functionName: string }) => (functionName === 'isValidSignature' ? '0x1626ba7e' : null) } as never;
+    const approvedAll = { getCode: async () => '0x6001', readContract: async ({ functionName }: { functionName: string }) => (functionName === 'isValidSignature' ? '0x1626ba7e' : null) } as never;
     const both = await inviteInvoker(env, { ref: '0xm', wire: orgWire }, PERSON, approvedAll)('organization.membership.invite', { org: ORG, invitee: INVITEE, kin: 'sibling' }, ctxWith(undefined));
     expect(both).toMatchObject({ invited: true, approvedHash: true, relationshipOffer: { kind: 'has-member', subject: INVITEE, object: ORG, digest: offer.digest, terms: { kin: 'sibling' }, signatures: { object: '0x03' } } });
     // The grant approved but not the credential (an older Home): the offer is absent and the reason is on the result.
-    const grantOnly = { readContract: async ({ functionName, args }: { functionName: string; args: unknown[] }) => (functionName === 'isValidSignature' && String(args[0]).toLowerCase() !== offer.digest.toLowerCase() ? '0x1626ba7e' : '0xffffffff') } as never;
+    const grantOnly = { getCode: async () => '0x6001', readContract: async ({ functionName, args }: { functionName: string; args: unknown[] }) => (functionName === 'isValidSignature' && String(args[0]).toLowerCase() !== offer.digest.toLowerCase() ? '0x1626ba7e' : '0xffffffff') } as never;
     const one = await inviteInvoker(env, { ref: '0xm', wire: orgWire }, PERSON, grantOnly)('organization.membership.invite', { org: ORG, invitee: INVITEE, kin: 'sibling' }, ctxWith(undefined)) as Record<string, unknown>;
     expect(one.relationshipOffer).toBeUndefined();
     expect(String(one.relationshipOfferNote)).toMatch(/did not approve the membership credential/);

@@ -20,8 +20,10 @@ function world(chainSays: boolean) {
   const DB = { prepare: () => ({ bind: (...a: unknown[]) => ({ run: async () => { puts.push(a); return { success: true, meta: { changes: 1 } }; }, first: async () => null, all: async () => ({ results: [] }) }) }) };
   vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
     const req = JSON.parse(init?.body ?? '{}');
-    const one = (r: { id: number; method: string; params?: Array<{ to?: string }> }) => {
+    const one = (r: { id: number; method: string; params?: Array<{ to?: string; data?: string }> }) => {
+      if (r.method === 'eth_getCode') return { jsonrpc: '2.0', id: r.id, result: '0x6001' }; // aims-w2 H4: the owner is a contract; its class is read first
       if (r.method === 'eth_call') chainCalls++;
+      if (r.params?.[0]?.data?.startsWith('0x1626ba7e')) return { jsonrpc: '2.0', id: r.id, result: (chainSays ? '0x1626ba7e' : '0xffffffff') + '00'.repeat(28) }; // the owner's own isValidSignature
       // The DelegationManager answers "not revoked"; the validator answers what the test says.
       if (r.params?.[0]?.to?.toLowerCase() === '0x' + '11'.repeat(20)) return { jsonrpc: '2.0', id: r.id, result: '0x' + '0'.padStart(64, '0') };
       return { jsonrpc: '2.0', id: r.id, result: r.method === 'eth_chainId' ? '0x6e1f' : '0x' + (chainSays ? '1' : '0').padStart(64, '0') };

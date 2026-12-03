@@ -15,7 +15,6 @@
 // admissions are audit-backed fail-closed inside src/home/inbox-data.ts.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { InteractionMandateV1, InteractionTransitionType } from '@agenticprimitives/fabric/interactions';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
@@ -34,6 +33,8 @@ import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { agentNameForLabel } from '../../src/lib/domain';
 import type { ContextRefV1 } from '@agenticprimitives/fabric/messaging';
 import type { OrgApplication } from '../lib/org-applications';
+import { createPublicClient, http } from 'viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -319,12 +320,6 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
       if (transition === 'approve' && body.mandate) {
         // W5: approve + issue. ERC-1271 over the RE-DERIVED mandate digest.
-        const accounts = new AgentAccountClient({
-          rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
-          chainId: CHAIN_ID,
-          entryPoint: CONTRACTS.entryPoint,
-          factory: CONTRACTS.agentAccountFactory,
-        });
         const updated = await applyApproveWithMandate(
           inboxKv,
           owner as Address,
@@ -332,7 +327,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
           body.mandate,
           async (digest, signature) => {
             try {
-              return await accounts.isValidSignature(owner as Address, digest, signature as Hex);
+              return await verifySignatureClassified(createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) }), { signer: owner, digest, signature });
             } catch {
               return false;
             }

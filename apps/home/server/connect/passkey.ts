@@ -18,6 +18,8 @@ import { withRecognition } from '../_lib/recognition';
 import { recordCredentialFacet, readCredentialFacet } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { candidateCredentials } from '../_lib/signing-credential';
+import { createPublicClient, http } from 'viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** Poll isDeployed a few times to ride out Base Sepolia's post-deploy RPC lag. */
 async function isDeployedSoon(accounts: AgentAccountClient, sa: Address): Promise<boolean> {
@@ -87,7 +89,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!(await accounts.hasPasskey(sa, body.credentialIdDigest as Hex))) return json({ status: 'bootstrap' });
 
   // Proof-of-possession: the registered passkey must have signed THIS challenge.
-  const valid = await accounts.isValidSignature(sa, body.challenge as Hex, body.signature as Hex);
+  const valid = await verifySignatureClassified(createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) }), { signer: sa, digest: body.challenge, signature: body.signature }).catch(() => false);
   if (!valid) return json({ error: 'passkey signature invalid (proof-of-possession failed)' }, 401);
   // …and it must be THAT passkey's signature: the account accepts any custodian's, so a valid signature by another
   // credential beside a named passkey id would mint a session naming a passkey that did not sign (audit 2026-12-02

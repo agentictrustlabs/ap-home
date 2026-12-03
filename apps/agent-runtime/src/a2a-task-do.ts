@@ -101,12 +101,11 @@ import { buildAuditSink, callMcpToolWithProof, interactionsSessionAccount, runUn
 import { dueNow, advanced, messageTriggerSource, type TriggerScheduleV1 } from './triggers.js';
 import { enqueueRuntimeWake, parseRuntimeHost } from './runtime-wake.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchIndexV1 } from './work-search.js';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** How long an unfinished harness run stays resumable. A day is well past the point: the mandate a
  *  suspended run holds expires in minutes, so a stale checkpoint offers a resume that would have to ask
  *  for fresh authority anyway. See the `list` op for why they are swept there rather than on a timer. */
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ name: 'magic', type: 'bytes4' }] }] as const;
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
 
 /** Stable JSON keccak — the body integrity hash. The sender computes `bodyHash` the same way. */
@@ -681,8 +680,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     const dm = this.env.DELEGATION_MANAGER as Address;
     // Inline ERC-1271 (direct SA isValidSignature) — the fallback when the resilient reader can't be built.
     const erc1271Inline = async (account: Address, digest: Hex, signature: Hex): Promise<boolean> => {
-      const magic = (await pub.readContract({ address: account, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [digest, signature] })) as Hex;
-      return magic.toLowerCase() === ERC1271_MAGIC;
+      return verifySignatureClassified(pub, { signer: account, digest, signature }); // classified: a designator is judged by its own key
     };
     // spec 289 §5 — route revocation + the three signature reads through the resilient chain-state port when
     // available (USV-based, circuit-breaker, evidence). The signature reads require BOTH valid AND deployed:

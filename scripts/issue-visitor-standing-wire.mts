@@ -12,6 +12,7 @@
 import { writeFileSync } from 'node:fs';
 import { createPublicClient, http, parseUnits, type Address, type Hex } from 'viem';
 import { buildStandingWire, signedStandingWire } from '@agenticprimitives/delegation';
+import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 // The Home's chain.ts resolves enforcers from the app's config, which is empty under a script; these are faithchain's
 // (Ring 0 deployments-faithchain.json), the same addresses the Home's act-as-me consent uses when it runs in the app.
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? 34348);
@@ -65,13 +66,12 @@ const enforcers = { delegationManager: C.delegationManager, timestamp: C.timesta
 const { standing: unsigned } = buildStandingWire({ template: 'act-as-me', delegator: treasury, delegate, capability: PAYMENT_CAPABILITY, payment: { payee, asset, maxAmount, maxAggregate: aggregate ? parseUnits(aggregate, 6) : maxAmount, maxRedemptionsPerWindow: redemptions, windowSeconds }, validForSeconds: 60 * 60 * 24 * 30, enforcers: enforcers as never, chainId: EFFECTIVE_CHAIN_ID, delegationManager: C.delegationManager as Address });
 const wire = signedStandingWire(unsigned, await sign(treasury, unsigned.ref));
 void person;
-const VALIDATOR_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
 // A FAILED READ IS NOT A FAILED SIGNATURE. Catching the read into `false` once reported "alice is not its custodian"
 // when the only thing wrong was an unkeyed RPC URL (`https://rpc.faithnet.io` without its `?k=`), and the key she had
 // signed with was the right one all along. The two outcomes are now said separately.
 const verdict = await pc
-  .readContract({ address: C.universalSignatureValidator as Address, abi: VALIDATOR_ABI, functionName: 'isValidSig', args: [treasury, wire.ref, String(wire.wire.signature) as Hex] })
-  .then((ok) => ({ read: true as const, ok: ok as boolean }))
+  .getCode({ address: treasury }) // the class is read first; a failed read is NOT a failed signature (the helper answers false for a failed code read, so the reachability is proven here)
+  .then(async () => ({ read: true as const, ok: await verifySignatureClassified(pc, { signer: treasury, digest: wire.ref, signature: String(wire.wire.signature) }, { usv: C.universalSignatureValidator }) }))
   .catch((e: unknown) => ({ read: false as const, why: String(e).split('\n')[0].slice(0, 200) }));
 if (!verdict.read) { console.error(`the signature could not be CHECKED — the validator read failed at ${RPC}: ${verdict.why}\n  this says nothing about ${by}'s key; set RPC_URL to a reachable, keyed endpoint and run again. nothing written`); process.exit(1); }
 if (!verdict.ok) { console.error(`the wire's signature does not verify for the treasury ${treasury} — ${by} is not its custodian? nothing written`); process.exit(1); }

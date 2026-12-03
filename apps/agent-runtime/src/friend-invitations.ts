@@ -14,6 +14,8 @@
 // inviter's `friend:<invitee>` offer carrying D2 and its root. The chain grants nothing D1 did not; D1 names this one
 // invitation (its salt), and the record that lets the agent use it is single-use and expires with the invitation.
 // Removing that friend later revokes D1 — the inviter's own grant — which ends the chain.
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
+import { signatureClientOf } from './signature-client.js';
 import { keccak256, toBytes, type Address, type Hex } from 'viem';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeValueTerms, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation } from '@agenticprimitives/delegation';
 import type { DelegationWireV1 } from '@agenticprimitives/a2a';
@@ -25,8 +27,6 @@ const FRIENDSHIP_SECONDS = 365 * 24 * 3600;
 /** An invitation lives two weeks at the Home (friend-invite.ts); a record claiming more is refused. */
 const MAX_INVITATION_SECONDS = 30 * 24 * 3600;
 const TOKEN_RE = /^[a-f0-9]{40,80}$/;
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
-const ERC1271_MAGIC = '0x1626ba7e';
 
 export const invitationKey = (token: string): Hex => keccak256(toBytes(`friend-invitation:${token.toLowerCase()}`));
 export const invitationRecordType = (token: string): string => `${FRIEND_INVITATION_PREFIX}${invitationKey(token)}`;
@@ -51,7 +51,7 @@ export interface FriendInvitationOfferV1 {
 /** The inviter's offer once redeemed: an ordinary friend offer whose grant is D2, with D1 kept as its root. */
 export type InvitedFriendOfferV1 = FriendOfferRecordV1 & { viaInvitation: { invitation: Hex; root: DelegationWireV1 } };
 
-export type InvitationDeps = Pick<FriendDeps, 'env' | 'enforcers' | 'vaultServerId' | 'readSubjectRecord' | 'writeSubjectRecord' | 'survey' | 'readRecords' | 'readContract' | 'agentTypeOf'> & {
+export type InvitationDeps = Pick<FriendDeps, 'env' | 'enforcers' | 'vaultServerId' | 'readSubjectRecord' | 'writeSubjectRecord' | 'survey' | 'readRecords' | 'readContract' | 'getCode' | 'agentTypeOf'> & {
   /** The harness SA signs a raw delegation digest (its custodian, the interactions-session key). */
   signAsHarness?: (digest: Hex) => Promise<Hex>;
 };
@@ -108,8 +108,8 @@ export async function storeInvitationOffer(
   if (!deps.writeSubjectRecord) return { ok: false, error: 'this agent cannot keep your invitation' };
   if (!/^0x[0-9a-fA-F]+$/.test(input.signature ?? '')) return { ok: false, error: 'the signature is missing' };
   if (deps.readContract) {
-    const ok = await deps.readContract({ address: inviter, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [prepared.digest, input.signature] }).catch(() => null);
-    if (ok !== ERC1271_MAGIC) return { ok: false, error: 'your signature did not verify against your account — nothing was kept' };
+    const ok = await verifySignatureClassified(signatureClientOf({ readContract: deps.readContract, ...(deps.getCode ? { getCode: deps.getCode } : {}) }), { signer: inviter, digest: prepared.digest, signature: input.signature });
+    if (!ok) return { ok: false, error: 'your signature did not verify against your account — nothing was kept' };
   }
   // Signing again (the invitation resent) keeps what already happened: a used invitation is never made usable again.
   const before = (await deps.readSubjectRecord?.(inviter.toLowerCase(), invitationRecordType(input.token)).catch(() => null)) as FriendInvitationOfferV1 | null;
@@ -167,8 +167,8 @@ export async function redeemInvitation(deps: InvitationDeps, inviter: Address, c
   let signature: Hex;
   try { signature = await deps.signAsHarness(childDigest); } catch (e) { return { redeemed: false, reason: `your friend's agent could not sign their half: ${e instanceof Error ? e.message : String(e)}` }; }
   if (deps.readContract) {
-    const ok = await deps.readContract({ address: harnessSa(deps), abi: ERC1271_ABI, functionName: 'isValidSignature', args: [childDigest, signature] }).catch(() => null);
-    if (ok !== ERC1271_MAGIC) return { redeemed: false, reason: 'your friend\'s agent signed their half, but the signature did not verify — nothing was written' };
+    const ok = await verifySignatureClassified(signatureClientOf({ readContract: deps.readContract, ...(deps.getCode ? { getCode: deps.getCode } : {}) }), { signer: harnessSa(deps), digest: childDigest, signature });
+    if (!ok) return { redeemed: false, reason: 'your friend\'s agent signed their half, but the signature did not verify — nothing was written' };
   }
   const offer: InvitedFriendOfferV1 = {
     type: 'ap.friend-offer.v1', offeredTo: me, friendType: rec.friendType, delegation: toWire({ ...child, signature }), grantDigest: childDigest,

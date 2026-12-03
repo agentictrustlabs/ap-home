@@ -20,7 +20,10 @@ function world(chainSays: boolean) {
   const DB = { prepare: () => ({ bind: (...a: unknown[]) => ({ run: async () => { puts.push(a); return { success: true, meta: { changes: 1 } }; }, first: async () => null, all: async () => ({ results: [] }) }) }) };
   vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
     const req = JSON.parse(init?.body ?? '{}');
-    const one = (r: { id: number; method: string; params?: Array<{ to?: string }> }) => {
+    const one = (r: { id: number; method: string; params?: Array<{ to?: string; data?: string }> }) => {
+      // aims-w2 H4: the owner is a contract (code read first); ITS isValidSignature answers the magic value (or not).
+      if (r.method === 'eth_getCode') return { jsonrpc: '2.0', id: r.id, result: '0x6001' };
+      if (r.params?.[0]?.data?.startsWith('0x1626ba7e')) return { jsonrpc: '2.0', id: r.id, result: (chainSays ? '0x1626ba7e' : '0xffffffff') + '00'.repeat(28) };
       if (r.params?.[0]?.to?.toLowerCase() === CONTRACTS.delegationManager.toLowerCase()) return { jsonrpc: '2.0', id: r.id, result: '0x' + '0'.padStart(64, '0') };
       return { jsonrpc: '2.0', id: r.id, result: r.method === 'eth_chainId' ? `0x${CHAIN_ID.toString(16)}` : '0x' + (chainSays ? '1' : '0').padStart(64, '0') };
     };

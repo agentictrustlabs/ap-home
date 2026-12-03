@@ -17,7 +17,6 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { validateHomeManifest, type HomeManifestV1 } from '@agenticprimitives/home';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
@@ -25,6 +24,8 @@ import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { nameLabel } from '../../src/lib/domain';
 import { homeManifestDigest, homeCaip10 } from '../../src/home/manifest';
 import { appendControlEvent } from './control-events';
+import { createPublicClient, http } from 'viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 const KEY = (label: string): string => `home-manifest:${label.toLowerCase()}`;
 
@@ -101,15 +102,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   //    trust a client-supplied digest; the signature can't cover itself).
   const { proof, ...draft } = manifest;
   const digest = homeManifestDigest(draft);
-  const accounts = new AgentAccountClient({
-    rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
-    chainId: CHAIN_ID,
-    entryPoint: CONTRACTS.entryPoint,
-    factory: CONTRACTS.agentAccountFactory,
-  });
   let ok = false;
   try {
-    ok = await accounts.isValidSignature(person as Address, digest, proof.signature as Hex);
+    ok = await verifySignatureClassified(createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) }), { signer: person, digest, signature: proof.signature });
   } catch {
     ok = false;
   }

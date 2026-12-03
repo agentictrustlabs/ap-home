@@ -15,6 +15,7 @@
 // say so. Prints one line per step: `step | PASS|FAIL|SKIP|INFO | detail`. Exit 1 when any step FAILs.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(`--${k}`);
@@ -42,10 +43,8 @@ const ADDR = /^0x[0-9a-fA-F]{40}$/;
 /** ERC-1271 at `account` for (digest, signature): the check the DelegationManager makes of a mandate's delegator. */
 async function erc1271(account: string, digest: string, signature: string): Promise<boolean | null> {
   if (!RPC) return null;
-  const { encodeFunctionData } = await import('viem');
-  const data = encodeFunctionData({ abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bytes4' }] }], functionName: 'isValidSignature', args: [digest as `0x${string}`, signature as `0x${string}`] });
-  const r = await (await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: account, data }, 'latest'] }) })).json() as { result?: string };
-  return typeof r.result === 'string' && r.result.slice(0, 10).toLowerCase() === '0x1626ba7e';
+  const { createPublicClient, http } = await import('viem');
+  return verifySignatureClassified(createPublicClient({ transport: http(RPC) }), { signer: account, digest, signature });
 }
 /** Sign `digest` through the Home's persona-sign under `session`; then ask `account` on chain whether it is its signature. */
 async function mandateAs(step: string, session: string, account: string) {

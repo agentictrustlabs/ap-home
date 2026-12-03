@@ -31,13 +31,9 @@ function unverifiedAud(token: string): string | null {
   }
 }
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 // (importJwks / verifyAgentSession / getServer / resolveOrigin are also used by the
 //  spec-275 session-authorized POST branch below — same verifier as the GET.)
-
-const ERC1271_ABI = [
-  { type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bytes4' }] },
-] as const;
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -669,18 +665,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       : hashRelatedAgentWriteChallenge(fields, { now: () => Date.now() });
 
     const client = createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) });
-    let valid = false;
-    try {
-      const r = (await client.readContract({
-        address: person as Hex,
-        abi: ERC1271_ABI,
-        functionName: 'isValidSignature',
-        args: [challenge, sig],
-      })) as string;
-      valid = r === ERC1271_MAGIC;
-    } catch {
-      valid = false;
-    }
+    const valid = await verifySignatureClassified(client, { signer: person, digest: challenge, signature: sig }); // classified: a failed read answers false
     if (!valid) return jsonCors({ error: 'not authorized for person (ERC-1271 check failed)' }, request, 401);
     // Burn the nonce only AFTER a valid signature (so a bad-sig probe can't consume a victim's nonce).
     await env.AUTH_CODES.put(nonceKey, '1', { expirationTtl: 3700 });

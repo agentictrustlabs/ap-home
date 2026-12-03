@@ -23,7 +23,8 @@ beforeEach(() => {
   store.clear(); accepts = true;
   vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
     const req = JSON.parse(init?.body ?? '{}');
-    const one = (q: { id: number; method: string }) => ({ jsonrpc: '2.0', id: q.id, result: q.method === 'eth_chainId' ? '0x863c' : '0x' + (accepts ? '1' : '0').padStart(64, '0') });
+    // aims-w2 H4: a signer's class is read first (a contract), then ITS OWN isValidSignature answers (selector 0x1626ba7e).
+    const one = (q: { id: number; method: string; params?: Array<{ data?: string }> }) => ({ jsonrpc: '2.0', id: q.id, result: q.method === 'eth_chainId' ? '0x863c' : q.method === 'eth_getCode' ? '0x6001' : q.params?.[0]?.data?.startsWith('0x1626ba7e') ? (accepts ? '0x1626ba7e' : '0xffffffff') + '00'.repeat(28) : '0x' + (accepts ? '1' : '0').padStart(64, '0') });
     return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
   });
 });

@@ -11,7 +11,7 @@ const ALICE = '0x' + 'a'.repeat(40);    // the asker; holds the mandate; a stewa
 const STEWARD2 = '0x' + '5'.repeat(40); // a second steward of the organization
 const STRANGER = '0x' + '7'.repeat(40); // any key at all
 const ORG = '0x' + 'c'.repeat(40);
-const deps = { readContract: async () => true } as never; // every signature verifies: a refusal below is never crypto
+const deps = { getCode: async () => '0x6001', readContract: async ({ functionName }: { functionName: string }) => (functionName === 'isValidSignature' ? '0x1626ba7e' : true) } as never; // every signature verifies: a refusal below is never crypto
 const env = { UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '9'.repeat(40), DIGEST_BINDING_ENFORCER: '0x' + '8'.repeat(40) } as never;
 const holdsRole = async (role: string, approver: string, party: string) => role === 'steward' && party === ORG && (approver === ALICE || approver === STEWARD2);
 const noPolicy = async () => null;
