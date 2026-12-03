@@ -131,6 +131,10 @@ export const ACCEPTS_OTHER_DELEGATORS: ReadonlySet<string> = new Set([
   'org.apply', 'messaging.deliver', 'interactions.respond', 'interactions.deliverCredential', LIBRARY_GRANTED_READ,
 ]);
 
+/** The a2a gate's per-skill delegator policy (spec 448 §0, audit T3-8): `'any'` exactly for the named skills; every other
+ *  skill falls to the package default — this agent's own grants only. */
+export const acceptDelegatorFor = (skill: string): 'any' | undefined => (ACCEPTS_OTHER_DELEGATORS.has(skill) ? 'any' : undefined);
+
 /** Every handler not named in ACCEPTS_OTHER_DELEGATORS refuses a grant this agent did not sign, before it runs. */
 export function ownGrantByDefault(handlers: SkillHandler[], agentSA: string, accepts: ReadonlySet<string> = ACCEPTS_OTHER_DELEGATORS): SkillHandler[] {
   return handlers.map((h) => (accepts.has(h.skill) ? h : { ...h, handle: async (ctx) => ownGrantRefusal(ctx.principal, agentSA, h.skill) ?? h.handle(ctx) }));
@@ -798,7 +802,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // skills that act on the SENDER's own records (inbox delivery, a member's consult, a content request, a library
       // read the sender was granted…) take a grant any delegator signed, and say so by name. The same set gates each
       // handler again (`ownGrantByDefault`), so a skill missing from it refuses a stranger's grant twice over.
-      acceptDelegator: (skill) => (ACCEPTS_OTHER_DELEGATORS.has(skill) ? 'any' : undefined),
+      acceptDelegator: acceptDelegatorFor,
       taskStore: createDurableObjectTaskStore(this.state.storage),
       // spec 309 §7 / spec 316 §11a — the A2A messaging skills (messaging.deliver / interactions.respond /
       // interactions.deliverCredential): delivery rides standard `message/send`, authorized by the delegation
