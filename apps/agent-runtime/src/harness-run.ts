@@ -1429,18 +1429,19 @@ export function readSubjectReply(envelope: (AskReplyEnvelopeV1 & { subjectAnswer
 export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, presentedList: MandatePresentation[], intent: { goal: string; context?: Record<string, unknown> }, addressee: string, opts: { /** Spec 374 W2 — steps already parked at their subject: this turn CONTINUES that run, which is not a second ask. */ routedAt?: Record<string, { runRef: string }> } = {}): ReturnType<typeof reconcileByTool> {
   const enforcers = harnessEnforcers(env);
   const ledger = (subjectOf: (req: ReconcileRequest) => string | Promise<string>, kind: 'send' | 'write') => async (req: ReconcileRequest): Promise<ReconcileAnswer> => {
-    if (!deps.lookupOperation) return { status: 'absent' };
+    // A reader that cannot read says so (`unbound`), never `absent` (spec 448 rule 4): `absent` is evidence a retry may act on.
+    if (!deps.lookupOperation) return { status: 'unbound' };
     const subject = (await subjectOf(req)).toLowerCase();
-    if (!/^0x[0-9a-f]{40}$/.test(subject)) return { status: 'absent' };
+    if (!/^0x[0-9a-f]{40}$/.test(subject)) return { status: 'unbound' };
     const found = await deps.lookupOperation(subject, req.operationId); // throws ⇒ indeterminate (reconcileByTool)
     if (!found || found.kind !== kind) return { status: 'absent' };
     return { status: 'found', output: kind === 'send' ? { sent: true, messageId: found.ref, reconciled: true } : { kept: true, record: found.ref, reconciled: true }, observation: { outcome: 'confirmed', providerRef: found.ref, observedAt: found.at, evidence: [{ kind: 'read-back', ref: `the ${kind === 'send' ? "sender's" : "subject's"} object recorded this operation at ${found.at}` }] } };
   };
   const self = (): string => addressee;
   const payment = async (req: ReconcileRequest): Promise<ReconcileAnswer> => {
-    if (!enforcers.payment) return { status: 'absent' };
+    if (!enforcers.payment) return { status: 'unbound' };
     const wire = (presentedList.length > 1 ? selectByPayee({ capability: { id: 'treasury.payment.execute' }, args: req.args }, presentedList, enforcers.payment) : presentedList[0])?.wire as Delegation | undefined;
-    if (!wire) return { status: 'absent' };
+    if (!wire) return { status: 'unbound' };
     const digest = intentDigest(intent);
     const nonce = keccak256(toBytes(`${digest}:${req.step.idempotencyKey ?? req.stepRef}`));
     const dHash = hashDelegation(wire, Number(env.CHAIN_ID), env.DELEGATION_MANAGER as Address);
@@ -1450,7 +1451,8 @@ export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, present
   };
   const routed = async (req: ReconcileRequest): Promise<ReconcileAnswer> => {
     const subject = routedSubjectFor(req.tool as { subject?: string }, req.args, addressee as Address);
-    if (!subject || !deps.readSubjectRun) return { status: 'absent' };
+    // Not a routed step (or nothing to read it with): no reader is bound for this tool — `unbound`, never `absent`.
+    if (!subject || !deps.readSubjectRun) return { status: 'unbound' };
     if (opts.routedAt?.[req.stepRef]) return { status: 'absent' }; // a continuation of the receiver's parked run — one ask, resumed
     const run = await deps.readSubjectRun(subject, receiverRunRefFor(req.runRef, req.stepRef)); // throws ⇒ indeterminate
     if (run.state === 'running') return { status: 'indeterminate', reason: `${subject} is still running this step (${receiverRunRefFor(req.runRef, req.stepRef)}); asking again would be a second act` };

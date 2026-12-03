@@ -123,8 +123,11 @@ describe('harnessReconcilePort', () => {
     // A continuation of a run parked at the receiver is ONE ask resumed, never reconciled as a second.
     const cont = harnessReconcilePort({ readSubjectRun: async () => ({ state: 'running' }) } as never, env, [], intent, ME, { routedAt: { s0: { runRef: 'routed-run-1-s0' } } });
     expect((await cont.reconcile(routedReq())).status).toBe('absent');
-    // A step whose subject is this agent itself is not routed: the fallback has no opinion.
-    expect((await port.reconcile({ ...(routedReq() as object), args: { org: ME } } as never)).status).toBe('absent');
+    // A step whose subject is this agent itself is not routed: the fallback has no reader for it, and says so — `unbound`,
+    // never `absent`, which a retry of an idempotent tool would act on (spec 448 rule 4, pin bump; it answered `absent`).
+    expect((await port.reconcile({ ...(routedReq() as object), args: { org: ME } } as never)).status).toBe('unbound');
+    // …and a ledger reader with nothing to read with is unbound too.
+    expect((await harnessReconcilePort({} as never, env, [], intent, ME).reconcile({ ...(routedReq() as object), toolId: STANDING_INSTRUCTION_CAPABILITY, tool: { id: STANDING_INSTRUCTION_CAPABILITY, capability: { id: STANDING_INSTRUCTION_CAPABILITY } } } as never)).status).toBe('unbound');
   });
   it('a payment is found when the enforcer\'s nonce slot for (delegator, delegation hash, intent-derived nonce) is used', async () => {
     const seen: unknown[] = [];
