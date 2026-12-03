@@ -54,7 +54,7 @@ import { handleConsultRespond } from './consult-skill.js';
 import { parseSessionWrappedSignature, verifySessionWrappedSignature, wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
-import { MANDATE_USE_CLAIM_PATH, claimMandateUse } from './mandate-use-ledger.js';
+import { MANDATE_USE_CLAIM_PATH, MANDATE_USE_SLOT_PATHS, claimMandateUse, handleMandateSlotOp } from './mandate-use-ledger.js';
 import { SELF_HOST_WIRE_KEY } from './self-host-wire.js';
 import { memberConsultGrant, orgConsultWire, readConsultArtifact, readDelegatedTask, signAsOrg, submitConsult, submitDelegatedTask } from './consult-rail.js';
 import { recordRetention } from './run-export.js';
@@ -794,6 +794,11 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // The package refuses a message that does not; every sender here (a2a-deliver, outbound-delivery, consult-rail,
       // the canonical e2e) puts the receiving agent and chain in the signed envelope.
       scopeCovers: (i) => messagingScopeCovers(messagingScopeDepsFromEnv(this.env as never), { ...i, recipient: agentSA }),
+      // Spec 448 §0 (audit T3-8) — whose grant a task may run under. The package's default is THIS agent's own grants; the
+      // skills that act on the SENDER's own records (inbox delivery, a member's consult, a content request, a library
+      // read the sender was granted…) take a grant any delegator signed, and say so by name. The same set gates each
+      // handler again (`ownGrantByDefault`), so a skill missing from it refuses a stranger's grant twice over.
+      acceptDelegator: (skill) => (ACCEPTS_OTHER_DELEGATORS.has(skill) ? 'any' : undefined),
       taskStore: createDurableObjectTaskStore(this.state.storage),
       // spec 309 §7 / spec 316 §11a — the A2A messaging skills (messaging.deliver / interactions.respond /
       // interactions.deliverCredential): delivery rides standard `message/send`, authorized by the delegation
@@ -949,6 +954,13 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       const b = (await req.json().catch(() => null)) as { mandateRef?: string; stepNonce?: string; holder?: string } | null;
       if (!b || typeof b.mandateRef !== 'string' || typeof b.stepNonce !== 'string' || typeof b.holder !== 'string' || !b.holder) return Response.json({ ok: false, error: 'mandateRef, stepNonce and holder required' }, { status: 400 });
       return Response.json({ ok: true, first: await claimMandateUse(this.state.storage, { mandateRef: b.mandateRef, stepNonce: b.stepNonce, holder: b.holder }) });
+    }
+    // Spec 448 rule 4 — the SLOT of one signed step (begin / complete / release): performed at most once, no timer.
+    if (MANDATE_USE_SLOT_PATHS.has(url.pathname)) {
+      if (!isInternalCall(req, this.env)) return Response.json({ ok: false, error: 'internal op — not authorized' }, { status: 403 });
+      const out = await handleMandateSlotOp(this.state.storage, url.pathname, await req.json().catch(() => null));
+      if (!out) return Response.json({ ok: false, error: 'mandateRef, stepNonce, holder and attempt required (begin: at)' }, { status: 400 });
+      return Response.json({ ok: true, ...out });
     }
     if (url.pathname.startsWith('/internal/harness-run/')) {
       if (!isInternalCall(req, this.env)) return Response.json({ ok: false, error: 'internal op — not authorized' }, { status: 403 });
