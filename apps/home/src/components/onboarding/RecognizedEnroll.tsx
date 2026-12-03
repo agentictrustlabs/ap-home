@@ -24,7 +24,7 @@ import type { Address } from '@agenticprimitives/types';
 import { givePermission, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, authorizeContentSigningForOwner,
   authorizeServiceAgentWire, authorizeServicePeerSession, activateVaultIfNeeded, activateInboxDeliveryIfNeeded, activateInteractionsIfNeeded,
   isKmsVia, resolveVia, publishSocialConnectionKindIfNeeded, signHashFor, type Via, type Auth, homeBearerToken } from '../../home/onboarding';
-import {readyStudioBusiness} from '../../home/studio-business';
+import { submitOrganizationGrant } from '../../home/studio-business';
 import { ensurePlaybook } from '../../home/ensure-playbook';
 import { issueAskAsMeDelegation, issueOrganizationResourceAccessDelegation, issueSiteDelegation, issueWorkspaceMembershipAccessDelegation, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, type DelegationWire } from '../../lib/delegation';
 import { offerRelationshipCredential, relationshipOfferOf, resolveWorkspaceGovernor, type RelationshipOfferV1 } from '../../lib/workspace-governor';
@@ -807,12 +807,6 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         // A TEAM is usable from the first approval or it is not created — the same storage trio
         // workspace-create runs (a team's own roster lives in its own vault). Scoped to field-team
         // and to a FRESH deploy: associating an existing org changes nothing about its storage.
-        if (enroll.aud === 'wanderwell-studio' && enroll.orgBase && (!existingOrg || enroll.purpose === 'wanderwell-studio-recovery')) {
-          const org = created.org.orgAgent as Address;
-          setGrantProgress({step: 2,total: 2,label: 'Preparing the business vault…'});
-          const storage = await readyStudioBusiness(org, viaLower as Via, auth);
-          if (!storage.ok) return fail(storage.error);
-        }
         const freshTeamAgent =
           (enroll.purpose === 'field-team' || enroll.purpose === 'field-circle' || enroll.purpose === 'field-church') && !enroll.existingOrg && !orgSel?.existingOrg
             ? ((created.org as { orgAgent?: string }).orgAgent as Address | undefined)
@@ -828,7 +822,9 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         }
         const proved = await personGrantForOrgCreate(home, delegate, viaLower, auth, created, enroll.sessionKey);
         if (!proved.ok) return fail(proved.error);
-        code = await submitEnrollGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation);
+        code = await submitOrganizationGrant(enroll, existingOrg, created.org, viaLower, auth,
+          () => submitEnrollGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation),
+          label => setGrantProgress({ step: 2, total: 2, label }));
       } else {
         // SITE-LOGIN — spec 270 v4 W2: sign + carry the DEL-001 leaf for the relying app's session key.
         // spec 272/243 — x402-pay: a recognized member already has a home session `token` in hand, so

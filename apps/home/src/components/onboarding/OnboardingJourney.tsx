@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { createHomeKey, secureHome, openHome, givePermission, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, continueWithGoogle, continueWithYouVersion, activateVaultIfNeeded, isKmsVia, signHashFor, type Via } from '../../home/onboarding';
 import { clearStandingGrant } from '../../lib/grant-cache';
+import { submitOrganizationGrant } from '../../home/studio-business';
 import { readSsoCookie } from '../../lib/sso-cookie';
 import { EmailAuthCard } from '../portal/EmailAuthCard';
 import { PhoneAuthCard } from '../portal/PhoneAuthCard';
@@ -363,7 +364,8 @@ export function OnboardingJourney({
             'grant',
           );
         }
-        const created = await createOrganization(home, orgBase ?? '', delegate, via, kmsAuth, {
+        const orgAuth = api.enroll.aud === 'wanderwell-studio' && setupToken ? { token: setupToken } : kmsAuth;
+        const created = await createOrganization(home, orgBase ?? '', delegate, via, orgAuth, {
           purpose: api.enroll.purpose,
           requestedBy: api.enroll.aud,
           grantOrg: api.enroll.grantOrg,
@@ -378,9 +380,10 @@ export function OnboardingJourney({
         const listed = await withMissionRegistry({ enroll: api.enroll, relyingApp, org: created.org, steward: home.address, via, auth: kmsAuth, signHashFor: (v, s, a) => signHashFor(v as Via, s, a), onStep: (label) => setBusy(label) });
         if (!listed.ok) return fail(listed.error, 'grant');
         created.org = listed.org;
-        const proved = await personGrantForOrgCreate(home, delegate, via, kmsAuth, created, api.enroll.sessionKey);
+        const proved = await personGrantForOrgCreate(home, delegate, via, orgAuth, created, api.enroll.sessionKey);
         if (!proved.ok) return fail(proved.error, 'grant');
-        const orgCode = await api.submitGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation);
+        const orgCode = await submitOrganizationGrant(api.enroll, existingOrg, created.org, via, orgAuth,
+          () => api.submitGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation), setBusy);
         const orgTpl = whitelabel.delegationTemplates[api.enroll.template];
         recordConnectedApp(home.address, {
           clientId: api.enroll.aud,
