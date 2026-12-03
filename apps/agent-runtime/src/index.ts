@@ -156,7 +156,7 @@ import { discoveryFetchFor, structuredCallFor, type StructuredCallRecordV1 } fro
 import { VAULT_QUESTION_TOOL, vaultQuestionInvoker, type ReadableVault } from '@agenticprimitives/context';
 import { selectComposer, selectComposerRouted, withGatewayVariant, resolveProvider, availableModels, plannerPromptBudget, defaultProvider, widestPromptBudget, type RouteNeed, type RouteDecision } from './orchestration.js';
 import { homeSessionSeam, pickHomeOrigin } from './executor-invoke.js';
-import { runStoreFor, openRunOnThread, mergeTurn, type HarnessRunCheckpointV1, completedStepsOf, isExpired, AWAIT_WINDOW_MS, expiryFor, canceledRecord } from './harness-runs.js';
+import { runStoreFor, openRunOnThread, mergeTurn, type HarnessRunCheckpointV1, completedStepsOf, isExpired, AWAIT_WINDOW_MS, expiryFor, canceledRecord, executedOf } from './harness-runs.js';
 import { buildGenesisPlanes, type GenesisPlaneWires } from './genesis-planes.js';
 import { vaultServerId } from './vault-server-id.js';
 import { bindHarnessAttempt, HarnessApprovalWorkflow, type HarnessWorkflowParams } from './harness-workflow.js';
@@ -2669,7 +2669,7 @@ async function resumeFromCommitment(env: Env, input: { addressee: Address; debto
     await runStoreFor(env as never).save({
       ...hit, supplied: [...hit.supplied, { stepRef: hit.awaiting.stepRef, delivered }],
       ...(p ? { awaiting: { kind: p.kind as 'data' | 'signature' | 'confirmation', prompt: p.prompt, stepRef: p.stepRef, expiresAt: now + (AWAIT_WINDOW_MS[p.kind as 'data'] ?? AWAIT_WINDOW_MS.data) } } : { awaiting: undefined }),
-      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), input.addressee, hit.runRef, result as never); return { plan: kept.result.plan, completed: completedStepsOf(kept.result as never) }; })(),
+      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), input.addressee, hit.runRef, result as never); return executedOf(kept.result as never, result as never); })(),
       expiresAt: now + AWAIT_WINDOW_MS.data, updatedAt: now,
     } as never);
   } else {
@@ -2812,7 +2812,7 @@ export async function runUnattendedAsk(env: Env, row: TriggerScheduleV1, runRef:
         // An act the run reached waits on a STEWARD'S MANDATE — said so, where the stewards read it (spec 375
         // W2: a drafted reply parked as "waiting on ?"). The window is the trigger's, not a signature's 30 min.
         : { awaiting: { kind: 'signature', prompt: `${CAPABILITY_WORDS[reply.capability ?? ''] ?? reply.capability ?? 'this act'} — needs a steward's mandate`, stepRef: reply.stepRef ?? 's0', expiresAt: now + (row.everyMs ?? AWAIT_WINDOW_MS.data) } }),
-      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), agent, runRef, result as never); return { plan: kept.result.plan, completed: completedStepsOf(kept.result as never) }; })(),
+      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), agent, runRef, result as never); return executedOf(kept.result as never, result as never); })(),
       // A parked schedule run waits until the trigger would fire again — then a fresh one replaces it. A
       // run fired by an event, a webhook or a message waits the ordinary window (spec 375).
       expiresAt: now + (row.everyMs ?? AWAIT_WINDOW_MS.data),
@@ -5786,7 +5786,7 @@ app.post('/harness/ask', async (c) => {
           ...(reply.kind === 'authority_required' ? { awaiting: { kind: 'authority' as const, prompt: `${CAPABILITY_WORDS[reply.capability] ?? reply.capability} — needs your mandate`, stepRef: reply.stepRef, expiresAt: now + AWAIT_WINDOW_MS.authority } } : {}),
           // WHAT RAN (spec 370 P1): the admitted plan and the completed steps with their receipts, so the
           // next turn replays them instead of planning and executing the whole ask again.
-          executed: { plan: recordForm!.result.plan, completed: completedStepsOf(recordForm!.result) },
+          executed: executedOf(recordForm!.result as never, result as never),
           expiresAt: expiryFor(reply.kind === 'prompt' ? { kind: reply.prompt.kind, prompt: reply.prompt.prompt, stepRef: reply.prompt.stepRef } : reply.kind === 'waiting' ? { kind: 'commitment', prompt: reply.text, stepRef: reply.stepRef } : reply.kind === 'authority_required' ? { kind: 'authority', prompt: '', stepRef: reply.stepRef } : undefined, now),
           createdAt: stored?.createdAt ?? now, updatedAt: now,
         });
