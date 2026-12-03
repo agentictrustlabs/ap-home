@@ -75,7 +75,7 @@ export function classifyCustodyEpochFailure(e: unknown): 'no-epoch' | 'unavailab
   if (!reverted || !e.walk((x) => x instanceof ExecutionRevertedError)) return 'unavailable';
   // viem's ExecutionRevertedError also matches a node's "gas required exceeds allowance" (JSON-RPC -32000 / -32603): that is
   // the node failing to run the call, not the contract answering. Never a proof of "no epoch" (review follow-up 2).
-  if (e.walk((x) => /gas required exceeds allowance/i.test(`${(x as { details?: string }).details ?? ''} ${x.message}`))) return 'unavailable';
+  if (e.walk((x) => /gas required exceeds allowance/i.test(`${(x as { details?: string }).details ?? ""} ${(x as Error).message}`))) return 'unavailable';
   const raw = (reverted as { raw?: Hex }).raw;
   const empty = reverted.data === undefined && reverted.signature === undefined && (raw === undefined || raw === '0x');
   return empty ? 'no-epoch' : 'unavailable';
