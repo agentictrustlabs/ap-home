@@ -395,6 +395,7 @@ HARNESS_AGENT_SA = "0x4d4E08989f779226A7cBdE5afc5E6Fc0b43E2069"
 SESSION_PROVENANCE_CUTOVER = "1796243167"
 ESTATE_STAGE = "development"
 DEMO_APPROVAL_STEWARD = "0x83b2f1c9a5e8ba2507ac22eda30694d12620672b"
+LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
 
 [env.faithnet.durable_objects]
 bindings = [
@@ -836,6 +837,7 @@ ESTATE_ID = "impact-agent"
 SESSION_PROVENANCE_CUTOVER = "1796240633"
 ESTATE_STAGE = "development"
 DEMO_APPROVAL_STEWARD = "0x6c13cb3ce042c4b8390c896e0de9b3803d3174de"
+LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
 
 [env.impact-agent.durable_objects]
 bindings = [

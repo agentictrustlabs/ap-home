@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import {
   FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
   deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
-  deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, VAULT_DECLARED_SETTINGS,
+  deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, deriveVaultStage, VAULT_DECLARED_SETTINGS,
 } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
@@ -128,6 +128,9 @@ for (const d of decls) {
   for (const k of VAULT_DECLARED_SETTINGS) {
     if ((vault[k] ?? undefined) !== wantVault[k]) add(d.id, 'vault-settings', k, `declared ${wantVault[k] ?? '<absent>'} · vault has ${vault[k] ?? '<absent>'} (${VAULT_TOML})`);
   }
+  // w2 defect 1 — the vault reads its own stage (a pre-reset account is served only by a development vault).
+  const wantStage = deriveVaultStage(d).ESTATE_STAGE;
+  if (vault.ESTATE_STAGE !== wantStage) add(d.id, 'vault-settings', 'ESTATE_STAGE', `declared ${wantStage} · vault has ${vault.ESTATE_STAGE ?? '<absent>'} (${VAULT_TOML})`);
 
   // posture — identical on every estate, and each one a security claim
   for (const [k, { value, why }] of Object.entries(POSTURE)) {

@@ -70,6 +70,9 @@ export function makeEnv(): Env {
     // What the estate is FOR and its demo steward (aims-w2 review B1): written by the builder from the declaration, read
     // only server-side by /connect/demo-steward-approve. Untrimmed like the two above: a hand edit reads as off.
     ESTATE_STAGE: process.env.ESTATE_STAGE,
+    // The estate's pre-reset allowance (w2 defect 1), written by the builder from `vaultSettings` on a development estate
+    // only: the delegation checks serve an account with no custody epoch only when this AND the stage say so. Untrimmed.
+    LEGACY_VAULT_KEY_BINDINGS: process.env.LEGACY_VAULT_KEY_BINDINGS,
     DEMO_APPROVAL_STEWARD: t(process.env.DEMO_APPROVAL_STEWARD),
     DEMO_PERSONA_KEYS_STEWARD: t(process.env.DEMO_PERSONA_KEYS_STEWARD),
     DEMO_PERSONA_KEYS: t(process.env.DEMO_PERSONA_KEYS),

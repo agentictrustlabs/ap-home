@@ -88,6 +88,20 @@ export const deriveVaultVars = (d: EstateDeclaration): Partial<Record<VaultDecla
   return vars;
 };
 
+/** The vault's own STAGE (w2 defect 1): the vault serves an account with no custody epoch only when it is itself a
+ *  `development` vault AND its estate declares the pre-reset allowance (`@ap-home/shared/epochless-accounts`) — the same
+ *  defence in depth the runtime's stage gives its demo steward (review F5). Always derived; `undeclared` is never
+ *  `development`. */
+export const deriveVaultStage = (d: EstateDeclaration): { ESTATE_STAGE: string } => ({ ESTATE_STAGE: d.stage ?? 'undeclared' });
+
+/** The pre-reset allowance, as every OTHER reader of the chain receives it (w2 defect 1). The runtime's and the Home's
+ *  authority reads key verdicts by the account's custody epoch exactly as the vault does, so the one declaration that
+ *  lets the vault serve a pre-reset account (`vaultSettings.LEGACY_VAULT_KEY_BINDINGS`) is derived into them too — for a
+ *  DEVELOPMENT estate that declares it, and for nobody else. */
+export const derivePreResetAllowance = (d: EstateDeclaration): { LEGACY_VAULT_KEY_BINDINGS?: string } =>
+  d.stage === 'development' && d.vaultSettings?.LEGACY_VAULT_KEY_BINDINGS === LEGACY_VAULT_KEY_ALLOW
+    ? { LEGACY_VAULT_KEY_BINDINGS: LEGACY_VAULT_KEY_ALLOW } : {};
+
 /** `SESSION_PROVENANCE_CUTOVER` — unix seconds. A Home session with no provenance claim issued before it is refused by the
  *  runtime (`predatesProvenance`, apps/agent-runtime/src/custody-oidc.ts). A value the runtime cannot parse refuses EVERY
  *  such session — every real person signed out — so the declaration takes only whole unix seconds. */
@@ -165,11 +179,13 @@ export const deriveHomeVars = (d: EstateDeclaration): Record<DemoSetting, 'true'
 /** The Home's estate facts the declaration decides (aims-w2 review B1): the STAGE, always, and — on a development estate
  *  that declares one — the DEMO STEWARD. Read only server-side by /connect/demo-steward-approve, which signs nothing
  *  unless the stage is exactly `development`. A production estate's Home never receives a steward. */
-export const deriveHomeEstateVars = (d: EstateDeclaration): { ESTATE_STAGE: string; DEMO_APPROVAL_STEWARD?: string } => {
+export const deriveHomeEstateVars = (d: EstateDeclaration): { ESTATE_STAGE: string; DEMO_APPROVAL_STEWARD?: string; LEGACY_VAULT_KEY_BINDINGS?: string } => {
   const steward = d.runtimeSettings?.DEMO_APPROVAL_STEWARD;
   return {
     ESTATE_STAGE: d.stage ?? 'undeclared',
     ...(d.stage === 'development' && typeof steward === 'string' && /^0x[0-9a-fA-F]{40}$/.test(steward) ? { DEMO_APPROVAL_STEWARD: steward.toLowerCase() } : {}),
+    // w2 defect 1 — the Home's delegation checks read the delegator's custody epoch too (server/_lib/verify-delegation.ts).
+    ...derivePreResetAllowance(d),
   };
 };
 
@@ -286,6 +302,9 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
     if (k === 'DEMO_APPROVAL_STEWARD' && d.stage !== 'development') continue;
     vars[k] = v;
   }
+  // w2 defect 1 — the runtime's act and private reads serve an account with no custody epoch only under the same
+  // declaration as the vault (a development estate that allows pre-reset accounts); never derived for production.
+  Object.assign(vars, derivePreResetAllowance(d));
   return vars;
 };
 

@@ -164,3 +164,30 @@ test('review F2 — the builder provisions the demo steward itself, and the gran
   assert.equal(demoStewardGrantDays(undefined), 30);
   assert.throws(() => demoStewardGrantDays('3650'));
 });
+
+test('w2 defect 1 — the pre-reset allowance reaches the runtime and the Home from the SAME declaration, and only on development', async () => {
+  const { derivePreResetAllowance, deriveVaultStage, deriveHomeEstateVars } = await import('./estate-shape.mts');
+  const dev = { ...base, stage: 'development' as const, vaultSettings: legacyAllowed };
+  assert.deepEqual(derivePreResetAllowance(dev), { LEGACY_VAULT_KEY_BINDINGS: 'allow-until-rebind' });
+  assert.equal(deriveVars(dev).LEGACY_VAULT_KEY_BINDINGS, 'allow-until-rebind');
+  assert.equal(deriveHomeEstateVars(dev).LEGACY_VAULT_KEY_BINDINGS, 'allow-until-rebind');
+  // NEGATIVE TWINS: production (which the vault-settings check already fails) never receives it; undeclared is nothing;
+  // an undeclared stage is not development; a stray word is not the allowance.
+  for (const d of [
+    { ...dev, stage: 'production' as const },
+    { ...base, stage: 'development' as const },
+    { ...base, vaultSettings: legacyAllowed },
+    { ...dev, vaultSettings: { ...legacyAllowed, LEGACY_VAULT_KEY_BINDINGS: 'true' } },
+  ]) {
+    assert.deepEqual(derivePreResetAllowance(d), {}, JSON.stringify(d.stage));
+    assert.equal(deriveVars(d).LEGACY_VAULT_KEY_BINDINGS, undefined);
+    assert.equal(deriveHomeEstateVars(d).LEGACY_VAULT_KEY_BINDINGS, undefined);
+  }
+  assert.deepEqual(deriveVaultStage({ ...base, stage: 'production' }), { ESTATE_STAGE: 'production' });
+  assert.deepEqual(deriveVaultStage(base), { ESTATE_STAGE: 'undeclared' });
+  // and what is declared is what deploys: the vault states its stage, the runtime carries the allowance where declared
+  for (const d of readDeclarations()) {
+    assert.equal(wranglerVars('apps/vault/wrangler.toml', d.id).ESTATE_STAGE, deriveVaultStage(d).ESTATE_STAGE, d.id);
+    assert.equal(wranglerVars('apps/agent-runtime/wrangler.toml', d.id).LEGACY_VAULT_KEY_BINDINGS, derivePreResetAllowance(d).LEGACY_VAULT_KEY_BINDINGS, d.id);
+  }
+});
