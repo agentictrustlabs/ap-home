@@ -468,6 +468,14 @@ const faithImpact: WhiteLabelConfig = {
     },
     // Family Field: founder creates a household; invitees join an existing household. Neither client
     // receives Ask, payment, or operational authority through the shared login-only delegate.
+    {
+      client_id: 'wanderwell-studio', name: 'Wanderwell Studio',
+      redirect_uris: ['https://ap-family.faithnet.io/', 'http://127.0.0.1:5189/', 'http://localhost:5189/'],
+      delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
+      allowed_scopes: ['openid', 'agent'], allowed_delegation_templates: ['site-login', 'org-create'],
+      home_api_bearer: ['session-token', 'related-orgs'], socialCustody: true,
+      setup_notice: 'Studio can read and save the private Wanderwell Studio profile for a business you steward. Creating a business agent requires your approval.',
+    },
     ...(['family-field', 'family-field-join'] as const).map(client_id => ({
       client_id,
       // The Home routes Family Field calls with its OWN id_token (packages/home-adapter: the API-token exchange, the family's
