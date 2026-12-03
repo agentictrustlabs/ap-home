@@ -19,13 +19,18 @@ import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtim
 import { buildMacProvider } from '@agenticprimitives/key-custody';
 import { migratedD1, d1Available } from './support/d1.js';
 
+// A confirmed read on the test's chain, now (spec 450: the observation cache serves only evidence of its own chain and
+// within its age; aims-w2 H1 routes the vault's signature read through that cache).
+const ev = () => ({ chainId: 34348, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: Date.now(), source: 'test-stub' });
 const stubReader = {
+  chainId: 34348,
   async verifySmartAgentSignature(i: { signer: Hex; digest: Hex; signature: Hex }) {
     const who = await recoverAddress({ hash: i.digest, signature: i.signature }).catch(() => '0x');
-    return { valid: who.toLowerCase() === i.signer.toLowerCase(), deployed: true, evidence: { chainId: 1, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: 0, source: 'test-stub' } };
+    return { valid: who.toLowerCase() === i.signer.toLowerCase(), deployed: true, evidence: ev() };
   },
-  async isDelegationRevoked() { return { revoked: false, evidence: { chainId: 1, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: 0, source: 'test-stub' } }; },
-  async isSessionDelegationAccepted() { return { accepted: true, evidence: { chainId: 1, blockNumber: 1n, blockHash: `0x${'1'.repeat(64)}`, observedAt: 0, source: 'test-stub' } }; },
+  async isDelegationRevoked() { return { revoked: false, evidence: ev() }; },
+  async isSessionDelegationAccepted() { return { accepted: true, evidence: ev() }; },
+  async readCustodyEpoch() { return { codeClass: 'contract', custodyEpoch: 1n, evidence: ev() }; },
 };
 vi.mock('@agenticprimitives/chain-state', async (orig) => ({ ...(await orig<object>()), createChainAuthorityReader: () => stubReader }));
 vi.mock('@agenticprimitives/chain-state-viem', async (orig) => ({ ...(await orig<object>()), createViemChainProvider: () => ({}) }));
