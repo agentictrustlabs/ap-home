@@ -1,6 +1,8 @@
 {
   "$comment": "Spec 392 — THE LIVE GATES LEDGER. Every wave's live verify script, with the authority twin it carries, run nightly against faithnet by scripts/live-gates.mts. No secrets: the demo personas sign in openly and sign through the Home's persona-sign. `required` gates fail the run; the rest report. `paced` gates make model calls on a metered plan and are spaced out.",
   "home": "https://www.faithnet.me",
+  "chainId": 34348,
+  "interactionsServiceSa": "0xAE7ABD2B536d4B7bC9A530CBB81470810492957C",
   "gates": [
     {
       "id": "verify-route",

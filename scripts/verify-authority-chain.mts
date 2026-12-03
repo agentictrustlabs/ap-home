@@ -19,8 +19,8 @@ if (process.env.CROSS === '1') await requireCrossHome('verify-authority-chain', 
 registerDefaultSubsetHandlers();
 
 const CHAIN = 34348;
-const DM = '0x710cb1bF08C234Df397e0910331e0A29710EF4F7' as Address;
-const ENFORCERS = { delegationManager: DM, timestamp: '0x73A7B878168b7DE48677617179A8bE894f0Dfe96', allowedTargets: '0x2156311097A936de1916a878bF53Bfd43c7b5715', allowedMethods: '0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41', value: '0x8759c1a6cEBF1D5069e9434EF46327Bf2ef69975', payment: '0x07fA0aE59FdE4B7ce8962d6fE7a1d648ec3DD5CE', digestBinding: '0xA3bb9BCC9b2F6F2419E1aBe5ED6Fd5399b9E68e1' } as const;
+const DM = '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490' as Address;
+const ENFORCERS = { delegationManager: DM, timestamp: '0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293', allowedTargets: '0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088', allowedMethods: '0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e', value: '0x147Bfc8736cC01566896442dac46499987C21E0d', payment: '0x17DD386Ecd2844494F96C8829685E4ffde0DF9fd', digestBinding: '0x67A707EeAf1bCF0d529ee66E648fD15Dee8bB69E' } as const;
 const SPECIALIST = skipUnless(fx.specialist, 'specialist service (the executor a step is handed to)');
 const RUNTIME = skipUnless(SPECIALIST.agent, 'specialist address') as Address;
 const PAYEE = fx.treasuries.payee;

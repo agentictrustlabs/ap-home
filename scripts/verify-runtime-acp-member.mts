@@ -27,7 +27,7 @@ const R = skipUnless(fx.acpRuntime, 'ACP runtime member (acpRuntime: its .svc an
 const CHAIN_NAME = process.env.CHAIN_NAME ?? 'faithchain';
 const C = ((await import(`@agenticprimitives/contracts/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
 const DM = C.delegationManager as Address;
-const ENF = { delegationManager: DM, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer } as const;
+const ENF = { delegationManager: DM, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer, payloadClasses: C.payloadClassesEnforcer } as const;
 const STUB = fileURLToPath(new URL('../packages/acp/bin/acp-stub-agent.mjs', import.meta.url));
 const MCP = { command: process.execPath, args: [fileURLToPath(new URL('../packages/runtime-member/bin/ap-runtime.mjs', import.meta.url)), 'mcp', '--member', R.member] };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
