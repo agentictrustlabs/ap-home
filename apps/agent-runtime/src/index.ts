@@ -330,6 +330,8 @@ export { InteractionsDO } from './interactions-do.js';
 export { HuddleRoomDO } from './huddle-room-do.js';
 export { PresenceDO } from './presence-do.js';
 export { ProviderMeterDO } from './provider-meter-do.js';
+export { AuditChainDO } from './audit-chain.js';
+import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON } from './audit-chain.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
@@ -377,6 +379,10 @@ export interface Env {
   /** Spec 388 W3 — the deployment's shared per-minute token meter (one object). Unbound ⇒ each isolate
    *  counts its own minute, which is W1's behaviour and is said so on the trace. */
   PROVIDER_METER?: DurableObjectNamespace;
+  /** aims-w2 H10 — the one writer of this runtime's audit chain (`audit-chain.ts`). */
+  AUDIT_CHAIN?: DurableObjectNamespace;
+  /** aims-w2 H10 — this estate's runtime audit archive (`<estate>-runtime-audit-archive`); absent ⇒ not pruned. */
+  AUDIT_ARCHIVE?: R2Bucket;
   /** Spec 415 A5 — the Lab's experiments: one object per plan id, a comparison run on this deployment one case per
    *  alarm (experiment-do.ts). Unbound ⇒ `/harness/experiments` answers 503 and comparisons run from the CLI only. */
   EXPERIMENTS?: DurableObjectNamespace;
@@ -1315,13 +1321,16 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
-app.get('/health', (c) =>
+app.get('/health', async (c) =>
   c.json({
     ok: true,
     service: 'demo-a2a',
     chainId: Number(c.env.CHAIN_ID),
     factory: c.env.AGENT_ACCOUNT_FACTORY,
     runtime: 'cloudflare-workers',
+    // aims-w2 H10 — the audit store: bound or not, its size as the last retention run read it (alarm at 70 % / 90 %
+    // of D1's 10 GB), and that run's outcome. No D1 read here; R2 at most once per 5 minutes per isolate.
+    auditStore: await runtimeAuditHealth(c.env).catch((e: unknown) => ({ error: `unreadable: ${String(e).slice(0, 120)}` })),
   }),
 );
 
@@ -7098,6 +7107,8 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     })(),
     getCode: (a) => pub.getCode(a),
     audit,
+    // aims-w2 H10 — the required, hash-chained store of authority events (OPS + AUDIT_CHAIN); null ⇒ acts refused.
+    decisionAudit: chainedAuditSinkFor(env),
     teamGenesis: teamGenesisDeps(env, audit),
     // Spec 427 — an organization's own object, asked and written IN-WORKER (the in-Worker marker; never a session RPC):
     // what it records of one member, and the role on that record under the organization's mandate.
@@ -12577,7 +12588,9 @@ export default {
   queue: (batch: MessageBatch<unknown>, env: Env) => consumeRuntimeWakes(batch, env),
   // Perf (2026-10-02) — keep the heavy read chain warm for the agents ops names in WARM_AGENTS. Cloudflare
   // only calls this on an env that declares a cron trigger; a no-op where WARM_AGENTS is empty.
-  scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(warmReadChain(env, ctx)),
+  // aims-w2 H10 — the hourly cron (RUNTIME_AUDIT_RETENTION_CRON) runs the audit retention; every other cron warms reads.
+  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(
+    controller.cron === RUNTIME_AUDIT_RETENTION_CRON ? runRuntimeAuditRetention(env).then(() => undefined) : warmReadChain(env, ctx)),
 };
 export { RuntimeContainer } from './runtime-container.js';
 export { HolderProverContainer } from './holder-prover-container.js';

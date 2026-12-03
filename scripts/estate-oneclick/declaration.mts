@@ -18,7 +18,7 @@
 // estate that later moves its Home to its own domain moves its residents' passkeys with it, which means each of
 // them enrolls again. The site says so before the button is pressed.
 
-import { DEVELOPMENT_HOME_SETTINGS, SESSION_DEPLOY_DAILY_CAP_DEFAULT, auditArchiveBucketFor } from '../estate-shape.mts';
+import { DEVELOPMENT_HOME_SETTINGS, SESSION_DEPLOY_DAILY_CAP_DEFAULT, auditArchiveBucketFor, runtimeAuditArchiveBucketFor } from '../estate-shape.mts';
 
 export const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
 
@@ -117,6 +117,8 @@ export function buildDeclaration(input: OneClickInputs) {
     },
     _auditArchive: 'The vault archives audit_events older than 30 days to this R2 bucket (created with a lock rule on prefix audit_events/ by the cloud-resources step), verifies by reading back, then prunes.',
     auditArchive: { bucket: auditArchiveBucketFor(id) },
+    _runtimeAuditArchive: 'The agent runtime\'s required, hash-chained audit store (OPS D1) is archived here: rows older than 30 days, verified by reading back and as one stretch of the chain, then pruned. Its own bucket (lock rule on audit_events/, created by the cloud-resources step).',
+    runtimeAuditArchive: { bucket: runtimeAuditArchiveBucketFor(id) },
     requestedBy: input.requestedBy,
     createdBy: input.createdBy ?? 'createestate.faithnet.town',
   };

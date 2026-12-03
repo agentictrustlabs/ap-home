@@ -21,7 +21,7 @@
 // Pure text in, text out. The `cloud-resources` step and the deploy run against what this writes.
 
 import { createHash } from 'node:crypto';
-import { POSTURE, isTownBaseline, readDeclarations, wranglerVars } from '../estate-shape.mts';
+import { POSTURE, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
 import { loadTown, type TownProfile } from './town.mts';
 
 export type App = 'runtime' | 'vault' | 'edge' | 'homeMcp';
@@ -210,6 +210,13 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
     if (suffix === '.containers') { dropped.push(`[${s.name}] — container (faithnet's choice; costs money, needs an image)`); continue; }
     // The RUNTIME's cron is faithnet's cache warmer (a choice); the VAULT's is housekeeping every estate needs — the
     // daily JTI-ledger prune (spec 445, 2026-11-11: faithnet's D1 filled its 10 GB cap without it). Keep the vault's.
+    // aims-w2 H10 — the RUNTIME keeps exactly one cron of the sibling's: its audit retention (every estate needs it, or its
+    // OPS D1 fills and every act is refused); faithnet's cache warmer is dropped.
+    if (suffix === '.triggers' && input.app === 'runtime') {
+      dropped.push(`[${s.name}] — faithnet's cache-warmer cron (the audit retention cron is kept)`);
+      out.push(header, `crons = ["${RUNTIME_AUDIT_RETENTION_CRON}"]`);
+      continue;
+    }
     if (suffix === '.triggers' && input.app !== 'vault') { dropped.push(`[${s.name}] — cron (faithnet's cache warmer)`); continue; }
 
     if (suffix === '.vars') { out.push(header, ...stampVars(body, input, dropped)); continue; }
@@ -240,7 +247,9 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
     if (suffix === '.r2_buckets') {
       // The sibling's audit archive is the SIBLING's evidence: every estate gets its own bucket (created, with its lock
       // rule, by the cloud-resources step), never a share of faithnet's.
-      lines = lines.map((l) => l.replace(/^(\s*bucket_name\s*=\s*)".*"/, `$1"${input.id}-vault-audit-archive"`));
+      // The runtime's archive is its own bucket (aims-w2 H10), never the vault's.
+      const bucket = input.app === 'runtime' ? runtimeAuditArchiveBucketFor(input.id) : auditArchiveBucketFor(input.id);
+      lines = lines.map((l) => l.replace(/^(\s*bucket_name\s*=\s*)".*"/, `$1"${bucket}"`));
     }
     if (suffix === '.kv_namespaces') {
       const binding = /binding\s*=\s*"([^"]+)"/.exec(body.join('\n'))?.[1] ?? 'KV';

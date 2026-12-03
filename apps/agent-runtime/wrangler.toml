@@ -26,6 +26,8 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  # aims-w2 H10 — the one writer of this runtime's audit chain (audit-chain.ts).
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   # Spec 415 A5 — the Lab's experiments, one object per plan id (experiment-do.ts).
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
 ]
@@ -83,6 +85,19 @@ new_sqlite_classes = ["HolderProverContainer"]
 tag = "v9"
 new_sqlite_classes = ["PresenceDO"]
 
+# aims-w2 H10 — the audit chain's single writer: one object per Worker (`audit-chain`), holding the chain head.
+[[migrations]]
+tag = "v10"
+new_sqlite_classes = ["AuditChainDO"]
+
+# aims-w2 H10 — LOCAL DEV ONLY: the default env's audit store (`wrangler dev` keeps it in .wrangler/state). Without it a
+# local runtime refuses every act ("no audit store bound"). Every estate env declares its own OPS below; this id is
+# never deployed (the default env is not a deployment).
+[[d1_databases]]
+binding = "OPS"
+database_name = "harness-ops-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+
 # ── FAITHNET (Azure faithchain 34348) — gcp-kms custody, Home on faithnet.me, backend on faithnet.io ──
 [env.faithnet]
 name = "demo-a2a-faithnet"
@@ -94,7 +109,8 @@ workers_dev = true
 # of paying the cold-start on the first load ("the first load takes a minute"). A no-op if WARM_AGENTS is
 # empty. Declared IN wrangler (in-band) so a deploy does not drop it.
 [env.faithnet.triggers]
-crons = ["*/2 * * * *"]
+# "17 * * * *" — aims-w2 H10: the runtime audit retention (dispatched on the cron string in `scheduled`).
+crons = ["*/2 * * * *", "17 * * * *"]
 
 [[env.faithnet.routes]]
 pattern = "a2a.faithnet.io"
@@ -405,6 +421,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   # Spec 415 A5 — the Lab's experiments, one object per plan id (experiment-do.ts).
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "demo-mcp-faithnet" },
@@ -443,6 +460,12 @@ instance_type = "standard-4"
 binding = "OPS"
 database_name = "harness-ops-faithnet"
 database_id = "dbdd6b71-f008-4a34-bb01-1cb195021993"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/faithnet.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.faithnet.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "faithnet-runtime-audit-archive"
 
 [[env.faithnet.queues.producers]]
 binding = "RUNTIME_WAKE"
@@ -847,6 +870,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "imb-vault" },
 ]
@@ -855,6 +879,15 @@ bindings = [
 binding = "OPS"
 database_name = "harness-ops-imb"
 database_id = "348f18a4-97a7-4d65-b9e9-66623e248c20"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/impact-agent.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.impact-agent.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "impact-agent-runtime-audit-archive"
+
+[env.impact-agent.triggers]
+crons = ["17 * * * *"]
 
 [[env.impact-agent.queues.producers]]
 binding = "RUNTIME_WAKE"
@@ -1012,6 +1045,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "test-one-vault" },
 ]
@@ -1020,6 +1054,15 @@ bindings = [
 binding = "OPS"
 database_name = "test-one-ops"
 database_id = "4199cdde-c6e2-4fd7-9dd6-b66917989717"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/test-one.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.test-one.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "test-one-runtime-audit-archive"
+
+[env.test-one.triggers]
+crons = ["17 * * * *"]
 
 [[env.test-one.queues.producers]]
 binding = "RUNTIME_WAKE"
@@ -1162,6 +1205,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "test-two-vault" },
 ]
@@ -1170,6 +1214,15 @@ bindings = [
 binding = "OPS"
 database_name = "test-two-ops"
 database_id = "3edb3d1a-a112-4993-aff8-e35264757f32"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/test-two.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.test-two.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "test-two-runtime-audit-archive"
+
+[env.test-two.triggers]
+crons = ["17 * * * *"]
 
 [[env.test-two.queues.producers]]
 binding = "RUNTIME_WAKE"
@@ -1312,6 +1365,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "test-three-vault" },
 ]
@@ -1320,6 +1374,15 @@ bindings = [
 binding = "OPS"
 database_name = "test-three-ops"
 database_id = "6ee0da77-60bb-4742-9e06-9eec17d7eefa"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/test-three.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.test-three.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "test-three-runtime-audit-archive"
+
+[env.test-three.triggers]
+crons = ["17 * * * *"]
 
 [[env.test-three.queues.producers]]
 binding = "RUNTIME_WAKE"
@@ -1461,6 +1524,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "isl-1-vault" },
 ]
@@ -1469,6 +1533,15 @@ bindings = [
 binding = "OPS"
 database_name = "isl-1-ops"
 database_id = "0c2c4fe6-6070-4958-aa54-599ce875ebd4"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/isl-1.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.isl-1.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "isl-1-runtime-audit-archive"
+
+[env.isl-1.triggers]
+crons = ["17 * * * *"]
 
 [[env.isl-1.queues.producers]]
 binding = "RUNTIME_WAKE"
@@ -1612,6 +1685,7 @@ bindings = [
   { name = "HUDDLES", class_name = "HuddleRoomDO" },
   { name = "PRESENCE", class_name = "PresenceDO" },
   { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "coach-assist-vault" },
 ]
@@ -1620,6 +1694,15 @@ bindings = [
 binding = "OPS"
 database_name = "coach-assist-ops"
 database_id = "a6b7498f-92c0-4a70-ada4-60a4c0588dea"
+
+# aims-w2 H10 — the runtime's audit archive (its own bucket; estates/coach-assist.estate.json `runtimeAuditArchive`). Retention
+# runs hourly at :17 (audit-chain.ts); create the bucket and its lock rule BEFORE the first deploy (docs: H10 report).
+[[env.coach-assist.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "coach-assist-runtime-audit-archive"
+
+[env.coach-assist.triggers]
+crons = ["17 * * * *"]
 
 [[env.coach-assist.queues.producers]]
 binding = "RUNTIME_WAKE"

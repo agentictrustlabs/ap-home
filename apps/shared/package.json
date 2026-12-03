@@ -21,6 +21,10 @@
       "types": "./src/authority-observations.ts",
       "import": "./src/authority-observations.ts"
     },
+    "./audit-retention": {
+      "types": "./src/audit-retention.ts",
+      "import": "./src/audit-retention.ts"
+    },
     "./epochless-accounts": {
       "types": "./src/epochless-accounts.ts",
       "import": "./src/epochless-accounts.ts"
@@ -28,6 +32,10 @@
     "./fixtures/recorded-rpc": {
       "types": "./fixtures/recorded-rpc.ts",
       "import": "./fixtures/recorded-rpc.ts"
+    },
+    "./fixtures/fake-r2": {
+      "types": "./fixtures/fake-r2.ts",
+      "import": "./fixtures/fake-r2.ts"
     }
   },
   "scripts": {

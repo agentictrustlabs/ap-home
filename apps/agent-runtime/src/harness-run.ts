@@ -112,7 +112,7 @@ import { universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-v
 import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
 import { failClosedActReads, isConfirmedEvidence, observedDelegationChecks } from '@ap-home/shared/authority-observations';
 import { RELATIONSHIP_TYPE, ROLE, ROLE_IRI } from '@agenticprimitives/agent-relationships';
-import type { AuditSink } from '@agenticprimitives/audit';
+import type { AuditSink, RequiredAuditSink } from '@agenticprimitives/audit';
 import { enforcersFromEnv } from './org-wire.js';
 import { wireToDelegation, type DelegationWireV1 } from '@agenticprimitives/a2a';
 import { withGatewayVariant, routeProvider, routePolicy, meterFor, selectPlanner, selectComposer, defaultProvider, plannerPromptBudget, type LlmProvider, type RoutePolicy, type RouteDecision, type RouteNeed , RULE_BASED_PLANNER } from './orchestration.js';
@@ -148,6 +148,7 @@ import { decodePaymentTerms, type MandateUseLedger } from '@agenticprimitives/de
 import { ladderObligations } from '@agenticprimitives/harness';
 type StepRiskClass = ResolvedStep['risk'];
 import { STANDING_APPROVAL_TYPE, asStandingApproval, standingApprovalDigest, runRefLedger, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@agenticprimitives/harness';
+import { harnessAuditGate, type AuditUnrecordedV1 } from './harness-audit.js';
 import { approvalDigest, bindingWithAnchor, type PrincipalFactsPort, type RunRefLedger } from '@agenticprimitives/orchestration';
 /** Where a signed standing approval is kept: her own vault, keyed by the wire it approves (spec 397 §11). A record kept
  *  before H12 (keccak over JSON, no chain id) is not one (`asStandingApproval` refuses it): she is asked to sign again. */
@@ -1236,6 +1237,9 @@ export interface HarnessDeps {
   /** Build, sign (with the service SA's custodian) and submit a sponsored userOp from `sender`. */
   executeAsServiceSa: (sender: Address, callData: Hex) => Promise<{ txHash: Hex }>;
   audit: AuditSink;
+  /** aims-w2 H10 — the REQUIRED, hash-chained store of this runtime's authority events (`audit-chain.ts`). Absent ⇒ no
+   *  store is bound: every act is refused in words (`harness-audit.ts`), and an Ask that only talks still answers. */
+  decisionAudit?: RequiredAuditSink | null;
   /** The team-genesis substrate; absent ⇒ `organization.team.create` fails as unconfigured (never silently). */
   teamGenesis?: TeamGenesisDeps;
   /** Resolve an agent NAME to its address, on chain. Injected so a capability can take "alice2.treasury"
@@ -5495,17 +5499,19 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const next: NextActV1 | undefined = nextRaw && typeof nextRaw.capability === 'string' && nextRaw.args && typeof nextRaw.args === 'object' && typeof nextRaw.words === 'string'
         ? { capability: nextRaw.capability, args: nextRaw.args as Record<string, unknown>, words: nextRaw.words, why: typeof nextRaw.why === 'string' ? nextRaw.why : '' }
         : undefined;
+      // aims-w2 H10 — an act that ran whose record could not be written: said in the reply, never shown as plain "done".
+      const auditUnrecorded = (r as { auditUnrecorded?: AuditUnrecordedV1 }).auditUnrecorded;
       const fulfillment = actedCap ? {
         capability: actedCap, established,
         ...(res.txHash ? { evidence: `tx ${res.txHash}` } : actedReceipt?.outputDigest ? { evidence: `receipt ${actedReceipt.stepRef}` } : {}),
         words: (established === 'submission'
           ? `${CAPABILITY_WORDS[actedCap] ?? actedCap}: submitted and recorded — the outcome is not established until the other party acts`
-          : `${CAPABILITY_WORDS[actedCap] ?? actedCap}: done${res.txHash ? ', on chain' : ''}`) + mail,
+          : `${CAPABILITY_WORDS[actedCap] ?? actedCap}: done${res.txHash ? ', on chain' : ''}`) + mail + (auditUnrecorded ? ` — ${auditUnrecorded.words}` : ''),
       } : undefined;
       // Spec 412 W5 — a SUPPLIED multi-step act (an app's one run: save · release · save · release) needs every step's
       // outcome, not the last one's: `results[]` rides on a done reply exactly as it rides on an answer for a supplied plan.
       const stepResults = input.suppliedPlan ? r.steps.filter((o) => o.ok && o.result && typeof o.result === 'object').map((o) => ({ toolId: o.step.toolId, result: o.result })) : [];
-      return withProv({ kind: 'done', runRef: r.runRef, result: r.result ?? null, receipts: r.receipts, ...(stepResults.length ? { results: stepResults } : {}), ...(fulfillment ? { fulfillment } : {}), ...(next ? { next } : {}), ...(routedStepsOf(r.steps).length ? { routed: routedStepsOf(r.steps) } : {}), ...(effects.length ? { effects } : {}), ...(decided.length ? { decisions: decided } : {}), ...(ix ? { interaction: { ...(ix.result ? { result: ix.result } : {}), ...(ix.navigationTarget ? { navigationTarget: ix.navigationTarget } : {}) } } : {}) });
+      return withProv({ kind: 'done', runRef: r.runRef, result: r.result ?? null, receipts: r.receipts, ...(auditUnrecorded ? { auditUnrecorded } : {}), ...(stepResults.length ? { results: stepResults } : {}), ...(fulfillment ? { fulfillment } : {}), ...(next ? { next } : {}), ...(routedStepsOf(r.steps).length ? { routed: routedStepsOf(r.steps) } : {}), ...(effects.length ? { effects } : {}), ...(decided.length ? { decisions: decided } : {}), ...(ix ? { interaction: { ...(ix.result ? { result: ix.result } : {}), ...(ix.navigationTarget ? { navigationTarget: ix.navigationTarget } : {}) } } : {}) });
     }
     const raw = typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? null);
     const evidence = askEvidence(r.steps);
@@ -6113,12 +6119,18 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     },
     now,
   });
-  const verifier = {
+  // aims-w2 H10 — the REQUIRED audit of this run's authority (`harness-audit.ts`): every mandate decision, approval
+  // verdict and act is recorded in the chained store before it counts; a record that cannot be written denies.
+  const auditGate = harnessAuditGate({
+    sink: deps.decisionAudit ?? null, actor: (env.HARNESS_AGENT_SA ?? '').toLowerCase(),
+    ...(input.runRef ? { runRef: input.runRef } : {}), via: input.via ? `${input.via.client}:${input.via.template}` : null,
+  });
+  const verifier = auditGate.verifier({
     async verify(req) {
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
-  } satisfies MandateVerifier;
+  } satisfies MandateVerifier);
   const policy = riskLadderPolicy({ discharge: STEP_APPROVAL_DISCHARGE });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
@@ -6129,17 +6141,9 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
       ...(deps.readSubjectRecord ? { readStandingApproval: (who: string, wireRef: string) => deps.readSubjectRecord!(who, standingApprovalRecordType(wireRef)) } : {}),
       ...(deps.writeSubjectRecord ? { keepStandingApproval: async (rec: StandingApprovalV1) => { const w = await deps.writeSubjectRecord!(rec.approver, standingApprovalRecordType(rec.wireRef), rec); if (!w.ok) throw new Error(w.error ?? 'not written'); } } : {}),
     });
-  const receiptSink: ReceiptSink = {
-    async record(r: StepReceipt) {
-      await deps.audit.write({
-        id: crypto.randomUUID(), timestamp: new Date().toISOString(),
-        action: `harness.step.${r.status}`, outcome: r.status === 'executed' || r.status === 'compensated' ? 'success' : r.status === 'denied' || r.status === 'failed' ? 'failure' : 'success',
-        actor: { type: 'agent', id: (env.HARNESS_AGENT_SA ?? '').toLowerCase() },
-        subject: { type: 'harness-step', id: `${r.runRef}:${r.stepRef}` },
-        metadata: { toolId: r.toolId, risk: r.risk, capability: r.capability ?? null, mandateRef: r.authority?.presentedRef ?? null, via: input.via ?? null, decision: r.authority?.decision.decision ?? null, approvalRecords: r.approvalRecords ?? null, idempotencyKey: r.idempotencyKey ?? null, pendingInput: r.pendingInput ?? null, error: r.error ?? null },
-      } as never);
-    },
-  };
+  // Every receipt to the console sink as before (best effort); an act's receipt also to the required chained store.
+  const receiptSink: ReceiptSink = auditGate.receiptSink(deps.audit);
+
   // AUTHORITY ALREADY IN HAND. A turn that presents a mandate is the turn AFTER a person granted one for
   // this ask — and re-planning from scratch let it drift to a different tool, so the grant bought nothing
   // and the person was told "I can't help with that" one step after being told it needed their signature.
@@ -7103,7 +7107,8 @@ step is then handed to that agent under authority the person grants; leave it ou
   // conversational ask never sets rowsOnly and still meets admission's refusal in words.
   const unoffered = !!(input.plan && input.rowsOnly && !input.resume && input.plan.steps.length
     && input.plan.steps.every((st) => !tools.some((t) => t.id === st.toolId)));
-  const result: RunResult = unoffered ? {
+  const auditedInvoke = (f: ToolInvoker): ToolInvoker => input.replayOf ? f : auditGate.invoke(f, (id) => tools.find((t) => t.id === id));
+  const rawResult: RunResult = unoffered ? {
     outcome: 'completed', runRef: input.runRef ?? 'run', receipts: [], plan: { steps: input.plan!.steps.map((st) => ({ toolId: st.toolId, args: st.args ?? {}, ...(st.id ? { id: st.id } : {}) })) },
     steps: input.plan!.steps.map((st, i) => ({ step: { toolId: st.toolId, args: st.args ?? {} }, ok: true, stepRef: st.id ?? `s${i}`, result: { connected: false, offered: false, refused: `this agent does not offer ${st.toolId}` } })),
     result: { connected: false, offered: false },
@@ -7123,7 +7128,9 @@ step is then handed to that agent under authority the person grants; leave it ou
     // words). The local invoker never reads another principal's records for a routed step.
     // Spec 374 §1 — a step routed to another agent is JUDGED there: no mandate is asked of the asker here.
     authorityJudgedElsewhere: (rs) => routedSubjectFor(rs.tool, rs.args, input.addressee),
-    invoke: async (toolId, args, ctx) => {
+    // aims-w2 H10 — every act is recorded before its effect; not recorded ⇒ NotPerformed, nothing invoked. A replay
+    // invokes nothing (the record answers), so it is not gated.
+    invoke: auditedInvoke(async (toolId, args, ctx) => {
       if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new NotPerformed('This read collaboration does not authorize this invocation or handoff.');
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
@@ -7383,7 +7390,7 @@ step is then handed to that agent under authority the person grants; leave it ou
         };
       }
       return observeResult(toolId, { ...r, via: answer.via, note: `${String(r.note ?? '')} Answered by ${who}'s own agent — say so in one clause.`.trim() });
-    },
+    }),
     // WHAT WAS DECIDED FOR THE PERSON, onto the receipt (spec 363 W6). The resolver reports each party it
     // decided rather than asked, WITH the rule that answered; this hands those to the loop for the step
     // they belong to, so a run can be audited for its decisions and not only for its authority.
@@ -7470,7 +7477,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       },
       mandateVerifier: verifier, policyEvaluator: policy,
       // Spec 448 rule 6 — the port collects approval records; the verifier judges each against the loop's binding.
-      approvalPort: approvals.port, approvalVerifier: approvals.verifier, receiptSink,
+      approvalPort: approvals.port, approvalVerifier: auditGate.approvalVerifier(approvals.verifier), receiptSink,
       // aims-w2 H12 (spec 448 §0, N-1) — the principal's sourced facts (her own voice counts only as a Person's) and the
       // run-reference ledger (an approval bound only to this run is judged only when the reference was begun once).
       ...(deps.principalFacts ? { principalFacts: deps.principalFacts } : {}),
@@ -7606,6 +7613,8 @@ step is then handed to that agent under authority the person grants; leave it ou
     ...(input.runRef ? { runRef: input.runRef } : {}),
     now,
   });
+  // aims-w2 H10 — an act refused for its record ⇒ denied in words; an act that ran without a record ⇒ effect-uncertain.
+  const result = auditGate.finish(rawResult);
   // Spec 361 I2 — the interaction bindings of the tools this run OFFERED (contract-merged), keyed by
   // capability id, so the reply can say where its outcome lives. Display data; decides nothing.
   mark('runIntent-done');
