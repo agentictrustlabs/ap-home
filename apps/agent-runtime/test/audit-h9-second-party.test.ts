@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
 import { suppliedApprovalsPort, harnessApprovals, approvalDigestFor } from '../src/harness-run.js';
-import { judgeApprovals } from '@agenticprimitives/orchestration';
+import { judgeApprovals, valueDigest } from '@agenticprimitives/orchestration';
 
 const ALICE = '0x' + 'a'.repeat(40);    // the asker; holds the mandate; a steward of ORG
 const STEWARD2 = '0x' + '5'.repeat(40); // a second steward of the organization
@@ -23,7 +23,7 @@ const reqFor = (authority: string, role: unknown = 'steward') => {
   const evidence = { intentDigest: '0x' + '1'.repeat(64), mandateRef: MANDATE };
   const capability = { id: 'credential.issue', action: 'issue', authority };
   const digest = approvalDigestFor({ stepRef: 's1', mandateRef: evidence.mandateRef, intentDigest: evidence.intentDigest, capability: capability.id, action: capability.action, planDigest: PLAN });
-  return { digest, req: { runRef: 'r1', stepRef: 's1', planDigest: PLAN, evidence, step: { capability, tool: { id: 'credential.issue' } }, obligations: [{ kind: 'second-party-approval', dischargeableBy: role === null ? {} : { role }, imposedBy: 'tool-policy:MINIMUM_AUTHORITY:high' }] } as never };
+  return { digest, req: { runRef: 'r1', stepRef: 's1', planDigest: PLAN, evidence, step: { capability, tool: { id: 'credential.issue' }, args: { to: 'x' } }, obligations: [{ kind: 'second-party-approval', dischargeableBy: role === null ? {} : { role }, imposedBy: 'tool-policy:MINIMUM_AUTHORITY:high' }] } as never };
 };
 const approval = (approver: string, digest: string) => ({ approver, digest, signature: '0x' + 'ee'.repeat(65) }) as never;
 type Out = { status: string; records?: Array<{ ref: string; approver: string; obligationIndex: number }>; reason?: string };
@@ -122,9 +122,12 @@ describe('an approval record is judged by the verifier, against the loop\'s bind
     const { port, verifier } = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
     const out = await port.request(req) as unknown as { records: Array<{ ref: string; approver: string; obligationIndex: number; evidence: unknown }> };
     const ob = (req as { obligations: never[] }).obligations[0]!;
-    const binding = { runRef: 'r1', stepRef: 's1', toolId: 'credential.issue', capabilityId: 'credential.issue', argsDigest: '0x', planDigest: PLAN, obligationKind: 'second-party-approval', obligationIndex: 0, approver: ALICE };
+    const binding = { runRef: 'r1', stepRef: 's1', toolId: 'credential.issue', capabilityId: 'credential.issue', argsDigest: await valueDigest({ to: 'x' }), planDigest: PLAN, obligationKind: 'second-party-approval', obligationIndex: 0, approver: ALICE };
     expect((await verifier.verify({ record: out.records[0]!, obligation: ob, binding })).valid).toBe(true);
     expect((await verifier.verify({ record: out.records[0]!, obligation: ob, binding: { ...binding, planDigest: '0x' + '5'.repeat(64) } })).valid).toBe(false);
     expect((await verifier.verify({ record: out.records[0]!, obligation: ob, binding: { ...binding, stepRef: 's9' } })).valid).toBe(false);
+    // REVIEW I-3: another tool, or other arguments, under the same plan and step
+    expect((await verifier.verify({ record: out.records[0]!, obligation: ob, binding: { ...binding, toolId: 'other.tool' } })).valid).toBe(false);
+    expect((await verifier.verify({ record: out.records[0]!, obligation: ob, binding: { ...binding, argsDigest: await valueDigest({ to: 'mallory' }) } })).valid).toBe(false);
   });
 });
