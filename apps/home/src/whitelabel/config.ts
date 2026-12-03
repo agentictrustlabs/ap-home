@@ -470,6 +470,7 @@ const faithImpact: WhiteLabelConfig = {
     // receives Ask, payment, or operational authority through the shared login-only delegate.
     {
       client_id: 'wanderwell-studio', name: 'Wanderwell Studio',
+      remembered_consent: 'on',
       redirect_uris: ['https://ap-family.faithnet.io/', 'http://127.0.0.1:5189/', 'http://localhost:5189/'],
       delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
       allowed_scopes: ['openid', 'agent'], allowed_delegation_templates: ['site-login', 'org-create'],
