@@ -7,8 +7,8 @@ The change set: the runtime asks every sponsored or relayed call and every grant
 who may act for the account (`apps/agent-runtime/src/stands-for.ts`: the account itself, a session whose credential —
 passkey, wallet / demo-persona EOA, or the key service's C_sub — custodies it on chain, or a verified steward); the
 Home's private-resolution proxy asks the same predicate before it spends the resolver's operator token; the vault's
-holder binding; demo-session marks and the session cut-over; plan-bound mandates with one named hand-off exception
-(`H-4/handoff-pin`); a sponsored deploy is either the person's own (her session's credential custodies the new account,
+holder binding; demo-session marks and the session cut-over; plan-bound mandates with no exception (a hand-off
+to a specialist travels in the member form since the pin bump to the 2026-12-03 release); a sponsored deploy is either the person's own (her session's credential custodies the new account,
 capped per person per day) or a sign-up (counted against the estate's day and limited per source address).
 
 **Deploy commands.** Every app deploys with `pnpm --filter @ap-home/<app> run deploy -- --env <id>` (`vault`, `edge`,
@@ -199,11 +199,12 @@ on the estate signs in again (step 7).
     - a passkey steward of an organization created before this deploy opens its profile, sees the offer, signs once,
       and the profile loads;
     - a Google / email person charters a team through the Ask, and the team reports no `planesError`;
-    - a playbook hand-off to a specialist (a payment to the runtime's service agent; a card-room coach) completes, and
-      its receipt carries `authority exception H-4/handoff-pin`.
+    - a playbook hand-off to a specialist (a payment to the runtime's service agent; a card-room coach) completes under a
+      plan-bound parent: the specialist's receipt evidence names `member` (the parent plan's digest and the step's
+      index) and the use is counted under the parent's step.
 
 ## Carried open (not fixed by this deploy)
 
-- H-4 off-chain replay (`planDigest` omits `idempotencyKey`) and the hand-off exception itself: removed when the Ring-0
-  harness / delegation hardening is published and the pins move.
+- (Closed at the pin bump to the 2026-12-03 release: H-4 off-chain replay — `planDigest` covers `idempotencyKey` — and
+  the hand-off exception, replaced by the member form.)
 - H-14 consent digest: waits on the Ring-0 contracts typehash.

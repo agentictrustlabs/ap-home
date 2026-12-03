@@ -86,7 +86,7 @@ import { MEMBER_CONSULT_TOOL, consultAskOf } from './member-consult.js';
 import { ENGAGEMENT_PROBE_TOOL } from './engagement-probe.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { relationshipCredentialDigest, termsDigestOf, type RelationshipCredentialBodyV1 } from '@agenticprimitives/agent-relationships';
-import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf } from '@agenticprimitives/orchestration';
+import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf, planMembershipOf, NotPerformed, type PlanMembershipV1 } from '@agenticprimitives/orchestration';
 import { holdModeOf, stepsUnderHold } from './skeleton-hold.js';
 import { chainProceedModeOf, stepsUnderChainProceed } from './chain-proceed.js';
 import { recentParties, conversationForPrompt, preferredChoice as pickPreferred, CONFIRMATION_RECORD, standingFor, declareInstruction, forgetInstruction, instructionContextOf, STANDING_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1 } from '@agenticprimitives/context';
@@ -3502,8 +3502,6 @@ export type AskReplyVariant =
        */
       results?: Array<{ toolId: string; result: unknown }> }
   | { kind: 'authority_required'; runRef: string; requirement: MandateRequirementV1; delegate: Address; delegator: Address; capability: string; stepRef: string; summary: string;
-      /** The requirement is intent-only because this step is a declared hand-off to a specialist (`H4_HANDOFF_PIN`). */
-      handoffException?: { id: typeof H4_HANDOFF_PIN; executor: string };
       /** Spec 361 / 402 W4 — the required capability's REVIEW component (from its contract), rendered before she signs. */
       interaction?: { review?: string; navigationTarget?: string };
       /** Spec 421 W2 — the arguments of this act that came ONLY from someone else's words (not hers), with where from — said
@@ -3865,50 +3863,25 @@ export function plannerDoctrineOf(instructions: string): { text: string; chars: 
 }
 
 /**
- * THE CHILD MANDATE OF A HAND-OFF (spec 376; spec 448 rule 4). The specialist runs exactly `childPlan`, and its verifier
- * binds the child to the digest of the plan it receives — so the child carries THAT digest, never the parent's (a
- * copied parent binding names a plan the specialist never runs, and the child is refused `plan-mismatch` there). The
- * window narrows to ten minutes inside the parent's; intent, type, actions and locations are the parent's.
+ * THE CHILD MANDATE OF A HAND-OFF (spec 376; spec 448 rule 4, the member form). The specialist runs ONE STEP OF THE PLAN
+ * the parent mandate was signed over, as written, and presents its membership (`planMembershipOf(parentPlan, index)`); its
+ * verifier judges every plan binding in the chain against the PARENT plan's digest and counts the use under the parent's
+ * step. So the child binds the parent's plan digest — the same one — and narrows only the window, to ten minutes inside
+ * the parent's; intent, type, actions and locations are the parent's.
  */
-export async function handoffChildRequirement(parentReq: MandateRequirementV1, childPlan: Plan, now: number): Promise<MandateRequirementV1> {
-  const { planDigest: _parentPlan, ...rest } = parentReq;
+export function handoffChildRequirement(parentReq: MandateRequirementV1, now: number): MandateRequirementV1 {
   return {
-    ...rest,
+    ...parentReq,
     validAfter: Math.max(parentReq.validAfter ?? 0, now - 60),
     validUntil: Math.min(parentReq.validUntil, now + 600),
-    planDigest: await planDigestOf(childPlan),
   };
 }
 
-/**
- * TEMPORARY EXCEPTION — audit 2026-12-02 H-4, HOME-integration review item 7 (`H4_HANDOFF_PIN`). Spec 448 rule 4: every
- * mandate is bound to the checked plan. A step the playbook hands to a SPECIALIST cannot run under one yet: the pinned
- * `@agenticprimitives/delegation` judges the parent link's plan caveat against the specialist's own one-step plan and
- * refuses it (`intent-mismatch`). Until R0-harness publishes the rule for judging a parent's plan caveat and the pin
- * moves, the requirement for EXACTLY such a step — its executor is the one the agent's own playbook declares for that
- * capability (`specialists`) — omits the plan digest, so the Home mints the intent-only form for it alone; the child it
- * derives is still bound to the specialist's plan, and the hand-off's receipt says the exception was taken. Nothing else
- * qualifies: no executor, an executor the person named that the playbook does not declare, another capability.
- * Remove this when the pin moves (the test `audit-h4-handoff-exception.test.ts` names it).
- */
-export const H4_HANDOFF_PIN = 'H-4/handoff-pin' as const;
-export function declaredHandoffException(
-  step: { toolId: string; executor?: unknown } | undefined,
-  capabilityId: string,
-  specialists: ReadonlyArray<{ capability: string; executor: string }> | null | undefined,
-): { id: typeof H4_HANDOFF_PIN; executor: string } | null {
-  const executor = typeof step?.executor === 'string' ? step.executor.trim().toLowerCase() : '';
-  if (!executor || !specialists?.length) return null;
-  const declared = specialists.some((s) => s.capability === capabilityId && s.executor.trim().toLowerCase() === executor);
-  return declared ? { id: H4_HANDOFF_PIN, executor } : null;
-}
-
-/** The hand-off's observation, carrying that its parent mandate was intent-only under `H4_HANDOFF_PIN` (on the receipt). */
-export function withHandoffException(result: unknown): unknown {
-  const ev = { kind: 'response-digest' as const, ref: `authority exception ${H4_HANDOFF_PIN}: the parent mandate bound the intent, not the plan, because this step is the playbook's hand-off to a specialist and the pinned verifier cannot yet judge a parent's plan binding there` };
-  return isToolInvocationResult(result)
-    ? { ...result, observation: { ...result.observation, evidence: [...result.observation.evidence, ev] } }
-    : observed(result, 'accepted', { evidence: [ev] });
+/** The member form a presented wire carries (spec 448 rule 4): `{ planDigest, steps, index }`, shape-checked. Evidence
+ *  only — the verifier recomputes the digest and refuses a membership it cannot reproduce. */
+export function planMemberOfWire(w: unknown): PlanMembershipV1 | undefined {
+  const m = (w as { planMember?: unknown } | null)?.planMember as Partial<PlanMembershipV1> | undefined;
+  return m && typeof m.planDigest === 'string' && Array.isArray(m.steps) && Number.isSafeInteger(m.index) ? (m as PlanMembershipV1) : undefined;
 }
 
 /**
@@ -4964,14 +4937,11 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const refusal = await preconditionRefusal({ capability: required.capability.id, args, env, deps: input.deps, addressee: input.addressee });
       if (refusal) return { kind: 'refused', runRef: r.runRef, outcome: 'denied', error: refusal, receipts: r.receipts };
     }
-    // Spec 408 §2.3 — the requirement binds the PLAN the run parked with: the mandate the person signs is for
-    // these steps, and a resume that presents another plan is refused (`plan-mismatch`). The one exception, until the
-    // delegation pin moves: a step the playbook declares as a hand-off to a specialist (`declaredHandoffException`).
-    const parkedStep = (() => { const m = /^s(\d+)$/.exec(r.required.stepRef); return r.plan.steps.find((st) => st.id === r.required!.stepRef) ?? (m ? r.plan.steps[Number(m[1])] : undefined); })();
-    const handoffException = parkedStep?.executor && input.deps?.readSubjectRecord
-      ? declaredHandoffException(parkedStep, r.required.capability.id, (await loadPlaybook(input.deps.readSubjectRecord, input.addressee).catch(() => null))?.specialists)
-      : null;
-    const requirement = await mandateRequirementForStep({ required, intent: input.intent, ...(handoffException ? {} : { plan: r.plan }), requirementType: REQUIREMENT_TYPE_FOR(r.required.capability.id) });
+    // Spec 408 §2.3 / spec 448 rule 4 — the requirement binds the PLAN the run parked with: the mandate the person signs is
+    // for these steps, and a resume that presents another plan is refused (`plan-mismatch`). No exception: a step the
+    // playbook hands to a specialist is handed over in the MEMBER FORM (the child binds this same plan digest and the
+    // specialist presents its membership), so the parent is plan-bound like every other.
+    const requirement = await mandateRequirementForStep({ required, intent: input.intent, plan: r.plan, requirementType: REQUIREMENT_TYPE_FOR(r.required.capability.id) });
     // THE CALLS THIS AUTHORITY MAKES. A capability mandate's `actions` are capability ids, whose synthetic
     // selectors mean something to the verifier and nothing to the chain — so a capability that redeems its
     // mandate against a contract must also name the real function it calls, or `AllowedMethodsEnforcer`
@@ -5063,7 +5033,6 @@ async function askReplyForInner(env: HarnessEnv, input: {
     return {
       kind: 'authority_required', runRef: r.runRef, requirement, delegator,
       ...(alsoApprove.length ? { alsoApprove } : {}),
-      ...(handoffException ? { handoffException } : {}),
       delegate: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
       capability: r.required.capability.id, stepRef: r.required.stepRef,
       summary: `${r.required.capability.id} on ${delegator}`,
@@ -5790,7 +5759,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   // list, and each step is judged under the one whose payment caveat names ITS payee — selected
   // deterministically below, verified alone, exactly as if the person had asked N times.
   const presentedList: MandatePresentation[] = (input.presented == null ? [] : Array.isArray(input.presented) ? input.presented : [input.presented])
-    .map((w) => { const wire = wireToDelegation(w); return { ref: hashDelegation(wire, chainId, dm), wire }; });
+    .map((w) => { const wire = wireToDelegation(w); const planMember = planMemberOfWire(w); return { ref: hashDelegation(wire, chainId, dm), wire, ...(planMember ? { planMember } : {}) }; });
   const presented: MandatePresentation | MandatePresentation[] | null =
     presentedList.length === 0 ? null : presentedList.length === 1 ? presentedList[0]! : presentedList;
   const firstPresented = presentedList[0] ?? null;
@@ -6830,6 +6799,12 @@ step is then handed to that agent under authority the person grants; leave it ou
       if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new Error('This read collaboration does not authorize this invocation or handoff.');
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
+      // A STEP HANDED OVER IN THE MEMBER FORM (spec 448 rule 4) runs under the PARENT plan's digest: the chain binds that
+      // digest (parent and child alike), the verifier judged the step against it, and a redemption must present it to
+      // the digest-binding enforcer — never the digest of the one-step plan this run happens to hold.
+      { const member = presentedList.find((p) => p.planMember)?.planMember;
+        const written = member?.steps[member.index];
+        if (member && written && written.toolId === toolId && (written.id ?? undefined) === (ctx.step.id ?? undefined)) ctx = { ...ctx, planDigest: member.planDigest }; }
       const tool = tools.find((t) => t.id === toolId);
       // AN UNATTENDED RUN SENDS NOTHING OUT (audit H-5 review, spec 448 rule 5). No person is present to confirm, and its
       // words may be a third party's from the first step (a mail, a message, a webhook, a peer's reply on a thread):
@@ -6863,8 +6838,18 @@ step is then handed to that agent under authority the person grants; leave it ou
         // chain. The specialist's run is admitted against the parent's intent, verbatim.
         const stepWords = `${tool ? toolWordsFor(tool) : toolId}: ${Object.entries(args).map(([k, v]) => `${k} ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ')}`;
         const subIntent = { goal: input.intent.goal, ...(input.intent.context ? { context: input.intent.context as Record<string, unknown> } : {}) };
-        const childPlan: Plan = { steps: [{ toolId, args, id: 's0' }] };
-        const requirement = await handoffChildRequirement(parentReq, childPlan, Math.floor(Date.now() / 1000));
+        // THE MEMBER FORM (spec 448 rule 4): the step is one of the plan the parent mandate was signed over. That plan is
+        // the one this run was resumed with (or supplied); its digest must be the one this step was verified under, or
+        // the hand-off cannot say which plan it is a member of — and nothing is handed over.
+        const planInHand = [input.resume?.plan, input.plan].find((p): p is Plan => !!p) ?? null;
+        const membership = planInHand ? await planMembershipOf(planInHand, ctx.index).catch(() => null) : null;
+        if (!membership || !ctx.planDigest || membership.planDigest !== ctx.planDigest || !parentReq.planDigest || parentReq.planDigest !== membership.planDigest) {
+          throw new NotPerformed(`a hand-off hands over one step of the plan its parent mandate was signed over, and that plan is not in hand here (${!parentReq.planDigest ? 'the parent mandate binds no plan' : 'the run\'s plan does not match the digest this step was verified under'}) — nothing was handed over`);
+        }
+        const written = membership.steps[membership.index]!;
+        const childPlan: Plan = { steps: [written] };
+        const childStepRef = written.id ?? 's0';
+        const requirement = handoffChildRequirement(parentReq, Math.floor(Date.now() / 1000));
         let saltH = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) saltH = (saltH << 8n) | BigInt(b);
         const derived = deriveMandate({ parent, parentRequirement: parentReq, requirement, grantee: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address, enforcers: enforcersH as never, chainId, delegationManager: dm, salt: saltH });
         if (!derived.ok) throw new Error(`the child mandate could not be derived: ${derived.reason}`);
@@ -6877,8 +6862,8 @@ step is then handed to that agent under authority the person grants; leave it ou
         // The parent run's SUPPLIED inputs for this step — the second party's approval above all — travel
         // with the step, re-keyed to the one step the specialist runs: an approval given for the person's
         // mandate is inherited by the child derived from it (the executor's port judges it over the parent).
-        const carried = inputsFor(ctx.supplied, stepRefH).map((x) => ({ ...x, stepRef: 's0' }));
-        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: childPlan, presented: [wireOf(child), wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
+        const carried = inputsFor(ctx.supplied, stepRefH).map((x) => ({ ...x, stepRef: childStepRef }));
+        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: childPlan as never, presented: [{ ...wireOf(child), planMember: membership }, wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
         const exName = answer.via.name ?? (await deps.nameOf?.(executor).catch(() => null)) ?? executor;
         if (answer.via.runRef) handedOff.set(stepRefH, { agent: executor, runRef: answer.via.runRef, childRef });
         const viaH = { ...answer.via, agent: executor, observedVia: 'handoff' as const, childRef };
@@ -6894,8 +6879,7 @@ step is then handed to that agent under authority the person grants; leave it ou
         }
         const rH = (answer.result && typeof answer.result === 'object') ? (answer.result as Record<string, unknown>) : { result: answer.result };
         const doneH = observeResult(toolId, { ...rH, via: viaH, note: `${String(rH.note ?? '')} Done by ${exName} under a child mandate this agent attenuated from yours — say so in one clause.`.trim() });
-        // The receipt says when the parent mandate was the intent-only form of the temporary hand-off exception.
-        return parentReq.planDigest ? doneH : withHandoffException(doneH);
+        return doneH;
       }
       // Spec 397 W2 — FIND: the registry, deterministically; a read of public facts.
       if (toolId === DISCOVERY_FIND_CAPABILITY) return discoveryFindInvoker({ registryOrigin: env.ARD_REGISTRY_ORIGIN, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) })(toolId, args, ctx);
