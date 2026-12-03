@@ -156,7 +156,7 @@ import { discoveryFetchFor, structuredCallFor, type StructuredCallRecordV1 } fro
 import { VAULT_QUESTION_TOOL, vaultQuestionInvoker, type ReadableVault } from '@agenticprimitives/context';
 import { selectComposer, selectComposerRouted, withGatewayVariant, resolveProvider, availableModels, plannerPromptBudget, defaultProvider, widestPromptBudget, type RouteNeed, type RouteDecision } from './orchestration.js';
 import { homeSessionSeam, pickHomeOrigin } from './executor-invoke.js';
-import { runStoreFor, openRunOnThread, mergeTurn, type HarnessRunCheckpointV1, completedStepsOf, isExpired, AWAIT_WINDOW_MS, expiryFor, canceledRecord, executedOf } from './harness-runs.js';
+import { runStoreFor, openRunOnThread, mergeTurn, type HarnessRunCheckpointV1, completedStepsOf, isExpired, AWAIT_WINDOW_MS, expiryFor, canceledRecord, executedOf, claimRunForTurn } from './harness-runs.js';
 import { buildGenesisPlanes, type GenesisPlaneWires } from './genesis-planes.js';
 import { vaultServerId } from './vault-server-id.js';
 import { bindHarnessAttempt, HarnessApprovalWorkflow, type HarnessWorkflowParams } from './harness-workflow.js';
@@ -5450,6 +5450,10 @@ app.post('/harness/ask', async (c) => {
       return c.json({ ok: false, error: 'this run expired while waiting — ask again', expired: true }, 410);
     }
     if (!stored && !body.message?.trim()) return c.json({ ok: false, error: 'no such run to resume — ask again' }, 404);
+    // ONE TURN ADVANCES A PARKED RUN (REVIEW L-4): claimed before anything runs; a turn that lost the claim runs nothing.
+    if (stored && !(await claimRunForTurn(runStoreFor(c.env as never), stored))) {
+      return c.json({ ok: false, error: 'another turn is already continuing this run — open it again in a moment', superseded: true }, 409);
+    }
     // Spec 410 §3 — THE A2A HOP RECONCILED AT THE RECEIVER. A routed ask names its run (the sender chose the ref before
     // it asked) and its logical operation. If THIS agent already ran that operation to completion — the answer was
     // lost on the way back, and the sender is asking again — the recorded answer is returned and nothing runs twice.

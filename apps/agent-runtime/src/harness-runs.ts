@@ -37,3 +37,21 @@ export function executedOf(
     ...(live.unwinding ? { unwinding: live.unwinding as never } : {}),
   };
 }
+
+/**
+ * CLAIM THE RUN BEFORE A TURN RUNS ANYTHING (spec 448 rule 4, I4; REVIEW L-4) — the minimal fence. A turn that resumes a
+ * parked run first writes the checkpoint it loaded as that run's NEXT generation; the task object accepts only the
+ * immediate successor, so of two turns that loaded the same checkpoint (the Home and a connected client, a double click)
+ * exactly one claims it and the other runs nothing — an uncounted step is not performed twice by two resumes. What it does
+ * not do: the later park/finish writes of the claiming turn are unfenced (as before), and a turn that crashes after its
+ * claim leaves the run claimed until the next resume claims the generation after it.
+ */
+export async function claimRunForTurn(store: { save(cp: Checkpoint): Promise<unknown> }, loaded: Checkpoint): Promise<boolean> {
+  try {
+    await store.save({ ...loaded, generation: (loaded.generation ?? 0) + 1 });
+    return true;
+  } catch (e) {
+    if (/advanced or finished by another turn/.test(e instanceof Error ? e.message : String(e))) return false;
+    throw e;
+  }
+}
