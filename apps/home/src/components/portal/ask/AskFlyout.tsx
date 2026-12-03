@@ -1076,6 +1076,11 @@ function CommandForm({ command, realm, addressee, addresseeLabel, selection, ini
 
 /** The verifier's codes are precise and unreadable. Say what they MEAN — and keep the original after it,
  *  because a person who reports a problem should be able to quote the thing the logs contain. */
+/** The runtime's refusal for a lapsed Home session leaf (`reason: 'session_leaf_required'`). */
+export function sessionLapsed(reply: { error?: string; reason?: string }): boolean {
+  return reply.reason === 'session_leaf_required';
+}
+
 function plainReason(error: string): string {
   const say = (m: string) => `${m} (${error})`;
   if (/not-live: delegation signature did not verify/.test(error)) return say('The credential that signed this authority does not custody that agent');
@@ -1370,6 +1375,9 @@ function ReplyView({ reply, realm, addressee, onNext }: { reply: AskReply; realm
     );
   }
   if (reply.kind === 'refused') {
+    // Deploy record 2026-12-03: her Home session leaf lapsed, so her agent could not read her records — the runtime
+    // REFUSES the turn with that reason (never answers as the bare assistant). Say it plainly, with the way out.
+    if (sessionLapsed(reply)) return <div data-testid="ask-session-renewal"><p>{reply.error}</p><a href="/">Open your Home</a></div>;
     if (playbookBehind(reply.error)) return <div><p>Your agent needs an update to handle this request.</p><p>Review the available update in Home, then return here and try again.</p><a href="/playbook" target="_blank" rel="noopener noreferrer">Review your agent update</a></div>;
     return (
       <div>

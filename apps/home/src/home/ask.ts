@@ -131,7 +131,7 @@ export type AskReplyVariant =
        *  household as spouse" after a household note). A proposal only — confirming it runs a new turn
        *  that asks for its own authority. */
       next?: { capability: string; args: Record<string, unknown>; words: string; why?: string } }
-  | { kind: 'refused'; runRef: string; outcome: string; error: string; receipts: unknown[] };
+  | { kind: 'refused'; runRef: string; outcome: string; error: string; receipts: unknown[]; /** e.g. 'session_leaf_required' (a lapsed Home session leaf) */ reason?: string };
 
 /** Spec 367 wave 1 — what the planner actually received on this turn (mirror of the a2a `PlannerTraceV1`). Display only. */
 export interface PlannerTrace {
