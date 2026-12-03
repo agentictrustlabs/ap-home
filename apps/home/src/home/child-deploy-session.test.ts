@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}), invalidateCsrfCache: () => {}, resetCsrf: () => {} }));
-const { deployAgent } = await import('../connect-client');
+const { deployAgent, executeCalls } = await import('../connect-client');
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -23,4 +23,21 @@ describe('a child deploy is made under the person\'s session (REVIEW2 HOME-integ
       for (const b of bodies) expect(b.body.session).toBe(session);
     }
   });
+});
+
+it('refreshes CSRF at build and submit while signing the operation once', async () => {
+  const agent = '0x1111111111111111111111111111111111111111';
+  const requests = new Map<string, string[]>();
+  const sign = vi.fn(async () => '0xab' as const);
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    const bodies = requests.get(path) ?? [];
+    bodies.push(String(init.body));
+    requests.set(path, bodies);
+    if (bodies.length === 1) return Response.json({ error: 'csrf invalid' }, { status: 403 });
+    return Response.json(path.includes('build') ? { ok: true, userOp: { sender: agent }, userOpHash: '0x01' } : { ok: true });
+  }));
+  expect((await executeCalls(agent, sign, [{ to: agent, value: 0n, data: '0x' }])).ok).toBe(true);
+  expect(sign).toHaveBeenCalledTimes(1);
+  expect(requests.size).toBe(2);
+  for (const bodies of requests.values()) expect(bodies).toEqual([bodies[0], bodies[0]]);
 });

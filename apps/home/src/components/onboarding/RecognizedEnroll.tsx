@@ -807,7 +807,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         // A TEAM is usable from the first approval or it is not created — the same storage trio
         // workspace-create runs (a team's own roster lives in its own vault). Scoped to field-team
         // and to a FRESH deploy: associating an existing org changes nothing about its storage.
-        if (enroll.aud === 'wanderwell-studio' && enroll.orgBase && !existingOrg) {
+        if (enroll.aud === 'wanderwell-studio' && enroll.orgBase && (!existingOrg || enroll.purpose === 'wanderwell-studio-recovery')) {
           const org = created.org.orgAgent as Address;
           setGrantProgress({step: 2,total: 2,label: 'Preparing the business vault…'});
           const storage = await readyStudioBusiness(org, viaLower as Via, auth);
@@ -1117,7 +1117,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         {enroll.template === 'org-create' && (enroll.orgBase ?? orgSel?.orgName) && (
           <p className="onboarding-sub">
             Organization: <strong>{enroll.orgBase ?? orgSel?.orgName}</strong>
-            {(enroll.existingOrg ?? orgSel?.existingOrg) ? ' — existing; no new org is created.' : ' — new.'}
+            {enroll.purpose === 'wanderwell-studio-recovery' && enroll.existingOrg ? ` · ${enroll.existingOrg}. Approve presenting the registered name and preparing its business vault.` : (enroll.existingOrg ?? orgSel?.existingOrg) ? ' — existing; no new org is created.' : ' — new.'}
           </p>
         )}
         {enroll.template === 'org-create' && enroll.registryEntry && relyingApp?.missionRegistryConfig && (
