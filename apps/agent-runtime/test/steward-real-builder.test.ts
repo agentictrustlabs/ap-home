@@ -12,6 +12,7 @@ import type { Address, Hex } from 'viem';
 import { decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, buildCaveat, encodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { wranglerVars } from '../../../scripts/estate-shape.mts';
+import { observedActReads } from './helpers/observed-chain.js';
 
 const H = await import('../../home/src/lib/delegation');
 const { CHAIN_ID, CONTRACTS } = await import('../../home/src/lib/chain');
@@ -51,6 +52,8 @@ function organization() {
   const deps: InteractionsDeps = {
     async erc1271(account, digest, signature) { return account.toLowerCase() === ORG.toLowerCase() && signature === '0x03' && approved.has(digest.toLowerCase()); },
     async isRevoked() { return false; },
+    // aims-w2 H2 — verifyWire's reads: the real observation cache over a chain where the org's account approved these digests.
+    authorityReads: observedActReads({ isValidSig: (account, digest, signature) => account.toLowerCase() === ORG.toLowerCase() && signature === '0x03' && approved.has(digest.toLowerCase()) }),
     async isCustodian() { return false; },
     async hasPasskey() { return false; },
     // The vault: the package's record-scope matcher over the grant the object presents.

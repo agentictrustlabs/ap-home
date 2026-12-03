@@ -31,6 +31,7 @@ const deps = (over: Partial<FriendDeps & { signAsHarness: (d: Hex) => Promise<He
   agentTypeOf: async (a: string) => (a === SVC ? 'service' : 'person'),
   // ANN's account accepts ANN's signature; the harness account accepts the harness's
   readContract: async (a: { address: Address; args: readonly unknown[] }) => ((a.address === ANN && a.args[1] === '0xaa01') || (a.address === HARNESS && a.args[1] === '0xee01') ? '0x1626ba7e' : '0xffffffff'),
+  getCode: async () => '0x6001' as Hex, // both accounts are contracts: the read asks their own ERC-1271
   signAsHarness: async () => '0xee01' as Hex,
   executeAsServiceSa: async () => ({ txHash: '0xtx' }),
   digestBindingArgsFor: () => '0x' as Hex, stepDigests: (_a: unknown, intent: Hex) => ({ intent }),

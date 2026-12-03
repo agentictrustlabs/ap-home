@@ -40,10 +40,24 @@ function stubChain() {
     const req = JSON.parse(init?.body ?? '{}');
     const one = async (r: { id: number; method: string; params?: Array<{ to?: string; data?: Hex }> }) => {
       if (r.method === 'eth_chainId') return { jsonrpc: '2.0', id: r.id, result: '0x' + CHAIN.toString(16) };
+      if (r.method === 'eth_getCode') return { jsonrpc: '2.0', id: r.id, result: '0x6001' }; // aims-w2 H4: every owner here is a contract account; its class is read first (not counted)
       chainReads++;
       const to = (r.params?.[0]?.to ?? '').toLowerCase();
       const data = r.params?.[0]?.data as Hex;
       let yes = false;
+      if (data.startsWith('0x1626ba7e')) {
+        // the owner account's OWN isValidSignature(hash, sig): accepts a current custodian's signature
+        const { args } = decodeFunctionData({ abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const, data }) as { args: [Hex, Hex] };
+        const [hash, sig] = args;
+        const set = custodians.get(to);
+        if (set && (sig.length - 2) / 2 === 65) {
+          for (const h of [hash, hashMessage({ raw: hash })]) {
+            const who = (await recoverAddress({ hash: h, signature: sig }).catch(() => '')).toLowerCase();
+            if (set.has(who)) { yes = true; break; }
+          }
+        }
+        return { jsonrpc: '2.0', id: r.id, result: (yes ? '0x1626ba7e' : '0xffffffff') + '00'.repeat(28) };
+      }
       if (to === USV) {
         const { args } = decodeFunctionData({ abi: universalSignatureValidatorAbi, data }) as { args: [Address, Hex, Hex] };
         const [signer, hash, sig] = args;

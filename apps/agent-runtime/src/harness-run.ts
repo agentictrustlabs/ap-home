@@ -152,6 +152,7 @@ import { AUTHORITY_BEARING_CAPABILITIES } from './endeavor-authority-steps.js';
 import { deriveStanding, standingNote, type Standing, type StandingDeps } from '@agenticprimitives/context';
 import { vaultServerId } from './vault-server-id.js';
 import { verifyAllowingSettle } from './chain-settle.js';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 
 export interface HarnessEnv {
@@ -1139,6 +1140,8 @@ export interface HarnessDeps {
    *  for the coordination acts. The DO derives standing and validates the command; this only carries it. */
   interactionsOp?: (principal: Address, op: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   readContract: (args: { address: Address; abi: readonly unknown[]; functionName: string; args: readonly unknown[] }) => Promise<unknown>;
+  /** The account's code — the class of an address (contract / designator / none) is asked before any signature read (aims-w2 H4). */
+  getCode: (args: { address: Address }) => Promise<Hex | undefined>;
   /** Spec 427 — an organization's own object, asked IN-WORKER what it records of `member` (`person.roles.list`: a
    *  person's agent reading its own person's memberships). null ⇒ that organization could not be asked. */
   memberRoleAt?: (org: string, member: string) => Promise<OrgMembershipAnswer | null>;
@@ -1501,8 +1504,6 @@ export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, present
  * delegator's signature through the UniversalSignatureValidator (ERC-1271 / 6492) — the same reads the mandate verifier
  * below makes. No validator configured ⇒ no signature verifies ⇒ every grant is refused (fail closed).
  */
-/** ERC-1271 `isValidSignature(bytes32,bytes)` — asked with the 0x03 sentinel: did the account APPROVE this digest? */
-const ERC1271_IS_VALID_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 
 function libraryGrantChecks(env: HarnessEnv, deps: Pick<HarnessDeps, 'authorityReads'>): LibraryGrantChecks {
   const chainId = Number(env.CHAIN_ID);
@@ -1705,7 +1706,7 @@ export function harnessApprovals(
   const asked = new Map<string, ApprovalRequest>();
   const key = (runRef: string, stepRef: string) => `${runRef}\u0000${stepRef}`;
   const isValidSig = async (validator: Address, approver: string, digest: Hex, signature: Hex) =>
-    (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [approver as Address, digest, signature] }).catch(() => false)) === true;
+    verifySignatureClassified(deps, { signer: approver, digest, signature }, { usv: validator });
   const port: ApprovalPort = {
     async request(req) {
       asked.set(key(req.runRef, req.stepRef), req);
@@ -1791,7 +1792,7 @@ export function harnessApprovals(
       return { status: 'discharged', records };
     },
   };
-  const verifier: ApprovalVerifier = {
+  const verifier = {
     async verify({ record, obligation, binding }) {
       const no = (reason: string) => ({ valid: false as const, reason });
       const req = asked.get(key(binding.runRef, binding.stepRef));
@@ -1817,7 +1818,7 @@ export function harnessApprovals(
       if (!(await isValidSig(st.validator, approver, ev.digest, ev.signature))) return no('the approval signature does not verify against its approver');
       return { valid: true, approver, roles: rolesOf(how) };
     },
-  };
+  } satisfies ApprovalVerifier;
   return { port, verifier };
 }
 
@@ -1889,7 +1890,7 @@ export function relationshipOfferFor(env: HarnessEnv, org: Address, invitee: Add
  * surface to store in the org's vault. It does NOT make anyone a member: the invitee redeems it on join,
  * which is the whole reason the org-side capability is the INVITATION and not the membership.
  */
-export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, person: Address | undefined, deps?: Pick<HarnessDeps, 'readContract' | 'deliverEmailInvitation' | 'sendDirectMessage'>, session?: string): ToolInvoker {
+export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, person: Address | undefined, deps?: Pick<HarnessDeps, 'readContract' | 'getCode' | 'deliverEmailInvitation' | 'sendDirectMessage'>, session?: string): ToolInvoker {
   /** WHAT FOLLOWS an invitation to an AGENT (spec 341 §5.1b, spec 360): the invitee is TOLD — a message from the inviter's
    *  own agent carrying the Join reference the Home renders as the chip. An effect never fails the act; it is reported.
    *  Without the inviter's session (a run admitted through a client) the message cannot be sent here, and that is said. */
@@ -1933,7 +1934,7 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     // (or not: an older Home approves the grant alone, and the offer is then absent and SAID, never inferred).
     const offer = relationshipOfferFor(env, org, invitee, Number(decodeTimestampTerms(ts.terms as Hex).validAfter), facets);
     const relationshipOffer = deps?.readContract
-      ? ((await deps.readContract({ address: org, abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }], functionName: 'isValidSignature', args: [offer.digest, '0x03'] }).catch(() => null)) === '0x1626ba7e'
+      ? (await verifySignatureClassified(deps, { signer: org, digest: offer.digest as Hex, signature: '0x03' })
         ? { ...offer.body, ...(offer.terms ? { terms: offer.terms } : {}), digest: offer.digest, signatures: { object: '0x03' as Hex } }
         : null)
       : null;
@@ -1944,12 +1945,8 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     // ERC-1271 answers for the 0x03 sentinel, and asking the person to sign a digest their signature
     // already covers is the double-prompt this design removes. The chain is asked, never a cache.
     if (deps?.readContract) {
-      const approved = await deps.readContract({
-        address: org,
-        abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }],
-        functionName: 'isValidSignature', args: [grantDigest, '0x03'],
-      }).catch(() => null);
-      if (approved === '0x1626ba7e') {
+      const approved = await verifySignatureClassified(deps, { signer: org, digest: grantDigest, signature: '0x03' });
+      if (approved) {
         // The SAME result shape as the signed path — the surface's recorder (`invitationOf`) keys on
         // `invited` + `memberAccessDelegation`, and a short-circuit that returned a different shape was
         // an invitation the flyout silently never stored (found live: two invites issued, zero recorded).
@@ -3063,7 +3060,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
           return once;
         },
         ...(grantAct && ts ? { mandate: { delegator: (grantAct.wire as Delegation).delegator, validAfter: Number(decodeTimestampTerms(ts.terms as Hex).validAfter) } } : {}),
-        approvedHash: (owner, digest) => verifyAllowingSettle(async () => (await deps.readContract({ address: owner as Address, abi: ERC1271_IS_VALID_ABI, functionName: 'isValidSignature', args: [digest, '0x03'] }).catch(() => null)) === '0x1626ba7e', '0x03'),
+        approvedHash: (owner, digest) => verifyAllowingSettle(() => verifySignatureClassified(deps, { signer: owner, digest, signature: '0x03' }), '0x03'),
         ...(grantAct ? { revokeOnChain: (grant: LibraryGrantWire, a: Record<string, unknown>, c: Parameters<ToolInvoker>[2]) => revokeByOwnerUnderMandate(deps, env, grantAct, grant, a, c) } : {}),
         ...(deps.fetchGrantedRead ? { fetchGranted: deps.fetchGrantedRead } : {}),
       }, addressee, person)(toolId, args, ctx);
@@ -5927,12 +5924,12 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     },
     now,
   });
-  const verifier: MandateVerifier = {
+  const verifier = {
     async verify(req) {
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
-  };
+  } satisfies MandateVerifier;
   const policy = riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord

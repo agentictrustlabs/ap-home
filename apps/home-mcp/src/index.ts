@@ -281,11 +281,11 @@ app.get('/connect/key/start', async (c) => {
   const scope = (new URL(c.req.url).searchParams.get('scope') ?? 'ask').trim() === 'ask act' ? 'ask act' : 'ask';
   if (scope === 'ask act' && (!c.env.CLIENT_ID_ACT || !actKeyAddress(c.env))) return c.html(keyErrorPage(originOf(c), 'scope act is not served by this Home MCP'), 400);
   await ensureKeyClient(store(c.env), originOf(c));
-  const verifier = randomToken(48);
+  const codeVerifier = randomToken(48);
   const state = randomToken(16);
-  const challenge = await sha256b64(verifier);
+  const challenge = await sha256b64(codeVerifier);
   const q = new URLSearchParams({ response_type: 'code', client_id: KEY_CLIENT_ID, redirect_uri: `${originOf(c)}/connect/key/done`, code_challenge: challenge, code_challenge_method: 'S256', resource: resourceOf(c), scope, state });
-  c.header('set-cookie', keyCookie(`${state}.${verifier}`, PENDING_TTL_MS / 1000));
+  c.header('set-cookie', keyCookie(`${state}.${codeVerifier}`, PENDING_TTL_MS / 1000));
   return c.redirect(`${originOf(c)}/oauth/authorize?${q.toString()}`, 302);
 });
 app.get('/connect/key/done', async (c) => {
@@ -295,7 +295,7 @@ app.get('/connect/key/done', async (c) => {
   if (!ck || q.get('state') !== ck.state) return c.html(keyErrorPage(originOf(c), 'this browser holds no pending key request (start again, in the same browser).'), 400);
   const code = q.get('code');
   if (!code) return c.html(keyErrorPage(originOf(c), q.get('error_description') ?? 'the authorization returned no code'), 400);
-  const body = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: KEY_CLIENT_ID, redirect_uri: `${originOf(c)}/connect/key/done`, code_verifier: ck.verifier, resource: resourceOf(c) });
+  const body = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: KEY_CLIENT_ID, redirect_uri: `${originOf(c)}/connect/key/done`, code_verifier: ck.codeVerifier, resource: resourceOf(c) });
   const tok = (await (await tokenEndpoint({ ...c.env, accessTtlSeconds: KEY_ACCESS_TTL_SECONDS }, store(c.env), body, null, resourceOf(c))).json().catch(() => null)) as { access_token?: string; scope?: string; expires_in?: number; error_description?: string } | null;
   if (!tok?.access_token) return c.html(keyErrorPage(originOf(c), tok?.error_description ?? 'the code could not be exchanged'), 400);
   return c.html(keyDonePage(originOf(c), tok.access_token, tok.scope ?? 'ask', tok.expires_in ?? KEY_ACCESS_TTL_SECONDS));

@@ -28,7 +28,9 @@ async function atSpecialist(approvalFor: { stepRef: string; planDigest: string }
   const childPlan = await planDigest({ steps: [parentSteps[memberIndex]!] } as never);
   const digest = approvalDigestFor({ stepRef: approvalFor.stepRef, mandateRef: PARENT, intentDigest: INTENT, capability: capability.id, action: capability.action, planDigest: approvalFor.planDigest });
   const keyring = [{ ref: CHILD, wire: { delegator: STEWARD, authority: PARENT, caveats: [] }, planMember: member }, { ref: PARENT, wire: { delegator: ORG, caveats: [{ enforcer: '0x' + '8'.repeat(40), terms: '0x' }] } }] as never;
-  const { port, verifier } = harnessApprovals(deps, env, [], [{ stepRef: parentSteps[memberIndex]!.id, signature: { digest, signer: STEWARD, signature: '0x' + 'ee'.repeat(65) } }] as never, undefined, keyring, holdsRole);
+  const approvals = harnessApprovals(deps, env, [], [{ stepRef: parentSteps[memberIndex]!.id, signature: { digest, signer: STEWARD, signature: '0x' + 'ee'.repeat(65) } }] as never, undefined, keyring, holdsRole);
+  const port = approvals.port;
+  const verifier = { ...approvals.verifier }; // the approval verifier the loop judges records with (a copy of the object, not a signature-check port)
   const step = { runRef: 'spec-run', stepRef: parentSteps[memberIndex]!.id, tool: { id: 'org.pay' }, capability, args: parentSteps[memberIndex]!.args };
   const evidence = { intentDigest: INTENT, mandateRef: CHILD, chain: { accountabilityRoot: ORG, actingAgent: '0x' + 'd'.repeat(40) }, member: { planDigest: member.planDigest, index: memberIndex, operation: parentSteps[memberIndex]!.id, countedUnder: PARENT } };
   const out = await port.request({ runRef: 'spec-run', stepRef: step.stepRef, planDigest: childPlan, evidence, step, obligations } as never) as { status: string; records?: unknown[] };

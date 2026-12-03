@@ -11,7 +11,7 @@ const ALICE = '0x' + 'a'.repeat(40);    // the asker; holds the mandate; a stewa
 const STEWARD2 = '0x' + '5'.repeat(40); // a second steward of the organization
 const STRANGER = '0x' + '7'.repeat(40); // any key at all
 const ORG = '0x' + 'c'.repeat(40);
-const deps = { readContract: async () => true } as never; // every signature verifies: a refusal below is never crypto
+const deps = { getCode: async () => '0x6001', readContract: async ({ functionName }: { functionName: string }) => (functionName === 'isValidSignature' ? '0x1626ba7e' : true) } as never; // every signature verifies: a refusal below is never crypto
 const env = { UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '9'.repeat(40), DIGEST_BINDING_ENFORCER: '0x' + '8'.repeat(40) } as never;
 const holdsRole = async (role: string, approver: string, party: string) => role === 'steward' && party === ORG && (approver === ALICE || approver === STEWARD2);
 const noPolicy = async () => null;
@@ -107,7 +107,9 @@ describe('an approval record is judged by the verifier, against the loop\'s bind
   });
   it('the loop counts a steward\'s record only after the verifier re-reads it; a record whose evidence was swapped is not counted', async () => {
     const { req, digest } = reqFor(ORG);
-    const { port, verifier } = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const approvals = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const port = approvals.port;
+    const verifier = { ...approvals.verifier }; // the approval verifier the loop judges records with (a copy of the object, not a signature-check port)
     const out = await port.request(req) as unknown as { status: string; records: unknown[] };
     expect(out.status).toBe('discharged');
     const judge = (records: unknown) => judgeApprovals({ obligations: (req as { obligations: never }).obligations, records, step: stepOf(ORG) as never, planDigest: PLAN, evidence: { chain: { accountabilityRoot: ORG, actingAgent: '0x' + 'd'.repeat(40) } } as never, verifier });
@@ -119,7 +121,9 @@ describe('an approval record is judged by the verifier, against the loop\'s bind
   });
   it('a record for a step the loop never asked about, or under another plan digest, is refused by the verifier', async () => {
     const { req, digest } = reqFor(ORG);
-    const { port, verifier } = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const approvals = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const port = approvals.port;
+    const verifier = { ...approvals.verifier }; // the approval verifier the loop judges records with (a copy of the object, not a signature-check port)
     const out = await port.request(req) as unknown as { records: Array<{ ref: string; approver: string; obligationIndex: number; evidence: unknown }> };
     const ob = (req as { obligations: never[] }).obligations[0]!;
     const binding = { runRef: 'r1', stepRef: 's1', toolId: 'credential.issue', capabilityId: 'credential.issue', argsDigest: await valueDigest({ to: 'x' }), planDigest: PLAN, obligationKind: 'second-party-approval', obligationIndex: 0, approver: ALICE };

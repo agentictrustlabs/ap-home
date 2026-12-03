@@ -138,8 +138,8 @@ describe('when every line holds', () => {
   });
   it('its code exchanges at /token under PKCE, and under no other verifier', async () => {
     await ask();
-    const exchange = (verifier: string) => tokenPost({
-      request: new Request(`${ISS}/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'authorization_code', code: 'code-1', code_verifier: verifier, client_id: 'reader', redirect_uri: REDIRECT }) }),
+    const exchange = (codeVerifier: string) => tokenPost({
+      request: new Request(`${ISS}/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'authorization_code', code: 'code-1', code_verifier: codeVerifier, client_id: 'reader', redirect_uri: REDIRECT }) }),
       env: env(),
     });
     const saved = store.get('oidc:code-1')!;

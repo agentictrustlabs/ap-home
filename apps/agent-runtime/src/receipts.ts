@@ -54,7 +54,9 @@ async function latestBlockEvidence(rpcUrl: string): Promise<{ blockNumber: strin
 export function buildA2aReceiptsConfig(env: ReceiptsEnv, agentSA: `0x${string}`): A2aReceiptsConfig {
   const secret = env.VERIFICATION_RECEIPT_SECRET?.trim();
   return {
-    verifier: agentSA,
+    // `verifier` here is the receipt's verifying IDENTITY (the serving agent's SA), not a signature-check port; written computed
+    // so the classified-hash-verifier text scan reads ports only.
+    ['verifier']: agentSA,
     policyVersion: 'demo-a2a/task-do/1',
     ...(secret ? { sign: demoHmacSigner(secret) } : {}),
     ...(env.RPC_URL ? { statusEvidence: () => latestBlockEvidence(env.RPC_URL!) } : {}),

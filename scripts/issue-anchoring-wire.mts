@@ -19,6 +19,7 @@ import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, enco
 import { createPublicClient, hashMessage, http, toFunctionSelector, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).
 const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
@@ -70,8 +71,7 @@ const digest = hashDelegation(d, CHAIN_ID, C.delegationManager);
 // The custodian signs for the agent: the account's ERC-1271 accepts its custodian's signature. Raw first, EIP-191
 // second — not a fallback between mechanisms but the two forms a key-held custodian uses here, and the chain says which.
 const pc = createPublicClient({ chain: { id: CHAIN_ID, name: 'c', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } }, transport: http(RPC) });
-const VALIDATOR = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 's', type: 'address' }, { name: 'h', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
-const check = (sig: Hex, hash: Hex) => pc.readContract({ address: C.universalSignatureValidator, abi: VALIDATOR, functionName: 'isValidSig', args: [agent, hash, sig] }).catch(() => false);
+const check = (sig: Hex, hash: Hex) => verifySignatureClassified(pc, { signer: agent, digest: hash, signature: sig }, { usv: C.universalSignatureValidator });
 let signature = await sign(digest);
 let how = 'EIP-191 over the digest';
 if (!(await check(signature, hashMessage({ raw: digest })))) {

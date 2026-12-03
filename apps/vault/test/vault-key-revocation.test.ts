@@ -29,10 +29,12 @@ beforeEach(() => {
   chain = { signed: true, revoked: false };
   vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
     const req = JSON.parse(init?.body ?? '{}');
-    const one = (r: { id: number; method: string; params?: Array<{ to?: string }> }) => {
+    const one = (r: { id: number; method: string; params?: Array<{ to?: string; data?: string }> }) => {
       if (r.method === 'eth_chainId') return { jsonrpc: '2.0', id: r.id, result: '0x6e1f' };
+      if (r.method === 'eth_getCode') return { jsonrpc: '2.0', id: r.id, result: '0x6001' }; // aims-w2 H4: the owner is a contract; its class is read first
       const to = r.params?.[0]?.to?.toLowerCase();
       const yes = to === DM ? chain.revoked : chain.signed;
+      if (r.params?.[0]?.data?.startsWith('0x1626ba7e')) return { jsonrpc: '2.0', id: r.id, result: (yes ? '0x1626ba7e' : '0xffffffff') + '00'.repeat(28) }; // the owner's own isValidSignature
       return { jsonrpc: '2.0', id: r.id, result: '0x' + (yes ? '1' : '0').padStart(64, '0') };
     };
     return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });

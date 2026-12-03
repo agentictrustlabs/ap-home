@@ -24,6 +24,7 @@
 //
 // Everything effectful is a PORT (`StudioDeps`) so the whole surface is unit-testable with fakes.
 
+import { classifiedSignatureVerifier, type ClassifiedSignatureClient } from '@ap-home/shared/classified-signature';
 import type { Address, ApprovalRefV1, CanonicalAgentId, DerivedAgentType, Hex } from '@agenticprimitives/types';
 import { jcsCanonicalize, rootClassForDerivedType } from '@agenticprimitives/types';
 import type { CanonicalAgentProfileV1 } from '@agenticprimitives/agent-profile';
@@ -57,7 +58,6 @@ import {
   type A2AAgentExtensionV1,
   type A2AAgentInterfaceV1,
   type CardEnvironment,
-  type Erc1271Verifier,
   type FieldBindingV1,
   type Sha256,
   type SignedSmartAgentCardBindingV1,
@@ -152,7 +152,8 @@ export interface StudioSources {
   nameResolver(node: Hex): Promise<Address | null>;
   /** `AgentRegistryBase.getEntry`; `null` when the entry does not exist. */
   registryEntry(args: { registry: Address; registryId: Hex; entryId: Hex }): Promise<RegistryEntryOnChain | null>;
-  erc1271: Erc1271Verifier;
+  /** The chain reads the SmartAgentCardBinding's ERC-1271 check is made with — the classified signature read (aims-w2 H4). */
+  signatures: { client: ClassifiedSignatureClient; usv?: Address | string | null };
   /** Where this agent's public card is served (`https://<host>/.well-known/agent-card.json`); `null` when nameless. */
   cardUri(agent: Address): Promise<string | null>;
   /** Egress for the well-known re-fetch (SSRF-safe at the wiring). */
@@ -1005,7 +1006,7 @@ export class AgentCardStudio {
     const binding = args.smartAgentBinding as SignedSmartAgentCardBindingV1 | undefined;
     let bindingResult: unknown = null;
     if (binding) {
-      const r = await verifySmartAgentCardBinding(binding, { erc1271Verifier: this.deps.sources.erc1271, now: Math.floor(Date.parse(now) / 1000), expect: { unsignedCardDigest: next.unsignedContentDigest, signedCardDigest: next.signedContentDigest } });
+      const r = await verifySmartAgentCardBinding(binding, { erc1271Verifier: classifiedSignatureVerifier(this.deps.sources.signatures.client, { usv: this.deps.sources.signatures.usv }), now: Math.floor(Date.parse(now) / 1000), expect: { unsignedCardDigest: next.unsignedContentDigest, signedCardDigest: next.signedContentDigest } });
       if (!r.ok) {
         await this.audit('agent.card.binding.created', caller, kind, 'denied', this.ctx(caller, releaseId, m.correlationId), `binding verification failed: ${r.reason}`);
         throw new StudioError(422, 'binding_invalid', `SmartAgentCardBinding failed verification: ${r.reason}`);

@@ -14,7 +14,7 @@
 import { createPublicClient, http, keccak256, toBytes, type Address } from 'viem';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
-import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI } from '@agenticprimitives/chain-state-viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** UniversalSignatureValidator `isValidSig` — same ABI as the vault-key + credential verifiers. */
 
@@ -72,13 +72,16 @@ async function verifyControlProofHash(
   if (!proof || !/^0x[0-9a-fA-F]+$/.test(proof)) return { ok: false, reason: 'principal_proof_required' };
   const client = createPublicClient({ transport: http(env.RPC_URL) });
   let valid = false;
+  // The class of the signer is read first; a chain that cannot be read is a verification ERROR (the helper itself answers
+  // false for a failed code read, so the failure is observed here, once, on the same read it makes).
+  let codeReadFailed = false;
+  const probed = {
+    getCode: async (a: { address: Address }) => { try { return await client.getCode(a); } catch (e) { codeReadFailed = true; throw e; } },
+    readContract: (a: never) => client.readContract(a),
+  };
   try {
-    valid = (await client.readContract({
-      address: usv as Address,
-      abi: USV_ISVALIDSIG_ABI,
-      functionName: 'isValidSig',
-      args: [signer as Address, hash, proof as `0x${string}`],
-    })) as boolean;
+    valid = await verifySignatureClassified(probed, { signer, digest: hash, signature: proof }, { usv });
+    if (codeReadFailed) return { ok: false, reason: 'proof_verification_error' };
   } catch {
     return { ok: false, reason: 'proof_verification_error' };
   }

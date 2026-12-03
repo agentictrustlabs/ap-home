@@ -19,12 +19,12 @@ describe('pre-effect refusals are NotPerformed (REVIEW L-3)', () => {
   it('NEGATIVE TWIN: under a counted mandate, such a refusal FAILS the run and releases the slot (a plain Error parks effect-uncertain)', async () => {
     const run = async (err: Error) => {
       const uses = createMemoryMandateUseLedger();
-      const verifier: MandateVerifier = {
+      const verifier = {
         async verify() { return { decision: 'allow', obligations: [], evidence: { mandateRef: '0xm', intentDigest: '0xi', evaluatedAt: 0 } } as never; },
         begin: async (r) => uses.begin({ mandateRef: '0x' + '1'.repeat(64), stepNonce: '0x' + '2'.repeat(64), holder: r.step.runRef, attempt: r.attempt, at: 0 }) as never,
         complete: async (r) => uses.complete({ mandateRef: '0x' + '1'.repeat(64), stepNonce: '0x' + '2'.repeat(64), holder: r.step.runRef, attempt: r.attempt }),
         release: async (r) => uses.release({ mandateRef: '0x' + '1'.repeat(64), stepNonce: '0x' + '2'.repeat(64), holder: r.step.runRef, attempt: r.attempt }),
-      };
+      } satisfies MandateVerifier;
       return runIntent({ goal: 'send' }, { planner: createRuleBasedPlanner([{ match: () => true, steps: [{ id: 's0', toolId: 'm', args: {} }] }]), tools: [{ id: 'm', description: 'm', capability: { id: 'messaging.direct.send', action: 'send' }, risk: 'medium', inputSchema: { type: 'object', properties: {} } }], runRef: 'r1', presented: { ref: '0xm', wire: {} }, invoke: async () => { throw err; }, ports: { mandateVerifier: verifier } });
     };
     expect((await run(new NotPerformed('messaging is not wired on this agent'))).outcome).toBe('failed');

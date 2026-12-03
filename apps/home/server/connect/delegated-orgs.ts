@@ -9,11 +9,7 @@ import { createPublicClient, http, keccak256, toBytes, type Hex } from 'viem';
 import { type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 import { DEFAULT_RPC_URL } from '../../src/lib/chain';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
-
-const ERC1271_ABI = [
-  { type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bytes4' }] },
-] as const;
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -39,18 +35,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // Verify the caller controls `delegate` (ERC-1271 over the fixed per-delegate challenge).
   const challenge = keccak256(toBytes(`delegated-orgs:${delegate}`));
   const client = createPublicClient({ transport: http((env.RPC_URL || DEFAULT_RPC_URL)) });
-  let valid = false;
-  try {
-    const r = (await client.readContract({
-      address: delegate as Hex,
-      abi: ERC1271_ABI,
-      functionName: 'isValidSignature',
-      args: [challenge, sig],
-    })) as string;
-    valid = r === ERC1271_MAGIC;
-  } catch {
-    valid = false;
-  }
+  const valid = await verifySignatureClassified(client, { signer: delegate, digest: challenge, signature: sig });
   if (!valid) return jsonCors({ error: 'not authorized for delegate (ERC-1271 check failed)' }, request, 401);
 
   const orgs = JSON.parse((await env.AUTH_CODES.get(`delegated-idx:${delegate}`)) ?? '[]') as Array<Record<string, unknown>>;

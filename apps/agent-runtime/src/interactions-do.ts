@@ -109,11 +109,10 @@ import { namedTargetOr } from './wire-target.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering, type ServiceSigningWireRecord } from './agent-signing-wire.js';
 import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINATION_REQUESTS_RESOURCE, type CoordinationRequestsDocV1, type EndeavorOpDeps } from './endeavors.js';
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 import { vaultServerId } from './vault-server-id.js';
 import { FRIEND_REQUESTS_CAP, asOffer, type FriendRequestNoticeV1 } from './friend-offers.js';
 
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
 
 // spec 324 §10 conversation/topic split (renamed from board.* in the W6 key migration): descriptors in
@@ -1048,10 +1047,7 @@ export class InteractionsDO {
 
   private async erc1271(account: Address, digest: Hex, signature: Hex): Promise<boolean> {
     if (this.deps?.erc1271) return this.deps.erc1271(account, digest, signature);
-    try {
-      const magic = (await this.pub().readContract({ address: account, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [digest, signature] })) as Hex;
-      return magic.toLowerCase() === ERC1271_MAGIC;
-    } catch { return false; }
+    return verifySignatureClassified(this.pub(), { signer: account, digest, signature }).catch(() => false);
   }
 
   /** One delegation-authorized demo-mcp tool call (bound-mint transport). NEW-C1 — per-op transport

@@ -14,6 +14,7 @@ import { checkSessionWireShape, type DelegationWireV1 } from '@agenticprimitives
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { HARNESS_READ_SKILL, wireReadRequest } from '@agenticprimitives/service-host';
 import { internalHeaders } from './internal-marker.js';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 export const SELF_HOST_WIRE_KEY = 'harness:self-host-wire';
 
@@ -23,6 +24,7 @@ export interface SelfHostWireChain {
   validator: Address;
   enforcers: { timestamp: string; allowedMethods: string; allowedTargets: string };
   readContract: (args: { address: Address; abi: readonly unknown[]; functionName: string; args: readonly unknown[] }) => Promise<unknown>;
+  getCode: (args: { address: Address }) => Promise<Hex | undefined>;
   validatorAbi: readonly unknown[];
   isRevokedAbi: readonly unknown[];
 }
@@ -49,8 +51,8 @@ export async function verifySelfHostReadWire(chain: SelfHostWireChain, agent: Ad
   const d = wireToDelegation(wire);
   const hash = hashDelegation(d, chain.chainId, chain.delegationManager);
   if ((await chain.readContract({ address: chain.delegationManager, abi: chain.isRevokedAbi, functionName: 'isRevoked', args: [hash] })) === true) return 'the wire is revoked on chain';
-  const ok = await chain.readContract({ address: chain.validator, abi: chain.validatorAbi, functionName: 'isValidSig', args: [d.delegator, hash, d.signature] });
-  return ok === true ? null : 'the wire does not verify against the agent (ERC-1271)';
+  const ok = await verifySignatureClassified(chain, { signer: d.delegator, digest: hash, signature: d.signature }, { usv: chain.validator });
+  return ok ? null : 'the wire does not verify against the agent (ERC-1271)';
 }
 
 export interface SelfHostWireEnv { A2A_TASKS: DurableObjectNamespace; [k: string]: unknown }

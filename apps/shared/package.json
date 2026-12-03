@@ -33,7 +33,9 @@
     "@agenticprimitives/chain-state": "0.0.0-alpha.5",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7",
     "@agenticprimitives/context": "0.0.0-alpha.32",
+    "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "@agenticprimitives/fabric": "0.0.0-alpha.43",
+    "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "viem": "2.52.2"
   },

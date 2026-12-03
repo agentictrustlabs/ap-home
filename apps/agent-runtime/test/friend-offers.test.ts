@@ -107,7 +107,7 @@ describe('one prompt (spec 361 I4) — the friendship grant approved with the ma
     const { intentDigest } = await import('@agenticprimitives/delegation');
     const c = ctx();
     const expected = friendGrantFor(deps(), ALICE, EVE, { intentDigest: intentDigest((c as { intent: never }).intent), validAfter: 1000 }, 's0');
-    const d = deps({ readContract: async (a) => (a.args[0] === expected.digest ? '0x1626ba7e' : '0xffffffff') });
+    const d = deps({ getCode: async () => '0x6001', readContract: async (a) => (a.args[0] === expected.digest ? '0x1626ba7e' : '0xffffffff') });
     const out = (await friendAddInvoker(d, wire(ALICE), ALICE, 'sess')('person.friend.add', { friend: EVE }, c)) as { added: boolean; grantDigest: string; delegation: { signature: string } };
     expect(out.added).toBe(true); expect(out.grantDigest).toBe(expected.digest); expect(out.delegation.signature).toBe('0x03');
   });

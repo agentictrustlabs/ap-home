@@ -22,6 +22,7 @@
 import { hashDelegation, buildCaveat, encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
+import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
@@ -51,8 +52,7 @@ const sign = async (session: string, digest: Hex): Promise<Hex> => {
   return b.signature as Hex;
 };
 const pc = createPublicClient({ transport: http(process.env.RPC_URL ?? `${A2A}/rpc`) });
-const ERC1271 = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'h', type: 'bytes32' }, { name: 's', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
-const approved = async (digest: Hex) => ((await pc.readContract({ address: ORG, abi: ERC1271, functionName: 'isValidSignature', args: [digest, '0x03'] }).catch(() => '0x')) as string) === '0x1626ba7e';
+const approved = (digest: Hex) => verifySignatureClassified(pc, { signer: ORG, digest, signature: '0x03' });
 
 console.log(`${STEWARD} (${stew.sa}) becomes a steward of ${ORG_NAME || ORG} — approved by ${CUSTODIAN} (${cust.sa}) on eip155:${CHAIN}`);
 

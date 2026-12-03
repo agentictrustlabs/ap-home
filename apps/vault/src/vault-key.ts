@@ -37,7 +37,8 @@ import { createDemoVault, type DemoVault } from './vault.js';
 import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
-import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI, isRevokedAbi as DM_IS_REVOKED_ABI } from '@agenticprimitives/chain-state-viem';
+import { isRevokedAbi as DM_IS_REVOKED_ABI } from '@agenticprimitives/chain-state-viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** The host id a person SA authorizes in its VaultKeyBinding — the `server` every record-scope grant names and
  *  the key of every binding row. A DEPLOYMENT's name for its vault (`VAULT_SERVER_ID` in wrangler vars): a second
@@ -383,12 +384,7 @@ export function buildVaultKeyVerifier(
       const ask = (manager: Address) => {
         const digest = hashDelegation(del, Number(env.CHAIN_ID), manager);
         return Promise.all([
-          client.readContract({
-            address: usv as Address,
-            abi: USV_ISVALIDSIG_ABI,
-            functionName: 'isValidSig',
-            args: [del.delegator as Address, digest, del.signature],
-          }) as Promise<boolean>,
+          verifySignatureClassified(client, { signer: del.delegator, digest, signature: del.signature }, { usv }),
           client.readContract({
             address: manager,
             abi: DM_IS_REVOKED_ABI,
