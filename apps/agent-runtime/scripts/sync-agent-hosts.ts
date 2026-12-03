@@ -12,7 +12,7 @@
  * discovery / edge / field (rpc returning 522 broke the Home). Do not re-add it without proving that
  * precedence has changed.
  *
- *   DISCOVERY_MCP=https://demo-discovery-mcp-faithnet.<acct>.workers.dev \
+ *   DISCOVERY_MCP=<an origin serving the reader's GET /search — its workers.dev host was retired 2026-12-02> \
  *   ZONE=faithnet.io ENV=faithnet pnpm exec tsx scripts/sync-agent-hosts.ts [--write]
  *
  * Prints the block by default; `--write` splices it between the markers in wrangler.toml. Run it after a

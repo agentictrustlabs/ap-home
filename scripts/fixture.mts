@@ -79,8 +79,8 @@ export interface GateFixtureV1 {
   edge: string;
   /** Names that resolve NOWHERE — the twins that must be refused by name. */
   absent: { org: string; svc: string };
-  /** Spec 413 — the public tier's retrieval reader, reached through the registry's read-only pass-through (`/kb/query`, `/kb/retrieve`; the reader itself has no public hostname, audit P9-3), and its only writer (the indexer, no public hostname either); null = no index. */
-  publicKb: { discovery: string; indexer: string } | null;
+  /** Spec 413 — the public tier's retrieval reader, reached through the registry's read-only pass-through (`/kb/query`, `/kb/retrieve`; the reader itself has no public hostname, audit P9-3); null = no index. Its only writer, the indexer, has no public hostname either (its workers.dev host was retired 2026-12-02); its one-minute watcher projects changes, so no script calls it. */
+  publicKb: { discovery: string } | null;
 }
 
 export const FAITHNET_FIXTURE: GateFixtureV1 = {
@@ -105,7 +105,7 @@ export const FAITHNET_FIXTURE: GateFixtureV1 = {
   forge: { repo: 'agentictrustlabs/ap-forge-sandbox', privateRepo: 'agentictrustlabs/ap-forge-private' },
   edge: 'https://edge.faithnet.io',
   absent: { org: 'nobody-here-zz.org', svc: 'nobody-here-zz.svc' },
-  publicKb: { discovery: 'https://discovery-a2a.faithnet.io', indexer: 'https://demo-discovery-indexer-faithnet.richardpedersen3.workers.dev' },
+  publicKb: { discovery: 'https://discovery-a2a.faithnet.io' },
 };
 
 /** The file's blocks REPLACE the defaults — an organization named without an address must not inherit Faithnet's
