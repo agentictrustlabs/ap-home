@@ -6818,7 +6818,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       // verified where it is used; recorded here as handed off, never as run.
       const executor = typeof ctx.step.executor === 'string' && /^0x[0-9a-fA-F]{40}$/.test(ctx.step.executor) ? (ctx.step.executor.toLowerCase() as Address) : null;
       if (executor && executor !== String(input.addressee ?? '').toLowerCase()) {
-        if (!deps.handoffTo || !deps.signAsHarness) throw new Error(`this agent cannot hand a step to ${executor} — hand-offs are not wired here`);
+        if (!deps.handoffTo || !deps.signAsHarness) throw new NotPerformed(`this agent cannot hand a step to ${executor} — hand-offs are not wired here`);
         const stepRefH = ctx.step.id ?? `s${ctx.index}`;
         const enforcersH = harnessEnforcers(env);
         const chainId = Number(env.CHAIN_ID);
@@ -6827,11 +6827,11 @@ step is then handed to that agent under authority the person grants; leave it ou
         const parentP = presentedList.length > 1 && tool?.capability?.id === 'treasury.payment.execute'
           ? selectByPayee({ capability: { id: tool.capability.id }, args }, presentedList, enforcersH.payment)
           : (presentedList[0] ?? null);
-        if (!parentP) throw new Error('a hand-off attenuates a mandate this run holds, and none was presented for this step');
+        if (!parentP) throw new NotPerformed('a hand-off attenuates a mandate this run holds, and none was presented for this step');
         const parent = parentP.wire as Delegation;
         const type = tool?.capability?.id === 'treasury.payment.execute' ? PAYMENT_RAR_TYPE : CAPABILITY_RAR_TYPE;
         const parentReq = readMandate(parent, type, enforcersH as never);
-        if (!parentReq) throw new Error('the presented delegation carries no intent binding this harness can read — a standing capability cannot parent a child mandate');
+        if (!parentReq) throw new NotPerformed('the presented delegation carries no intent binding this harness can read — a standing capability cannot parent a child mandate');
         // THE CHILD IS BOUND TO THE SAME INTENT the person signed for (spec 336 §8.3: authority attenuates
         // within one intent, never onto a new one — `baseIsSubset` refuses a different digest). It narrows
         // the WINDOW to minutes; the step's own nonce (intent digest + step ref) makes it single-use on
@@ -6852,7 +6852,7 @@ step is then handed to that agent under authority the person grants; leave it ou
         const requirement = handoffChildRequirement(parentReq, Math.floor(Date.now() / 1000));
         let saltH = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) saltH = (saltH << 8n) | BigInt(b);
         const derived = deriveMandate({ parent, parentRequirement: parentReq, requirement, grantee: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address, enforcers: enforcersH as never, chainId, delegationManager: dm, salt: saltH });
-        if (!derived.ok) throw new Error(`the child mandate could not be derived: ${derived.reason}`);
+        if (!derived.ok) throw new NotPerformed(`the child mandate could not be derived: ${derived.reason}`);
         const child: Delegation = { ...derived.delegation, signature: await deps.signAsHarness(derived.digest) };
         const childRef = derived.digest;
         const wireOf = (d: Delegation) => ({ ...d, salt: d.salt.toString() });
