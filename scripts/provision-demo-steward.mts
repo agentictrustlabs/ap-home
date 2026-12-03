@@ -144,7 +144,7 @@ if (stewardSession) {
   if (await isBound(steward!)) say(`= steward ${steward}: vault storage already enabled`);
   else {
     say(`→ steward ${steward}: enabling vault storage (vault-key binding)`);
-    try { execFileSync('npx', ['tsx', 'scripts/bind-vault-key.mts', 'steward', steward!], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, HOME_URL: HOME, NEXT_PUBLIC_CHAIN_ID: String(R.chainId) } }); }
+    try { execFileSync('npx', ['tsx', 'scripts/bind-vault-key.mts', 'steward', steward!], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, HOME_URL: HOME, NEXT_PUBLIC_CHAIN_ID: String(R.chainId), NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(record) } }); }
     catch { fail(`could not enable the steward's vault storage on ${HOME} — grants cannot be recorded without it`); }
     if (!(await isBound(steward!))) fail(`the steward ${steward} is still not bound after bind-vault-key.mts`);
     say(`✓ steward vault storage enabled`);
