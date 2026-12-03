@@ -195,7 +195,7 @@ import { expectedDeliversOfGold, harnessEnforcers, standingAbsentKey } from './h
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
 import { submitUntilRun, receiptOfRejectedOp } from './chain-settle.js';
-import { classifiedSignatureVerifier, verifySignatureClassified } from '@ap-home/shared/classified-signature';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 /** EntryPoint v0.7 `getNonce(sender, key)` — whether a userOp's nonce has been used. */
 const ENTRY_POINT_NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
 import { judgeOutcomePerClass, markThirdParty } from '@agenticprimitives/orchestration';
@@ -1952,7 +1952,7 @@ function studioSources(env: Env): StudioSources {
         throw e;
       }
     },
-    erc1271: classifiedSignatureVerifier(pub, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR }),
+    signatures: { client: pub, usv: env.UNIVERSAL_SIGNATURE_VALIDATOR },
     cardUri: async (agent) => {
       const ctx = await hostContext(agent);
       return ctx.name ? `${ctx.publicOrigin}/.well-known/agent-card.json` : null;

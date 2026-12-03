@@ -1771,7 +1771,7 @@ export function harnessApprovals(
       return { status: 'discharged', records };
     },
   };
-  const verifier: ApprovalVerifier = {
+  const verifier = {
     async verify({ record, obligation, binding }) {
       const no = (reason: string) => ({ valid: false as const, reason });
       const req = asked.get(key(binding.runRef, binding.stepRef));
@@ -1797,7 +1797,7 @@ export function harnessApprovals(
       if (!(await isValidSig(st.validator, approver, ev.digest, ev.signature))) return no('the approval signature does not verify against its approver');
       return { valid: true, approver, roles: rolesOf(how) };
     },
-  };
+  } satisfies ApprovalVerifier;
   return { port, verifier };
 }
 
@@ -5910,12 +5910,12 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     },
     now,
   });
-  const verifier: MandateVerifier = {
+  const verifier = {
     async verify(req) {
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
-  };
+  } satisfies MandateVerifier;
   const policy = riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord

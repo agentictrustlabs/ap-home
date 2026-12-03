@@ -99,9 +99,9 @@ export function keyErrorPage(origin: string, message: string): string {
 export function keyCookie(value: string, maxAgeSeconds: number): string {
   return `hm_key=${value}; Path=/connect/key; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Lax`;
 }
-export function readKeyCookie(header: string | undefined): { state: string; verifier: string } | null {
+export function readKeyCookie(header: string | undefined): { state: string; codeVerifier: string } | null {
   const m = /(?:^|;\s*)hm_key=([^;]+)/.exec(header ?? '');
   if (!m) return null;
-  const [state, verifier] = m[1]!.split('.');
-  return state && verifier ? { state, verifier } : null;
+  const [state, codeVerifier] = m[1]!.split('.');
+  return state && codeVerifier ? { state, codeVerifier } : null;
 }

@@ -87,6 +87,16 @@
     "revision": "2026-09-16.1"
   },
   "doctor": {
+    "classifiedHashVerifier": {
+      "roots": [
+        "apps",
+        "scripts"
+      ],
+      "allowedWrappers": [
+        "classifiedSignatureVerifier",
+        "verifySignatureClassified"
+      ]
+    },
     "webNoDirectMcp": {
       "browserApps": [
         "apps/home"

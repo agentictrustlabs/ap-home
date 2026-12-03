@@ -107,7 +107,9 @@ describe('an approval record is judged by the verifier, against the loop\'s bind
   });
   it('the loop counts a steward\'s record only after the verifier re-reads it; a record whose evidence was swapped is not counted', async () => {
     const { req, digest } = reqFor(ORG);
-    const { port, verifier } = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const approvals = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const port = approvals.port;
+    const verifier = { ...approvals.verifier }; // the approval verifier the loop judges records with (a copy of the object, not a signature-check port)
     const out = await port.request(req) as unknown as { status: string; records: unknown[] };
     expect(out.status).toBe('discharged');
     const judge = (records: unknown) => judgeApprovals({ obligations: (req as { obligations: never }).obligations, records, step: stepOf(ORG) as never, planDigest: PLAN, evidence: { chain: { accountabilityRoot: ORG, actingAgent: '0x' + 'd'.repeat(40) } } as never, verifier });
@@ -119,7 +121,9 @@ describe('an approval record is judged by the verifier, against the loop\'s bind
   });
   it('a record for a step the loop never asked about, or under another plan digest, is refused by the verifier', async () => {
     const { req, digest } = reqFor(ORG);
-    const { port, verifier } = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const approvals = harnessApprovals(deps, env, [approval(ALICE, digest)], [], ALICE as never, [], holdsRole, noPolicy);
+    const port = approvals.port;
+    const verifier = { ...approvals.verifier }; // the approval verifier the loop judges records with (a copy of the object, not a signature-check port)
     const out = await port.request(req) as unknown as { records: Array<{ ref: string; approver: string; obligationIndex: number; evidence: unknown }> };
     const ob = (req as { obligations: never[] }).obligations[0]!;
     const binding = { runRef: 'r1', stepRef: 's1', toolId: 'credential.issue', capabilityId: 'credential.issue', argsDigest: await valueDigest({ to: 'x' }), planDigest: PLAN, obligationKind: 'second-party-approval', obligationIndex: 0, approver: ALICE };

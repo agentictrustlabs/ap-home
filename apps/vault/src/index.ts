@@ -279,7 +279,7 @@ async function readSensitive(
     allowedFields: scopedFields,
     purpose,
     entitlementIds: decision.matchedCredentials,
-    vaultKeyAuthorization: { verifier: buildVaultKeyVerifier(env), authorization: pv.authorization, binding: pv.binding },
+    vaultKeyAuthorization: { verifier: { verify: (input) => buildVaultKeyVerifier(env).verify(input) }, authorization: pv.authorization, binding: pv.binding },
   });
   if (release.decision === 'deny') {
     const error = release.reason === 'vault_key_unauthorized' ? 'vault_key_unauthorized' : 'key_release_denied';
@@ -388,7 +388,7 @@ async function authorizePersonVaultOp(
     return { ok: false, error: 'vault_key_unauthorized' };
   }
   const verdict = await verifyVaultKeyAuthorization({
-    verifier: buildVaultKeyVerifier(env),
+    verifier: { verify: (input) => buildVaultKeyVerifier(env).verify(input) },
     authorization: pv.authorization,
     binding: pv.binding,
     request: { vaultId: pv.binding.vaultId, ownerPersonSA: owner, serverId: vaultServerId(env), resource, op, classification },
