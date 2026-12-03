@@ -83,25 +83,34 @@ export interface GateFixtureV1 {
   publicKb: { discovery: string } | null;
 }
 
+/**
+ * FAITHNET'S ROSTER AFTER THE GENERATION-4 RESET (spec 445, 2026-11-11). The reset re-chartered every agent: the
+ * pre-reset names (`alice3.treasury`, `nathan.treasury`, `globalchurch.org`, `alicefield.workspace`, `runtime-c3s0.svc`,
+ * `ligonier.svc`, `goose-1.svc`, the two Thompson teams, `playwright-demo.team`) resolve NOWHERE now (checked against
+ * `/connect/name-info` 2026-12-02). Each role below names what exists TODAY; a role faithnet no longer holds is `null` —
+ * the gate that needs it says `⊘ skipped` (the runner shows it WAITING, never green) until `provision-estate-fixtures.mts`
+ * charters it again. A person-treasury that carries no registered name is named by its ADDRESS (a payer/payee may be either).
+ */
 export const FAITHNET_FIXTURE: GateFixtureV1 = {
   home: 'https://www.faithnet.me',
   a2a: 'https://a2a.faithnet.io',
   homeMcp: 'https://home-mcp.faithnet.io',
   vaultServerId: 'demo-mcp',
   people: { steward: 'alice', member: 'bob', member2: 'carol', outsider: 'dave', payeeOwner: 'nathan', invitee: 'david' },
-  org: { name: 'Missio Nexus', handle: 'missio-nexus.org', agent: '0xc8fdea2005dc965894c024a24868a9c12ed1760f' },
-  workspace: { handle: 'alicefield.workspace', agent: '0xee11DFB02e4a02630bE512886305DF5C68Fd682c' },
-  peerOrg: { handle: 'globalchurch.org' },
-  treasuries: { own: 'alice3.treasury', ownOther: 'alice2.treasury', payee: 'nathan.treasury' },
-  specialist: { handle: 'runtime-c3s0.svc', agent: '0x309b2a566e93cc77aabe895d0ec2702c36856ebd' },
-  ministry: { name: 'Ligonier', svc: 'ligonier.svc', org: 'ligonier.org' },
-  team: { handle: 'rich-big-thompson-team.org', agent: '0xfC1C328c26505d1AEAb1EAd4a46b3F74981F07a4' },
-  team2: { handle: 'big-thompson-team.org', agent: '0x0daC3e3C83486D334627fbA18fD0Fe730139eC' },
-  ambiguousWords: ['thompson', 'rich', 'somali corridor team', 'xyz', 'voice test'],
-  routineAgent: { handle: 'playwright-demo.team', playbook: 'agentic-trust/coordinator' },
+  org: { name: 'missio-nexus.org', handle: 'missio-nexus.org', agent: '0xc8fdea2005dc965894c024a24868a9c12ed1760f' },
+  workspace: { handle: 'northern-colorado-field.workspace', agent: '0x4F654b59c87502b2f0b5c60Aef705A2cFa8b97e9' },
+  peerOrg: { handle: 'globalchurch-network.org', agent: '0x451BbB7Cc3d5Cf01BD8e242794fe667d94a4E40d' },
+  // alice's marked primary payer (alice-dues-fund.treasury) and her other treasury (unnamed — its address); nathan's person-treasury (unnamed — its address)
+  treasuries: { own: 'alice-dues-fund.treasury', ownOther: '0x3165c8b2dd731bcea936be8156ff87871a9ed7ec', payee: '0x6a3c09a67e2f3e2e10e8f9e7ce7d740469658129' },
+  specialist: null,   // runtime-c3s0.svc was not re-chartered; no service agent of alice's takes her payments
+  ministry: { name: 'Ligonier', svc: 'ligonier-ministries.svc', org: 'ligonier-ministries.org' },
+  team: { handle: 'somali-corridor-team.team', agent: '0xC75cC51eBF70ceD43bf444D0f5D64428c6D47D26' },
+  team2: null,        // the Thompson teams were not re-chartered
+  ambiguousWords: ['sunday canasta', 'canasta'],
+  routineAgent: null, // playwright-demo.team was not re-chartered
   skillsRegistry: 'https://skills-a2a-production.richardpedersen3.workers.dev',
-  acpRuntime: { member: 'goose-1.svc', workspace: 'missio-nexus.org' },
-  containerRuntime: { member: 'goose-2.svc', workspace: 'missio-nexus.org' },
+  acpRuntime: null,   // goose-1.svc / goose-2.svc were outside runtimes joined by hand; none is joined since the reset
+  containerRuntime: null,
   forge: { repo: 'agentictrustlabs/ap-forge-sandbox', privateRepo: 'agentictrustlabs/ap-forge-private' },
   edge: 'https://edge.faithnet.io',
   absent: { org: 'nobody-here-zz.org', svc: 'nobody-here-zz.svc' },

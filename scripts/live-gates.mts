@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 interface Gate { id: string; script: string; spec: string; proves: string; twin: string; required: boolean; paced?: boolean; timeoutSec?: number; env?: Record<string, string> }
-interface Ledger { home: string; fixture?: string; gates: Gate[] }
+interface Ledger { home: string; fixture?: string; chainId?: number; interactionsServiceSa?: string; gates: Gate[] }
 interface Result { id: string; spec: string; ok: boolean; required: boolean; ms: number; status: 'passed' | 'failed' | 'timed out' | 'skipped'; tail: string[] }
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
@@ -32,13 +32,37 @@ const PACE_MS = Number(process.env.LIVE_GATES_PACE_MS ?? 20_000);
 const HOME = process.env.HOME_URL ?? ledger.home;
 const FIXTURE: Record<string, string> = ledger.fixture ? { FIXTURE_JSON: resolve(ROOT, ledger.fixture) } : {};   // the roster the gates read (scripts/fixture.mts)
 
+// ── PRE-STEP (2026-12-02 diagnosis) — a person's DEL-001 session leaf lives 12 h and only a browser Home open renewed it;
+// a gate that signs in through /connect/demo-signin never opens a Home, so by the 04:17 UTC run every persona's agent
+// answered every private read `session_leaf_required` ("You have no treasury"). Renew each roster persona's leaf the way
+// the browser does (scripts/renew-persona-session.mts, the same builder and checks), once, before the gates. It writes
+// the persona's own interactions grant + a fresh leaf into her own object — nothing else, nothing public. A Home that
+// already renews at demo-signin answers `current` and nothing is written. A failed renewal is printed, never fatal: the
+// gates then report the truth they would have reported. `LIVE_GATES_RENEW=0` turns it off.
+const chainId = process.env.NEXT_PUBLIC_CHAIN_ID ?? (ledger.chainId && HOME === ledger.home ? String(ledger.chainId) : '');   // verify-golden-journey needs it: a chain id is part of what a signature means, there is no default
+const interactionsSa = process.env.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA ?? (HOME === ledger.home ? ledger.interactionsServiceSa : undefined) ?? '';
+const GATE_ENV: Record<string, string> = chainId ? { NEXT_PUBLIC_CHAIN_ID: chainId } : {};
+if (process.env.LIVE_GATES_RENEW !== '0' && chainId && /^0x[0-9a-fA-F]{40}$/.test(interactionsSa)) {
+  if (ledger.fixture) process.env.FIXTURE_JSON = resolve(ROOT, ledger.fixture);
+  process.env.HOME_URL = HOME;
+  const { fixture } = await import('./fixture.mts');
+  const handles = [...new Set(Object.values(fixture.people).filter(Boolean))];
+  console.log(`session leaves · renewing ${handles.join(', ')} at ${HOME}`);
+  for (const handle of handles) {
+    const r = spawnSync('npx', ['tsx', 'scripts/renew-persona-session.mts', '--home', HOME, '--handle', handle], { cwd: ROOT, env: { ...process.env, NEXT_PUBLIC_CHAIN_ID: chainId, NEXT_PUBLIC_INTERACTIONS_SERVICE_SA: interactionsSa }, encoding: 'utf8', timeout: 90_000 });
+    const last = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').filter((l) => l && !/^npm warn/.test(l)).slice(-1)[0] ?? '';
+    console.log(`  ${r.status === 0 ? '✓' : '✗'} ${handle}: ${last.slice(0, 180)}`);
+  }
+  console.log('');
+}
+
 const results: Result[] = [];
 console.log(`live gates · ${gates.length} of ${ledger.gates.length} · ${HOME}\n`);
 for (const [i, g] of gates.entries()) {
   if (i > 0 && g.paced && PACE_MS > 0) await new Promise((r) => setTimeout(r, PACE_MS));
   const t0 = Date.now();
   process.stdout.write(`▶ ${g.id.padEnd(26)} ${g.spec.padEnd(20)} `);
-  const run = spawnSync('npx', ['tsx', g.script], { cwd: ROOT, env: { ...process.env, ...FIXTURE, HOME_URL: HOME, ...(g.env ?? {}) }, encoding: 'utf8', timeout: (g.timeoutSec ?? 300) * 1000, maxBuffer: 16 * 1024 * 1024 });
+  const run = spawnSync('npx', ['tsx', g.script], { cwd: ROOT, env: { ...process.env, ...GATE_ENV, ...FIXTURE, HOME_URL: HOME, ...(g.env ?? {}) }, encoding: 'utf8', timeout: (g.timeoutSec ?? 300) * 1000, maxBuffer: 16 * 1024 * 1024 });
   const ms = Date.now() - t0;
   const timedOut = run.error?.name === 'Error' && /ETIMEDOUT|TIMEOUT/i.test(String(run.error?.message ?? run.signal ?? ''));
   const out = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l && !/^npm warn/.test(l));

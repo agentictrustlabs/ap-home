@@ -18,7 +18,7 @@ import { buildCaveat, encodeTimestampTerms, encodeAllowedMethodsTerms, hashDeleg
 import { fixture as fx, HOME, HOME_MCP } from './fixture.mts';
 const MCP = HOME_MCP;
 const CHAIN_ID = 34348;
-const C = { delegationManager: '0x710cb1bF08C234Df397e0910331e0A29710EF4F7', timestampEnforcer: '0x73A7B878168b7DE48677617179A8bE894f0Dfe96', allowedMethodsEnforcer: '0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41' } as const;
+const C = { delegationManager: '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490', timestampEnforcer: '0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293', allowedMethodsEnforcer: '0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e' } as const;
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
 function fail(m: string): never { console.error(`\n✗ ${m}`); process.exit(1); }
 const b64u = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
