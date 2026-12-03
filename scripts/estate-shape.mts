@@ -95,7 +95,12 @@ export const deriveVaultVars = (d: EstateDeclaration): Partial<Record<VaultDecla
  *  organization, team, treasury) per UTC day (spec 448 §0 owner decision; the runtime's `sessionDeployCapRefusal`). The
  *  runtime uses 50 when the estate declares none. */
 export const SESSION_DEPLOY_DAILY_CAP_DEFAULT = '50';
-export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER', 'SESSION_DEPLOY_DAILY_CAP'] as const;
+/** `DEMO_APPROVAL_STEWARD` — a DEVELOPMENT estate's demo steward (aims-w2 H12 × owner rule 2026-12-02): the Smart Agent
+ *  of a distinct demo persona the runtime ASKS to approve a passkey-less demo persona's own high-risk act, which her own
+ *  voice cannot (spec 448 §0). Its approval counts only through a stewardship grant from her that verifies on chain
+ *  (`scripts/provision-demo-steward.mts` records them). Never declared on a production estate; derived only for a
+ *  development one. */
+export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER', 'SESSION_DEPLOY_DAILY_CAP', 'DEMO_APPROVAL_STEWARD'] as const;
 export type RuntimeDeclaredSetting = (typeof RUNTIME_DECLARED_SETTINGS)[number];
 
 /** What is wrong with a declaration's runtime settings: the cut-over, when declared, is whole unix seconds; the per-person
@@ -106,6 +111,11 @@ export const runtimeSettingFindings = (d: EstateDeclaration): { what: string; de
   if (v !== undefined && !/^\d{10}$/.test(v)) out.push({ what: 'runtimeSettings.SESSION_PROVENANCE_CUTOVER', detail: `declared ${JSON.stringify(v)} — must be whole unix seconds (a value the runtime cannot parse signs every person out)` });
   const cap = d.runtimeSettings?.SESSION_DEPLOY_DAILY_CAP;
   if (cap !== undefined && !/^[1-9]\d{0,5}$/.test(cap)) out.push({ what: 'runtimeSettings.SESSION_DEPLOY_DAILY_CAP', detail: `declared ${JSON.stringify(cap)} — must be a positive whole number of deploys per person per day (the runtime would read anything else as ${SESSION_DEPLOY_DAILY_CAP_DEFAULT})` });
+  const steward = d.runtimeSettings?.DEMO_APPROVAL_STEWARD;
+  if (steward !== undefined) {
+    if (d.stage !== 'development') out.push({ what: 'runtimeSettings.DEMO_APPROVAL_STEWARD', detail: `declared on an estate whose stage is ${JSON.stringify(d.stage ?? null)} — a demo steward approves for demo people only, and demo people never live where real people do (spec 448 §P)` });
+    else if (!/^0x[0-9a-fA-F]{40}$/.test(steward)) out.push({ what: 'runtimeSettings.DEMO_APPROVAL_STEWARD', detail: `declared ${JSON.stringify(steward)} — must be the demo steward persona's Smart Agent address (provision it: npx tsx scripts/provision-demo-steward.mts --estate ${d.id})` });
+  }
   return out;
 };
 
@@ -151,6 +161,47 @@ export const deriveHomeVars = (d: EstateDeclaration): Record<DemoSetting, 'true'
   const on = (k: DemoSetting) => (d.stage === 'development' && d.homeSettings?.[k] === 'true' ? 'true' : 'false');
   return { DEMO_PERSONAS_ENABLED: on('DEMO_PERSONAS_ENABLED'), DEMO_PERSONA_SYSTEM_SIGNING: on('DEMO_PERSONA_SYSTEM_SIGNING') };
 };
+
+/** The Home's estate facts the declaration decides (aims-w2 review B1): the STAGE, always, and — on a development estate
+ *  that declares one — the DEMO STEWARD. Read only server-side by /connect/demo-steward-approve, which signs nothing
+ *  unless the stage is exactly `development`. A production estate's Home never receives a steward. */
+export const deriveHomeEstateVars = (d: EstateDeclaration): { ESTATE_STAGE: string; DEMO_APPROVAL_STEWARD?: string } => {
+  const steward = d.runtimeSettings?.DEMO_APPROVAL_STEWARD;
+  return {
+    ESTATE_STAGE: d.stage ?? 'undeclared',
+    ...(d.stage === 'development' && typeof steward === 'string' && /^0x[0-9a-fA-F]{40}$/.test(steward) ? { DEMO_APPROVAL_STEWARD: steward.toLowerCase() } : {}),
+  };
+};
+
+/**
+ * THE DEMO STEWARD'S GRANT FROM EACH DEMO PERSON (aims-w2 review F2) — the NARROWEST shape the on-chain stewardship fact
+ * can take with what exists. The runtime and the Home recognise stewardship only as the ontology's oversight delegation
+ * (`OVERSIGHT_DELEGATION`, `chainStewardshipCheck`): EVERY caveat is allowedTargets · timestamp · value; allowedTargets
+ * names EVERY governance contract of the estate and nothing else; the timestamp is REQUIRED and current; value is zero.
+ * Any other caveat (allowedMethods, a record scope, a "never redeem" enforcer) and it is not stewardship. So:
+ *   · lifetime — `DEMO_STEWARD_GRANT_DAYS` (30) by default, `DEMO_STEWARD_GRANT_MAX_DAYS` (90) at most, re-minted by the
+ *     same command before it lapses;
+ *   · targets — exactly the governance contracts the recogniser requires (no others, no treasury, no asset);
+ *   · value — zero.
+ * What it STILL allows (it cannot be narrowed to "approve her own acts" with what exists): it is a usable ERC-7710
+ * delegation — the steward can redeem it to call AgentRelationship / AgentNameRegistry AS HER (value 0) inside the
+ * window; it makes the steward a verified steward of her everywhere stewardship is read (`mayActFor`, `deriveStanding`
+ * → `canGrant`); and, one hop, of an agent she chartered once the steward's own record holds that charter's wire. On a
+ * development estate every one of those is already open to anyone through demo-signin as her.
+ */
+export const DEMO_STEWARD_GRANT_DAYS = 30;
+export const DEMO_STEWARD_GRANT_MAX_DAYS = 90;
+export const demoStewardGrantDays = (asked: string | undefined): number => {
+  const n = asked === undefined ? DEMO_STEWARD_GRANT_DAYS : Number(asked);
+  if (!Number.isInteger(n) || n < 1 || n > DEMO_STEWARD_GRANT_MAX_DAYS) throw new Error(`--days must be a whole number from 1 to ${DEMO_STEWARD_GRANT_MAX_DAYS} (a demo steward's grant is short-lived; re-run to renew)`);
+  return n;
+};
+/** The governance targets the stewardship recogniser REQUIRES for a chain record, and no more: AgentRelationship and
+ *  AgentNameRegistry (`oversightGovernanceTargets`). The legacy subregistry a wire MAY also name is left out — narrower
+ *  than the 10-year grant this replaces, which named it too. */
+export const demoStewardGrantTargets = (record: Record<string, unknown>): string[] =>
+  [record.agentRelationship, record.agentNameRegistry]
+    .filter((a): a is string => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a));
 
 /** What is wrong with a declaration's demo settings (spec 448 §D / §P): a stage must be declared; each demo setting is
  *  declared as exactly "true" or "false"; a production estate declares both "false". Static — reads only the file. */
@@ -213,6 +264,10 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   const origins = [home, `https://${apex}`, `https://*.${apex}`, ...(d.extraOrigins ?? []), ...DEV_ORIGINS];
   const vars: Record<string, string> = {
     ESTATE_ID: d.id,
+    // What the estate is FOR (spec 448 §D): the runtime reads its own stage (review F5) — a demo steward does nothing on a
+    // runtime that does not say `development`. Absent from the declaration ⇒ derived as `undeclared`, which is never
+    // `development`.
+    ESTATE_STAGE: d.stage ?? 'undeclared',
     AKCS_TENANT_ID: d.kmsTenant ?? d.id,
     BROKER_ISS: home,
     BROKER_JWKS_URL: `${home}/jwks`,
@@ -223,7 +278,14 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   };
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
-  for (const k of RUNTIME_DECLARED_SETTINGS) { const v = d.runtimeSettings?.[k]; if (v !== undefined) vars[k] = v; }
+  for (const k of RUNTIME_DECLARED_SETTINGS) {
+    const v = d.runtimeSettings?.[k];
+    if (v === undefined) continue;
+    // A demo steward is derived for a development estate only — a production declaration that names one is a finding,
+    // and is never written into its runtime.
+    if (k === 'DEMO_APPROVAL_STEWARD' && d.stage !== 'development') continue;
+    vars[k] = v;
+  }
   return vars;
 };
 

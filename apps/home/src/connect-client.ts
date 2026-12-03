@@ -40,6 +40,7 @@ import { buildRevokeDelegationCall, hashDelegation, type Delegation } from '@age
 import {
   buildProposeEdgeCall,
   buildConfirmEdgeCall,
+  buildActivateEdgeCall,
   computeEdgeId,
   RELATIONSHIP_TYPE,
   type RelationshipType,
@@ -1302,7 +1303,13 @@ export async function provisionA2aAgent(
   onStep?.('Confirming the link…');
   const edgeId = computeEdgeId(a2aAgent, personAgent, relationshipType);
   const confirm = buildConfirmEdgeCall({ relationships, edgeId });
-  await executeCall(personAgent, signHash, buildExecuteCallData(confirm), { attempts: 4 }); // person = object (confirmer); best-effort
+  // CONFIRMED is not an answer (generation 4: only an ACTIVE edge is read as a link). The confirm was best-effort and its
+  // result dropped, so a failed confirm still reported a linked agent; both steps are now checked, and the edge activated.
+  const c2 = await executeCall(personAgent, signHash, buildExecuteCallData(confirm), { attempts: 4 }); // person = object (confirmer)
+  if (!c2.ok) return { ok: false, error: `confirm edge failed: ${c2.error}` };
+  onStep?.('Activating the link…');
+  const a = await executeCall(personAgent, signHash, buildExecuteCallData(buildActivateEdgeCall({ relationships, edgeId })), { attempts: 4 });
+  if (!a.ok) return { ok: false, error: `activate edge failed: ${a.error}` };
 
   return { ok: true, result: { a2aAgent, edgeId } };
 }

@@ -7,6 +7,7 @@ import { buildCaveat, buildVaultRecordScopeCaveat, encodeAllowedTargetsTerms, en
 import { oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { sqliteAvailable, sqliteVault, vaultTools } from '../../vault/test/support/sqlite-vault.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 
 const ORG = '0x2222222222222222222222222222222222222222';
 const OTHER_ORG = '0x7777777777777777777777777777777777777770';
@@ -72,6 +73,7 @@ beforeEach(() => {
   const deps: InteractionsDeps = {
     async erc1271() { return true; },
     async isRevoked() { return false; },
+    authorityReads: observedActReads({ isValidSig: () => true }),
     async vaultTool(_g, toolName, args) {
       if (toolName.includes('entitle')) { entitlementCalls.push({ tool: toolName, args }); return new Response(JSON.stringify({ ok: true, id: 'urn:ap:entitlement:1', entitlements: [] }), { status: 200 }); }
       const r = await tools(toolName, args as Record<string, unknown>);

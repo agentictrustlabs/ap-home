@@ -11,10 +11,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@agenticprimitives/a2a": "0.0.0-alpha.50",
-    "@agenticprimitives/connect": "1.0.0-alpha.48",
-    "@agenticprimitives/delegation": "1.0.0-alpha.48",
-    "@agenticprimitives/mcp-oauth": "0.0.0-alpha.23",
+    "@agenticprimitives/a2a": "0.0.0-alpha.52",
+    "@agenticprimitives/connect": "1.0.0-alpha.50",
+    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/mcp-oauth": "0.0.0-alpha.25",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "hono": "4.13.23",
     "viem": "2.52.2"

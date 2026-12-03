@@ -101,7 +101,8 @@ function deps(w: World, opts: { sod?: 'strict' | 'off'; kv?: boolean } = {}): St
     nameRecords: async () => w.chainRecords,
     nameResolver: async () => RESOLVER,
     registryEntry: async () => null,
-    erc1271: { verifyHash: async () => w.erc1271Ok },
+    // a contract account, whose own ERC-1271 answers the magic value or not
+    signatures: { client: { getCode: async () => '0x6001', readContract: async () => (w.erc1271Ok ? '0x1626ba7e' : '0xffffffff') } },
     cardUri: async () => CARD_URI,
     fetch: async () => {
       if (w.serve) return w.serve();

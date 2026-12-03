@@ -680,17 +680,22 @@ async function appendToEndeavorLog(
   deps: EndeavorOpDeps,
   op: string,
   endeavorId: string,
-  clientCommand: CoordinationCommandV1,
+  clientCommand: CoordinationCommandV1 | CoordinationCommandV1[],
   subject: { type: string; id: string },
 ): Promise<{ ok: true; state: CoordinationStateV1; events: CoordinationEventV1[] } | { ok: false; response: Response }> {
-  const command = stampIssuedAt(clientCommand); // inside serialize: the server clock, whatever the command carried
   const log = await deps.readDoc<CoordinationEventV1[]>(coordinationEventsResource(endeavorId), []);
   if (log.length === 0) return { ok: false, response: json({ error: 'unknown endeavor' }, 404) };
   const state = reduceEventLog(log);
-  const r = validateCoordinationCommand(state, command);
-  if (!r.ok) return { ok: false, response: json({ error: r.reason }, commandRejectStatus(r.reason)) };
+  // One or several commands, each validated against the state the previous ones left — all appended, or none.
   let next = state;
-  for (const e of r.events) next = applyCoordinationEvent(next, e);
+  const appended: CoordinationEventV1[] = [];
+  for (const c of Array.isArray(clientCommand) ? clientCommand : [clientCommand]) {
+    const command = stampIssuedAt(c); // inside serialize: the server clock, whatever the command carried
+    const r = validateCoordinationCommand(next, command);
+    if (!r.ok) return { ok: false, response: json({ error: r.reason }, commandRejectStatus(r.reason)) };
+    for (const e of r.events) { next = applyCoordinationEvent(next, e); appended.push(e); }
+  }
+  const r = { events: appended };
   const now = new Date().toISOString();
   await deps.writeAudit(`interactions.${op}`, subject, now);
   await deps.writeDoc(coordinationEventsResource(endeavorId), [...log, ...r.events]);
@@ -938,9 +943,11 @@ export async function handleEndeavorOp(
         situationId: `sit_${crypto.randomUUID()}`,
         title: String(body.title ?? '').trim() || goal.slice(0, 80),
         outcome: { outcomeId: `out_${crypto.randomUUID()}`, criteria },
-        // The acting steward is the endeavor's coordinator (spec 332 §6: adoption asserts the
-        // sponsor/coordinator participations). Selection only — no delegation is minted here.
-        initialParticipations: [{ participationId: makeParticipationId(crypto.randomUUID()), participant: viewer, role: 'coordinator' }],
+        // THE ORGANIZATION ADOPTS AS ITS OWN COORDINATOR (spec 332 §6; spec 448 §0 / audit T4-6b). Adoption seats only
+        // the adopter: seating anyone else needs that participant's signed acceptance (`stewardAcceptancePayloadHash`),
+        // which this route does not collect. The steward acts for the organization (`isSteward` above, verified), and
+        // every steward operation on the endeavor records as the organization. Selection only — no delegation is minted.
+        initialParticipations: [{ participationId: makeParticipationId(crypto.randomUUID()), participant: principal, role: 'coordinator' }],
       };
       const r = validateCoordinationCommand(state0, stampIssuedAt(command));
       if (!r.ok) return json({ error: r.reason }, commandRejectStatus(r.reason));
@@ -1334,7 +1341,8 @@ export async function handleEndeavorOp(
     const reason = String(body.reason ?? '').trim();
     const command: CoordinationCommandV1 = {
       kind: 'AbandonEndeavor',
-      actor: viewer,
+      // A steward records as the organization (its coordinator); anyone else as themselves — the reducer re-gates both.
+      actor: (await deps.isSteward()) ? principal : viewer,
       issuedAt: new Date().toISOString(),
       endeavorId: endeavorId as `end_${string}`,
       ...(reason ? { reason } : {}),
@@ -1366,11 +1374,17 @@ export async function handleEndeavorOp(
     const quorum = body.quorum === undefined ? undefined : Number(body.quorum);
     const decisionId = makeDecisionId(crypto.randomUUID());
     const raiser = (await deps.isSteward()) ? principal : viewer;
-    // Spec 445 / NAME-12 (owner decision) — SEPARATION OF DUTIES: whoever raises a decision scoped to plan steps is not one of
-    // its approvers. A steward raises AS the organization, so an organization that names ITSELF approves its own request;
-    // name the people who decide instead. Said here in words; the reducer refuses it too.
-    if (stepIds?.length && approvers.includes(raiser.toLowerCase())) {
-      return json({ error: 'a decision scoped to plan steps cannot name its own requester as an approver — when you raise it for the organization, name other people to decide (the organization itself cannot approve its own request)' }, 400);
+    // Spec 445 / NAME-12, spec 448 (audit T4-6) — SEPARATION OF DUTIES: whoever raises a decision — ANY decision, not only
+    // one scoped to plan steps — is not one of its approvers. A steward raises AS the organization, so an organization that
+    // names ITSELF would approve its own request; name the people who decide instead. Said here in words; the reducer
+    // refuses it too.
+    if (approvers.includes(raiser.toLowerCase())) {
+      return json({ error: 'a decision cannot name its own requester as an approver — when you raise it for the organization, name other people to decide (the organization itself cannot approve its own request)' }, 400);
+    }
+    // NOR THE RAISING VOICE (REVIEW M-4; spec 448 §0): a steward raises as the organization, and decides in her own voice —
+    // so the person who raised it is not named to decide it. A steward decides what the organization's own AGENT raised.
+    if (viewer.toLowerCase() !== raiser.toLowerCase() && approvers.includes(viewer.toLowerCase())) {
+      return json({ error: 'you raised this decision — name another steward (or member) to decide it; nobody decides their own request' }, 400);
     }
     const command: CoordinationCommandV1 = {
       kind: 'RaiseDecisionRequest',
@@ -1407,19 +1421,41 @@ export async function handleEndeavorOp(
     const rationale = String(body.reason ?? body.rationale ?? '').trim().slice(0, EVIDENCE_MAX);
     if (!rationale) return json({ error: 'reason (why) is required — a decision carries its rationale' }, 400);
     const steward = await deps.isSteward();
-    const command: CoordinationCommandV1 = {
-      kind: 'RecordDecision',
-      actor: steward ? principal : viewer,
-      ...(steward ? { principal } : {}),
-      issuedAt: new Date().toISOString(),
-      endeavorId: endeavorId as `end_${string}`,
-      decisionId: decisionId as DecisionId,
-      outcome,
-      rationale,
-      evidenceRefs: typedReceiptRefs(body.evidenceRefs),
-    };
     return deps.serialize(async () => {
-      const r = await appendToEndeavorLog(deps, 'endeavor.decide', endeavorId, command, { type: 'decision', id: decisionId });
+      // WHOSE VOICE (REVIEW M-4). A person NAMED as an approver decides as herself — her own session, her own record. Only
+      // when the ORGANIZATION is the one named does a steward decide as it. A decision scoped to plan steps is a steward
+      // of the endeavor's (the package's rule); the organization adopted as its own coordinator, so a named, VERIFIED
+      // steward of the organization is seated for it first — invited by the organization, accepted by her own session —
+      // and then decides in her own voice. A named member who is no steward of the organization is not seated.
+      const log = await deps.readDoc<CoordinationEventV1[]>(coordinationEventsResource(endeavorId), []);
+      const state0 = log.length ? reduceEventLog(log) : null;
+      const request = state0?.decisionRequests[decisionId as DecisionId];
+      const namedHerself = !!request?.requirement.approvers.some((a) => a.toLowerCase() === viewer.toLowerCase());
+      const asOrganization = steward && !namedHerself;
+      const scoped = !!request?.scope.stepIds?.length;
+      const seated = !!state0 && Object.values(state0.participations).some((p) => p.participant.toLowerCase() === viewer.toLowerCase() && p.status === 'active' && (p.role === 'coordinator' || p.role === 'sponsor'));
+      const seat: CoordinationCommandV1[] = namedHerself && steward && scoped && !seated
+        ? (() => {
+          const participationId = makeParticipationId(crypto.randomUUID());
+          const at = new Date().toISOString();
+          return [
+            { kind: 'InviteParticipant', actor: principal, issuedAt: at, endeavorId: endeavorId as `end_${string}`, participationId, participant: viewer, role: 'coordinator' },
+            { kind: 'AcceptParticipation', actor: viewer, issuedAt: at, endeavorId: endeavorId as `end_${string}`, participationId },
+          ] as CoordinationCommandV1[];
+        })()
+        : [];
+      const command: CoordinationCommandV1 = {
+        kind: 'RecordDecision',
+        actor: asOrganization ? principal : viewer,
+        ...(asOrganization ? { principal } : {}),
+        issuedAt: new Date().toISOString(),
+        endeavorId: endeavorId as `end_${string}`,
+        decisionId: decisionId as DecisionId,
+        outcome,
+        rationale,
+        evidenceRefs: typedReceiptRefs(body.evidenceRefs),
+      };
+      const r = await appendToEndeavorLog(deps, 'endeavor.decide', endeavorId, [...seat, command], { type: 'decision', id: decisionId });
       if (!r.ok) return r.response;
       const req = r.state.decisionRequests[decisionId];
       return json({ ok: true, decisionId, outcome, decidedBy: command.actor, status: req?.status ?? 'decided' });

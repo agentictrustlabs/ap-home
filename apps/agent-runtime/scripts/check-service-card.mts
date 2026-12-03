@@ -4,7 +4,7 @@ import { createPublicClient, http, type Address } from 'viem';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
 import { verifyCardAgainstOnChainBinding } from '@agenticprimitives/agent-profile/a2a';
-import { universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 const [name, uri, out] = process.argv.slice(2);
 if (!name || !uri || !out || new URL(uri).protocol !== 'https:') throw Error('name https-card-uri output-file required');
 const rpc = 'https://a2a.faithnet.io/rpc';
@@ -18,7 +18,7 @@ const raw = await response.text();
 const binding = await (await fetch(`${origin}/.well-known/agent-card-binding.json`)).json();
 const jwks = await (await fetch(`${origin}/.well-known/jwks.json`)).json();
 const checked = await verifyCardAgainstOnChainBinding(raw, { smartAgent: agent as Address, cardUri: uri, binding, keys: jwks.keys }, {
- chainId: 34348, verifyHash: async (signer, digest, signature) => await pc.readContract({ address: CONTRACTS.universalSignatureValidator as Address, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] }) === true,
+ chainId: 34348, verifyHash: (signer, digest, signature) => verifySignatureClassified(pc, { signer, digest, signature }, { usv: CONTRACTS.universalSignatureValidator }),
 });
 if (!checked.ok) throw Error(`Card verification failed: ${checked.reason}`);
 const card = JSON.parse(raw);

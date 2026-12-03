@@ -15,6 +15,7 @@ import {
   libraryInvoker, grantedLibraryRead, makeLibraryGrantedReadSkill, libraryEntryScope, libraryFolderScope,
   LIBRARY_GRANTED_READ, LIBRARY_TEXT_MAX_CHARS, type LibraryEntry, type LibraryGrantChecks, type LibraryToolDeps,
 } from '../src/library-tools.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 
 const OWNER_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
 const OTHER_PK = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a' as const;
@@ -47,10 +48,13 @@ const bodies: Record<string, string> = { 'art-restricted': LONG, 'art-parts': '{
 
 const checks = (over: Partial<LibraryGrantChecks> & { revoked?: Set<string> } = {}): LibraryGrantChecks => ({
   enforcers: E, vaultServer: VAULT, now: () => NOW,
-  delegationDigest: (d) => hashDelegation(d, CHAIN, DM),
-  isRevoked: async (d) => over.revoked?.has(hashDelegation(d, CHAIN, DM)) ?? false,
-  // ECDSA in place of the ERC-1271 read: the test "agent" is its key's address.
-  verifySignature: async ({ signer, digest, signature }) => (await recoverAddress({ hash: digest, signature }).catch(() => '0x')).toLowerCase() === signer.toLowerCase(),
+  // aims-w2 H2 — the REAL observed checks; the chain answers revocation as recorded, and ECDSA in place of the
+  // ERC-1271 read (the test "agent" is its key's address).
+  ...observedChecksFrom<Delegation>({
+    delegationDigest: (d) => hashDelegation(d, CHAIN, DM),
+    isRevoked: (d) => over.revoked?.has(hashDelegation(d, CHAIN, DM)) ?? false,
+    verifySignature: async ({ signer, digest, signature }) => (await recoverAddress({ hash: digest, signature }).catch(() => '0x')).toLowerCase() === signer.toLowerCase(),
+  }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }),
   ...over,
 });
 const deps = (c: LibraryGrantChecks = checks()): LibraryToolDeps => ({

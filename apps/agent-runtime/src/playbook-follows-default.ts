@@ -8,6 +8,7 @@
 // still waits on its mandate. A playbook the person chose themselves stands exactly as pinned. A registry that cannot be
 // reached, or an answer that does not hash or validate, leaves the snapshot standing: never worse than before.
 import { definitionDigest, validateAgentHarnessDefinition, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
+import { isPinnedDigest } from './playbook-approval';
 
 const REGISTRY = 'https://skills-a2a-production.richardpedersen3.workers.dev';
 const BASE = { context: 'agentic-trust', archetype: 'person-steward' };
@@ -85,6 +86,13 @@ export async function withCurrentDefault(raw: unknown, agent: string, log: Log =
     next = base;
   }
   if (!next || next.digest === rec.definitionDigest) return raw;
+  // REGISTRY AHEAD OF PINS (aims-w2 §4, H14): a current default this deployment has not pinned would be REFUSED by the
+  // loader's `isApproved` — following it would turn a loading snapshot into a refused playbook. The snapshot stands
+  // until ap-home pins the new digest (beside the old one) and deploys; only then may the registry publish it.
+  if (!isPinnedDigest(next.digest)) {
+    log(`[playbook] ${agent}: the current default ${next.digest.slice(0, 10)}… is not pinned by this deployment — the stored ${rec.definitionDigest.slice(0, 10)}… stands`);
+    return raw;
+  }
   log(`[playbook] ${agent}: runs the current default (${rec.definitionDigest.slice(0, 10)}… → ${next.digest.slice(0, 10)}…)`);
   return { ...rec, definition: next.definition, definitionDigest: next.digest, archetypeId: next.definition.archetypeId, archetypeVersion: next.definition.archetypeVersion };
 }

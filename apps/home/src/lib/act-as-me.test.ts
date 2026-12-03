@@ -17,6 +17,7 @@ import { registerDefaultSubsetHandlers, isStandingWire, hashDelegation } from '@
 import type { Address, Hex } from '@agenticprimitives/types';
 import { actCapabilitiesOf, buildActAsMeSet, signActAsMeSet, actWireWords, PAYMENT_CAPABILITY } from './act-as-me';
 import { CHAIN_ID, CONTRACTS } from './chain';
+import { standingApprovalDigest } from '@agenticprimitives/harness';
 
 registerDefaultSubsetHandlers();
 const ALICE = '0x1111111111111111111111111111111111111111' as Address;
@@ -48,8 +49,14 @@ describe('act-as-me set', () => {
     expect(String(pay.wire.delegator)).toBe(TREAS);
     expect(String(pay.wire.delegate)).toBe(KEY);
     expect(pay.requirement.limits).toMatchObject({ payee: PAYEE.toLowerCase(), asset: USDC.toLowerCase(), maxAmount: '5000000' });
-    expect(set.byDelegator.get(ALICE.toLowerCase())).toHaveLength(1);
+    // Her person signs her own wire AND her standing approval of the treasury's (REVIEW M-1): the treasury is the chain's
+    // root and never its own second party, so the payment's second voice is hers.
+    expect(set.byDelegator.get(ALICE.toLowerCase())).toHaveLength(2);
     expect(set.byDelegator.get(TREAS.toLowerCase())).toHaveLength(1);
+    expect(set.approvals).toHaveLength(1);
+    expect(set.approvals[0]!.body).toMatchObject({ type: 'ap.standing-approval.v1', wireRef: pay.ref.toLowerCase(), capability: PAYMENT_CAPABILITY, payee: PAYEE.toLowerCase(), asset: USDC.toLowerCase(), maxAmount: '5000000', validUntil: Number(pay.requirement.validUntil), approver: ALICE.toLowerCase() });
+    expect(set.approvals[0]!.digest).toBe(standingApprovalDigest(set.approvals[0]!.body));
+    expect(set.byDelegator.get(ALICE.toLowerCase())).toContain(set.approvals[0]!.digest);
     for (const s of set.standing) expect(isStandingWire(s.wire as never, CONTRACTS.digestBindingEnforcer)).toBe(true);
     expect(actWireWords(pay)).toMatch(/up to 5 USDC per payment/);
   });
@@ -66,8 +73,15 @@ describe('act-as-me set', () => {
     expect(each.map((w) => String(w.wire.signature))).toEqual(set.standing.map((s) => `0x${String(s.wire.delegator).slice(2, 6)}${s.ref.slice(2, 10)}`));
     const approved: Array<[string, number]> = [];
     const batch = await signActAsMeSet(set, { mode: 'batch', approve: async (d, hs) => { approved.push([d.toLowerCase(), hs.length]); } });
-    expect(approved.sort()).toEqual([[ALICE.toLowerCase(), 1], [TREAS.toLowerCase(), 1]]);
+    expect(approved.sort()).toEqual([[ALICE.toLowerCase(), 2], [TREAS.toLowerCase(), 1]]);
     for (const w of batch) expect(w.wire.signature).toBe('0x03');
+    // NEGATIVE TWIN (REVIEW M-1): the treasury's wire carries HER standing approval, signed by HER person (each mode: her
+    // signature over the approval's digest; batch: the approved-digest sentinel); her own wire carries none.
+    const payEach = each.find((w) => w.capability === PAYMENT_CAPABILITY)!;
+    expect(payEach.approval?.approver).toBe(ALICE.toLowerCase());
+    expect(payEach.approval?.signature).toBe(`0x${ALICE.slice(2, 6)}${set.approvals[0]!.digest.slice(2, 10)}`);
+    expect(each.find((w) => w.capability === 'messaging.send')!.approval).toBeUndefined();
+    expect(batch.find((w) => w.capability === PAYMENT_CAPABILITY)!.approval?.signature).toBe('0x03');
     // The ref is the wire's own digest on this chain.
     const w0 = batch[0]!;
     expect(hashDelegation({ ...(w0.wire as never as Record<string, unknown>), salt: BigInt(String(w0.wire.salt)) } as never, CHAIN_ID, CONTRACTS.delegationManager)).toBe(w0.ref);

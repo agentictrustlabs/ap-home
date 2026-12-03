@@ -52,7 +52,7 @@ describe('operator surface', () => {
   it('the cookie carries state and verifier, HttpOnly on the key path; the pages never embed the verifier', () => {
     const c = keyCookie('st.verif', 600);
     expect(c).toMatch(/^hm_key=st\.verif; Path=\/connect\/key; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/);
-    expect(readKeyCookie(`a=b; ${c.split(';')[0]}`)).toEqual({ state: 'st', verifier: 'verif' });
+    expect(readKeyCookie(`a=b; ${c.split(';')[0]}`)).toEqual({ state: 'st', codeVerifier: 'verif' });
     expect(readKeyCookie('a=b')).toBeNull();
     const start = keyStartPage('https://home-mcp.example', 'https://home.example');
     expect(start).toContain('/connect/key/start');

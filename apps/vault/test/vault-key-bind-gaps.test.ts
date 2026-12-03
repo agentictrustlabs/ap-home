@@ -38,7 +38,8 @@ function world(prior: Record<string, unknown> | null, serverKey?: string) {
   vi.stubGlobal('fetch', async (_u: unknown, init?: { body?: string }) => {
     const req = JSON.parse(init?.body ?? '{}');
     // The validator answers "signed"; the DelegationManager answers "not revoked".
-    const one = (r: { id: number; method: string; params?: Array<{ to?: string }> }) => ({ jsonrpc: '2.0', id: r.id, result: r.method === 'eth_chainId' ? '0x6e1f' : '0x' + (r.params?.[0]?.to?.toLowerCase() === '0x' + '11'.repeat(20) ? '0' : '1').padStart(64, '0') });
+    // aims-w2 H4: the owner is a contract (code read first), and ITS isValidSignature answers the magic value.
+    const one = (r: { id: number; method: string; params?: Array<{ to?: string; data?: string }> }) => ({ jsonrpc: '2.0', id: r.id, result: r.method === 'eth_chainId' ? '0x6e1f' : r.method === 'eth_getCode' ? '0x6001' : r.params?.[0]?.data?.startsWith('0x1626ba7e') ? '0x1626ba7e' + '00'.repeat(28) : '0x' + (r.params?.[0]?.to?.toLowerCase() === '0x' + '11'.repeat(20) ? '0' : '1').padStart(64, '0') });
     return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
   });
   const env = {

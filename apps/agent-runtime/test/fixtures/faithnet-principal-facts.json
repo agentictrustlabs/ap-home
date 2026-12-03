@@ -1,0 +1,189 @@
+{
+  "_": "Captured read-only from faithnet (eip155:34348) at block 185688 by scripts/capture-principal-facts.mts. Every response the real reader asked for, keyed kind|address|function|args. Do not edit: re-capture.",
+  "estate": "faithnet",
+  "chainId": 34348,
+  "block": "185688",
+  "capturedAt": "2026-12-03T18:09:54.226Z",
+  "contracts": {
+    "AGENT_RELATIONSHIP": "0xa5556Adc4202c1d2dC826a66dBCDad3c50E11BB5",
+    "CUSTODY_POLICY": "0xEc25B780A18c92a14ff1d75D1C0e87f6396b2925",
+    "AGENT_NAME_REGISTRY": "0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC",
+    "AGENT_NAME_UNIVERSAL_RESOLVER": "0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f",
+    "PROFILE_RESOLVER": "0xc86d67D5ef2ed185e26a5f97f63e506CdA4e45C1"
+  },
+  "accounts": [
+    {
+      "kind": "treasury",
+      "label": "lbsb-treasury.treasury",
+      "address": "0xed3383cad2d7b95f29586d2037326b029ba82b69",
+      "facts": {
+        "agentType": "treasury",
+        "codeClass": "contract",
+        "charteredUnder": [],
+        "names": [
+          {
+            "name": "lbsb-treasury.treasury",
+            "primary": true,
+            "suffixClass": "other"
+          }
+        ],
+        "custody": {
+          "mode": 0,
+          "custodianCount": 1,
+          "passkeyCount": 0
+        },
+        "approvalPolicy": {
+          "declared": false
+        }
+      }
+    },
+    {
+      "kind": "org",
+      "label": "missio-nexus.org",
+      "address": "0xc8fdea2005dc965894c024a24868a9c12ed1760f",
+      "facts": {
+        "agentType": "org",
+        "codeClass": "contract",
+        "charteredUnder": [],
+        "names": [
+          {
+            "name": "missio-nexus.org",
+            "primary": true,
+            "suffixClass": "other"
+          }
+        ],
+        "custody": {
+          "mode": 0,
+          "custodianCount": 1,
+          "passkeyCount": 0
+        },
+        "approvalPolicy": {
+          "declared": false
+        }
+      }
+    },
+    {
+      "kind": "person",
+      "label": "alice.me",
+      "address": "0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3",
+      "facts": {
+        "agentType": "person",
+        "codeClass": "contract",
+        "charteredUnder": [],
+        "names": [
+          {
+            "name": "alice.me",
+            "primary": true,
+            "suffixClass": "person"
+          }
+        ],
+        "custody": {
+          "mode": 0,
+          "custodianCount": 1,
+          "passkeyCount": 0
+        },
+        "approvalPolicy": {
+          "declared": false
+        }
+      }
+    }
+  ],
+  "reads": {
+    "code|0xed3383cad2d7b95f29586d2037326b029ba82b69||[]": {
+      "ok": true,
+      "value": "0x60806040527f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc545f9081906001600160a01b0316368280378136915af43d5f803e156048573d5ff35b3d5ffdfea264697066735822122006525ee974620c90625e44825502ba865f3a4c2a0ebdef8bf762c1f969a408db64736f6c634300081c0033"
+    },
+    "call|0xed3383cad2d7b95f29586d2037326b029ba82b69|passkeycount|[]": {
+      "ok": true,
+      "value": {
+        "$bigint": "0"
+      }
+    },
+    "primaryname|0xed3383cad2d7b95f29586d2037326b029ba82b69||[]": {
+      "ok": true,
+      "value": "lbsb-treasury.treasury"
+    },
+    "call|0xed3383cad2d7b95f29586d2037326b029ba82b69|custodiancount|[]": {
+      "ok": true,
+      "value": {
+        "$bigint": "1"
+      }
+    },
+    "call|0xa5556adc4202c1d2dc826a66dbcdad3c50e11bb5|getedgesbysubject|[\"0xed3383cad2d7b95f29586d2037326b029ba82b69\"]": {
+      "ok": true,
+      "value": []
+    },
+    "call|0xec25b780a18c92a14ff1d75d1c0e87f6396b2925|custodymode|[\"0xed3383cad2d7b95f29586d2037326b029ba82b69\"]": {
+      "ok": true,
+      "value": 0
+    },
+    "agenttype|0xed3383cad2d7b95f29586d2037326b029ba82b69||[]": {
+      "ok": true,
+      "value": "treasury"
+    },
+    "call|0xc8fdea2005dc965894c024a24868a9c12ed1760f|passkeycount|[]": {
+      "ok": true,
+      "value": {
+        "$bigint": "0"
+      }
+    },
+    "call|0xa5556adc4202c1d2dc826a66dbcdad3c50e11bb5|getedgesbysubject|[\"0xc8fdea2005dc965894c024a24868a9c12ed1760f\"]": {
+      "ok": true,
+      "value": []
+    },
+    "code|0xc8fdea2005dc965894c024a24868a9c12ed1760f||[]": {
+      "ok": true,
+      "value": "0x60806040527f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc545f9081906001600160a01b0316368280378136915af43d5f803e156048573d5ff35b3d5ffdfea264697066735822122006525ee974620c90625e44825502ba865f3a4c2a0ebdef8bf762c1f969a408db64736f6c634300081c0033"
+    },
+    "primaryname|0xc8fdea2005dc965894c024a24868a9c12ed1760f||[]": {
+      "ok": true,
+      "value": "missio-nexus.org"
+    },
+    "call|0xc8fdea2005dc965894c024a24868a9c12ed1760f|custodiancount|[]": {
+      "ok": true,
+      "value": {
+        "$bigint": "1"
+      }
+    },
+    "agenttype|0xc8fdea2005dc965894c024a24868a9c12ed1760f||[]": {
+      "ok": true,
+      "value": "org"
+    },
+    "call|0xec25b780a18c92a14ff1d75d1c0e87f6396b2925|custodymode|[\"0xc8fdea2005dc965894c024a24868a9c12ed1760f\"]": {
+      "ok": true,
+      "value": 0
+    },
+    "code|0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3||[]": {
+      "ok": true,
+      "value": "0x60806040527f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc545f9081906001600160a01b0316368280378136915af43d5f803e156048573d5ff35b3d5ffdfea264697066735822122006525ee974620c90625e44825502ba865f3a4c2a0ebdef8bf762c1f969a408db64736f6c634300081c0033"
+    },
+    "call|0xa5556adc4202c1d2dc826a66dbcdad3c50e11bb5|getedgesbysubject|[\"0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3\"]": {
+      "ok": true,
+      "value": []
+    },
+    "primaryname|0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3||[]": {
+      "ok": true,
+      "value": "alice.me"
+    },
+    "call|0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3|custodiancount|[]": {
+      "ok": true,
+      "value": {
+        "$bigint": "1"
+      }
+    },
+    "call|0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3|passkeycount|[]": {
+      "ok": true,
+      "value": {
+        "$bigint": "0"
+      }
+    },
+    "call|0xec25b780a18c92a14ff1d75d1c0e87f6396b2925|custodymode|[\"0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3\"]": {
+      "ok": true,
+      "value": 0
+    },
+    "agenttype|0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3||[]": {
+      "ok": true,
+      "value": "person"
+    }
+  }
+}

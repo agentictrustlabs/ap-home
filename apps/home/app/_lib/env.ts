@@ -67,6 +67,11 @@ export function makeEnv(): Env {
     // the builder writes these from the estate declaration (spec 448 §D), so " true " is a hand edit and reads as off.
     DEMO_PERSONAS_ENABLED: process.env.DEMO_PERSONAS_ENABLED,
     DEMO_PERSONA_SYSTEM_SIGNING: process.env.DEMO_PERSONA_SYSTEM_SIGNING,
+    // What the estate is FOR and its demo steward (aims-w2 review B1): written by the builder from the declaration, read
+    // only server-side by /connect/demo-steward-approve. Untrimmed like the two above: a hand edit reads as off.
+    ESTATE_STAGE: process.env.ESTATE_STAGE,
+    DEMO_APPROVAL_STEWARD: t(process.env.DEMO_APPROVAL_STEWARD),
+    DEMO_PERSONA_KEYS_STEWARD: t(process.env.DEMO_PERSONA_KEYS_STEWARD),
     DEMO_PERSONA_KEYS: t(process.env.DEMO_PERSONA_KEYS),
     DEMO_PERSONA_KEYS_EXTRA: t(process.env.DEMO_PERSONA_KEYS_EXTRA),
     DEMO_PERSONA_KEYS_ADDITIONAL: t(process.env.DEMO_PERSONA_KEYS_ADDITIONAL),

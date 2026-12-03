@@ -135,6 +135,8 @@ export const CONTRACTS_GENERATION = contractsGenerationOf(DEPLOYED as { contract
 
 export const CONTRACTS = {
   entryPoint: addr('entryPoint'),
+  /** The estate's UniversalSignatureValidator (aims-w2 H2: the chain-state reader's signature reads). */
+  universalSignatureValidator: addr('universalSignatureValidator'),
   agentAccountFactory: addr('agentAccountFactory'),
   agentAccountImplementation: addr('agentAccountImplementation'),
   agentNameRegistry: addr('agentNameRegistry'),

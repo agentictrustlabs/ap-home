@@ -1839,6 +1839,16 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#ActivityResource",
+      "label": "Identified activity resource",
+      "terms": [
+        "Identified activity resource"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#ActivityScheduleClash",
       "label": "Activity schedule clash",
       "terms": [
@@ -1959,6 +1969,16 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#AssetAttributeAssertion",
+      "label": "Individual asset attribute assertion",
+      "terms": [
+        "Individual asset attribute assertion"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:attribute-definitions"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#AssistanceKind",
       "label": "Assistance kind",
       "terms": [
@@ -1979,6 +1999,116 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#BookingEvidenceStatement",
+      "label": "Scoped statement in external booking evidence",
+      "terms": [
+        "Scoped statement in external booking evidence"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:booking-rights"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#BookingLine",
+      "label": "Booking line",
+      "terms": [
+        "Booking line"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:booking-rights"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#BookingStateFinding",
+      "label": "Evidence for one booking state",
+      "terms": [
+        "Evidence for one booking state"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:booking-rights"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#BoundedUseInterval",
+      "label": "Bounded use interval",
+      "terms": [
+        "Bounded use interval"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CapacityAllocation",
+      "label": "Provider capacity allocation",
+      "terms": [
+        "Provider capacity allocation"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CapacityObservation",
+      "label": "Capacity observation",
+      "terms": [
+        "Capacity observation"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:configuration-terms"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogAttributeAssertion",
+      "label": "Catalog attribute assertion",
+      "terms": [
+        "Catalog attribute assertion"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogAttributeDefinition",
+      "label": "Catalog attribute definition",
+      "terms": [
+        "Catalog attribute definition"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:attribute-definitions"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogAttributeSlot",
+      "label": "Catalog attribute slot",
+      "terms": [
+        "Catalog attribute slot"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:attribute-definitions"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogConfiguration",
+      "label": "Priced and scheduled catalog configuration",
+      "terms": [
+        "Priced and scheduled catalog configuration"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogDefinitionTemplate",
+      "label": "Catalog definition template",
+      "terms": [
+        "Catalog definition template"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:attribute-definitions"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#CatalogEvidenceRecord",
       "label": "Catalog evidence record",
       "terms": [
@@ -1986,6 +2116,26 @@
       ],
       "clusters": [
         "urn:skills:cluster:wanderwell:research-and-provenance"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogIdentifierAssignment",
+      "label": "Catalog identifier assignment",
+      "terms": [
+        "Catalog identifier assignment"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#CatalogPriceTerm",
+      "label": "Configuration price term",
+      "terms": [
+        "Configuration price term"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:configuration-terms"
       ]
     },
     {
@@ -2069,6 +2219,16 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#EnrollmentScope",
+      "label": "Dated enrollment scope",
+      "terms": [
+        "Dated enrollment scope"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:configuration-terms"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#EnrollmentStatusAssertion",
       "label": "Enrollment status assertion",
       "terms": [
@@ -2086,6 +2246,26 @@
       ],
       "clusters": [
         "urn:skills:cluster:wanderwell:entry-terms-and-trial"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ExclusiveAssetAllocation",
+      "label": "Exclusive named resource allocation",
+      "terms": [
+        "Exclusive named resource allocation"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ExternalConfirmationCapture",
+      "label": "Capture of external booking evidence",
+      "terms": [
+        "Capture of external booking evidence"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:booking-rights"
       ]
     },
     {
@@ -2399,6 +2579,36 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#ParticipationRight",
+      "label": "Provider participation or use right",
+      "terms": [
+        "Provider participation or use right"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:booking-rights"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ProductAttributeAssertion",
+      "label": "Product attribute assertion",
+      "terms": [
+        "Product attribute assertion"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ProposedResourceUse",
+      "label": "Proposed use of a named resource",
+      "terms": [
+        "Proposed use of a named resource"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#ProviderDestination",
       "label": "Provider destination",
       "terms": [
@@ -2509,6 +2719,16 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#ReadinessInspection",
+      "label": "Observed resource inspection",
+      "terms": [
+        "Observed resource inspection"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:resource-readiness"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#RegistrationHandoff",
       "label": "Registration handoff",
       "terms": [
@@ -2559,6 +2779,76 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#ResourceAssignment",
+      "label": "Occurrence resource assignment",
+      "terms": [
+        "Occurrence resource assignment"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ResourceDowntime",
+      "label": "Scheduled resource downtime",
+      "terms": [
+        "Scheduled resource downtime"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:resource-readiness"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ResourceFeatureAssertion",
+      "label": "Resource feature assertion",
+      "terms": [
+        "Resource feature assertion"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ResourcePool",
+      "label": "Fulfillment resource pool",
+      "terms": [
+        "Fulfillment resource pool"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ResourceReadinessFinding",
+      "label": "Resource readiness finding",
+      "terms": [
+        "Resource readiness finding"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:resource-readiness"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ResourceRequirement",
+      "label": "Activity fulfillment resource requirement",
+      "terms": [
+        "Activity fulfillment resource requirement"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:fulfillment"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#ResourceTransition",
+      "label": "Resource transition between uses",
+      "terms": [
+        "Resource transition between uses"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:resource-readiness"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#ScheduledActivityOffering",
       "label": "Scheduled activity offering",
       "terms": [
@@ -2599,6 +2889,26 @@
       ]
     },
     {
+      "iri": "https://example.org/wanderwell/ontology#SkuAssignment",
+      "label": "Merchant SKU assignment",
+      "terms": [
+        "Merchant SKU assignment"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#StockPositionObservation",
+      "label": "Observed stock position",
+      "terms": [
+        "Observed stock position"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:resource-readiness"
+      ]
+    },
+    {
       "iri": "https://example.org/wanderwell/ontology#SupervisionRatioStatement",
       "label": "Supervision ratio statement",
       "terms": [
@@ -2606,6 +2916,26 @@
       ],
       "clusters": [
         "urn:skills:cluster:wanderwell:safety-and-inclusion"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#SupplyForecast",
+      "label": "Forecast of usable supply",
+      "terms": [
+        "Forecast of usable supply"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:resource-readiness"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#TicketArtifact",
+      "label": "Issued admission ticket",
+      "terms": [
+        "Issued admission ticket"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:booking-rights"
       ]
     },
     {
@@ -2626,6 +2956,26 @@
       ],
       "clusters": [
         "urn:skills:cluster:wanderwell:entry-terms-and-trial"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#VariantAttributeAssertion",
+      "label": "SKU variant attribute assertion",
+      "terms": [
+        "SKU variant attribute assertion"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://example.org/wanderwell/ontology#VariantAxis",
+      "label": "Variant-defining axis",
+      "terms": [
+        "Variant-defining axis"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:attribute-definitions"
       ]
     },
     {
@@ -2666,6 +3016,26 @@
       ],
       "clusters": [
         "urn:skills:cluster:wanderwell:decision-vocabularies"
+      ]
+    },
+    {
+      "iri": "https://family-field.app/ns#CatalogField",
+      "label": "Catalog evidence field",
+      "terms": [
+        "Catalog evidence field"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
+      ]
+    },
+    {
+      "iri": "https://family-field.app/ns#PublishedAsset",
+      "label": "Published media asset",
+      "terms": [
+        "Published media asset"
+      ],
+      "clusters": [
+        "urn:skills:cluster:wanderwell:catalog-attribution"
       ]
     }
   ]

@@ -17,6 +17,8 @@ import { CHAIN_ID, CONTRACTS } from './chain';
 import { APPROVED_HASH_SENTINEL } from './delegation';
 import { formatUnits, parseUnits } from 'viem';
 import { COINS, type Coin } from './coins';
+// aims-w2 H12 — the standing approval is the harness's EIP-712 record (chain-bound); the keccak-over-JSON form is retired.
+import { standingApprovalDigest, standingApprovalFor, type StandingApprovalBodyV1, type StandingApprovalV1 } from './standing-approval-eip712';
 
 export const ACT_TEMPLATE = 'act-as-me' as const;
 export const ACT_VALIDITY_SECONDS = 60 * 60 * 24 * 30;
@@ -48,12 +50,23 @@ function enforcers() {
 }
 
 /** The UNSIGNED set: one standing wire per choice, grouped by the delegator that must sign. */
-export function buildActAsMeSet(person: Address, actDelegate: Address, choices: readonly ActChoice[]): { standing: StandingWireV1[]; byDelegator: Map<string, Hex[]> } {
+/** A standing wire as the Home hands it over: with her person's STANDING APPROVAL when the wire is her treasury's. */
+export type ActWire = StandingWireV1 & { approval?: StandingApprovalV1 };
+
+/**
+ * THE SECOND VOICE FOR A TREASURY ACT (spec 397 §11 × spec 448 rule 6; audit M-1). A payment wire is signed by her
+ * TREASURY — the chain's root — and a root is never its own second party, so the high-risk payment's approval is HER
+ * PERSON's: alongside each such wire the set carries an approval body bound to the wire's digest, its payee, asset and
+ * cap, and its expiry, which her person account signs in the same ceremony. A wire she signs herself (her own act) needs
+ * none: there is no second voice to give, and none is invented.
+ */
+export function buildActAsMeSet(person: Address, actDelegate: Address, choices: readonly ActChoice[]): { standing: StandingWireV1[]; byDelegator: Map<string, Hex[]>; approvals: Array<{ wireRef: string; body: StandingApprovalBodyV1; digest: Hex }> } {
   if (choices.length === 0) throw new Error('check at least one act');
   if (/^0x0{40}$/i.test(CONTRACTS.digestBindingEnforcer)) throw new Error('This deployment cannot grant an act wire: the enforcer that binds authority to one request is not deployed here.');
   const seen = new Set<string>();
   const standing: StandingWireV1[] = [];
   const byDelegator = new Map<string, Hex[]>();
+  const approvals: Array<{ wireRef: string; body: StandingApprovalBodyV1; digest: Hex }> = [];
   for (const c of choices) {
     if (seen.has(c.capability)) throw new Error(`${c.capability} is listed twice — one wire per capability`);
     seen.add(c.capability);
@@ -68,8 +81,16 @@ export function buildActAsMeSet(person: Address, actDelegate: Address, choices: 
     standing.push(s);
     const k = delegator.toLowerCase();
     byDelegator.set(k, [...(byDelegator.get(k) ?? []), s.ref]);
+    if (isPayment && delegator.toLowerCase() !== person.toLowerCase()) {
+      // The wire's own act, payment bounds, chain and expiry — never wider (harness `standingApprovalFor`).
+      const body: StandingApprovalBodyV1 = standingApprovalFor(s, person);
+      const digest = standingApprovalDigest(body);
+      approvals.push({ wireRef: body.wireRef, body, digest });
+      const pk = person.toLowerCase();
+      byDelegator.set(pk, [...(byDelegator.get(pk) ?? []), digest]);
+    }
   }
-  return { standing, byDelegator };
+  return { standing, byDelegator, approvals };
 }
 
 export type ActSetSigner =
@@ -79,14 +100,20 @@ export type ActSetSigner =
   | { mode: 'batch'; approve: (delegator: Address, digests: Hex[]) => Promise<void> };
 
 /** Sign the set the way the custodian can; the wires come back ready for the Home's `/oidc/grant`. */
-export async function signActAsMeSet(set: ReturnType<typeof buildActAsMeSet>, signer: ActSetSigner): Promise<StandingWireV1[]> {
+export async function signActAsMeSet(set: ReturnType<typeof buildActAsMeSet>, signer: ActSetSigner): Promise<ActWire[]> {
+  const approvalOf = (wireRef: string) => set.approvals.find((a) => a.wireRef === wireRef.toLowerCase());
   if (signer.mode === 'each') {
-    const out: StandingWireV1[] = [];
-    for (const s of set.standing) out.push(signedStandingWire(s, await signer.sign(String(s.wire.delegator) as Address, s.ref)));
+    const out: ActWire[] = [];
+    for (const s of set.standing) {
+      const a = approvalOf(s.ref);
+      const approval = a ? { ...a.body, signature: await signer.sign(a.body.approver as Address, a.digest) } : undefined;
+      out.push({ ...signedStandingWire(s, await signer.sign(String(s.wire.delegator) as Address, s.ref)), ...(approval ? { approval } : {}) });
+    }
     return out;
   }
+  // One batch per delegator approves its digests on chain — her person's batch carries the standing approvals.
   for (const [delegator, digests] of set.byDelegator) await signer.approve(delegator as Address, digests);
-  return set.standing.map((s) => signedStandingWire(s, APPROVED_HASH_SENTINEL));
+  return set.standing.map((s) => { const a = approvalOf(s.ref); return { ...signedStandingWire(s, APPROVED_HASH_SENTINEL), ...(a ? { approval: { ...a.body, signature: APPROVED_HASH_SENTINEL } } : {}) }; });
 }
 
 /** The coin record for an asset this Home knows (address, symbol, decimals), or null. */

@@ -22,10 +22,10 @@ const b64url = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\
 const claims = (jwt) => { try { return JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch { return {}; } };
 
 async function signIn() {
-  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const pkceCodeVerifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pkceCodeVerifier)));
   const state = crypto.randomUUID();
-  try { sessionStorage.setItem(PENDING, JSON.stringify({ verifier, state })); sessionStorage.setItem('estate.return-to', location.pathname); } catch { /* the callback says so */ }
+  try { sessionStorage.setItem(PENDING, JSON.stringify({ verifier: pkceCodeVerifier, state }) /* PKCE login code; field name `verifier` is read back in finishSignIn */); sessionStorage.setItem('estate.return-to', location.pathname); } catch { /* the callback says so */ }
   const u = new URL('/', home);
   for (const [k, v] of Object.entries({ client_id: CLIENT_ID, redirect_uri: `${location.origin}/connected`, response_type: 'code', scope: 'openid agent', code_challenge: challenge, code_challenge_method: 'S256', state, delegation_template: 'site-login' })) u.searchParams.set(k, v);
   location.assign(u.toString());

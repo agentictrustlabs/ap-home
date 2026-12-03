@@ -37,7 +37,7 @@ vi.mock('@agenticprimitives/connect', () => ({
   verifyAgentSession: async () => ({ ok: true, session: { sub: `eip155:1:${h.who}`, principal: { kind: 'email' } } }),
 }));
 // The person's vault doc is not part of this: the link write mirrors into it best-effort.
-vi.mock('../lib/relationships-doc', () => ({ mergeRelationshipEntry: async () => undefined, readRelationshipsDoc: async () => null }));
+vi.mock('../lib/relationships-doc', () => ({ mergeRelationshipEntry: async () => ({ ok: true }), readRelationshipsDoc: async () => null }));
 type Wire = { delegator?: string; delegate?: string; signature?: string } | null | undefined;
 vi.mock('../_lib/verify-stewardship', () => ({
   verifyStewardship: async (_e: unknown, org: string, person: string, w: Wire) => {

@@ -15,6 +15,10 @@ import type { Address, Hex } from 'viem';
 const ZERO32 = `0x${'0'.repeat(64)}` as Hex;
 /** ACTIVE — both sides said so and neither has revoked. PROPOSED and CONFIRMED are not yet an answer. */
 const ACTIVE = 3;
+/** How many edges naming one owner are read before the answer says it could not enumerate them (review A-2). */
+export const MAX_EDGES_SCANNED = 256;
+/** Edges read concurrently — bounded so one owner never fans out hundreds of RPC calls at once. */
+const EDGE_READ_SLICE = 16;
 
 const EDGES_BY_OBJECT_ABI = [{ type: 'function', name: 'getEdgesByObject', stateMutability: 'view', inputs: [{ name: 'object_', type: 'address' }], outputs: [{ type: 'bytes32[]' }] }] as const;
 const EDGES_BY_SUBJECT_ABI = [{ type: 'function', name: 'getEdgesBySubject', stateMutability: 'view', inputs: [{ name: 'subject', type: 'address' }], outputs: [{ type: 'bytes32[]' }] }] as const;
@@ -53,9 +57,10 @@ export interface CharteredDeps {
 export function charteredAgentsReader(deps: CharteredDeps) {
   return async (owner: string, type: string): Promise<Array<{ agent: string; name?: string; primary?: boolean }>> => {
     if (!deps.relationships) return [];
+    let failed = false;
     const ids = (await deps.readContract({
       address: deps.relationships, abi: EDGES_BY_OBJECT_ABI, functionName: 'getEdgesByObject', args: [owner],
-    } as never).catch(() => [])) as Hex[];
+    } as never).catch(() => { failed = true; return []; })) as Hex[];
     // EVERY EDGE IS CHAIN READS, and this runs inside one request that also verifies mandates and
     // resolves grants. Reading the edge, reverse-resolving its name and asking for a role — three reads
     // apiece over forty edges — spent the request's whole budget and left the person watching "Working…"
@@ -63,21 +68,26 @@ export function charteredAgentsReader(deps: CharteredDeps) {
     // which is the only time the answer changes anything.
     const matched: Array<{ id: Hex; agent: string; name: string }> = [];
     // Spec 419 — how much of the record was read: a holdings answer must never say "none" about edges it did not look at.
-    const cap = deps.maxEdges ?? 12;
-    const scanned = { read: Math.min((ids ?? []).length, cap), of: (ids ?? []).length };
+    // THE BOUND IS STATED, AND WELL ABOVE ONE PERSON'S HOLDINGS (review A-2): `proposeEdge` lets ANYONE append an edge
+    // naming her as object, so twelve spam proposals once pushed her real edge out of view. Every id up to the bound is
+    // read (in parallel slices); past it, `scanned.read < scanned.of` and the caller says "could not enumerate", never "none".
+    const cap = deps.maxEdges ?? MAX_EDGES_SCANNED;
+    const scanned = { read: Math.min((ids ?? []).length, cap), of: (ids ?? []).length, ...(failed ? { failed: true } : {}) };
     // Non-enumerable: the rows are what every caller reads; `scanned` is beside them for the one that says "none".
     const withScan = <T extends object[]>(rows: T): T => Object.defineProperty(rows, 'scanned', { value: scanned, enumerable: false });
-    for (const id of (ids ?? []).slice(0, cap)) {
-      if (!id || id === ZERO32) continue;
-      const e = (await deps.readContract({ address: deps.relationships, abi: GET_EDGE_ABI, functionName: 'getEdge', args: [id] } as never).catch(() => null)) as
-        { subject?: string; relationshipType?: string; status?: number } | null;
-      if (!e?.subject) continue;
-      if ((e.relationshipType ?? '').toLowerCase() !== deps.relationshipType.toLowerCase()) continue;
-      if (Number(e.status) !== ACTIVE) continue;
-      const name = deps.reverseName ? await deps.reverseName(e.subject).catch(() => null) : null;
-      // `*` (spec 419) — every typed agent held, one scan; the caller reads each one's type from its name suffix.
-      if (!name || (type !== '*' && name.toLowerCase().split('.').pop() !== type)) continue;
-      matched.push({ id, agent: e.subject.toLowerCase(), name });
+    const window = (ids ?? []).slice(0, cap).filter((id) => id && id !== ZERO32);
+    for (let i = 0; i < window.length; i += EDGE_READ_SLICE) {
+      const slice = window.slice(i, i + EDGE_READ_SLICE);
+      const edges = await Promise.all(slice.map((id) => deps.readContract({ address: deps.relationships, abi: GET_EDGE_ABI, functionName: 'getEdge', args: [id] } as never).catch(() => null))) as Array<{ subject?: string; relationshipType?: string; status?: number } | null>;
+      for (const [k, e] of edges.entries()) {
+        if (!e?.subject) continue;
+        if ((e.relationshipType ?? '').toLowerCase() !== deps.relationshipType.toLowerCase()) continue;
+        if (Number(e.status) !== ACTIVE) continue;
+        const name = deps.reverseName ? await deps.reverseName(e.subject).catch(() => null) : null;
+        // `*` (spec 419) — every typed agent held, one scan; the caller reads each one's type from its name suffix.
+        if (!name || (type !== '*' && name.toLowerCase().split('.').pop() !== type)) continue;
+        matched.push({ id: slice[k]!, agent: e.subject.toLowerCase(), name });
+      }
     }
     const roleEntries = Object.entries(deps.roles ?? {});
     if (matched.length < 2 || !roleEntries.length) return withScan(matched.map(({ agent, name }) => ({ agent, name })));

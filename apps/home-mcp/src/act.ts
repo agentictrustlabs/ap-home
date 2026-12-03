@@ -75,7 +75,7 @@ export function parkedOf(reply: Record<string, unknown>, runRef: string): Parked
   return { runRef, capability, need };
 }
 
-export type ActDerivation = { ok: true; presented: Array<Record<string, unknown>>; childRef: Hex; parentRef: Hex; capability: string } | { ok: false; reason: string };
+export type ActDerivation = { ok: true; presented: Array<Record<string, unknown>>; childRef: Hex; parentRef: Hex; capability: string; /** Her signed standing approval of that wire, when the Home issued one (spec 397 §11 × 448 rule 6). */ standingApprovals: unknown[] } | { ok: false; reason: string };
 
 /** The chain for THIS parked step from her standing wires, signed with the act key — or why the run stays parked. */
 export async function deriveForParked(env: { HOME_MCP_ACT_KEY?: string }, grant: ActGrantV1, parked: Parked): Promise<ActDerivation> {
@@ -87,5 +87,8 @@ export async function deriveForParked(env: { HOME_MCP_ACT_KEY?: string }, grant:
   // the same form every key-held delegator in this estate uses (`custody-oidc.ts`).
   const account = privateKeyToAccount(env.HOME_MCP_ACT_KEY as Hex);
   const r = await deriveFromStanding(s, parked.need, async (digest) => account.signMessage({ message: { raw: digest } }));
-  return r.ok ? { ...r, capability: parked.capability } : r;
+  // Her standing approval of THIS wire rides with the chain (evidence; her agent re-verifies it): without it, a high-risk
+  // act parks once for her signature at her Home instead of running.
+  const approval = (s as StandingWireV1 & { approval?: unknown }).approval;
+  return r.ok ? { ...r, capability: parked.capability, standingApprovals: approval ? [approval] : [] } : r;
 }

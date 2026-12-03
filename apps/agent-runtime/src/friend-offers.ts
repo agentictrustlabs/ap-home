@@ -13,6 +13,8 @@
 // `ap.contact.v1`. They are READ as offers (`legacyOffer`) and MOVED on the person's next friend act or friends read
 // (`migrateLegacyOffers`): written as `friend:<sa>`, then the old record tombstoned. No grant is re-signed: the grant
 // inside is the same grant. Stored playbooks naming `person.contact.*` are read through `playbook-aliases.ts`.
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
+import { signatureClientOf } from './signature-client.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { contractsGenerationOf } from '@agenticprimitives/agent-account';
 import { encodeFunctionData, keccak256, toBytes, type Address, type Hex } from 'viem';
@@ -21,6 +23,7 @@ import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeV
 import type { DelegationWireV1 } from '@agenticprimitives/a2a';
 import { isInvitationToken, redeemInvitation, revocableGrantOf, type RedeemResult } from './friend-invitations.js';
 import { verifyAllowingSettle } from './chain-settle.js';
+import { redeemOnce } from './redemption-reconcile.js';
 
 export const FRIEND_ADD_CAPABILITY = 'person.friend.add' as const;
 export const FRIEND_REMOVE_CAPABILITY = 'person.friend.remove' as const;
@@ -147,6 +150,8 @@ export interface FriendDeps {
   deliverFriendRequest?: (input: { sender: Address; recipient: Address; grantDigest: string }) => Promise<{ ok: boolean; error?: string }>;
   /** A view call on chain — whether the person's account already approved the grant (the one-prompt path). */
   readContract?: (args: { address: Address; abi: readonly unknown[]; functionName: string; args: readonly unknown[] }) => Promise<unknown>;
+  /** The account's code — its class is asked before any signature read (aims-w2 H4); absent ⇒ the read has no voice. */
+  getCode?: (args: { address: Address }) => Promise<Hex | undefined>;
   /** The person's SA executes a call under their redeemed mandate (the revoke) — the same path access.grant.revoke uses. */
   executeAsServiceSa?: (serviceSa: Address, callData: Hex) => Promise<{ txHash: string }>;
   /** The harness SA signs a raw delegation digest — how an invitation's grant is handed on (friend-invitations.ts). */
@@ -154,9 +159,9 @@ export interface FriendDeps {
   /** How long a just-approved grant is waited for on chain (chain-settle.ts); tests pass a no-op sleep. */
   settle?: { tries?: number; everyMs?: number; sleep?: (ms: number) => Promise<void> };
   /** The mandate's digest-binding caveat argued for THIS step (the harness's own helper, injected). */
-  digestBindingArgsFor: (caveat: Caveat, digests: { intent: Hex; offer?: Hex; projection?: Hex; plan?: Hex; stepNonce: Hex; generation?: 1 | 2 | 3 | 4 }) => Hex;
+  digestBindingArgsFor: (caveat: Caveat, digests: { intent: Hex; offer?: Hex; projection?: Hex; plan?: Hex; stepNonce: Hex; generation?: 1 | 2 | 3 | 4 | 5 }) => Hex;
   /** Spec 408 §1.4/§2.3 — the digests a step presents at redemption. */
-  stepDigests: (args: Record<string, unknown>, intent: Hex, stepRef: string, plan?: Hex, generation?: 1 | 2 | 3 | 4) => { intent: Hex; offer?: Hex; projection?: Hex; plan?: Hex; stepNonce: Hex; generation: 1 | 2 | 3 | 4 };
+  stepDigests: (args: Record<string, unknown>, intent: Hex, stepRef: string, plan?: Hex, generation?: 1 | 2 | 3 | 4 | 5) => { intent: Hex; offer?: Hex; projection?: Hex; plan?: Hex; stepNonce: Hex; generation: 1 | 2 | 3 | 4 | 5 };
 }
 
 /** One person's offer to another, whichever shape it is stored in (the new key first). */
@@ -269,7 +274,6 @@ export function friendGrantFor(
   return { grant, digest: hashDelegation(grant, Number(deps.env.CHAIN_ID), deps.env.DELEGATION_MANAGER as Address), salt, validUntil };
 }
 
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 
 /** The friend argument as the ask named it — `contact` is the argument a run parked before 2026-10-26 carries. */
 export const friendArg = (args: Record<string, unknown>): string => String(args.friend ?? args.contact ?? '').toLowerCase();
@@ -317,7 +321,8 @@ export function friendAddInvoker(deps: FriendDeps, presented: MandatePresentatio
     if (!signed && deps.readContract) {
       // approved in the mandate's own batch a moment ago: given the seconds it takes to reach the node read (chain-settle.ts)
       const read = deps.readContract;
-      const ok = await verifyAllowingSettle(async () => (await read({ address: person, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [grantDigest, '0x03'] }).catch(() => null)) === '0x1626ba7e', '0x03', deps.settle);
+      const client = signatureClientOf({ readContract: read, ...(deps.getCode ? { getCode: deps.getCode } : {}) });
+      const ok = await verifyAllowingSettle(() => verifySignatureClassified(client, { signer: person, digest: grantDigest, signature: '0x03' }), '0x03', deps.settle);
       if (ok) signed = { signature: '0x03' };
     }
     if (!signed) {
@@ -375,7 +380,10 @@ export function friendRemoveInvoker(deps: FriendDeps, presented: MandatePresenta
       : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
     const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], dm, 0n, inner] });
     const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-    const { txHash } = await deps.executeAsServiceSa(serviceSa, callData);
+    // At most once in effect: a revoke already on chain is not sent again, and a failed send is judged by the step nonce.
+    const executeAs = deps.executeAsServiceSa;
+    const sent = await redeemOnce({ ...(deps.readContract ? { readContract: deps.readContract } : {}), digestBinding: deps.enforcers.digestBinding, delegationManager: dm, chainId: Number(deps.env.CHAIN_ID), wire, caveats, redeemer: serviceSa }, () => executeAs(serviceSa, callData));
+    const txHash = 'txHash' in sent ? sent.txHash : undefined;
     const withdrawnAt = Date.now();
     const next: FriendOfferRecordV1 = { ...rec, status: 'withdrawn', withdrawnAt };
     let wrote = await deps.writeSubjectRecord(me, friendOfferRecordType(friend), next, ctx.operationId);
@@ -388,6 +396,6 @@ export function friendRemoveInvoker(deps: FriendDeps, presented: MandatePresenta
         if (kept.ok) wrote = { ok: true, error: 'recorded on your older friend record; turn your storage on again to move it' };
       }
     }
-    return { removed: true, friend, type: rec.friendType, grantDigest: rec.grantDigest, txHash, recorded: wrote.ok, ...(wrote.ok ? (wrote.error ? { warning: wrote.error } : {}) : { error: wrote.error }), note: 'your grant is revoked on chain — they can no longer see your profile, and they see the friendship has ended' };
+    return { removed: true, friend, type: rec.friendType, grantDigest: rec.grantDigest, ...(txHash ? { txHash } : { alreadyRedeemed: true }), recorded: wrote.ok, ...(wrote.ok ? (wrote.error ? { warning: wrote.error } : {}) : { error: wrote.error }), note: 'your grant is revoked on chain — they can no longer see your profile, and they see the friendship has ended' };
   };
 }

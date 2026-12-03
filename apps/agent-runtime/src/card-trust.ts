@@ -11,7 +11,7 @@
 // Verified is evidence about whose card it is; it grants nothing (a verified card still cannot spend or act).
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { createOnChainCardVerifier, type CardBindingLocationV1 } from '@agenticprimitives/agent-profile/a2a';
-import { universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
+import { verifySignatureClassified, type ClassifiedSignatureClient } from '@ap-home/shared/classified-signature';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import type { CardTrustOptions } from '@agenticprimitives/a2a/standard';
 import { chainFor, chainIdOf } from './chain';
@@ -20,8 +20,10 @@ const DOC_MAX_BYTES = 64 * 1024;
 
 export interface CardTrustDeps {
   chainId: number;
-  /** UniversalSignatureValidator `isValidSig` — ECDSA / ERC-1271 / ERC-6492. */
-  verifyHash: (signer: Address, digest: Hex, signature: Hex) => Promise<boolean>;
+  /** The chain's two reads the classified signature read takes (code, then the account's own ERC-1271 — or ECDSA for a key / designator). */
+  client: ClassifiedSignatureClient;
+  /** The estate's UniversalSignatureValidator — asked only for an ERC-6492 (counterfactual) signature by an address with no code. */
+  usv?: Address | string | null;
   /** The agent the name's ON-CHAIN `addr` record names, or null when the registry knows no such name. */
   addrOf: (name: string) => Promise<string | null>;
   fetch: typeof fetch;
@@ -43,7 +45,7 @@ async function jsonDoc(f: typeof fetch, url: string): Promise<unknown | null> {
 export function cardTrustFor(deps: CardTrustDeps, name: string, cardUrl: string): CardTrustOptions {
   const verifyCardSignature = createOnChainCardVerifier({
     chainId: deps.chainId,
-    verifyHash: deps.verifyHash,
+    verifyHash: (signer, digest, signature) => verifySignatureClassified(deps.client, { signer, digest, signature }, { usv: deps.usv }),
     locate: async (): Promise<CardBindingLocationV1 | null> => {
       const smartAgent = await deps.addrOf(name.toLowerCase());
       if (!smartAgent || !/^0x[0-9a-fA-F]{40}$/.test(smartAgent)) return null;
@@ -70,7 +72,8 @@ export function cardTrustForEnv(env: CardTrustEnv, fetchImpl: typeof fetch): ((n
   const naming = new AgentNamingClient({ rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), registry: env.AGENT_NAME_REGISTRY as Address, universalResolver: env.AGENT_NAME_UNIVERSAL_RESOLVER as Address, ...(env.PROFILE_RESOLVER ? { profileResolver: env.PROFILE_RESOLVER as Address } : {}) });
   const deps: CardTrustDeps = {
     chainId: chainIdOf(env as never),
-    verifyHash: async (signer, digest, signature) => (await pub.readContract({ address: usv as Address, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] })) === true,
+    client: pub,
+    usv,
     addrOf: async (name) => (await naming.resolveName(name).catch(() => null)) ?? null,
     fetch: fetchImpl,
   };

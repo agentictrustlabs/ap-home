@@ -58,7 +58,10 @@ export interface AskSuggestion { label: string; message: string }
 export type AskPrompt =
   | { kind: 'data'; stepRef: string; toolId: string; prompt: string; fields: AskField[] ; suggest?: AskSuggestion }
   | { kind: 'signature'; stepRef: string; toolId: string; prompt: string; digest: Hex; signer: string; payload?: unknown }
-  | { kind: 'confirmation'; stepRef: string; toolId: string; prompt: string; summary: unknown };
+  | { kind: 'confirmation'; stepRef: string; toolId: string; prompt: string; summary: unknown }
+  /** Spec 448 rule 4 — the step may have acted and nobody can tell: only the person says whether it happened. Her answer
+   *  names THIS prompt (`uncertainty`), or it is not taken. */
+  | { kind: 'effect-uncertain'; stepRef: string; toolId: string; prompt: string; operationId: string; ledger: 'held' | 'done'; why: string; uncertainty: string; reason?: string };
 
 /** One step showing its work: which tool ran, how it read the question, and what it sent. */
 export interface AskEvidence {
@@ -86,8 +89,6 @@ export type AskReplyVariant =
        *  true (spec 357 §4). Display only; it decides nothing. */
       evidence?: AskEvidence[] }
   | { kind: 'authority_required'; runRef: string; requirement: MandateRequirementV1; delegate: Address; delegator: Address; capability: string; stepRef: string; summary: string;
-      /** The agent's word that this step is its playbook's hand-off to a specialist (`H4_HANDOFF_PIN`, below). */
-      handoffException?: { id: string; executor: string };
       /** Spec 402 W4 — the required capability's REVIEW component, rendered before she signs. */
       interaction?: { review?: string; navigationTarget?: string };
       /** What the ASKER is to the delegator, derived by the agent from evidence the chain confirms
@@ -130,7 +131,7 @@ export type AskReplyVariant =
        *  household as spouse" after a household note). A proposal only — confirming it runs a new turn
        *  that asks for its own authority. */
       next?: { capability: string; args: Record<string, unknown>; words: string; why?: string } }
-  | { kind: 'refused'; runRef: string; outcome: string; error: string; receipts: unknown[] };
+  | { kind: 'refused'; runRef: string; outcome: string; error: string; receipts: unknown[]; /** e.g. 'session_leaf_required' (a lapsed Home session leaf) */ reason?: string };
 
 /** Spec 367 wave 1 — what the planner actually received on this turn (mirror of the a2a `PlannerTraceV1`). Display only. */
 export interface PlannerTrace {
@@ -142,6 +143,9 @@ export interface PlannerTrace {
   /** Why there is no playbook, when the reason is that its record could not be READ (runtime, 2026-10-13).
    *  `playbook: null` has four causes and this screen used to render all four as "none (bare harness)". */
   playbookUnreadable?: string;
+  /** aims-w2 H7 — the record exists and was refused (runtime); rendered by `playbookSentence`, never as "none". */
+  playbookRefused?: { reason: string; detail: string; missingAdapters?: string[] };
+  playbookMissingAdapters?: string[];
   promptDigest: string;
   examplesRendered: number;
   admission: Array<{ refused: Array<{ code: string; message: string; stepIndex?: number; toolId?: string }>; replanned: boolean }>;
@@ -190,6 +194,25 @@ export interface SuppliedInput {
   data?: Record<string, unknown>;
   signature?: { digest: string; signer: string; signature: string; payload?: unknown };
   confirmed?: boolean;
+  /** Spec 448 rule 4 — her answer to an effect-uncertain park. */
+  effect?: 'present' | 'absent';
+  /** Spec 448 rule 8 — which prompt a `confirmed` / `effect` answer answers. */
+  answers?: string;
+}
+
+/**
+ * THE ANSWER NAMES THE PROMPT (spec 448 rules 4 and 8; I6). A yes to an outbound step's confirmation is a yes to the
+ * disclosure that card showed — sent as the agent asked (`summary.confirmWith`, i.e. `data.disclosure`); a bare
+ * `confirmed: true` is not taken for it and the run asks again. An answer to an effect-uncertain park names that
+ * park's `uncertainty`. Pure: what the surface sends, never a gate.
+ */
+export function answerForPrompt(prompt: AskPrompt, stepRef: string, effect?: 'present' | 'absent'): SuppliedInput {
+  if (prompt.kind === 'effect-uncertain') {
+    if (effect !== 'present' && effect !== 'absent') throw new Error('say whether it happened');
+    return { stepRef, effect, answers: prompt.uncertainty };
+  }
+  const confirmWith = prompt.kind === 'confirmation' ? (prompt.summary as { confirmWith?: { data?: Record<string, unknown> } } | null)?.confirmWith : undefined;
+  return { stepRef, confirmed: true, ...(confirmWith?.data && typeof confirmWith.data === 'object' ? { data: confirmWith.data } : {}) };
 }
 
 /**
@@ -823,17 +846,18 @@ export function mandateCaveats(requirement: MandateRequirementV1, enforcers: Rec
  *  authority for "this sentence, any plan" — the intent-only binding rule 4 makes an explicit opt-out, never a default.
  *  So a requirement without it is refused here, before anything is built or signed. Also refused: a deployment with no
  *  `DigestBindingEnforcer`, which cannot bind a mandate to anything. */
-export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string, handoff?: { id?: string; executor?: string }): void {
+/** Does this requirement name the checked plan's digest? (A request parked before the pin bump under the retired
+ *  hand-off exception does not.) */
+export function isPlanBound(requirement: Pick<MandateRequirementV1, 'planDigest'>): boolean {
+  return /^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''));
+}
+
+export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string): void {
   if (/^0x0{40}$/i.test(digestBinding)) throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
+  // No exception: a step the agent hands to a specialist is plan-bound too — the specialist presents the member form.
   if (/^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''))) return;
-  // TEMPORARY EXCEPTION (audit 2026-12-02 H-4, `H4_HANDOFF_PIN`): a step the agent's playbook hands to a specialist is
-  // minted intent-only until the delegation pin can judge a parent's plan binding at the specialist. Only when the agent
-  // says so for this step, naming the specialist, and still binding the intent; the hand-off's receipt records it.
-  if (handoff?.id === H4_HANDOFF_PIN && typeof handoff.executor === 'string' && handoff.executor && /^0x[0-9a-fA-F]{64}$/.test(String(requirement.intentDigest ?? ''))) return;
   throw new Error('the agent asked for a mandate not bound to a checked plan — nothing was signed');
 }
-/** The one named exception to rule 4 the Home honours (see `assertPlanBound`). Remove when the delegation pin moves. */
-export const H4_HANDOFF_PIN = 'H-4/handoff-pin';
 
 const EXECUTE_BATCH = parseAbi(['function executeBatch((address target, uint256 value, bytes data)[] calls)']);
 const PACKED_USER_OP = {
@@ -945,7 +969,7 @@ export async function mintApprovedMandate(
     // that names payload classes on an estate without it cannot be minted honestly, and the handler says so.
     ...(/^0x0{40}$/i.test(CONTRACTS.payloadClassesEnforcer) ? {} : { payloadClasses: CONTRACTS.payloadClassesEnforcer }),
   };
-  assertPlanBound(reply.requirement, CONTRACTS.digestBindingEnforcer, reply.handoffException);
+  assertPlanBound(reply.requirement, CONTRACTS.digestBindingEnforcer);
   const also = alsoApprovedLines(reply);
   const seen = new Set(shown.map((d) => d.toLowerCase()));
   const unshown = also.filter((a) => !seen.has(a.digest.toLowerCase()));
@@ -993,7 +1017,7 @@ export async function mintMandate(
     payment: CONTRACTS.paymentEnforcer,
     digestBinding: CONTRACTS.digestBindingEnforcer,
   };
-  assertPlanBound(reply.requirement, enforcers.digestBinding, reply.handoffException);
+  assertPlanBound(reply.requirement, enforcers.digestBinding);
   const caveats = mandateCaveats(reply.requirement, enforcers as never);
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let salt = 0n;

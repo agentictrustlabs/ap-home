@@ -99,6 +99,7 @@ describe('the reader-pass vend', () => {
 
 import { createPresentationRelease, hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { buildReaderStanding, readerChildMandate, readerPredicateDigest, readerProofDeclaration, readerProofRequest, READER_PROOF_EXTENSION_URI } from '../src/reader-pass.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 describe('presenting a reader pass (W4)', () => {
   const ENF = { delegationManager: '0x710cb1bF08C234Df397e0910331e0A29710EF4F7', timestamp: '0x73A7B878168b7DE48677617179A8bE894f0Dfe96', value: '0x8759c1a6cEBF1D5069e9434EF46327Bf2ef69975', allowedTargets: '0x2156311097A936de1916a878bF53Bfd43c7b5715', allowedMethods: '0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41', digestBinding: '0xA3bb9BCC9b2F6F2419E1aBe5ED6Fd5399b9E68e1', payment: '0x07fA0aE59FdE4B7ce8962d6fE7a1d648ec3DD5CE' } as never;
   const PERSON = '0x4f562955b31451d671d64c5d3f2f2aa2412df39b' as Address;
@@ -143,11 +144,11 @@ describe('presenting a reader pass (W4)', () => {
       const asked: string[] = [];
       const release = createPresentationRelease({
         mandate: m, holder: o.holder, chain: [m, parent], actor: RUNTIME, enforcers: standing.enforcers,
-        checks: {
-          isRevoked: async (d) => o.revoked?.(d) ?? false,
+        checks: observedChecksFrom<Delegation>({
+          isRevoked: (d) => o.revoked?.(d) ?? false,
           verifySignature: async ({ signer }) => { asked.push(signer.toLowerCase()); return true; },
           delegationDigest: (d) => hashDelegation(d, 34348, DM),
-        },
+        }, { CHAIN_ID: '34348', DELEGATION_MANAGER: DM }),
         now: () => Math.floor(Date.now() / 1000),
         signer: { sign: async () => new Uint8Array(64) },
       });

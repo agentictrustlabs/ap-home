@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeAllowedTargetsTerms, encodeTimestampTerms, encodeValueTerms, type Caveat } from '@agenticprimitives/delegation';
 import { oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
 
 const ORG = '0x2222222222222222222222222222222222222222';
 const PERSON = '0x3333333333333333333333333333333333333333';
@@ -65,6 +66,7 @@ function make(o: { custodies?: Array<[string, string]>; links?: Record<string, u
   const vaultCalls: string[] = [];
   const deps: InteractionsDeps = {
     async erc1271() { return true; }, async isRevoked() { return false; },
+    authorityReads: observedActReads({ isValidSig: () => true }),
     async isCustodian(a, c) { return held.has(`${a.toLowerCase()}:${c.toLowerCase()}`); },
     async hasPasskey(a, d) { return held.has(`${a.toLowerCase()}:${d.toLowerCase()}`); },
     async keyServiceCustodian() { return CSUB as A; },

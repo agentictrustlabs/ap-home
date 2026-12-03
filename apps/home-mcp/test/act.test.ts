@@ -69,5 +69,18 @@ describe('scope act', () => {
     // Over the cap: nothing is derived; the run stays parked for her.
     const over = await deriveForParked(env, { v: 1, client_id: 'c', standing: [standing], granted_at: 0 }, parkedOf({ ...need, requirement: { ...need.requirement, limits: { ...need.requirement.limits, maxAmount: '5000000', maxAggregate: '5000000' } } }, 'run:2')!);
     expect(over.ok).toBe(false);
+    // REVIEW M-1: her standing approval of THAT wire rides with the chain (evidence her agent re-verifies); none, none sent.
+    expect(r.standingApprovals).toEqual([]);
+    const approval = { type: 'ap.standing-approval.v1', wireRef: standing.ref, approver: '0x00000000000000000000000000000000000000a1' };
+    const withApproval = await deriveForParked(env, { v: 1, client_id: 'c', standing: [{ ...standing, approval } as never], granted_at: 0 }, parked);
+    expect(withApproval.ok && withApproval.standingApprovals).toEqual([approval]);
+  });
+});
+
+describe('only her voice says whether a step happened (REVIEW L-1)', () => {
+  it('NEGATIVE TWIN: an effect answer a connected client supplies is dropped; every other answer passes', async () => {
+    const { withoutEffectAnswers } = await import('../src/tools.js');
+    const given = [{ stepRef: 's0', effect: 'absent', answers: 'u-1' }, { stepRef: 's1', confirmed: true, data: { disclosure: 'd' } }, { stepRef: 's2', data: { n: 1 } }];
+    expect(withoutEffectAnswers(given)).toEqual([given[1], given[2]]);
   });
 });

@@ -156,7 +156,7 @@ import { discoveryFetchFor, structuredCallFor, type StructuredCallRecordV1 } fro
 import { VAULT_QUESTION_TOOL, vaultQuestionInvoker, type ReadableVault } from '@agenticprimitives/context';
 import { selectComposer, selectComposerRouted, withGatewayVariant, resolveProvider, availableModels, plannerPromptBudget, defaultProvider, widestPromptBudget, type RouteNeed, type RouteDecision } from './orchestration.js';
 import { homeSessionSeam, pickHomeOrigin } from './executor-invoke.js';
-import { runStoreFor, openRunOnThread, mergeTurn, type HarnessRunCheckpointV1, completedStepsOf, isExpired, AWAIT_WINDOW_MS, expiryFor, canceledRecord } from './harness-runs.js';
+import { runStoreFor, openRunOnThread, mergeTurn, type HarnessRunCheckpointV1, completedStepsOf, isExpired, AWAIT_WINDOW_MS, expiryFor, canceledRecord, executedOf, claimRunForTurn } from './harness-runs.js';
 import { buildGenesisPlanes, type GenesisPlaneWires } from './genesis-planes.js';
 import { vaultServerId } from './vault-server-id.js';
 import { bindHarnessAttempt, HarnessApprovalWorkflow, type HarnessWorkflowParams } from './harness-workflow.js';
@@ -177,6 +177,8 @@ import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
 import type { AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { chainStewardshipCheck, deriveStanding, governingSubjectOf, governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
 import { NO_HARNESS_AGENT, oversightCheckInputs, oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
+import { principalFactsFor } from './principal-facts.js';
+import { actReadsOf, estateAuthority, isConfirmedEvidence, observedDelegationChecks, observedWireChecks, readClassReads, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 import { clubTurn, CLUB_RECORDS } from './card-room-club.js';
 import { charteredAgentsReader, charteredOwnerReader } from './chartered-agents.js';
 import { relationshipRows } from '@agenticprimitives/context';
@@ -192,18 +194,19 @@ import { sessionWirePrincipal, parseSessionAuthorization, STANDARD_SURFACE_SKILL
 const IS_REVOKED_ABI_FOR_STANDING = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 import { askVocabulary, commandFieldsFor, waitingOn, ACCESS_LIST_CAPABILITY, PROFILE_READ_CAPABILITY, HOUSEHOLD_READ_CAPABILITY, CAPABILITY_WORDS, type PlannerTraceV1 } from './harness-run.js';
 import { beatEntry, friendsPresence, livePresence, presencePort } from './presence.js';
-import { expectedDeliversOfGold, harnessEnforcers, standingAbsentKey } from './harness-run.js';
+import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey, SessionLeafLapsedError } from './harness-run.js';
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
-import { submitUntilRun } from './chain-settle.js';
+import { submitUntilRun, receiptOfRejectedOp } from './chain-settle.js';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 /** EntryPoint v0.7 `getNonce(sender, key)` — whether a userOp's nonce has been used. */
 const ENTRY_POINT_NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
-import { judgeOutcomePerClass } from '@agenticprimitives/orchestration';
+import { judgeOutcomePerClass, markThirdParty } from '@agenticprimitives/orchestration';
 import { stateCheckOf, recordTypeOfClass, fieldsOfShape, type DomainShapeV1 } from './state-check.js';
 import { workersAiTranscriber, repairTranscript, hearingVocabulary, spokenFor } from './voice.js';
 import { DECISION_POINTS } from '@agenticprimitives/ontology';
 import { billed, chargeBill, memoRead, forgetMemo, projectRunState, draftRecipe, findingsOf } from '@agenticprimitives/harness';
-import { loadPlaybook } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare, PlaybookRefusedError } from './playbook-aliases.js';
 import { cardRoomActOf, cardRoomTurn, verifyStudyGrant, type CardRoomAct, type StudyAccess } from './card-room.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { runUnderMandate, subjectRecordReader, askReplyFor, readSubjectReply, type AskReplyEnvelopeV1, type HarnessDeps, type HarnessEnv, type HarnessRunInput, type TeamGenesisDeps, type GenesisUserOpJson } from './harness-run.js';
@@ -910,7 +913,7 @@ function deployFailureDetail(inner: InnerOpResult & { notDeployed?: boolean; mat
   return 'inner userOp reverted';
 }
 
-function detectInnerOpFailure(
+export function detectInnerOpFailure(
   receipt: {
     logs?: ReadonlyArray<{ address?: string; topics?: ReadonlyArray<string>; data?: string }>;
   },
@@ -1464,7 +1467,7 @@ async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<stri
   // BEST-EFFORT, like the label read above: a playbook that cannot be read or does not verify leaves the
   // card exactly as it was. A disclosure surface must not fail because an assignment is unreadable.
   if (ctx.agent) {
-    const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(() => null);
+    const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(playbookOrBare('agent card skills'));
     skills = withRecordMountedSkills(skills, playbook);
   }
   return buildA2aAgentCard(ctx, Number(env.CHAIN_ID), skills, env.DEMO_EDGE_URL?.trim() || undefined, !!env.SKILLS_CORPUS_URL?.trim());
@@ -1520,7 +1523,7 @@ async function verifyAppDelegation(env: Env, url: string, auth: string, raw: str
       const who = String(claimOn ?? parseSessionAuthorization(req.headers.get('authorization') ?? '')?.agent ?? '').toLowerCase();
       return /^0x[0-9a-f]{40}$/.test(who) ? (who as Address) : null;
     },
-    verifyDelegationSig: async (d) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [d.delegator, hashDelegation(d, chainId, dm), d.signature] })) === true,
+    verifyDelegationSig: async (d) => verifySignatureClassified(deps, { signer: d.delegator, digest: hashDelegation(d, chainId, dm), signature: d.signature }, { usv: validator }),
     isRevoked: async (d) => (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI_FOR_STANDING, functionName: 'isRevoked', args: [hashDelegation(d, chainId, dm)] })) === true,
     claim: async (digest, expiresAt) => {
       const a = parseSessionAuthorization(auth);
@@ -1648,10 +1651,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
     ...(validator && c.env.TIMESTAMP_ENFORCER && c.env.ALLOWED_METHODS_ENFORCER && c.env.ALLOWED_TARGETS_ENFORCER ? {
       wire: {
         enforcers: { timestamp: c.env.TIMESTAMP_ENFORCER, allowedMethods: c.env.ALLOWED_METHODS_ENFORCER, allowedTargets: c.env.ALLOWED_TARGETS_ENFORCER },
-        verifyDelegationSig: async (d) => (await deps.readContract({
-          address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig',
-          args: [d.delegator, hashDelegation(d, chainId, dm), d.signature],
-        })) === true,
+        verifyDelegationSig: async (d) => verifySignatureClassified(deps, { signer: d.delegator, digest: hashDelegation(d, chainId, dm), signature: d.signature }, { usv: validator }),
         isRevoked: async (d) => (await deps.readContract({
           address: dm, abi: IS_REVOKED_ABI_FOR_STANDING, functionName: 'isRevoked',
           args: [hashDelegation(d, chainId, dm)],
@@ -1659,10 +1659,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
         // An agent that holds its own credential proves itself directly (spec 372 S4) — the same
         // ERC-1271 read the retired `caller` + `signature` params used, now over an assertion that
         // also binds the method, the body, the host and the moment.
-        verifyAgentSignature: async (who, digest, signature) => (await deps.readContract({
-          address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig',
-          args: [who, digest, signature],
-        })) === true,
+        verifyAgentSignature: async (who, digest, signature) => verifySignatureClassified(deps, { signer: who, digest, signature }, { usv: validator }),
       },
     } : {}),
     askAsAgent: ({ plan, ...input }) => runAgentAsk(c.env, { ...input, ...(plan ? { plan } : {}), executionCtx: c.executionCtx }),
@@ -1732,7 +1729,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
         // retrieved from its records, under its archetype's instructions as the system prompt plus the
         // rules that keep a fluent answer honest (`COMPOSE_RULES`). A bare agent — no assignment — gets no
         // composer and states its facts instead: plainer, never less true. Model unavailable is the same.
-        const pb = await loadPlaybook(deps.readSubjectRecord, who.toLowerCase(), console.log).catch(() => null);
+        const pb = await loadPlaybook(deps.readSubjectRecord, who.toLowerCase(), console.log).catch(playbookOrBare('composer (agent answer)'));
         const systemPrompt = [pb?.instructions, COMPOSE_RULES].filter(Boolean).join('\n\n');
         const composer = pb ? selectComposer(c.env, { systemPrompt }) : null;
         // THE REASON-CARRYING READ, because "I have none" and "I could not read mine" are different answers
@@ -1754,6 +1751,8 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
       const runRef = routedRunRefFor({ runRef: h.parent.runRef, stepRef: h.parent.stepRef });
       const { reply, spoken, result } = await runAgentAsk(c.env, {
         agent: parent, addressee: executor, ask: h.intent.goal, runRef, intent: h.intent,
+        // The step is performed ON THE PARENT RUN's behalf, in the parent's ledger slot (I5; REVIEW M-3).
+        handoverFrom: h.parent.runRef,
         resume: { plan: { steps: h.plan.steps }, presented: h.presented as never, supplied: (h.supplied ?? []) as never },
       });
       const receipts = ((result as { receipts?: Array<{ stepRef: string; capability?: { id?: string }; status: string }> }).receipts ?? []).map((rc) => ({ stepRef: rc.stepRef, ...(rc.capability?.id ? { capability: rc.capability.id } : {}), status: rc.status }));
@@ -1956,16 +1955,7 @@ function studioSources(env: Env): StudioSources {
         throw e;
       }
     },
-    erc1271: {
-      verifyHash: async ({ address, hash, signature }) => {
-        try {
-          const magic = (await pub.readContract({ address, abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const, functionName: 'isValidSignature', args: [hash, signature] })) as Hex;
-          return magic.toLowerCase() === '0x1626ba7e';
-        } catch {
-          return false;
-        }
-      },
-    },
+    signatures: { client: pub, usv: env.UNIVERSAL_SIGNATURE_VALIDATOR },
     cardUri: async (agent) => {
       const ctx = await hostContext(agent);
       return ctx.name ? `${ctx.publicOrigin}/.well-known/agent-card.json` : null;
@@ -2065,7 +2055,7 @@ function selfHostWireChain(env: Env): SelfHostWireChain | null {
   return {
     chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address, validator: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address,
     enforcers: { timestamp: env.TIMESTAMP_ENFORCER, allowedMethods: env.ALLOWED_METHODS_ENFORCER, allowedTargets: env.ALLOWED_TARGETS_ENFORCER },
-    readContract: (args) => deps.readContract(args as never), validatorAbi: universalSignatureValidatorAbi, isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING,
+    readContract: (args) => deps.readContract(args as never), getCode: (a) => deps.getCode(a), validatorAbi: universalSignatureValidatorAbi, isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING,
   };
 }
 
@@ -2466,7 +2456,7 @@ async function cardRoomAsk(env: Env, deps: ReturnType<typeof harnessDeps>, input
     writeRecord: (owner, recordType, record) => deps.writeSubjectRecord ? deps.writeSubjectRecord(owner, recordType, record) : Promise.resolve({ ok: false, error: 'no vault' }),
     // The same careful read the ask path makes (`subjectRecordReader`): a cold refusal is said and not
     // remembered, so "this agent hands nothing to a specialist" never means "its vault could not be asked".
-    specialistsOf: async (agent) => (await loadPlaybook(subjectRecordReader(deps), agent).catch(() => null))?.specialists ?? null,
+    specialistsOf: async (agent) => (await loadPlaybook(subjectRecordReader(deps), agent).catch(playbookOrBare('specialists of')))?.specialists ?? null,
     // Remembered a minute, like the playbook: the stored wire does not change between two hands, and the
     // coach verifies it on chain at every consultation regardless — a local `studygrant.revoke` is felt
     // within the minute, an on-chain revoke at the next hand.
@@ -2477,8 +2467,8 @@ async function cardRoomAsk(env: Env, deps: ReturnType<typeof harnessDeps>, input
         grant, delegator, delegate, family, enforcers: enforcersFromEnv(env as unknown as Record<string, string | undefined>),
         checks: {
           digest: (d) => hashDelegation(d, chainId, dm),
-          erc1271: async (signer, digest, sig) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, sig] }).catch(() => false)) === true,
-          isRevoked: async (digest) => (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI_FOR_STANDING, functionName: 'isRevoked', args: [digest] })) === true,
+          // aims-w2 H2 — a consultation's grant is judged on the ACT reads, each answer with its observation.
+          ...observedWireChecks(actReadsOf(env as unknown as AuthorityEnv)),
         },
       });
     },
@@ -2497,6 +2487,23 @@ export function resumeMarkedUntrusted<E extends { plan: Plan; completed: Array<{
   const p = executed?.plan ?? plan;
   if (!p) return null;
   return { ...(executed ?? {}), plan: p, completed: [...(executed?.completed ?? []), { stepRef: '@supplied-by-peer', result: { untrusted: true, note: 'a peer\'s reply supplied to this run' } }] } as E;
+}
+
+/**
+ * TEXT THE PRINCIPAL DID NOT WRITE IS MARKED BEFORE THE FIRST MODEL CALL (spec 448 rule 5, audit H-5). What fired a run — a
+ * mail, a calendar item, a message, a webhook payload — rides in the context as `untrustedArrival`; it is marked the
+ * trigger's in the intent's provenance, so the planner is shown it framed as data, the run starts tainted, and admission
+ * and derivation never read it as her words. The goal (the declarer's own instruction) is not marked. Pure.
+ */
+/** A turn's supplied answers without any `effect` answer (see the /harness/ask door, audit L-1). */
+export function suppliedWithoutEffect<T>(supplied: T[]): T[] {
+  return supplied.filter((x) => !(x && typeof x === 'object' && 'effect' in (x as Record<string, unknown>)));
+}
+
+export function markArrival<I extends { goal: string; context?: Record<string, unknown> }>(intent: I): I {
+  const ctx = intent.context ?? {};
+  if (ctx.untrustedArrival === undefined) return intent;
+  return markThirdParty(intent as never, { kind: 'trigger', ...(typeof ctx.trigger === 'string' ? { from: ctx.trigger } : {}) }, { context: ['untrustedArrival'] }) as unknown as I;
 }
 
 export async function runAgentAsk(env: Env, input: { agent: Address; addressee: Address; ask: string; runRef: string; context?: Record<string, unknown>;
@@ -2527,6 +2534,8 @@ export async function runAgentAsk(env: Env, input: { agent: Address; addressee: 
   /** Spec 414 A1b — how this run arrived, when the caller knows (an A2A message's ids). Absent ⇒ decided here:
    *  a resume is `resume`, a trigger's context is `trigger`, anything else is another agent's run asking (`routed`). */
   door?: RunDoorV1;
+  /** Spec 376 / 448 rule 4 (REVIEW M-3) — a specialist's hand-off: the parent run whose ledger slot this run takes over. */
+  handoverFrom?: string;
 }): Promise<{
   reply: { kind: string; text?: string; prompt?: { kind: string; prompt: string; stepRef: string }; error?: string; runRef?: string; capability?: string; stepRef?: string };
   spoken: string;
@@ -2542,7 +2551,7 @@ export async function runAgentAsk(env: Env, input: { agent: Address; addressee: 
   const deps = harnessDeps(env, buildAuditSink(env, input.executionCtx ? { deferVia: input.executionCtx } : {}));
   deps.addresseeKind = await remembered(`kind:${input.addressee.toLowerCase()}`, () => deps.agentTypeOf?.(input.addressee).catch(() => null) ?? Promise.resolve(null)) ?? null;
   const tKind = Date.now() - askT0;
-  const intent = input.intent ?? { goal: input.ask, context: { addressee: input.addressee, asker: input.agent, ...(input.context ?? {}) } };
+  const intent = input.intent ?? markArrival({ goal: input.ask, context: { addressee: input.addressee, asker: input.agent, ...(input.context ?? {}) } });
   // A NAMED, ADVERTISED SKILL IS ITS OWN PLAN. When the message's data part names a skill this agent
   // publicly advertises, asking a model to choose `playbook.answer` from twenty-five tools is a whole
   // planner call spent confirming the obvious — five seconds and the entire playbook doctrine as prompt,
@@ -2570,6 +2579,7 @@ export async function runAgentAsk(env: Env, input: { agent: Address; addressee: 
   const tRun0 = Date.now();
   const { result, interactionFor, trace, tools, events, presentedRefs, bill } = await runUnderMandateBilled(env as unknown as HarnessEnv, deps, {
     intent, presented: input.resume?.presented ?? null, person: input.agent, runRef: input.runRef, addressee: input.addressee,
+    ...(input.handoverFrom ? { handoverFrom: input.handoverFrom } : {}),
     // No person is present on any run this function makes (audit H-5): the outbound tools handled in-Worker refuse.
     unattended: true,
     ...(input.material ? { material: input.material } : {}),
@@ -2670,7 +2680,7 @@ async function resumeFromCommitment(env: Env, input: { addressee: Address; debto
     await runStoreFor(env as never).save({
       ...hit, supplied: [...hit.supplied, { stepRef: hit.awaiting.stepRef, delivered }],
       ...(p ? { awaiting: { kind: p.kind as 'data' | 'signature' | 'confirmation', prompt: p.prompt, stepRef: p.stepRef, expiresAt: now + (AWAIT_WINDOW_MS[p.kind as 'data'] ?? AWAIT_WINDOW_MS.data) } } : { awaiting: undefined }),
-      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), input.addressee, hit.runRef, result as never); return { plan: kept.result.plan, completed: completedStepsOf(kept.result as never) }; })(),
+      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), input.addressee, hit.runRef, result as never); return executedOf(kept.result as never, result as never); })(),
       expiresAt: now + AWAIT_WINDOW_MS.data, updatedAt: now,
     } as never);
   } else {
@@ -2813,7 +2823,7 @@ export async function runUnattendedAsk(env: Env, row: TriggerScheduleV1, runRef:
         // An act the run reached waits on a STEWARD'S MANDATE — said so, where the stewards read it (spec 375
         // W2: a drafted reply parked as "waiting on ?"). The window is the trigger's, not a signature's 30 min.
         : { awaiting: { kind: 'signature', prompt: `${CAPABILITY_WORDS[reply.capability ?? ''] ?? reply.capability ?? 'this act'} — needs a steward's mandate`, stepRef: reply.stepRef ?? 's0', expiresAt: now + (row.everyMs ?? AWAIT_WINDOW_MS.data) } }),
-      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), agent, runRef, result as never); return { plan: kept.result.plan, completed: completedStepsOf(kept.result as never) }; })(),
+      executed: await (async () => { const kept = await recordFormOf(env, harnessDeps(env, buildAuditSink(env)), agent, runRef, result as never); return executedOf(kept.result as never, result as never); })(),
       // A parked schedule run waits until the trigger would fire again — then a fresh one replaces it. A
       // run fired by an event, a webhook or a message waits the ordinary window (spec 375).
       expiresAt: now + (row.everyMs ?? AWAIT_WINDOW_MS.data),
@@ -2874,6 +2884,7 @@ export function mayActForDeps(env: Env): MayActForDeps {
       readSubjectRecord: deps.readSubjectRecord ?? (async () => null),
       verifyStewardship: chainStewardshipCheck({
         readContract: ((args: never) => deps.readContract(args)) as never,
+        getCode: (a: { address: Address }) => deps.getCode(a),
         chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
         ...oversightCheckInputs(oversightContractsFromEnv(env)),
         isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -3049,6 +3060,7 @@ async function huddleStandingFor(env: Env, caller: Address, scope: NonNullable<R
     ...(askDeps.agentTypeOf ? { agentKindOf: askDeps.agentTypeOf } : {}),
     verifyStewardship: chainStewardshipCheck({
       readContract: ((args: never) => askDeps.readContract(args)) as never,
+      getCode: (a: { address: Address }) => askDeps.getCode(a),
       chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
       ...oversightCheckInputs(oversightContractsFromEnv(env)),
       isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -3142,6 +3154,7 @@ app.post('/clubs/act', async (c) => {
     remember: (key, fn) => remembered(key, fn),
     verifyStewardship: chainStewardshipCheck({
       readContract: ((args: never) => deps.readContract(args)) as never,
+      getCode: (a: { address: Address }) => deps.getCode(a),
       chainId: Number(c.env.CHAIN_ID), delegationManager: c.env.DELEGATION_MANAGER as Address,
       ...oversightCheckInputs(oversightContractsFromEnv(c.env)),
       isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -3335,7 +3348,7 @@ app.post('/harness/triggers/pause', async (c) => {
   if (body.budget !== undefined) {
     // Clearing a steward's budget returns the row to what the playbook declares on this trigger (spec 398 §5.4).
     const deps = harnessDeps(c.env, buildAuditSink(c.env));
-    const playbook = body.budget === null ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(() => null) : null;
+    const playbook = body.budget === null ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(playbookOrBare('trigger budget reset')) : null;
     const declared = playbook?.triggers?.find((t) => t.id === body.triggerId)?.budget ?? null;
     row = withBudget(row, body.budget === null ? null : Number(body.budget?.vaultCalls), declared);
   }
@@ -3895,7 +3908,7 @@ app.post('/harness/assess', async (c) => {
     const bytes32 = (`0x${d.replace(/^sha256:/, '')}`) as Hex;
     if (!body.wire) {
       // A PERSON, with their own account: ERC-1271 / 6492 / ECDSA against the evaluator's Smart Agent.
-      const ok = (await depsAs.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [evaluator as Address, bytes32, signature as Hex] }).catch(() => false)) === true;
+      const ok = await verifySignatureClassified(depsAs, { signer: evaluator, digest: bytes32, signature }, { usv: validator });
       return { ok, ...(ok ? { signer: evaluator } : {}) };
     }
     // A MECHANICAL EVALUATOR: a session key signed the digest (EIP-191 over the 32 bytes), and the key acts
@@ -3907,13 +3920,15 @@ app.post('/harness/assess', async (c) => {
     try { signer = (await recoverAddress({ hash: hashMessage({ raw: bytes32 }), signature: signature as Hex })).toLowerCase() as Address; }
     catch { return { ok: false }; }
     const d2 = delegationOfWire(body.wire as never);
+    const observedAssess = observedDelegationChecks<Delegation>(actReadsOf(c.env as unknown as AuthorityEnv), (dd) => hashDelegation(dd, Number(c.env.CHAIN_ID ?? 0), c.env.DELEGATION_MANAGER as Address));
     const r = await authorizeMethodDelegation({
       delegation: d2, delegate: signer, target: evaluator as Address, selector: skillSelector('assessment.issue'),
       enforcers: enforcersFromEnv(c.env as unknown as Record<string, string | undefined>),
       checks: {
         delegationDigest: (dd) => hashDelegation(dd, Number(c.env.CHAIN_ID ?? 0), c.env.DELEGATION_MANAGER as Address),
-        isRevoked: async (dd) => (await depsAs.readContract({ address: c.env.DELEGATION_MANAGER as Address, abi: [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'h', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const, functionName: 'isRevoked', args: [hashDelegation(dd, Number(c.env.CHAIN_ID ?? 0), c.env.DELEGATION_MANAGER as Address)] }).catch(() => true)) === true,
-        verifySignature: async ({ signer: s2, digest: dg, signature: sg }) => (await depsAs.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [s2, dg, sg] }).catch(() => false)) === true,
+        // aims-w2 H2 — the evaluator's wire, judged on the ACT reads with their observations (spec 450 §15).
+        isRevoked: observedAssess.isRevoked,
+        verifySignature: observedAssess.verifySignature,
       },
       now: Math.floor(Date.now() / 1000),
     });
@@ -4085,7 +4100,7 @@ app.post('/harness/recipe', async (c) => {
   if (!rec) return c.json({ ok: false, error: 'no such record' }, 404);
   if (String(rec.asker ?? '').toLowerCase() !== String(who.sa).toLowerCase()) return c.json({ ok: false, error: 'this run was not yours to save' }, 403);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  const playbook = await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(() => null);
+  const playbook = await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(playbookOrBare('save run'));
   const tools = playbook?.tools ? Object.values(playbook.tools) : [];
   const observed = new Map(rec.steps.map((s) => [s.stepRef, s]));
   const out = draftRecipe({
@@ -4271,7 +4286,7 @@ app.post('/wires/refresh', async (c) => {
     target: delegator as Address, // the refresh is asked of the delegator's own agent; no wire is accepted here (below)
     verifyDelegationSig: async () => false, // a wire-wrapped assertion is refused here: the wire is what is being refreshed
     isRevoked: async () => true,
-    verifyAgentSignature: async (agent, digest, signature) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [agent, digest, signature] })) === true,
+    verifyAgentSignature: async (agent, digest, signature) => verifySignatureClassified(deps, { signer: agent, digest, signature }, { usv: validator }),
     claim: async (digest, expiresAt) => {
       const stub = c.env.A2A_TASKS.get(c.env.A2A_TASKS.idFromName(delegator));
       const res = await stub.fetch(new Request('https://a2a-task-do/internal/harness-run/assertion-claim', { method: 'POST', headers: internalHeaders(c.env as never, { 'content-type': 'application/json' }), body: JSON.stringify({ digest, expiresAt }) }));
@@ -4313,7 +4328,7 @@ app.post('/relationships/credential/accept', async (c) => {
   const objectSig = String(o.signatures?.object ?? '0x03') as Hex;
   const credential: RelationshipCredentialV1 = { ...body0, ...(o.terms && typeof o.terms === 'object' ? { terms: o.terms as Record<string, unknown> } : {}), signatures: { subject: body.subjectSignature as Hex, object: objectSig } };
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  const verifySig = async (signer: Address, d: Hex, sig: Hex) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, d, sig] })) === true;
+  const verifySig = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
   const v = await verifyRelationshipCredential(credential, verifySig, { chainId: Number(c.env.CHAIN_ID) });
   if (!v.ok) return c.json({ ok: false, error: v.reason }, 403);
   if (!deps.writeSharedRecord) return c.json({ ok: false, error: 'this deployment cannot write a shared record' }, 503);
@@ -4386,14 +4401,14 @@ app.post('/relationships/credential/revoke', async (c) => {
   // A record anyone can write into their own vault is not a credential, and revoking it must reach no one else's vault.
   if (holder !== credential.subject.toLowerCase() && holder !== credential.object.toLowerCase()) return c.json({ ok: false, error: 'the holder is not a party of that credential' }, 403);
   {
-    const verifyCred = async (signer: Address, d: Hex, sig: Hex) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, d, sig] })) === true;
+    const verifyCred = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
     const vc = await verifyRelationshipCredential(credential, verifyCred, { chainId: Number(c.env.CHAIN_ID) }).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
     if (!vc.ok) return c.json({ ok: false, error: `the credential in that vault does not verify: ${vc.reason}` }, 403);
   }
   const credDigest = relationshipCredentialDigest(credential);
   const revocation: Omit<RelationshipRevocationV1, 'signatures'> = { type: 'ap.relationship-revocation.v1', credential: credDigest, revokedAt: body.revokedAt && /^\d{4}-\d{2}-\d{2}T/.test(body.revokedAt) ? body.revokedAt : new Date().toISOString(), ...(body.unilateral ? { unilateral: body.unilateral } : {}), ...(body.reason ? { reason: String(body.reason).slice(0, 400) } : {}) };
   const digest = relationshipRevocationDigest(revocation);
-  const verifySig = async (signer: Address, d: Hex, sig: Hex) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, d, sig] })) === true;
+  const verifySig = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
   const sigs: RelationshipRevocationV1['signatures'] = {};
   if (body.signatures.subject) { if (!(await verifySig(credential.subject, digest, body.signatures.subject as Hex).catch(() => false))) return c.json({ ok: false, error: 'the member\'s signature did not verify' }, 403); sigs.subject = body.signatures.subject as Hex; }
   if (body.signatures.object) { if (!(await verifySig(credential.object, digest, body.signatures.object as Hex).catch(() => false))) return c.json({ ok: false, error: 'the organization\'s signature did not verify' }, 403); sigs.object = body.signatures.object as Hex; }
@@ -4434,7 +4449,7 @@ app.post('/harness/dispute', async (c) => {
   const me = String(who.sa).toLowerCase() as Address;
   if (!/^0x[0-9a-fA-F]{40}$/.test(body.counterparty) || !/^0x[0-9a-fA-F]{40}$/.test(body.receipt.agent)) return c.json({ ok: false, error: 'counterparty and receipt.agent must be addresses' }, 400);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  const verifySig = async (signer: Address, d: Hex, sig: Hex) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, d, sig] })) === true;
+  const verifySig = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
   const opened = await openDispute({ receipt: body.receipt, disputant: me, counterparty: body.counterparty.toLowerCase() as Address, opening: body.opening, now: () => new Date() }, verifySig);
   if (!opened.ok) return c.json({ ok: false, error: opened.reason }, 403);
   if (!deps.writeSharedRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'this deployment cannot write a shared record' }, 503);
@@ -4462,7 +4477,7 @@ app.post('/harness/dispute/exchange', async (c) => {
   const current = (await deps.readSubjectRecord(holder, disputeRecordType(body.interactionId)).catch(() => null)) as DisputeInteractionV1 | null;
   if (!current || current.type !== 'ap.dispute-interaction.v1') return c.json({ ok: false, error: 'no such dispute in that party\'s vault' }, 404);
   if (holder !== current.parties.disputant && holder !== current.parties.counterparty) return c.json({ ok: false, error: 'the holder is not a party to this dispute' }, 403);
-  const verifySig = async (signer: Address, d: Hex, sig: Hex) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, d, sig] })) === true;
+  const verifySig = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
   const registry = (c.env.ONTOLOGY_TERM_REGISTRY ?? '').toLowerCase();
   const stewardOf = async (subject: string): Promise<Address | null> => {
     if (!/^0x[0-9a-f]{40}$/.test(registry)) return null; // no registry configured ⇒ no steward can be named (said by the refusal)
@@ -4520,11 +4535,14 @@ app.post('/harness/authorize', async (c) => {
     // Sent until it has RUN: a receipt without our op may be a replaced send whose approval never ran (chain-settle.ts).
     const opNonce = BigInt(body.userOp.nonce!);
     const pubN = createPublicClient({ transport: http(c.env.RPC_URL!) });
+    // The op's own hash, as the EntryPoint computes it (the signature is not part of it).
+    const opHash = (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: entryPointAbi, functionName: 'getUserOpHash', args: [op] })) as Hex;
     let sent: Awaited<ReturnType<typeof submitUntilRun>>;
     try {
       sent = await submitUntilRun({
-        submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount)).receipt,
-        judge: (r) => detectInnerOpFailure(r as never, { sender: delegator }),
+        submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount).catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pubN.getTransactionReceipt({ hash }) })))).receipt,
+        // Matched on this op's own hash (review B-1), not on the sender alone.
+        judge: (r) => detectInnerOpFailure(r as never, { sender: delegator, userOpHash: opHash }),
         nonceNow: async () => (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [delegator, opNonce >> 64n] })) as bigint,
         opNonce,
       });
@@ -4536,6 +4554,9 @@ app.post('/harness/authorize', async (c) => {
     const receipt = (sent.receipt ?? { transactionHash: '0x' }) as { transactionHash: Hex };
     const inner = sent.inner as ReturnType<typeof detectInnerOpFailure>;
     if (sent.ran === 'not-run') return c.json({ ok: false, error: `your approval did not reach the chain (sent ${sent.attempts} times${sent.error ? `; ${sent.error.slice(0, 160)}` : `; tx ${receipt.transactionHash}`}) — nothing was approved, so try again` }, 503);
+    // Another op of this account spent the nonce first (chain-settle.ts): this approval ran nowhere, and the same signed op
+    // can never run — sign again.
+    if (sent.ran === 'superseded') return c.json({ ok: false, error: `your approval did not run: another operation of your account used the same nonce first (tx ${receipt.transactionHash} reverted) — nothing was approved, so sign again` }, 409);
     if (sent.ran === 'elsewhere') return c.json({ ok: true, txHash: receipt.transactionHash, ranElsewhere: true });
     /**
      * A RECEIPT WITH NOBODY'S EVENT IN IT IS NOT A REVERT (2026-09-17). A shared bundler batches, and the
@@ -4709,7 +4730,7 @@ async function hearingVocabularyFor(env: Env, asker: string, addressee: string):
   const addresseeName = chartered.pop() as string | null;
   for (const owned of chartered as Array<Array<{ name?: string }>>) for (const a of owned) if (a.name) names.push(a.name);
   if (addresseeName) names.push(addresseeName);
-  const playbook = /^0x[0-9a-f]{40}$/.test(addressee) ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(() => null) : null;
+  const playbook = /^0x[0-9a-f]{40}$/.test(addressee) ? await loadPlaybook(deps.readSubjectRecord, addressee, console.log).catch(playbookOrBare('hearing vocabulary')) : null;
   const verbs = askVocabulary(playbook).map((v) => v.label);
   return hearingVocabulary({ names, verbs });
 }
@@ -4725,7 +4746,7 @@ app.get('/harness/vocabulary', async (c) => {
   let playbook: { capabilityIds: Set<string> } | null = null;
   if (/^0x[0-9a-f]{40}$/.test(agent)) {
     const deps = harnessDeps(c.env, buildAuditSink(c.env));
-    playbook = await loadPlaybook(deps.readSubjectRecord, agent, console.log).catch(() => null);
+    playbook = await loadPlaybook(deps.readSubjectRecord, agent, console.log).catch(playbookOrBare('decision policy view'));
   }
   // ── WHAT IT MAY DECIDE FOR YOU, and how (spec 363 W5) ──
   //
@@ -4837,7 +4858,7 @@ async function resolveThroughGate(
   const signed = await (async () => {
     try {
       const pub = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
-      return (await pub.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [addr(g.issuer) as Address, digest, g.proof!.signature as Hex] })) === true;
+      return await verifySignatureClassified(pub, { signer: addr(g.issuer) as Address, digest, signature: g.proof!.signature as Hex }, { usv: validator });
     } catch { return false; }
   })();
   if (!signed) return refuse('that grant does not verify against the agent that issued it');
@@ -5033,7 +5054,7 @@ app.post('/resolution/grant', async (c) => {
   const signed = await (async () => {
     try {
       const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
-      return (await pub.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [owner, digest, body.signature!] })) === true;
+      return await verifySignatureClassified(pub, { signer: owner, digest, signature: body.signature! }, { usv: validator });
     } catch { return false; }
   })();
   if (!signed) return c.json({ ok: false, error: 'the grant signature did not verify against your agent' }, 401);
@@ -5211,6 +5232,8 @@ app.post('/harness/ask', async (c) => {
      *  only RESTRICTS (self-acting writes held, no standing or act-as-me authority, model calls only to its `allowedProviders`),
      *  needs no permission to set, and never unlocks `variant`. Its absence is not evidence that a run is real. */
     evaluation?: unknown;
+    /** Spec 397 §11 — her standing approvals of the act wires presented with this turn (home-mcp act-as-me). Evidence. */
+    standingApprovals?: unknown[];
   } | null;
   // The addressee is an ADDRESS — the vault keys on the hex form. A CAIP-10 `eip155:<chain>:0x…` (what a session's
   // `sub` is) used to pass through untouched, so the playbook read missed and the agent went quietly bare while
@@ -5275,7 +5298,10 @@ app.post('/harness/ask', async (c) => {
       if (faithCollaboration.role === 'church') {
         const storedRole = await fd.readSubjectRecordStatus!(body.addressee,'archetype.assignment');
         if (!storedRole.ok) return c.json({ok:false,error:'church_storage_unavailable',detail:'The church agent cannot read its own role. Its steward needs to renew the organization’s Home storage connection.'},503);
-        const pb = await loadPlaybook(async () => storedRole.data, body.addressee, console.log);
+        const pb = await loadPlaybook(async () => storedRole.data, body.addressee, console.log).catch((e: unknown) => {
+          if (e instanceof PlaybookRefusedError) throw new Error(`The church agent's role (its playbook) was refused: ${e.reason} — ${e.detail}`);
+          throw e;
+        });
         if (!['org', 'church'].includes(kind ?? '') || !pb?.capabilityIds.has('church.context.prepare')) throw new Error('This agent has not accepted the church faith role.');
       } else if (kind !== 'person') throw new Error('This faith contribution requires the connected person’s own agent.');
       const digest = faithCommitmentDigest(faithCollaboration);
@@ -5286,7 +5312,7 @@ app.post('/harness/ask', async (c) => {
       }
       const refusal = await verifySessionLeafSignatureAt({signer: body.addressee, digest, signature: faithCollaboration.commitment!.signature,
         timestampEnforcer: c.env.TIMESTAMP_ENFORCER!, at: Date.now(),
-        verifyDelegationSig: async d => (await fd.readContract({address: c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [d.delegator, hashDelegation(d, Number(c.env.CHAIN_ID), c.env.DELEGATION_MANAGER as Address), d.signature]})) === true,
+        verifyDelegationSig: async d => verifySignatureClassified(fd, {signer: d.delegator, digest: hashDelegation(d, Number(c.env.CHAIN_ID), c.env.DELEGATION_MANAGER as Address), signature: d.signature}, {usv: c.env.UNIVERSAL_SIGNATURE_VALIDATOR}),
         isRevoked: async d => (await fd.readContract({address: c.env.DELEGATION_MANAGER as Address, abi: IS_REVOKED_ABI_FOR_STANDING, functionName: 'isRevoked', args: [hashDelegation(d, Number(c.env.CHAIN_ID), c.env.DELEGATION_MANAGER as Address)]})) === true});
       if (refusal) throw new Error('The participant commitment no longer verifies: ' + refusal);
     } catch (e) { return c.json({ok: false, error: 'faith_collaboration_refused', detail: e instanceof Error ? e.message : String(e)}, 403); }
@@ -5441,6 +5467,10 @@ app.post('/harness/ask', async (c) => {
       return c.json({ ok: false, error: 'this run expired while waiting — ask again', expired: true }, 410);
     }
     if (!stored && !body.message?.trim()) return c.json({ ok: false, error: 'no such run to resume — ask again' }, 404);
+    // ONE TURN ADVANCES A PARKED RUN (REVIEW L-4): claimed before anything runs; a turn that lost the claim runs nothing.
+    if (stored && !(await claimRunForTurn(runStoreFor(c.env as never), stored))) {
+      return c.json({ ok: false, error: 'another turn is already continuing this run — open it again in a moment', superseded: true }, 409);
+    }
     // Spec 410 §3 — THE A2A HOP RECONCILED AT THE RECEIVER. A routed ask names its run (the sender chose the ref before
     // it asked) and its logical operation. If THIS agent already ran that operation to completion — the answer was
     // lost on the way back, and the sender is asking again — the recorded answer is returned and nothing runs twice.
@@ -5465,7 +5495,10 @@ app.post('/harness/ask', async (c) => {
   // Spec 374 §4 — when this run was a routed act another agent waited on: whether its outcome reached
   // that agent. Reported on the finishing reply so a steward (and a gate) can see the asker was told.
   let routedDelivery: { delivered: boolean; note: string; creditor?: Address } | undefined;
-  const turn = mergeTurn(stored, { ...(body.message ? { message: body.message } : {}), presented: body.presented ?? null, ...(body.supplied ? { supplied: body.supplied } : {}) });
+  // ONLY HER VOICE AT HER HOME says whether a step happened (spec 448 I6; audit L-1): an answer to an effect-uncertain park
+  // (`effect`) is taken only from a turn carrying her Home session — never from an app delegation (a connected client).
+  const suppliedHere = body.supplied ? (viaApp?.ok ? suppliedWithoutEffect(body.supplied as unknown[]) : body.supplied) : undefined;
+  const turn = mergeTurn(stored, { ...(body.message ? { message: body.message } : {}), presented: body.presented ?? null, ...(suppliedHere ? { supplied: suppliedHere as never } : {}) });
   if ('error' in turn) return c.json({ ok: false, error: turn.error }, 409);
   // Spec 445 decision 8 — an evaluation asks; it never brings authority: no mandate, no app delegation (the act-as-me route's
   // carrier). A standing wire could cover an act the dry run is holding, so none is accepted beside the marker.
@@ -5498,7 +5531,12 @@ app.post('/harness/ask', async (c) => {
   // Spec 415 A4 — a PLAYBOOK PIN: the comparison names the definition digest it means to run under; an agent whose
   // playbook has moved is refused with both digests named, never run under the wrong one and reported as the right one.
   if (variantReq?.playbook) {
-    const pinned = await loadPlaybook(askDeps.readSubjectRecord, addressee, console.log).catch(() => null);
+    let pinned: Awaited<ReturnType<typeof loadPlaybook>> = null;
+    try { pinned = await loadPlaybook(askDeps.readSubjectRecord, addressee, console.log); }
+    catch (e) {
+      if (e instanceof PlaybookRefusedError) return c.json({ ok: false, error: `variant.playbook: this agent's playbook was refused (${e.reason}: ${e.detail}), not ${variantReq.playbook}`, refused: 'variant.playbook-refused' }, 409);
+      throw e;
+    }
     if ((pinned?.digest ?? null) !== variantReq.playbook) return c.json({ ok: false, error: `variant.playbook: this agent's playbook is ${pinned?.digest ?? 'absent'}, not ${variantReq.playbook}`, refused: 'variant.playbook-mismatch' }, 409);
   }
   if (routedStanding) askDeps.standingContext = routedStanding;
@@ -5578,11 +5616,20 @@ app.post('/harness/ask', async (c) => {
       progressChain = progressChain.then(async () => { await runStoreFor(c.env as never).appendProgress(addressee, runRef, (askerSa).toLowerCase() as Address, full); }).catch(() => undefined);
       c.executionCtx.waitUntil(progressChain);
     };
+    // aims-w2 H12 (spec 448 R2-2) — A RUN REFERENCE STARTS ONE RUN. A new run begins its reference here, once, durably;
+    // a reference already begun is refused in words (409), never a 500 from inside the loop. A parked run's turn is
+    // the run that began it (`runRefsFor`).
+    const turnRunRefs = runRefsFor(c.env as never, askDeps, addressee, !!stored);
+    if (!stored) {
+      const begun = await turnRunRefs.begin(runRef).then((b) => ({ b }), (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+      if ('error' in begun) return c.json({ ok: false, error: `the run could not be begun: ${begun.error}` }, 503);
+      if (begun.b !== true) return c.json({ ok: false, error: 'this run reference was already used — a new ask takes a new reference', runRefReused: true }, 409);
+    }
     const runStartMs = Date.now();
     const { result, resolved, interactionFor, trace, tools: offeredTools, events: runEvents, presentedRefs, playbook: askedPlaybook, bill } = await runUnderMandateBilled(c.env as unknown as HarnessEnv, askDeps, {
       traceContext: traceContextOf(c.req.raw.headers), marks,
       ...(faithCollaboration ? {faithCollaborationRole: faithCollaboration.role} : {}),
-      intent, presented: turn.presented, person: who.sa as Address, session: body.session, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
+      intent, presented: turn.presented, person: who.sa as Address, session: body.session, runRefs: { begin: async () => true } /* begun above, by this turn */, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
       conversation: conversation && conversation.type === 'ap.context.conversation-memory.v1' ? conversation : null,
       ...(memory && memory.entries.length ? { memory } : {}),
       ...(inResponseTo ? { inResponseTo } : {}),
@@ -5604,6 +5651,7 @@ app.post('/harness/ask', async (c) => {
       ...(stored?.routedAt ? { routedAt: stored.routedAt } : {}),
       ...(body.surface ? { surface: body.surface } : {}),
       ...(body.approvals ? { approvals: body.approvals } : {}), ...(turn.supplied.length ? { supplied: turn.supplied } : {}),
+      ...(Array.isArray(body.standingApprovals) && body.standingApprovals.length ? { standingApprovals: body.standingApprovals.slice(0, 16) } : {}),
       // The informational half of an Ask: the PUBLIC agent directory, read-only, through discovery
       // (ADR-0040 — public, on-chain-derivable facts only, and the indexer is the KB's only writer). A
       // question is answered from that evidence or not at all; the private vault stays behind its own
@@ -5642,7 +5690,7 @@ app.post('/harness/ask', async (c) => {
             // Spec 445 decision 8 — the provider's offer signature is verified HERE (its Smart Agent, ERC-1271 / ECDSA), as the
             // reducer requires verified evidence for every firm offer. No validator configured ⇒ no evidence ⇒ offers refused.
             ...(c.env.UNIVERSAL_SIGNATURE_VALIDATOR ? { verifySignature: async (signer: Address, digest: Hex, signature: Hex) =>
-              (await askDeps.readContract({ address: c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] })) === true } : {}),
+              verifySignatureClassified(askDeps, { signer, digest, signature }, { usv: c.env.UNIVERSAL_SIGNATURE_VALIDATOR }) } : {}),
           })(toolId, args, ctx);
         }
         if (toolId === KB_RETRIEVE_TOOL.id) return kbRetrieveInvoker({ fetchDiscovery: discoveryFetchFor(c.env) })(toolId, args, ctx);
@@ -5748,6 +5796,7 @@ app.post('/harness/ask', async (c) => {
       ...(body.session ? { session: String(body.session) } : {}),
       verifyStewardship: chainStewardshipCheck({
         readContract: ((args: never) => askDeps.readContract(args)) as never,
+        getCode: (a: { address: Address }) => askDeps.getCode(a),
         chainId: Number(c.env.CHAIN_ID), delegationManager: c.env.DELEGATION_MANAGER as Address,
         ...oversightCheckInputs(oversightContractsFromEnv(c.env)),
         isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -5792,7 +5841,10 @@ app.post('/harness/ask', async (c) => {
             ? { routedAt: { ...(stored?.routedAt ?? {}), ...(reply.kind === 'authority_required' && reply.routedAt ? { [reply.stepRef]: reply.routedAt } : {}), ...(reply.kind === 'prompt' && reply.routedAt ? { [reply.prompt.stepRef]: reply.routedAt } : {}) } }
             : {}),
           ...routedAct,
-          ...(reply.kind === 'prompt' ? { awaiting: { kind: reply.prompt.kind, prompt: reply.prompt.prompt, stepRef: reply.prompt.stepRef, expiresAt: now + AWAIT_WINDOW_MS[reply.prompt.kind], ...((reply.prompt as { scope?: { word: string; capability: string; arg: string } }).scope ? { scope: (reply.prompt as { scope: { word: string; capability: string; arg: string } }).scope } : {}) } } : {}),
+          // A SIGNATURE prompt keeps WHAT is to be signed and BY WHOM (aims-w2 review B1): the Home's demo-steward route
+          // signs only a digest this parked run of the signed-in person is waiting on, for the signer it names — read back
+          // from here (`GET /harness/run`), never from the browser's word.
+          ...(reply.kind === 'prompt' ? { awaiting: { kind: reply.prompt.kind, prompt: reply.prompt.prompt, stepRef: reply.prompt.stepRef, expiresAt: now + AWAIT_WINDOW_MS[reply.prompt.kind], ...(reply.prompt.kind === 'signature' ? { digest: String((reply.prompt as { digest?: string }).digest ?? '').toLowerCase(), signer: String((reply.prompt as { signer?: string }).signer ?? '').toLowerCase() } : {}), ...((reply.prompt as { scope?: { word: string; capability: string; arg: string } }).scope ? { scope: (reply.prompt as { scope: { word: string; capability: string; arg: string } }).scope } : {}) } } : {}),
           // Spec 374 — waiting on another agent's steward: the commitment is the record, and only the
           // debtor's delivered answer moves this run (the asker cannot resume it).
           ...(reply.kind === 'waiting' ? { awaiting: { kind: 'commitment' as const, prompt: reply.text, stepRef: reply.stepRef, expiresAt: now + AWAIT_WINDOW_MS.commitment, commitment: reply.commitment } } : {}),
@@ -5801,7 +5853,7 @@ app.post('/harness/ask', async (c) => {
           ...(reply.kind === 'authority_required' ? { awaiting: { kind: 'authority' as const, prompt: `${CAPABILITY_WORDS[reply.capability] ?? reply.capability} — needs your mandate`, stepRef: reply.stepRef, expiresAt: now + AWAIT_WINDOW_MS.authority } } : {}),
           // WHAT RAN (spec 370 P1): the admitted plan and the completed steps with their receipts, so the
           // next turn replays them instead of planning and executing the whole ask again.
-          executed: { plan: recordForm!.result.plan, completed: completedStepsOf(recordForm!.result) },
+          executed: executedOf(recordForm!.result as never, result as never),
           expiresAt: expiryFor(reply.kind === 'prompt' ? { kind: reply.prompt.kind, prompt: reply.prompt.prompt, stepRef: reply.prompt.stepRef } : reply.kind === 'waiting' ? { kind: 'commitment', prompt: reply.text, stepRef: reply.stepRef } : reply.kind === 'authority_required' ? { kind: 'authority', prompt: '', stepRef: reply.stepRef } : undefined, now),
           createdAt: stored?.createdAt ?? now, updatedAt: now,
         });
@@ -6041,7 +6093,7 @@ app.post('/harness/ask', async (c) => {
     // `produces`, the lexicon, the record mappings — and (W3) the produced classes' SHAPES, which ride on the definition
     // (`domainShapes`) and which the pinned loader's whitelist drops, so they are read off the assignment record itself.
     // One vault read each, only under a comparison that carried the gold.
-    const goldPlaybook = outcomeGold ? await loadPlaybook(askDeps.readSubjectRecord, addressee, () => undefined).catch(() => null) : null;
+    const goldPlaybook = outcomeGold ? await loadPlaybook(askDeps.readSubjectRecord, addressee, () => undefined).catch(playbookOrBare('comparison gold')) : null;
     const askedSkills = Object.values(goldPlaybook?.tools ?? {}).filter((t) => t.execution === 'instruction').map((t) => ({ id: t.id, ...(t.produces?.length ? { produces: t.produces } : {}) }));
     const domainShapes: DomainShapeV1[] = outcomeGold && askDeps.readSubjectRecord
       ? (((await askDeps.readSubjectRecord(addressee, 'archetype.assignment').catch(() => null)) as { definition?: { domainShapes?: DomainShapeV1[] } } | null)?.definition?.domainShapes ?? []) : [];
@@ -6181,6 +6233,11 @@ app.post('/harness/ask', async (c) => {
     }
     return c.json({ ok: true, addressee, reply: { ...reply, ...(spoken ? { spoken } : {}) }, runRef, ...(evalMarker !== undefined ? { evaluation: { held: true, note: 'an evaluation run: every self-acting write was held, no standing or act-as-me authority was applied, and model calls were limited to the marker\'s providers' } } : {}), ...(faithReceipt ? {faithReceipt} : {}), hasProvenance: hasProvenanceRef(addressee, runRef), resumable: reply.kind === 'prompt' || reply.kind === 'authority_required', ...(answer ? { subjectAnswer: answer } : {}), ...(satisfied ? { satisfiedStep: satisfied } : {}), ...(routedDelivery ? { routedDelivery } : {}), ...(waiting ? { waiting } : {}), ...(otherRuns.length ? { unfinishedRuns: shown.map((r) => ({ runRef: r.runRef, message: r.message, awaiting: r.awaiting ?? null, updatedAt: r.updatedAt, ...(isExpired(r) ? { expired: true } : {}) })), unfinishedTotal: otherRuns.length } : {}) });
   } catch (e) {
+    // Her session leaf lapsed: a refusal she can act on, in the reply the Ask renders — never a bare-assistant answer.
+    if (e instanceof SessionLeafLapsedError) {
+      const lapsedRunRef = String((body as { runRef?: string } | null)?.runRef ?? '');
+      return c.json({ ok: true, addressee: String(body?.addressee ?? '').toLowerCase(), runRef: lapsedRunRef, sessionRenewalRequired: true, reply: { kind: 'refused', runRef: lapsedRunRef, outcome: 'refused', error: e.message, reason: e.code, receipts: [] }, resumable: false });
+    }
     return c.json({ ok: false, error: 'ask_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
@@ -6864,8 +6921,7 @@ export function teamGenesisDeps(env: Env, audit: AuditSink): TeamGenesisDeps {
     async isApproved(child, w) {
       const d = { ...(w as unknown as Delegation), salt: BigInt((w as unknown as { salt: string | bigint }).salt) } as Delegation;
       const hash = hashDelegation(d, Number(env.CHAIN_ID), env.DELEGATION_MANAGER as Address);
-      const magic = (await pub().readContract({ address: child, abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const, functionName: 'isValidSignature', args: [hash, '0x03'] })) as Hex;
-      return magic.toLowerCase() === '0x1626ba7e';
+      return verifySignatureClassified(pub(), { signer: child, digest: hash, signature: '0x03' }); // a failed code read answers false
     },
     async provisionPlanes(child, planesIn, asker) {
       const planes = planesIn as GenesisPlaneWires;
@@ -7022,6 +7078,25 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
   const deps: HarnessDeps = {
     publicReadFetch: reachFetchFor(env, opts.executionCtx, { inWorker: true }),
     readContract: (a) => pub.readContract(a as never) as Promise<unknown>,
+    // aims-w2 H2 — the estate's act reads (chain-state observation cache, `act`: fresh, observed).
+    authorityReads: actReadsOf(env as unknown as AuthorityEnv),
+    // aims-w2 H12 — the principal's sourced facts, read strictly (a failed read throws; the loop refuses her own voice).
+    ...(() => {
+      const naming = () => {
+        if (!env.PROFILE_RESOLVER || !env.AGENT_NAME_REGISTRY || !env.AGENT_NAME_UNIVERSAL_RESOLVER) throw new Error('naming is not configured (atl:agentType and names cannot be read)');
+        return new AgentNamingClient({ rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), registry: env.AGENT_NAME_REGISTRY as Address, universalResolver: env.AGENT_NAME_UNIVERSAL_RESOLVER as Address, profileResolver: env.PROFILE_RESOLVER as Address });
+      };
+      const facts = principalFactsFor({
+        readContract: (a) => pub.readContract(a as never),
+        getCode: (a) => pub.getCode(a),
+        derivedTypeOf: async (agent) => (await naming().readDerivedType(agent)).agentType ?? null,
+        primaryNameOf: (agent) => naming().reverseResolve(agent),
+        ...(env.AGENT_RELATIONSHIP ? { relationships: env.AGENT_RELATIONSHIP } : {}),
+        ...(env.CUSTODY_POLICY ? { custodyPolicy: env.CUSTODY_POLICY } : {}),
+      });
+      return facts ? { principalFacts: facts } : {};
+    })(),
+    getCode: (a) => pub.getCode(a),
     audit,
     teamGenesis: teamGenesisDeps(env, audit),
     // Spec 427 — an organization's own object, asked and written IN-WORKER (the in-Worker marker; never a session RPC):
@@ -7216,6 +7291,7 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     // had no link (found by the R2 gate, 2026-09-08).
     verifyStewardship: chainStewardshipCheck({
       readContract: ((args: never) => pub.readContract(args) as Promise<unknown>) as never,
+      getCode: (a: { address: Address }) => pub.getCode(a),
       chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
       ...oversightCheckInputs(oversightContractsFromEnv(env)),
       isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -7397,6 +7473,7 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
         const standing = await deriveStanding(
           { readSubjectRecord: readLinks, verifyStewardship: chainStewardshipCheck({
             readContract: ((a: never) => pub.readContract(a) as Promise<unknown>) as never,
+            getCode: (a: { address: Address }) => pub.getCode(a),
             chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
             ...oversightCheckInputs(oversightContractsFromEnv(env)),
             isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -7465,13 +7542,19 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
       const opNonce = BigInt((userOp as { nonce: bigint | string }).nonce);
       const pubN = createPublicClient({ transport: http(env.RPC_URL!) });
       const sent = await submitUntilRun({
-        submit: async () => (await accountClient(env).submitCallUserOp({ ...userOp, signature }, relayerAccount)).receipt,
-        judge: (r) => detectInnerOpFailure(r as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender }),
+        submit: async () => (await accountClient(env).submitCallUserOp({ ...userOp, signature }, relayerAccount).catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pubN.getTransactionReceipt({ hash }) })))).receipt,
+        // OUR op, by its hash — never "an op of this sender": the harness SA is one account for every run, and a replaced
+        // send's receipt can carry ANOTHER run's op of the same sender (review B-1).
+        judge: (r) => detectInnerOpFailure(r as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender, userOpHash: userOpHash as Hex }),
         nonceNow: async () => (await pubN.readContract({ address: env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [sender, opNonce >> 64n] })) as bigint,
         opNonce,
       });
       const receipt = (sent.receipt ?? { transactionHash: '0x' }) as { transactionHash: Hex };
-      if (sent.ran === 'elsewhere') return { txHash: receipt.transactionHash as Hex };
+      // NEVER a success without our op in a receipt (chain-settle.ts). This account is shared by every run, so a moved
+      // nonce is another run's op as often as ours: `superseded` ran nothing of ours; `elsewhere` (a send we never saw
+      // answer) may have — the step fails as UNCERTAIN, naming what to check, rather than reporting done.
+      if (sent.ran === 'superseded') throw new Error(`the redemption did not run: another operation of this agent used the same nonce (${opNonce}) first, and tx ${receipt.transactionHash} reverted — nothing changed; ask again`);
+      if (sent.ran === 'elsewhere') throw new Error(`effect uncertain: the redemption's send got no receipt${sent.error ? ` (${sent.error.slice(0, 120)})` : ''} and this agent's nonce has since moved — it may or may not have run; check the account before asking again`);
       if (sent.ran === 'not-run') throw new Error(`the redemption did not reach the chain (sent ${sent.attempts} times${sent.error ? `; ${sent.error.slice(0, 160)}` : `; tx ${receipt.transactionHash}`}) — nothing changed`);
       const inner = sent.inner as ReturnType<typeof detectInnerOpFailure>;
       // An inner revert is a FAILED step, thrown so the loop records it — never a silent success with a tx hash.
@@ -7880,8 +7963,13 @@ app.post('/auth/siwe-verify', async (c) => {
           signer,
           hash,
           signature,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          client: publicClient as any,
+          // The viem client's reads, handed over as the package's client shape (readContract answers a bool for the view form;
+          // viem's is `unknown`, which is the only reason the cast was ever needed — getCode is the real client's own).
+          client: {
+            getCode: (a) => publicClient.getCode(a),
+            readContract: (a) => publicClient.readContract(a as never) as Promise<boolean>,
+            simulateContract: (a) => publicClient.simulateContract(a as never) as unknown as Promise<{ result: boolean }>,
+          },
         });
         return r.ok;
       },
@@ -8777,6 +8865,8 @@ app.post('/session/direct-deploy', async (c) => {
       args: [params, timelockOverrides, salt],
     });
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    // A reverted deploy created nothing — never `ok` (review B-4).
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'direct_deploy_reverted', deployedAddress: predicted, transactionHash: hash, status: receipt.status }, 502);
     return c.json({
       ok: true,
       deployedAddress: predicted,
@@ -9525,10 +9615,12 @@ async function sizeCallGas(
     const pub = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
     const estimated = await pub.estimateGas({ account: env.ENTRY_POINT as Address, to: sender, data: callData });
     const sized = (estimated * 5n) / 4n;   // +25% headroom over the estimate
-    return sized > 800_000n ? { callGasLimit: sized, gasBasis: 'estimated' } : { gasBasis: 'default' };
+    // Stated always (the client no longer has a flat default): the estimate, never below the 800k every op had before.
+    return sized > 800_000n ? { callGasLimit: sized, gasBasis: 'estimated' } : { callGasLimit: 800_000n, gasBasis: 'default' };
   } catch {
-    // Not estimable — a call that would revert anyway, or a lagging replica. The builder's default
-    // stands; it is a configured limit, not a second way of answering whether the call is allowed.
+    // Not estimable — a call that would revert anyway, or a lagging replica. No limit is guessed here: the account client
+    // estimates once more itself and REFUSES to build a call it cannot size (agent-account, audit T1-6) — the build fails
+    // with an error naming `callGasLimit` instead of an op that reverts on chain.
     return { gasBasis: 'estimate-failed' };
   }
 }
@@ -9853,8 +9945,9 @@ app.post('/custody/oidc/name-agent', async (c) => {
     });
     const signature = await sign(userOpHash); // C_sub signs (it custodies the agent)
     const relayerAccount = await getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
-    const { receipt } = await accountClient(c.env).submitCallUserOp({ ...userOp, signature }, relayerAccount);
-    const inner = detectInnerOpFailure(receipt as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender: body.agent as `0x${string}` });
+    const pubR = createPublicClient({ transport: http(c.env.RPC_URL!) });
+    const { receipt } = await accountClient(c.env).submitCallUserOp({ ...userOp, signature }, relayerAccount).catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pubR.getTransactionReceipt({ hash }) })));
+    const inner = detectInnerOpFailure(receipt as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender: body.agent as `0x${string}`, userOpHash: userOpHash as Hex });
     if (!inner.ok) {
       return c.json({ ok: false, error: 'userop_reverted', detail: inner.revertReason ?? 'inner userOp reverted', transactionHash: receipt.transactionHash }, 500);
     }
@@ -10020,7 +10113,7 @@ app.post('/reader-pass/buy', async (c) => {
     const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address;
     const vended = await vendReaderCredential({
       receiptOf: async (h) => { const r = await pub.getTransactionReceipt({ hash: h }).catch(() => null); return r ? { status: r.status, logs: r.logs.map((l) => ({ address: l.address, topics: l.topics as Hex[], data: l.data })) } : null; },
-      isValidSig: async (signer, digest, signature) => Boolean(await pub.readContract({ address: usv, abi: [{ type: 'function', name: 'isValidSig', stateMutability: 'nonpayable', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }], functionName: 'isValidSig', args: [signer, digest, signature] }).catch(() => false)),
+      isValidSig: (signer, digest, signature) => verifySignatureClassified(pub, { signer, digest, signature }, { usv }),
       readRecord: (s, rt) => deps.readSubjectRecord!(s, rt),
       writeRecord: (s, rt, r) => deps.writeSubjectRecord!(s, rt, r),
       survey: async (s) => (await deps.survey!(s)).map((r) => ({ recordType: (r as { recordType: string }).recordType })),
@@ -10576,8 +10669,8 @@ app.post('/mcp/youversion/:type', async (c) => {
   if (!passageId) return c.json({ ok: false, error: 'passage_required', detail: 'YouVersion highlights are per chapter; pass passageId (chapter USFM, e.g. JHN.3)' }, 400);
   // 1. Verify the person→app delegation (delegate == requester, ERC-1271 against the delegator person SA).
   // R712-H1 — YouVersion highlights are special-category religious-activity data (spec 265); never front
-  // them with the 60s positive-verdict cache (same posture as get_pii/get_org_sensitive, NEW-H4), so an
-  // on-chain revocation is honored on the next read, not up to VERDICT_TTL_MS later per warm isolate.
+  // them as a private read (same posture as get_pii/get_org_sensitive, NEW-H4): `cacheable: false` is the
+  // REGULATED-READ class (policy 0), so an on-chain revocation is honored on the next read.
   const v = await verifyDelegation(c.env, body.delegation, body.requester, { cacheable: false });
   if (!v.ok) return c.json({ ok: false, error: `delegation_invalid: ${v.reason}` }, 403);
   const person = body.delegation.delegator;
@@ -10676,6 +10769,8 @@ app.post('/session/custody-schedule', async (c) => {
       args: [account, action, args, quorumSigs],
     });
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_schedule_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
   } catch (e) {
     console.error('[demo-a2a] custody-schedule failed:', e);
@@ -10720,6 +10815,8 @@ app.post('/session/custody-apply', async (c) => {
       args: [account, changeId, quorumSigs],
     });
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_apply_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
   } catch (e) {
     console.error('[demo-a2a] custody-apply failed:', e);
@@ -10756,19 +10853,6 @@ app.post('/session/custody-apply', async (c) => {
 // pass; the simpler shape here is what the demo needs to be honest.
 
 
-const ERC1271_ABI = [
-  {
-    type: 'function',
-    name: 'isValidSignature',
-    stateMutability: 'view',
-    inputs: [
-      { name: 'hash', type: 'bytes32' },
-      { name: 'signature', type: 'bytes' },
-    ],
-    outputs: [{ name: 'magic', type: 'bytes4' }],
-  },
-] as const;
-const ERC1271_MAGIC = '0x1626ba7e';
 /** spec 253 — DelegationManager.isRevoked(bytes32) read. revokeDelegationByOwner sets the
  *  revoked flag but does NOT clear an approved hash, so for an approved-hash (0x03 sentinel)
  *  delegation revocation is the ONLY kill switch — verifyDelegation must honor it off-chain,
@@ -10785,33 +10869,11 @@ const IS_REVOKED_ABI = [
 /** spec 253 — the approved-hash sentinel wire signature (validated via the SA's ERC-1271 0x03 branch). */
 const APPROVED_HASH_SENTINEL = '0x03';
 
-// spec 316 §3a — the ARGS-INDEPENDENT authority verdict (this digest is not-revoked + its signature
-// ERC-1271-verifies) is cacheable; the per-call caveat pass is NOT and stays downstream. Without this,
-// every vault body read re-runs 2 eth_calls, and an inbox poll resolving N bodies every 5s per user
-// multiplies straight into RPC 429s (2026-07-09 Alchemy throttle). POSITIVE verdicts only (a transient
-// RPC error must never stick; failures always re-check). Isolate-local by design.
-//
-// HONEST TRADEOFF (FAB-A2A-1): the routes this fronts (/mcp/vault/*, /mcp/person/pii, /mcp/youversion/*)
-// are PURE off-chain reads — there is NO on-chain redeem to catch a revoked delegation, so a revoked
-// delegate keeps reading for up to VERDICT_TTL_MS per warm isolate. This is an accepted TESTNET posture;
-// the durable fix is spec 316 open-decision (b) (pin one freshness policy in chain-state) + retiring this
-// inline verifyDelegation for the fabric AuthorityVerdictCache (spec 316 §9-W2). Tracked: findings.yaml
-// FAB-A2A-1. The key BINDS THE SIGNATURE (FAB-A2A-2): hashDelegation excludes `signature` from the digest,
-// so a bogus signature over identical fields must NOT ride a cached verdict — key = `digest:signature`.
-const VERDICT_TTL_MS = 60_000;
-const delegationVerdictCache = new Map<string, number>(); // `digest:signature` → expiry epoch-ms
-const verdictKey = (digest: string, signature: string): string => `${digest}:${signature.toLowerCase()}`;
-function verdictCached(digest: string, signature: string): boolean {
-  const k = verdictKey(digest, signature);
-  const exp = delegationVerdictCache.get(k);
-  if (exp === undefined) return false;
-  if (Date.now() >= exp) { delegationVerdictCache.delete(k); return false; }
-  return true;
-}
-function cacheVerdict(digest: string, signature: string): void {
-  if (delegationVerdictCache.size > 500) delegationVerdictCache.clear(); // bound the isolate's memory
-  delegationVerdictCache.set(verdictKey(digest, signature), Date.now() + VERDICT_TTL_MS);
-}
+// aims-w2 H2 — the 60 s positive-verdict cache (VERDICT_TTL_MS, FAB-A2A-1) that stood here is gone: a revoked
+// delegate kept reading for up to a minute per warm isolate. The reads now go through the estate's chain-state
+// observation cache: a body poll is a PRIVATE READ (revocation ≤ 12 s, a signature verdict keyed by the account's
+// custody epoch), a pii.* / regulated.* read is a REGULATED READ (policy 0: always fresh). The bound is chain-state's
+// freshness policy, the same everywhere, and every answer names the block that gave it.
 
 interface IncomingCaveat {
   enforcer: Address;
@@ -10831,11 +10893,9 @@ async function verifyDelegation(
   env: Env,
   delegation: IncomingDelegation,
   expectedDelegate: Address,
-  // NEW-H4 (FAB-A2A-1): the 60s positive-verdict cache is a deliberate RPC-429 mitigation for the
-  // HIGH-FREQUENCY, non-sensitive path (inbox/channel body polls, classification 'internal'). It must
-  // NEVER front a PII/regulated read — there a revoked delegate would keep decrypting for up to
-  // VERDICT_TTL_MS/isolate. Callers pass `cacheable: false` for pii.*/regulated.* tools so the verdict
-  // is neither read nor written for them; every such read re-runs the on-chain revocation check.
+  // NEW-H4 (FAB-A2A-1), aims-w2 H2: `cacheable` picks chain-state's READ CLASS — the high-frequency, non-sensitive
+  // path (inbox/channel body polls) is a private read; pii.* / regulated.* callers pass `cacheable: false`, the
+  // regulated-read class (policy 0), so every such read re-runs the on-chain revocation and signature reads.
   opts: { cacheable?: boolean } = {},
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const cacheable = opts.cacheable !== false;
@@ -10890,33 +10950,25 @@ async function verifyDelegation(
     chainIdOf(env),
     env.DELEGATION_MANAGER as Address,
   );
-  // spec 316 §3a — a fresh POSITIVE verdict for this exact digest skips the two eth_calls below
-  // (the time-window checks above already re-ran; the caveat pass runs downstream regardless).
-  if (cacheable && verdictCached(digest, delegation.signature)) return { ok: true };
+  const authority = estateAuthority({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(env)) });
+  if (!authority) return { ok: false, reason: 'this deployment names no chain authority reader (CHAIN_ID / RPC_URL / DELEGATION_MANAGER / UNIVERSAL_SIGNATURE_VALIDATOR)' };
+  const reads = readClassReads(authority.cache, cacheable ? 'private-read' : 'regulated-read');
   // spec 253 (auditor P0 #2) — fail closed on revocation BEFORE trusting the signature. For an
   // approved-hash (0x03 sentinel) delegation the approved hash never expires, so owner revocation
   // is the only kill switch; it must be honored here off-chain, not only at on-chain redeem. We
   // check it for ALL delegations (the same gap existed for signature-bearing ones). On any error
   // we reject (ADR-0013: one mechanism, fail closed — never proceed on unknown revocation state).
   try {
-    const revoked = (await pub.readContract({
-      address: env.DELEGATION_MANAGER as Address,
-      abi: IS_REVOKED_ABI,
-      functionName: 'isRevoked',
-      args: [digest],
-    })) as boolean;
-    if (revoked) return { ok: false, reason: 'delegation revoked by owner' };
+    const r = await reads.isDelegationRevoked(delegation.delegator, digest);
+    if (!isConfirmedEvidence(r.observation)) return { ok: false, reason: `revocation check failed: the chain read did not confirm (${r.observation.source})` };
+    if (r.revoked) return { ok: false, reason: 'delegation revoked by owner' };
   } catch (e) {
     return { ok: false, reason: `revocation check failed: ${e instanceof Error ? e.message : String(e)}` };
   }
   try {
-    const magic = (await pub.readContract({
-      address: delegation.delegator,
-      abi: ERC1271_ABI,
-      functionName: 'isValidSignature',
-      args: [digest, delegation.signature],
-    })) as Hex;
-    if (magic.toLowerCase() !== ERC1271_MAGIC) {
+    // The observed read classifies the address itself (chain-state-viem: a designator by its own key's ECDSA).
+    const sig = await reads.verifySignature({ signer: delegation.delegator, digest, signature: delegation.signature });
+    if (!(sig.valid && isConfirmedEvidence(sig.observation))) {
       // spec 253 — approved-hash (0x03 sentinel) delegation: a mismatch means the SA did NOT
       // have this digest approved (never approved, wrong digest, or the approval is absent). The
       // WebAuthn diagnostics below don't apply; return a clear, specific reason. (Revocation was
@@ -11015,15 +11067,13 @@ async function verifyDelegation(
             saStoredX: saStoredX?.toString(),
             saStoredY: saStoredY?.toString(),
             saRpIdHash,
-            magicReturned: magic,
           }),
         );
       } catch (diagErr) {
         console.error('[verifyDelegation] diag failed:', String(diagErr));
       }
-      return { ok: false, reason: `ERC-1271 returned ${magic} (expected ${ERC1271_MAGIC})` };
+      return { ok: false, reason: 'the delegator\'s signature did not verify (classified read: ERC-1271 by a contract, ECDSA by a key)' };
     }
-    if (cacheable) cacheVerdict(digest, delegation.signature); // spec 316 §3a — not-revoked + signature-valid, TTL-bounded (never for pii.*/regulated.*, NEW-H4)
     return { ok: true };
   } catch (e) {
     console.error('[verifyDelegation] ERC-1271 call threw:', delegation.delegator, String(e));
@@ -11868,6 +11918,7 @@ app.post('/admin/topup-paymaster', async (c) => {
       return c.json({ ok: false, error: 'topup_send_failed', detail: String(e) }, 500);
     }
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== 'success') return c.json({ ok: false, error: 'topup_reverted', transactionHash: hash, status: receipt.status }, 502);
     // Poll for the new deposit to propagate — even with the same RPC,
     // balanceOf can lag the tx by a block or two and report stale.
     let depositAfter = depositBefore;
@@ -11949,7 +12000,7 @@ app.post('/session/package', async (c) => {
     const code = await pubForPkg.getCode({ address: delegation.delegator }).catch(() => undefined);
     lastCodeLen = code && code !== '0x' ? (code.length - 2) / 2 : 0;
     if (lastCodeLen > 0) {
-      isValid = await accountClient(c.env).isValidSignature(delegation.delegator, eip712Hash, delegation.signature);
+      isValid = await verifySignatureClassified(pubForPkg, { signer: delegation.delegator, digest: eip712Hash, signature: delegation.signature }, { usv: c.env.UNIVERSAL_SIGNATURE_VALIDATOR });
       if (isValid) break;
     }
     if (attempt < 5) await sleep(700);
@@ -12399,6 +12450,7 @@ app.post('/email/send', async (c) => {
       ...(askDeps.agentTypeOf ? { agentKindOf: askDeps.agentTypeOf } : {}),
       verifyStewardship: chainStewardshipCheck({
         readContract: ((args: never) => askDeps.readContract(args)) as never,
+        getCode: (a: { address: Address }) => askDeps.getCode(a),
         chainId: Number(c.env.CHAIN_ID), delegationManager: c.env.DELEGATION_MANAGER as Address,
         ...oversightCheckInputs(oversightContractsFromEnv(c.env)),
         isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -12506,7 +12558,7 @@ async function warmReadChain(env: Env, ctx: ExecutionContext): Promise<void> {
       // The playbook + derived type: the first reads of every ask. Through the ask path's OWN reader, so a warm
       // run also fills the minute's memory the ask reads from — and so a warm read that FAILED is said here,
       // on a schedule, instead of being discovered by the first person to ask (2026-10-13).
-      loadPlaybook(subjectRecordReader(deps), sa as Address, console.warn).catch(() => null),
+      loadPlaybook(subjectRecordReader(deps), sa as Address, console.warn).catch(playbookOrBare('warm read')),
       deps.agentTypeOf?.(sa as Address).catch(() => null) ?? Promise.resolve(null),
       // The library index (`content.catalog`): the Home's cold `/connect/library` read for an org vault is
       // the remaining cold-start cost on a first load (same rows each time), so keep that exact record — and

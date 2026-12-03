@@ -12,6 +12,7 @@ import {
 } from '../src/card-room.js';
 import { PLAYBOOK_ANSWER_TOOL, playbookAnswerInvoker } from '../src/playbook-answer.js';
 import type { IncomingWire } from '../src/org-wire.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
 
 const ALICE = '0x' + 'a'.repeat(40);
 const COACH = '0x' + 'c'.repeat(40);
@@ -32,8 +33,8 @@ function grantWire(input: { delegator?: string; delegate?: string; scopes?: Arra
 /** The substrate's chain checks, faked: every wire is genuinely signed and unrevoked unless told otherwise. */
 const checks = (o: { revoked?: boolean; signed?: boolean } = {}) => ({
   digest: () => ('0x' + 'd'.repeat(64)) as `0x${string}`,
-  erc1271: async () => o.signed !== false,
-  isRevoked: async () => o.revoked === true,
+  // aims-w2 H2 — the real observed wire checks over a chain that answers as told.
+  ...observedWireChecksFrom({ isValidSig: () => o.signed !== false, isRevoked: () => o.revoked === true }),
 });
 const enforcers = { delegationManager: ('0x' + '1'.repeat(40)) as `0x${string}`, timestamp: TIMESTAMP_ENFORCER, value: ('0x' + '2'.repeat(40)) as `0x${string}`, allowedTargets: ('0x' + '3'.repeat(40)) as `0x${string}`, allowedMethods: ('0x' + '4'.repeat(40)) as `0x${string}` };
 

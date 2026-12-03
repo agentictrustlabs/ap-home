@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { cardTrustFor } from '../../src/card-trust.js';
 
 const CARD = JSON.stringify({ name: 'Clock', signatures: [] });
-const base = { chainId: 84532, verifyHash: async () => true, fetch: (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch };
+const base = { chainId: 84532, client: { getCode: async () => '0x' as const, readContract: async () => true }, fetch: (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch };
 
 describe('cardTrustFor', () => {
   it('relies on the card, and only through a verifier', () => {

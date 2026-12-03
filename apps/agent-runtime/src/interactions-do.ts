@@ -30,9 +30,11 @@ import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
 import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
-import { buildMountedGatewayDeps } from './gateway-mount.js';
+import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
+import { estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
+import { buildMountedGatewayDeps, coldVerdictFor } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
-import { loadPlaybook } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
 import { classifyDivergence, recordDivergence, shouldShadow, SHADOW_INTERVAL_MS, type Divergence } from '@agenticprimitives/fabric';
 import { gatewayStage, GATEWAY_ADOPTION } from './gateway-adoption.js';
 import { verifyDelegationWire, type DelegationWireLike } from '@agenticprimitives/a2a';
@@ -107,11 +109,10 @@ import { namedTargetOr } from './wire-target.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering, type ServiceSigningWireRecord } from './agent-signing-wire.js';
 import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINATION_REQUESTS_RESOURCE, type CoordinationRequestsDocV1, type EndeavorOpDeps } from './endeavors.js';
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 import { vaultServerId } from './vault-server-id.js';
 import { FRIEND_REQUESTS_CAP, asOffer, type FriendRequestNoticeV1 } from './friend-offers.js';
 
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
 
 // spec 324 §10 conversation/topic split (renamed from board.* in the W6 key migration): descriptors in
@@ -562,6 +563,11 @@ export interface InteractionsDeps {
   erc1271?(account: Address, digest: Hex, signature: Hex): Promise<boolean>;
   /** DelegationManager.isRevoked for a wire verified by `verifyWire`. Default: a chain read via `env.RPC_URL`. */
   isRevoked?(digest: Hex): Promise<boolean>;
+  /** aims-w2 H2 — the reads `verifyWire` judges a standing wire on (signature + revocation, each with its
+   *  observation). Default: the estate's private-read class. Tests pass the REAL cache over a stand-in chain. */
+  authorityReads?: ActAuthorityReads;
+  /** aims-w2 H3 — the reader the mounted gateway's warm lane reads custody + revocation through. Default: the estate's. */
+  gatewayAuthority?: EstateAuthority;
   /** One demo-mcp vault tool call. Default: bound-mint transport over `env.MCP_URL`. */
   vaultTool?(
     grant: IncomingDelegation,
@@ -652,18 +658,13 @@ export class InteractionsDO {
   /** Leases a Worker holds across its own read→write of one record (`internal.coordination.lease`). */
   private leases = new Map<string, { holder: string; until: number }>();
 
-  // VERIFY MEMO (perf, 2026-10-02). verifyWire does TWO on-chain RPC round-trips per read (an ERC-1271
-  // isValidSignature and an isRevoked) and runs on EVERY authorized read — a single Home page load fans
-  // out to many inbox/relationships/vault reads against the SAME standing wire, so the same two chain
-  // reads ran dozens of times (the 7-25s reads). This memoizes a wire that was PROVEN VALID, keyed by
-  // (expectedDelegator, expectedDelegate, signature), for a short TTL. It is NOT a fallback (ADR-0013):
-  // the one mechanism — verifyDelegationWire — still decides; this only skips re-running it when it just
-  // said yes. Only TRUE results are cached, so a failing verify is never locked in, and the TTL bounds
-  // how long a revocation or a removed credential can go unnoticed. The DO instance is per-owner and
-  // lives across requests, so the memo is warm for the burst that caused the problem.
-  private static readonly VERIFY_MEMO_TTL_MS = 20_000;
-  private static readonly VERIFY_MEMO_MAX = 256;
-  private verifyMemo = new Map<string, number>(); // key → expiry epoch ms (only proven-valid wires)
+  // aims-w2 H2 — the 20 s VERIFY MEMO that stood here (a wire proven valid was not re-read for 20 s, so a revoked
+  // wire kept reading) is gone. A standing wire behind an authorized READ is judged on chain-state's private-read
+  // class: the bound is the freshness policy's (revocation 12 s, a signature verdict keyed by the custody epoch),
+  // and every answer names the block that gave it. The burst that motivated the memo is served by that cache.
+  private authorityReads(): ActAuthorityReads {
+    return this.deps?.authorityReads ?? privateReadsOf({ ...(this.env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(this.env)) });
+  }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.mutating.then(fn, fn);
@@ -969,7 +970,7 @@ export class InteractionsDO {
       isSteward: async () => opts?.steward ?? false,
       verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
       writeAudit: (action, subject, timestamp) =>
-        doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }),
+        doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }).then(() => undefined),
       putTopicBody: async (envelope, bodyText) => {
         const store = createVaultMessageBodyStore(this.vaultFor(g), principal);
         await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
@@ -1046,10 +1047,7 @@ export class InteractionsDO {
 
   private async erc1271(account: Address, digest: Hex, signature: Hex): Promise<boolean> {
     if (this.deps?.erc1271) return this.deps.erc1271(account, digest, signature);
-    try {
-      const magic = (await this.pub().readContract({ address: account, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [digest, signature] })) as Hex;
-      return magic.toLowerCase() === ERC1271_MAGIC;
-    } catch { return false; }
+    return verifySignatureClassified(this.pub(), { signer: account, digest, signature }).catch(() => false);
   }
 
   /** One delegation-authorized demo-mcp tool call (bound-mint transport). NEW-C1 — per-op transport
@@ -1594,39 +1592,26 @@ export class InteractionsDO {
     const chainId = chainIdOf(this.env);
     const manager = (this.env.DELEGATION_MANAGER ?? '') as Address;
     const vault = this.vaultFor(grant);
+    const authority = this.deps?.gatewayAuthority ?? estateAuthority({ ...(this.env as unknown as AuthorityEnv), CHAIN_ID: String(chainId) });
+    if (!authority) throw new Error('the gateway cannot be mounted: this deployment names no chain authority reader');
     const deps = buildMountedGatewayDeps({
       vault,
       // The gateway is built around ONE grant, so the token parameter carries nothing and is ignored —
       // there is no second grant it could name. The verification below is the real one either way.
+      // aims-w2 H3 — the warm lane re-reads custody + revocation through THIS reader (fabric's observation cache).
+      authority: { reader: authority.reader, deployment: authority.deployment },
       verify: async () => {
         const d: Delegation = {
           ...grant,
           salt: BigInt(grant.salt),
           caveats: grant.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })),
         } as Delegation;
-        const digest = hashDelegation(d, chainId, manager);
-        // Signature, then revocation. Both, because either alone is a different and weaker claim: a valid
-        // signature on a revoked delegation is exactly what revocation exists to defeat, and this verdict
-        // is about to be CACHED — so a check skipped here is a check skipped for every warm call after it.
-        if (!(await this.erc1271(grant.delegator as Address, digest, grant.signature as Hex))) return null;
-        try {
-          const revoked = (await this.pub().readContract({
-            address: manager, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [digest as Hex],
-          })) as boolean;
-          if (revoked) return null;
-        } catch {
-          return null; // an unavailable revocation check is a refusal, never an assumption of validity
-        }
-        return {
-          principal: grant.delegator.toLowerCase(),
-          sessionKey: grant.delegate.toLowerCase(),
-          delegationHash: digest,
-          // The epoch keys verdict invalidation (spec 311). `chainId:manager` is the real thing that
-          // changes on a full reset — new contracts, new DelegationManager — so cached verdicts from the
-          // previous deployment cannot be mistaken for current ones. Not a placeholder.
-          epoch: `${chainId}:${manager.toLowerCase()}`,
-          manager: manager.toLowerCase(),
-        };
+        // The epoch keys verdict invalidation (spec 311). `chainId:manager` is the real thing that changes on a full
+        // reset — new contracts, new DelegationManager — so cached verdicts from the previous deployment cannot be
+        // mistaken for current ones.
+        return coldVerdictFor(this.deps?.authorityReads ?? authority.cache.act, grant, {
+          delegationHash: hashDelegation(d, chainId, manager), chainId, manager, deploymentEpoch: `${chainId}:${manager.toLowerCase()}`,
+        });
       },
     });
     return new PrincipalGatewayDO(this.state as never, this.env as never, deps);
@@ -1850,46 +1835,16 @@ export class InteractionsDO {
    * "allowedMethods must be ABSENT" or "these terms must name the governance registries".
    */
   private async verifyWire(wire: IncomingDelegation, expectedDelegator: string, sessionSa: Address): Promise<boolean> {
-    // Memo hit: this exact wire was proven valid within the TTL — skip the two chain reads. The signature
-    // identifies the wire; delegator+delegate pin the expectation the proof was made against.
-    const memoKey = `${expectedDelegator.toLowerCase()}:${sessionSa.toLowerCase()}:${wire.signature ?? ''}`;
-    const now = Date.now();
-    const exp = this.verifyMemo.get(memoKey);
-    if (exp !== undefined) {
-      if (exp > now) return true;
-      this.verifyMemo.delete(memoKey);
-    }
-    const ok = await verifyDelegationWire({
+    return verifyDelegationWire({
       wire: wire as unknown as DelegationWireLike,
       expectedDelegator,
       expectedDelegate: sessionSa,
       enforcers: enforcersFromEnv(this.env as unknown as Record<string, string | undefined>),
       checks: {
         digest: (d) => hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address),
-        erc1271: (signer, digest, sig) => this.erc1271(signer, digest, sig),
-        isRevoked: async (digest) => this.deps?.isRevoked ? this.deps.isRevoked(digest as Hex) :
-          (await this.pub().readContract({
-            address: this.env.DELEGATION_MANAGER as Address,
-            abi: IS_REVOKED_ABI,
-            functionName: 'isRevoked',
-            args: [digest],
-          })) as boolean,
+        ...observedWireChecks(this.authorityReads()),
       },
     });
-    if (ok) {
-      // Only cache a proven-valid wire. Prune expired entries (and a few of the oldest if we are at the
-      // cap) so the memo stays bounded on a busy object.
-      if (this.verifyMemo.size >= InteractionsDO.VERIFY_MEMO_MAX) {
-        for (const [k, e] of this.verifyMemo) if (e <= now) this.verifyMemo.delete(k);
-        while (this.verifyMemo.size >= InteractionsDO.VERIFY_MEMO_MAX) {
-          const oldest = this.verifyMemo.keys().next().value;
-          if (oldest === undefined) break;
-          this.verifyMemo.delete(oldest);
-        }
-      }
-      this.verifyMemo.set(memoKey, now + InteractionsDO.VERIFY_MEMO_TTL_MS);
-    }
-    return ok;
   }
 
   /** Spec 445 (audit RUNC-1 / STEWARD-SHAPE-CONFUSION-1) — ONE definition of stewardship in this repository:
@@ -4101,7 +4056,7 @@ export class InteractionsDO {
           // verified `archetype.assignment` in their own vault), never a hand-typed markdown: one playbook,
           // one source, the same one every receipt cites. Absent or unverifiable ⇒ no instructions (the
           // turn keeps its built-in default — a config default, not a fallback mechanism).
-          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log);
+          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log).catch(playbookOrBare('person assistant instructions'));
           return json({ ok: true, displayName: cfg.displayName, messages, ...(playbook ? { playbook: playbook.instructions } : {}) });
         }
         if (op === 'internal.inbox.post') {
@@ -4360,7 +4315,7 @@ export class InteractionsDO {
         }
         if (op === 'internal.consult.context') {
           // Same source as `internal.inbox.read`: the person's compiled archetype (spec 354 K3).
-          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log);
+          const playbook = await loadPlaybook((_subject, recordType) => this.readDoc<unknown>(g, recordType, null), principal, console.log).catch(playbookOrBare('person assistant instructions'));
           const cfg = await this.readDoc<PersonAssistantV1 | null>(g, PERSON_ASSISTANT_RESOURCE, null);
           return json({
             ok: true,
@@ -4574,7 +4529,7 @@ export class InteractionsDO {
             isSteward: async () => false,
             verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
             writeAudit: (action, subject, timestamp) =>
-              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: requester }, subject }),
+              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: requester }, subject }).then(() => undefined),
             putTopicBody: async (envelope, bodyText) => {
               const store = createVaultMessageBodyStore(this.vaultFor(g), principal);
               await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
@@ -4610,7 +4565,7 @@ export class InteractionsDO {
             isSteward: async () => false,
             verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
             writeAudit: (action, subject, timestamp) =>
-              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }),
+              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }).then(() => undefined),
             putTopicBody: async (envelope, bodyText) => {
               const store = createVaultMessageBodyStore(this.vaultFor(g), principal);
               await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
@@ -5708,7 +5663,7 @@ export class InteractionsDO {
           isSteward: () => this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined),
           verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
           writeAudit: (action, subject, timestamp) =>
-            audit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject }),
+            audit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject }).then(() => undefined),
           putTopicBody: async (envelope, bodyText) => {
             const store = createVaultMessageBodyStore(this.vaultFor(grant), principal);
             await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });

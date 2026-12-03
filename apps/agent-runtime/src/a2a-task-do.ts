@@ -38,8 +38,8 @@ import { createDurableObjectTaskStore } from '@agenticprimitives/a2a/cloudflare'
 // Content fabric over A2A→MCP (ADR-0055): the content intents ride the existing vault seam.
 import { A2A_CONTENT_INTENTS, parseVaultResourceId, toVaultRecordResource } from '@agenticprimitives/content-storage';
 import { createDurableObjectBudgetStore } from '@agenticprimitives/rate-control-cloudflare';
-import { createChainAuthorityReader } from '@agenticprimitives/chain-state';
-import { createViemChainProvider } from '@agenticprimitives/chain-state-viem';
+import type { ChainAuthorityReader, ActAuthorityReads } from '@agenticprimitives/chain-state';
+import { estateAuthority, actReadsOf, observedDelegationChecks, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 // ADR-0044 — the Ring-0 agentic loop. The `orchestrate` skill runs the SHARED orchestration core (tools +
 // planner selection live in ./orchestration, reused by the /a2a/intent relayer); the LLM binding stays
 // behind the Planner port (the chain-state-viem pattern), selected by env at request time.
@@ -54,13 +54,13 @@ import { handleConsultRespond } from './consult-skill.js';
 import { parseSessionWrappedSignature, verifySessionWrappedSignature, wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
-import { MANDATE_USE_CLAIM_PATH, claimMandateUse } from './mandate-use-ledger.js';
+import { MANDATE_USE_CLAIM_PATH, MANDATE_USE_SLOT_PATHS, claimMandateUse, handleMandateSlotOp } from './mandate-use-ledger.js';
 import { SELF_HOST_WIRE_KEY } from './self-host-wire.js';
 import { memberConsultGrant, orgConsultWire, readConsultArtifact, readDelegatedTask, signAsOrg, submitConsult, submitDelegatedTask } from './consult-rail.js';
 import { recordRetention } from './run-export.js';
 import { authorityCapabilityOf, checkpointForStep, awaitingAuthorityNote, engagesProvider } from './endeavor-authority-steps.js';
 import { runEngagementCampaign, campaignNote } from './engagement-campaign.js';
-import { loadPlaybook } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
 import { discoveryFetchFor } from './context-wiring.js';
 import { scopedActionTools } from './harness-run.js';
 import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-scope.js';
@@ -101,12 +101,11 @@ import { buildAuditSink, callMcpToolWithProof, interactionsSessionAccount, runUn
 import { dueNow, advanced, messageTriggerSource, type TriggerScheduleV1 } from './triggers.js';
 import { enqueueRuntimeWake, parseRuntimeHost } from './runtime-wake.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchIndexV1 } from './work-search.js';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** How long an unfinished harness run stays resumable. A day is well past the point: the mandate a
  *  suspended run holds expires in minutes, so a stale checkpoint offers a resume that would have to ask
  *  for fresh authority anyway. See the `list` op for why they are swept there rather than on a timer. */
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ name: 'magic', type: 'bytes4' }] }] as const;
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
 
 /** Stable JSON keccak — the body integrity hash. The sender computes `bodyHash` the same way. */
@@ -130,6 +129,10 @@ export const ACCEPTS_OTHER_DELEGATORS: ReadonlySet<string> = new Set([
   'echo', 'orchestrate', A2A_CONTENT_INTENTS.accessRequest, A2A_CONTENT_INTENTS.skillPublishRequest, CONSULT_SKILL_ID,
   'org.apply', 'messaging.deliver', 'interactions.respond', 'interactions.deliverCredential', LIBRARY_GRANTED_READ,
 ]);
+
+/** The a2a gate's per-skill delegator policy (spec 448 §0, audit T3-8): `'any'` exactly for the named skills; every other
+ *  skill falls to the package default — this agent's own grants only. */
+export const acceptDelegatorFor = (skill: string): 'any' | undefined => (ACCEPTS_OTHER_DELEGATORS.has(skill) ? 'any' : undefined);
 
 /** Every handler not named in ACCEPTS_OTHER_DELEGATORS refuses a grant this agent did not sign, before it runs. */
 export function ownGrantByDefault(handlers: SkillHandler[], agentSA: string, accepts: ReadonlySet<string> = ACCEPTS_OTHER_DELEGATORS): SkillHandler[] {
@@ -611,23 +614,10 @@ function normalizeDelegation(d: Record<string, unknown>): Delegation {
 // provider validates signatures via the UniversalSignatureValidator (ECDSA/1271/6492) + reports `deployed`;
 // circuit-breaker + bounded-freshness/divergence evidence wrap it. Memoized per isolate; falls back to the
 // inline single-client reads when no RPC/USV. SINGLE provider (demo) — add more for divergence detection.
-let _a2aChainReader: ReturnType<typeof createChainAuthorityReader> | undefined;
-let _a2aChainReaderTried = false;
-function a2aChainReader(env: Env): ReturnType<typeof createChainAuthorityReader> | undefined {
-  if (_a2aChainReaderTried) return _a2aChainReader;
-  _a2aChainReaderTried = true;
-  const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
-  if (!env.RPC_URL || !usv) return undefined;
-  _a2aChainReader = createChainAuthorityReader({
-    chainId: chainIdOf(env),
-    providers: [createViemChainProvider({
-      source: 'base-sepolia-rpc',
-      delegationManager: env.DELEGATION_MANAGER as Address,
-      universalSignatureValidator: usv as Address,
-      rpcUrl: env.RPC_URL,
-    })],
-  });
-  return _a2aChainReader;
+// aims-w2 H2 — the estate's ONE reader (`@ap-home/shared/authority-observations`): its provider id is the estate's
+// (`<estate>-rpc`; it was a hard-coded 'base-sepolia-rpc' on every chain), memoized per isolate per deployment.
+function a2aChainReader(env: Env): ChainAuthorityReader | undefined {
+  return estateAuthority({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(env)) })?.reader;
 }
 
 /**
@@ -648,6 +638,8 @@ export interface A2aTaskDeps {
   verifySignature?(signer: Address, digest: Hex, signature: Hex): Promise<boolean>;
   /** Delegation revocation by hash. Default: the chain reader, else a DelegationManager read. */
   isRevoked?(delegationHash: Hex): Promise<boolean>;
+  /** aims-w2 H2 — the act reads the OBSERVED checks use (a granted Library read). Default: the estate's. */
+  authorityReads?: ActAuthorityReads;
 }
 
 export class A2aTaskDO extends HarnessRunDO<Env> {
@@ -677,8 +669,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     const dm = this.env.DELEGATION_MANAGER as Address;
     // Inline ERC-1271 (direct SA isValidSignature) — the fallback when the resilient reader can't be built.
     const erc1271Inline = async (account: Address, digest: Hex, signature: Hex): Promise<boolean> => {
-      const magic = (await pub.readContract({ address: account, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [digest, signature] })) as Hex;
-      return magic.toLowerCase() === ERC1271_MAGIC;
+      return verifySignatureClassified(pub, { signer: account, digest, signature }); // classified: a designator is judged by its own key
     };
     // spec 289 §5 — route revocation + the three signature reads through the resilient chain-state port when
     // available (USV-based, circuit-breaker, evidence). The signature reads require BOTH valid AND deployed:
@@ -794,6 +785,11 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // The package refuses a message that does not; every sender here (a2a-deliver, outbound-delivery, consult-rail,
       // the canonical e2e) puts the receiving agent and chain in the signed envelope.
       scopeCovers: (i) => messagingScopeCovers(messagingScopeDepsFromEnv(this.env as never), { ...i, recipient: agentSA }),
+      // Spec 448 §0 (audit T3-8) — whose grant a task may run under. The package's default is THIS agent's own grants; the
+      // skills that act on the SENDER's own records (inbox delivery, a member's consult, a content request, a library
+      // read the sender was granted…) take a grant any delegator signed, and say so by name. The same set gates each
+      // handler again (`ownGrantByDefault`), so a skill missing from it refuses a stranger's grant twice over.
+      acceptDelegator: acceptDelegatorFor,
       taskStore: createDurableObjectTaskStore(this.state.storage),
       // spec 309 §7 / spec 316 §11a — the A2A messaging skills (messaging.deliver / interactions.respond /
       // interactions.deliverCredential): delivery rides standard `message/send`, authorized by the delegation
@@ -852,14 +848,16 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         makeLibraryGrantedReadSkill(agentSA, () => {
           const read = harnessDeps(env, buildAuditSink(env)).readSubjectRecord;
           if (!read) throw new Error('the private tier is not configured — no Library to read');
+          // aims-w2 H2 — the grant is re-decided on the ACT reads, each with its observation (spec 450 §15).
+          const observed = observedDelegationChecks<Delegation>(this.deps?.authorityReads ?? actReadsOf({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainId) }), (d) => hashDelegation(d, chainId, dm));
           return {
             readSubjectRecord: read,
             grantChecks: {
               enforcers: enforcersFromEnv(env as unknown as Record<string, string | undefined>),
               vaultServer: vaultServerId(env as unknown as { VAULT_SERVER_ID?: string }),
-              delegationDigest: (d) => hashDelegation(d, chainId, dm),
-              isRevoked: isRevokedFn,
-              verifySignature: ({ signer, digest, signature }) => verifySig(signer, digest, signature),
+              delegationDigest: observed.delegationDigest,
+              isRevoked: observed.isRevoked,
+              verifySignature: observed.verifySignature,
             },
           };
         }),
@@ -949,6 +947,13 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       const b = (await req.json().catch(() => null)) as { mandateRef?: string; stepNonce?: string; holder?: string } | null;
       if (!b || typeof b.mandateRef !== 'string' || typeof b.stepNonce !== 'string' || typeof b.holder !== 'string' || !b.holder) return Response.json({ ok: false, error: 'mandateRef, stepNonce and holder required' }, { status: 400 });
       return Response.json({ ok: true, first: await claimMandateUse(this.state.storage, { mandateRef: b.mandateRef, stepNonce: b.stepNonce, holder: b.holder }) });
+    }
+    // Spec 448 rule 4 — the SLOT of one signed step (begin / complete / release): performed at most once, no timer.
+    if (MANDATE_USE_SLOT_PATHS.has(url.pathname)) {
+      if (!isInternalCall(req, this.env)) return Response.json({ ok: false, error: 'internal op — not authorized' }, { status: 403 });
+      const out = await handleMandateSlotOp(this.state.storage, url.pathname, await req.json().catch(() => null));
+      if (!out) return Response.json({ ok: false, error: 'mandateRef, stepNonce, holder and attempt required (begin: at)' }, { status: 400 });
+      return Response.json({ ok: true, ...out });
     }
     if (url.pathname.startsWith('/internal/harness-run/')) {
       if (!isInternalCall(req, this.env)) return Response.json({ ok: false, error: 'internal op — not authorized' }, { status: 403 });
@@ -1631,7 +1636,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         let because: ReturnType<typeof engagesProvider> = null;
         try {
           const deps = harnessDeps(this.env, buildAuditSink(this.env));
-          const playbook = await loadPlaybook(deps.readSubjectRecord, principal, console.log).catch(() => null);
+          const playbook = await loadPlaybook(deps.readSubjectRecord, principal, console.log).catch(playbookOrBare('engagement: own offer'));
           const own = new Set(scopedActionTools(undefined, playbook).map((t) => t.capability?.id ?? t.id));
           because = engagesProvider(step, needsAuthority, own);
           if (because) {

@@ -165,12 +165,12 @@ export async function handlePost({ request, env }: FnContext, deps: Deps = {}): 
       const idx = await getJson<string[]>(env, `related-idx:${who.person}`, []);
       if (!idx.some((a) => a.toLowerCase() === org)) await env.AUTH_CODES.put(`related-idx:${who.person}`, JSON.stringify([...idx, org]));
       // the person's authoritative relationships doc (what their agent's standing check reads); best-effort as elsewhere
-      await (deps.merge ?? mergeRelationshipEntry)(env, who.person, who.token, { org, relationship: 'steward', ...(realName(link.orgName) ? { orgName: String(link.orgName) } : {}), kind: String(link.kind), parent: String(link.parent), delegations: [done.delegation] });
+      const wrote = await (deps.merge ?? mergeRelationshipEntry)(env, who.person, who.token, { org, relationship: 'steward', ...(realName(link.orgName) ? { orgName: String(link.orgName) } : {}), kind: String(link.kind), parent: String(link.parent), delegations: [done.delegation] });
       await addToRoster(env, org, { agent: who.person, delegation: done.delegation, since: now, via: 'invitation' });
       if (done !== invitation) await putInvitation(env, done);
       // READ IT BACK: the merge is best-effort and answers nothing, so the accept says what the person's own record holds
       const vaultStanding = vaultStandingOf(await (deps.readDoc ?? readRelationshipsDoc)(env, who.person, who.token).catch(() => null), org, done.delegation);
-      return json({ ok: true, relationship: 'steward', vaultStanding, invitation: viewOf(done) });
+      return json({ ok: true, relationship: 'steward', vaultStanding, ...(wrote && wrote.ok === false ? { vaultWrite: { written: false, error: wrote.error } } : {}), invitation: viewOf(done) });
     }
     if (body?.action === 'cancel') {
       const mine = await standingOf(env, who.person, org, verify, deps.verifyMember);

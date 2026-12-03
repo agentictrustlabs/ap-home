@@ -4,7 +4,7 @@
 // same INSERT … ON CONFLICT … RETURNING atomic pattern for JTI.
 
 import type { JtiStore } from '@agenticprimitives/delegation';
-import type { AuditEvent, AuditSink } from '@agenticprimitives/audit';
+import { createRequiredAuditSink, type AuditEvent, type RequiredAuditSink } from '@agenticprimitives/audit';
 
 export interface Profile {
   owner_address: string;
@@ -95,44 +95,46 @@ export function createD1JtiStore(db: D1Database, table: string = 'token_usage'):
  * `audit_events` table created by migration 0002. Append-only — the
  * application code has no UPDATE/DELETE path.
  *
- * A failed insert REJECTS (audit H-6 / spec 448 rule 7): whether the failure breaks the request is the
- * composer's decision, never the sink's. `composeSinks` (fail-soft telemetry) catches and logs it;
- * `composeFailHardSinks` (required events — a key release, an authority accept) rethrows it, so the
- * caller refuses the sensitive operation when nothing was stored.
+ * A REQUIRED sink (audit H-6 / spec 448 rule 7, `createRequiredAuditSink`): a write resolves `{ stored: true }` only
+ * when D1 reports exactly one row inserted, and rejects otherwise — a failed insert, or an insert D1 did not count.
+ * Whether that failure breaks the request is the composer's decision, never the sink's: `composeSinks` (fail-soft
+ * telemetry) logs it; `composeFailHardSinks` (required events — a key release, an authority accept) rethrows it, so
+ * the caller refuses the sensitive operation when nothing was stored.
  */
 export function createD1AuditSink(
   db: D1Database,
   table: string = 'audit_events',
-): AuditSink {
-  return {
-    async write(event: AuditEvent) {
-      await db
-        .prepare(
-          `INSERT INTO ${table} (
-            id, timestamp, action, outcome, correlation_id,
-            actor_type, actor_id, subject_type, subject_id,
-            reason, audience, chain_id, digest, context_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          event.id,
-          event.timestamp,
-          event.action,
-          event.outcome,
-          event.correlationId ?? null,
-          event.actor?.type ?? null,
-          event.actor?.id ?? null,
-          event.subject?.type ?? null,
-          event.subject?.id ?? null,
-          event.reason ?? null,
-          event.audience ?? null,
-          event.chainId ?? null,
-          event.digest ?? null,
-          event.context ? JSON.stringify(event.context) : null,
-        )
-        .run();
-    },
-  };
+): RequiredAuditSink {
+  return createRequiredAuditSink(async (event: AuditEvent) => {
+    const r = (await db
+      .prepare(
+        `INSERT INTO ${table} (
+          id, timestamp, action, outcome, correlation_id,
+          actor_type, actor_id, subject_type, subject_id,
+          reason, audience, chain_id, digest, context_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        event.id,
+        event.timestamp,
+        event.action,
+        event.outcome,
+        event.correlationId ?? null,
+        event.actor?.type ?? null,
+        event.actor?.id ?? null,
+        event.subject?.type ?? null,
+        event.subject?.id ?? null,
+        event.reason ?? null,
+        event.audience ?? null,
+        event.chainId ?? null,
+        event.digest ?? null,
+        event.context ? JSON.stringify(event.context) : null,
+      )
+      .run()) as { success?: boolean; meta?: { changes?: number } } | null;
+    const changes = r?.meta?.changes;
+    if (r?.success === false || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
+    return { stored: true } as const;
+  });
 }
 
 // ─── Person PII + Org sensitive — record shapes ──────────────────────

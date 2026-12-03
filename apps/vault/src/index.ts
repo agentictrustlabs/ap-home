@@ -35,8 +35,6 @@ import {
   buildSeedProfile,
   createD1JtiStore,
   createD1AuditSink,
-  hasSigVerdict,
-  putSigVerdict,
   revokeVaultKeyAuthorization,
   spendVaultKeyRevokeNonce,
   getVaultKeyBindingRow as liveVaultKeyBindingRow,
@@ -67,9 +65,8 @@ import {
   RPC_ERROR,
 } from '@agenticprimitives/mcp-protocol';
 import { defineSurface, buildMcpToolsList, buildMcpServerCapabilities, mcpListCacheHint, type SurfaceDescriptor } from '@agenticprimitives/surface-catalog';
-import { createChainAuthorityReader, type ChainAuthorityReader, type SignatureInput } from '@agenticprimitives/chain-state';
+import { estateAuthority, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
 import { createMemorySoftRateLimiter, type SoftRateLimiter } from '@agenticprimitives/rate-control';
-import { createViemChainProvider } from '@agenticprimitives/chain-state-viem';
 import { vaultRecordScopeAllows, hashDelegation } from '@agenticprimitives/delegation';
 import type { Delegation, AgenticInvocationProofV1, DataScopeGrant, VaultRecordScopeGrant } from '@agenticprimitives/delegation';
 
@@ -279,7 +276,7 @@ async function readSensitive(
     allowedFields: scopedFields,
     purpose,
     entitlementIds: decision.matchedCredentials,
-    vaultKeyAuthorization: { verifier: buildVaultKeyVerifier(env), authorization: pv.authorization, binding: pv.binding },
+    vaultKeyAuthorization: { verifier: { verify: (input) => buildVaultKeyVerifier(env).verify(input) }, authorization: pv.authorization, binding: pv.binding },
   });
   if (release.decision === 'deny') {
     const error = release.reason === 'vault_key_unauthorized' ? 'vault_key_unauthorized' : 'key_release_denied';
@@ -388,7 +385,7 @@ async function authorizePersonVaultOp(
     return { ok: false, error: 'vault_key_unauthorized' };
   }
   const verdict = await verifyVaultKeyAuthorization({
-    verifier: buildVaultKeyVerifier(env),
+    verifier: { verify: (input) => buildVaultKeyVerifier(env).verify(input) },
     authorization: pv.authorization,
     binding: pv.binding,
     request: { vaultId: pv.binding.vaultId, ownerPersonSA: owner, serverId: vaultServerId(env), resource, op, classification },
@@ -563,128 +560,38 @@ function stage2Config(env: Env): { stage2RateLimiter?: SoftRateLimiter; rateLimi
   return { stage2RateLimiter: stage2RateLimiter(env), rateLimitProfileId: 'verified', rateLimitSecret: secret };
 }
 
-/** sha256(signer:digest:signature) — the durable signature-verdict cache key. Including the signature
- *  means a different/forged signature for the same digest MISSES and is re-verified on-chain. */
-async function sigVerdictKey(input: SignatureInput): Promise<string> {
-  const data = new TextEncoder().encode(
-    `${input.signer.toLowerCase()}:${input.digest.toLowerCase()}:${input.signature.toLowerCase()}`,
-  );
-  const buf = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 /**
- * Wrap the resilient chain reader with a DURABLE, cross-isolate cache of the IMMUTABLE positive signature
- * verdict (D1 migration 0012). Mirrors the vault-key hash-pin: a valid ERC-1271/6492/ECDSA signature over
- * a fixed delegation digest never becomes invalid, and a deployed SA never un-deploys — so a
- * `valid && deployed` verdict is checked on-chain ONCE and cached forever, removing the per-op RPC that
- * (under Cloudflare isolate churn) intermittently rate-limited and made valid vault reads flake.
- *
- * ONLY `verifySmartAgentSignature` positive+deployed verdicts are cached (monotonic; a negative or
- * counterfactual verdict re-checks). Revocation + acceptance PASS THROUGH unchanged — they MUST stay
- * fresh (ADR-0013 revocation-freshness invariant; a durable "not revoked" would never expire).
+ * THE VAULT'S CHAIN READS (aims-w2 H1; spec 450 §4.2). One estate reader + observation cache
+ * (`@ap-home/shared/authority-observations`, provider id `<estate>-rpc`), and nothing kept by the product:
+ *  - revocation and session acceptance: chain-state's reader, which applies Ring 0's bounded not-revoked policy and
+ *    never caches a refusal;
+ *  - the delegator's signature: the observation cache's PRIVATE-READ class — a verdict is served for at most the
+ *    policy's 5 min and only under the custody epoch it was read at (re-read ≤ 12 s), so a retired custodian's
+ *    signature stops counting within the epoch bound. Every answer carries a real block (never a zero-evidence stub).
+ * Removed: SIG_VERDICT_MEMO_MS (5 min isolate memo), AUTHORITY_MEMO_MS (15 s), `withAuthorityMemo`,
+ * `withDurableSigCache` and its block-0 "remembered" evidence. (The D1 table `delegation_sig_verdicts` remains, read
+ * only by the vault-key binding's own verdict — see vault-key.ts.)
  */
-/** The isolate's copy of the durable verdicts. The D1 row says a signature was valid on chain within its TTL (db.ts:
- *  a smart account's signature stops being valid when the custodian who made it is retired, so no verdict is kept
- *  forever); remembering it here for no longer than that weakens nothing — and it turns the two D1 round trips every
- *  gated call paid for the root and the leaf into none. Bounded in size and in time; a miss goes to D1, then the chain. */
-const SIG_VERDICT_MEMO_MS = 5 * 60_000; // ≤ the durable TTL (db.ts SIG_VERDICT_TTL_SECONDS): never trusted longer in an isolate than in D1
-const SIG_VERDICT_MEMO_MAX = 5_000;
-const sigVerdictMemo = new Map<string, number>();
-function sigVerdictRemembered(key: string): boolean {
-  const until = sigVerdictMemo.get(key);
-  if (until === undefined) return false;
-  if (until > Date.now()) return true;
-  sigVerdictMemo.delete(key);
-  return false;
+export interface VaultChainReaders {
+  chainRevocationReader: NonNullable<McpResourceVerifyConfig['chainRevocationReader']>;
+  chainAcceptanceReader: NonNullable<McpResourceVerifyConfig['chainAcceptanceReader']>;
+  chainSignatureReader: NonNullable<McpResourceVerifyConfig['chainSignatureReader']>;
 }
-function rememberSigVerdict(key: string): void {
-  if (sigVerdictMemo.size >= SIG_VERDICT_MEMO_MAX) sigVerdictMemo.clear(); // an isolate is not a store
-  sigVerdictMemo.set(key, Date.now() + SIG_VERDICT_MEMO_MS);
-}
-
-/** How long a clean revocation/acceptance answer is trusted without asking the chain again. */
-const AUTHORITY_MEMO_MS = 15_000;
-const authorityMemo = new Map<string, { until: number; value: unknown }>();
-function rememberAuthority(key: string, value: unknown) {
-  authorityMemo.set(key, { until: Date.now() + AUTHORITY_MEMO_MS, value });
-  if (authorityMemo.size > 2000) for (const [k, v] of authorityMemo) if (v.until <= Date.now()) authorityMemo.delete(k);
-}
-
-/**
- * A POSITIVE CHAIN ANSWER, REMEMBERED BRIEFLY. Every vault call re-proved the same delegation on chain — "not
- * revoked" for the root and the leaf, "accepted" for the session — a few hundred ms of RPC on each of the reads and
- * writes one save makes (the reader app's highlights paid it a dozen times a save). A clean answer is remembered for
- * AUTHORITY_MEMO_MS in this isolate, which bounds how long a revocation can go unnoticed (the runtime's own wire memo
- * is 20 s); a revoked, unaccepted or unconfirmable answer is never remembered, so a refusal is always read fresh.
- */
-export function withAuthorityMemo(base: ChainAuthorityReader): ChainAuthorityReader {
+export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders {
   return {
-    async isDelegationRevoked(hash, risk) {
-      const k = `revoked:${hash}`;
-      const hit = authorityMemo.get(k);
-      if (hit && hit.until > Date.now()) return hit.value as Awaited<ReturnType<ChainAuthorityReader['isDelegationRevoked']>>;
-      const r = await base.isDelegationRevoked(hash, risk);
-      if (r.revoked === false && !String(r.evidence?.source ?? '').startsWith('fail-closed')) rememberAuthority(k, r);
-      return r;
-    },
-    async isSessionDelegationAccepted(principal, hash, risk) {
-      const k = `accepted:${principal.toLowerCase()}:${hash}`;
-      const hit = authorityMemo.get(k);
-      if (hit && hit.until > Date.now()) return hit.value as Awaited<ReturnType<ChainAuthorityReader['isSessionDelegationAccepted']>>;
-      const r = await base.isSessionDelegationAccepted(principal, hash, risk);
-      if (r.accepted === true && !String(r.evidence?.source ?? '').startsWith('fail-closed')) rememberAuthority(k, r);
-      return r;
-    },
-    verifySmartAgentSignature: (input, risk) => base.verifySmartAgentSignature(input, risk),
-  };
-}
-
-function withDurableSigCache(env: Env, base: ChainAuthorityReader): ChainAuthorityReader {
-  const chainId = Number(env.CHAIN_ID);
-  const remembered = (source: string) => ({
-    valid: true,
-    deployed: true,
-    // source must NOT start with 'fail-closed' (token.ts treats that as unconfirmable).
-    evidence: { chainId, blockNumber: 0n, blockHash: `0x${'0'.repeat(64)}` as `0x${string}`, observedAt: 0, source },
-  });
-  return {
-    isDelegationRevoked: (hash, risk) => base.isDelegationRevoked(hash, risk),
-    isSessionDelegationAccepted: (principal, hash, risk) => base.isSessionDelegationAccepted(principal, hash, risk),
-    async verifySmartAgentSignature(input, risk) {
-      const key = await sigVerdictKey(input);
-      if (sigVerdictRemembered(key)) return remembered('memo:demo-mcp-sig');
-      try {
-        if (await hasSigVerdict(env.DB, key)) {
-          rememberSigVerdict(key);
-          return remembered('durable-cache:demo-mcp-sig');
-        }
-      } catch { /* cache-read failure → fall through to the real on-chain verify */ }
-      const r = await base.verifySmartAgentSignature(input, risk);
-      if (r.valid && r.deployed) {
-        rememberSigVerdict(key);
-        try { await putSigVerdict(env.DB, key, chainId); } catch { /* best-effort cache write */ }
-      }
-      return r;
+    chainRevocationReader: { isDelegationRevoked: (hash) => authority.reader.isDelegationRevoked(hash) },
+    chainAcceptanceReader: { isSessionDelegationAccepted: (principal, hash) => authority.reader.isSessionDelegationAccepted(principal, hash) },
+    chainSignatureReader: {
+      async verifySmartAgentSignature(input) {
+        const r = await authority.cache.verifySignature(input, 'private-read');
+        return { valid: r.valid, deployed: r.deployed, evidence: r.observation };
+      },
     },
   };
 }
-
-let _chainReader: ChainAuthorityReader | undefined;
-let _chainReaderTried = false;
-function chainAuthorityReader(env: Env): ChainAuthorityReader | undefined {
-  if (_chainReaderTried) return _chainReader;
-  _chainReaderTried = true;
-  const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
-  if (!env.RPC_URL || !usv) return undefined;
-  const provider = createViemChainProvider({
-    source: 'base-sepolia-rpc',
-    delegationManager: env.DELEGATION_MANAGER as Address,
-    universalSignatureValidator: usv as Address,
-    rpcUrl: env.RPC_URL,
-  });
-  _chainReader = withDurableSigCache(env, withAuthorityMemo(createChainAuthorityReader({ chainId: Number(env.CHAIN_ID), providers: [provider] })));
-  return _chainReader;
+function chainAuthorityReaders(env: Env): VaultChainReaders | undefined {
+  const a = estateAuthority(env as unknown as AuthorityEnv);
+  return a ? vaultChainReaders(a) : undefined;
 }
 
 function baseConfig(env: Env): McpResourceVerifyConfig {
@@ -720,9 +627,7 @@ function baseConfig(env: Env): McpResourceVerifyConfig {
     // the reader can't be built (no RPC/USV). The signature reader validates via the UniversalSignatureValidator
     // (ECDSA/1271/6492) and surfaces `deployed`; token.ts keeps the requireDeployed policy (true here — the
     // demo deploys SAs before delegating, so an undeployed delegator is correctly rejected fail-closed).
-    chainRevocationReader: chainAuthorityReader(env),
-    chainAcceptanceReader: chainAuthorityReader(env),
-    chainSignatureReader: chainAuthorityReader(env),
+    ...(chainAuthorityReaders(env) ?? {}),
     // spec 290 §6 Stage-2 — post-verify soft rate limit, keyed on the verified principal/sponsor. ING-18: the
     // bucket key is an HMAC under a CONFIGURED secret (no literal in source). With none configured the limiter is
     // left off — loudly, once — rather than keyed under a public string; the hard budget (Stage 3) is unaffected.

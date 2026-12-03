@@ -39,6 +39,7 @@
   "requestedBy": "0x89360a88cba349835ee08a105290ee1da427a34b",
   "createdBy": "createestate.faithnet.town",
   "runtimeSettings": {
-    "SESSION_PROVENANCE_CUTOVER": "1796240633"
+    "SESSION_PROVENANCE_CUTOVER": "1796240633",
+    "DEMO_APPROVAL_STEWARD": "0xca63bd75e99be93a7389dd814e9ded395bc8c9d7"
   }
 }

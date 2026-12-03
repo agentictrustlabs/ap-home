@@ -39,6 +39,7 @@ import { issueAskAsMeDelegation, issueSiteDelegation, toWire } from '../../src/l
 import { issueReadGrant } from '../../src/lib/read-grant-build';
 import { MCP_SERVER_ID } from '../../src/lib/inbox-delivery';
 import { callInteractions } from './channels';
+import { renewPersonaSessionLeafIfLapsed, type PersonaLeafOutcome } from '../_lib/persona-session-leaf';
 import { recordCredentialFacet } from '../../src/lib/kv-indexer';
 import { clientAllowsTemplate, getClient } from '../../src/lib/oidc-clients';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
@@ -252,6 +253,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   );
   await recordCredentialFacet(env.AUTH_CODES, principal, sub).catch(() => undefined);
 
+  /** This persona's own object, under her Home session — one door for every op this sign-in makes on it. */
+  const interactionsOp = (op: string, payload: Record<string, unknown>) => callInteractions(env, sa, op, payload);
+
   // Spec 412 W6 — the client's declared READ GRANT, minted here as a demo persona's custodian would in the browser:
   // person → the interactions service SA, the registry's record families, stored on the persona's own object under the
   // client id via the home session just minted. Best-effort and said; the sign-in stands without it.
@@ -260,15 +264,32 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       const serviceSA = (process.env.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA as string | undefined)?.trim() as Address | undefined;
       if (!serviceSA) throw new Error('no interactions service agent is provisioned');
       const grant = await issueReadGrant({ personSA: sa, serviceSA, resources: client.read_grant.resources, server: MCP_SERVER_ID, signHash });
-      const put = await callInteractions(env, sa, 'readgrant.put', { session: homeSession, clientId, delegation: toWire(grant) });
+      const put = await interactionsOp('readgrant.put', { session: homeSession, clientId, delegation: toWire(grant) });
       if (put.status >= 400 || put.body.ok === false) console.warn(`[demo-signin] read grant for ${clientId} not stored: ${String(put.body.error ?? put.status)}`);
     } catch (e) { console.warn(`[demo-signin] read grant for ${clientId} not issued:`, e instanceof Error ? e.message : String(e)); }
+  }
+
+  // THE PERSONA'S SIGNING SESSION, RENEWED THE WAY A BROWSER HOME OPEN RENEWS IT (persona-session-leaf.ts). Tools and gates
+  // only ever sign in here, so without this a persona's agent lost access to her own records 12 h after her last browser
+  // visit. Her OWN person agent only (an `as=` sign-in leaves that agent's long-lived ladder alone), best-effort, and said.
+  let sessionLeaf: PersonaLeafOutcome | undefined;
+  if (sa.toLowerCase() === persona.sa.toLowerCase()) {
+    const base = (env as { A2A_CUSTODY_URL?: string }).A2A_CUSTODY_URL?.replace(/\/$/, '');
+    sessionLeaf = base
+      ? await renewPersonaSessionLeafIfLapsed(sa, homeSession, {
+        call: interactionsOp,
+        get: async (path) => (await fetch(`${base}${path}`).then((r) => r.json()).catch(() => null)) as { ok?: boolean; address?: string },
+        signHash,
+      })
+      : { renewed: false, error: 'no runtime is configured for this Home' };
+    if ('error' in sessionLeaf) console.warn(`[demo-signin] session leaf for ${sa} not renewed: ${sessionLeaf.error}`);
   }
 
   return json({
     ok: true,
     sub,
     agent: sa,
+    ...(sessionLeaf ? { sessionLeaf } : {}),
     handle: persona.handle,
     ...(sa.toLowerCase() !== persona.sa.toLowerCase() ? { as: sa, custodian: persona.sa } : {}),
     agent_name: actingName ?? null,

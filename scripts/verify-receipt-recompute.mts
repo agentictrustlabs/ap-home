@@ -58,7 +58,7 @@ if (row.anchoredBy !== held.tx) fail(`the row's anchor ${row.anchoredBy} is not 
 // SAID to be unchecked otherwise — never assumed. The nightly runner holds no secrets (spec 392), so there the digest
 // and anchor equality are the gate and the chain read is the operator's to run with an RPC of their own.
 const RPC = process.env.RPC_URL;
-const DM = (process.env.DELEGATION_MANAGER ?? '0x710cb1bF08C234Df397e0910331e0A29710EF4F7') as `0x${string}`;
+const DM = (process.env.DELEGATION_MANAGER ?? '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490') as `0x${string}`;
 const mandate = (row as { mandate?: string }).mandate;
 if (!RPC) console.log(`  chain: NOT CHECKED — this run holds no chain RPC (set RPC_URL to a node of chain 34348 to confirm the transaction and the mandate's revocation state yourself)${mandate ? `; the row names mandate ${mandate.slice(0, 14)}…` : ''}`);
 else {

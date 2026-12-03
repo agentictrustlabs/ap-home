@@ -19,6 +19,8 @@ import { withRecognition } from '../_lib/recognition';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { signingCredential } from '../_lib/signing-credential';
 import { withDemoMark } from '../_lib/demo-provenance';
+import { createPublicClient, http } from 'viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const body = (await request.json().catch(() => null)) as
@@ -80,7 +82,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!(await env.AUTH_CODES.get(cKey))) return json({ error: 'unknown or expired challenge' }, 400);
     await env.AUTH_CODES.delete(cKey);
     // isValidSignature against the agent proves the passkey is a registered custodian of it.
-    if (!(await accounts.isValidSignature(agent, body.challenge as Hex, body.signature as Hex))) {
+    if (!(await verifySignatureClassified(createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) }), { signer: agent, digest: body.challenge, signature: body.signature }))) {
       return json({ error: 'this passkey is not a custodian of your workspace — add it first' }, 403);
     }
     // The credential that SIGNED, from the signature, held to the agent on chain — never the supplied id (audit

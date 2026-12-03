@@ -78,7 +78,7 @@ import { CHURCH_HOME_TOOLS, CHURCH_HOME_ACTS, churchHomeInvoker } from './church
 import type { TriggerScheduleV1 } from './triggers.js';
 import { factsForPrompt, factsOf, type RememberedFactsV1 } from '@agenticprimitives/context';
 import { FRIEND_ADD_TOOL, FRIEND_REMOVE_TOOL, friendArg, friendGrantFor, friendAddInvoker, friendRemoveInvoker, type FriendDeps } from './friend-offers.js';
-import { loadPlaybook, canonicalCapabilityId, canonicalArgs } from './playbook-aliases.js';
+import { loadPlaybook, loadPlaybookOutcome, playbookOrBare, canonicalCapabilityId, canonicalArgs, MISSING_ADAPTER_POLICY } from './playbook-aliases.js';
 import { FRIEND_LIST_TOOL, friendListInvoker } from './friends.js';
 import { PRESENCE_LIST_TOOL, presenceListInvoker, presencePort } from './presence.js';
 import { STANDARD_SURFACE_SKILL } from '@agenticprimitives/a2a/standard';
@@ -86,7 +86,7 @@ import { MEMBER_CONSULT_TOOL, consultAskOf } from './member-consult.js';
 import { ENGAGEMENT_PROBE_TOOL } from './engagement-probe.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { relationshipCredentialDigest, termsDigestOf, type RelationshipCredentialBodyV1 } from '@agenticprimitives/agent-relationships';
-import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf } from '@agenticprimitives/orchestration';
+import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf, planMembershipOf, NotPerformed, valueDigest, type PlanMembershipV1 } from '@agenticprimitives/orchestration';
 import { holdModeOf, stepsUnderHold } from './skeleton-hold.js';
 import { chainProceedModeOf, stepsUnderChainProceed } from './chain-proceed.js';
 import { recentParties, conversationForPrompt, preferredChoice as pickPreferred, CONFIRMATION_RECORD, standingFor, declareInstruction, forgetInstruction, instructionContextOf, STANDING_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1 } from '@agenticprimitives/context';
@@ -100,8 +100,8 @@ registerDefaultSubsetHandlers();
 import { encodeAbiParameters, encodeFunctionData, keccak256, toBytes, toFunctionSelector, type Address, type Hex } from 'viem';
 import { type Plan, type Planner,
   runIntent, CONTINUE_STEP_ID, deriveArgs, type ArgDerivationV1, InputRequired, dataFor, signatureFor,
-  type RunResult, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
-import { delegationMandateVerifier, riskLadderPolicy, mandateRequirementForStep, composeOfferedTools, mergeContractTool as composeMergeContractTool, declaredEffectSink, setBillStep, declaredCapabilities, forgetMemo, type AskScopeV1 } from '@agenticprimitives/harness';
+  type RunResult, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ApprovalRequest, type ApprovalRecordV1, type ApprovalVerifier, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
+import { delegationMandateVerifier, riskLadderPolicy, mandateRequirementForStep, composeOfferedTools, applyAdapterPolicy, mergeContractTool as composeMergeContractTool, declaredEffectSink, setBillStep, declaredCapabilities, forgetMemo, type AskScopeV1 } from '@agenticprimitives/harness';
 // Spec 353 — the scope schema is Ring 0 now (spec 399 §4); this app keeps exporting it for its callers.
 export type { AskScopeV1 } from '@agenticprimitives/harness';
 import {
@@ -109,7 +109,9 @@ import {
   encodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY, CAPABILITY_RAR_TYPE, PAYMENT_RAR_TYPE,
   type Caveat, type Delegation, type EnforcerAddresses, type MandateRequirementV1, methodSelector, deriveMandate, readMandate, readDigestBindings, registerDefaultSubsetHandlers, NO_SEMANTICS_DIGEST, type VersionBindingV1, isStandingWire, decodeAllowedMethodsTerms } from '@agenticprimitives/delegation';
 import { universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
-import { RELATIONSHIP_TYPE, ROLE } from '@agenticprimitives/agent-relationships';
+import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
+import { failClosedActReads, isConfirmedEvidence, observedDelegationChecks } from '@ap-home/shared/authority-observations';
+import { RELATIONSHIP_TYPE, ROLE, ROLE_IRI } from '@agenticprimitives/agent-relationships';
 import type { AuditSink } from '@agenticprimitives/audit';
 import { enforcersFromEnv } from './org-wire.js';
 import { wireToDelegation, type DelegationWireV1 } from '@agenticprimitives/a2a';
@@ -130,7 +132,9 @@ import { playbookProvenanceFromReceipts } from './skill-provenance.js';
 import { checkGroundedComposition, groundedFallback } from '@agenticprimitives/context';
 import { KB_QUESTION_TOOL, kbQuestionAvailable, KB_RETRIEVE_TOOL } from '@agenticprimitives/context';
 import { VAULT_QUESTION_TOOL, vaultQuestionAvailable } from '@agenticprimitives/context';
-import { resolveParty, ownAgentsOfType, candidateHint, choicesFor, VALUE_ARGS, type PartyLookups } from '@agenticprimitives/context';
+import { resolveParty, candidateHint, choicesFor, VALUE_ARGS, type PartyLookups } from '@agenticprimitives/context';
+import { heldAgentsOfType, heldByName, heldHint, type HeldCandidates, type HeldOptions } from './held-agents.js';
+import { redeemOnce, type RedemptionProbe } from './redemption-reconcile.js';
 import { decide, PAYMENT_SOURCE_ACCOUNT, PAYMENT_RECIPIENT, argTypesFor, readValue, isFlagTrue } from '@agenticprimitives/ontology';
 import { buildAskVocabulary, type AskCapabilityLike, type SurfaceCeremony, type SurfaceDescriptor, type SurfaceRiskTier } from '@agenticprimitives/surface-catalog';
 import type { ResolvedParty } from '@agenticprimitives/context';
@@ -141,15 +145,33 @@ import { RESOLUTION_REQUEST_TOOL } from './resolution-invitation.js';
 import { actionLink, resolutionRequestInvoker } from './resolution-request.js';
 import { partyRole, suffixesFor, COUNTERPARTY_ARGS, PARTY_ROLES, SUFFIX_FOR_CLASS, CLASS_FOR_SUFFIX, fanOutBindingFor } from '@agenticprimitives/ontology';
 import { decodePaymentTerms, type MandateUseLedger } from '@agenticprimitives/delegation';
+import { STANDING_APPROVAL_TYPE, asStandingApproval, standingApprovalDigest, runRefLedger, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@agenticprimitives/harness';
+import { approvalDigest, bindingWithAnchor, type PrincipalFactsPort, type RunRefLedger } from '@agenticprimitives/orchestration';
+/** Where a signed standing approval is kept: her own vault, keyed by the wire it approves (spec 397 §11). A record kept
+ *  before H12 (keccak over JSON, no chain id) is not one (`asStandingApproval` refuses it): she is asked to sign again. */
+export const standingApprovalRecordType = (wireRef: string) => `act.standing-approval:${wireRef.toLowerCase()}`;
 import { durableMandateUseLedger } from './mandate-use-ledger.js';
 import { preconditionRefusal } from './capability-preconditions.js';
 import { AUTHORITY_BEARING_CAPABILITIES } from './endeavor-authority-steps.js';
 import { deriveStanding, standingNote, type Standing, type StandingDeps } from '@agenticprimitives/context';
 import { vaultServerId } from './vault-server-id.js';
 import { verifyAllowingSettle } from './chain-settle.js';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 
 export interface HarnessEnv {
+  /** aims-w2 H12 × owner rule 2026-12-02 ("no security fix may cost a demo persona a flow on a dev estate") — the
+   *  DEVELOPMENT estate's demo steward: a distinct demo persona's Smart Agent. When a step's party is the person herself
+   *  and her own voice cannot count (her custody holds no passkey — a demo persona's key is an EOA custodian), the
+   *  approval is ASKED of this steward instead. Asked, never assumed: the steward's approval counts only as any steward's
+   *  does — a signature over the loop's binding by an account holding a stewardship grant from her that verifies on
+   *  chain. The own-voice rule is untouched. Derived from the estate declaration; `check:estate-shape` refuses it on a
+   *  production estate. Absent ⇒ she is asked, as before. */
+  DEMO_APPROVAL_STEWARD?: string;
+  /** What this runtime's estate is FOR, from its declaration (`estates/<id>.estate.json` `stage`, derived by
+   *  `scripts/estate-shape.mts` `deriveVars`): `development` or `production`. Read by the runtime itself (review F5):
+   *  `DEMO_APPROVAL_STEWARD` is ignored unless this says exactly `development` — absent, misspelt or `production` ⇒ off. */
+  ESTATE_STAGE?: string;
   /** Spec 445 / AUTH-5 — the per-agent task objects that hold the durable mandate-use ledger (`mandate-use-ledger.ts`).
    *  Absent ⇒ a step that does not redeem on chain cannot record its use, and is refused (`single-use-unrecorded`). */
   A2A_TASKS?: DurableObjectNamespace;
@@ -250,6 +272,8 @@ export const CHILD_AGENT_TLD: Record<string, string> = Object.fromEntries(CHILD_
 export const ORG_INVITE_CAPABILITY = 'organization.membership.invite' as const;
 /** The "pay me here" preference (`ap:primaryPayee` on the public charteredUnder edge). Spec 355/361. */
 export const PRIMARY_PAYEE_CAPABILITY = 'treasury.primary.declare' as const;
+/** The treasury's own half of a primary mark (generation 4 — both parties add a role on an ACTIVE edge). */
+export const PRIMARY_ACCEPT_CAPABILITY = 'treasury.primary.accept' as const;
 /** WHO CAN READ MY RECORDS — the person's own audit of the apps they have authorized (spec 341 §4.3). */
 export const ACCESS_LIST_CAPABILITY = 'access.grants.list' as const;
 /** …AND STOP THEM. On-chain revocation of one grant they issued — the authority kill, not a local drop. */
@@ -696,6 +720,28 @@ export const HARNESS_ACTION_TOOLS: ToolSpec[] = [
     interaction: { navigationTarget: 'treasuries' },
   },
   {
+    // THE TREASURY'S HALF of a primary mark (generation 4: a role on an ACTIVE edge needs both parties). Added to a plan
+    // after `treasury.primary.declare` (pairPrimaryMarkHalves); signed under the treasury's own mandate.
+    id: PRIMARY_ACCEPT_CAPABILITY,
+    adapter: ADAPTER.chain,
+    verbs: ['confirm the primary mark as the treasury'],
+    description:
+      'The treasury\'s own agreement to a primary mark its owner proposed (role "payer" or "payee"). Args: treasury '
+      + '(ADDRESS or NAME), role. Signed by the TREASURY\'s custody under its own mandate; it only joins a mark the '
+      + 'owner already proposed, and authorizes no spending.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        treasury: { type: 'string', description: 'The treasury whose half this is — address or name' },
+        role: { type: 'string', description: '"payee" (default) or "payer" — the same role the owner proposed' },
+      },
+      required: ['treasury'],
+    },
+    capability: { id: PRIMARY_ACCEPT_CAPABILITY, action: 'accept', resourceArg: 'record', authorityArg: 'treasury', redeemsOnChain: true },
+    risk: 'medium',
+    interaction: { navigationTarget: 'treasuries' },
+  },
+  {
     // RECORDING WHO YOU LIVE WITH. Self-acting for the same reason a profile edit is: it is a note in
     // the person's own vault about their own life, and the Home's form asks for no signature either.
     //
@@ -942,10 +988,10 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     const tld = CHILD_AGENT_TLD[toolId];
     const noun = CHILD_AGENT_KINDS.find((k) => k.capability === toolId)?.noun ?? 'agent';
     const aNoun = `${/^[aeiou]/.test(noun) ? 'an' : 'a'} ${noun}`;
-    if (!tld) throw new Error(`${toolId} is not a child-agent capability`);
+    if (!tld) throw new NotPerformed(`${toolId} is not a child-agent capability`);
     const parent = String(args.parent ?? '').toLowerCase() as Address;
-    if (parent !== wire.delegator.toLowerCase()) throw new Error(`the ${noun} is chartered by the mandate's delegator (${wire.delegator}); the plan named ${parent || 'no parent'}`);
-    if (!person) throw new Error(`no connected user: ${aNoun} is custodied by the connected user, and there is none on this run`);
+    if (parent !== wire.delegator.toLowerCase()) throw new NotPerformed(`the ${noun} is chartered by the mandate's delegator (${wire.delegator}); the plan named ${parent || 'no parent'}`);
+    if (!person) throw new NotPerformed(`no connected user: ${aNoun} is custodied by the connected user, and there is none on this run`);
 
     const data = dataFor(ctx.supplied, stepRef);
     // Spoken or typed, a name is what the person SAID: "ABC Organization" becomes `abc.org`, "Riverside
@@ -964,7 +1010,7 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
       ask(fields, label ? `Which credential will custody the ${noun}?` : `What should the ${noun} be called?`);
     }
     const name = `${label}.${tld}`;
-    if (!(await genesis.isCustodianOf(person, credential!))) throw new Error(`the supplied credential does not custody the connected user's agent ${person} — custody is always the connected user`);
+    if (!(await genesis.isCustodianOf(person, credential!))) throw new NotPerformed(`the supplied credential does not custody the connected user's agent ${person} — custody is always the connected user`);
 
     // Deterministic from the intent: the same ask derives the same child, so a resume rebuilds what was
     // signed, and a second identical ask finds the team already there instead of chartering a twin.
@@ -975,7 +1021,7 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     // is the same on every run of this ask.
     const enforcers = harnessEnforcers(env);
     const ts = wire.caveats.find((c) => c.enforcer.toLowerCase() === enforcers.timestamp.toLowerCase());
-    if (!ts) throw new Error('the mandate carries no timestamp caveat');
+    if (!ts) throw new NotPerformed('the mandate carries no timestamp caveat');
     const validUntil = Number(decodeTimestampTerms(ts.terms as Hex).validAfter) + 365 * 24 * 3600;
 
     const g = await genesis.build({ credential: credential!, salt, label, tld, parent, stewardship: { salt: stewardshipSalt, validUntil } });
@@ -1008,14 +1054,14 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     // (credential + salt), callData (name, type, stewardship) — and the hash the EntryPoint computes over
     // the supplied op must be the digest the credential signed.
     const op = (signed.payload as { userOp?: GenesisUserOpJson } | undefined)?.userOp;
-    if (!op) throw new Error('the signature answer carries no userOp payload');
+    if (!op) throw new NotPerformed('the signature answer carries no userOp payload');
     const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
     if (!same(op.sender, g.child) || !same(op.initCode, g.userOp.initCode) || !same(op.callData, g.userOp.callData)) {
-      throw new Error(`the signed genesis is not the one this ask derives (sender/initCode/callData differ) — refusing to submit`);
+      throw new NotPerformed(`the signed genesis is not the one this ask derives (sender/initCode/callData differ) — refusing to submit`);
     }
     const hash = await genesis.userOpHash(op);
-    if (!same(hash, signed.digest)) throw new Error(`the signed digest ${signed.digest} is not the hash of the supplied userOp (${hash})`);
-    if (signed.signer.toLowerCase() !== signerOf(credential!).toLowerCase()) throw new Error(`the signature is not from the credential that will custody the ${noun}`);
+    if (!same(hash, signed.digest)) throw new NotPerformed(`the signed digest ${signed.digest} is not the hash of the supplied userOp (${hash})`);
+    if (signed.signer.toLowerCase() !== signerOf(credential!).toLowerCase()) throw new NotPerformed(`the signature is not from the credential that will custody the ${noun}`);
     const { txHash } = await genesis.submit({ ...op, signature: signed.signature as Hex });
     // THE PLANES, in the same act. The signature just submitted approved their digests; storing the wires
     // is what turns "a team exists" into "a team with a roster, discussions and mail". REPORTED, never
@@ -1027,20 +1073,35 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
 }
 
 /**
- * A CHAIN PROOF, REMEMBERED BRIEFLY. Every act re-proved the same presented wire on chain — "not revoked" and its
- * signature — two RPC round trips before each save an app makes (the reader's highlights paid them on every mark). A
- * POSITIVE answer is remembered in this isolate for CHAIN_PROOF_MS — the InteractionsDO's own wire memo is the same 20 s —
- * which bounds how long a revocation can go unnoticed; a revoked wire or a failed signature is never remembered.
+ * THE ACT READS (aims-w2 H2; spec 450 §4.1 "an act re-reads: policy 0"). The 20 s positive-verdict memo that stood
+ * here (CHAIN_PROOF_MS) let a revoked wire act for up to 20 s; it is gone. Every mandate check reads through the
+ * estate's observation cache's `act` entry point — fresh, never stored — and returns the observation it rested on.
+ * `deps.authorityReads` is the injection seam (tests drive the REAL cache over a stand-in chain client).
  */
-const CHAIN_PROOF_MS = 20_000;
-const chainProofs = new Map<string, number>();
-export function chainProofRemembered(key: string): boolean {
-  const until = chainProofs.get(key);
-  return until !== undefined && until > Date.now();
+export function actReads(deps: Pick<HarnessDeps, 'authorityReads'>, env: HarnessEnv): ActAuthorityReads {
+  // Not wired ⇒ every check refuses as unconfirmed (never a second, ad-hoc read path).
+  return deps.authorityReads ?? failClosedActReads('authority-reads-not-wired', Number(env.CHAIN_ID) || 0);
 }
-export function rememberChainProof(key: string): void {
-  chainProofs.set(key, Date.now() + CHAIN_PROOF_MS);
-  if (chainProofs.size > 2000) for (const [k, v] of chainProofs) if (v <= Date.now()) chainProofs.delete(k);
+
+/**
+ * The mandate verifier's chain checks (aims-w2 H2): revocation and the delegator's signature, FRESH on every step, each
+ * with its observation (Ring 0 refuses a favourable answer without a confirmed one; the receipt carries them). An
+ * approval made a moment ago may not have reached the node this read lands on (chain-settle.ts): for the approved-hash
+ * sentinel only, the SAME act read is repeated, bounded — never a different mechanism.
+ */
+export function mandateActChecksFor(deps: Pick<HarnessDeps, 'authorityReads'>, env: HarnessEnv) {
+  const chainId = Number(env.CHAIN_ID);
+  const dm = env.DELEGATION_MANAGER as Address;
+  const observed = observedDelegationChecks<Delegation>(actReads(deps, env), (d) => hashDelegation(d, chainId, dm));
+  return {
+    delegationDigest: observed.delegationDigest,
+    isRevoked: observed.isRevoked,
+    verifySignature: async (input: { signer: Address; digest: Hex; signature: Hex }) => {
+      let last: Awaited<ReturnType<typeof observed.verifySignature>> | undefined;
+      await verifyAllowingSettle(async () => { last = await observed.verifySignature(input); return last.answer; }, input.signature);
+      return last ?? observed.verifySignature(input);
+    },
+  };
 }
 
 /** How long "this person keeps no standing instructions" is remembered (their own write clears it at once). */
@@ -1084,6 +1145,13 @@ const REDEEM_ABI = [{
 /** What the Worker must supply: chain reads and the service SA's signing + submission. Injected so the
  *  module is testable without a Worker. */
 export interface HarnessDeps {
+  /** aims-w2 H2 — the estate's ACT reads (chain-state observation cache, `cache.act`). Production: `harnessDeps`
+   *  binds the estate's; absent ⇒ built from env, or fail-closed reads when the env names no chain. */
+  authorityReads?: ActAuthorityReads;
+  /** aims-w2 H12 (spec 448 §0, N-1) — SOURCED facts about a run's principal (`harness.chainPrincipalFacts` over this
+   *  deployment's chain reads: type record, code, every charter edge, typed names, custody, declared policy). The loop
+   *  counts a principal's own voice only when these say she is a Person; absent ⇒ her own voice never counts. */
+  principalFacts?: PrincipalFactsPort;
   /** Spec 426 §5 — THE SESSION SEAM for executor-invoke: an id_token for the run's principal, scoped to the
    *  executor's client (prod: the principal's own credential; demo: demo-signin `{ as }`). null ⇒ the invoke
    *  step refuses. Absent ⇒ invoke capabilities refuse (the estate wires this where demo-signin lives). */
@@ -1092,6 +1160,8 @@ export interface HarnessDeps {
    *  for the coordination acts. The DO derives standing and validates the command; this only carries it. */
   interactionsOp?: (principal: Address, op: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   readContract: (args: { address: Address; abi: readonly unknown[]; functionName: string; args: readonly unknown[] }) => Promise<unknown>;
+  /** The account's code — the class of an address (contract / designator / none) is asked before any signature read (aims-w2 H4). */
+  getCode: (args: { address: Address }) => Promise<Hex | undefined>;
   /** Spec 427 — an organization's own object, asked IN-WORKER what it records of `member` (`person.roles.list`: a
    *  person's agent reading its own person's memberships). null ⇒ that organization could not be asked. */
   memberRoleAt?: (org: string, member: string) => Promise<OrgMembershipAnswer | null>;
@@ -1403,18 +1473,19 @@ export function readSubjectReply(envelope: (AskReplyEnvelopeV1 & { subjectAnswer
 export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, presentedList: MandatePresentation[], intent: { goal: string; context?: Record<string, unknown> }, addressee: string, opts: { /** Spec 374 W2 — steps already parked at their subject: this turn CONTINUES that run, which is not a second ask. */ routedAt?: Record<string, { runRef: string }> } = {}): ReturnType<typeof reconcileByTool> {
   const enforcers = harnessEnforcers(env);
   const ledger = (subjectOf: (req: ReconcileRequest) => string | Promise<string>, kind: 'send' | 'write') => async (req: ReconcileRequest): Promise<ReconcileAnswer> => {
-    if (!deps.lookupOperation) return { status: 'absent' };
+    // A reader that cannot read says so (`unbound`), never `absent` (spec 448 rule 4): `absent` is evidence a retry may act on.
+    if (!deps.lookupOperation) return { status: 'unbound' };
     const subject = (await subjectOf(req)).toLowerCase();
-    if (!/^0x[0-9a-f]{40}$/.test(subject)) return { status: 'absent' };
+    if (!/^0x[0-9a-f]{40}$/.test(subject)) return { status: 'unbound' };
     const found = await deps.lookupOperation(subject, req.operationId); // throws ⇒ indeterminate (reconcileByTool)
     if (!found || found.kind !== kind) return { status: 'absent' };
     return { status: 'found', output: kind === 'send' ? { sent: true, messageId: found.ref, reconciled: true } : { kept: true, record: found.ref, reconciled: true }, observation: { outcome: 'confirmed', providerRef: found.ref, observedAt: found.at, evidence: [{ kind: 'read-back', ref: `the ${kind === 'send' ? "sender's" : "subject's"} object recorded this operation at ${found.at}` }] } };
   };
   const self = (): string => addressee;
   const payment = async (req: ReconcileRequest): Promise<ReconcileAnswer> => {
-    if (!enforcers.payment) return { status: 'absent' };
+    if (!enforcers.payment) return { status: 'unbound' };
     const wire = (presentedList.length > 1 ? selectByPayee({ capability: { id: 'treasury.payment.execute' }, args: req.args }, presentedList, enforcers.payment) : presentedList[0])?.wire as Delegation | undefined;
-    if (!wire) return { status: 'absent' };
+    if (!wire) return { status: 'unbound' };
     const digest = intentDigest(intent);
     const nonce = keccak256(toBytes(`${digest}:${req.step.idempotencyKey ?? req.stepRef}`));
     const dHash = hashDelegation(wire, Number(env.CHAIN_ID), env.DELEGATION_MANAGER as Address);
@@ -1424,7 +1495,8 @@ export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, present
   };
   const routed = async (req: ReconcileRequest): Promise<ReconcileAnswer> => {
     const subject = routedSubjectFor(req.tool as { subject?: string }, req.args, addressee as Address);
-    if (!subject || !deps.readSubjectRun) return { status: 'absent' };
+    // Not a routed step (or nothing to read it with): no reader is bound for this tool — `unbound`, never `absent`.
+    if (!subject || !deps.readSubjectRun) return { status: 'unbound' };
     if (opts.routedAt?.[req.stepRef]) return { status: 'absent' }; // a continuation of the receiver's parked run — one ask, resumed
     const run = await deps.readSubjectRun(subject, receiverRunRefFor(req.runRef, req.stepRef)); // throws ⇒ indeterminate
     if (run.state === 'running') return { status: 'indeterminate', reason: `${subject} is still running this step (${receiverRunRefFor(req.runRef, req.stepRef)}); asking again would be a second act` };
@@ -1452,19 +1524,18 @@ export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, present
  * delegator's signature through the UniversalSignatureValidator (ERC-1271 / 6492) — the same reads the mandate verifier
  * below makes. No validator configured ⇒ no signature verifies ⇒ every grant is refused (fail closed).
  */
-/** ERC-1271 `isValidSignature(bytes32,bytes)` — asked with the 0x03 sentinel: did the account APPROVE this digest? */
-const ERC1271_IS_VALID_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 
-function libraryGrantChecks(env: HarnessEnv, deps: Pick<HarnessDeps, 'readContract'>): LibraryGrantChecks {
+function libraryGrantChecks(env: HarnessEnv, deps: Pick<HarnessDeps, 'authorityReads'>): LibraryGrantChecks {
   const chainId = Number(env.CHAIN_ID);
   const dm = env.DELEGATION_MANAGER as Address;
-  const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
+  // aims-w2 H2 — a grant read under a delegation is judged on the act reads (fresh), with their observations.
+  const checks = observedDelegationChecks<Delegation>(actReads(deps, env), (d) => hashDelegation(d, chainId, dm));
   return {
     enforcers: enforcersFromEnv(env as Record<string, string | undefined>),
     vaultServer: vaultServerId(env),
-    delegationDigest: (d) => hashDelegation(d, chainId, dm),
-    isRevoked: async (d) => (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, chainId, dm)] })) as boolean,
-    verifySignature: async ({ signer, digest, signature }) => !!validator && (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] })) === true,
+    delegationDigest: checks.delegationDigest,
+    isRevoked: checks.isRevoked,
+    verifySignature: checks.verifySignature,
   };
 }
 
@@ -1478,149 +1549,400 @@ export function harnessEnforcers(env: HarnessEnv): EnforcerAddresses {
 /** A steward's approval of ONE step, signed over the canonical approval digest. */
 export interface SuppliedApprovalV1 {
   approver: Address;
-  /** keccak256(JCS({ runRef?, stepRef, mandateRef, intentDigest, capability, action, resource })) — the
-   *  step's authority evidence, so an approval cannot be reused for a different step. */
+  /** keccak256(JCS({ runRef?, stepRef, mandateRef, intentDigest, capability, action, resource, planDigest })) — the
+   *  step's authority evidence and the plan it was checked under, so an approval cannot be reused for a different step
+   *  or a different plan (spec 448 rule 6: the approver signs `ApprovalRequest.planDigest`). */
   digest: Hex;
   signature: Hex;
 }
 
-export function approvalDigestFor(input: { stepRef: string; mandateRef: string; intentDigest: string; capability: string; action: string; resource?: string }): Hex {
+/** THE OLDER APPROVAL DIGEST (`approvalDigestFor`) IS ACCEPTED UNTIL THIS INSTANT, and never after (aims-w2 review F1):
+ *  2026-12-17T00:00:00Z — two weeks past this branch, which covers a deploy that slips a week plus the longest a parked run
+ *  lives (24 h). New prompts never ask for it; only a run parked by the runtime before this change, or a script still
+ *  pre-supplying it, can present one. Never for a run-anchored (self-acting) step, whatever the date. */
+/** The words a person is told when her Home session leaf has lapsed (see `SessionLeafLapsedError`). */
+export const SESSION_LEAF_LAPSED_WORDS = 'Your Home session needs renewing — open your Home, then ask again. Until then your agent cannot read your records, so it will not answer as if it could.';
+/** Is this unreadable-record reason a lapsed Home session leaf (`session_leaf_required`)? */
+export const isSessionLeafLapse = (why: string): boolean => /\bsession_leaf_required\b/.test(why);
+/** Thrown before planning when her playbook is unreadable because her session leaf lapsed: a refusal with a reason. */
+export class SessionLeafLapsedError extends Error {
+  readonly code = 'session_leaf_required' as const;
+  constructor(readonly detail: string) { super(SESSION_LEAF_LAPSED_WORDS); this.name = 'SessionLeafLapsedError'; }
+}
+
+export const LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS = Date.UTC(2026, 11, 17);
+
+export function approvalDigestFor(input: { stepRef: string; mandateRef: string; intentDigest: string; capability: string; action: string; resource?: string; planDigest: string }): Hex {
   // Addresses are normalised: the planner returns whatever case the model chose, the approver signs
   // whatever case its tooling produced, and a digest that differs by case is a refusal nobody intended.
   const norm = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v) ? v.toLowerCase() : v ?? null);
-  const canonical = JSON.stringify({ action: input.action, capability: input.capability, intentDigest: input.intentDigest.toLowerCase(), mandateRef: input.mandateRef.toLowerCase(), resource: norm(input.resource), stepRef: input.stepRef });
+  const canonical = JSON.stringify({ action: input.action, capability: input.capability, intentDigest: input.intentDigest.toLowerCase(), mandateRef: input.mandateRef.toLowerCase(), planDigest: input.planDigest.toLowerCase(), resource: norm(input.resource), stepRef: input.stepRef });
   return keccak256(toBytes(canonical));
 }
 
+/** What an approval record carries for the verifier to judge (spec 448 rule 6). Opaque to the loop. */
+export type HarnessApprovalEvidenceV1 =
+  | { kind: 'signature'; digest: Hex; signature: Hex }
+  /** Spec 397 §11 × 448 rule 6 — her PERSON's signed standing approval of a treasury wire (never the wire itself). */
+  | { kind: 'standing-approval'; record: StandingApprovalV1 };
+
+interface ApprovalInputs {
+  deps: HarnessDeps; env: HarnessEnv; approvals: SuppliedApprovalV1[]; supplied?: SuppliedInputV1[]; person?: Address;
+  presentedAll?: MandatePresentation[];
+  holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>;
+  declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>;
+  /** The agent being asked — the authority party of a step that declares neither authority nor resource. */
+  addressee?: string;
+  /** Spec 397 §11 — standing approvals presented with this turn (act-as-me), and her kept ones (her vault), by wire. */
+  standingApprovals?: unknown[];
+  readStandingApproval?: (approver: string, wireRef: string) => Promise<unknown>;
+  /** Keep a standing approval she signed in this conversation, in her own vault (the runtime never produces one). */
+  keepStandingApproval?: (record: StandingApprovalV1) => Promise<void>;
+  now?: () => number;
+}
+type Qualification = 'self' | 'role' | 'named' | null;
+/** The roles a qualification is evidence of, as the loop's `judgeApprovals` counts them: a steward (of the party, or the
+ *  party itself) holds `steward`; an approver the obligation names holds `named`. */
+const rolesOf = (how: Qualification): string[] => (how === 'role' || how === 'self' ? ['steward'] : how === 'named' ? ['named'] : []);
+
+/** Everything the port and the verifier judge an approval of THIS step by — computed the same way for both. */
+async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise<{ refused: string } | {
+  validator: Address; want: Hex; wants: string[]; party: string; selfParty: boolean; secondSteward: boolean;
+  parentRef: string | null; standingByHer: boolean; standingDelegator: string; resource: string;
+  qualifiesFor: (allowed: string[]) => (approver: string) => Promise<Qualification>;
+  payTerms: { payee: string; asset: string; maxAmount: string } | null;
+}> {
+  const validator = x.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
+  if (!validator) return { refused: 'approvals cannot be judged: no signature validator is configured' };
+  // A STEP HANDED OVER IN THE MEMBER FORM (audit M-2): her approval was given for THIS step OF THE PARENT'S PLAN — its
+  // digest names the parent plan and the step as it stands there. The verifier proved the membership (`evidence.member`,
+  // the plan recomputed, the step equal to the member as written); the approval is judged by that same binding, so it
+  // covers this step of that approved plan and nothing else, and a step not in that plan never gets here.
+  const member = (req.evidence as { member?: { planDigest?: string; index?: number } }).member;
+  const memberPlan = member && typeof member.planDigest === 'string' && Number.isSafeInteger(member.index)
+    ? (x.presentedAll ?? []).find((p) => p.planMember?.planDigest === member.planDigest)?.planMember : undefined;
+  const memberStep = memberPlan ? memberPlan.steps[member!.index!] : undefined;
+  const approvalStepRef = memberPlan && memberStep ? (memberStep.id ?? `s${member!.index}`) : req.stepRef;
+  const approvalPlanDigest = memberPlan && memberStep ? member!.planDigest! : req.planDigest;
+  const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: approvalStepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, planDigest: approvalPlanDigest, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
+  const leaf = (x.presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string; delegator?: string } | undefined;
+  const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
+  const want = digestFor(req.evidence.mandateRef);
+  // THE OLDER DIGEST'S WINDOW (aims-w2 review F1). `approvalDigestFor` binds no run, no arguments and no approver, so a
+  // signature over it is accepted only (a) before `LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS`, and (b) for a step that runs
+  // under a MANDATE — never for a SELF-ACTING step (run-anchored, `mandateRef: 'self'`, no mandate to spend), where nothing
+  // in that digest would stop a signature collected for one run being replayed into another with the same intent and plan.
+  const runAnchored = !member && !(typeof (req.evidence as { countedUnder?: unknown }).countedUnder === 'string' && (req.evidence as { countedUnder?: string }).countedUnder);
+  const selfActing = runAnchored && String(req.evidence.mandateRef ?? 'self').toLowerCase() === 'self';
+  const legacyOpen = !selfActing && (x.now?.() ?? Date.now()) < LEGACY_APPROVAL_DIGEST_ACCEPTED_UNTIL_MS;
+  const wants = legacyOpen ? [want, ...(parentRef ? [digestFor(parentRef)] : [])].map((w) => w.toLowerCase()) : [];
+  // Spec 397 `act-as-me` — SHE DECIDED ONCE. When the step's mandate is a CHILD derived from a STANDING wire (no
+  // intent binding) that the run's principal — or the treasury the step spends from — signed, the person's own
+  // standing decision IS the second party for this step: the cap, the payee, the asset and the capability were
+  // hers to set, and the verifier held the child to that wire (`verifyAuthorityChain` judges THIS step against every
+  // link's caveats, refuses a child wider than its parent, and requires the chain's root to be the party whose
+  // authority the step needs). What is checked here is what the verifier does not ask: that the leaf's IMMEDIATE
+  // parent is a STANDING wire and is hers — the run's principal's, or that of the party the step spends from.
+  const parentWire = parentRef ? (x.presentedAll ?? []).find((p) => p.ref.toLowerCase() === parentRef.toLowerCase())?.wire as { delegator?: string; caveats?: Array<{ enforcer: string; terms: string; args?: string }> } | undefined : undefined;
+  const standingOwners = new Set([x.person, req.step.capability.authority, req.step.capability.resource].filter((v): v is string => typeof v === 'string').map((v) => v.toLowerCase()));
+  const standingDelegator = typeof parentWire?.delegator === 'string' ? parentWire.delegator.toLowerCase() : '';
+  const standingByHer = !!parentWire && !!standingDelegator && standingOwners.has(standingDelegator)
+    && (() => { try { return isStandingWire(parentWire, harnessEnforcers(x.env).digestBinding); } catch { return false; } })();
+  // WHO MAY APPROVE (audit H-9, spec 448 §0). The obligation names agents, or a ROLE over the step's authority party.
+  // A role is evaluated on chain-confirmed evidence. With NO declared policy, a verified steward of the party
+  // discharges it — the steward who asked included (a one-steward organization completes its own acts). Where the
+  // party DECLARED a second-steward policy, the approver must be a steward other than the requester (the asker, or
+  // the delegator of the mandate under judgement). A key holding no role, an unknown role, an unreadable policy, or a
+  // deployment with no signature validator discharges nothing.
+  // The party is chosen by the rule `authorityPartyFor` uses for the mandate's root: the step's declared authority, else its
+  // resource, else the agent being asked. A self-authorized high-risk act on the agent's own account (add a passkey) now
+  // climbs this ladder too (orchestration, spec 448 rule 6), and its party is that agent — not nobody.
+  const party = String(req.step.capability.authority ?? req.step.capability.resource ?? x.addressee ?? '').toLowerCase();
+  const requesters = new Set([x.person, leaf?.delegator].filter((v): v is string => typeof v === 'string' && v.length > 0).map((v) => v.toLowerCase()));
+  const selfParty = !!x.person && party === x.person.toLowerCase();
+  let policy: { secondSteward: boolean } | null = null;
+  if (x.declaredPolicy && /^0x[0-9a-f]{40}$/.test(party) && !selfParty) {
+    try { policy = await x.declaredPolicy(party); } catch (e) { return { refused: `the approval policy of ${party} could not be read (${(e as Error).message}) — not discharged` }; }
+  }
+  const secondSteward = policy?.secondSteward === true;
+  const qualifiesFor = (allowed: string[]) => async (approver: string): Promise<Qualification> => {
+    const a = approver.toLowerCase();
+    if (allowed.length) return allowed.includes(a) ? 'named' : null;
+    if (!/^0x[0-9a-f]{40}$/.test(party)) return null;
+    if (a === party) return secondSteward ? null : 'self';
+    if (secondSteward && requesters.has(a)) return null;
+    return x.holdsRole && (await x.holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
+  };
+  // The payment bounds the standing wire commits to (its PaymentEnforcer caveat), for a standing approval to be held to.
+  const paymentEnforcer = (() => { try { return String(harnessEnforcers(x.env).payment ?? '').toLowerCase(); } catch { return ''; } })();
+  const payTerms = (() => {
+    const c = parentWire?.caveats?.find((cv) => paymentEnforcer && cv.enforcer.toLowerCase() === paymentEnforcer);
+    if (!c) return null;
+    try { const t = decodePaymentTerms(c.terms as Hex); return { payee: t.payee.toLowerCase(), asset: t.asset.toLowerCase(), maxAmount: t.maxAmountPerCharge.toString() }; } catch { return null; }
+  })();
+  return { validator, want, wants, party, selfParty, secondSteward, parentRef, standingByHer, standingDelegator, resource: String(req.step.capability.resource ?? '').toLowerCase(), qualifiesFor, payTerms };
+}
+
 /**
- * The approval port. An approval is a signature over THIS step's authority evidence, verified ERC-1271
- * against the approver, from a party the obligation names — all three, or it is not an approval.
+ * THE DEMO STEWARD TO ASK (aims-w2 H12 × owner rule 2026-12-02), or null. Only when: this runtime's own estate stage is
+ * `development` (`ESTATE_STAGE`, review F5) and the deployment declares a steward (`DEMO_APPROVAL_STEWARD`); the step's party is the person herself and the obligation names
+ * no approver; her OWN voice cannot count because her custody holds no passkey (read from the same sourced facts the
+ * loop judges her by); the steward is another account; and the steward holds the steward role over her on evidence the
+ * chain confirms (`holdsRole`). Any read that fails ⇒ null (she is asked, as before). Nothing here discharges anything:
+ * the steward's signature is judged by the port and the loop like every steward's.
+ */
+async function demoStewardFor(x: ApprovalInputs, st: { selfParty: boolean; party: string }, allowed: string[]): Promise<string | null> {
+  // F5 — the runtime's OWN declared stage decides, beside `check:estate-shape`: a steward var set by hand on a runtime
+  // that does not say `development` does nothing.
+  if (x.env.ESTATE_STAGE !== 'development') return null;
+  const steward = String(x.env.DEMO_APPROVAL_STEWARD ?? '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(steward) || !st.selfParty || allowed.length || steward === st.party || !x.holdsRole || !x.deps.principalFacts) return null;
+  const facts = await x.deps.principalFacts.factsOf(st.party).catch(() => null);
+  if (!facts || !(facts.custody.passkeyCount < 1)) return null;
+  return (await x.holdsRole('steward', steward, st.party).catch(() => false)) ? steward : null;
+}
+
+/**
+ * IS THIS STANDING APPROVAL HER SECOND VOICE FOR THIS STEP? (spec 397 §11 × spec 448 rule 6, audit M-1). A standing wire
+ * is signed by the chain's ROOT (her treasury for a payment, herself for her own act), and a root is never its own second
+ * party — so the wire itself never discharges. What does is her PERSON's signed record, bound to that wire: it names the
+ * wire's digest (which commits the payee, asset and cap), restates the bounds (they must equal the wire's), carries the
+ * wire's expiry, and is signed by a steward of the step's party who is NOT that party. Refused: another wire, other
+ * bounds, expired, the wire revoked, a signer with no role, the treasury itself. Returns why not, or the qualification.
+ */
+async function judgeStandingApproval(
+  x: ApprovalInputs, st: Exclude<Awaited<ReturnType<typeof approvalSetting>>, { refused: string }>, req: ApprovalRequest,
+  allowed: string[], rec: StandingApprovalV1, isValidSig: (v: Address, a: string, d: Hex, s: Hex) => Promise<boolean>,
+): Promise<{ how: Qualification } | { why: string }> {
+  if (!st.standingByHer || !st.parentRef) return { why: 'this step does not run under a standing wire' };
+  if (rec.wireRef.toLowerCase() !== st.parentRef.toLowerCase()) return { why: 'the standing approval names another wire' };
+  if (rec.capability !== req.step.capability.id) return { why: 'the standing approval is for another act' };
+  if (st.payTerms && (String(rec.payee ?? '').toLowerCase() !== st.payTerms.payee || String(rec.asset ?? '').toLowerCase() !== st.payTerms.asset || String(rec.maxAmount ?? '') !== st.payTerms.maxAmount)) return { why: 'the standing approval names other payment bounds than the wire' };
+  const nowS = Math.floor((x.now?.() ?? Date.now()) / 1000);
+  if (!(rec.validUntil > nowS)) return { why: 'the standing approval has expired' };
+  if (rec.chainId !== Number(x.env.CHAIN_ID)) return { why: 'the standing approval names another chain' };
+  const approver = rec.approver.toLowerCase();
+  // aims-w2 H12 (spec 448 §0, N-1): the wire's OWN root signing its standing approval is no longer refused here. Whether
+  // a first party's voice counts is the loop's judgement (`judgeApprovals`): only the Person-class principal's own voice,
+  // on sourced facts, with no declared second-party policy, ever does. A treasury root's never does.
+  const how = await st.qualifiesFor(allowed)(approver);
+  if (!how) return { why: 'the standing approval\'s signer holds no role that discharges this obligation' };
+  // Revocation is an ACT read (H2): fresh, with its observation; an unconfirmed answer is not "not revoked".
+  const rv = await actReads(x.deps, x.env).isDelegationRevoked(st.standingDelegator as Address, st.parentRef as Hex).catch(() => null);
+  const revoked = rv && isConfirmedEvidence(rv.observation) ? rv.revoked : null;
+  if (revoked !== false) return { why: revoked === true ? 'the standing wire was revoked — its approval with it' : 'the standing wire\'s revocation could not be read' };
+  const { signature, ...body } = rec;
+  if (!(await isValidSig(st.validator, approver, standingApprovalDigest(body), signature as Hex))) return { why: 'the standing approval\'s signature does not verify against its signer' };
+  return { how };
+}
+
+/**
+ * The approval port and its verifier (spec 448 rule 6, audit H-9). An approval is a signature over THIS step's
+ * authority evidence and THIS plan's digest, verified ERC-1271 against the approver, from a party the obligation
+ * names — all three, or it is not an approval.
  *
- * Approvals reach it two ways, and they are the same signature either way: pre-supplied with the ask
+ * Approvals reach the port two ways, and they are the same signature either way: pre-supplied with the ask
  * (`approvals`, how a script drives it), or SIGNED IN THE CONVERSATION — when nothing is supplied yet, the
  * port asks (spec 350 §3.5) rather than refusing an obligation nobody was given the chance to discharge.
  *
- * The asking is not a softening of the ladder. The digest is the same, the ERC-1271 check is the same, and
- * a signature over anything else discharges nothing. What changes is only that a person present at the run
- * can answer it, which is what "a second party approves" means when the second party is standing there.
+ * The port COLLECTS: it returns `ApprovalRecordV1`s. It does not decide. The loop hands every record to the verifier
+ * below with the binding the loop computed (run, step, tool, arguments, plan, obligation, approver); the verifier
+ * re-reads the evidence itself — the digest recomputed from the loop's own request, the signature checked on chain,
+ * the role read from the chain-confirmed stewardship — and only what it confirms is counted, by `judgeApprovals`,
+ * against the obligation's agents, role and threshold.
  */
-export function suppliedApprovalsPort(
+export function harnessApprovals(
   deps: HarnessDeps, env: HarnessEnv, approvals: SuppliedApprovalV1[], supplied?: SuppliedInputV1[],
   /** Who is present. An obligation that names no particular approver still has to name SOMEBODY in the
-   *  question, or the surface signs as nobody: the prompt went out with an empty `signer`, the answer came
-   *  back attributed to '', and the ERC-1271 check refused an approval the person had just given. */
+   *  question, or the surface signs as nobody. */
   person?: Address,
-  /** Spec 376 — the keyring, so a CHILD mandate's approval can be judged over its PARENT's reference: the
-   *  second party approved the person's mandate for this step; a child derived from it inherits that. */
+  /** Spec 376 — the keyring, so a CHILD mandate's approval can be judged over its PARENT's reference. */
   presentedAll?: MandatePresentation[],
   /** Does `approver` hold `role` over `party`, on evidence the chain confirms? The only role a policy here names is
    *  `steward` (`stewardshipOver`). Absent ⇒ no role-named obligation can be discharged (audit H-9). */
   holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>,
-  /** The approval policy the authority party DECLARED (spec 448 §0). `null` or unbound ⇒ no declared policy: a verified
-   *  steward of the party discharges, the requester included. `{ secondSteward: true }` ⇒ a steward other than the
-   *  requester. A read that throws refuses — an unreadable policy is not "no policy". */
+  /** The approval policy the authority party DECLARED (spec 448 §0). `null` or unbound ⇒ no declared policy. */
   declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>,
-): ApprovalPort {
-  const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
-  return {
+  /** The agent being asked: the authority party of a step that names neither authority nor resource. */
+  addressee?: string,
+  /** Spec 397 §11 — standing approvals (presented, kept) and the clock. */
+  standing?: Pick<ApprovalInputs, 'standingApprovals' | 'readStandingApproval' | 'keepStandingApproval' | 'now'>,
+): { port: ApprovalPort; verifier: ApprovalVerifier } {
+  const x: ApprovalInputs = { deps, env, approvals, ...(supplied ? { supplied } : {}), ...(person ? { person } : {}), ...(presentedAll ? { presentedAll } : {}), ...(holdsRole ? { holdsRole } : {}), ...(declaredPolicy ? { declaredPolicy } : {}), ...(addressee ? { addressee } : {}), ...(standing ?? {}) };
+  // The loop's own requests, by step: the verifier judges a record against what the LOOP asked, never the port's word.
+  const asked = new Map<string, ApprovalRequest>();
+  const key = (runRef: string, stepRef: string) => `${runRef}\u0000${stepRef}`;
+  // An approval's signature is an ACT-time read (aims-w2 H2/H4): the estate's observation cache, fresh, through the
+  // validator that understands every account class; a favourable answer counts only with a confirmed observation.
+  const isValidSig = async (_validator: Address, approver: string, digest: Hex, signature: Hex) => {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(approver)) return false;
+    const r = await actReads(deps, env).verifySignature({ signer: approver as Address, digest, signature }).catch(() => null);
+    return !!r && r.valid === true && isConfirmedEvidence(r.observation);
+  };
+  /** Spec 448 §0 — the digest the loop will bind this obligation's approval by `approver` to (`approvalDigest` of
+   *  `bindingWithAnchor`: run or mandate, step, tool, ARGUMENTS, plan, obligation, approver). A signature over it is a
+   *  `step-signature` voice; the older `approvalDigestFor` binds no arguments and no approver, so it never is. */
+  const ring0DigestFor = async (req: ApprovalRequest, obligationKind: string, obligationIndex: number, approver: string): Promise<string | null> => {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(approver)) return null;
+    const b = await bindingWithAnchor({ step: req.step, planDigest: req.planDigest, evidence: req.evidence, obligationKind, obligationIndex, approver: approver.toLowerCase() } as never).catch(() => null);
+    return b && 'binding' in b ? (await approvalDigest(b.binding)).toLowerCase() : null;
+  };
+  const port: ApprovalPort = {
     async request(req) {
+      asked.set(key(req.runRef, req.stepRef), req);
+      // The loop binds a plan-bound step's approval to its MANDATE (`mandate:<ref>`, and a handed-over step to the parent
+      // plan's step): the verifier finds this request under that anchor too.
+      const anchored = await bindingWithAnchor({ step: req.step, planDigest: req.planDigest, evidence: req.evidence, obligationKind: '', obligationIndex: 0, approver: '' } as never).catch(() => null);
+      if (anchored && 'binding' in anchored) asked.set(key(anchored.binding.runRef, anchored.binding.stepRef), req);
       // Rule 6: an approval is evaluated or it is not an approval — nothing to evaluate discharges nothing.
       if (!req.obligations.length) return { status: 'refused', reason: 'no obligation was presented to judge — nothing is discharged' };
-      if (!validator) return { status: 'refused', reason: 'approvals cannot be judged: no signature validator is configured' };
-      const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: req.stepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
-      const leaf = (presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string } | undefined;
-      const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
-      const want = digestFor(req.evidence.mandateRef);
-      const wants = [want, ...(parentRef ? [digestFor(parentRef)] : [])].map((w) => w.toLowerCase());
+      const st = await approvalSetting(x, req);
+      if ('refused' in st) return { status: 'refused', reason: st.refused };
       // A signature answered into THIS step counts as an approval when it is over the approval digest.
       const answered = (supplied ?? [])
-        .filter((s) => s.stepRef === req.stepRef && s.signature && wants.includes(s.signature.digest.toLowerCase()))
-        .map((s) => ({ approver: s.signature!.signer as Address, digest: s.signature!.digest as Hex, signature: s.signature!.signature as Hex }));
+        .filter((sp) => sp.stepRef === req.stepRef && sp.signature && /^0x[0-9a-fA-F]{64}$/.test(String(sp.signature.digest)))
+        .map((sp) => ({ approver: sp.signature!.signer as Address, digest: sp.signature!.digest as Hex, signature: sp.signature!.signature as Hex }));
       const pool = [...approvals, ...answered];
-      const records: string[] = [];
-      // Spec 397 `act-as-me` — SHE DECIDED ONCE. When the step's mandate is a CHILD derived from a STANDING wire (no
-      // intent binding) that the run's principal — or the treasury the step spends from — signed, the person's own
-      // standing decision IS the second party for this step: the cap, the payee, the asset and the capability were
-      // hers to set, and the verifier held the child to that wire. That is a fact since spec 445 §3.1 and was an
-      // assumption before it (audit H-7): `verifyAuthorityChain` judges THIS step against every link's caveats, the
-      // standing wire's included, refuses a child wider than its parent (`chain-not-attenuated`), and requires the
-      // chain's root to be the party whose authority the step needs (`chain-root-not-principal`). This port is
-      // reached only after that verdict — the loop calls `approvalPort.request` with the evidence of a `verify` that
-      // did not deny, and verifies again after the approval — so a wire that reaches here was accepted as a parent of
-      // the leaf for this step, never merely found alive. What is checked here is what the verifier does not ask:
-      // that the leaf's IMMEDIATE parent is a STANDING wire (no intent binding) and is hers — the run's principal's,
-      // or that of the party the step spends from. Recorded on the receipt by the wire's digest, so a reviewer can
-      // see which standing decision stood in. A wire whose delegator is someone else's discharges nothing — it is
-      // not her decision.
-      const parentWire = parentRef ? (presentedAll ?? []).find((p) => p.ref.toLowerCase() === parentRef.toLowerCase())?.wire as { delegator?: string; caveats?: Array<{ enforcer: string; terms: string; args?: string }> } | undefined : undefined;
-      const standingOwners = new Set([person, req.step.capability.authority, req.step.capability.resource].filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase()));
-      const standingDelegator = typeof parentWire?.delegator === 'string' ? parentWire.delegator.toLowerCase() : '';
-      const standingByHer = !!parentWire && !!standingDelegator && standingOwners.has(standingDelegator)
-        && (() => { try { return isStandingWire(parentWire, harnessEnforcers(env).digestBinding); } catch { return false; } })();
-      // WHO MAY APPROVE (audit H-9, spec 448 §0). The obligation names agents, or a ROLE over the step's authority party.
-      // A role is evaluated on chain-confirmed evidence. With NO declared policy, a verified steward of the party
-      // discharges it — the steward who asked included (a one-steward organization completes its own acts). Where the
-      // party DECLARED a second-steward policy, the approver must be a steward other than the requester (the asker, or
-      // the delegator of the mandate under judgement). A step whose authority party IS the signer (her own mail, the
-      // organization's own signature) is that party's approval. A key holding no role, an unknown role, an unreadable
-      // policy, or a deployment with no signature validator discharges nothing.
-      const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
-      const requesters = new Set([person, (leaf as { delegator?: string } | undefined)?.delegator].filter((x): x is string => typeof x === 'string' && x.length > 0).map((x) => x.toLowerCase()));
-      const selfParty = !!person && party === person.toLowerCase();
-      let policy: { secondSteward: boolean } | null = null;
-      if (declaredPolicy && /^0x[0-9a-f]{40}$/.test(party) && !selfParty) {
-        try { policy = await declaredPolicy(party); } catch (e) { return { status: 'refused', reason: `the approval policy of ${party} could not be read (${(e as Error).message}) — not discharged` }; }
-      }
-      const secondSteward = policy?.secondSteward === true;
-      const qualifiesFor = (allowed: string[]) => async (approver: string): Promise<'self' | 'role' | 'named' | null> => {
-        const a = approver.toLowerCase();
-        if (allowed.length) return allowed.includes(a) ? 'named' : null;
-        if (!/^0x[0-9a-f]{40}$/.test(party)) return null;
-        if (a === party) return secondSteward ? null : 'self';
-        if (secondSteward && requesters.has(a)) return null;
-        return holdsRole && (await holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
-      };
-      for (const ob of req.obligations) {
+      const records: ApprovalRecordV1[] = [];
+      for (const [obligationIndex, ob] of req.obligations.entries()) {
         const allowed = (ob.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
         const role = (ob.dischargeableBy as { role?: string }).role;
         if (!allowed.length && role !== 'steward') return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) names ${role ? `the role "${role}", which this agent cannot evaluate` : 'no approver and no role'} — not discharged` };
-        const qualifies = qualifiesFor(allowed);
-        // Spec 397 act-as-me: a standing wire stands in for its signer's approval — exactly when its signer would
-        // qualify to sign the approval itself.
-        const resource = String(req.step.capability.resource ?? '').toLowerCase();
-        if (ob.kind === 'second-party-approval' && standingByHer && parentRef && ((!secondSteward && !allowed.length && standingDelegator === resource) || (await qualifies(standingDelegator)))) { records.push(`approval:standing:${parentRef.toLowerCase()}`); continue; }
-        const candidates = pool.filter((a) => wants.includes(a.digest.toLowerCase()));
+        const qualifies = st.qualifiesFor(allowed);
+        // UNDER A STANDING WIRE (act-as-me): the second voice is her person's standing approval of that wire — presented
+        // with this turn, kept in her vault, or signed now. The wire's own signer is the root and never counts (M-1).
+        if (ob.kind === 'second-party-approval' && st.standingByHer && st.parentRef) {
+          const wireRef = st.parentRef.toLowerCase();
+          const voice = (person ?? '').toLowerCase();
+          const presentedRec = (x.standingApprovals ?? []).map(asStandingApproval).find((r) => r?.wireRef.toLowerCase() === wireRef) ?? null;
+          const keptRec = presentedRec ?? (voice && x.readStandingApproval ? asStandingApproval(await x.readStandingApproval(voice, wireRef).catch(() => null)) : null);
+          // Not yet given: the body she would sign, for this wire, from the wire's own bounds and expiry.
+          const parentLeaf = (presentedAll ?? []).find((p) => p.ref.toLowerCase() === wireRef)?.wire as { caveats?: Array<{ enforcer: string; terms: string }> } | undefined;
+          const expiry = (() => { try { const ts = parentLeaf?.caveats?.find((c) => c.enforcer.toLowerCase() === String(harnessEnforcers(env).timestamp).toLowerCase()); return ts ? Number(decodeTimestampTerms(ts.terms as Hex).validUntil) : 0; } catch { return 0; } })();
+          const chainId = Number(env.CHAIN_ID);
+          if (!Number.isSafeInteger(chainId) || chainId <= 0) return { status: 'refused', reason: `obligation ${ob.kind} not discharged: this deployment names no chain to bind a standing approval to` };
+          const body: StandingApprovalBodyV1 = { type: STANDING_APPROVAL_TYPE, chainId, wireRef, capability: req.step.capability.id, ...(st.payTerms ? { payee: st.payTerms.payee, asset: st.payTerms.asset, maxAmount: st.payTerms.maxAmount } : {}), validUntil: expiry, approver: voice };
+          const bodyDigest = standingApprovalDigest(body).toLowerCase();
+          const signedNow = (supplied ?? []).find((sp) => sp.stepRef === req.stepRef && sp.signature && sp.signature.digest.toLowerCase() === bodyDigest && sp.signature.signer.toLowerCase() === voice);
+          const rec: StandingApprovalV1 | null = keptRec ?? (signedNow ? { ...body, signature: signedNow.signature!.signature } : null);
+          if (rec) {
+            const judged = await judgeStandingApproval(x, st, req, allowed, rec, isValidSig);
+            if ('why' in judged) return { status: 'refused', reason: `obligation ${ob.kind} not discharged: ${judged.why}` };
+            if (!keptRec && x.keepStandingApproval) await x.keepStandingApproval(rec).catch((e) => console.warn('[standing-approval] not kept:', e instanceof Error ? e.message : String(e)));
+            records.push({ ref: `approval:standing-approval:${wireRef}:${rec.approver.toLowerCase()}`, approver: rec.approver.toLowerCase(), obligationIndex, evidence: { kind: 'standing-approval', record: rec } satisfies HarnessApprovalEvidenceV1 });
+            continue;
+          }
+          // A wire issued before standing approvals existed: she is asked ONCE, at her Home, to approve acts under it.
+          if (!voice || expiry <= 0) return { status: 'refused', reason: `obligation ${ob.kind} not discharged: the standing wire carries no approval and no person is present to give one` };
+          return {
+            status: 'pending', resumeToken: req.stepRef,
+            prompt: {
+              kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
+              prompt: `Approve ${req.step.capability.id === 'treasury.payment.execute' ? 'payments' : `${req.step.capability.id} acts`} under this standing wire${st.payTerms ? ` (to ${st.payTerms.payee}, up to ${st.payTerms.maxAmount} atomic units each)` : ''} as a steward of ${st.party}. One signature, kept in your vault, until the wire expires or is revoked.`,
+              digest: bodyDigest as Hex, signer: voice,
+              payload: { standingApproval: body, obligation: ob.kind, imposedBy: ob.imposedBy, capability: req.step.capability.id },
+            },
+          };
+        }
+        // A signature counts over the loop's own binding for THIS obligation and approver (the voice it carries), or —
+        // for one window, for a steward who is not the principal — over the older digest (no voice).
+        const candidates: typeof pool = [];
+        for (const a of pool) {
+          const d = a.digest.toLowerCase();
+          if (st.wants.includes(d) || d === (await ring0DigestFor(req, ob.kind, obligationIndex, a.approver))) candidates.push(a);
+        }
         let discharged = false;
         let sawInvalid = false;
         let sawUnqualified = false;
         for (const a of candidates) {
           const how = await qualifies(a.approver);
           if (!how) { sawUnqualified = true; continue; }
-          const ok = await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [a.approver, a.digest, a.signature] }).catch(() => false);
-          if (ok === true) { records.push(`approval:${how === 'role' ? 'steward:' : how === 'self' ? 'self:' : ''}${a.approver.toLowerCase()}:${a.digest}`); discharged = true; break; }
+          if (await isValidSig(st.validator, a.approver, a.digest, a.signature)) {
+            records.push({ ref: `approval:${how === 'role' ? 'steward:' : how === 'self' ? 'self:' : ''}${a.approver.toLowerCase()}:${a.digest}`, approver: a.approver.toLowerCase(), obligationIndex, evidence: { kind: 'signature', digest: a.digest, signature: a.signature } satisfies HarnessApprovalEvidenceV1 });
+            discharged = true; break;
+          }
           sawInvalid = true;
         }
-        if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${party || 'the step'}, or is the requester` };
+        if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${st.party || 'the step'}, or is the requester` };
         if (discharged) continue;
         // A signature was offered and did not verify: that is a refusal, not a question to ask again.
+        let asks = allowed[0] ?? (st.selfParty || !st.secondSteward ? person ?? '' : '');
+        const demoSteward = await demoStewardFor(x, st, allowed);
+        if (demoSteward) asks = demoSteward;
         if (sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approval did not verify against its approver` };
         return {
           status: 'pending', resumeToken: req.stepRef,
           prompt: {
             kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
-            prompt: selfParty || allowed.length
+            prompt: demoSteward
+              ? `This needs a second party to approve it: your own approval counts only from an account with a passkey, so ${demoSteward} (this development estate's demo steward, a steward of yours on chain) is asked to approve ${req.step.capability.id}.`
+              : st.selfParty || allowed.length
               ? `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`
-              : secondSteward
-                ? `This needs a steward of ${party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`
-                : `This needs a steward of ${party} to approve it. Sign as its steward to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
-            digest: want, signer: allowed[0] ?? (selfParty || !secondSteward ? person ?? '' : ''),
-            payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id },
+              : st.secondSteward
+                ? `This needs a steward of ${st.party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`
+                : `This needs a steward of ${st.party} to approve it. Sign as its steward to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`,
+            signer: asks, digest: ((await ring0DigestFor(req, ob.kind, obligationIndex, asks)) ?? st.want) as Hex,
+            payload: { obligation: ob.kind, imposedBy: ob.imposedBy, mandateRef: req.evidence.mandateRef, capability: req.step.capability.id, planDigest: req.planDigest },
           },
         };
       }
       return { status: 'discharged', records };
     },
   };
+  const verifier = {
+    async verify({ record, obligation, binding }) {
+      const no = (reason: string) => ({ valid: false as const, reason });
+      const req = asked.get(key(binding.runRef, binding.stepRef));
+      if (!req) return no('no approval was asked for this step in this run');
+      const memberPlan = (req.evidence as { member?: { planDigest?: string } }).member?.planDigest;
+      if (binding.planDigest !== req.planDigest && binding.planDigest !== memberPlan) return no('the approval is bound to another plan');
+      // The binding names the step's tool and the arguments it will run with (REVIEW I-3): both must be this request's.
+      if (binding.toolId !== req.step.tool.id || binding.argsDigest !== (await valueDigest(req.step.args))) return no('the approval is bound to another tool or other arguments');
+      const st = await approvalSetting(x, req);
+      if ('refused' in st) return no(st.refused);
+      const allowed = (obligation.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
+      const approver = String(record.approver).toLowerCase();
+      const ev = record.evidence as HarnessApprovalEvidenceV1 | undefined;
+      if (ev?.kind === 'standing-approval') {
+        const rec = asStandingApproval(ev.record);
+        if (obligation.kind !== 'second-party-approval' || !rec || rec.approver.toLowerCase() !== approver) return no('the standing approval is malformed, or names another approver');
+        const judged = await judgeStandingApproval(x, st, req, allowed, rec, isValidSig);
+        // Voice `standing-approval`: held to the wire it names (capability, payment bounds, expiry, revocation, chain) —
+        // the loop counts it only for a step that runs under that wire.
+        return 'why' in judged ? no(judged.why) : { valid: true, approver, roles: rolesOf(judged.how), voice: { form: 'standing-approval', wireRef: String(st.parentRef).toLowerCase(), ...(st.payTerms ? { payment: true } : {}) } };
+      }
+      if (ev?.kind !== 'signature' || typeof ev.digest !== 'string' || typeof ev.signature !== 'string') return no('the record carries no approval evidence');
+      // THE VOICE, STATED HONESTLY (aims-w2 H12; spec 448 §0). A signature over the loop's own binding
+      // (`approvalDigest(binding)`: this run or mandate, step, tool, arguments, plan, obligation, approver) is a
+      // `step-signature`. One over the older `approvalDigestFor` binds no arguments and no approver: it still counts for a
+      // steward who is not the principal (one window), and states no voice — so it is never the principal's own.
+      const bound = (await approvalDigest(binding)).toLowerCase();
+      const isBound = ev.digest.toLowerCase() === bound;
+      if (!isBound && !st.wants.includes(ev.digest.toLowerCase())) return no('the signature is over another step, mandate or plan');
+      const how = await st.qualifiesFor(allowed)(approver);
+      if (!how) return no('the approver holds no role that discharges this obligation');
+      if (!(await isValidSig(st.validator, approver, ev.digest, ev.signature))) return no('the approval signature does not verify against its approver');
+      return { valid: true, approver, roles: rolesOf(how), ...(isBound ? { voice: { form: 'step-signature' as const } } : {}) };
+    },
+  } satisfies ApprovalVerifier;
+  return { port, verifier };
+}
+
+/**
+ * THE RUN-REFERENCE LEDGER for a turn (aims-w2 H12; spec 448 §0, N-1 review R2-2). A NEW run begins its reference once,
+ * durably, in the owner's task object (the same ledger mandate uses are counted in); a reference already begun refuses
+ * the run. A turn that CONTINUES a parked run — its checkpoint held by this runtime, owned by the asker and claimed for
+ * this turn (`claimRunForTurn`) — is a checkpoint resume of the run that began it, so the reference is its own.
+ */
+export function runRefsFor(env: HarnessEnv, deps: Pick<HarnessDeps, 'mandateUses'>, owner: string, continuesParkedRun: boolean): RunRefLedger {
+  if (continuesParkedRun) return { begin: async () => true };
+  const who = owner.toLowerCase() as Address;
+  return runRefLedger(deps.mandateUses ?? durableMandateUseLedger(env as never, () => (/^0x[0-9a-f]{40}$/.test(who) ? who : null)));
+}
+
+/** The approval port alone (see `harnessApprovals`). */
+export function suppliedApprovalsPort(...args: Parameters<typeof harnessApprovals>): ApprovalPort {
+  return harnessApprovals(...args).port;
 }
 
 // The MCP server whose vault scope an org→member access grant names is the deployment's `VAULT_SERVER_ID`
@@ -1686,7 +2008,7 @@ export function relationshipOfferFor(env: HarnessEnv, org: Address, invitee: Add
  * surface to store in the org's vault. It does NOT make anyone a member: the invitee redeems it on join,
  * which is the whole reason the org-side capability is the INVITATION and not the membership.
  */
-export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, person: Address | undefined, deps?: Pick<HarnessDeps, 'readContract' | 'deliverEmailInvitation' | 'sendDirectMessage'>, session?: string): ToolInvoker {
+export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, person: Address | undefined, deps?: Pick<HarnessDeps, 'readContract' | 'getCode' | 'deliverEmailInvitation' | 'sendDirectMessage'>, session?: string): ToolInvoker {
   /** WHAT FOLLOWS an invitation to an AGENT (spec 341 §5.1b, spec 360): the invitee is TOLD — a message from the inviter's
    *  own agent carrying the Join reference the Home renders as the chip. An effect never fails the act; it is reported.
    *  Without the inviter's session (a run admitted through a client) the message cannot be sent here, and that is said. */
@@ -1701,15 +2023,15 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     const wire = presented.wire as Delegation;
     const org = String(args.org ?? '').toLowerCase() as Address;
     const invitee = String(args.invitee ?? '').toLowerCase() as Address;
-    if (org !== wire.delegator.toLowerCase()) throw new Error(`the invitation is issued by the mandate's delegator (${wire.delegator}); the plan named ${org || 'no organization'}`);
+    if (org !== wire.delegator.toLowerCase()) throw new NotPerformed(`the invitation is issued by the mandate's delegator (${wire.delegator}); the plan named ${org || 'no organization'}`);
     if (!/^0x[0-9a-f]{40}$/.test(invitee)) {
       throw new InputRequired({
         kind: 'data', stepRef, toolId, prompt: 'Who should be invited? Give their agent address.',
         fields: [{ name: 'invitee', label: 'Invitee', type: 'address', required: true, hint: 'their smart-agent address (0x…) — search the directory if you only have a name' }],
       });
     }
-    if (invitee === org) throw new Error('an organization cannot invite itself');
-    if (person && invitee === person.toLowerCase()) throw new Error('you are already the steward of this organization — an invitation to yourself grants nothing');
+    if (invitee === org) throw new NotPerformed('an organization cannot invite itself');
+    if (person && invitee === person.toLowerCase()) throw new NotPerformed('you are already the steward of this organization — an invitation to yourself grants nothing');
     // HOUSEHOLD FACETS (spec 368): kinship and role travel with the invitation and onto the membership
     // (`aphh:kinRelation` / `aphh:householdRole`). Declarative — they authorize nothing (a guardian still
     // needs a delegation to act for anyone) — so they are carried, never verified here.
@@ -1721,7 +2043,7 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     const chainId = Number(env.CHAIN_ID);
     const dm = env.DELEGATION_MANAGER as Address;
     const ts = wire.caveats.find((c) => c.enforcer.toLowerCase() === harnessEnforcers(env).timestamp.toLowerCase());
-    if (!ts) throw new Error('the mandate carries no timestamp caveat');
+    if (!ts) throw new NotPerformed('the mandate carries no timestamp caveat');
     const validUntil = Number(decodeTimestampTerms(ts.terms as Hex).validAfter) + 365 * 24 * 3600;
     const salt = BigInt(keccak256(toBytes(`${digest}:${stepRef}:invite:${invitee}`)));
     const grant = buildInviteGrant(env, org, invitee, salt, validUntil);
@@ -1730,7 +2052,7 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     // (or not: an older Home approves the grant alone, and the offer is then absent and SAID, never inferred).
     const offer = relationshipOfferFor(env, org, invitee, Number(decodeTimestampTerms(ts.terms as Hex).validAfter), facets);
     const relationshipOffer = deps?.readContract
-      ? ((await deps.readContract({ address: org, abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }], functionName: 'isValidSignature', args: [offer.digest, '0x03'] }).catch(() => null)) === '0x1626ba7e'
+      ? (await verifySignatureClassified(deps, { signer: org, digest: offer.digest as Hex, signature: '0x03' })
         ? { ...offer.body, ...(offer.terms ? { terms: offer.terms } : {}), digest: offer.digest, signatures: { object: '0x03' as Hex } }
         : null)
       : null;
@@ -1741,12 +2063,8 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     // ERC-1271 answers for the 0x03 sentinel, and asking the person to sign a digest their signature
     // already covers is the double-prompt this design removes. The chain is asked, never a cache.
     if (deps?.readContract) {
-      const approved = await deps.readContract({
-        address: org,
-        abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }],
-        functionName: 'isValidSignature', args: [grantDigest, '0x03'],
-      }).catch(() => null);
-      if (approved === '0x1626ba7e') {
+      const approved = await verifySignatureClassified(deps, { signer: org, digest: grantDigest, signature: '0x03' });
+      if (approved) {
         // The SAME result shape as the signed path — the surface's recorder (`invitationOf`) keys on
         // `invited` + `memberAccessDelegation`, and a short-circuit that returned a different shape was
         // an invitation the flyout silently never stored (found live: two invites issued, zero recorded).
@@ -1793,16 +2111,16 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
  */
 async function refuseUnlessTreasury(deps: HarnessDeps, agent: string, end: string): Promise<void> {
   const who = String(agent ?? '').toLowerCase();
-  if (!/^0x[0-9a-f]{40}$/.test(who)) throw new Error(`the account ${end} did not resolve to an agent — money moves between treasuries`);
+  if (!/^0x[0-9a-f]{40}$/.test(who)) throw new NotPerformed(`the account ${end} did not resolve to an agent — money moves between treasuries`);
   const name = (await deps.nameOf?.(who).catch(() => null)) ?? null;
   const label = name ?? `${who.slice(0, 8)}…${who.slice(-4)}`;
-  if (!deps.agentTypeOf) throw new Error(`this agent cannot read what kind of account ${label} is, and money only moves between treasuries — nothing was paid`);
+  if (!deps.agentTypeOf) throw new NotPerformed(`this agent cannot read what kind of account ${label} is, and money only moves between treasuries — nothing was paid`);
   const type = (await deps.agentTypeOf(who).catch(() => null))?.toLowerCase() ?? null;
   if (type === 'treasury') return;
   if (type === 'person') {
-    throw new Error(`${label} is a person, and money moves between treasuries — a person is who a payment is FOR, an account is where it GOES. Name their treasury, or ask them to mark one to be paid into.`);
+    throw new NotPerformed(`${label} is a person, and money moves between treasuries — a person is who a payment is FOR, an account is where it GOES. Name their treasury, or ask them to mark one to be paid into.`);
   }
-  throw new Error(type
+  throw new NotPerformed(type
     ? `${label} is ${type === 'org' ? 'an organization' : `a ${type}`}, and money moves between treasuries — name the treasury it charters.`
     : `${label} has no agent type recorded on chain, so this agent cannot tell it is a treasury — money only moves between treasuries, and nothing was paid.`);
 }
@@ -1818,7 +2136,7 @@ async function refuseUnlessTreasury(deps: HarnessDeps, agent: string, end: strin
 function digestBindingArgsFor(c: Caveat, digests: { intent: Hex; offer?: Hex; projection?: Hex; plan?: Hex; stepNonce: Hex; generation?: ContractsGeneration }): Hex {
   const { kind } = decodeDigestBindingTerms(c.terms as Hex);
   const presented = kind === 'intent' ? digests.intent : kind === 'offer' ? digests.offer : kind === 'plan' ? digests.plan : digests.projection;
-  if (!presented) throw new Error(`the mandate binds ${kind === 'offer' ? 'an offer' : kind === 'plan' ? 'a plan' : 'a projection'} this step does not name — nothing was redeemed`);
+  if (!presented) throw new NotPerformed(`the mandate binds ${kind === 'offer' ? 'an offer' : kind === 'plan' ? 'a plan' : 'a projection'} this step does not name — nothing was redeemed`);
   // R917-C-4 (spec 408 §1.4): the step's nonce rides with the digest, so THIS step redeems once on chain — on a
   // generation-2 estate. Generation 1's enforcer takes the digest alone (a deployment fact, never a retry).
   return encodeDigestBindingArgs(presented, digests.generation === 1 ? { generation: 1 } : { generation: 2, stepNonce: digests.stepNonce });
@@ -1839,12 +2157,12 @@ const stepDigests = (args: Record<string, unknown>, intent: Hex, stepRef: string
 async function partyAddress(value: unknown, deps: HarnessDeps, what: string): Promise<Address> {
   const raw = String(value ?? '').trim();
   if (/^0[xX][0-9a-fA-F]{40}$/.test(raw)) return raw.toLowerCase() as Address;
-  if (!raw) throw new Error(`${what} is required`);
+  if (!raw) throw new NotPerformed(`${what} is required`);
   // By the time an invoker reads an argument the normaliser has already resolved it (and asked, if it had
   // to). This is the last-resort exact-name read for a caller that bypassed it — never a search.
-  if (!deps.resolveName || !raw.includes('.')) throw new Error(`${what} did not resolve to an agent ("${raw}")`);
+  if (!deps.resolveName || !raw.includes('.')) throw new NotPerformed(`${what} did not resolve to an agent ("${raw}")`);
   const resolved = await deps.resolveName(raw.toLowerCase());
-  if (!resolved) throw new Error(`no agent holds the name "${raw}" — check it, or give the address`);
+  if (!resolved) throw new NotPerformed(`no agent holds the name "${raw}" — check it, or give the address`);
   return resolved.toLowerCase() as Address;
 }
 
@@ -1853,12 +2171,12 @@ async function partyAddress(value: unknown, deps: HarnessDeps, what: string): Pr
 export function fundingAmount(args: Record<string, unknown>): bigint {
   const raw = String(args.amount ?? '').trim();
   if (raw) {
-    if (!/^\d+$/.test(raw)) throw new Error(`amount must be whole smallest units (got "${raw}") — use the usdc argument for a decimal figure`);
+    if (!/^\d+$/.test(raw)) throw new NotPerformed(`amount must be whole smallest units (got "${raw}") — use the usdc argument for a decimal figure`);
     return BigInt(raw);
   }
   const human = String(args.usdc ?? '').trim();
-  if (!human) throw new Error('how much? give `usdc` (e.g. "12.11") or `amount` in smallest units');
-  if (!/^\d+(\.\d{1,6})?$/.test(human)) throw new Error(`"${human}" is not an amount of USDC (up to 6 decimal places)`);
+  if (!human) throw new NotPerformed('how much? give `usdc` (e.g. "12.11") or `amount` in smallest units');
+  if (!/^\d+(\.\d{1,6})?$/.test(human)) throw new NotPerformed(`"${human}" is not an amount of USDC (up to 6 decimal places)`);
   const [whole, frac = ''] = human.split('.');
   return BigInt(whole!) * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
 }
@@ -1881,9 +2199,9 @@ export function fundInvoker(deps: HarnessDeps, env: HarnessEnv, presented: Manda
     // The demo token is a DEPLOYMENT fact, not something to ask a planner to remember: default it, and
     // let an explicit arg override only if someone means a different token.
     const asset = (String(args.asset || env.MOCK_USDC || '')).toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(asset)) throw new Error('treasury.fund: no demo token is configured on this deployment');
+    if (!/^0x[0-9a-f]{40}$/.test(asset)) throw new NotPerformed('treasury.fund: no demo token is configured on this deployment');
     const funder = String(args.funder ?? '').toLowerCase();
-    if (funder && funder !== wire.delegator.toLowerCase()) throw new Error(`the funding is made by the mandate's delegator (${wire.delegator}); the plan named ${funder}`);
+    if (funder && funder !== wire.delegator.toLowerCase()) throw new NotPerformed(`the funding is made by the mandate's delegator (${wire.delegator}); the plan named ${funder}`);
     const treasury = await partyAddress(args.treasury, deps, 'the treasury to fund');
     const amount = fundingAmount(args);
     const digest = intentDigest(ctx.intent);
@@ -1893,8 +2211,10 @@ export function fundInvoker(deps: HarnessDeps, env: HarnessEnv, presented: Manda
     const mint = encodeFunctionData({ abi: MINT_ABI, functionName: 'mint', args: [treasury, amount] });
     const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], asset, 0n, mint] });
     const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-    const { txHash } = await deps.executeAsServiceSa(serviceSa, callData);
-    return { txHash, treasury, asset, amount: amount.toString(), funder: wire.delegator };
+    // AT MOST ONCE IN EFFECT (redemption-reconcile.ts): a fund that already landed is not minted again, and a send that
+    // failed or is uncertain is judged by the enforcer's step nonce before it is called a failure.
+    const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+    return { ...sent, treasury, asset, amount: amount.toString(), funder: wire.delegator };
   };
 }
 
@@ -1905,8 +2225,32 @@ const REL_ROLE_ABI = [
   { type: 'function', name: 'hasRole', stateMutability: 'view', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [{ type: 'bool' }] },
   { type: 'function', name: 'addRole', stateMutability: 'nonpayable', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [] },
   { type: 'function', name: 'removeRole', stateMutability: 'nonpayable', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [] },
+  // Generation 4 (AgentRelationship.sol, spec 445 / REG-9): on a CONFIRMED or ACTIVE edge a role needs BOTH parties — the
+  // first `addRole` records a PROPOSAL (`RoleProposed`, readable here), the role joins (`RoleAdded`, `hasRole` true) only
+  // when the counterparty makes the same call.
+  { type: 'function', name: 'roleProposedBy', stateMutability: 'view', inputs: [{ name: 'edgeId', type: 'bytes32' }, { name: 'role', type: 'bytes32' }], outputs: [{ type: 'address' }] },
 ] as const;
 const ZERO_EDGE = `0x${'0'.repeat(64)}` as Hex;
+
+/** The marks on the ACTIVE `ap:charteredUnder` edge between `agent` and its owner, by IRI — what the decision plane reads
+ *  (`ap:primaryPayer` / `ap:primaryPayee`). The chain read the primary-declare invoker writes; null-safe, and empty when
+ *  the deployment names no relationship contract or the lookups carry no chain reader. */
+function heldOptions(lookups: PartyLookups, env: Pick<HarnessEnv, 'AGENT_RELATIONSHIP'>, owner: string): HeldOptions {
+  const read = (lookups as { readContract?: (a: unknown) => Promise<unknown> }).readContract;
+  const rel = env.AGENT_RELATIONSHIP;
+  if (!read || !rel || !/^0x[0-9a-fA-F]{40}$/.test(rel)) return {};
+  return {
+    rolesOf: async (agent: string) => {
+      const edge = (await read({ address: rel as Address, abi: REL_ROLE_ABI, functionName: 'getEdgeByTriple', args: [agent as Address, owner.toLowerCase() as Address, RELATIONSHIP_TYPE.CHARTERED_UNDER] })) as Hex;
+      if (!edge || edge === ZERO_EDGE) return [];
+      const out: string[] = [];
+      for (const [iri, role] of [[ROLE_IRI.PRIMARY_PAYER, ROLE.PRIMARY_PAYER], [ROLE_IRI.PRIMARY_PAYEE, ROLE.PRIMARY_PAYEE]] as const) {
+        if ((await read({ address: rel as Address, abi: REL_ROLE_ABI, functionName: 'hasRole', args: [edge, role] })) === true) out.push(iri);
+      }
+      return out;
+    },
+  };
+}
 
 /**
  * `treasury.primary.declare` — "when someone pays me, it goes here" (spec 355 / spec 361 I4).
@@ -1942,10 +2286,10 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
   return async (_toolId, args, ctx) => {
     const wire = presented.wire as Delegation;
     const relationships = (env.AGENT_RELATIONSHIP ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new Error('the relationship record is not configured on this deployment');
+    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new NotPerformed('the relationship record is not configured on this deployment');
     const owner = wire.delegator.toLowerCase() as Address;
     const named = String(args.holder ?? '').toLowerCase();
-    if (named && named !== owner) throw new Error(`the preference is the owner's to set (${wire.delegator}); the plan named ${named}`);
+    if (named && named !== owner) throw new NotPerformed(`the preference is the owner's to set (${wire.delegator}); the plan named ${named}`);
     const treasury = await partyAddress(args.treasury, deps, 'the treasury to be paid');
     const on = args.on === undefined ? true : isFlagTrue(args.on);
     // WHICH STANDING ROLE. Receiving and spending are different questions about the same account, and
@@ -1989,11 +2333,15 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
       }
     }
     const already = await hasRole(edgeId);
+    // HER HALF MAY ALREADY BE ON CHAIN (a proposal from an earlier ask): a second `addRole` from her reverts
+    // `RoleAwaitingCounterparty`, so it is not sent again — the treasury's half is what is missing.
+    const proposer = on && !already ? await roleProposer(deps, relationships, edgeId, roleHash) : null;
+    const herHalfStands = proposer === owner;
     if (already === on && !calls.length) {
       // Nothing to do is not a failure, and pretending a transaction happened would be a claim.
       return { declared: on, role: roleWord, alreadySet: true, treasury, owner };
     }
-    if (already !== on) {
+    if (already !== on && !herHalfStands) {
       calls.push({ target: relationships, what: on ? 'marked' : 'cleared', data: encodeFunctionData({ abi: REL_ROLE_ABI, functionName: on ? 'addRole' : 'removeRole', args: [edgeId, roleHash] }) });
     }
 
@@ -2001,6 +2349,7 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     const serviceSa = (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address;
     const digest = intentDigest(ctx.intent);
     const txHashes: string[] = [];
+    const reconciled: string[] = [];
     for (const [k, call] of calls.entries()) {
       // R917-C-4: one step, several redemptions (clear the previous primary, mark the new one) — each is its own
       // single-use nonce (`<stepRef>#<k>`), so a replay of the step reverts on chain and the two calls do not.
@@ -2009,11 +2358,95 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
         : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
       const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], call.target, 0n, call.data] });
       const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-      const { txHash } = await deps.executeAsServiceSa(serviceSa, callData);
-      txHashes.push(txHash);
+      const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+      if ('txHash' in sent) txHashes.push(sent.txHash); else reconciled.push(call.what);
     }
-    return { declared: on, role: roleWord, treasury, owner, txHash: txHashes[txHashes.length - 1] ?? null, ...(txHashes.length > 1 ? { txHashes } : {}) };
+    // Every redemption either sent here (a hash) or found already on chain (reconciled — no hash of ours to show).
+    const sent = { ...(txHashes.length ? { txHash: txHashes[txHashes.length - 1] } : calls.length ? { alreadyRedeemed: true } : {}), ...(txHashes.length > 1 ? { txHashes } : {}), ...(reconciled.length ? { reconciled } : {}) };
+    // THE CHAIN SAYS WHETHER IT IS DECLARED, never the transaction (2026-12-02: tx 0xd3b16930… "declared" a primary payer
+    // that the generation-4 record held only as a proposal). Clearing is one party's act; marking needs both.
+    if (!on) return { declared: false, cleared: !(await hasRole(edgeId)), role: roleWord, treasury, owner, ...sent };
+    if (await hasRole(edgeId)) return { declared: true, role: roleWord, treasury, owner, ...sent };
+    const nowProposer = await roleProposer(deps, relationships, edgeId, roleHash);
+    return {
+      declared: false, proposed: nowProposer === owner, role: roleWord, treasury, owner, ...sent,
+      awaiting: { party: treasury, capability: PRIMARY_ACCEPT_CAPABILITY, why: `the ${roleWord} mark is proposed by you; it joins the record only when the treasury adds it too — that half is signed by the treasury's custody` },
+      note: nowProposer === owner
+        ? `Proposed, not yet declared: the treasury itself must also add the ${roleWord} mark (its custody signs that half).`
+        : `Not declared: the record holds no ${roleWord} mark and no proposal of yours.`,
+    };
   };
+}
+
+/** Who proposed `role` on this edge and is waiting for the counterparty (generation 4), or null. */
+async function roleProposer(deps: Pick<HarnessDeps, 'readContract'>, relationships: Address, edgeId: Hex, role: Hex): Promise<string | null> {
+  const who = String((await deps.readContract({ address: relationships, abi: REL_ROLE_ABI, functionName: 'roleProposedBy', args: [edgeId, role] }).catch(() => null)) ?? '').toLowerCase();
+  return /^0x[0-9a-f]{40}$/.test(who) && !/^0x0{40}$/.test(who) ? who : null;
+}
+
+/**
+ * `treasury.primary.accept` — THE TREASURY'S HALF of a primary mark (generation 4: a role on an ACTIVE edge needs both
+ * parties). Signed under the TREASURY's mandate — its custody's signature, its own authority, never folded into the
+ * owner's — and it only ever JOINS a mark the owner proposed: with no proposal of the owner's on the record, it refuses,
+ * so a treasury cannot impose itself as anyone's primary account. Result is read back from the chain: `declared` only when
+ * `hasRole` says so.
+ */
+export function primaryAcceptInvoker(deps: HarnessDeps, env: HarnessEnv, presented: MandatePresentation): ToolInvoker {
+  return async (_toolId, args, ctx) => {
+    const wire = presented.wire as Delegation;
+    const relationships = (env.AGENT_RELATIONSHIP ?? '').toLowerCase() as Address;
+    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new NotPerformed('the relationship record is not configured on this deployment');
+    const treasury = await partyAddress(args.treasury, deps, 'the treasury');
+    if (wire.delegator.toLowerCase() !== treasury) throw new NotPerformed(`the treasury's half is signed under the treasury's own mandate (${treasury}); this mandate is ${wire.delegator}'s`);
+    const owner = String((await deps.ownerOf?.(treasury).catch(() => null)) ?? '').toLowerCase() as Address;
+    if (!/^0x[0-9a-f]{40}$/.test(owner)) return { declared: false, treasury, note: 'that treasury is chartered under nobody on the public record, so there is no mark to join' };
+    const roleWord = /^pay(er|ing|s)?$|from|spend/i.test(String(args.role ?? '')) ? 'payer' : 'payee';
+    const roleHash = roleWord === 'payer' ? ROLE.PRIMARY_PAYER : ROLE.PRIMARY_PAYEE;
+    const edgeId = await deps.readContract({ address: relationships, abi: REL_ROLE_ABI, functionName: 'getEdgeByTriple', args: [treasury, owner, RELATIONSHIP_TYPE.CHARTERED_UNDER] }).catch(() => null) as Hex | null;
+    if (!edgeId || edgeId === ZERO_EDGE) return { declared: false, treasury, owner, note: 'no charteredUnder edge between the treasury and its owner' };
+    const joined = async () => (await deps.readContract({ address: relationships, abi: REL_ROLE_ABI, functionName: 'hasRole', args: [edgeId, roleHash] }).catch(() => false)) === true;
+    if (await joined()) return { declared: true, alreadySet: true, role: roleWord, treasury, owner };
+    const proposer = await roleProposer(deps, relationships, edgeId, roleHash);
+    if (proposer !== owner) {
+      return { declared: false, proposed: false, role: roleWord, treasury, owner, note: `the owner has not proposed the ${roleWord} mark — a treasury only joins one its owner asked for` };
+    }
+    const dm = env.DELEGATION_MANAGER as Address;
+    const serviceSa = (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address;
+    const digest = intentDigest(ctx.intent);
+    const caveats = wire.caveats.map((c) => (c.enforcer.toLowerCase() === harnessEnforcers(env).digestBinding.toLowerCase()
+      ? { enforcer: c.enforcer, terms: c.terms as Hex, args: digestBindingArgsFor(c, stepDigests(args, digest, ctx.step.idempotencyKey ?? ctx.step.id ?? `s${ctx.index}`, ctx.planDigest as Hex | undefined, contractsGenerationOf({ contractsGeneration: env.CONTRACTS_GENERATION }))) }
+      : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
+    const add = encodeFunctionData({ abi: REL_ROLE_ABI, functionName: 'addRole', args: [edgeId, roleHash] });
+    const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], relationships, 0n, add] });
+    const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
+    const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+    const ok = await joined();
+    return { declared: ok, role: roleWord, treasury, owner, ...sent, ...(ok ? {} : { note: `the treasury's half was sent but the ${roleWord} mark has not joined the record` }) };
+  };
+}
+
+/**
+ * ONE ASK, BOTH HALVES (generation 4). A primary mark ON needs the owner's `addRole` AND the treasury's. The owner's step
+ * is followed, in the same plan, by the treasury's own step — its own mandate, signed by the treasury's custody (the
+ * value-rail rule: two authorities are two signatures, never one folded into the other). Deterministic and idempotent: a
+ * plan that already carries the treasury's half for that treasury is left as it is. Clearing is one party's act and is
+ * not paired.
+ */
+export function pairPrimaryMarkHalves<P extends { steps: Array<{ id?: string; toolId: string; args?: Record<string, unknown> }> }>(plan: P): P {
+  const steps: P['steps'] = [];
+  const src = plan.steps;
+  for (let i = 0; i < src.length; i++) {
+    const st = src[i]!;
+    steps.push(st);
+    if (st.toolId !== PRIMARY_PAYEE_CAPABILITY) continue;
+    const a = st.args ?? {};
+    if (a.on !== undefined && !isFlagTrue(a.on)) continue;
+    const t = String(a.treasury ?? '').toLowerCase();
+    const paired = src.some((o) => o.toolId === PRIMARY_ACCEPT_CAPABILITY && String(o.args?.treasury ?? '').toLowerCase() === t);
+    if (!t || paired) continue;
+    steps.push({ id: `${st.id ?? `s${i}`}-treasury-half`, toolId: PRIMARY_ACCEPT_CAPABILITY, args: { treasury: a.treasury, ...(a.role !== undefined ? { role: a.role } : {}) } });
+  }
+  return steps.length === src.length ? plan : { ...plan, steps };
 }
 
 const REVOKE_BY_OWNER_ABI = [{
@@ -2040,7 +2473,7 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
   return async (_toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
     const wire = presented.wire as Delegation;
-    if (!deps.readGrantWire) throw new Error('this agent cannot read the grant to revoke (no read-grant seam wired)');
+    if (!deps.readGrantWire) throw new NotPerformed('this agent cannot read the grant to revoke (no read-grant seam wired)');
     const app = String(args.app ?? '').trim().toLowerCase();
     const digestArg = String(args.digest ?? '').trim().toLowerCase();
     // Spec 442 §8 — AN ACCOUNT AT A COMPANY (the Security section's row, keyed `identity.external-account-link:<issuer digest>`)
@@ -2048,9 +2481,9 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     // and the row says the company was not told — the personal-agent service revokes the Account Token at the company's
     // revocation endpoint when it next acts for her (one mechanism per side; nothing is forwarded from here).
     if (digestArg.startsWith('identity.external-account-link:')) {
-      if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('this agent cannot retire an account link (no record seams wired)');
+      if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('this agent cannot retire an account link (no record seams wired)');
       const me = wire.delegator.toLowerCase() as Address;
-      if (person && me !== person.toLowerCase()) throw new Error(`an account at a company is retired by the person who holds it (${person}); the mandate is from ${wire.delegator}`);
+      if (person && me !== person.toLowerCase()) throw new NotPerformed(`an account at a company is retired by the person who holds it (${person}); the mandate is from ${wire.delegator}`);
       const rec = (await deps.readSubjectRecord(me, digestArg)) as { type?: string; issuer?: string; status?: string; revocation?: unknown } | null;
       if (!rec || rec.type !== 'ap.external-account-link.v1') return { revoked: false, digest: digestArg, note: 'no account at a company is recorded under that key — nothing to retire' };
       if (rec.status === 'revoked') return { revoked: true, digest: digestArg, note: 'already retired', alreadyRevoked: true };
@@ -2069,7 +2502,7 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     // WHOSE GRANT: the mandate's delegator — the person for their own, the organization when its steward signs FOR it
     // (spec 400 W2 B4: an org's grants are revoked from the org's grants screen under the org's mandate).
     const holder = wire.delegator.toLowerCase();
-    if (person && !digestArg && wire.delegator.toLowerCase() !== person.toLowerCase()) throw new Error(`a grant is revoked by the person who issued it (${person}); the mandate is from ${wire.delegator}`);
+    if (person && !digestArg && wire.delegator.toLowerCase() !== person.toLowerCase()) throw new NotPerformed(`a grant is revoked by the person who issued it (${person}); the mandate is from ${wire.delegator}`);
     const found = digestArg
       ? (deps.grantWireByDigest ? await deps.grantWireByDigest(holder, digestArg) : null)
       : await deps.readGrantWire(holder, app);
@@ -2078,10 +2511,10 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
       return { revoked: false, ...(app ? { app } : { digest: digestArg }), note: digestArg ? `no grant with digest ${digestArg.slice(0, 14)}… was issued by ${holder} — nothing to revoke` : `no read grant for "${app}" is stored here — nothing to revoke` };
     }
     const grant = found.wire as unknown as { delegator: string; delegate: string; authority: string; caveats: Array<{ enforcer: string; terms: string; args?: string }>; salt: string; signature: string };
-    if (grant.delegator.toLowerCase() !== holder) throw new Error('that grant was issued by someone else — it is not yours to revoke');
+    if (grant.delegator.toLowerCase() !== holder) throw new NotPerformed('that grant was issued by someone else — it is not yours to revoke');
 
-    const { txHash } = await revokeByOwnerUnderMandate(deps, env, presented, grant, args, ctx);
-    return { revoked: true, app, grantHash: found.hash, txHash, holder };
+    const { txHash, alreadyRedeemed } = await revokeByOwnerUnderMandate(deps, env, presented, grant, args, ctx);
+    return { revoked: true, app, grantHash: found.hash, ...(txHash ? { txHash } : {}), ...(alreadyRedeemed ? { alreadyRedeemed } : {}), holder };
   };
 }
 
@@ -2094,7 +2527,7 @@ export async function revokeByOwnerUnderMandate(
   deps: HarnessDeps, env: HarnessEnv, presented: MandatePresentation,
   grant: { delegator: string; delegate: string; authority: string; caveats: Array<{ enforcer: string; terms: string; args?: string }>; salt: string; signature: string },
   args: Record<string, unknown>, ctx: Parameters<ToolInvoker>[2],
-): Promise<{ txHash: string }> {
+): Promise<{ txHash: string; alreadyRedeemed?: true }> {
   const wire = presented.wire as Delegation;
   const inner = encodeFunctionData({
     abi: REVOKE_BY_OWNER_ABI, functionName: 'revokeDelegationByOwner',
@@ -2112,7 +2545,37 @@ export async function revokeByOwnerUnderMandate(
     : { enforcer: c.enforcer, terms: c.terms as Hex, args: (c.args ?? '0x') as Hex }));
   const redeem = encodeFunctionData({ abi: REDEEM_ABI, functionName: 'redeemDelegation', args: [[{ delegator: wire.delegator, delegate: wire.delegate, authority: wire.authority as Hex, caveats, salt: wire.salt, signature: wire.signature as Hex }], dm, 0n, inner] });
   const callData = encodeFunctionData({ abi: EXECUTE_ABI, functionName: 'execute', args: [dm, 0n, redeem] });
-  return deps.executeAsServiceSa(serviceSa, callData);
+  const sent = await redeemOnce(redemptionProbe(deps, env, wire, caveats, serviceSa), () => deps.executeAsServiceSa(serviceSa, callData));
+  // A revoke already on chain has no hash of ours; the grant IS revoked, which is what the callers record.
+  return 'txHash' in sent ? sent : { txHash: '', alreadyRedeemed: true };
+}
+
+/** The question asked when her holdings could not all be looked at (review A-1): the ones that could, as choices, and
+ *  what was not read — the same question the readable case asks when she holds several, never a pick made for her. */
+async function partialHoldingsQuestion(
+  mine: HeldCandidates, type: string, arg: string, out: Record<string, unknown>, lookups: PartyLookups,
+  where: { stepRef: string; toolId: string },
+): Promise<InputRequired> {
+  const needs = /^\d+$/.test(String(out.amount ?? ''))
+    ? { amount: BigInt(String(out.amount)), display: `${(Number(out.amount) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 })} USDC` }
+    : undefined;
+  const choices = await choicesFor(mine, lookups, needs);
+  const plural = type === 'treasury' ? 'treasuries' : `${type}s`;
+  const gaps = mine.gaps.join(', and ');
+  return new InputRequired({
+    kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
+    prompt: `${gaps.charAt(0).toUpperCase()}${gaps.slice(1)}, so I can see only ${mine.length === 1 ? `one of your ${plural}` : `${mine.length} of your ${plural}`} and cannot tell they are all of them. Which ${type} should be ${partyWord(arg)}?`,
+    fields: [{ name: arg, label: partyWord(arg), type: 'choice', required: true, choices: choices.map((c) => { const m = mine.find((x) => x.agent.toLowerCase() === String(c.value).toLowerCase()); return m ? { ...c, hint: heldHint(m, c.hint) } : c; }), allowOther: true }],
+  });
+}
+
+/** How a harness redemption is identified at the digest-binding enforcer (redemption-reconcile.ts). */
+function redemptionProbe(deps: Pick<HarnessDeps, 'readContract'>, env: HarnessEnv, wire: Delegation, caveats: RedemptionProbe['caveats'], redeemer: Address): RedemptionProbe {
+  return {
+    ...(deps.readContract ? { readContract: deps.readContract as RedemptionProbe['readContract'] } : {}),
+    digestBinding: harnessEnforcers(env).digestBinding, delegationManager: env.DELEGATION_MANAGER as Address,
+    chainId: Number(env.CHAIN_ID), wire, caveats, redeemer,
+  };
 }
 
 /**
@@ -2136,8 +2599,8 @@ export async function revokeByOwnerUnderMandate(
 export function standingInstructionInvoker(deps: HarnessDeps, person: Address | undefined, addressee: Address | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!person) throw new Error('a standing instruction is kept as you, and there is no signed-in person on this run');
-    if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('this agent cannot keep standing instructions');
+    if (!person) throw new NotPerformed('a standing instruction is kept as you, and there is no signed-in person on this run');
+    if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('this agent cannot keep standing instructions');
     const me = person.toLowerCase();
     const context = instructionContextOf(addressee && addressee.toLowerCase() !== me ? addressee : undefined);
     // WHICH ACT: its id, or the person's word for it (a verb the tool lists, or its CAPABILITY_WORDS phrase).
@@ -2201,8 +2664,8 @@ export function standingInstructionInvoker(deps: HarnessDeps, person: Address | 
 export function householdRecordInvoker(deps: HarnessDeps, person: Address | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!person) throw new Error('a household is recorded as you, and there is no signed-in person on this run');
-    if (!deps.recordHouseholdMember) throw new Error('the household record is not reachable from this agent');
+    if (!person) throw new NotPerformed('a household is recorded as you, and there is no signed-in person on this run');
+    if (!deps.recordHouseholdMember) throw new NotPerformed('the household record is not reachable from this agent');
     const member = String(args.member ?? '').trim().toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(member)) {
       throw new InputRequired({
@@ -2299,8 +2762,8 @@ export async function householdNextFor(
 export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!person) throw new Error('a profile is changed as you, and there is no signed-in person on this run');
-    if (!deps.mergeProfile) throw new Error('the profile record is not reachable from this agent');
+    if (!person) throw new NotPerformed('a profile is changed as you, and there is no signed-in person on this run');
+    if (!deps.mergeProfile) throw new NotPerformed('the profile record is not reachable from this agent');
     const fields: Record<string, string> = {};
     for (const f of CONTACT_FIELD_ARGS) {
       const v = String(args[f] ?? '').trim();
@@ -2333,7 +2796,7 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
     // regex here is how two surfaces come to disagree about what an address is.
     if (fields.email) {
       const read = readValue('EmailAddress', fields.email);
-      if (!read.ok) throw new Error(`"${read.said}" ${read.because} — give it in full, like name@example.org`);
+      if (!read.ok) throw new NotPerformed(`"${read.said}" ${read.because} — give it in full, like name@example.org`);
       fields.email = read.value;
     }
     // Her contact details are where her notices are mailed: changed on her own turn only, read back when the value is not
@@ -2362,16 +2825,16 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
 export function messageInvoker(deps: HarnessDeps, presented: MandatePresentation, person: Address | undefined, session: string | undefined, chain?: { presentedAll: MandatePresentation[]; chainId: number; delegationManager: Address }): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!deps.sendDirectMessage) throw new Error('messaging is not wired on this agent');
+    if (!deps.sendDirectMessage) throw new NotPerformed('messaging is not wired on this agent');
     // Spec 400 W2a — AN AGENT SENDING AS ITSELF, with no one's session. The run is the agent's own (an outside runtime
     // answering on its inbox) and the mandate is a CHAIN the verifier already judged: a standing grant its custodian
     // signed once (root delegator = this agent) → the child the runtime derived for this intent. The act is the
     // agent's, on its own rail, in-Worker (`internal.messaging.send`). A chain rooted anywhere else, or no chain,
     // with no session, is refused as before — a session-less send is never quietly sent as someone.
     const asSelf = !session && !!person && !!chain && rootDelegatorOf(presented, chain).toLowerCase() === person.toLowerCase();
-    if (!person || (!session && !asSelf)) throw new Error('a direct message is sent as you, and there is no signed-in person on this run');
+    if (!person || (!session && !asSelf)) throw new NotPerformed('a direct message is sent as you, and there is no signed-in person on this run');
     const recipient = String(args.recipient ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(recipient)) throw new Error(`the recipient did not resolve to an agent (${String(args.recipient ?? '')})`);
+    if (!/^0x[0-9a-f]{40}$/.test(recipient)) throw new NotPerformed(`the recipient did not resolve to an agent (${String(args.recipient ?? '')})`);
     // WHO THE MESSAGE IS FROM (spec 400 W1 / 375 W2). The mandate's delegator is the agent this act is an act OF. When
     // that is the person, the message is theirs, on their own rail. When it is an agent they STEWARD — an outside
     // runtime answering a message sent to it, an organization replying — the message is FROM that agent: the person
@@ -2383,7 +2846,7 @@ export function messageInvoker(deps: HarnessDeps, presented: MandatePresentation
     if (!asSelf && /^0x[0-9a-f]{40}$/.test(delegator) && delegator !== person.toLowerCase()) {
       const links = deps.readSubjectRecord ? await deps.readSubjectRecord(person.toLowerCase(), 'relationships.data').catch(() => null) : null;
       const row = relationshipRows(links).find((r) => r.agent.toLowerCase() === delegator && r.relationship === 'steward' && r.stewardshipDelegation);
-      if (!row) throw new Error(`this message would be sent as ${delegator}, which you do not steward`);
+      if (!row) throw new NotPerformed(`this message would be sent as ${delegator}, which you do not steward`);
       sender = delegator as Address;
       stewardship = row.stewardshipDelegation;
     }
@@ -2421,11 +2884,11 @@ export function messageInvoker(deps: HarnessDeps, presented: MandatePresentation
 export function topicPostInvoker(deps: HarnessDeps, presented: MandatePresentation, person: Address | undefined, session: string | undefined, chain?: { presentedAll: MandatePresentation[]; chainId: number; delegationManager: Address }): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!deps.postTopic) throw new Error('topic posting is not wired on this agent');
+    if (!deps.postTopic) throw new NotPerformed('topic posting is not wired on this agent');
     const asSelf = !session && !!person && !!chain && rootDelegatorOf(presented, chain).toLowerCase() === person.toLowerCase();
-    if (!person || (!session && !asSelf)) throw new Error('a topic post is made as you, and there is no signed-in person on this run');
+    if (!person || (!session && !asSelf)) throw new NotPerformed('a topic post is made as you, and there is no signed-in person on this run');
     const org = String(args.org ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(org)) throw new Error(`the organization did not resolve to an agent (${String(args.org ?? '')})`);
+    if (!/^0x[0-9a-f]{40}$/.test(org)) throw new NotPerformed(`the organization did not resolve to an agent (${String(args.org ?? '')})`);
     const channelId = String(args.channelId ?? '').trim();
     if (!channelId) throw new InputRequired({ kind: 'data', stepRef, toolId, prompt: 'Which topic? (its id is in the mention\'s context)', fields: [{ name: 'channelId', label: 'Topic id', type: 'text', required: true }] });
     const delegator = asSelf ? person.toLowerCase() : String((presented?.wire as { delegator?: string } | undefined)?.delegator ?? '').toLowerCase();
@@ -2433,7 +2896,7 @@ export function topicPostInvoker(deps: HarnessDeps, presented: MandatePresentati
     if (!asSelf && /^0x[0-9a-f]{40}$/.test(delegator) && delegator !== person.toLowerCase()) {
       const links = deps.readSubjectRecord ? await deps.readSubjectRecord(person.toLowerCase(), 'relationships.data').catch(() => null) : null;
       const row = relationshipRows(links).find((r) => r.agent.toLowerCase() === delegator && r.relationship === 'steward' && r.stewardshipDelegation);
-      if (!row) throw new Error(`this post would be made as ${delegator}, which you do not steward`);
+      if (!row) throw new NotPerformed(`this post would be made as ${delegator}, which you do not steward`);
       sender = delegator as Address; stewardship = row.stewardshipDelegation;
     }
     const supplied = dataFor(ctx.supplied, stepRef);
@@ -2568,7 +3031,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (unattended && UNATTENDED_REFUSED(toolId)) return { refused: `${toolId} is not available to an unattended run — a person asks that` };
     // Unreachable for a capability tool (the loop refuses or reports before invoking one without a
     // mandate); explicit so a future caller cannot make it reachable quietly.
-    if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new Error(`${toolId} requires a mandate and none was presented`);
+    if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === PRIMARY_ACCEPT_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new NotPerformed(`${toolId} requires a mandate and none was presented`);
     if (toolId === ASK_CLARIFY_TOOL.id) {
       const ids = Array.isArray(args.options) ? (args.options as unknown[]).map(String).slice(0, 2) : [];
       const purposes = Array.isArray(args.purposes) ? (args.purposes as unknown[]).map(String) : [];
@@ -2673,11 +3136,12 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (toolId === 'messaging.topic.post') return topicPostInvoker(deps, presented!, person, session, { presentedAll, chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address })(toolId, args, ctx);
     if (toolId === ORG_INVITE_CAPABILITY) return inviteInvoker(env, presented!, person, deps, session)(toolId, args, ctx);
     if (CHILD_AGENT_TLD[toolId]) {
-      if (!deps.teamGenesis) throw new Error(`${toolId} is not configured on this agent (no genesis substrate)`);
+      if (!deps.teamGenesis) throw new NotPerformed(`${toolId} is not configured on this agent (no genesis substrate)`);
       return childAgentCreateInvoker(deps.teamGenesis, env, presented!, person)(toolId, args, ctx);
     }
     if (toolId === 'treasury.fund') return fundInvoker(deps, env, presented!)(toolId, args, ctx);
     if (toolId === PRIMARY_PAYEE_CAPABILITY) return primaryPayeeInvoker(deps, env, presented!)(toolId, args, ctx);
+    if (toolId === PRIMARY_ACCEPT_CAPABILITY) return primaryAcceptInvoker(deps, env, presented!)(toolId, args, ctx);
     if (toolId === ACCESS_REVOKE_CAPABILITY) return accessRevokeInvoker(deps, env, presented!, person)(toolId, args, ctx);
     if (toolId === ACCESS_AUDIT_CAPABILITY) return accessAuditInvoker(deps, person)(toolId, args, ctx);
     // Spec 400 W3/W4 — GitHub as a connector: reads under the holder's connector, acts under the holder's mandate.
@@ -2694,9 +3158,9 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (CALENDAR_TOOLS.some((t) => t.id === toolId)) return calendarInvoker({ env: env as never, stewardOf, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
     // The publisher contract, read by the owner's own agent over the whole Library (the private lane): the reader's
     // workspace asks it as the person for her marks at a verse; a stranger gets the public lane at the A2A door instead.
-    if (PUBLISHER_TOOLS.some((t) => t.id === toolId)) { if (!deps.readSubjectRecord) throw new Error('the private tier is not configured'); return publisherRead({ readSubjectRecord: deps.readSubjectRecord }, (addressee ?? person) as string, 'private', toolId, args); }
+    if (PUBLISHER_TOOLS.some((t) => t.id === toolId)) { if (!deps.readSubjectRecord) throw new NotPerformed('the private tier is not configured'); return publisherRead({ readSubjectRecord: deps.readSubjectRecord }, (addressee ?? person) as string, 'private', toolId, args); }
     if (LIBRARY_TOOLS.some((t) => t.id === toolId)) {
-      if (!deps.readSubjectRecord) throw new Error('the private tier is not configured');
+      if (!deps.readSubjectRecord) throw new NotPerformed('the private tier is not configured');
       // Slice S4 — the grant acts carry the presented mandate (whose, and when its window opens: the grant is derived from
       // it), the one-prompt approval read on the owner's account, and the on-chain revoke under that mandate. The release
       // signer (`signAsOwner`, the session leaf) is NEVER used for a grant — see library-tools' S4 note.
@@ -2714,7 +3178,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
           return once;
         },
         ...(grantAct && ts ? { mandate: { delegator: (grantAct.wire as Delegation).delegator, validAfter: Number(decodeTimestampTerms(ts.terms as Hex).validAfter) } } : {}),
-        approvedHash: (owner, digest) => verifyAllowingSettle(async () => (await deps.readContract({ address: owner as Address, abi: ERC1271_IS_VALID_ABI, functionName: 'isValidSignature', args: [digest, '0x03'] }).catch(() => null)) === '0x1626ba7e', '0x03'),
+        approvedHash: (owner, digest) => verifyAllowingSettle(() => verifySignatureClassified(deps, { signer: owner, digest, signature: '0x03' }), '0x03'),
         ...(grantAct ? { revokeOnChain: (grant: LibraryGrantWire, a: Record<string, unknown>, c: Parameters<ToolInvoker>[2]) => revokeByOwnerUnderMandate(deps, env, grantAct, grant, a, c) } : {}),
         ...(deps.fetchGrantedRead ? { fetchGranted: deps.fetchGrantedRead } : {}),
       }, addressee, person)(toolId, args, ctx);
@@ -2730,17 +3194,17 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (isSecurityTool(toolId)) return securityInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...securityChainDeps(env as never) }, person)(toolId, args, ctx);
     // Spec 427 — the organization's agent rewrites the role on its member's record, under the mandate this run presented.
     if (toolId === MEMBER_ROLE_SET_CAPABILITY) {
-      if (!deps.setMemberRoleAt) throw new Error('setting a member\u2019s role is not configured on this estate');
+      if (!deps.setMemberRoleAt) throw new NotPerformed('setting a member\u2019s role is not configured on this estate');
       return memberRoleSetInvoker({ setRoleAt: deps.setMemberRoleAt, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, (presented!.wire as Delegation).delegator, person)(toolId, args, ctx);
     }
     // Spec 444 W3 — the organization issues its member a credential, under the mandate this run presented.
     if (toolId === CREDENTIAL_ISSUE_CAPABILITY) {
-      if (!deps.credentialIssuer || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('issuing credentials is not configured on this estate');
+      if (!deps.credentialIssuer || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('issuing credentials is not configured on this estate');
       return credentialIssueInvoker({ ...deps.credentialIssuer, readRecord: deps.readSubjectRecord, writeRecord: deps.writeSubjectRecord, ...(deps.survey ? { survey: deps.survey } : {}), ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, (presented!.wire as Delegation).delegator, person)(toolId, args, ctx);
     }
     // Spec 444 W4 — the member asks her organization for a credential (her own act; the steward issues).
     if (toolId === CREDENTIAL_REQUEST_CAPABILITY) {
-      if (!deps.memberRoleAt || !deps.survey || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('asking for a credential is not configured on this estate');
+      if (!deps.memberRoleAt || !deps.survey || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('asking for a credential is not configured on this estate');
       return credentialRequestInvoker({ memberRoleAt: deps.memberRoleAt, survey: deps.survey, readRecord: deps.readSubjectRecord, writeRecord: deps.writeSubjectRecord, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
     }
     if (toolId === MEMBERSHIP_ACCEPT_CAPABILITY) return membershipAcceptInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
@@ -2776,10 +3240,10 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     const paymentPresented = presentedAll.length > 1
       ? selectByPayee({ capability: { id: 'treasury.payment.execute' }, args }, presentedAll, harnessEnforcers(env).payment)
       : presented;
-    if (!paymentPresented) throw new Error('no presented mandate names this payee — each fanned-out payment needs its own');
+    if (!paymentPresented) throw new NotPerformed('no presented mandate names this payee — each fanned-out payment needs its own');
     const dm = env.DELEGATION_MANAGER as Address;
     const enforcers = harnessEnforcers(env);
-    if (!enforcers.payment) throw new Error('harness: PAYMENT_ENFORCER is not configured');
+    if (!enforcers.payment) throw new NotPerformed('harness: PAYMENT_ENFORCER is not configured');
     const asset = String(args.asset).toLowerCase() as Address;
     // Spec 376 — THE PAYER IS THE CHAIN'S ROOT DELEGATOR. A child mandate's delegator is the harness that
     // attenuated it; the USDC that moves is the ROOT delegator's (the treasury the person signed for), and
@@ -2844,7 +3308,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     let auth = String(wire.authority).toLowerCase();
     for (let hop = 0; hop < 4 && auth !== ROOT_AUTHORITY.toLowerCase(); hop++) {
       const link = presentedAll.map((p) => p.wire as Delegation).find((d) => hashDelegation(d, Number(env.CHAIN_ID), dm).toLowerCase() === auth);
-      if (!link) throw new Error('the presented mandate is a child whose parent was not presented — a chain is redeemed whole or not at all');
+      if (!link) throw new NotPerformed('the presented mandate is a child whose parent was not presented — a chain is redeemed whole or not at all');
       const bound = readDigestBindings(link.caveats, enforcers.digestBinding).intent ?? digest;
       const linkCaveats = link.caveats.map((c) => {
         const e = c.enforcer.toLowerCase();
@@ -2923,6 +3387,7 @@ export function observeResult(toolId: string, result: unknown): unknown {
   const str = (k: string): string | undefined => (typeof r[k] === 'string' && (r[k] as string).length ? (r[k] as string) : undefined);
   const txHash = str('txHash');
   if (txHash) return observed(result, 'confirmed', { providerRef: txHash, evidence: [{ kind: 'chain-read', ref: 'the bundler client waited for the transaction receipt before returning' }] });
+  if (r.alreadyRedeemed === true) return observed(result, 'confirmed', { ...(str('effectIdentity') ? { providerRef: str('effectIdentity') } : {}), evidence: [{ kind: 'reconcile', ref: 'DigestBindingEnforcer.isUsed: this step\'s redemption is already on chain' }] });
   if (r.alreadySettled === true) return observed(result, 'confirmed', { ...(str('effectIdentity') ? { providerRef: str('effectIdentity') } : {}), evidence: [{ kind: 'reconcile', ref: 'PaymentEnforcer.isNonceUsed: this exact payment had already settled' }] });
   if ((r.sent === true || r.posted === true) && str('messageId')) return observed(result, 'committed', { providerRef: str('messageId'), evidence: [{ kind: 'response-digest', ref: 'the sender\'s object delivered to the recipient\'s gate and recorded the envelope' }] });
   if (str('record') && (r.kept === true || r.remembered === true || r.updated === true || r.changed === true || r.forgotten === true || r.cleared === true)) return observed(result, 'committed', { providerRef: str('record'), evidence: [{ kind: 'response-digest', ref: `the vault answered ok for ${str('record')}` }] });
@@ -2947,6 +3412,10 @@ const IS_NONCE_USED_ABI = [{
 }] as const;
 
 export interface HarnessRunInput {
+  /** aims-w2 H12 (spec 448 §0, N-1 review R2-2) — the run-reference ledger: a NEW run begins its reference once, durably;
+   *  a turn that continues a parked run this runtime checkpointed (and claimed) passes a ledger that answers for it.
+   *  Absent ⇒ an approval bound only to the run reference (a self-acting step's) cannot be judged and is refused. */
+  runRefs?: RunRefLedger;
   /** Spec 390 W2 — the W3C Trace Context the request arrived with, so a routed hop this run makes carries the
    *  SAME trace outbound (the caller's, not one derived here). Recorded on the run record; read by no gate. */
   traceContext?: TraceContextV1 | null;
@@ -2984,6 +3453,11 @@ export interface HarnessRunInput {
    *  the one whose payment caveat names ITS payee — selection is deterministic, verification unchanged. */
   presented: DelegationWireV1 | DelegationWireV1[] | null;
   approvals?: SuppliedApprovalV1[];
+  /** Spec 397 §11 — her standing approvals of the standing wires presented with this turn (act-as-me). Evidence only. */
+  standingApprovals?: unknown[];
+  /** Spec 376 / 448 rule 4 (REVIEW M-3) — this run is a specialist's hand-off from the parent RUN named here: its use ledger
+   *  takes the parent's slot over for the one step it performs on the parent's behalf. Set by `runHandoff` only. */
+  handoverFrom?: string;
   /** Spec 350 §3.4 — answers to the prompts an earlier run of this ask raised (a resume). */
   supplied?: SuppliedInputV1[];
   /**
@@ -3160,6 +3634,7 @@ export const CAPABILITY_WORDS: Record<string, string> = {
   'messaging.topic.post': 'post in a topic',
   'resolution.invitation.request': 'ask someone how to reach an agent of theirs',
   'treasury.primary.declare': 'say which treasury receives payments to you',
+  'treasury.primary.accept': 'agree, as the treasury, to the primary mark its owner proposed',
   'access.grants.list': 'say which apps can read your records',
   'access.grants.audit': 'list every grant this agent issued',
   'github.pr.open': 'open a pull request on GitHub',
@@ -3262,8 +3737,6 @@ export type AskReplyVariant =
        */
       results?: Array<{ toolId: string; result: unknown }> }
   | { kind: 'authority_required'; runRef: string; requirement: MandateRequirementV1; delegate: Address; delegator: Address; capability: string; stepRef: string; summary: string;
-      /** The requirement is intent-only because this step is a declared hand-off to a specialist (`H4_HANDOFF_PIN`). */
-      handoffException?: { id: typeof H4_HANDOFF_PIN; executor: string };
       /** Spec 361 / 402 W4 — the required capability's REVIEW component (from its contract), rendered before she signs. */
       interaction?: { review?: string; navigationTarget?: string };
       /** Spec 421 W2 — the arguments of this act that came ONLY from someone else's words (not hers), with where from — said
@@ -3336,6 +3809,14 @@ export interface PlannerTraceV1 {
    *  validates, and a read that failed — and the Home rendered all four as "none (bare harness)", which is the
    *  sentence that sent a cold-start failure looking like a configuration one. Display only; nothing reads it. */
   playbookUnreadable?: string;
+  /** aims-w2 H7 — the assignment record EXISTS and was REFUSED (unapproved digest, mismatch, invalid definition, an act
+   *  with no adapter under 'refuse', an unreadable record): the turn ran on the bare offer, and this says so. */
+  playbookRefused?: { reason: string; detail: string; missingAdapters?: string[] };
+  /** Spec 450 §9.4 under the dated 'report' policy: the loaded playbook's acts that declare no adapter. */
+  playbookMissingAdapters?: string[];
+  /** The OFFERED acts (any source) that declare no adapter — named under 'report', withheld under 'refuse'. */
+  offerMissingAdapters?: string[];
+  offerWithheld?: string[];
   /** keccak256 of the exact system prompt the model was given (doctrine + rules + examples). */
   promptDigest: Hex;
   /** How many contract examples were rendered into that prompt. */
@@ -3456,6 +3937,7 @@ const RESOURCE_ARG_FOR: Record<string, string> = {
   // The CALL's target: the relationship record. See the pin in `resolveStepArgs` for why the treasury,
   // which is what the statement is ABOUT, cannot be the caveat's location.
   'treasury.primary.declare': 'record',
+  'treasury.primary.accept': 'record',
   // Likewise: a revocation is a call to the DelegationManager, and WHICH grant it kills travels in the
   // calldata. The caveat bounds the contract; the invoker bounds the grant to one the person issued.
   'access.grant.revoke': 'manager',
@@ -3624,50 +4106,25 @@ export function plannerDoctrineOf(instructions: string): { text: string; chars: 
 }
 
 /**
- * THE CHILD MANDATE OF A HAND-OFF (spec 376; spec 448 rule 4). The specialist runs exactly `childPlan`, and its verifier
- * binds the child to the digest of the plan it receives — so the child carries THAT digest, never the parent's (a
- * copied parent binding names a plan the specialist never runs, and the child is refused `plan-mismatch` there). The
- * window narrows to ten minutes inside the parent's; intent, type, actions and locations are the parent's.
+ * THE CHILD MANDATE OF A HAND-OFF (spec 376; spec 448 rule 4, the member form). The specialist runs ONE STEP OF THE PLAN
+ * the parent mandate was signed over, as written, and presents its membership (`planMembershipOf(parentPlan, index)`); its
+ * verifier judges every plan binding in the chain against the PARENT plan's digest and counts the use under the parent's
+ * step. So the child binds the parent's plan digest — the same one — and narrows only the window, to ten minutes inside
+ * the parent's; intent, type, actions and locations are the parent's.
  */
-export async function handoffChildRequirement(parentReq: MandateRequirementV1, childPlan: Plan, now: number): Promise<MandateRequirementV1> {
-  const { planDigest: _parentPlan, ...rest } = parentReq;
+export function handoffChildRequirement(parentReq: MandateRequirementV1, now: number): MandateRequirementV1 {
   return {
-    ...rest,
+    ...parentReq,
     validAfter: Math.max(parentReq.validAfter ?? 0, now - 60),
     validUntil: Math.min(parentReq.validUntil, now + 600),
-    planDigest: await planDigestOf(childPlan),
   };
 }
 
-/**
- * TEMPORARY EXCEPTION — audit 2026-12-02 H-4, HOME-integration review item 7 (`H4_HANDOFF_PIN`). Spec 448 rule 4: every
- * mandate is bound to the checked plan. A step the playbook hands to a SPECIALIST cannot run under one yet: the pinned
- * `@agenticprimitives/delegation` judges the parent link's plan caveat against the specialist's own one-step plan and
- * refuses it (`intent-mismatch`). Until R0-harness publishes the rule for judging a parent's plan caveat and the pin
- * moves, the requirement for EXACTLY such a step — its executor is the one the agent's own playbook declares for that
- * capability (`specialists`) — omits the plan digest, so the Home mints the intent-only form for it alone; the child it
- * derives is still bound to the specialist's plan, and the hand-off's receipt says the exception was taken. Nothing else
- * qualifies: no executor, an executor the person named that the playbook does not declare, another capability.
- * Remove this when the pin moves (the test `audit-h4-handoff-exception.test.ts` names it).
- */
-export const H4_HANDOFF_PIN = 'H-4/handoff-pin' as const;
-export function declaredHandoffException(
-  step: { toolId: string; executor?: unknown } | undefined,
-  capabilityId: string,
-  specialists: ReadonlyArray<{ capability: string; executor: string }> | null | undefined,
-): { id: typeof H4_HANDOFF_PIN; executor: string } | null {
-  const executor = typeof step?.executor === 'string' ? step.executor.trim().toLowerCase() : '';
-  if (!executor || !specialists?.length) return null;
-  const declared = specialists.some((s) => s.capability === capabilityId && s.executor.trim().toLowerCase() === executor);
-  return declared ? { id: H4_HANDOFF_PIN, executor } : null;
-}
-
-/** The hand-off's observation, carrying that its parent mandate was intent-only under `H4_HANDOFF_PIN` (on the receipt). */
-export function withHandoffException(result: unknown): unknown {
-  const ev = { kind: 'response-digest' as const, ref: `authority exception ${H4_HANDOFF_PIN}: the parent mandate bound the intent, not the plan, because this step is the playbook's hand-off to a specialist and the pinned verifier cannot yet judge a parent's plan binding there` };
-  return isToolInvocationResult(result)
-    ? { ...result, observation: { ...result.observation, evidence: [...result.observation.evidence, ev] } }
-    : observed(result, 'accepted', { evidence: [ev] });
+/** The member form a presented wire carries (spec 448 rule 4): `{ planDigest, steps, index }`, shape-checked. Evidence
+ *  only — the verifier recomputes the digest and refuses a membership it cannot reproduce. */
+export function planMemberOfWire(w: unknown): PlanMembershipV1 | undefined {
+  const m = (w as { planMember?: unknown } | null)?.planMember as Partial<PlanMembershipV1> | undefined;
+  return m && typeof m.planDigest === 'string' && Array.isArray(m.steps) && Number.isSafeInteger(m.index) ? (m as PlanMembershipV1) : undefined;
 }
 
 /**
@@ -3970,7 +4427,7 @@ export async function resolveStepArgs(
       if (hit && /^0x[0-9a-f]{40}$/.test(hit.value)) {
         const kinds = partyTypesFor(where.capabilityId ?? where.toolId, arg) ?? [];
         let stillMine = kinds.length === 0 || kinds.includes('me') && hit.value === where.subject.toLowerCase();
-        for (const type of kinds) { if (stillMine) break; if (type === 'me') continue; stillMine = (await ownAgentsOfType(where.subject, type, lookups)).some((c) => c.agent.toLowerCase() === hit.value); }
+        for (const type of kinds) { if (stillMine) break; if (type === 'me') continue; stillMine = (await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject))).some((c) => c.agent.toLowerCase() === hit.value); }
         if (stillMine) standing = hit;
       }
     }
@@ -4011,11 +4468,16 @@ export async function resolveStepArgs(
     // one of THEIR agents that is — the typed suffix already says which. Never a widening: their tree only.
     else if (types?.length && isAsker && !types.includes('me')) {
       let found = false;
+      const gapsSeen: string[] = [];
       for (const type of types) {
-        const mine = await ownAgentsOfType(where.subject, type, lookups);
+        const mine = await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject));
+        // ONE RULE, NO FALLBACK (review A-1): a list with a gap — her records unread, the edges naming her not all read —
+        // is not all of hers, so nothing is picked from it for her. She is asked, told what could not be looked at.
+        if (mine.gaps.length) gapsSeen.push(...mine.gaps.filter((g) => !gapsSeen.includes(g)));
+        if (mine.gaps.length && mine.length) throw await partialHoldingsQuestion(mine, type, arg, out, lookups, where);
         if (mine.length === 1) {
           const c = mine[0]!;
-          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: candidateHint(c) });
+          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: heldHint(c, candidateHint(c)) });
           out[arg] = c.agent;
           found = true;
           break;
@@ -4090,9 +4552,12 @@ export async function resolveStepArgs(
       // seven treasuries sat untouched. It succeeded, which was the worst part: the money left an account
       // nobody meant to spend from and the run said "done".
       if (!found) {
+        // NEVER "you have none" about records nobody read: what could not be looked at is said instead (held-agents.ts).
         throw new InputRequired({
           kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
-          prompt: `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
+          prompt: gapsSeen.length
+            ? `No ${types[0]} is chartered under you on chain that I could see, and ${gapsSeen.join(', and ')}, so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
+            : `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
           fields: [{
             name: arg, label: partyWord(arg), type: 'text', required: true,
             hint: `give a name (yours2.${types[0]}) or an address — a ${types[0]} is what holds what would be spent`,
@@ -4220,6 +4685,17 @@ export async function resolveStepArgs(
         lookups.onResolved?.({ arg: key, raw, agent: room, hint: 'the agent you are asking', via: 'context' });
         continue;
       }
+      // A PARTY SHE NAMED that is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE): exact name →
+      // address → membership in what she holds. The acting party ("pay from alice-dues-fund.treasury") and the treasury a
+      // primary mark is about alike. A public name she holds nothing behind stays a question.
+      if (where.subject) {
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? (key === 'treasury' ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
+        if (held) {
+          out[key] = held.agent;
+          lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
+          continue;
+        }
+      }
       out[key] = await resolveParty(raw, lookups, {
         stepRef: where.stepRef, toolId: where.toolId, argName: key, what: partyWord(key),
         // Spec 420 §10 — the room, and whether the nearest-in-context rule may decide before asking (`resolve/context`).
@@ -4330,11 +4806,16 @@ export async function resolveStepArgs(
     // one of THEIR agents that is — the typed suffix already says which. Never a widening: their tree only.
     else if (types?.length && isAsker && !types.includes('me')) {
       let found = false;
+      const gapsSeen: string[] = [];
       for (const type of types) {
-        const mine = await ownAgentsOfType(where.subject, type, lookups);
+        const mine = await heldAgentsOfType(where.subject, type, lookups, heldOptions(lookups, env, where.subject));
+        // ONE RULE, NO FALLBACK (review A-1): a list with a gap — her records unread, the edges naming her not all read —
+        // is not all of hers, so nothing is picked from it for her. She is asked, told what could not be looked at.
+        if (mine.gaps.length) gapsSeen.push(...mine.gaps.filter((g) => !gapsSeen.includes(g)));
+        if (mine.gaps.length && mine.length) throw await partialHoldingsQuestion(mine, type, arg, out, lookups, where);
         if (mine.length === 1) {
           const c = mine[0]!;
-          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: candidateHint(c) });
+          lookups.onResolved?.({ arg, raw: partyWord(arg), agent: c.agent, label: c.label, hint: heldHint(c, candidateHint(c)) });
           out[arg] = c.agent;
           found = true;
           break;
@@ -4408,9 +4889,12 @@ export async function resolveStepArgs(
       // seven treasuries sat untouched. It succeeded, which was the worst part: the money left an account
       // nobody meant to spend from and the run said "done".
       if (!found) {
+        // NEVER "you have none" about records nobody read: what could not be looked at is said instead (held-agents.ts).
         throw new InputRequired({
           kind: 'data', stepRef: where.stepRef, toolId: where.toolId,
-          prompt: `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
+          prompt: gapsSeen.length
+            ? `No ${types[0]} is chartered under you on chain that I could see, and ${gapsSeen.join(', and ')}, so I cannot tell which ${types[0]} should be ${partyWord(arg)}. Which agent should be?`
+            : `You have no ${types[0]} to be ${partyWord(arg)}. Which agent should be?`,
           fields: [{
             name: arg, label: partyWord(arg), type: 'text', required: true,
             hint: `give a name (yours2.${types[0]}) or an address — a ${types[0]} is what holds what would be spent`,
@@ -4454,6 +4938,17 @@ export async function resolveStepArgs(
         out[key] = room;
         lookups.onResolved?.({ arg: key, raw, agent: room, hint: 'the agent you are asking', via: 'context' });
         continue;
+      }
+      // A PARTY SHE NAMED that is one of hers by the edge she countersigned (`ap:charteredUnder`, ACTIVE): exact name →
+      // address → membership in what she holds. The acting party ("pay from alice-dues-fund.treasury") and the treasury a
+      // primary mark is about alike. A public name she holds nothing behind stays a question.
+      if (where.subject) {
+        const held = await heldByName(where.subject, raw, partyTypesFor(where.capabilityId ?? where.toolId, key) ?? (key === 'treasury' ? ['treasury'] : []), lookups, heldOptions(lookups, env, where.subject));
+        if (held) {
+          out[key] = held.agent;
+          lookups.onResolved?.({ arg: key, raw, agent: held.agent, label: held.label, hint: heldHint(held, candidateHint(held)) });
+          continue;
+        }
       }
       out[key] = await resolveParty(raw, lookups, {
         stepRef: where.stepRef, toolId: where.toolId, argName: key, what: partyWord(key),
@@ -4505,7 +5000,7 @@ export async function resolveStepArgs(
 
   // The RECORD a standing preference is written in: the relationship record, because a caveat cannot
   // narrow to one edge and the treasury the statement is ABOUT travels in the calldata.
-  if (where?.capabilityId === PRIMARY_PAYEE_CAPABILITY && env.AGENT_RELATIONSHIP) {
+  if ((where?.capabilityId === PRIMARY_PAYEE_CAPABILITY || where?.capabilityId === PRIMARY_ACCEPT_CAPABILITY) && env.AGENT_RELATIONSHIP) {
     out.record = String(env.AGENT_RELATIONSHIP).toLowerCase();
   }
 
@@ -4685,14 +5180,11 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const refusal = await preconditionRefusal({ capability: required.capability.id, args, env, deps: input.deps, addressee: input.addressee });
       if (refusal) return { kind: 'refused', runRef: r.runRef, outcome: 'denied', error: refusal, receipts: r.receipts };
     }
-    // Spec 408 §2.3 — the requirement binds the PLAN the run parked with: the mandate the person signs is for
-    // these steps, and a resume that presents another plan is refused (`plan-mismatch`). The one exception, until the
-    // delegation pin moves: a step the playbook declares as a hand-off to a specialist (`declaredHandoffException`).
-    const parkedStep = (() => { const m = /^s(\d+)$/.exec(r.required.stepRef); return r.plan.steps.find((st) => st.id === r.required!.stepRef) ?? (m ? r.plan.steps[Number(m[1])] : undefined); })();
-    const handoffException = parkedStep?.executor && input.deps?.readSubjectRecord
-      ? declaredHandoffException(parkedStep, r.required.capability.id, (await loadPlaybook(input.deps.readSubjectRecord, input.addressee).catch(() => null))?.specialists)
-      : null;
-    const requirement = await mandateRequirementForStep({ required, intent: input.intent, ...(handoffException ? {} : { plan: r.plan }), requirementType: REQUIREMENT_TYPE_FOR(r.required.capability.id) });
+    // Spec 408 §2.3 / spec 448 rule 4 — the requirement binds the PLAN the run parked with: the mandate the person signs is
+    // for these steps, and a resume that presents another plan is refused (`plan-mismatch`). No exception: a step the
+    // playbook hands to a specialist is handed over in the MEMBER FORM (the child binds this same plan digest and the
+    // specialist presents its membership), so the parent is plan-bound like every other.
+    const requirement = await mandateRequirementForStep({ required, intent: input.intent, plan: r.plan, requirementType: REQUIREMENT_TYPE_FOR(r.required.capability.id) });
     // THE CALLS THIS AUTHORITY MAKES. A capability mandate's `actions` are capability ids, whose synthetic
     // selectors mean something to the verifier and nothing to the chain — so a capability that redeems its
     // mandate against a contract must also name the real function it calls, or `AllowedMethodsEnforcer`
@@ -4723,7 +5215,7 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const plan = /^0x[0-9a-f]{40}$/.test(owner) ? libraryGrantPlan(owner, args) : { refused: 'no owner' };
       if (!('refused' in plan)) {
         requirement.validAfter ??= Math.floor(Date.now() / 1000) - 60;
-        const g = libraryGrantFor(libraryGrantChecks(env, { readContract: async () => null }), owner, plan, { intentDigest: requirement.intentDigest, validAfter: requirement.validAfter }, r.required.stepRef);
+        const g = libraryGrantFor(libraryGrantChecks(env, { authorityReads: failClosedActReads('grant-shape-only') }), owner, plan, { intentDigest: requirement.intentDigest, validAfter: requirement.validAfter }, r.required.stepRef);
         alsoApprove.push({ purpose: `your read grant ${owner.slice(0, 10)}… → ${plan.delegate.slice(0, 10)}… (it may read ${'id' in plan.scope ? `the document ${plan.scope.id}` : `everything under ${plan.scope.folder}/`} until ${new Date(g.validUntil * 1000).toISOString().slice(0, 10)})`, digest: g.digest });
       }
     }
@@ -4784,7 +5276,6 @@ async function askReplyForInner(env: HarnessEnv, input: {
     return {
       kind: 'authority_required', runRef: r.runRef, requirement, delegator,
       ...(alsoApprove.length ? { alsoApprove } : {}),
-      ...(handoffException ? { handoffException } : {}),
       delegate: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
       capability: r.required.capability.id, stepRef: r.required.stepRef,
       summary: `${r.required.capability.id} on ${delegator}`,
@@ -5130,6 +5621,7 @@ export const CAPABILITY_CEREMONIES: Record<string, string[]> = {
   'gmail.draft.delete': ['signature'],
   'resolution.invitation.request': ['signature'],   // the mandate — asking is an act of yours too
   'treasury.primary.declare': ['signature'],        // the mandate — a public statement of yours
+  'treasury.primary.accept': ['signature'],         // the TREASURY's mandate — its custody signs its own half
   'access.grant.revoke': ['signature'],             // the mandate — taking authority back is an act too
   [LIBRARY_GRANT_ISSUE]: ['signature'],              // slice S4 — the owner's mandate, and the owner's signature on the grant
   [LIBRARY_GRANT_REVOKE]: ['signature'],             // slice S4 — the owner's mandate for the on-chain revoke
@@ -5153,6 +5645,8 @@ const ONCHAIN_CALLS_FOR: Record<string, readonly Hex[]> = {
   // `addRole(bytes32,bytes32)` / `removeRole(bytes32,bytes32)` on the relationship record — a switch
   // clears the previous primary in the same mandate, so both are named.
   [PRIMARY_PAYEE_CAPABILITY]: [methodSelectorOf('addRole(bytes32,bytes32)'), methodSelectorOf('removeRole(bytes32,bytes32)')],
+  // The treasury's half only ever ADDS the mark its owner proposed.
+  [PRIMARY_ACCEPT_CAPABILITY]: [methodSelectorOf('addRole(bytes32,bytes32)')],
   // `revokeDelegationByOwner((address,address,bytes32,(address,bytes,bytes)[],uint256,bytes))` — the
   // authority kill. The struct shape is the DelegationManager's, so the selector is computed from it
   // rather than written down: a hand-copied selector is a revocation that reverts.
@@ -5496,6 +5990,8 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   if (input.plan?.steps.some((st) => canonicalCapabilityId(st.toolId) !== st.toolId)) {
     input = { ...input, plan: { ...input.plan, steps: input.plan.steps.map((st) => ({ ...st, toolId: canonicalCapabilityId(st.toolId), ...(st.args ? { args: canonicalArgs(st.toolId, st.args) } : {}) })) } };
   }
+  // Generation 4 — a primary mark is two halves, two mandates, one plan (pairPrimaryMarkHalves).
+  if (input.plan) { const paired = pairPrimaryMarkHalves(input.plan); if (paired !== input.plan) input = { ...input, plan: paired }; }
   const resolved: ResolvedParties = new Map();
   const events: RunEvent[] = [];
   const chainId = Number(env.CHAIN_ID);
@@ -5506,7 +6002,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   // list, and each step is judged under the one whose payment caveat names ITS payee — selected
   // deterministically below, verified alone, exactly as if the person had asked N times.
   const presentedList: MandatePresentation[] = (input.presented == null ? [] : Array.isArray(input.presented) ? input.presented : [input.presented])
-    .map((w) => { const wire = wireToDelegation(w); return { ref: hashDelegation(wire, chainId, dm), wire }; });
+    .map((w) => { const wire = wireToDelegation(w); const planMember = planMemberOfWire(w); return { ref: hashDelegation(wire, chainId, dm), wire, ...(planMember ? { planMember } : {}) }; });
   const presented: MandatePresentation | MandatePresentation[] | null =
     presentedList.length === 0 ? null : presentedList.length === 1 ? presentedList[0]! : presentedList;
   const firstPresented = presentedList[0] ?? null;
@@ -5524,6 +6020,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   // (its port is synchronous), keyed by the step, so the answer it reads is the one computed for THIS step.
   const principals = new Map<string, Address | null>();
   const principalKey = (req: StepAuthorityRequest): string => `${req.step.runRef}:${req.step.stepRef}`;
+  const mandateActChecks = mandateActChecksFor(deps, env);
   const chainVerifier = delegationMandateVerifier({
     actor: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
     principalFor: (req) => principals.get(principalKey(req)) ?? null,
@@ -5540,38 +6037,31 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
         w = parent;
       }
       return null;
-    }),
+    }, input.handoverFrom ? { handoverFrom: input.handoverFrom } : {}),
     currentVersions: () => currentVersions,
     // Spec 383 — every wire this turn presented, so a child is verified with its parents or refused.
     presentedAll: () => (input.presented == null ? [] : Array.isArray(input.presented) ? input.presented : [input.presented]).map((w) => w as unknown as Delegation),
     checks: {
-      delegationDigest: (d) => hashDelegation(d, chainId, dm),
-      isRevoked: async (d) => {
-        const h = hashDelegation(d, chainId, dm);
-        if (chainProofRemembered(`live:${h}`)) return false;
-        const revoked = (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [h] })) as boolean;
-        if (revoked === false) rememberChainProof(`live:${h}`);
-        return revoked;
-      },
-      verifySignature: async ({ signer, digest, signature }) => {
-        if (!validator) return false;
-        const k = `sig:${String(signer).toLowerCase()}:${digest}:${signature}`;
-        if (chainProofRemembered(k)) return true;
-        // an approval made a moment ago may not have reached the node this read lands on (chain-settle.ts)
-        const ok = await verifyAllowingSettle(async () => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] })) === true, signature);
-        if (ok) rememberChainProof(k);
-        return ok;
-      },
+      ...mandateActChecks,
     },
     now,
   });
-  const verifier: MandateVerifier = {
+  const verifier = {
     async verify(req) {
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
-  };
+  } satisfies MandateVerifier;
   const policy = riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } });
+  const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
+    async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
+      && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward,
+    undefined, input.addressee ?? input.person,
+    {
+      ...(input.standingApprovals?.length ? { standingApprovals: input.standingApprovals } : {}),
+      ...(deps.readSubjectRecord ? { readStandingApproval: (who: string, wireRef: string) => deps.readSubjectRecord!(who, standingApprovalRecordType(wireRef)) } : {}),
+      ...(deps.writeSubjectRecord ? { keepStandingApproval: async (rec: StandingApprovalV1) => { const w = await deps.writeSubjectRecord!(rec.approver, standingApprovalRecordType(rec.wireRef), rec); if (!w.ok) throw new Error(w.error ?? 'not written'); } } : {}),
+    });
   const receiptSink: ReceiptSink = {
     async record(r: StepReceipt) {
       await deps.audit.write({
@@ -5661,7 +6151,21 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
           .then(([hand, style, playerRead, note, profile, days]) => studyFrom({ access: input.study!, hand, style, read: playerRead, note, profile, material: materialInput, review, days, ...(span ? { span } : {}) }));
       })()
     : null;
-  const playbook = await timed('prepare:playbook', () => loadPlaybook(rememberedRecord, String(input.addressee ?? ''), console.log).catch(() => null));
+  // aims-w2 H7 — the outcome, not a null: a REFUSED playbook is said on this run's trace (`playbookRefused`) and in the
+  // log, and the turn runs on the bare offer KNOWING it — never as an agent that has no playbook.
+  const playbookOutcome = await timed('prepare:playbook', () => loadPlaybookOutcome(rememberedRecord, String(input.addressee ?? ''), console.log));
+  const playbook = playbookOutcome.kind === 'loaded' ? playbookOutcome.playbook : null;
+  // HER SESSION HAS LAPSED (deploy record alice-empty-ask-reply, 2026-12-03). Her Home session leaf lives 12 h; once it
+  // has lapsed her agent can read none of her records, so her playbook is unreadable for THAT reason — and running on as
+  // the bare assistant answered falsely ("You have no treasury to be paying from"). That is not a fallback to take: the
+  // turn is refused, in words she can act on. Any other reason a playbook is unreadable is unchanged.
+  if (!playbook) {
+    const why = unreadableRecords['archetype.assignment'] ?? '';
+    if (isSessionLeafLapse(why)) throw new SessionLeafLapsedError(why);
+  }
+  const playbookRefused = playbookOutcome.kind === 'refused'
+    ? { reason: playbookOutcome.reason, detail: playbookOutcome.detail, ...(playbookOutcome.missingAdapters?.length ? { missingAdapters: playbookOutcome.missingAdapters } : {}) }
+    : null;
   // 2026-10-14 (W0, the harness half) — RECORDS ON: `skill/record` (a comparison's toggle, or the deployment's
   // SKILL_RECORD_DEFAULT). An instruction skill's answer then ends with its typed record, which the declared record effect
   // writes to the asker's vault. The produced classes' SHAPES ride on the definition (`domainShapes`, W3); the pinned
@@ -6188,7 +6692,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       } }
     : offerBound;
   const boundPlanner: Planner = { plan: async (pin) => {
-    const proposed = await boundPlanner0.plan(pin);
+    const proposed = pairPrimaryMarkHalves(await boundPlanner0.plan(pin));
     const p = input.faithCollaborationRole === 'synthesis' ? {...proposed,steps:[...(['church','church-comparison','scripture'] as const).map(section=>({id:'faith-'+section,toolId:FAITH_CONTRIBUTIONS_TOOL.id,args:{section}})),...proposed.steps.filter(st=>st.toolId!==FAITH_CONTRIBUTIONS_TOOL.id)]} : proposed;
     if (pin.continuation) trace.continuations = [...(trace.continuations ?? []), { steps: p.steps.map((st) => ({ toolId: st.toolId })) }];
     return p;
@@ -6197,6 +6701,8 @@ step is then handed to that agent under authority the person grants; leave it ou
   const trace: PlannerTraceV1 = {
     planner: plannerUsed, ...(selected.model ? { model: selected.model } : {}), toolsExposed: [], recalledTurns: input.conversation?.turns.length ?? 0, playbook: playbook ? { archetypeId: playbook.archetypeId, archetypeVersion: playbook.archetypeVersion, digest: playbook.digest } : null,
     ...(!playbook && unreadableRecords['archetype.assignment'] ? { playbookUnreadable: unreadableRecords['archetype.assignment'] } : {}),
+    ...(playbookRefused ? { playbookRefused } : {}),
+    ...(playbook?.missingAdapters?.length ? { playbookMissingAdapters: playbook.missingAdapters } : {}),
     promptDigest: keccak256(toBytes(withPlaybook)), examplesRendered: (examples.match(/^- /gm) ?? []).length,
     ...(doctrine ? { instructionsRendered: { chars: doctrine.chars, of: doctrine.of } } : {}),
     admission: [], plan: [], bindings: [],
@@ -6264,7 +6770,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     const name = pv === 'google-gmail' ? 'Gmail' : pv === 'google-drive' ? 'Google Drive' : pv === 'google-contacts' ? 'Google Contacts' : 'Google Calendar';
     return { ...t, description: `NOT CONNECTED — ${name} is not connected for this person, so it holds nothing to find: never search it for what she refers to (her messages are in her Home inbox). Use it only if she names ${name}, to tell her to connect it. ${t.description}` };
   };
-  const tools = [
+  const composedOffer = [
     ...playbookAnswer,
     ...instructionTools,
     ...(input.faithCollaborationRole === 'synthesis' ? [FAITH_CONTRIBUTIONS_TOOL] : []),
@@ -6357,6 +6863,14 @@ step is then handed to that agent under authority the person grants; leave it ou
     // Spec 418 — planned only by the skill stage (see ASK_CLARIFY_TOOL); filtered from the planner's view below.
     ...(Object.keys(instructionSourcesOf(playbook)).length ? [ASK_CLARIFY_TOOL] : []),
   ].filter(t => !input.faithCollaborationRole || faithCollaborationTools(input.faithCollaborationRole).has(t.id));
+  // aims-w2 H7 (spec 450 §9.4, review I-2) — THE ADAPTER RULE APPLIES TO WHAT IS OFFERED, built-ins, catalog,
+  // people-group, MCP connector and connector tools alike, not only to the playbook's load: a refused playbook's bare
+  // offer must not carry acts that declare no adapter once the policy is 'refuse'. Under the dated 'report' policy
+  // (decision D2) nothing is withheld and every such act is named on the trace.
+  const adapterOffer = applyAdapterPolicy(composedOffer, MISSING_ADAPTER_POLICY);
+  const tools = adapterOffer.offered;
+  if (adapterOffer.missing.length) trace.offerMissingAdapters = adapterOffer.missing;
+  if (adapterOffer.withheld.length) trace.offerWithheld = adapterOffer.withheld;
   // ONE TOOL, ONE ENTRY. A family listed as both an act and a read reaches the planner twice, and a provider refuses the
   // whole offer for it (Gemini: "Duplicate function declaration"), so every ask on the agent fails — said here, once,
   // with the ids, instead of surfacing as a planner error on an unrelated question.
@@ -6445,7 +6959,7 @@ step is then handed to that agent under authority the person grants; leave it ou
   };
   const instructionIds = new Set(instructionTools.map((t) => t.id));
   const localInvoke: ToolInvoker = async (toolId, args, ctx) => {
-    if (input.faithCollaborationRole && !faithCollaborationTools(input.faithCollaborationRole).has(toolId)) throw new Error('This read collaboration does not offer ' + toolId);
+    if (input.faithCollaborationRole && !faithCollaborationTools(input.faithCollaborationRole).has(toolId)) throw new NotPerformed('This read collaboration does not offer ' + toolId);
     if (toolId === FAITH_CONTRIBUTIONS_TOOL.id && input.faithCollaborationRole === 'synthesis') return faithContributionEvidence((input.intent.context as {faithContributions:Record<string,unknown>}).faithContributions,args.section);
     mark(`invoke:${toolId}:start`);
     try { return await (answerInvoke && toolId === PLAYBOOK_ANSWER_TOOL.id ? answerInvoke(toolId, args, ctx) : skillInvoke && instructionIds.has(toolId) ? skillInvoke(toolId, args, ctx) : harnessLocal(toolId, args, ctx)); }
@@ -6528,6 +7042,9 @@ step is then handed to that agent under authority the person grants; leave it ou
     result: { connected: false, offered: false },
   } : await runIntent(input.intent, {
     planner: boundPlanner, tools, bindingFor,
+    // aims-w2 H12 (spec 448 §0, review M-1) — the run's own principal: whose authority a SELF-ACTING step spends (the
+    // agent being asked). A self-acting high-risk step (add a passkey) is refused without one.
+    ...((input.addressee ?? input.person) ? { principal: String(input.addressee ?? input.person).toLowerCase() } : {}),
     ...(continuationOn && !input.plan ? { continuation: { max: 2 } } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
     ...(retrieval ? { retrieval } : {}),
@@ -6540,9 +7057,15 @@ step is then handed to that agent under authority the person grants; leave it ou
     // Spec 374 §1 — a step routed to another agent is JUDGED there: no mandate is asked of the asker here.
     authorityJudgedElsewhere: (rs) => routedSubjectFor(rs.tool, rs.args, input.addressee),
     invoke: async (toolId, args, ctx) => {
-      if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new Error('This read collaboration does not authorize this invocation or handoff.');
+      if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new NotPerformed('This read collaboration does not authorize this invocation or handoff.');
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
+      // A STEP HANDED OVER IN THE MEMBER FORM (spec 448 rule 4) runs under the PARENT plan's digest: the chain binds that
+      // digest (parent and child alike), the verifier judged the step against it, and a redemption must present it to
+      // the digest-binding enforcer — never the digest of the one-step plan this run happens to hold.
+      { const member = presentedList.find((p) => p.planMember)?.planMember;
+        const written = member?.steps[member.index];
+        if (member && written && written.toolId === toolId && (written.id ?? undefined) === (ctx.step.id ?? undefined)) ctx = { ...ctx, planDigest: member.planDigest }; }
       const tool = tools.find((t) => t.id === toolId);
       // AN UNATTENDED RUN SENDS NOTHING OUT (audit H-5 review, spec 448 rule 5). No person is present to confirm, and its
       // words may be a third party's from the first step (a mail, a message, a webhook, a peer's reply on a thread):
@@ -6556,7 +7079,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       // verified where it is used; recorded here as handed off, never as run.
       const executor = typeof ctx.step.executor === 'string' && /^0x[0-9a-fA-F]{40}$/.test(ctx.step.executor) ? (ctx.step.executor.toLowerCase() as Address) : null;
       if (executor && executor !== String(input.addressee ?? '').toLowerCase()) {
-        if (!deps.handoffTo || !deps.signAsHarness) throw new Error(`this agent cannot hand a step to ${executor} — hand-offs are not wired here`);
+        if (!deps.handoffTo || !deps.signAsHarness) throw new NotPerformed(`this agent cannot hand a step to ${executor} — hand-offs are not wired here`);
         const stepRefH = ctx.step.id ?? `s${ctx.index}`;
         const enforcersH = harnessEnforcers(env);
         const chainId = Number(env.CHAIN_ID);
@@ -6565,22 +7088,32 @@ step is then handed to that agent under authority the person grants; leave it ou
         const parentP = presentedList.length > 1 && tool?.capability?.id === 'treasury.payment.execute'
           ? selectByPayee({ capability: { id: tool.capability.id }, args }, presentedList, enforcersH.payment)
           : (presentedList[0] ?? null);
-        if (!parentP) throw new Error('a hand-off attenuates a mandate this run holds, and none was presented for this step');
+        if (!parentP) throw new NotPerformed('a hand-off attenuates a mandate this run holds, and none was presented for this step');
         const parent = parentP.wire as Delegation;
         const type = tool?.capability?.id === 'treasury.payment.execute' ? PAYMENT_RAR_TYPE : CAPABILITY_RAR_TYPE;
         const parentReq = readMandate(parent, type, enforcersH as never);
-        if (!parentReq) throw new Error('the presented delegation carries no intent binding this harness can read — a standing capability cannot parent a child mandate');
+        if (!parentReq) throw new NotPerformed('the presented delegation carries no intent binding this harness can read — a standing capability cannot parent a child mandate');
         // THE CHILD IS BOUND TO THE SAME INTENT the person signed for (spec 336 §8.3: authority attenuates
         // within one intent, never onto a new one — `baseIsSubset` refuses a different digest). It narrows
         // the WINDOW to minutes; the step's own nonce (intent digest + step ref) makes it single-use on
         // chain. The specialist's run is admitted against the parent's intent, verbatim.
         const stepWords = `${tool ? toolWordsFor(tool) : toolId}: ${Object.entries(args).map(([k, v]) => `${k} ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ')}`;
         const subIntent = { goal: input.intent.goal, ...(input.intent.context ? { context: input.intent.context as Record<string, unknown> } : {}) };
-        const childPlan: Plan = { steps: [{ toolId, args, id: 's0' }] };
-        const requirement = await handoffChildRequirement(parentReq, childPlan, Math.floor(Date.now() / 1000));
+        // THE MEMBER FORM (spec 448 rule 4): the step is one of the plan the parent mandate was signed over. That plan is
+        // the one this run was resumed with (or supplied); its digest must be the one this step was verified under, or
+        // the hand-off cannot say which plan it is a member of — and nothing is handed over.
+        const planInHand = [input.resume?.plan, input.plan].find((p): p is Plan => !!p) ?? null;
+        const membership = planInHand ? await planMembershipOf(planInHand, ctx.index).catch(() => null) : null;
+        if (!membership || !ctx.planDigest || membership.planDigest !== ctx.planDigest || !parentReq.planDigest || parentReq.planDigest !== membership.planDigest) {
+          throw new NotPerformed(`a hand-off hands over one step of the plan its parent mandate was signed over, and that plan is not in hand here (${!parentReq.planDigest ? 'the parent mandate binds no plan' : 'the run\'s plan does not match the digest this step was verified under'}) — nothing was handed over`);
+        }
+        const written = membership.steps[membership.index]!;
+        const childPlan: Plan = { steps: [written] };
+        const childStepRef = written.id ?? 's0';
+        const requirement = handoffChildRequirement(parentReq, Math.floor(Date.now() / 1000));
         let saltH = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) saltH = (saltH << 8n) | BigInt(b);
         const derived = deriveMandate({ parent, parentRequirement: parentReq, requirement, grantee: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address, enforcers: enforcersH as never, chainId, delegationManager: dm, salt: saltH });
-        if (!derived.ok) throw new Error(`the child mandate could not be derived: ${derived.reason}`);
+        if (!derived.ok) throw new NotPerformed(`the child mandate could not be derived: ${derived.reason}`);
         const child: Delegation = { ...derived.delegation, signature: await deps.signAsHarness(derived.digest) };
         const childRef = derived.digest;
         const wireOf = (d: Delegation) => ({ ...d, salt: d.salt.toString() });
@@ -6590,8 +7123,8 @@ step is then handed to that agent under authority the person grants; leave it ou
         // The parent run's SUPPLIED inputs for this step — the second party's approval above all — travel
         // with the step, re-keyed to the one step the specialist runs: an approval given for the person's
         // mandate is inherited by the child derived from it (the executor's port judges it over the parent).
-        const carried = inputsFor(ctx.supplied, stepRefH).map((x) => ({ ...x, stepRef: 's0' }));
-        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: childPlan, presented: [wireOf(child), wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
+        const carried = inputsFor(ctx.supplied, stepRefH).map((x) => ({ ...x, stepRef: childStepRef }));
+        const answer = await deps.handoffTo({ executor, intent: subIntent, plan: childPlan as never, presented: [{ ...wireOf(child), planMember: membership }, wireOf(parent)], ...(carried.length ? { supplied: carried } : {}), parent: { agent: parentAgent, runRef: input.runRef ?? 'run', stepRef: stepRefH, operationId, childRef } });
         const exName = answer.via.name ?? (await deps.nameOf?.(executor).catch(() => null)) ?? executor;
         if (answer.via.runRef) handedOff.set(stepRefH, { agent: executor, runRef: answer.via.runRef, childRef });
         const viaH = { ...answer.via, agent: executor, observedVia: 'handoff' as const, childRef };
@@ -6607,8 +7140,7 @@ step is then handed to that agent under authority the person grants; leave it ou
         }
         const rH = (answer.result && typeof answer.result === 'object') ? (answer.result as Record<string, unknown>) : { result: answer.result };
         const doneH = observeResult(toolId, { ...rH, via: viaH, note: `${String(rH.note ?? '')} Done by ${exName} under a child mandate this agent attenuated from yours — say so in one clause.`.trim() });
-        // The receipt says when the parent mandate was the intent-only form of the temporary hand-off exception.
-        return parentReq.planDigest ? doneH : withHandoffException(doneH);
+        return doneH;
       }
       // Spec 397 W2 — FIND: the registry, deterministically; a read of public facts.
       if (toolId === DISCOVERY_FIND_CAPABILITY) return discoveryFindInvoker({ registryOrigin: env.ARD_REGISTRY_ORIGIN, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) })(toolId, args, ctx);
@@ -6870,9 +7402,12 @@ step is then handed to that agent under authority the person grants; leave it ou
         }
       },
       mandateVerifier: verifier, policyEvaluator: policy,
-      approvalPort: suppliedApprovalsPort(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
-        async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
-          && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward), receiptSink,
+      // Spec 448 rule 6 — the port collects approval records; the verifier judges each against the loop's binding.
+      approvalPort: approvals.port, approvalVerifier: approvals.verifier, receiptSink,
+      // aims-w2 H12 (spec 448 §0, N-1) — the principal's sourced facts (her own voice counts only as a Person's) and the
+      // run-reference ledger (an approval bound only to this run is judged only when the reference was begun once).
+      ...(deps.principalFacts ? { principalFacts: deps.principalFacts } : {}),
+      ...(input.runRefs ? { runRefs: input.runRefs } : {}),
       // Spec 410 §3 — RECONCILE BEFORE ACT, per effect kind. Asked before every non-read step whether THIS operation
       // already happened; a lost response after a commit is found here and never becomes a second effect.
       reconcile: harnessReconcilePort(deps, env, presentedList, input.intent, String(input.addressee ?? '').toLowerCase(), { ...(input.routedAt ? { routedAt: input.routedAt } : {}) }),
@@ -6971,7 +7506,7 @@ step is then handed to that agent under authority the person grants; leave it ou
       const authorityArg = step.tool.capability?.authorityArg;
       const actor = authorityArg ? String(step.args?.[authorityArg] ?? '') : '';
       if (/^0x[0-9a-fA-F]{40}$/.test(actor) && actor.toLowerCase() !== String(input.addressee ?? '').toLowerCase()) {
-        const theirs = await loadPlaybook(deps.readSubjectRecord, actor, console.log).catch(() => null);
+        const theirs = await loadPlaybook(deps.readSubjectRecord, actor, console.log).catch(playbookOrBare('declared effects of the acting party'));
         if (theirs?.declaredEffects?.[capabilityId]?.length) return theirs.declaredEffects[capabilityId]!;
       }
       return playbook?.declaredEffects?.[capabilityId] ?? [];

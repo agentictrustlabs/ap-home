@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { REQUIRED_SCOPES as SOURCE_REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms, encodeValueTerms } from '@agenticprimitives/delegation';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
 
 const ORG = '0x1111111111111111111111111111111111111111';
 const MEMBER = '0x2222222222222222222222222222222222222222';
@@ -68,6 +69,8 @@ function depsFor(w: World): InteractionsDeps {
   return {
     async erc1271() { return w.proofsValid; },
     async isRevoked() { return w.revoked === true; },
+    // aims-w2 H2 — verifyWire's reads: the real observation cache (act class, so a flip is seen at once).
+    authorityReads: observedActReads({ isValidSig: () => w.proofsValid, isRevoked: () => w.revoked === true }),
     async vaultTool(_grant, toolName, args) {
       const a = args as { recordType?: string; recordTypes?: string[]; data?: unknown };
       if (toolName === 'set_vault_record') { w.records.set(String(a.recordType), a.data); return ok({ ok: true }); }

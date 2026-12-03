@@ -10,7 +10,7 @@
  *      signed, the served commitment) — polled, because the queue and the index are both asynchronous;
  *   3. her Ask: `kb.retrieve` through her own harness (a supplied plan — the tool is offered on this estate) returns the same
  *      passage, marked untrusted and carrying no score;
- *   4. TWIN — the public page that was never released is never retrievable, and the indexer says why ("never released");
+ *   4. TWIN — the public page that was never released is never retrievable;
  *   5. TWIN — she makes the released page private (her agent's act, another hint); the tier WITHDRAWS it: retrieval stops
  *      returning it. That is also the tidy: nothing this gate wrote stays in the public tier.
  */
@@ -78,11 +78,10 @@ const toolHit = viaTool?.passages?.find((p) => p.entryId === released);
 if (!toolHit || viaTool?.untrusted !== true || 'score' in toolHit) fail(`kb.retrieve through her harness did not return the passage as an untrusted, unscored observation: ${JSON.stringify(asked.reply ?? asked).slice(0, 400)}`);
 console.log('  her Ask · kb.retrieve: the same passage, untrusted, no score');
 
-// ── 4. TWIN — the unreleased public page never enters the tier, and the indexer says why ──
-const why = await j(await fetch(`${kb.indexer}/shelf`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ owner: me.agent, entryId: unreleased }) }));
-if (why.status !== 'withdrawn' || !/never released/.test(String(why.reason))) fail(`the indexer did not refuse the unreleased page as never released: ${JSON.stringify(why).slice(0, 300)}`);
+// ── 4. TWIN — the unreleased public page never enters the tier. (The indexer's own reason is no longer asked: it has no
+//    public hostname since 2026-12-02, audit P9-3; what a stranger can check is that the tier does not return it.) ──
 if ((await retrieve(`Quillmere notes ${nonce} second ledger brass abacus`)).some((p) => p.entryId === unreleased)) fail('the unreleased page is retrievable');
-console.log(`  twin · the public page never released: not retrievable — the indexer: "${why.reason}"`);
+console.log('  twin · the public page never released: not retrievable from the tier');
 
 // ── 5. TWIN — made private, it is withdrawn from the tier (and that is the tidy) ──
 const hidden = await act(`make Quillmere ${nonce} private`, 'library.file.visibility', { id: released, accessPolicy: 'private' });

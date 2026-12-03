@@ -19,7 +19,7 @@ import {
 import type { AgenticEntitlementCredentialV1, CredentialVerifier } from '@agenticprimitives/entitlements';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
-import { universalSignatureValidatorAbi as USV_ISVALIDSIG_ABI } from '@agenticprimitives/chain-state-viem';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** UniversalSignatureValidator `isValidSig` — ERC-1271/6492/ECDSA/WebAuthn over a digest (same ABI as
  *  the vault-key + delegation verifiers; the deployed USV is the one authority for signature validity). */
@@ -52,12 +52,7 @@ export function buildCredentialVerifier(env: CredentialVerifierEnv): CredentialV
         throw new Error('buildCredentialVerifier: UNIVERSAL_SIGNATURE_VALIDATOR is required to verify credential issuer signatures (fail-closed).');
       }
       const client = createPublicClient({ transport: http(env.RPC_URL) });
-      return (await client.readContract({
-        address: usv as Address,
-        abi: USV_ISVALIDSIG_ABI,
-        functionName: 'isValidSig',
-        args: [address, hash, signature],
-      })) as boolean;
+      return verifySignatureClassified(client, { signer: address, digest: hash, signature }, { usv });
     },
   };
 

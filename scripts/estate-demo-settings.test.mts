@@ -129,3 +129,38 @@ test('the declared vault settings are what the vault deploys with: faithnet and 
     else assert.deepEqual(want, {}, d.id);
   }
 });
+
+test('aims-w2 H12 — a demo steward is a development estate\'s alone: refused on production, an address, derived only for development', () => {
+  const steward = `0x${'5'.repeat(40)}`;
+  const dev = { ...base, stage: 'development' as const, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } };
+  assert.deepEqual(runtimeSettingFindings(dev), []);
+  assert.equal(deriveVars(dev).DEMO_APPROVAL_STEWARD, steward);
+  const prod = { ...base, stage: 'production' as const, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } };
+  assert.equal(runtimeSettingFindings(prod).length, 1);
+  assert.match(runtimeSettingFindings(prod)[0]!.detail, /demo people never live where real people do/);
+  assert.equal(deriveVars(prod).DEMO_APPROVAL_STEWARD, undefined, 'never written into a production runtime');
+  assert.equal(runtimeSettingFindings({ ...dev, runtimeSettings: { DEMO_APPROVAL_STEWARD: 'steward' } }).length, 1, 'a handle is not an address');
+  assert.equal(runtimeSettingFindings({ ...base, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } }).length, 1, 'no stage declared is not development');
+});
+
+test('review B1 — the Home receives the STAGE always and the demo steward only on a development estate that declares one', async () => {
+  const { deriveHomeEstateVars } = await import('./estate-shape.mts');
+  const steward = `0x${'5'.repeat(40)}`;
+  assert.deepEqual(deriveHomeEstateVars({ ...base, stage: 'development', runtimeSettings: { DEMO_APPROVAL_STEWARD: steward.toUpperCase().replace('0X', '0x') } }), { ESTATE_STAGE: 'development', DEMO_APPROVAL_STEWARD: steward });
+  // NEGATIVE TWINS: production never gets a steward; an undeclared stage is not development; a non-address is dropped
+  assert.deepEqual(deriveHomeEstateVars({ ...base, stage: 'production', runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } }), { ESTATE_STAGE: 'production' });
+  assert.deepEqual(deriveHomeEstateVars({ ...base, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } }), { ESTATE_STAGE: 'undeclared' });
+  assert.deepEqual(deriveHomeEstateVars({ ...base, stage: 'development', runtimeSettings: { DEMO_APPROVAL_STEWARD: 'steward' } }), { ESTATE_STAGE: 'development' });
+  // and the runtime's vars carry the stage, which its demo-steward rule reads (review F5)
+  assert.equal(deriveVars({ ...base, stage: 'development' }).ESTATE_STAGE, 'development');
+  assert.equal(deriveVars({ ...base, stage: 'production' }).ESTATE_STAGE, 'production');
+});
+
+test('review F2 — the builder provisions the demo steward itself, and the grant is short-lived', async () => {
+  const src = readFileSync(new URL('./estate-oneclick/run.mts', import.meta.url), 'utf8');
+  assert.match(src, /scripts\/provision-demo-steward\.mts', '--estate', request\.id/);
+  assert.doesNotMatch(src, /operatorNotes\.push\(`Demo steward/, 'never a manual operator step');
+  const { demoStewardGrantDays } = await import('./estate-shape.mts');
+  assert.equal(demoStewardGrantDays(undefined), 30);
+  assert.throws(() => demoStewardGrantDays('3650'));
+});

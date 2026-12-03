@@ -22,7 +22,8 @@
 // authority verdict and the single-use request id. Both are squarely on the DO-local side of the table
 // (caches, request ids), and losing them is a rebuild, never a bereavement.
 
-import type { GatewayAuthenticator, GatewayCallerIdentity, GatewayDeps } from '@agenticprimitives/fabric/cloudflare';
+import type { AuthorityVerdict, GatewayAuthenticator, GatewayCallerIdentity, GatewayDeps } from '@agenticprimitives/fabric/cloudflare';
+import { custodyKeyOf, isConfirmedEvidence, type ActAuthorityReads, type ChainAuthorityReader } from '@agenticprimitives/chain-state';
 import { createToolRegistry, buildVaultTools } from '@agenticprimitives/fabric/cloudflare';
 import type { DekWrapper, Vault } from '@agenticprimitives/vault';
 
@@ -60,10 +61,13 @@ export interface MountedGatewayInput {
    * produces the args-independent verdict (A); here the app has done that verification with its own
    * machinery, so this adapts the result rather than re-implementing it. Returning `null` is a refusal.
    */
-  verify: (token: string) => Promise<
-    { principal: string; sessionKey: string; delegationHash: string; epoch: string; manager: string } | null
-  >;
-  now?: () => string;
+  verify: (token: string) => Promise<AuthorityVerdict | null>;
+  /**
+   * aims-w2 H3 (spec 450 §4.2 R2) — the chain the gateway's warm lane re-reads the principal's custody and the
+   * delegation's revocation against (fabric builds its own observation cache from it: fresh for an act, private-read
+   * freshness for a read). REQUIRED: without it `invokeFast` refuses (`authority_reader_not_configured`).
+   */
+  authority: { reader: ChainAuthorityReader; deployment: string };
   /**
    * Spec 445 §3.4 (fabric audit DATA-3) — WHO IS CALLING, for the gateway's INGRESS (`fetch`, `deliver`,
    * `receiveDelivery`, `postToChannel`, `joinChannel`, `applyEvent`, …). Build it with `mountedAuthenticator`.
@@ -125,11 +129,10 @@ export function mountedAuthenticator(input: { chainId: number; principal: string
  * honest rather than a foot in the door.
  */
 export function buildMountedGatewayDeps(input: MountedGatewayInput): GatewayDeps {
-  const now = input.now ?? (() => new Date().toISOString());
   return {
+    authority: input.authority,
     async verifyToken(token: string) {
-      const v = await input.verify(token);
-      return v ? { ...v, verifiedAt: now() } : null;
+      return input.verify(token);
     },
     async wrapperFor() {
       return unreachableWrapper();
@@ -137,5 +140,34 @@ export function buildMountedGatewayDeps(input: MountedGatewayInput): GatewayDeps
     tools: createToolRegistry(buildVaultTools()),
     vault: () => input.vault,
     ...(input.authenticate ? { authenticate: input.authenticate } : {}),
+  };
+}
+
+/**
+ * THE COLD PATH'S VERDICT (A) for one grant (aims-w2 H3; fabric alpha.43 `AuthorityVerdict`). Signature, then
+ * revocation — both, because either alone is a weaker claim, and this verdict is about to be CACHED. Each read is an
+ * ACT read (fresh) and must be CONFIRMED: a fail-closed read answers nothing here. The verdict carries the signature
+ * observation it rests on and the principal's custody key at that read, so a custody rotation makes it unreachable.
+ */
+export async function coldVerdictFor(
+  reads: ActAuthorityReads,
+  grant: { delegator: string; delegate: string; signature: string },
+  binding: { delegationHash: `0x${string}`; chainId: number; manager: string; deploymentEpoch: string },
+): Promise<AuthorityVerdict | null> {
+  const principal = grant.delegator.toLowerCase() as `0x${string}`;
+  const sig = await reads.verifySignature({ signer: principal, digest: binding.delegationHash, signature: grant.signature as `0x${string}` }).catch(() => null);
+  if (!sig || !sig.valid || !isConfirmedEvidence(sig.observation) || sig.observation.codeClass === null) return null;
+  const rev = await reads.isDelegationRevoked(principal, binding.delegationHash).catch(() => null);
+  if (!rev || !isConfirmedEvidence(rev.observation) || rev.revoked) return null; // unreadable revocation is a refusal
+  if (sig.observation.chainId !== binding.chainId) return null;
+  return {
+    principal,
+    sessionKey: grant.delegate.toLowerCase(),
+    delegationHash: binding.delegationHash,
+    deploymentEpoch: binding.deploymentEpoch,
+    custodyEpoch: custodyKeyOf(sig.observation),
+    manager: binding.manager.toLowerCase(),
+    chainId: binding.chainId,
+    observation: sig.observation,
   };
 }

@@ -121,20 +121,29 @@ function settleEndorsements(declaredIds: string[], selfSa: string, trust: Record
  * them), which is now a DIFFERENT and distinguishable condition from "the read didn't reach them": the
  * lookup is exact, so there is no truncation window a member can silently fall outside of.
  */
+/** The most subjects the discovery reader answers in one `/lookup` call. */
+export const DISCOVERY_LOOKUP_MAX = 500;
+
 export async function fetchDiscoveryFacets(
   env: DiscoveryEnv,
   memberSAs: string[],
 ): Promise<Record<string, ConsultCandidateFacetsV1> | null> {
   if (memberSAs.length === 0) return {};
   const wanted = [...new Set(memberSAs.map((m) => m.toLowerCase()))];
-  const res = await discoveryPost(env, '/lookup', { agents: wanted });
-  if (!res || res.ok !== true || !Array.isArray(res.results)) return null; // unreachable ⇒ degraded
-  // Defence in depth: an exact lookup must never come back truncated. If a future server build ever says
-  // it did, treat the read as degraded rather than silently under-enriching (the original bug).
-  if (res.truncated === true) return null;
+  // THE READER ANSWERS AT MOST 500 SUBJECTS A CALL (it refuses more, 400 — ap-town's reader since 2026-12-02). One exact
+  // lookup per chunk of 500; any chunk that does not answer whole makes the whole read degraded (null), as one call did.
+  const rows: LookupRow[] = [];
+  for (let i = 0; i < wanted.length; i += DISCOVERY_LOOKUP_MAX) {
+    const res = await discoveryPost(env, '/lookup', { agents: wanted.slice(i, i + DISCOVERY_LOOKUP_MAX) });
+    if (!res || res.ok !== true || !Array.isArray(res.results)) return null; // unreachable ⇒ degraded
+    // Defence in depth: an exact lookup must never come back truncated. If a future server build ever says
+    // it did, treat the read as degraded rather than silently under-enriching (the original bug).
+    if (res.truncated === true) return null;
+    rows.push(...(res.results as LookupRow[]));
+  }
   const want = new Set(wanted);
   const out: Record<string, ConsultCandidateFacetsV1> = {};
-  for (const row of res.results as LookupRow[]) {
+  for (const row of rows) {
     const sa = (row.smartAgent ?? '').toLowerCase();
     if (!want.has(sa)) continue;
     out[sa] = {

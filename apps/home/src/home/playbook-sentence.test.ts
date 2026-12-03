@@ -38,4 +38,13 @@ describe('playbookSentence', () => {
     // of a reason, and the honest sentence for it is the plain one.
     expect(playbookSentence({ playbook: null, playbookUnreadable: '' }).kind).toBe('bare');
   });
+
+  it('aims-w2 H7: a REFUSED playbook is said as refused, never as "none"', () => {
+    const s = playbookSentence({ playbook: null, playbookRefused: { reason: 'not-approved', detail: 'digest 0xabc… is not pinned by this deployment' } });
+    expect(s.kind).toBe('refused');
+    expect(s.text).not.toMatch(/^none/);
+    expect(s.title).toContain('not-approved');
+    // NEGATIVE TWIN: the same trace without the refusal reads as the bare harness.
+    expect(playbookSentence({ playbook: null }).kind).toBe('bare');
+  });
 });

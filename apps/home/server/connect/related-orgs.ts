@@ -31,13 +31,9 @@ function unverifiedAud(token: string): string | null {
   }
 }
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
-import { ERC1271_MAGIC_VALUE as ERC1271_MAGIC } from '@agenticprimitives/types';
+import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 // (importJwks / verifyAgentSession / getServer / resolveOrigin are also used by the
 //  spec-275 session-authorized POST branch below — same verifier as the GET.)
-
-const ERC1271_ABI = [
-  { type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bytes4' }] },
-] as const;
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') ?? '';
@@ -301,6 +297,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // them, and the record stays the authority (ADR-0055). Not a read fallback (ADR-0013): the read
   // still has one answer; this is a WRITE that makes the record catch up with what the person already
   // authorized.
+  const reconciled: { written: number; failed: Array<{ org: string; error: string }> } = { written: 0, failed: [] };
   if (!clientId && token && orgs.length) {
     try {
       const { readRelationshipsDoc, mergeRelationshipEntry } = await import('../lib/relationships-doc');
@@ -312,14 +309,16 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
         // page load into a hundred vault writes.
         for (const o of missing.slice(0, 30)) {
           const wire = o.stewardshipDelegation ?? o.membershipDelegation ?? null;
-          await mergeRelationshipEntry(env, person, token, {
+          const wrote = await mergeRelationshipEntry(env, person, token, {
             org: String(o.orgAgent),
             relationship: o.relationship === 'self' ? 'self' : o.relationship === 'member' ? 'member' : 'steward',
             ...(o.orgName ? { orgName: String(o.orgName) } : {}),
             ...(o.kind ? { kind: String(o.kind) } : {}),
             ...(o.parent ? { parent: String(o.parent) } : {}),
             ...(wire ? { delegations: [wire] } : {}),
-          }).catch(() => undefined); // one entry's failure must not cost the person their home view
+          });
+          // One entry's failure must not cost the person their home view — and it is SAID, never swallowed.
+          if (wrote.ok) reconciled.written++; else reconciled.failed.push({ org: String(o.orgAgent), error: wrote.error });
         }
       }
     } catch { /* the view is the job here; the reconcile is opportunistic */ }
@@ -421,7 +420,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       }
     }
   } catch { /* best-effort discovery; a missing projection means no synthesized team rows */ }
-  return jsonCors({ orgs }, request);
+  return jsonCors({ orgs, ...(reconciled.written || reconciled.failed.length ? { vaultReconcile: reconciled } : {}) }, request);
 };
 
 // POST /connect/related-orgs  (spec 247) — register a person→org link the person
@@ -666,18 +665,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       : hashRelatedAgentWriteChallenge(fields, { now: () => Date.now() });
 
     const client = createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) });
-    let valid = false;
-    try {
-      const r = (await client.readContract({
-        address: person as Hex,
-        abi: ERC1271_ABI,
-        functionName: 'isValidSignature',
-        args: [challenge, sig],
-      })) as string;
-      valid = r === ERC1271_MAGIC;
-    } catch {
-      valid = false;
-    }
+    const valid = await verifySignatureClassified(client, { signer: person, digest: challenge, signature: sig }); // classified: a failed read answers false
     if (!valid) return jsonCors({ error: 'not authorized for person (ERC-1271 check failed)' }, request, 401);
     // Burn the nonce only AFTER a valid signature (so a bad-sig probe can't consume a victim's nonce).
     await env.AUTH_CODES.put(nonceKey, '1', { expirationTtl: 3700 });
@@ -835,7 +823,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // so its links surface in the doc at the person’s next home view — see the GET reconcile above).
   if (bearer) {
     const { mergeRelationshipEntry } = await import('../lib/relationships-doc');
-    await mergeRelationshipEntry(env, person, bearer, {
+    const wrote = await mergeRelationshipEntry(env, person, bearer, {
       org,
       relationship,
       ...(link.orgName ? { orgName: String(link.orgName) } : {}),
@@ -843,6 +831,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       ...(link.parent ? { parent: String(link.parent) } : {}),
       ...(link.stewardshipDelegation ? { delegations: [link.stewardshipDelegation] } : link.membershipDelegation ? { delegations: [link.membershipDelegation] } : {}),
     });
+    // THE VAULT IS THE RECORD: a link that reached only this Home's projection is NOT recorded, and is said so — her agent
+    // reads the vault (2026-12-02: alice-dues-fund.treasury "recorded" here, absent from her relationships.data).
+    if (!wrote.ok) return jsonCors({ ok: false, error: `the link is in this Home's list but NOT in your vault (the record your agent reads): ${wrote.error}`, code: 'vault_write_failed', projected: true }, request, 502);
+    return jsonCors({ ok: true, vault: 'written' }, request);
   }
-  return jsonCors({ ok: true }, request);
+  // No person session on this path (an external custodian's signature): the vault catches up at her next Home view.
+  return jsonCors({ ok: true, vault: 'deferred' }, request);
 };

@@ -24,6 +24,7 @@ import { grantedReadSender, type GrantedReadSenderDeps } from '../src/library-gr
 import type { Env, IncomingDelegation } from '../src/index.js';
 import { HARNESS_ACTION_TOOLS } from '../src/harness-run.js';
 import { LIBRARY_TOOLS } from '../src/library-tools.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 
 const PUBLISHER_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
 const WORKSPACE_PK = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a' as const;
@@ -57,9 +58,8 @@ const bodies: Record<string, string> = { 'art-restricted': LONG, 'art-diary': 'm
 const ecdsa = async ({ signer, digest, signature }: { signer: string; digest: Hex; signature: Hex }) => (await recoverAddress({ hash: digest, signature }).catch(() => '0x')).toLowerCase() === signer.toLowerCase();
 const publisherChecks: LibraryGrantChecks = {
   enforcers: E, vaultServer: VAULT,
-  delegationDigest: (d) => hashDelegation(d, CHAIN, DM),
-  isRevoked: async () => false,
-  verifySignature: ecdsa, // ECDSA in place of the ERC-1271 read: the test "agent" is its key's address
+  // ECDSA in place of the ERC-1271 read (the test "agent" is its key's address), through the REAL observed checks.
+  ...observedChecksFrom<Delegation>({ delegationDigest: (d) => hashDelegation(d, CHAIN, DM), isRevoked: () => false, verifySignature: ecdsa }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }),
 };
 const publisherDeps: LibraryToolDeps = {
   readSubjectRecord: async (subject, type) => {

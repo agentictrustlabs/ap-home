@@ -2,7 +2,7 @@
   "name": "@ap-home/shared",
   "version": "0.0.1-alpha.2",
   "private": true,
-  "description": "What the Home and its agent runtime must agree on by construction — the product's own record namespaces appended to the interactions grant (spec 334 §6 / 399 §4). One module, two consumers; a scope added on one side without the other was the drift that made an enabled-looking organization 409 on its first write.",
+  "description": "What the Home and its agent runtime must agree on by construction \u2014 the product's own record namespaces appended to the interactions grant (spec 334 \u00a76 / 399 \u00a74). One module, two consumers; a scope added on one side without the other was the drift that made an enabled-looking organization 409 on its first write.",
   "type": "module",
   "exports": {
     ".": {
@@ -12,14 +12,28 @@
     "./oversight-check": {
       "types": "./src/oversight-check.ts",
       "import": "./src/oversight-check.ts"
+    },
+    "./classified-signature": {
+      "types": "./src/classified-signature.ts",
+      "import": "./src/classified-signature.ts"
+    },
+    "./authority-observations": {
+      "types": "./src/authority-observations.ts",
+      "import": "./src/authority-observations.ts"
     }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@agenticprimitives/context": "0.0.0-alpha.30",
-    "@agenticprimitives/fabric": "0.0.0-alpha.41"
+    "@agenticprimitives/chain-state": "0.0.0-alpha.5",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7",
+    "@agenticprimitives/context": "0.0.0-alpha.32",
+    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/fabric": "0.0.0-alpha.43",
+    "@agenticprimitives/ontology": "1.0.0-alpha.50",
+    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "viem": "2.52.2"
   },
   "devDependencies": {
     "typescript": "5.7.3"

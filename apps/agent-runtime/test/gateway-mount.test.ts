@@ -9,14 +9,20 @@
 
 import { describe, it, expect } from 'vitest';
 import type { Vault } from '@agenticprimitives/vault';
-import { buildMountedGatewayDeps, mountedAuthenticator, unreachableWrapper } from '../src/gateway-mount.js';
+import { buildMountedGatewayDeps, coldVerdictFor, mountedAuthenticator, unreachableWrapper } from '../src/gateway-mount.js';
+import { observedActReads, observedAuthority, TEST_CHAIN_ID, TEST_DM } from './helpers/observed-chain.js';
 
+const AUTH = observedAuthority({});
+const authority = { reader: AUTH.reader, deployment: AUTH.deployment };
 const VERDICT = {
   principal: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   sessionKey: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-  delegationHash: '0xdead',
-  epoch: '84532:0xmanager',
-  manager: '0xmanager',
+  delegationHash: `0x${'de'.repeat(32)}`,
+  deploymentEpoch: `${TEST_CHAIN_ID}:${TEST_DM}`,
+  custodyEpoch: '1',
+  manager: TEST_DM,
+  chainId: TEST_CHAIN_ID,
+  observation: {} as never,
 };
 
 const fakeVault = (): Vault =>
@@ -29,7 +35,7 @@ const fakeVault = (): Vault =>
 describe('the mounted gateway reads the owner’s vault, not its own', () => {
   it('hands the gateway the injected vault', async () => {
     const v = fakeVault();
-    const deps = buildMountedGatewayDeps({ vault: v, verify: async () => VERDICT });
+    const deps = buildMountedGatewayDeps({ vault: v, authority, verify: async () => VERDICT });
     // The identity, not merely "a vault": the gateway constructs a DO-SQL vault when this seam is absent,
     // and that one would also satisfy any structural assertion while storing person records DO-local.
     expect(deps.vault?.(unreachableWrapper())).toBe(v);
@@ -39,7 +45,7 @@ describe('the mounted gateway reads the owner’s vault, not its own', () => {
     // `wrapperFor` is only reachable if the injected vault stopped diverting — i.e. if the gateway is
     // about to write DO-local. It must fail loudly there. A wrapper that returned a plausible key would
     // let a custody change happen with no symptom, which is the failure this whole step exists to avoid.
-    const deps = buildMountedGatewayDeps({ vault: fakeVault(), verify: async () => VERDICT });
+    const deps = buildMountedGatewayDeps({ vault: fakeVault(), authority, verify: async () => VERDICT });
     const wrapper = await deps.wrapperFor('0xaaa');
     // Synchronously, not as a rejected promise — see `unreachableWrapper`. Asserting the SHAPE of the
     // failure and not only that it fails: a `rejects` assertion would still pass if this were softened
@@ -53,20 +59,32 @@ describe('the mounted gateway reads the owner’s vault, not its own', () => {
 
 describe('the cold path is a refusal, never an assumption', () => {
   it('passes a null verification through as no verdict', async () => {
-    const deps = buildMountedGatewayDeps({ vault: fakeVault(), verify: async () => null });
+    const deps = buildMountedGatewayDeps({ vault: fakeVault(), authority, verify: async () => null });
     // `invokeFast` treats a missing verdict as "cold path required" and refuses. Anything other than
     // `null` here — an empty object, a verdict with blank fields — would be cached and reused warm.
     expect(await deps.verifyToken('anything')).toBeNull();
   });
 
-  it('stamps the verdict with when it was verified', async () => {
-    const deps = buildMountedGatewayDeps({
-      vault: fakeVault(),
-      verify: async () => VERDICT,
-      now: () => '2026-08-04T00:00:00.000Z',
-    });
-    const v = await deps.verifyToken('t');
-    expect(v).toMatchObject({ ...VERDICT, verifiedAt: '2026-08-04T00:00:00.000Z' });
+  it('hands the gateway the estate reader its warm lane re-reads custody and revocation through (aims-w2 H3)', () => {
+    expect(buildMountedGatewayDeps({ vault: fakeVault(), authority, verify: async () => VERDICT }).authority).toBe(authority);
+  });
+});
+
+// aims-w2 H3 — the cold path's verdict (A) on fabric alpha.43's shape, from the REAL chain-state cache over a
+// stand-in chain: confirmed signature + confirmed not-revoked, the custody key of the read, the observation.
+describe('coldVerdictFor', () => {
+  const grant = { delegator: '0xAAAAaaaaAAAAaaaaAAAAaaaaAAAAaaaaAAAAaaaa', delegate: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', signature: '0x01' };
+  const binding = { delegationHash: `0x${'de'.repeat(32)}` as const, chainId: TEST_CHAIN_ID, manager: TEST_DM, deploymentEpoch: `${TEST_CHAIN_ID}:${TEST_DM}` };
+  it('a signed, unrevoked grant yields a verdict keyed by the custody epoch it was read under', async () => {
+    const v = await coldVerdictFor(observedActReads({ isValidSig: () => true, custodyEpochOf: () => 7n }), grant, binding);
+    expect(v).toMatchObject({ principal: grant.delegator.toLowerCase(), sessionKey: grant.delegate, delegationHash: binding.delegationHash, custodyEpoch: '7', chainId: TEST_CHAIN_ID });
+    expect(v!.observation.kind).toBe('signature');
+    expect(v!.observation.blockNumber).toBeGreaterThan(0n);
+  });
+  it('NEGATIVE TWINS: revoked, a bad signature, or an unreadable revocation — no verdict', async () => {
+    expect(await coldVerdictFor(observedActReads({ isValidSig: () => true, isRevoked: () => true }), grant, binding)).toBeNull();
+    expect(await coldVerdictFor(observedActReads({ isValidSig: () => false }), grant, binding)).toBeNull();
+    expect(await coldVerdictFor(observedActReads({ isValidSig: () => true, isRevoked: () => { throw new Error('rpc down'); } }), grant, binding)).toBeNull();
   });
 });
 
@@ -123,8 +141,8 @@ describe('the mounted authenticator hands over what InteractionsDO admitted, and
   });
 
   it('is absent from the mount unless an op supplies it — the gateway then refuses every ingress', () => {
-    expect(buildMountedGatewayDeps({ vault: fakeVault(), verify: async () => VERDICT }).authenticate).toBeUndefined();
+    expect(buildMountedGatewayDeps({ vault: fakeVault(), authority, verify: async () => VERDICT }).authenticate).toBeUndefined();
     const authenticate = mountedAuthenticator({ chainId: 84532, principal: PRINCIPAL, admitted: () => null });
-    expect(buildMountedGatewayDeps({ vault: fakeVault(), verify: async () => VERDICT, authenticate }).authenticate).toBe(authenticate);
+    expect(buildMountedGatewayDeps({ vault: fakeVault(), authority, verify: async () => VERDICT, authenticate }).authenticate).toBe(authenticate);
   });
 });

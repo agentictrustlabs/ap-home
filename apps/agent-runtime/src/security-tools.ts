@@ -64,7 +64,7 @@ export const CREDENTIAL_ADD_TOOL: ToolSpec = {
     + 'has granted. Args: kind (passkey | wallet), label (a name for it, optional).',
   inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['passkey', 'wallet'], description: 'passkey (this device) or wallet' }, label: { type: 'string', description: 'A name for the credential' } }, required: ['kind'] },
   capability: { id: CREDENTIAL_ADD_CAPABILITY, action: 'add' },
-  risk: 'high', adapter: ADAPTER.sync,
+  risk: 'high', adapter: ADAPTER.chain,
   selfAuthorized: true,
   dryRun: 'invoke',
   establishes: 'authoritative',

@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { VAULT_RECORD_SCOPE_ENFORCER, buildCaveat, encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
 import { verifyDelegationWire, delegationOfWire, type DelegationWireLike } from '@agenticprimitives/a2a';
 import { enforcersFromEnv } from '../src/org-wire.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 
 const ORG = '0x1111111111111111111111111111111111111111';
 const SESSION = '0x2222222222222222222222222222222222222222';
@@ -56,11 +57,11 @@ const stewardWire = (over: Partial<DelegationWireLike> = {}): DelegationWireLike
   ...over,
 });
 
-const checks = (o: { revoked?: boolean; valid?: boolean } = {}) => ({
-  digest: () => `0x${'11'.repeat(32)}` as `0x${string}`,
-  erc1271: vi.fn(async () => o.valid ?? true),
-  isRevoked: vi.fn(async () => o.revoked ?? false),
-});
+// aims-w2 H2 — the REAL observed wire checks over a chain that answers as told (spies kept for "never asked").
+const checks = (o: { revoked?: boolean; valid?: boolean } = {}) => {
+  const w = observedWireChecksFrom({ isValidSig: () => o.valid ?? true, isRevoked: () => o.revoked ?? false });
+  return { digest: () => `0x${'11'.repeat(32)}` as `0x${string}`, erc1271: vi.fn(w.erc1271), isRevoked: vi.fn(w.isRevoked) };
+};
 
 const verify = (wire: DelegationWireLike | undefined, over: Record<string, unknown> = {}) =>
   verifyDelegationWire({

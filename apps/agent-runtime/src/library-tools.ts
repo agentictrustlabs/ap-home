@@ -15,8 +15,10 @@ import {
   decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER,
   buildMethodAuthorityCaveats, buildVaultRecordScopeCaveat, intentDigest, ROOT_AUTHORITY,
   type Delegation, type EnforcerAddressMap, type VaultRecordScopeGrant,
+  type MethodAuthorizationChecks,
 } from '@agenticprimitives/delegation';
 import { delegationOfWire, type DelegationWireLike, type SkillHandler } from '@agenticprimitives/a2a';
+import { isConfirmedEvidence } from '@agenticprimitives/chain-state';
 import { keccak256, toBytes, type Hex } from 'viem';
 import { requirePersonsTurn } from './persons-turn.js';
 import { ADAPTER } from './adapter-declarations.js';
@@ -204,7 +206,7 @@ export interface LibraryToolDeps {
   approvedHash?: (owner: string, digest: Hex) => Promise<boolean>;
   /** Slice S4 — revoke a grant ON CHAIN as its owner (`revokeDelegationByOwner` with the full struct, the owner's SA reached
    *  by redeeming the presented mandate — access.grant.revoke's path). Absent ⇒ a revoke is refused. */
-  revokeOnChain?: (grant: LibraryGrantWire, args: Record<string, unknown>, ctx: Parameters<ToolInvoker>[2]) => Promise<{ txHash: string }>;
+  revokeOnChain?: (grant: LibraryGrantWire, args: Record<string, unknown>, ctx: Parameters<ToolInvoker>[2]) => Promise<{ txHash: string; alreadyRedeemed?: true }>;
   /** Slice S5 — SEND a granted read to the publisher's agent AS `sender` (the A2A delegated-task rail, signed under the
    *  sender's own signing wire) and collect the publisher's artifact. Absent ⇒ library.granted.fetch is refused. */
   fetchGranted?: GrantedReadSender;
@@ -235,8 +237,10 @@ export interface LibraryGrantChecks {
   enforcers: EnforcerAddressMap;
   vaultServer: string;
   delegationDigest: (d: Delegation) => Hex;
-  isRevoked: (d: Delegation) => Promise<boolean>;
-  verifySignature: (a: { signer: Address; digest: Hex; signature: Hex }) => Promise<boolean>;
+  /** spec 450 §15 — each answer comes with the observation it rested on (`ObservedCheckAnswer`); a favourable answer
+   *  without a confirmed observation of that very read is refused by `verifyLiveDelegation` (aims-w2 H2). */
+  isRevoked: MethodAuthorizationChecks['isRevoked'];
+  verifySignature: MethodAuthorizationChecks['verifySignature'];
   /** Unix seconds; injected so a test can stand at any moment of a window. */
   now?: () => number;
 }
@@ -797,8 +801,9 @@ export async function grantedLibraryRead(deps: LibraryToolDeps, owner: string, c
     checks: { delegationDigest: checks.delegationDigest, isRevoked: checks.isRevoked, verifySignature: checks.verifySignature },
   });
   if (!live.ok) {
-    return refuse(live.reason === 'delegation is revoked' ? 'it has been revoked on chain (or its revocation could not be read)'
-      : live.reason === 'delegation signature did not verify' ? `it is not signed by ${o} (ERC-1271)`
+    // spec 450 §15 — an UNCONFIRMED read (no answer, no block) refuses like the unfavourable answer, in the same words.
+    return refuse(live.reason === 'delegation is revoked' || live.reason.startsWith('delegation revocation is unconfirmed') ? 'it has been revoked on chain (or its revocation could not be read)'
+      : live.reason === 'delegation signature did not verify' || live.reason.startsWith('delegation signature is unconfirmed') ? `it is not signed by ${o} (ERC-1271)`
       : live.reason);
   }
   const grant = { delegationHash: live.digest, expiresAt: new Date(Number(win.validUntil) * 1000).toISOString(), ...(memberAccess ? { shape: 'member-access' as const } : {}) };
@@ -1017,7 +1022,7 @@ export async function issueLibraryGrant(deps: LibraryToolDeps, owner: string, li
   let signature: string | undefined;
   const supplied = signatureFor(ctx.supplied as readonly SuppliedInputV1[] | undefined, stepRef, digest);
   if (supplied?.signature) {
-    const ok = await checks.verifySignature({ signer: owner as Address, digest, signature: supplied.signature as Hex }).catch(() => false);
+    const ok = await checks.verifySignature({ signer: owner as Address, digest, signature: supplied.signature as Hex }).then((r) => r.answer && isConfirmedEvidence(r.observation as never)).catch(() => false);
     if (!ok) return refuse(`the signature supplied for this grant does not verify as ${owner} (ERC-1271) — sign it with the credential that custodies ${owner}`);
     signature = supplied.signature;
   } else if (deps.approvedHash && await deps.approvedHash(owner, digest).catch(() => false)) {
@@ -1074,7 +1079,8 @@ export async function listLibraryGrants(deps: LibraryToolDeps, owner: string, ar
   const now = deps.grantChecks?.now ? deps.grantChecks.now() : Math.floor(Date.now() / 1000);
   const grants = await Promise.all(rows.map(async ({ entry, rec }) => {
     let revoked: boolean | null = null;
-    if (deps.grantChecks) { try { revoked = await deps.grantChecks.isRevoked(delegationOfWire(rec.grant as unknown as DelegationWireLike)); } catch { revoked = null; } }
+    // A revocation read that is not CONFIRMED (no block, a fail-closed provider) is unread, not "not revoked".
+    if (deps.grantChecks) { try { const r = await deps.grantChecks.isRevoked(delegationOfWire(rec.grant as unknown as DelegationWireLike)); revoked = isConfirmedEvidence(r.observation as never) ? r.answer : null; } catch { revoked = null; } }
     return {
       delegationHash: rec.delegationHash, delegate: rec.delegate, resources: rec.resources, scope: rec.scope,
       validUntil: rec.validUntil, issuedAt: rec.issuedAt, issuedBy: rec.issuedBy,
@@ -1102,15 +1108,16 @@ export async function revokeLibraryGrant(deps: LibraryToolDeps, owner: string, l
   const done = (extra: Record<string, unknown>) => ({ revoked: true, owner, delegationHash: rec.delegationHash, delegate: rec.delegate, resources: rec.resources, revokedAt: rec.revokedAt, ...extra, answer: `The grant to ${rec.delegate} (${scopeWords(rec)}) is revoked on chain — it admits no read anywhere.` });
   if (rec.revokedAt) return done({ alreadyRevoked: true, ...(rec.revokeTx ? { txHash: rec.revokeTx } : {}) });
   // Already dead on chain (revoked from elsewhere): the record catches up, nothing is sent.
-  const dead = deps.grantChecks ? await deps.grantChecks.isRevoked(delegationOfWire(rec.grant as unknown as DelegationWireLike)).catch(() => false) : false;
+  // Only a CONFIRMED "revoked" counts as dead; an unconfirmed read sends the revocation (re-revoking is harmless).
+  const dead = deps.grantChecks ? await deps.grantChecks.isRevoked(delegationOfWire(rec.grant as unknown as DelegationWireLike)).then((r) => r.answer === true && isConfirmedEvidence(r.observation as never)).catch(() => false) : false;
   if (dead) {
     rec.revokedAt = new Date().toISOString(); rec.revokedBy = String(person ?? '').toLowerCase();
     await write();
     return done({ alreadyRevoked: true });
   }
   if (!deps.revokeOnChain) return refuse('this agent cannot revoke on chain here');
-  const { txHash } = await deps.revokeOnChain(rec.grant, args, ctx);
+  const { txHash, alreadyRedeemed } = await deps.revokeOnChain(rec.grant, args, ctx);
   rec.revokedAt = new Date().toISOString(); rec.revokedBy = String(person ?? '').toLowerCase(); rec.revokeTx = txHash;
   await write();
-  return done({ txHash });
+  return done({ ...(txHash ? { txHash } : {}), ...(alreadyRedeemed ? { alreadyRedeemed } : {}) });
 }

@@ -6,6 +6,7 @@
 // Why the checkpoint is DO-local (ADR-0055's test) and what a resume is NOT are said once, in the package.
 import { internalHeaders } from './internal-marker.js';
 import { durableObjectRunStore } from '@agenticprimitives/service-host/cloudflare';
+import { completedStepsOf as completedOf, type HarnessRunCheckpointV1 as Checkpoint } from '@agenticprimitives/service-host';
 
 export type { HarnessRunCheckpointV1, SuspendedRunV1, SelectedOfferBindingV1 } from '@agenticprimitives/service-host';
 export { mergeTurn, isExpired, expiryFor, AWAIT_WINDOW_MS, RUN_TTL_MS, completedStepsOf, canceledRecord, openRunOnThread } from '@agenticprimitives/service-host';
@@ -17,3 +18,40 @@ export interface RunStoreEnv {
 
 /** The store over this agent's own DO, in-Worker only (the marker is this Worker's). */
 export const runStoreFor = (env: RunStoreEnv) => durableObjectRunStore(env.A2A_TASKS, () => internalHeaders(env as never));
+
+/**
+ * WHAT RAN, as a checkpoint keeps it (spec 370 P1; spec 448 rules 4 and 5). The plan and the completed steps come from the
+ * record form (large results are references); the run's TAINT is written always — `false` included — because a row
+ * without it resumes as tainted (an outbound step parks once more); and the obligations and a mid-unwind state, when the
+ * loop returns them, travel back on the resume so a refusal after a wait still unwinds what ran.
+ */
+export function executedOf(
+  recorded: { plan: unknown; [k: string]: unknown },
+  live: { untrustedSeen?: boolean; obligations?: unknown[]; unwinding?: unknown },
+): NonNullable<Checkpoint['executed']> {
+  return {
+    plan: recorded.plan as never,
+    completed: completedOf(recorded as never),
+    untrustedSeen: live.untrustedSeen === true,
+    ...(live.obligations?.length ? { obligations: live.obligations as never } : {}),
+    ...(live.unwinding ? { unwinding: live.unwinding as never } : {}),
+  };
+}
+
+/**
+ * CLAIM THE RUN BEFORE A TURN RUNS ANYTHING (spec 448 rule 4, I4; REVIEW L-4) — the minimal fence. A turn that resumes a
+ * parked run first writes the checkpoint it loaded as that run's NEXT generation; the task object accepts only the
+ * immediate successor, so of two turns that loaded the same checkpoint (the Home and a connected client, a double click)
+ * exactly one claims it and the other runs nothing — an uncounted step is not performed twice by two resumes. What it does
+ * not do: the later park/finish writes of the claiming turn are unfenced (as before), and a turn that crashes after its
+ * claim leaves the run claimed until the next resume claims the generation after it.
+ */
+export async function claimRunForTurn(store: { save(cp: Checkpoint): Promise<unknown> }, loaded: Checkpoint): Promise<boolean> {
+  try {
+    await store.save({ ...loaded, generation: (loaded.generation ?? 0) + 1 });
+    return true;
+  } catch (e) {
+    if (/advanced or finished by another turn/.test(e instanceof Error ? e.message : String(e))) return false;
+    throw e;
+  }
+}

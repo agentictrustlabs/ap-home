@@ -27,7 +27,7 @@ const wireOf = (skill = HARNESS_READ_SKILL, over: Record<string, unknown> = {}) 
 const chain = (over: Partial<SelfHostWireChain> = {}): SelfHostWireChain => ({
   chainId: 1, delegationManager: '0x00000000000000000000000000000000000000d0', validator: '0x00000000000000000000000000000000000000e0',
   enforcers: { timestamp: TIMESTAMP, allowedMethods: ALLOWED, allowedTargets: ALLOWED_TARGETS }, validatorAbi: [], isRevokedAbi: [],
-  readContract: async (a) => (a.functionName === 'isRevoked' ? false : true), ...over,
+  getCode: async () => '0x6001', readContract: async (a) => (a.functionName === 'isRevoked' ? false : a.functionName === 'isValidSignature' ? '0x1626ba7e' : true), ...over,
 });
 
 describe('verifySelfHostReadWire — every leg the host checks, checked before the wire is kept', () => {
@@ -39,7 +39,7 @@ describe('verifySelfHostReadWire — every leg the host checks, checked before t
     expect(await verifySelfHostReadWire(chain(), AGENT, RUTH, wireOf())).toContain('delegate');
     expect(await verifySelfHostReadWire(chain(), AGENT, key.address, wireOf('harness.ask'))).toContain('harness.read');
     expect(await verifySelfHostReadWire(chain({ readContract: async (a) => a.functionName === 'isRevoked' }), AGENT, key.address, wireOf())).toContain('revoked');
-    expect(await verifySelfHostReadWire(chain({ readContract: async () => false }), AGENT, key.address, wireOf())).toContain('ERC-1271');
+    expect(await verifySelfHostReadWire(chain({ readContract: async () => '0xffffffff' }), AGENT, key.address, wireOf())).toContain('ERC-1271');
     expect(isDelegationWire(wireOf())).toBe(true);
     expect(isDelegationWire({ delegator: AGENT })).toBe(false);
   });

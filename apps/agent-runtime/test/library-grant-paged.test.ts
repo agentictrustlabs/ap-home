@@ -5,11 +5,12 @@
 import { describe, expect, it } from 'vitest';
 import { recoverAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, sign } from 'viem/accounts';
-import { hashDelegation, type EnforcerAddressMap } from '@agenticprimitives/delegation';
+import { hashDelegation, type EnforcerAddressMap, type Delegation } from '@agenticprimitives/delegation';
 import { InputRequired } from '@agenticprimitives/orchestration';
 import { libraryInvoker, LIBRARY_GRANT_ISSUE, LIBRARY_GRANT_REVOKE, type LibraryEntry, type LibraryGrantChecks, type LibraryGrantRecordV1, type LibraryToolDeps } from '../src/library-tools.js';
 import { expandCatalog } from '../src/catalog-codec.js';
 import { CATALOG_ROOT_RECORD, applyCatalogEdit, buildPagedCatalog, newGeneration, pageOf, pageRecordOf, pageRows, readCatalog, type CatalogRoot } from '../src/catalog-pages.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 
 const OWNER_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
 const OWNER = privateKeyToAccount(OWNER_PK).address.toLowerCase() as Address;
@@ -31,8 +32,11 @@ function chain() {
   const checks: LibraryGrantChecks = {
     enforcers: E, vaultServer: 'demo-mcp', now: () => NOW,
     delegationDigest: (d) => hashDelegation(d, CHAIN, DM),
-    isRevoked: async (d) => revoked.has(hashDelegation(d, CHAIN, DM)),
-    verifySignature: async ({ signer, digest, signature }) => (await recoverAddress({ hash: digest, signature }).catch(() => '0x')).toLowerCase() === signer.toLowerCase(),
+    ...observedChecksFrom<Delegation>({
+      delegationDigest: (d) => hashDelegation(d, CHAIN, DM),
+      isRevoked: (d) => revoked.has(hashDelegation(d, CHAIN, DM)),
+      verifySignature: async ({ signer, digest, signature }) => (await recoverAddress({ hash: digest, signature }).catch(() => '0x')).toLowerCase() === signer.toLowerCase(),
+    }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }),
   };
   const grantDeps: Partial<LibraryToolDeps> = {
     grantChecks: checks,
