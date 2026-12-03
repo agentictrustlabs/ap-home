@@ -13,6 +13,7 @@
 // stamped inside it is this page's origin; otherwise a fresh one is minted.
 const CSRF_COOKIE = 'agentic-csrf';
 let cached: string | null = null;
+let rejected: string | null = null;
 
 /**
  * EVERY cookie with this name, not the first.
@@ -35,7 +36,7 @@ function readCookies(name: string): string[] {
 /** The cookie token minted for THIS origin, if any of them was. */
 function readCookie(name: string): string | null {
   const all = readCookies(name).map((v) => { try { return decodeURIComponent(v); } catch { return v; } });
-  return all.find((v) => forThisOrigin(v)) ?? all[0] ?? null;
+  return all.find((v) => v !== rejected && forThisOrigin(v)) ?? null;
 }
 
 /** The origin a token was minted for (`base64url(JSON{origin,ts,…}).base64url(hmac)`), or null. */
@@ -63,6 +64,7 @@ export function invalidateCsrfCache(): void {
  *  "for this origin" but which the server has just rejected — stale past its validity, or minted under a rotated
  *  secret. A deploy pressed from a long-open tab died on exactly that ("agent deploy failed: csrf invalid", 2026-10-08). */
 export function resetCsrf(): void {
+  rejected = readCookie(CSRF_COOKIE) ?? cached;
   cached = null;
   try { document.cookie = `${CSRF_COOKIE}=; max-age=0; path=/`; } catch { /* not a browser */ }
 }

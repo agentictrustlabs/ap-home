@@ -24,6 +24,7 @@ import type { Address } from '@agenticprimitives/types';
 import { givePermission, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, authorizeContentSigningForOwner,
   authorizeServiceAgentWire, authorizeServicePeerSession, activateVaultIfNeeded, activateInboxDeliveryIfNeeded, activateInteractionsIfNeeded,
   isKmsVia, resolveVia, publishSocialConnectionKindIfNeeded, signHashFor, type Via, type Auth, homeBearerToken } from '../../home/onboarding';
+import { submitOrganizationGrant } from '../../home/studio-business';
 import { ensurePlaybook } from '../../home/ensure-playbook';
 import { issueAskAsMeDelegation, issueOrganizationResourceAccessDelegation, issueSiteDelegation, issueWorkspaceMembershipAccessDelegation, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, type DelegationWire } from '../../lib/delegation';
 import { offerRelationshipCredential, relationshipOfferOf, resolveWorkspaceGovernor, type RelationshipOfferV1 } from '../../lib/workspace-governor';
@@ -276,7 +277,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
       // no eligible existing org it auto-creates under that name (no screen); with eligible
       // orgs it offers them — the app naming a new org must not silently mint a duplicate of
       // one the person already stewards. Everything else goes straight to consent.
-      setPhase(enroll.template === 'org-create' && !enroll.existingOrg ? 'choose-org' : 'consent');
+      setPhase(enroll.template === 'org-create' && !enroll.existingOrg && !(enroll.aud === 'wanderwell-studio' && enroll.orgBase) ? 'choose-org' : 'consent');
     })();
   }, [enroll, onUnrecognized]);
 
@@ -821,7 +822,9 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         }
         const proved = await personGrantForOrgCreate(home, delegate, viaLower, auth, created, enroll.sessionKey);
         if (!proved.ok) return fail(proved.error);
-        code = await submitEnrollGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation);
+        code = await submitOrganizationGrant(enroll, existingOrg, created.org, viaLower, auth,
+          () => submitEnrollGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation),
+          label => setGrantProgress({ step: 2, total: 2, label }));
       } else {
         // SITE-LOGIN — spec 270 v4 W2: sign + carry the DEL-001 leaf for the relying app's session key.
         // spec 272/243 — x402-pay: a recognized member already has a home session `token` in hand, so
@@ -1110,7 +1113,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         {enroll.template === 'org-create' && (enroll.orgBase ?? orgSel?.orgName) && (
           <p className="onboarding-sub">
             Organization: <strong>{enroll.orgBase ?? orgSel?.orgName}</strong>
-            {(enroll.existingOrg ?? orgSel?.existingOrg) ? ' — existing; no new org is created.' : ' — new.'}
+            {enroll.purpose === 'wanderwell-studio-recovery' && enroll.existingOrg ? ` · ${enroll.existingOrg}. Approve presenting the registered name and preparing its business vault.` : (enroll.existingOrg ?? orgSel?.existingOrg) ? ' — existing; no new org is created.' : ' — new.'}
           </p>
         )}
         {enroll.template === 'org-create' && enroll.registryEntry && relyingApp?.missionRegistryConfig && (

@@ -16,6 +16,14 @@ vi.mock('@agenticprimitives/connect', () => ({ mintIdToken: async () => 'id-toke
 vi.mock('../../src/lib/oidc-clients', () => ({ getClient: () => null }));
 
 import { onRequestPost } from './grant';
+import { stewardWireFor } from '../connect/channels';
+import { submitOrganizationGrant } from '../../src/home/studio-business';
+import { assignDefaultArchetype } from '../../src/home/default-archetype';
+vi.mock('../../src/home/onboarding', () => ({
+  activateVaultIfNeeded: async () => ({ ok: true }),
+  activateInteractionsIfNeeded: async () => ({ ok: true }),
+}));
+vi.mock('../../src/home/default-archetype', () => ({ assignDefaultArchetype: vi.fn() }));
 
 let store: Map<string, string>;
 const ctx = (request: Request) =>
@@ -28,12 +36,12 @@ const ctx = (request: Request) =>
         async delete(k: string) { store.delete(k); },
       },
     },
-  }) as never;
+  }) as unknown as Parameters<typeof onRequestPost>[0];
 
 
 const VICTIM = '0x7777777777777777777777777777777777777777';
-const post = (org: Record<string, unknown>) => {
-  store.set('oidc-grant:g1', JSON.stringify({ client_id: 'gc-engage', delegate: DELEGATE, nonce: '', agent_name: '', code_challenge: 'c', redirect_uri: 'https://app.test/cb', delegation_template: 'org-create' }));
+const post = (org: Record<string, unknown>, clientId = 'gc-engage') => {
+  store.set('oidc-grant:g1', JSON.stringify({ client_id: clientId, delegate: DELEGATE, nonce: '', agent_name: '', code_challenge: 'c', redirect_uri: 'https://app.test/cb', delegation_template: 'org-create' }));
   return onRequestPost(ctx(new Request(`${ISS}/oidc/grant`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: ISS },
@@ -76,5 +84,41 @@ describe('/oidc/grant — the org link belongs to the person who signed', () => 
     const r = await post({ orgAgent: ORG, orgName: 'mine.org', person: PERSON.toUpperCase().replace('0X', '0x') });
     expect(r.status).toBe(200);
     expect(JSON.parse(store.get(`related:${PERSON}:${ORG}`)!)).toMatchObject({ orgAgent: ORG, orgName: 'mine.org' });
+  });
+});
+
+describe('Studio installs the playbook under the recorded stewardship', () => {
+  const enroll = { aud: 'wanderwell-studio', template: 'org-create', orgBase: 'studio' };
+  const proof = { delegator: ORG, delegate: PERSON, signature: '0x03' };
+  const organization = { orgAgent: ORG, orgName: 'studio.org', person: PERSON, stewardshipDelegation: proof };
+
+  beforeEach(() => {
+    store = new Map();
+    vi.mocked(assignDefaultArchetype).mockReset().mockImplementation(async (org) => {
+      const wire = await stewardWireFor(ctx(new Request(ISS)).env, PERSON, org);
+      return wire ? { ok: true } : { ok: false, reason: 'missing stewardship' };
+    });
+  });
+
+  async function submit() {
+    const response = await post(organization, enroll.aud);
+    expect(response.status).toBe(200);
+    return (await response.json()).code as string;
+  }
+
+  it.each([undefined, ORG] as const)('makes the wire available for a fresh or recovered business before returning the code (%s)', async (existingOrg) => {
+    const request = existingOrg ? { ...enroll, purpose: 'wanderwell-studio-recovery' } : enroll;
+    expect(await submitOrganizationGrant(request, existingOrg, organization, 'wallet', { token: 'home-session' }, submit)).toBe('code-1');
+    expect(assignDefaultArchetype).toHaveBeenCalledWith(ORG, 'org', 'home-session');
+  });
+
+  it('withholds the callback when the person has a member link and no stewardship', async () => {
+    store.set(`related:${PERSON}:${ORG}`, JSON.stringify({ relationship: 'member' }));
+    await expect(submitOrganizationGrant(enroll, undefined, organization, 'wallet', { token: 'home-session' }, submit)).rejects.toThrow('missing stewardship');
+  });
+
+  it('does not attempt assignment after a failed grant submission', async () => {
+    await expect(submitOrganizationGrant(enroll, undefined, organization, 'wallet', { token: 'home-session' }, async () => { throw Error('grant refused'); })).rejects.toThrow('grant refused');
+    expect(assignDefaultArchetype).not.toHaveBeenCalled();
   });
 });

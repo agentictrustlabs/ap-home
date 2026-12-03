@@ -52,4 +52,16 @@ describe('csrfHeaders picks the token for THIS origin', () => {
     expect(await ensureCsrfToken()).toBe(minted);
     expect(csrfHeaders()['X-CSRF-Token'], 'the freshly minted token is used even though the stale cookie remains').toBe(minted);
   });
+
+  it('refreshes a rejected same-origin token even when the domain cookie survives deletion', async () => {
+    const stale = tokenFor(ORIGIN);
+    const fresh = stale + 'new';
+    const csrf = await loadCsrf(`agentic-csrf=${stale}`);
+    Object.defineProperty(document, 'cookie', { get: () => `agentic-csrf=${stale}`, set: () => {} });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ token: fresh })));
+    await csrf.ensureCsrfToken();
+    csrf.resetCsrf();
+    expect(await csrf.ensureCsrfToken()).toBe(fresh);
+    expect(csrf.csrfHeaders()['X-CSRF-Token']).toBe(fresh);
+  });
 });

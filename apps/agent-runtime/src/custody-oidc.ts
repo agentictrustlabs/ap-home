@@ -320,9 +320,10 @@ export async function verifyRelyingIdToken(
     return { ok: false, status: 503, error: 'broker JWKS unavailable (fail-closed)' };
   }
   // Peek iss + aud (unverified), gate iss to THIS Home, THEN verify sig/iss/aud/exp against those values.
-  let iss: string | undefined, aud: string | undefined, nonce: string | null = null;
+  let iss: string | undefined, aud: string | undefined, nonce: string | null = null, madeBy: unknown;
   try {
-    const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob((token.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as { iss?: string; aud?: string; nonce?: unknown };
+    const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob((token.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as { iss?: string; aud?: string; nonce?: unknown; made_by?: unknown };
+    madeBy = payload.made_by;
     iss = typeof payload.iss === 'string' ? payload.iss : undefined;
     aud = typeof payload.aud === 'string' ? payload.aud : undefined;
     nonce = typeof payload.nonce === 'string' && payload.nonce.length > 0 ? payload.nonce : null;
@@ -350,6 +351,8 @@ export async function verifyRelyingIdToken(
   // attention read on faithnet, 2026-11-15 (the Home's twin, person-bearer.ts, fixed in #149).
   const r = await verifyIdToken(token, { keys, expectedIss: iss!, expectedAud: aud, expectedNonce: nonce });
   if (!r.ok) return { ok: false, status: 401, error: `invalid id_token: ${r.reason}` };
+  if (aud === 'wanderwell-studio' && madeBy === DEMO_SESSION_MARK)
+    return {ok:false,status:403,error:'Studio business custody requires a personal connection.'};
   const sub = (r.claims.canonical_agent_id ?? r.claims.sub ?? '') as string;
   const sa = sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in id_token sub' };

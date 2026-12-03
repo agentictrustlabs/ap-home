@@ -184,19 +184,13 @@ async function executeCall(
   opts: { minNonce?: bigint; attempts?: number } = {},
 ): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
   const { minNonce, attempts = 4 } = opts;
-  await ensureCsrfToken();
   let lastErr = 'execute failed';
 
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await new Promise((r) => setTimeout(r, fastPollMs(2500)));
 
     // Build (no signing yet → no credential prompt on this step).
-    const buildRes = await fetch('/a2a/account/build-call-userop', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ sender, callData, ...sessionField() }),
-    });
+    const buildRes = await postWithCsrf('/a2a/account/build-call-userop', { sender, callData, ...sessionField() });
     const b = (await buildRes.json()) as {
       ok?: boolean;
       userOpHash?: Hex;
@@ -206,6 +200,7 @@ async function executeCall(
     };
     if (!buildRes.ok || !b.ok || !b.userOpHash || !b.userOp) {
       lastErr = [b.error, b.detail].filter(Boolean).join(' — ') || `build-call failed (HTTP ${buildRes.status})`;
+      if (buildRes.status === 403) break;
       continue;
     }
 
@@ -217,16 +212,12 @@ async function executeCall(
 
     // Sign ONCE for this (correct-nonce) op, then submit.
     const signature = await signHash(b.userOpHash);
-    const submitRes = await fetch('/a2a/account/submit-call-userop', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ userOp: { ...b.userOp, signature }, ...sessionField() }),
-    });
+    const submitRes = await postWithCsrf('/a2a/account/submit-call-userop', { userOp: { ...b.userOp, signature }, ...sessionField() });
     const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
     if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
     lastErr =
       [submitted.error, submitted.detail].filter(Boolean).join(' — ') || `submit-call failed (HTTP ${submitRes.status})`;
+    if (submitRes.status === 403) break;
   }
   return { ok: false, error: lastErr };
 }
@@ -645,13 +636,26 @@ export async function purchaseName(input: {
   onStep?.(`Paying ${t.price} SHQ from your treasury and claiming ${clean}.${tld}…`);
   const pay = await executeCalls(payer, signPayer, buildPricedClaimCalls({ subregistry: t.subregistry, coin, ticket: t.ticket, gateSignature: t.signature }));
   if (!pay.ok) return { ok: false, error: `the purchase did not go through: ${pay.error}` };
-  const node = namehash(`${clean}.${tld}`) as Hex;
-  onStep?.(`Presenting ${clean}.${tld}…`);
+  const present = await presentRegisteredName({ owner, signOwner, label: clean, tld, declared, serviceRole, records, onStep });
+  if (!present.ok) return { ok: false, error: `${clean}.${tld} is bought and registered. Name presentation failed: ${present.error}` };
+  return { ok: true, name: `${clean}.${tld}`, price: t.price, txHash: pay.txHash };
+}
+
+/** Complete the owner's part of naming after registration. This operation has no payer or claim ticket. */
+export async function presentRegisteredName({ owner, signOwner, label, tld, declared, serviceRole, records, onStep, resume }: {
+  owner: Address; signOwner: SignHash; label: string; tld: string; resume?: boolean; declared?: boolean; serviceRole?: string;
+  records?: { displayName?: string; description?: string }; onStep?: (s: string) => void;
+}) {
+  const node = namehash(`${label}.${tld}`) as Hex;
+  if (resume) {
+    const current = await readPrimaryNameNode(owner);
+    if (current === node) return { ok: true as const };
+    if (current) return { ok: false as const, error: 'This organization already presents a different name.' };
+  }
+  onStep?.(`Presenting ${label}.${tld}…`);
   const declare = isAgentTld(tld) && !declared ? await declareTypeCalls(owner, tld, serviceRole) : [];
   const agentKind = isAgentTld(tld) ? rootClassForDerivedType(derivedTypeForTld(tld as never)) : 'person';
-  const present = await executeCalls(owner, signOwner, [...declare, buildSetPrimaryNameCall({ registry: CONTRACTS.agentNameRegistry, node }), ...buildNameRecordCalls(node, owner, { agentKind, ...(records?.displayName?.trim() ? { displayName: records.displayName.trim().slice(0, 80) } : {}), ...(records?.description?.trim() ? { description: records.description.trim().slice(0, 280) } : {}) })]);
-  if (!present.ok) return { ok: false, error: `the name is bought and registered, but presenting it failed: ${present.error}. Present it from the Naming page.` };
-  return { ok: true, name: `${clean}.${tld}`, price: t.price, txHash: pay.txHash };
+  return executeCalls(owner, signOwner, [...declare, buildSetPrimaryNameCall({ registry: CONTRACTS.agentNameRegistry, node }), ...buildNameRecordCalls(node, owner, { agentKind, ...(records?.displayName?.trim() ? { displayName: records.displayName.trim().slice(0, 80) } : {}), ...(records?.description?.trim() ? { description: records.description.trim().slice(0, 280) } : {}) })]);
 }
 
 // ── Passkey (WebAuthn) ──────────────────────────────────────────────
@@ -685,13 +689,7 @@ export const passkeySignHash: SignHash = (hash) => {
  *  session proves the member; demo-a2a derives C_sub + signs for `sender` (their SA). */
 export function googleSignHash(sender: Address, sessionToken: string): SignHash {
   return async (hash: Hex): Promise<Hex> => {
-    await ensureCsrfToken();
-    const res = await fetch('/a2a/custody/oidc/sign', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ session: sessionToken, hash, sender }),
-    });
+    const res = await postWithCsrf('/a2a/custody/oidc/sign', { session: sessionToken, hash, sender });
     const body = (await res.json().catch(() => ({}))) as { ok?: boolean; signature?: Hex; error?: string; detail?: string };
     if (!res.ok || !body.ok || !body.signature) {
       // A login-grade session (email/phone code on a home the code doesn't custody) can't drive the KMS
@@ -2332,7 +2330,7 @@ export async function createOrganizationWithGoogle(
   if (!cOpts.nameLater && bought && typed) {
     onStep?.('Buying its name…');
     const buy = await buyNameWithGoogle({ sessionToken, person: personAgent, owner: childAgent, label: picked.label!, tld: typed.tld, onStep });
-    if (!buy.ok) return { ok: false, error: `${childAgent} exists, unnamed — its name was not bought: ${buy.error}. Name it from its Naming page.` };
+    if (!buy.ok) return { ok: false, error: `${childAgent} exists. ${buy.error}` };
     childName = buy.name;
   }
   // Named later: there is no name node to write records under yet.
