@@ -12,6 +12,7 @@ import {
 } from '@agenticprimitives/delegation';
 import { chainStewardshipCheck } from '@agenticprimitives/context';
 import { oversightCheckInputs, oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
+import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import { InteractionsDO } from '../src/interactions-do.js';
 
 const ORG = '0x1111111111111111111111111111111111111111' as const;
@@ -59,6 +60,7 @@ describe('standing reads — chainStewardshipCheck with the shared inputs', () =
     now: () => NOW,
     chainId: 84532, delegationManager: ENV.DELEGATION_MANAGER as A,
     validator: '0x000000000000000000000000000000000000dEaD', validatorAbi: [], isRevokedAbi: [],
+    getCode: async () => '0x6001', // the org is a contract account
     readContract: (async (a: { functionName: string }) => { reads.push(a.functionName); return a.functionName === 'isValidSig'; }) as never,
   });
   const is = (caveats: Caveat[], env = ENV) => check(env)({ org: ORG, person: PERSON, wire: wire(caveats) });
@@ -79,6 +81,7 @@ describe('standing reads — chainStewardshipCheck with the shared inputs', () =
       ...oversightCheckInputs({ ...oversightContractsFromEnv(without), retiredTargets: [gone] }),
       now: () => NOW, chainId: 84532, delegationManager: ENV.DELEGATION_MANAGER as A,
       validator: '0x000000000000000000000000000000000000dEaD', validatorAbi: [], isRevokedAbi: [],
+      getCode: async () => '0x6001',
       readContract: (async (a: { functionName: string }) => a.functionName === 'isValidSig') as never,
     });
     expect(await listed({ org: ORG, person: PERSON, wire: wire(oversight()) })).toBe(true);
@@ -141,5 +144,75 @@ describe('InteractionsDO.isSteward — the same definition, then its own livenes
     const s = steward();
     expect(await s.ask(live(), { delegate: ORG })).toBe(false);
     expect(await s.ask(live(), { delegator: PERSON })).toBe(false);
+  });
+});
+
+describe('the organization must be a contract account — and then no signature read is made for anything else (aims-w2 H5)', () => {
+  const DESIGNATOR = ('0xef0100' + '11'.repeat(20)) as A; // an EIP-7702 designator: exactly 23 bytes
+  const reads: string[] = [];
+  // A real client stand-in whose readContract would answer YES to everything: the refusal below is the code class, not crypto.
+  const checkWith = (code: A | undefined | null) => chainStewardshipCheck({
+    ...oversightCheckInputs(oversightContractsFromEnv(ENV)),
+    now: () => NOW, chainId: 84532, delegationManager: ENV.DELEGATION_MANAGER as A,
+    validator: '0x000000000000000000000000000000000000dEaD', validatorAbi: [], isRevokedAbi: [],
+    getCode: async () => { if (code === null) throw new Error('rpc down'); return code; },
+    readContract: (async (a: { functionName: string }) => { reads.push(a.functionName); return a.functionName !== 'isRevoked'; }) as never, // yes to every signature question; not revoked
+  });
+  const ask = (code: A | undefined | null) => checkWith(code)({ org: ORG, person: PERSON, wire: wire(oversight()) });
+
+  it('a contract account is stewardship (the control: the same wire, the same yes-answering reads)', async () => {
+    reads.length = 0;
+    expect(await ask('0x6001')).toBe(true);
+    expect(reads).toContain('isValidSig');
+  });
+  it('an org address with no code is refused, with no signature read', async () => {
+    reads.length = 0;
+    expect(await ask('0x')).toBe(false);
+    expect(await ask(undefined)).toBe(false);
+    expect(reads).toEqual([]);
+  });
+  it('an org address that is a 23-byte 0xef0100 designator is refused, with no signature read', async () => {
+    reads.length = 0;
+    expect(await ask(DESIGNATOR)).toBe(false);
+    expect(reads).toEqual([]);
+  });
+  it('a code read that fails is refused, with no signature read', async () => {
+    reads.length = 0;
+    expect(await ask(null)).toBe(false);
+    expect(reads).toEqual([]);
+  });
+});
+
+describe('oversightShapeCheck — the pure shape half — agrees with the package over every fixture', () => {
+  const shape = oversightShapeCheck(oversightContractsFromEnv(ENV), { chainId: 84532, delegationManager: ENV.DELEGATION_MANAGER, now: () => NOW });
+  const real = chainStewardshipCheck({
+    ...oversightCheckInputs(oversightContractsFromEnv(ENV)),
+    now: () => NOW, chainId: 84532, delegationManager: ENV.DELEGATION_MANAGER as A,
+    validator: '0x000000000000000000000000000000000000dEaD', validatorAbi: [], isRevokedAbi: [],
+    getCode: async () => '0x6001',
+    readContract: (async (a: { functionName: string }) => a.functionName === 'isValidSig') as never, // signed, not revoked
+  });
+  const fixtures: Array<[string, Caveat[], Record<string, unknown>?]> = [
+    ['the oversight wire', oversight()],
+    ['an expired window', oversight(ENV, NOW - 1)],
+    ['a payment mandate', paymentMandate()],
+    ['a message grant', messageGrant()],
+    ['a message grant aimed at governance', messageGrant([ENV.AGENT_RELATIONSHIP as A, ENV.AGENT_NAME_REGISTRY as A])],
+    ['an unknown enforcer beside the oversight caveats', [...oversight(), buildCaveat('0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa', '0x')]],
+    ['the oversight wire from another delegator', oversight(), { delegator: PERSON }],
+    ['the oversight wire to another delegate', oversight(), { delegate: ORG }],
+    ['the oversight wire with no signature', oversight(), { signature: '' }],
+    ['the oversight wire with a salt that does not hash', oversight(), { salt: 'not-a-number' }],
+  ];
+  for (const [name, caveats, over] of fixtures) {
+    it(name, async () => {
+      const input = { org: ORG, person: PERSON, wire: wire(caveats, over) };
+      expect(await shape(input)).toBe(await real(input));
+    });
+  }
+  it('an unconfigured registry is not stewardship in either', async () => {
+    const env = { ...ENV, AGENT_NAME_REGISTRY: '' };
+    const s = oversightShapeCheck(oversightContractsFromEnv(env), { chainId: 84532, delegationManager: ENV.DELEGATION_MANAGER, now: () => NOW });
+    expect(await s({ org: ORG, person: PERSON, wire: wire(oversight()) })).toBe(false);
   });
 });

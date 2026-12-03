@@ -2881,6 +2881,7 @@ export function mayActForDeps(env: Env): MayActForDeps {
       readSubjectRecord: deps.readSubjectRecord ?? (async () => null),
       verifyStewardship: chainStewardshipCheck({
         readContract: ((args: never) => deps.readContract(args)) as never,
+        getCode: (a: { address: Address }) => deps.getCode(a),
         chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
         ...oversightCheckInputs(oversightContractsFromEnv(env)),
         isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -3056,6 +3057,7 @@ async function huddleStandingFor(env: Env, caller: Address, scope: NonNullable<R
     ...(askDeps.agentTypeOf ? { agentKindOf: askDeps.agentTypeOf } : {}),
     verifyStewardship: chainStewardshipCheck({
       readContract: ((args: never) => askDeps.readContract(args)) as never,
+      getCode: (a: { address: Address }) => askDeps.getCode(a),
       chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
       ...oversightCheckInputs(oversightContractsFromEnv(env)),
       isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -3149,6 +3151,7 @@ app.post('/clubs/act', async (c) => {
     remember: (key, fn) => remembered(key, fn),
     verifyStewardship: chainStewardshipCheck({
       readContract: ((args: never) => deps.readContract(args)) as never,
+      getCode: (a: { address: Address }) => deps.getCode(a),
       chainId: Number(c.env.CHAIN_ID), delegationManager: c.env.DELEGATION_MANAGER as Address,
       ...oversightCheckInputs(oversightContractsFromEnv(c.env)),
       isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -5751,6 +5754,7 @@ app.post('/harness/ask', async (c) => {
       ...(body.session ? { session: String(body.session) } : {}),
       verifyStewardship: chainStewardshipCheck({
         readContract: ((args: never) => askDeps.readContract(args)) as never,
+        getCode: (a: { address: Address }) => askDeps.getCode(a),
         chainId: Number(c.env.CHAIN_ID), delegationManager: c.env.DELEGATION_MANAGER as Address,
         ...oversightCheckInputs(oversightContractsFromEnv(c.env)),
         isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -7219,6 +7223,7 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     // had no link (found by the R2 gate, 2026-09-08).
     verifyStewardship: chainStewardshipCheck({
       readContract: ((args: never) => pub.readContract(args) as Promise<unknown>) as never,
+      getCode: (a: { address: Address }) => pub.getCode(a),
       chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
       ...oversightCheckInputs(oversightContractsFromEnv(env)),
       isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -7400,6 +7405,7 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
         const standing = await deriveStanding(
           { readSubjectRecord: readLinks, verifyStewardship: chainStewardshipCheck({
             readContract: ((a: never) => pub.readContract(a) as Promise<unknown>) as never,
+            getCode: (a: { address: Address }) => pub.getCode(a),
             chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address,
             ...oversightCheckInputs(oversightContractsFromEnv(env)),
             isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
@@ -7889,8 +7895,13 @@ app.post('/auth/siwe-verify', async (c) => {
           signer,
           hash,
           signature,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          client: publicClient as any,
+          // The viem client's reads, handed over as the package's client shape (readContract answers a bool for the view form;
+          // viem's is `unknown`, which is the only reason the cast was ever needed — getCode is the real client's own).
+          client: {
+            getCode: (a) => publicClient.getCode(a),
+            readContract: (a) => publicClient.readContract(a as never) as Promise<boolean>,
+            simulateContract: (a) => publicClient.simulateContract(a as never) as unknown as Promise<{ result: boolean }>,
+          },
         });
         return r.ok;
       },
@@ -12399,6 +12410,7 @@ app.post('/email/send', async (c) => {
       ...(askDeps.agentTypeOf ? { agentKindOf: askDeps.agentTypeOf } : {}),
       verifyStewardship: chainStewardshipCheck({
         readContract: ((args: never) => askDeps.readContract(args)) as never,
+        getCode: (a: { address: Address }) => askDeps.getCode(a),
         chainId: Number(c.env.CHAIN_ID), delegationManager: c.env.DELEGATION_MANAGER as Address,
         ...oversightCheckInputs(oversightContractsFromEnv(c.env)),
         isRevokedAbi: IS_REVOKED_ABI_FOR_STANDING, validatorAbi: universalSignatureValidatorAbi,
