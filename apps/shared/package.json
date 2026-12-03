@@ -18,8 +18,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@agenticprimitives/context": "0.0.0-alpha.30",
-    "@agenticprimitives/fabric": "0.0.0-alpha.41"
+    "@agenticprimitives/context": "0.0.0-alpha.31",
+    "@agenticprimitives/fabric": "0.0.0-alpha.42"
   },
   "devDependencies": {
     "typescript": "5.7.3"
