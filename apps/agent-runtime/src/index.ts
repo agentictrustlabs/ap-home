@@ -2504,6 +2504,11 @@ export function resumeMarkedUntrusted<E extends { plan: Plan; completed: Array<{
  * trigger's in the intent's provenance, so the planner is shown it framed as data, the run starts tainted, and admission
  * and derivation never read it as her words. The goal (the declarer's own instruction) is not marked. Pure.
  */
+/** A turn's supplied answers without any `effect` answer (see the /harness/ask door, audit L-1). */
+export function suppliedWithoutEffect<T>(supplied: T[]): T[] {
+  return supplied.filter((x) => !(x && typeof x === 'object' && 'effect' in (x as Record<string, unknown>)));
+}
+
 export function markArrival<I extends { goal: string; context?: Record<string, unknown> }>(intent: I): I {
   const ctx = intent.context ?? {};
   if (ctx.untrustedArrival === undefined) return intent;
@@ -5228,6 +5233,8 @@ app.post('/harness/ask', async (c) => {
      *  only RESTRICTS (self-acting writes held, no standing or act-as-me authority, model calls only to its `allowedProviders`),
      *  needs no permission to set, and never unlocks `variant`. Its absence is not evidence that a run is real. */
     evaluation?: unknown;
+    /** Spec 397 §11 — her standing approvals of the act wires presented with this turn (home-mcp act-as-me). Evidence. */
+    standingApprovals?: unknown[];
   } | null;
   // The addressee is an ADDRESS — the vault keys on the hex form. A CAIP-10 `eip155:<chain>:0x…` (what a session's
   // `sub` is) used to pass through untouched, so the playbook read missed and the agent went quietly bare while
@@ -5462,7 +5469,10 @@ app.post('/harness/ask', async (c) => {
   // Spec 374 §4 — when this run was a routed act another agent waited on: whether its outcome reached
   // that agent. Reported on the finishing reply so a steward (and a gate) can see the asker was told.
   let routedDelivery: { delivered: boolean; note: string; creditor?: Address } | undefined;
-  const turn = mergeTurn(stored, { ...(body.message ? { message: body.message } : {}), presented: body.presented ?? null, ...(body.supplied ? { supplied: body.supplied } : {}) });
+  // ONLY HER VOICE AT HER HOME says whether a step happened (spec 448 I6; audit L-1): an answer to an effect-uncertain park
+  // (`effect`) is taken only from a turn carrying her Home session — never from an app delegation (a connected client).
+  const suppliedHere = body.supplied ? (viaApp?.ok ? suppliedWithoutEffect(body.supplied as unknown[]) : body.supplied) : undefined;
+  const turn = mergeTurn(stored, { ...(body.message ? { message: body.message } : {}), presented: body.presented ?? null, ...(suppliedHere ? { supplied: suppliedHere as never } : {}) });
   if ('error' in turn) return c.json({ ok: false, error: turn.error }, 409);
   // Spec 445 decision 8 — an evaluation asks; it never brings authority: no mandate, no app delegation (the act-as-me route's
   // carrier). A standing wire could cover an act the dry run is holding, so none is accepted beside the marker.
@@ -5601,6 +5611,7 @@ app.post('/harness/ask', async (c) => {
       ...(stored?.routedAt ? { routedAt: stored.routedAt } : {}),
       ...(body.surface ? { surface: body.surface } : {}),
       ...(body.approvals ? { approvals: body.approvals } : {}), ...(turn.supplied.length ? { supplied: turn.supplied } : {}),
+      ...(Array.isArray(body.standingApprovals) && body.standingApprovals.length ? { standingApprovals: body.standingApprovals.slice(0, 16) } : {}),
       // The informational half of an Ask: the PUBLIC agent directory, read-only, through discovery
       // (ADR-0040 — public, on-chain-derivable facts only, and the indexer is the KB's only writer). A
       // question is answered from that evidence or not at all; the private vault stays behind its own

@@ -98,7 +98,9 @@ export async function askTool(env: ToolEnv, person: Person, args: Record<string,
   const adopt = !run && typeof args._runRef === 'string' ? args._runRef : '';
   const out = await askAsPerson(person.identity, env.A2A_ORIGIN, {
     addressee, ...(message ? { message } : {}), ...(run ? { runRef: run } : adopt ? { runRef: adopt } : {}),
-    ...(Array.isArray(args.supplied) ? { supplied: args.supplied } : {}),
+    // Only she says whether a step happened (spec 448 I6, audit L-1): an answer to an effect-uncertain park is never taken
+    // from a connected client — it is dropped here, and her agent refuses one without her Home session anyway.
+    ...(Array.isArray(args.supplied) ? { supplied: withoutEffectAnswers(args.supplied) } : {}),
     ...(args.plan && typeof args.plan === 'object' ? { plan: args.plan } : {}),
   }, fetchImpl);
   if (!out.ok) {
@@ -121,7 +123,7 @@ export async function askTool(env: ToolEnv, person: Person, args: Record<string,
     const parked = parkedOf(out.reply, String(out.runRef ?? reply.runRef ?? ''));
     const derived = parked ? await deriveForParked(env as { HOME_MCP_ACT_KEY?: string }, person.act, parked) : null;
     if (parked && derived?.ok) {
-      const resumed = await askAsPerson(person.identity, env.A2A_ORIGIN, { addressee, runRef: parked.runRef, presented: derived.presented, via: { client: person.client, template: ACT_TEMPLATE } }, fetchImpl);
+      const resumed = await askAsPerson(person.identity, env.A2A_ORIGIN, { addressee, runRef: parked.runRef, presented: derived.presented, ...(derived.standingApprovals.length ? { standingApprovals: derived.standingApprovals } : {}), via: { client: person.client, template: ACT_TEMPLATE } }, fetchImpl);
       if (!resumed.ok) {
         if (isDelegationRefusal(resumed.status, resumed.error)) return wireRefused(resumed.error);
         return { error: resumed.error, status: resumed.status, acted_under: { template: ACT_TEMPLATE, wire: derived.parentRef, capability: derived.capability } };
@@ -260,4 +262,10 @@ export async function inspectTool(env: ToolEnv, person: Person, args: Record<str
   const found = results.find((r) => r.toolId === 'discovery.agent.inspect')?.result ?? {};
   const replyError = typeof out.reply.error === 'string' ? out.reply.error : undefined;
   return { kind: out.reply.kind, ...(found.refused ? { refused: found.refused } : replyError ? { refused: replyError } : {}), ...found, runRef: out.runRef, ...(out.hasProvenance ? { hasProvenance: out.hasProvenance } : {}), asked_as: person.agentName ?? person.identity.agent };
+}
+
+/** A client's supplied answers, minus any answer to an effect-uncertain park (`effect`): only her own voice at her Home
+ *  resolves whether a step happened (spec 448 I6; audit L-1). Every other answer passes as given. */
+export function withoutEffectAnswers(supplied: unknown[]): unknown[] {
+  return supplied.filter((x) => !(x && typeof x === 'object' && 'effect' in (x as Record<string, unknown>)));
 }

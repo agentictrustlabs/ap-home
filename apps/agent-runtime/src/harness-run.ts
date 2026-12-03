@@ -143,6 +143,7 @@ import { RESOLUTION_REQUEST_TOOL } from './resolution-invitation.js';
 import { actionLink, resolutionRequestInvoker } from './resolution-request.js';
 import { partyRole, suffixesFor, COUNTERPARTY_ARGS, PARTY_ROLES, SUFFIX_FOR_CLASS, CLASS_FOR_SUFFIX, fanOutBindingFor } from '@agenticprimitives/ontology';
 import { decodePaymentTerms, type MandateUseLedger } from '@agenticprimitives/delegation';
+import { STANDING_APPROVAL_TYPE, asStandingApproval, standingApprovalDigest, standingApprovalRecordType, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@ap-home/shared/standing-approval';
 import { durableMandateUseLedger } from './mandate-use-ledger.js';
 import { preconditionRefusal } from './capability-preconditions.js';
 import { AUTHORITY_BEARING_CAPABILITIES } from './endeavor-authority-steps.js';
@@ -1524,7 +1525,8 @@ export function approvalDigestFor(input: { stepRef: string; mandateRef: string; 
 /** What an approval record carries for the verifier to judge (spec 448 rule 6). Opaque to the loop. */
 export type HarnessApprovalEvidenceV1 =
   | { kind: 'signature'; digest: Hex; signature: Hex }
-  | { kind: 'standing'; wireRef: string };
+  /** Spec 397 §11 × 448 rule 6 — her PERSON's signed standing approval of a treasury wire (never the wire itself). */
+  | { kind: 'standing-approval'; record: StandingApprovalV1 };
 
 interface ApprovalInputs {
   deps: HarnessDeps; env: HarnessEnv; approvals: SuppliedApprovalV1[]; supplied?: SuppliedInputV1[]; person?: Address;
@@ -1533,6 +1535,12 @@ interface ApprovalInputs {
   declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>;
   /** The agent being asked — the authority party of a step that declares neither authority nor resource. */
   addressee?: string;
+  /** Spec 397 §11 — standing approvals presented with this turn (act-as-me), and her kept ones (her vault), by wire. */
+  standingApprovals?: unknown[];
+  readStandingApproval?: (approver: string, wireRef: string) => Promise<unknown>;
+  /** Keep a standing approval she signed in this conversation, in her own vault (the runtime never produces one). */
+  keepStandingApproval?: (record: StandingApprovalV1) => Promise<void>;
+  now?: () => number;
 }
 type Qualification = 'self' | 'role' | 'named' | null;
 /** The roles a qualification is evidence of, as the loop's `judgeApprovals` counts them: a steward (of the party, or the
@@ -1544,10 +1552,21 @@ async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise
   validator: Address; want: Hex; wants: string[]; party: string; selfParty: boolean; secondSteward: boolean;
   parentRef: string | null; standingByHer: boolean; standingDelegator: string; resource: string;
   qualifiesFor: (allowed: string[]) => (approver: string) => Promise<Qualification>;
+  payTerms: { payee: string; asset: string; maxAmount: string } | null;
 }> {
   const validator = x.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   if (!validator) return { refused: 'approvals cannot be judged: no signature validator is configured' };
-  const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: req.stepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, planDigest: req.planDigest, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
+  // A STEP HANDED OVER IN THE MEMBER FORM (audit M-2): her approval was given for THIS step OF THE PARENT'S PLAN — its
+  // digest names the parent plan and the step as it stands there. The verifier proved the membership (`evidence.member`,
+  // the plan recomputed, the step equal to the member as written); the approval is judged by that same binding, so it
+  // covers this step of that approved plan and nothing else, and a step not in that plan never gets here.
+  const member = (req.evidence as { member?: { planDigest?: string; index?: number } }).member;
+  const memberPlan = member && typeof member.planDigest === 'string' && Number.isSafeInteger(member.index)
+    ? (x.presentedAll ?? []).find((p) => p.planMember?.planDigest === member.planDigest)?.planMember : undefined;
+  const memberStep = memberPlan ? memberPlan.steps[member!.index!] : undefined;
+  const approvalStepRef = memberPlan && memberStep ? (memberStep.id ?? `s${member!.index}`) : req.stepRef;
+  const approvalPlanDigest = memberPlan && memberStep ? member!.planDigest! : req.planDigest;
+  const digestFor = (mandateRef: string) => approvalDigestFor({ stepRef: approvalStepRef, mandateRef, intentDigest: req.evidence.intentDigest, capability: req.step.capability.id, action: req.step.capability.action, planDigest: approvalPlanDigest, ...(req.step.capability.resource ? { resource: req.step.capability.resource } : {}) });
   const leaf = (x.presentedAll ?? []).find((p) => p.ref.toLowerCase() === String(req.evidence.mandateRef).toLowerCase())?.wire as { authority?: string; delegator?: string } | undefined;
   const parentRef = leaf?.authority && leaf.authority.toLowerCase() !== ROOT_AUTHORITY.toLowerCase() ? leaf.authority : null;
   const want = digestFor(req.evidence.mandateRef);
@@ -1589,15 +1608,43 @@ async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise
     if (secondSteward && requesters.has(a)) return null;
     return x.holdsRole && (await x.holdsRole('steward', a, party).catch(() => false)) ? 'role' : null;
   };
-  return { validator, want, wants, party, selfParty, secondSteward, parentRef, standingByHer, standingDelegator, resource: String(req.step.capability.resource ?? '').toLowerCase(), qualifiesFor };
+  // The payment bounds the standing wire commits to (its PaymentEnforcer caveat), for a standing approval to be held to.
+  const paymentEnforcer = (() => { try { return String(harnessEnforcers(x.env).payment ?? '').toLowerCase(); } catch { return ''; } })();
+  const payTerms = (() => {
+    const c = parentWire?.caveats?.find((cv) => paymentEnforcer && cv.enforcer.toLowerCase() === paymentEnforcer);
+    if (!c) return null;
+    try { const t = decodePaymentTerms(c.terms as Hex); return { payee: t.payee.toLowerCase(), asset: t.asset.toLowerCase(), maxAmount: t.maxAmountPerCharge.toString() }; } catch { return null; }
+  })();
+  return { validator, want, wants, party, selfParty, secondSteward, parentRef, standingByHer, standingDelegator, resource: String(req.step.capability.resource ?? '').toLowerCase(), qualifiesFor, payTerms };
 }
 
-/** Does the standing wire stand in for its signer's approval of this obligation? Exactly when its signer would qualify
- *  to sign the approval itself (or, with no declared policy and no named approver, when it is the resource's own). */
-async function standingQualifies(st: Exclude<Awaited<ReturnType<typeof approvalSetting>>, { refused: string }>, allowed: string[]): Promise<Qualification> {
-  if (!st.standingByHer || !st.parentRef) return null;
-  if (!st.secondSteward && !allowed.length && st.standingDelegator === st.resource) return 'self';
-  return st.qualifiesFor(allowed)(st.standingDelegator);
+/**
+ * IS THIS STANDING APPROVAL HER SECOND VOICE FOR THIS STEP? (spec 397 §11 × spec 448 rule 6, audit M-1). A standing wire
+ * is signed by the chain's ROOT (her treasury for a payment, herself for her own act), and a root is never its own second
+ * party — so the wire itself never discharges. What does is her PERSON's signed record, bound to that wire: it names the
+ * wire's digest (which commits the payee, asset and cap), restates the bounds (they must equal the wire's), carries the
+ * wire's expiry, and is signed by a steward of the step's party who is NOT that party. Refused: another wire, other
+ * bounds, expired, the wire revoked, a signer with no role, the treasury itself. Returns why not, or the qualification.
+ */
+async function judgeStandingApproval(
+  x: ApprovalInputs, st: Exclude<Awaited<ReturnType<typeof approvalSetting>>, { refused: string }>, req: ApprovalRequest,
+  allowed: string[], rec: StandingApprovalV1, isValidSig: (v: Address, a: string, d: Hex, s: Hex) => Promise<boolean>,
+): Promise<{ how: Qualification } | { why: string }> {
+  if (!st.standingByHer || !st.parentRef) return { why: 'this step does not run under a standing wire' };
+  if (rec.wireRef.toLowerCase() !== st.parentRef.toLowerCase()) return { why: 'the standing approval names another wire' };
+  if (rec.capability !== req.step.capability.id) return { why: 'the standing approval is for another act' };
+  if (st.payTerms && (String(rec.payee ?? '').toLowerCase() !== st.payTerms.payee || String(rec.asset ?? '').toLowerCase() !== st.payTerms.asset || String(rec.maxAmount ?? '') !== st.payTerms.maxAmount)) return { why: 'the standing approval names other payment bounds than the wire' };
+  const nowS = Math.floor((x.now?.() ?? Date.now()) / 1000);
+  if (!(rec.validUntil > nowS)) return { why: 'the standing approval has expired' };
+  const approver = rec.approver.toLowerCase();
+  if (approver === st.party || approver === st.standingDelegator) return { why: 'the standing approval is signed by the party itself — a root is never its own second party' };
+  const how = await st.qualifiesFor(allowed)(approver);
+  if (!how) return { why: 'the standing approval\'s signer holds no role that discharges this obligation' };
+  const revoked = await x.deps.readContract({ address: x.env.DELEGATION_MANAGER as Address, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [st.parentRef as Hex] }).catch(() => null);
+  if (revoked !== false) return { why: revoked === true ? 'the standing wire was revoked — its approval with it' : 'the standing wire\'s revocation could not be read' };
+  const { signature, ...body } = rec;
+  if (!(await isValidSig(st.validator, approver, standingApprovalDigest(body), signature as Hex))) return { why: 'the standing approval\'s signature does not verify against its signer' };
+  return { how };
 }
 
 /**
@@ -1629,8 +1676,10 @@ export function harnessApprovals(
   declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>,
   /** The agent being asked: the authority party of a step that names neither authority nor resource. */
   addressee?: string,
+  /** Spec 397 §11 — standing approvals (presented, kept) and the clock. */
+  standing?: Pick<ApprovalInputs, 'standingApprovals' | 'readStandingApproval' | 'keepStandingApproval' | 'now'>,
 ): { port: ApprovalPort; verifier: ApprovalVerifier } {
-  const x: ApprovalInputs = { deps, env, approvals, ...(supplied ? { supplied } : {}), ...(person ? { person } : {}), ...(presentedAll ? { presentedAll } : {}), ...(holdsRole ? { holdsRole } : {}), ...(declaredPolicy ? { declaredPolicy } : {}), ...(addressee ? { addressee } : {}) };
+  const x: ApprovalInputs = { deps, env, approvals, ...(supplied ? { supplied } : {}), ...(person ? { person } : {}), ...(presentedAll ? { presentedAll } : {}), ...(holdsRole ? { holdsRole } : {}), ...(declaredPolicy ? { declaredPolicy } : {}), ...(addressee ? { addressee } : {}), ...(standing ?? {}) };
   // The loop's own requests, by step: the verifier judges a record against what the LOOP asked, never the port's word.
   const asked = new Map<string, ApprovalRequest>();
   const key = (runRef: string, stepRef: string) => `${runRef}\u0000${stepRef}`;
@@ -1654,9 +1703,38 @@ export function harnessApprovals(
         const role = (ob.dischargeableBy as { role?: string }).role;
         if (!allowed.length && role !== 'steward') return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) names ${role ? `the role "${role}", which this agent cannot evaluate` : 'no approver and no role'} — not discharged` };
         const qualifies = st.qualifiesFor(allowed);
-        if (ob.kind === 'second-party-approval' && (await standingQualifies(st, allowed))) {
-          records.push({ ref: `approval:standing:${st.parentRef!.toLowerCase()}`, approver: st.standingDelegator, obligationIndex, evidence: { kind: 'standing', wireRef: st.parentRef!.toLowerCase() } satisfies HarnessApprovalEvidenceV1 });
-          continue;
+        // UNDER A STANDING WIRE (act-as-me): the second voice is her person's standing approval of that wire — presented
+        // with this turn, kept in her vault, or signed now. The wire's own signer is the root and never counts (M-1).
+        if (ob.kind === 'second-party-approval' && st.standingByHer && st.parentRef) {
+          const wireRef = st.parentRef.toLowerCase();
+          const voice = (person ?? '').toLowerCase();
+          const presentedRec = (x.standingApprovals ?? []).map(asStandingApproval).find((r) => r?.wireRef.toLowerCase() === wireRef) ?? null;
+          const keptRec = presentedRec ?? (voice && x.readStandingApproval ? asStandingApproval(await x.readStandingApproval(voice, wireRef).catch(() => null)) : null);
+          // Not yet given: the body she would sign, for this wire, from the wire's own bounds and expiry.
+          const parentLeaf = (presentedAll ?? []).find((p) => p.ref.toLowerCase() === wireRef)?.wire as { caveats?: Array<{ enforcer: string; terms: string }> } | undefined;
+          const expiry = (() => { try { const ts = parentLeaf?.caveats?.find((c) => c.enforcer.toLowerCase() === String(harnessEnforcers(env).timestamp).toLowerCase()); return ts ? Number(decodeTimestampTerms(ts.terms as Hex).validUntil) : 0; } catch { return 0; } })();
+          const body: StandingApprovalBodyV1 = { type: STANDING_APPROVAL_TYPE, wireRef, capability: req.step.capability.id, ...(st.payTerms ? { payee: st.payTerms.payee, asset: st.payTerms.asset, maxAmount: st.payTerms.maxAmount } : {}), validUntil: expiry, approver: voice };
+          const bodyDigest = standingApprovalDigest(body).toLowerCase();
+          const signedNow = (supplied ?? []).find((sp) => sp.stepRef === req.stepRef && sp.signature && sp.signature.digest.toLowerCase() === bodyDigest && sp.signature.signer.toLowerCase() === voice);
+          const rec: StandingApprovalV1 | null = keptRec ?? (signedNow ? { ...body, signature: signedNow.signature!.signature } : null);
+          if (rec) {
+            const judged = await judgeStandingApproval(x, st, req, allowed, rec, isValidSig);
+            if ('why' in judged) return { status: 'refused', reason: `obligation ${ob.kind} not discharged: ${judged.why}` };
+            if (!keptRec && x.keepStandingApproval) await x.keepStandingApproval(rec).catch((e) => console.warn('[standing-approval] not kept:', e instanceof Error ? e.message : String(e)));
+            records.push({ ref: `approval:standing-approval:${wireRef}:${rec.approver.toLowerCase()}`, approver: rec.approver.toLowerCase(), obligationIndex, evidence: { kind: 'standing-approval', record: rec } satisfies HarnessApprovalEvidenceV1 });
+            continue;
+          }
+          // A wire issued before standing approvals existed: she is asked ONCE, at her Home, to approve acts under it.
+          if (!voice || expiry <= 0) return { status: 'refused', reason: `obligation ${ob.kind} not discharged: the standing wire carries no approval and no person is present to give one` };
+          return {
+            status: 'pending', resumeToken: req.stepRef,
+            prompt: {
+              kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
+              prompt: `Approve ${req.step.capability.id === 'treasury.payment.execute' ? 'payments' : `${req.step.capability.id} acts`} under this standing wire${st.payTerms ? ` (to ${st.payTerms.payee}, up to ${st.payTerms.maxAmount} atomic units each)` : ''} as a steward of ${st.party}. One signature, kept in your vault, until the wire expires or is revoked.`,
+              digest: bodyDigest as Hex, signer: voice,
+              payload: { standingApproval: body, obligation: ob.kind, imposedBy: ob.imposedBy, capability: req.step.capability.id },
+            },
+          };
         }
         const candidates = pool.filter((a) => st.wants.includes(a.digest.toLowerCase()));
         let discharged = false;
@@ -1703,10 +1781,11 @@ export function harnessApprovals(
       const allowed = (obligation.dischargeableBy.agents ?? []).map((a) => a.toLowerCase());
       const approver = String(record.approver).toLowerCase();
       const ev = record.evidence as HarnessApprovalEvidenceV1 | undefined;
-      if (ev?.kind === 'standing') {
-        if (obligation.kind !== 'second-party-approval' || ev.wireRef !== st.parentRef?.toLowerCase() || approver !== st.standingDelegator) return no('the standing wire is not this step\'s parent, or not its signer\'s');
-        const how = await standingQualifies(st, allowed);
-        return how ? { valid: true, approver, roles: rolesOf(how) } : no('the standing wire\'s signer holds no role that discharges this obligation');
+      if (ev?.kind === 'standing-approval') {
+        const rec = asStandingApproval(ev.record);
+        if (obligation.kind !== 'second-party-approval' || !rec || rec.approver.toLowerCase() !== approver) return no('the standing approval is malformed, or names another approver');
+        const judged = await judgeStandingApproval(x, st, req, allowed, rec, isValidSig);
+        return 'why' in judged ? no(judged.why) : { valid: true, approver, roles: rolesOf(judged.how) };
       }
       if (ev?.kind !== 'signature' || typeof ev.digest !== 'string' || typeof ev.signature !== 'string') return no('the record carries no approval evidence');
       if (!st.wants.includes(ev.digest.toLowerCase())) return no('the signature is over another step, mandate or plan');
@@ -3232,6 +3311,8 @@ export interface HarnessRunInput {
    *  the one whose payment caveat names ITS payee — selection is deterministic, verification unchanged. */
   presented: DelegationWireV1 | DelegationWireV1[] | null;
   approvals?: SuppliedApprovalV1[];
+  /** Spec 397 §11 — her standing approvals of the standing wires presented with this turn (act-as-me). Evidence only. */
+  standingApprovals?: unknown[];
   /** Spec 350 §3.4 — answers to the prompts an earlier run of this ask raised (a resume). */
   supplied?: SuppliedInputV1[];
   /**
@@ -5837,7 +5918,12 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
       && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward,
-    undefined, input.addressee ?? input.person);
+    undefined, input.addressee ?? input.person,
+    {
+      ...(input.standingApprovals?.length ? { standingApprovals: input.standingApprovals } : {}),
+      ...(deps.readSubjectRecord ? { readStandingApproval: (who: string, wireRef: string) => deps.readSubjectRecord!(who, standingApprovalRecordType(wireRef)) } : {}),
+      ...(deps.writeSubjectRecord ? { keepStandingApproval: async (rec: StandingApprovalV1) => { const w = await deps.writeSubjectRecord!(rec.approver, standingApprovalRecordType(rec.wireRef), rec); if (!w.ok) throw new Error(w.error ?? 'not written'); } } : {}),
+    });
   const receiptSink: ReceiptSink = {
     async record(r: StepReceipt) {
       await deps.audit.write({
