@@ -6,6 +6,7 @@
 // become valid later, so waiting would only delay a refusal).
 import type { Hex } from 'viem';
 import { UserOpFeeCapError } from './userop-fee-cap.js';
+import { UserOperationFailedError } from '@agenticprimitives/agent-account';
 
 export const APPROVED_HASH_SENTINEL = '0x03';
 export const SETTLE_TRIES = 5;
@@ -44,6 +45,19 @@ export async function verifyAllowingSettle(
  * not a proof — a caller that moves value says the outcome is uncertain rather than done.
  */
 /** Three sends of this fit inside the Home proxy's 120 s with room for the reads around them. */
+/**
+ * THE RECEIPT IS READ HERE, NOT BELIEVED FROM THE CLIENT (spec 448; audit T1-authority-keys-6 at the pin bump). The account
+ * client now REJECTS a mined operation whose inner call reverted, or a receipt that carries another operation, with
+ * `UserOperationFailedError` — before this module's judge could read it. Treated as a send error, that became "no
+ * receipt" and the nonce decided ("effect uncertain") for an op that in fact ran here and reverted. So the error's own
+ * transaction is fetched and handed to the SAME judge (our userOpHash in that receipt): a revert of ours is a failed step,
+ * another op's receipt is not ours. Any other error is the caller's, unchanged.
+ */
+export async function receiptOfRejectedOp<R>(e: unknown, fetchReceipt: (hash: Hex) => Promise<R>): Promise<R> {
+  if (e instanceof UserOperationFailedError && /^0x[0-9a-fA-F]{64}$/.test(String(e.transactionHash ?? ''))) return fetchReceipt(e.transactionHash);
+  throw e;
+}
+
 export const SEND_TIMEOUT_MS = 25_000;
 export interface Judged { ok: boolean; matched?: boolean }
 export async function submitUntilRun<R>(input: {

@@ -83,3 +83,29 @@ describe('a send that never confirms (a replaced transaction is never mined)', (
     expect(Date.now() - t0).toBeLessThan(2000);
   });
 });
+
+// Spec 448 / audit T1-authority-keys-6 at the pin bump: the account client now REJECTS a mined op whose inner call reverted
+// (`UserOperationFailedError`). Read as a send error, that op — which ran HERE and reverted — became "effect uncertain".
+// NEGATIVE TWIN: the rejection is turned back into its receipt and judged by the same rule (our op in it, reverted ⇒ ran
+// here, failed); any other error is unchanged.
+describe('a rejected op is judged from its own receipt (audit T1-authority-keys-6)', async () => {
+  const { UserOperationFailedError } = await import('@agenticprimitives/agent-account');
+  const { receiptOfRejectedOp } = await import('../src/chain-settle.js');
+  const TX = `0x${'7'.repeat(64)}` as const;
+  const failed = () => new UserOperationFailedError('0x0000000000000000000000000000000000000001', 7n, TX, 'inner call reverted');
+  it('the op ran here and reverted: submitUntilRun reports ran = here with the failed judgement, not "elsewhere"', async () => {
+    const REVERTED = { ok: false, matched: true };
+    const out = await submitUntilRun({
+      submit: async () => { try { throw failed(); } catch (e) { return receiptOfRejectedOp(e, async (h) => ({ tx: h })); } },
+      judge: (r) => ((r as { tx?: string }).tx === TX ? REVERTED : NOT_IN_IT), nonceNow: async () => 8n, opNonce: 7n,
+    });
+    expect(out.ran).toBe('here');
+    expect(out.inner).toEqual(REVERTED);
+    // the twin: the same rejection left as a throw is read as an unseen send, and the moved nonce says "elsewhere"
+    const asThrow = await submitUntilRun({ submit: async () => { throw failed(); }, judge: () => NOT_IN_IT, nonceNow: async () => 8n, opNonce: 7n, lateReceiptMs: 0 });
+    expect(asThrow.ran).not.toBe('here');
+  });
+  it('any other error is rethrown unchanged', async () => {
+    await expect(receiptOfRejectedOp(new Error('nonce too low'), async () => ({}))).rejects.toThrow('nonce too low');
+  });
+});

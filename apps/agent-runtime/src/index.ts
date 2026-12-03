@@ -194,7 +194,7 @@ import { beatEntry, friendsPresence, livePresence, presencePort } from './presen
 import { expectedDeliversOfGold, harnessEnforcers, standingAbsentKey } from './harness-run.js';
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
-import { submitUntilRun } from './chain-settle.js';
+import { submitUntilRun, receiptOfRejectedOp } from './chain-settle.js';
 /** EntryPoint v0.7 `getNonce(sender, key)` — whether a userOp's nonce has been used. */
 const ENTRY_POINT_NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
 import { judgeOutcomePerClass, markThirdParty } from '@agenticprimitives/orchestration';
@@ -4536,7 +4536,7 @@ app.post('/harness/authorize', async (c) => {
     let sent: Awaited<ReturnType<typeof submitUntilRun>>;
     try {
       sent = await submitUntilRun({
-        submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount)).receipt,
+        submit: async () => (await accountClient(c.env).submitCallUserOp(op, relayerAccount).catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pubN.getTransactionReceipt({ hash }) })))).receipt,
         // Matched on this op's own hash (review B-1), not on the sender alone.
         judge: (r) => detectInnerOpFailure(r as never, { sender: delegator, userOpHash: opHash }),
         nonceNow: async () => (await pubN.readContract({ address: c.env.ENTRY_POINT as Address, abi: ENTRY_POINT_NONCE_ABI, functionName: 'getNonce', args: [delegator, opNonce >> 64n] })) as bigint,
@@ -7462,7 +7462,7 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
       const opNonce = BigInt((userOp as { nonce: bigint | string }).nonce);
       const pubN = createPublicClient({ transport: http(env.RPC_URL!) });
       const sent = await submitUntilRun({
-        submit: async () => (await accountClient(env).submitCallUserOp({ ...userOp, signature }, relayerAccount)).receipt,
+        submit: async () => (await accountClient(env).submitCallUserOp({ ...userOp, signature }, relayerAccount).catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pubN.getTransactionReceipt({ hash }) })))).receipt,
         // OUR op, by its hash — never "an op of this sender": the harness SA is one account for every run, and a replaced
         // send's receipt can carry ANOTHER run's op of the same sender (review B-1).
         judge: (r) => detectInnerOpFailure(r as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender, userOpHash: userOpHash as Hex }),
@@ -9530,10 +9530,12 @@ async function sizeCallGas(
     const pub = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
     const estimated = await pub.estimateGas({ account: env.ENTRY_POINT as Address, to: sender, data: callData });
     const sized = (estimated * 5n) / 4n;   // +25% headroom over the estimate
-    return sized > 800_000n ? { callGasLimit: sized, gasBasis: 'estimated' } : { gasBasis: 'default' };
+    // Stated always (the client no longer has a flat default): the estimate, never below the 800k every op had before.
+    return sized > 800_000n ? { callGasLimit: sized, gasBasis: 'estimated' } : { callGasLimit: 800_000n, gasBasis: 'default' };
   } catch {
-    // Not estimable — a call that would revert anyway, or a lagging replica. The builder's default
-    // stands; it is a configured limit, not a second way of answering whether the call is allowed.
+    // Not estimable — a call that would revert anyway, or a lagging replica. No limit is guessed here: the account client
+    // estimates once more itself and REFUSES to build a call it cannot size (agent-account, audit T1-6) — the build fails
+    // with an error naming `callGasLimit` instead of an op that reverts on chain.
     return { gasBasis: 'estimate-failed' };
   }
 }
@@ -9858,8 +9860,9 @@ app.post('/custody/oidc/name-agent', async (c) => {
     });
     const signature = await sign(userOpHash); // C_sub signs (it custodies the agent)
     const relayerAccount = await getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
-    const { receipt } = await accountClient(c.env).submitCallUserOp({ ...userOp, signature }, relayerAccount);
-    const inner = detectInnerOpFailure(receipt as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender: body.agent as `0x${string}` });
+    const pubR = createPublicClient({ transport: http(c.env.RPC_URL!) });
+    const { receipt } = await accountClient(c.env).submitCallUserOp({ ...userOp, signature }, relayerAccount).catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pubR.getTransactionReceipt({ hash }) })));
+    const inner = detectInnerOpFailure(receipt as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender: body.agent as `0x${string}`, userOpHash: userOpHash as Hex });
     if (!inner.ok) {
       return c.json({ ok: false, error: 'userop_reverted', detail: inner.revertReason ?? 'inner userOp reverted', transactionHash: receipt.transactionHash }, 500);
     }
