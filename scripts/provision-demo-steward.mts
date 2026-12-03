@@ -3,7 +3,7 @@
  * (aims-w2 H12 × owner rule 2026-12-02: "live sites are dev estates; no security fix may cost a demo persona a flow there";
  * review B1/F2.)
  *
- *   npx tsx scripts/provision-demo-steward.mts --estate <id> [--days 30] [--project <id>-home] [--write]
+ *   npx tsx scripts/provision-demo-steward.mts --estate <id> [--days 30] [--project <vercel project>] [--write]
  *
  * Without `--write` (the default) it is a DRY RUN: it reads the estate declaration, the chain record and the Home's public
  * roster (`GET /connect/demo-personas`), and prints every step it would take — the exact grant (delegator, delegate,
@@ -23,27 +23,28 @@
  *      system-role persona): signs in as her, mints her → steward grant (`buildDemoStewardGrant`: the narrowest stewardship
  *      fact that exists — see `DEMO_STEWARD_GRANT_DAYS` in estate-shape.mts), signs it with HER key through persona-sign
  *      (ERC-1271, no transaction) and records it as the steward's link to her (`POST /connect/related-orgs` under the
- *      steward's session). A grant with more than 7 days left is kept; re-running renews the rest.
+ *      steward's session). Every run records the grant again (a merge into her link, so a grant whose vault write once failed is repaired); `--keep-held` keeps one with more than 7 days left instead.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { toHex, type Address, type Hex } from 'viem';
 import { decodeTimestampTerms } from '@agenticprimitives/delegation';
-import { ESTATES_DIR, deploymentRecord, deriveVars, demoStewardGrantDays, runtimeSettingFindings, setWranglerVar, type EstateDeclaration } from './estate-shape.mts';
+import { ESTATES_DIR, deploymentRecord, homeProjectOf, deriveVars, demoStewardGrantDays, runtimeSettingFindings, setWranglerVar, type EstateDeclaration } from './estate-shape.mts';
 import { buildDemoStewardGrant, type ChainRecord } from './demo-steward-grant.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
 const ESTATE = arg('estate') ?? fail('--estate <id> is required');
 const WRITE = process.argv.includes('--write');
+const KEEP_HELD = process.argv.includes('--keep-held');
 let DAYS = 0;
 try { DAYS = demoStewardGrantDays(arg('days')); } catch (e) { fail((e as Error).message); }
-const PROJECT = arg('project') ?? `${ESTATE}-home`;
 const RENEW_WITHIN_S = 7 * 86_400;
 
 const declFile = join(ESTATES_DIR, `${ESTATE}.estate.json`);
 let decl = JSON.parse(readFileSync(declFile, 'utf8')) as EstateDeclaration;
+const PROJECT = arg('project') ?? homeProjectOf(decl); // the declaration's Vercel project, never a guess
 if (decl.stage !== 'development') fail(`${ESTATE} is declared ${JSON.stringify(decl.stage ?? null)} — a demo steward is provisioned on a development estate only`);
 const { file: recordFile, record } = deploymentRecord(decl);
 if (!record) fail(`no chain record ${recordFile} in the pinned contracts release`);
@@ -133,6 +134,25 @@ async function personaSign(session: string, digest: Hex): Promise<Hex> {
 
 const stewardSession = WRITE ? await signIn('steward') : null;
 if (stewardSession && stewardSession.sa !== steward) fail(`the Home's "steward" persona is ${stewardSession.sa}, the declaration names ${steward} — they must be the same account`);
+
+// ── 4a. THE STEWARD'S VAULT STORAGE — its link records are vault records, so without a vault-key binding every grant below
+// fails closed `vault_key_unauthorized` (review F10). Done by the SAME code the Home's create ceremony and
+// `provision-all-demo-planes.mts` use (`bind-vault-key.mts`: provision → the custodian-signed VaultKeyAuthorization → bind).
+// Idempotent: an agent already bound is left alone.
+const isBound = async (sa: string) => ((await j(await fetch(`${HOME}/mcp-bind/custody/vault-key/is-bound?owner=${sa}`))) as { bound?: boolean }).bound === true;
+if (stewardSession) {
+  if (await isBound(steward!)) say(`= steward ${steward}: vault storage already enabled`);
+  else {
+    say(`→ steward ${steward}: enabling vault storage (vault-key binding)`);
+    try { execFileSync('npx', ['tsx', 'scripts/bind-vault-key.mts', 'steward', steward!], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, HOME_URL: HOME, NEXT_PUBLIC_CHAIN_ID: String(R.chainId) } }); }
+    catch { fail(`could not enable the steward's vault storage on ${HOME} — grants cannot be recorded without it`); }
+    if (!(await isBound(steward!))) fail(`the steward ${steward} is still not bound after bind-vault-key.mts`);
+    say(`✓ steward vault storage enabled`);
+  }
+} else if (steward) {
+  would(`check the steward's vault storage (${HOME}/mcp-bind/custody/vault-key/is-bound) and enable it with scripts/bind-vault-key.mts when absent — before any grant is recorded`);
+  say(`  steward storage now: ${(await isBound(steward)) ? 'enabled' : 'NOT enabled'}`);
+}
 // The steward's current links (its own Home record), to keep a grant that still has time on it.
 const held = new Map<string, number>();
 if (stewardSession) {
@@ -148,7 +168,9 @@ for (const handle of residents) {
   const her = await signIn(handle);
   if (her.sa === steward) fail(`${handle} and the steward are the same account — a steward is a distinct persona`);
   const until = held.get(her.sa);
-  if (until && until - nowS > RENEW_WITHIN_S) { say(`= ${handle} ${her.sa}: grant held until ${new Date(until * 1000).toISOString()} — kept`); continue; }
+  // The Home's list is a PROJECTION: a link can sit there with its vault write refused (the steward had no storage — review F10),
+  // so a held grant is trusted only when asked for (`--keep-held`); by default every run records the grant again, which is a merge.
+  if (KEEP_HELD && until && until - nowS > RENEW_WITHIN_S) { say(`= ${handle} ${her.sa}: grant held until ${new Date(until * 1000).toISOString()} — kept`); continue; }
   const { grant, digest } = buildDemoStewardGrant({ her: her.sa, steward: steward!, record: R, nowS, days: DAYS, salt: BigInt(toHex(crypto.getRandomValues(new Uint8Array(16)))) });
   grant.signature = await personaSign(her.session, digest); // HER key: her account validates it (ERC-1271), no transaction
   const r = await j(await fetch(`${HOME}/connect/related-orgs`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${stewardSession!.session}` }, body: JSON.stringify({

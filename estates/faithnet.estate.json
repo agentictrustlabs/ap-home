@@ -2,6 +2,7 @@
   "_": "spec 441 — THE ESTATE'S DECLARATION. Five inputs, the agents the build charters, and this estate's own extras. Everything else about the deployment is DERIVED from these (scripts/estate-shape.mts) or is the town's baseline, and `pnpm check:estate-shape` fails when the deployment disagrees. Edit this file, never a derived var in wrangler.toml.",
   "id": "faithnet",
   "homeHost": "www.faithnet.me",
+  "homeProject": "faithnet-home",
   "zone": "faithnet.io",
   "town": "faithchain",
   "kmsTenant": "faithnet",

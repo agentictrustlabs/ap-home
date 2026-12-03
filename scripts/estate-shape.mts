@@ -18,9 +18,17 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/** The Vercel project of an estate's Home: the declaration's `homeProject`, else the label of a `*.vercel.app` homeHost,
+ *  else `<id>-home` (the builder's naming). A script's own default is never the answer. */
+export const homeProjectOf = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProject'>): string =>
+  d.homeProject ?? (d.homeHost.endsWith('.vercel.app') ? d.homeHost.slice(0, -'.vercel.app'.length) : `${d.id}-home`);
+
 export type EstateDeclaration = {
   id: string;
   homeHost: string;
+  /** The Vercel project that serves the Home, when it is not `<id>-home` (impact-agent's is `imb-home`). Scripts that write
+   *  the Home's settings take the project from here (`homeProjectOf`), never from a guess. */
+  homeProject?: string;
   zone: string;
   town: string;
   /** The chain's deployment record in the pinned `@agenticprimitives/contracts` (`deployments-<deployment>.json`) when it is

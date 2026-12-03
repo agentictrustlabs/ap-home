@@ -2,6 +2,7 @@
   "_": "spec 441 — THE ESTATE'S DECLARATION. See faithnet.estate.json for what each field means.",
   "id": "impact-agent",
   "homeHost": "www.impact-agent.me",
+  "homeProject": "imb-home",
   "zone": "impact-agent.io",
   "town": "hopenet",
   "_deployment": "The chain's deployment record in the pinned contracts release: hopenet's chain is `hopechain` (deployments-hopechain.json, contractsGeneration 3). Absent when the record is named like the town.",
