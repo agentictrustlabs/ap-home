@@ -1531,6 +1531,8 @@ interface ApprovalInputs {
   presentedAll?: MandatePresentation[];
   holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>;
   declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>;
+  /** The agent being asked — the authority party of a step that declares neither authority nor resource. */
+  addressee?: string;
 }
 type Qualification = 'self' | 'role' | 'named' | null;
 /** The roles a qualification is evidence of, as the loop's `judgeApprovals` counts them: a steward (of the party, or the
@@ -1568,7 +1570,10 @@ async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise
   // party DECLARED a second-steward policy, the approver must be a steward other than the requester (the asker, or
   // the delegator of the mandate under judgement). A key holding no role, an unknown role, an unreadable policy, or a
   // deployment with no signature validator discharges nothing.
-  const party = String(req.step.capability.authority ?? req.step.capability.resource ?? '').toLowerCase();
+  // The party is chosen by the rule `authorityPartyFor` uses for the mandate's root: the step's declared authority, else its
+  // resource, else the agent being asked. A self-authorized high-risk act on the agent's own account (add a passkey) now
+  // climbs this ladder too (orchestration, spec 448 rule 6), and its party is that agent — not nobody.
+  const party = String(req.step.capability.authority ?? req.step.capability.resource ?? x.addressee ?? '').toLowerCase();
   const requesters = new Set([x.person, leaf?.delegator].filter((v): v is string => typeof v === 'string' && v.length > 0).map((v) => v.toLowerCase()));
   const selfParty = !!x.person && party === x.person.toLowerCase();
   let policy: { secondSteward: boolean } | null = null;
@@ -1622,8 +1627,10 @@ export function harnessApprovals(
   holdsRole?: (role: string, approver: string, party: string) => Promise<boolean>,
   /** The approval policy the authority party DECLARED (spec 448 §0). `null` or unbound ⇒ no declared policy. */
   declaredPolicy?: (party: string) => Promise<{ secondSteward: boolean } | null>,
+  /** The agent being asked: the authority party of a step that names neither authority nor resource. */
+  addressee?: string,
 ): { port: ApprovalPort; verifier: ApprovalVerifier } {
-  const x: ApprovalInputs = { deps, env, approvals, ...(supplied ? { supplied } : {}), ...(person ? { person } : {}), ...(presentedAll ? { presentedAll } : {}), ...(holdsRole ? { holdsRole } : {}), ...(declaredPolicy ? { declaredPolicy } : {}) };
+  const x: ApprovalInputs = { deps, env, approvals, ...(supplied ? { supplied } : {}), ...(person ? { person } : {}), ...(presentedAll ? { presentedAll } : {}), ...(holdsRole ? { holdsRole } : {}), ...(declaredPolicy ? { declaredPolicy } : {}), ...(addressee ? { addressee } : {}) };
   // The loop's own requests, by step: the verifier judges a record against what the LOOP asked, never the port's word.
   const asked = new Map<string, ApprovalRequest>();
   const key = (runRef: string, stepRef: string) => `${runRef}\u0000${stepRef}`;
@@ -5829,7 +5836,8 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   const policy = riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
-      && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward);
+      && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward,
+    undefined, input.addressee ?? input.person);
   const receiptSink: ReceiptSink = {
     async record(r: StepReceipt) {
       await deps.audit.write({
