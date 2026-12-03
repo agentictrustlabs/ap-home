@@ -712,3 +712,41 @@ describe('the request-only view is the same on the tool path (audit P3c-9)', () 
     expect(JSON.stringify(out2)).not.toContain('Draft the report');
   });
 });
+
+// REVIEW M-4: a decision scoped to plan steps was undecidable in an endeavor adopted after the pin bump (the organization is
+// the only coordinator, it raised the decision, and a steward decided "as the organization" — refused 403/409/400 on every
+// path). A named, VERIFIED steward of the organization now decides in HER OWN voice, seated for it (invited by the
+// organization, accepted by her own session); the raising voice and the requester still never decide.
+describe('scoped decisions after the organization adopts as its own coordinator (REVIEW M-4)', () => {
+  const STEWARD2 = `0x${'9'.repeat(40)}`;
+  it('NEGATIVE TWIN: one steward raises it, ANOTHER named steward decides it as herself — recorded, seated first', async () => {
+    const h = makeHarness();
+    const { endeavorId } = await driveToAllocation(h);
+    const raised = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Book the lodge?', approvers: [STEWARD2], stepIds: ['step_draft'] }));
+    expect(raised.ok).toBe(true);
+    const decided = await out(await handleEndeavorOp(h.as(STEWARD2, { steward: true }), 'endeavor.decide', { endeavorId, decisionId: String(raised.decisionId), outcome: 'approved', reason: 'within budget' }));
+    expect(decided).toMatchObject({ ok: true, outcome: 'approved', decidedBy: STEWARD2, status: 'decided' });
+    const got = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.get', { endeavorId }));
+    const types = (got.events as Array<{ type: string }>).map((e) => e.type);
+    expect(types.slice(-3)).toEqual(['ParticipationInvited', 'ParticipationAsserted', 'DecisionRecorded']);
+  });
+  it('with a single steward and no declared policy: she decides what the organization\'s AGENT raised', async () => {
+    const h = makeHarness();
+    const { endeavorId } = await driveToAllocation(h);
+    const raised = await out(await handleEndeavorOp(h.as(ORG, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Spend the reserve?', approvers: [STEWARD], stepIds: ['step_draft'] }));
+    expect(raised.ok).toBe(true);
+    const decided = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decide', { endeavorId, decisionId: String(raised.decisionId), outcome: 'rejected', reason: 'not this quarter' }));
+    expect(decided).toMatchObject({ ok: true, outcome: 'rejected', decidedBy: STEWARD, status: 'decided' });
+  });
+  it('never what she raised herself; a named member who is no steward is not seated; a stranger decides nothing', async () => {
+    const h = makeHarness();
+    const { endeavorId } = await driveToAllocation(h);
+    const self = await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Mine', approvers: [STEWARD], stepIds: ['step_draft'] });
+    expect(self.status).toBe(400);
+    const raised = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Member decides?', approvers: [REQUESTER], stepIds: ['step_draft'] }));
+    const member = await handleEndeavorOp(h.as(REQUESTER, { member: 'requester' }), 'endeavor.decide', { endeavorId, decisionId: String(raised.decisionId), outcome: 'approved', reason: 'ok' });
+    expect(member.status).toBeGreaterThanOrEqual(400);
+    const stranger = await handleEndeavorOp(h.as(STRANGER), 'endeavor.decide', { endeavorId, decisionId: String(raised.decisionId), outcome: 'approved', reason: 'ok' });
+    expect(stranger.status).toBe(403);
+  });
+});
