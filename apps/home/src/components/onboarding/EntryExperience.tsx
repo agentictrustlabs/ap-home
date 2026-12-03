@@ -1344,7 +1344,7 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
         });
       }
       if (!created.ok) { setErr(created.error); setPhase('error'); return; }
-      if (api.enroll.aud === 'wanderwell-studio' && api.enroll.orgBase && !existingOrg) {
+      if (api.enroll.aud === 'wanderwell-studio' && api.enroll.orgBase && (!existingOrg || api.enroll.purpose === 'wanderwell-studio-recovery')) {
         const storage = await readyStudioBusiness(created.org.orgAgent as Address, via, auth);
         if (!storage.ok) {setErr(storage.error);setPhase('error');return;}
       }
@@ -1397,7 +1397,9 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
       <div className="securing-explainer pre-prompt-explainer">
         <div className="securing-explainer-title">One tap — approve {existingOrg ? `connecting ${orgBase}` : `creating ${orgBase}`}</div>
         <p>
-          {existingOrg
+          {api.enroll?.purpose === 'wanderwell-studio-recovery' && existingOrg
+            ? `Approve presenting the registered name for ${existingOrg} and preparing its business vault.`
+            : existingOrg
             ? `This single approval lets ${orgAppName} read what ${orgBase} posts. Nothing beyond that — no new organization is created.`
             : isWorkspace
               ? `This single approval starts an organization under your name and the workspace it governs, claims both names, and lets ${orgAppName} act as that workspace. Nothing beyond that.`

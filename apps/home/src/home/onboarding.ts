@@ -23,6 +23,7 @@ import {
   googleSignHash,
   connectCustodianCached,
   approveGrantHashes,
+  presentRegisteredName,
   secureHomeWithGoogle,
   secureHomeGoogleNoName,
   chargePayment,
@@ -676,6 +677,12 @@ export async function createOrganization(
   // the already-deployed org. The org is custodied by the person, so `signHashFor(via, org, auth)` signs it —
   // one prompt, no deploy. `/oidc/grant` verifies the 0x03 site grant via ERC-1271 (approved-hash branch) and
   // writes the related-org link (credential/proofHash are optional there). Reuses the B4 approved-hash batch.
+  const resumeStudio = opts.purpose === 'wanderwell-studio-recovery';
+  if (resumeStudio && (opts.requestedBy !== 'wanderwell-studio' || !auth?.token || opts.signAsOrg === false ||
+      !/^0x[0-9a-f]{40}$/i.test(opts.existingOrg ?? '') || opts.existingOrg?.toLowerCase() === home.address.toLowerCase() ||
+      !/^[a-z0-9]+(-[a-z0-9]+)*\.org$/.test(base))) {
+    return { ok: false, error: 'Studio recovery needs the registered organization name, its address and a custodian sign-in.' };
+  }
   if (opts.existingOrg) {
     const org = opts.existingOrg;
     // A member (or a steward whose current credential is not the org's on-chain owner)
@@ -702,6 +709,17 @@ export async function createOrganization(
         hint: 'One approval — Gather27 never holds its keys.',
       });
       const signHash = await signHashFor(via, org, auth);
+      if (resumeStudio) {
+        const response = await fetch(`/connect/name-info?name=${encodeURIComponent(base)}`, { cache: 'no-store', redirect: 'error' });
+        const info = await response.json();
+        if (!response.ok || info.exists !== true || info.deployed !== true || info.name !== base ||
+            typeof info.agent !== 'string' || info.agent.toLowerCase() !== org.toLowerCase()) {
+          return { ok: false, error: 'Home could not confirm this registered name and organization address.' };
+        }
+        const present = await presentRegisteredName({ owner: org, signOwner: signHash, label: base.slice(0, -4), tld: 'org', resume: true,
+          onStep: label => opts.onProgress?.({ step: 1, total: 3, label }) });
+        if (!present.ok) return { ok: false, error: `${base} is registered. Name presentation failed: ${present.error}` };
+      }
       const siteApp = buildApprovedSiteDelegation(org, delegate);        // org → relying app's delegate
       const stewardApp = buildApprovedSiteDelegation(org, home.address); // org → person (stewardship)
       const digests: Hex[] = [siteApp.digest, stewardApp.digest];
@@ -818,7 +836,7 @@ export async function createOrganization(
       { agent: x.childAgent, label: boughtLabel!, kind: 'org', parent: home.address, person: home.address, via, token: auth.token, ...(commonName ? { displayName: commonName } : {}) },
       (s) => say?.({ step: 2, total: 5, label: s }),
     );
-    if (!name.ok) return { ok: false, error: `${x.childAgent} exists, unnamed — its name was not bought: ${name.error}. Name it from its Naming page.` };
+    if (!name.ok) return { ok: false, error: `${x.childAgent} exists. ${name.error}` };
     x.childName = name.name;
   }
   // spec 321 — enable channel storage AT CREATE (vault-key bind + standing delivery grant, signed as
