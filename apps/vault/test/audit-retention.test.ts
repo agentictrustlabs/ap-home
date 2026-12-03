@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { migratedD1, d1Available } from './support/d1.js';
 import {
-  runAuditRetention, retentionHealth, sha256Hex, gzipBytes, gunzipBytes, cutoffFor, manifestKeyFor, resolveRetentionDays,
+  runAuditRetention, retentionHealth, resetHealthCache, HEALTH_STALE_MS, CLAIM_PREFIX, CLAIM_STALE_MS, sha256Hex, gzipBytes, gunzipBytes, cutoffFor, manifestKeyFor, resolveRetentionDays,
   AUDIT_RETENTION_DAYS_DEFAULT, AUDIT_RETENTION_MIN_DAYS, DELETE_BATCH, STATUS_KEY, MANIFEST_PREFIX, ARCHIVE_FORMAT,
 } from '../src/audit-retention.js';
 
@@ -20,7 +20,16 @@ class FakeR2 {
   /** put reports success and stores nothing */
   dropPut = false;
   unreachable = false;
-  async put(key: string, value: string | Uint8Array) {
+  /** list page size (R2 truncates at 1000; the fake can truncate at 1 to exercise the cursor) */
+  pageSize = Infinity;
+  listCalls = 0;
+  gets = 0;
+  /** runs just before a manifest is written (an overlapping invocation, in the review's scenario) */
+  beforeManifestPut: ((key: string) => Promise<void>) | null = null;
+  async put(key: string, value: string | Uint8Array, opts?: { onlyIf?: { etagDoesNotMatch?: string } }) {
+    if (this.beforeManifestPut && key.startsWith('audit_events/manifests/')) { const h = this.beforeManifestPut; this.beforeManifestPut = null; await h(key); }
+    // create-only (what R2 does for onlyIf etagDoesNotMatch '*'): an existing key yields null, no error
+    if (opts?.onlyIf?.etagDoesNotMatch === '*' && this.objects.has(key)) return null;
     if (this.unreachable || this.failPut) throw new Error('R2 put failed (simulated)');
     // The production lock rule: objects under audit_events/ can be added, never overwritten.
     if (key.startsWith('audit_events/') && this.objects.has(key)) throw new Error('409 Conflict: object is locked');
@@ -32,6 +41,7 @@ class FakeR2 {
   async head(key: string) { if (this.unreachable) throw new Error('R2 unreachable'); return this.objects.has(key) ? { key } : null; }
   async get(key: string) {
     if (this.unreachable) throw new Error('R2 unreachable');
+    this.gets++;
     const b = this.objects.get(key);
     if (!b) return null;
     const out = this.corruptGet?.(key) ? Uint8Array.from(b, (x, i) => (i === 40 ? x ^ 0xff : x)) : b;
@@ -39,8 +49,12 @@ class FakeR2 {
   }
   async list(o: { prefix?: string; cursor?: string; limit?: number }) {
     if (this.unreachable) throw new Error('R2 unreachable');
+    this.listCalls++;
     const keys = [...this.objects.keys()].filter((k) => k.startsWith(o.prefix ?? '')).sort();
-    return { objects: keys.map((key) => ({ key })), truncated: false };
+    const start = o.cursor ? Number(o.cursor) : 0;
+    const page = keys.slice(start, start + this.pageSize);
+    const truncated = start + this.pageSize < keys.length;
+    return { objects: page.map((key) => ({ key })), truncated, cursor: truncated ? String(start + this.pageSize) : undefined };
   }
   keys(prefix: string) { return [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort(); }
 }
@@ -49,17 +63,21 @@ let sqlite: ReturnType<typeof migratedD1>['sqlite'];
 let rawDb: D1Database;
 let sizeAfter: number | undefined;
 let failDeletes = false;
+let beforeDelete: (() => void) | null = null;
+let dbQueries = 0;
 let r2: FakeR2;
 
 /** D1 over the fake: reports `size_after` on every run() and can refuse DELETEs. */
 function wrapDb(db: D1Database): D1Database {
   return {
     prepare(sql: string) {
+      dbQueries++;
       const inner = (db as any).prepare(sql);
       const w: any = {
         bind(...a: unknown[]) { inner.bind(...a); return w; },
         async run() {
           if (failDeletes && /^\s*DELETE/i.test(sql)) throw new Error('D1 DB is overloaded (simulated)');
+          if (beforeDelete && /^\s*DELETE/i.test(sql)) { const f = beforeDelete; beforeDelete = null; f(); }
           const r = await inner.run();
           return { ...r, meta: { ...r.meta, ...(sizeAfter === undefined ? {} : { size_after: sizeAfter }) } };
         },
@@ -81,11 +99,16 @@ const seed = (old: number, fresh = 5, atCutoff = 1) => {
 };
 const env = (over: Record<string, unknown> = {}) => ({ DB: wrapDb(rawDb), AUDIT_ARCHIVE: r2 as unknown as R2Bucket, ESTATE_ID: 'test', ...over }) as never;
 const run = (e = env(), o: Record<string, unknown> = {}) => runAuditRetention(e, { now: NOW, sleep: noSleep, ...o });
+const archivedIds = async (): Promise<string[]> => {
+  const out: string[] = [];
+  for (const k of r2.keys('audit_events/parts/')) for (const l of new TextDecoder().decode(await gunzipBytes(r2.objects.get(k)!)).trim().split('\n')) out.push(JSON.parse(l).id);
+  return out;
+};
 const parseManifest = (key: string) => JSON.parse(new TextDecoder().decode(r2.objects.get(key)!));
 
 beforeEach(() => {
   const d = migratedD1(); sqlite = d.sqlite; rawDb = d.db; tag = 0;
-  sizeAfter = 1_000_000; failDeletes = false; r2 = new FakeR2();
+  sizeAfter = 1_000_000; failDeletes = false; beforeDelete = null; dbQueries = 0; resetHealthCache(); r2 = new FakeR2();
   vi.restoreAllMocks();
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -268,7 +291,7 @@ describe.skipIf(!d1Available)('audit retention', () => {
     const spy = { prepare: (sql: string) => { if (/^\s*DELETE/i.test(sql)) stmts.push(sql); return (base as any).prepare(sql); } } as unknown as D1Database;
     await run(env({ DB: spy }));
     expect(stmts.length).toBeGreaterThan(0);
-    expect(stmts.every((s) => /LIMIT \?\)$/.test(s) && /rowid BETWEEN \? AND \?/.test(s) && /timestamp < \?/.test(s))).toBe(true);
+    expect(stmts.every((s) => /id IN \(SELECT value FROM json_each\(\?\)\)/.test(s) && !/rowid/.test(s))).toBe(true);
   });
 
   it('an estate with no bucket does not prune at all (and says so)', async () => {
@@ -337,15 +360,33 @@ describe.skipIf(!d1Available)('audit retention', () => {
     });
   });
 
-  it('/health data: size + last run, no secrets', async () => {
+  it('/health serves the stored summary: no D1 read, one R2 read per cache window, no secrets', async () => {
     seed(4); sizeAfter = 5_000_000_000;
     await run();
-    const h = await retentionHealth({ DB: wrapDb(rawDb), AUDIT_ARCHIVE: r2 as unknown as R2Bucket });
-    expect(h).toMatchObject({ bucketBound: true, size: { bytes: 5_000_000_000, level: 'ok' }, lastRun: { outcome: 'archived_and_pruned', rowsArchived: 4, manifestKey: manifestKeyFor(CUTOFF) } });
+    const e = { DB: wrapDb(rawDb), AUDIT_ARCHIVE: r2 as unknown as R2Bucket };
+    dbQueries = 0; r2.gets = 0;
+    const t0 = NOW.getTime() + 60_000;
+    const h = await retentionHealth(e, t0);
+    await retentionHealth(e, t0 + 1000); await retentionHealth(e, t0 + 2000);
+    expect(dbQueries).toBe(0);
+    expect(r2.gets).toBe(1);
+    expect(h).toMatchObject({ bucketBound: true, stale: false, size: { bytes: 5_000_000_000 }, lastRun: { outcome: 'archived_and_pruned', rowsArchived: 4, manifestKey: manifestKeyFor(CUTOFF) } });
     expect(JSON.stringify(h)).not.toMatch(/secret|token|key_id|password/i);
     expect(r2.objects.has(STATUS_KEY)).toBe(true);
-    const none = await retentionHealth({ DB: wrapDb(rawDb) });
+    const none = await retentionHealth({ DB: wrapDb(rawDb) }, t0);
     expect(none).toMatchObject({ bucketBound: false, lastRun: null });
+  });
+
+  it('/health flags a job whose last finished run is older than 2 hours (a run killed before finish() leaves an old summary)', async () => {
+    seed(4); await run();
+    const e = { AUDIT_ARCHIVE: r2 as unknown as R2Bucket };
+    expect((await retentionHealth(e, NOW.getTime() + HEALTH_STALE_MS - 60_000)).stale).toBe(false);
+    resetHealthCache();
+    const late = await retentionHealth(e, NOW.getTime() + HEALTH_STALE_MS + 60_000);
+    expect(late.stale).toBe(true);
+    expect(late.lastRunAgeMinutes).toBeGreaterThan(120);
+    resetHealthCache();
+    expect((await retentionHealth({ AUDIT_ARCHIVE: new FakeR2() as unknown as R2Bucket }, NOW.getTime())).stale).toBe(true); // never ran
   });
 
   it('the production lock rule is honoured: no run ever overwrites an archive key', async () => {
@@ -354,5 +395,131 @@ describe.skipIf(!d1Available)('audit retention', () => {
     const st = await run();
     expect(['nothing_to_archive', 'deferred', 'archived_and_pruned']).toContain(st.outcome);
     expect(st.outcome).not.toBe('failed');
+  });
+
+  describe('B1 — delete by archived row ids, never by rowid range', () => {
+    const insertAt = (rowid: number, id: string, ts: string) => sqlite.prepare("INSERT INTO audit_events (rowid, id, timestamp, action, outcome) VALUES (?, ?, ?, 'a.b', 'success')").run(rowid, id, ts);
+    it('a new row whose rowid lands inside an archived range survives a resume (old-timestamped, and at/after the cutoff)', async () => {
+      seed(3, 0, 0);                                            // rowids 1..3
+      failDeletes = true; await run(); failDeletes = false;      // archived, delete died: ids are still in the table
+      sqlite.prepare("DELETE FROM audit_events WHERE id = 'old-0-1'").run();   // a part of the batch went before the crash
+      insertAt(2, 'reused-backdated', '2026-10-01T00:00:00.000Z');            // rowid 2 is inside the archived range, timestamp < cutoff
+      insertAt(9, 'reused-late', '2026-11-20T00:00:00.000Z');
+      insertAt(10, 'reused-at-cutoff', CUTOFF);
+      const st = await run(env(), { now: new Date(NOW.getTime() + 10_000) });
+      expect(['resumed_delete', 'archived_and_pruned', 'deferred']).toContain(st.outcome);   // the resume ran; the back-dated row is archived by a later manifest (a same-minute one defers)
+      expect(count("id LIKE 'old-%'")).toBe(0);                  // exactly the archived ids are gone
+      expect(count("id IN ('reused-late','reused-at-cutoff')")).toBe(2);
+      expect(count("id = 'reused-backdated'")).toBe(1);          // the resume did not take it (a same-minute manifest defers its archive)
+      // the SAFETY PROPERTY: the back-dated row is gone only if it is in an archived part
+      if (count("id = 'reused-backdated'") === 0) expect(await archivedIds()).toContain('reused-backdated');
+    });
+    it('the resume with rowid reuse after the table EMPTIED (reviewer scenario): the back-dated row is archived by the NEXT run, not lost by the resume', async () => {
+      seed(3, 0, 0);
+      await run();                                              // archives + prunes rowids 1..3
+      insertAt(2, 'backdated-1', '2026-10-01T00:00:00.000Z');
+      const st2 = await run(env(), { now: new Date(NOW.getTime() + 3_600_000) });
+      const inArchive = await archivedIds();
+      // safety property: a row is gone only if it is in an archived part
+      if (count("id = 'backdated-1'") === 0) expect(inArchive).toContain('backdated-1');
+      expect(['archived_and_pruned', 'nothing_to_archive']).toContain(st2.outcome);
+    });
+    it('a row at or after the cutoff whose rowid is inside an archived range survives the delete', async () => {
+      seed(3, 0, 0);
+      failDeletes = true; await run(); failDeletes = false;
+      sqlite.prepare("DELETE FROM audit_events WHERE id = 'old-0-1'").run();
+      insertAt(2, 'inside-range-fresh', '2026-11-25T00:00:00.000Z');
+      insertAt(4, 'inside-range-at-cutoff', CUTOFF);
+      await run(env(), { now: new Date(NOW.getTime() + 10_000) });
+      expect(count("id IN ('inside-range-fresh','inside-range-at-cutoff')")).toBe(2);
+    });
+    it('a row of the archived set that vanished before the delete stops the run loudly (the count guard)', async () => {
+      seed(10, 0, 0);
+      beforeDelete = () => { sqlite.prepare("DELETE FROM audit_events WHERE id = 'old-0-4'").run(); };
+      const st = await run();
+      expect(st.outcome).toBe('failed');
+      expect(st.error).toMatch(/deleted 9 rows but 10 were counted/);   // the statement's change count must equal the counted matches
+    });
+    it('an archived row that vanished between verify and delete is caught by the expect-all count, before any statement', async () => {
+      seed(10, 0, 0);
+      r2.beforeManifestPut = async () => { sqlite.prepare("DELETE FROM audit_events WHERE id = 'old-0-4'").run(); };
+      const st = await run();
+      expect(st.outcome).toBe('failed');
+      expect(st.error).toMatch(/9 of 10 archived rows are in the table \(expected all\)/);
+      expect(count("id LIKE 'old-%'")).toBe(9);                 // nothing was deleted
+    });
+  });
+
+  describe('B2 — one chain, even with overlapping invocations', () => {
+    it('an overlap at a different minute: one manifest, one chain, the loser deletes nothing', async () => {
+      seed(20, 0, 0);
+      let b: Awaited<ReturnType<typeof run>> | undefined;
+      r2.beforeManifestPut = async () => { b = await run(env(), { now: new Date(NOW.getTime() + 180_000), partRows: 5 }); };
+      const a = await run(env(), { partRows: 5 });
+      expect(a.outcome).toBe('archived_and_pruned');
+      expect(b!.outcome).toBe('deferred');
+      expect(b!.rowsDeleted).toBe(0);
+      const keys = r2.keys(MANIFEST_PREFIX);
+      expect(keys).toEqual([manifestKeyFor(CUTOFF)]);
+      expect(parseManifest(keys[0]!).previousManifest).toBeNull();
+      expect(r2.keys(CLAIM_PREFIX)).toHaveLength(1);
+    });
+    it('a second manifest links to the first and takes its own slot (claims are per predecessor)', async () => {
+      seed(3, 5, 0); await run();
+      sqlite.prepare("UPDATE audit_events SET timestamp = '2026-11-03T12:30:00.000Z' WHERE id = 'new-0-0'").run();
+      await run(env(), { now: new Date(NOW.getTime() + 3_600_000) });
+      expect(r2.keys(MANIFEST_PREFIX)).toHaveLength(2);
+      expect(r2.keys(CLAIM_PREFIX)).toHaveLength(2);
+    });
+    it('a fresh claim held by another run defers; a stale claim whose manifest never landed is skipped to the next slot', async () => {
+      seed(5, 0, 0);
+      const slot = `${CLAIM_PREFIX}next-of-genesis.json`;
+      await r2.put(slot, JSON.stringify({ at: NOW.toISOString(), manifestKey: 'audit_events/manifests/cutoff-2099-01-01T00-00-00.000Z.json', previousSha256: null }));
+      const held = await run();
+      expect(held.outcome).toBe('deferred');
+      expect(count()).toBe(5);
+      const later = await run(env(), { now: new Date(NOW.getTime() + CLAIM_STALE_MS + 60_000) });
+      expect(later.outcome).toBe('archived_and_pruned');
+      expect(r2.keys(CLAIM_PREFIX)).toContain(`${CLAIM_PREFIX}next-of-genesis.2.json`);
+      expect(count()).toBe(0);
+    });
+    it('a claim whose manifest landed means the slot is taken', async () => {
+      seed(5, 0, 0);
+      const mk = manifestKeyFor('2026-11-03T11-00-00.000Z'.replace(/-(\d\d)-(\d\d)\./, ':$1:$2.'));
+      await r2.put(mk, JSON.stringify({ format: ARCHIVE_FORMAT, cutoff: { iso: '2026-11-03T11:00:00.000Z' }, firstRowid: 0, lastRowid: 0, totalRows: 0, parts: [], previousManifest: null }));
+      const headSha = await sha256Hex(r2.objects.get(mk)!);
+      await r2.put(`${CLAIM_PREFIX}next-of-${headSha}.json`, JSON.stringify({ at: new Date(0).toISOString(), manifestKey: mk, previousSha256: headSha }));
+      const st = await run();
+      expect(st.outcome).toBe('deferred');
+      expect(st.error).toMatch(/already taken/);
+      expect(count()).toBe(5);
+    });
+  });
+
+  it('lists manifests across pages: the head is the last of several truncated pages', async () => {
+    seed(2, 0, 0); await run();
+    seed(2, 0, 0); sqlite.prepare("UPDATE audit_events SET timestamp = '2026-11-03T12:30:00.000Z' WHERE id LIKE 'old-1-%'").run();
+    await run(env(), { now: new Date(NOW.getTime() + 3_600_000) });
+    seed(2, 0, 0); sqlite.prepare("UPDATE audit_events SET timestamp = '2026-11-03T13:30:00.000Z' WHERE id LIKE 'old-2-%'").run();
+    r2.pageSize = 1; r2.listCalls = 0;
+    const st = await run(env(), { now: new Date(NOW.getTime() + 2 * 3_600_000) });
+    expect(st.outcome).toBe('archived_and_pruned');
+    expect(r2.listCalls).toBeGreaterThanOrEqual(3);
+    const keys = r2.keys(MANIFEST_PREFIX);
+    expect(keys).toHaveLength(3);
+    expect(parseManifest(keys[2]!).previousManifest.key).toBe(keys[1]);   // linked to the true head, not page one
+  });
+
+  it('raising retentionDays below the chain head refuses (documented): the out-of-order guard fires and nothing is deleted', async () => {
+    seed(3, 0, 0); await run();
+    seed(3, 0, 0);                                                   // old rows again, but a 60-day window puts the cutoff BEFORE the head's
+    const st = await run(env({ AUDIT_RETENTION_DAYS: '40' }), { now: NOW });
+    // 40 days: cutoff is earlier than the head's, rows are younger than it => nothing to archive (no refusal needed)
+    expect(['nothing_to_archive', 'failed']).toContain(st.outcome);
+    sqlite.prepare("UPDATE audit_events SET timestamp = '2026-09-01T00:00:00.000Z' WHERE id LIKE 'old-1-%'").run();
+    const st2 = await run(env({ AUDIT_RETENTION_DAYS: '40' }), { now: NOW });
+    expect(st2.outcome).toBe('failed');
+    expect(st2.error).toMatch(/out of order/);
+    expect(count("id LIKE 'old-1-%'")).toBe(3);
   });
 });

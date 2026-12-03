@@ -167,7 +167,7 @@ async function loadManifest(bucket: R2Bucket, key: string): Promise<{ manifest: 
 }
 
 /** READ BACK a part from R2 and prove it is what the manifest says it is. Throws on any difference. */
-async function verifyPartInR2(bucket: R2Bucket, p: PartRecord): Promise<void> {
+async function verifyPartInR2(bucket: R2Bucket, p: PartRecord): Promise<string[]> {
   const stored = await readObject(bucket, p.key);
   if (stored.length !== p.storedBytes) throw new Error(`part ${p.key}: stored size ${stored.length} != ${p.storedBytes}`);
   if ((await sha256Hex(stored)) !== p.sha256Stored) throw new Error(`part ${p.key}: stored sha256 mismatch`);
@@ -175,41 +175,96 @@ async function verifyPartInR2(bucket: R2Bucket, p: PartRecord): Promise<void> {
   if (plain.length !== p.uncompressedBytes) throw new Error(`part ${p.key}: uncompressed size ${plain.length} != ${p.uncompressedBytes}`);
   if ((await sha256Hex(plain)) !== p.sha256Uncompressed) throw new Error(`part ${p.key}: uncompressed sha256 mismatch`);
   if (countLines(plain) !== p.rowCount) throw new Error(`part ${p.key}: ${countLines(plain)} rows != ${p.rowCount}`);
+  // The archived row IDS (primary keys) of the verified part: the delete is by these, never by a rowid range.
+  const ids = new TextDecoder().decode(plain).split('\n').filter(Boolean).map((l) => String((JSON.parse(l) as { id: unknown }).id));
+  if (ids.length !== p.rowCount || new Set(ids).size !== ids.length) throw new Error(`part ${p.key}: ids are missing or repeated`);
+  return ids;
 }
 
-// ── delete (the exact rowid ranges of a verified manifest) ─────────────────────────────────────────────────
-async function deleteManifestRows(db: D1Database, m: Manifest, sleep: (ms: number) => Promise<void>): Promise<number> {
-  const cutoff = m.cutoff.iso;
+// ── delete (BY THE ARCHIVED ROW IDS of a verified part) ─────────────────────────────────────────────────────
+// B1 (review 2026-12-03): `audit_events` is a plain rowid table, so once it empties, rowids restart and a NEW row can land
+// inside an already-archived manifest's rowid range (even with an old, caller-supplied timestamp). A range predicate would
+// delete it unarchived. The delete is therefore by the `id` primary keys read from the verified part: deleted ⊆ archived
+// holds by construction. A row that is in the range but not in the part survives.
+const MAX_RESUME_PART_BYTES = 40_000_000; // a Worker has 128 MB: a larger part (the 100k-rowid manual ones) is finished by an operator
+const ID_MATCH = 'id IN (SELECT value FROM json_each(?))';
+
+async function countIds(db: D1Database, ids: string[]): Promise<number> {
+  return Number((await db.prepare(`SELECT count(*) AS n FROM audit_events WHERE ${ID_MATCH}`).bind(JSON.stringify(ids)).first<{ n: number }>())?.n ?? 0);
+}
+
+/** Delete one part's archived rows, DELETE_BATCH ids per statement. Before each statement the rows it will delete are
+ *  counted and compared with what it did delete; `expectAll` (a fresh archive, nothing deleted yet) also requires every
+ *  archived id to be present. Any difference stops the run loudly. */
+async function deleteArchivedIds(db: D1Database, p: PartRecord, ids: string[], expectAll: boolean, sleep: (ms: number) => Promise<void>): Promise<number> {
+  let deleted = 0, matchedTotal = 0;
+  for (let i = 0; i < ids.length; i += DELETE_BATCH) {
+    const chunk = ids.slice(i, i + DELETE_BATCH);
+    const json = JSON.stringify(chunk);
+    const matches = await countIds(db, chunk);
+    if (matches > chunk.length) throw new Error(`part ${p.key}: ${matches} rows match ${chunk.length} archived ids`);
+    if (expectAll && matches !== chunk.length) throw new Error(`part ${p.key}: ${matches} of ${chunk.length} archived rows are in the table (expected all) — refusing to delete`);
+    let n = -1;
+    for (let attempt = 1; attempt <= 3 && n < 0; attempt++) {
+      try {
+        const r = await db.prepare(`DELETE FROM audit_events WHERE ${ID_MATCH}`).bind(json).run();
+        n = Number(r.meta?.changes ?? 0);
+      } catch (e) {
+        if (attempt === 3) throw e;
+        await sleep(500 * attempt); // the SAME statement again; never a different mechanism
+      }
+    }
+    if (n !== matches) throw new Error(`part ${p.key}: the statement deleted ${n} rows but ${matches} were counted — stopping`);
+    deleted += n; matchedTotal += matches;
+  }
+  if (expectAll && matchedTotal !== p.rowCount) throw new Error(`part ${p.key}: deleted ${matchedTotal} rows but the part holds ${p.rowCount}`);
+  return deleted;
+}
+
+async function deleteManifestRows(db: D1Database, m: Manifest, idsByKey: Map<string, string[]>, expectAll: boolean, sleep: (ms: number) => Promise<void>): Promise<number> {
   let deleted = 0;
   for (const p of m.parts) {
-    const remaining = Number((await db.prepare('SELECT count(*) AS n FROM audit_events WHERE rowid BETWEEN ? AND ? AND timestamp < ?').bind(p.firstRowid, p.lastRowid, cutoff).first<{ n: number }>())?.n ?? 0);
-    // More rows than the part archived means something other than this archive put old rows in the range: stop.
-    if (remaining > p.rowCount) throw new Error(`part ${p.key}: ${remaining} rows remain in its range but only ${p.rowCount} were archived — refusing to delete`);
-    let left = remaining;
-    while (left > 0) {
-      let n = -1;
-      for (let attempt = 1; attempt <= 3 && n < 0; attempt++) {
-        try {
-          const r = await db.prepare('DELETE FROM audit_events WHERE rowid IN (SELECT rowid FROM audit_events WHERE rowid BETWEEN ? AND ? AND timestamp < ? ORDER BY rowid LIMIT ?)').bind(p.firstRowid, p.lastRowid, cutoff, DELETE_BATCH).run();
-          n = Number(r.meta?.changes ?? 0);
-        } catch (e) {
-          if (attempt === 3) throw e;
-          await sleep(500 * attempt); // the SAME statement again; never a different mechanism
-        }
-      }
-      deleted += n;
-      left -= n;
-      if (n === 0) break;
-    }
-    const after = Number((await db.prepare('SELECT count(*) AS n FROM audit_events WHERE rowid BETWEEN ? AND ? AND timestamp < ?').bind(p.firstRowid, p.lastRowid, cutoff).first<{ n: number }>())?.n ?? 0);
-    if (after !== 0) throw new Error(`part ${p.key}: ${after} archived rows still in the table after the delete`);
+    const ids = idsByKey.get(p.key);
+    if (ids) deleted += await deleteArchivedIds(db, p, ids, expectAll, sleep);
   }
   return deleted;
 }
 
-/** Does the manifest still have rows in the table? (a run that died between write and delete). */
-async function pendingRows(db: D1Database, m: Manifest): Promise<number> {
-  return Number((await db.prepare('SELECT count(*) AS n FROM audit_events WHERE rowid BETWEEN ? AND ? AND timestamp < ?').bind(m.firstRowid, m.lastRowid, m.cutoff.iso).first<{ n: number }>())?.n ?? 0);
+/** A run that died between write and delete: which of the head manifest's parts still have archived rows in the table?
+ *  Cheap pre-filter by rowid range (no rows in the range ⇒ nothing of it remains); a part with rows in its range is read
+ *  back from R2, verified, and its archived IDS are counted. Only parts with archived rows still present are returned. */
+async function loadPendingParts(bucket: R2Bucket, db: D1Database, m: Manifest): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  for (const p of m.parts) {
+    const inRange = Number((await db.prepare('SELECT count(*) AS n FROM audit_events WHERE rowid BETWEEN ? AND ?').bind(p.firstRowid, p.lastRowid).first<{ n: number }>())?.n ?? 0);
+    if (!inRange) continue;
+    if (p.uncompressedBytes > MAX_RESUME_PART_BYTES) throw new Error(`part ${p.key}: ${p.uncompressedBytes} bytes is too large to verify inside a Worker; finish its delete by hand`);
+    const ids = await verifyPartInR2(bucket, p);
+    let present = 0;
+    for (let i = 0; i < ids.length; i += DELETE_BATCH) present += await countIds(db, ids.slice(i, i + DELETE_BATCH));
+    if (present > 0) out.set(p.key, ids);
+  }
+  return out;
+}
+
+// ── the chain slot claim ────────────────────────────────────────────────────────────────────────────────────
+export const CLAIM_PREFIX = 'audit_events/chain/';
+export const CLAIM_STALE_MS = 30 * 60_000;
+async function claimChainSlot(bucket: R2Bucket, prevSha: string | null, mKey: string, now: Date): Promise<{ ok: true; claimKey: string } | { ok: false; reason: string }> {
+  const base = `${CLAIM_PREFIX}next-of-${prevSha ?? 'genesis'}`;
+  for (let n = 1; n <= 20; n++) {
+    const key = n === 1 ? `${base}.json` : `${base}.${n}.json`;
+    const body = JSON.stringify({ at: now.toISOString(), manifestKey: mKey, previousSha256: prevSha });
+    const put = await bucket.put(key, body, { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
+    if (put) return { ok: true, claimKey: key };
+    // The slot is taken. Done (its manifest landed) or in flight (fresh) ⇒ defer; stale and never landed ⇒ the next slot.
+    let held: { at?: string; manifestKey?: string } | null = null;
+    try { const o = await bucket.get(key); held = o ? (JSON.parse(await o.text()) as { at?: string; manifestKey?: string }) : null; } catch { held = null; }
+    if (!held || typeof held.at !== 'string' || typeof held.manifestKey !== 'string') return { ok: false, reason: `chain slot ${key} is held and its claim is unreadable` };
+    if (await bucket.head(held.manifestKey)) return { ok: false, reason: `chain slot ${key} is already taken by ${held.manifestKey}` };
+    if (now.getTime() - Date.parse(held.at) < CLAIM_STALE_MS) return { ok: false, reason: `another run holds chain slot ${key}` };
+  }
+  return { ok: false, reason: 'twenty stale chain-slot claims in a row — an operator must look' };
 }
 
 // ── archive one run ─────────────────────────────────────────────────────────────────────────────────────────
@@ -305,13 +360,11 @@ export async function runAuditRetention(env: RetentionEnv, opts: RetentionOption
     let prev: { key: string; sha256: string; manifest: Manifest } | null = null;
     if (headKey) { st.stage = 'read-head-manifest'; const { manifest, sha256 } = await loadManifest(bucket, headKey); prev = { key: headKey, sha256, manifest }; }
     if (prev) {
-      st.stage = 'check-pending';
-      const pending = await pendingRows(env.DB, prev.manifest);
-      if (pending > 0) {
-        st.stage = 'resume-verify';
-        for (const p of prev.manifest.parts) await verifyPartInR2(bucket, p);
+      st.stage = 'resume-verify';
+      const pending = await loadPendingParts(bucket, env.DB, prev.manifest);
+      if (pending.size > 0) {
         st.stage = 'resume-delete';
-        st.rowsDeleted += await deleteManifestRows(env.DB, prev.manifest, sleep);
+        st.rowsDeleted += await deleteManifestRows(env.DB, prev.manifest, pending, false, sleep);
         st.outcome = 'resumed_delete'; st.manifestKey = prev.key;
         log('info', 'resumed', { manifestKey: prev.key, rowsDeleted: st.rowsDeleted });
       }
@@ -323,7 +376,8 @@ export async function runAuditRetention(env: RetentionEnv, opts: RetentionOption
     st.more = more;
     if (!parts.length) { return finish(); }
     st.stage = 'verify-parts';
-    for (const p of parts) await verifyPartInR2(bucket, p);
+    const idsByKey = new Map<string, string[]>();
+    for (const p of parts) idsByKey.set(p.key, await verifyPartInR2(bucket, p));
 
     // 4 — the manifest, hash-linked to its predecessor, then read back
     st.stage = 'manifest';
@@ -333,6 +387,17 @@ export async function runAuditRetention(env: RetentionEnv, opts: RetentionOption
     // head's cutoff were all archived by it).
     if (prev && mKey < prev.key) throw new Error(`new cutoff ${cutoff} is earlier than the chain head ${prev.key}: refusing to start a manifest out of order`);
     if (await bucket.head(mKey)) { st.outcome = 'deferred'; st.error = `manifest ${mKey} already exists for this cutoff minute; nothing deleted, the next run continues`; return finish(); }
+    // B2 (review 2026-12-03): two overlapping invocations must not fork the chain. Take a CREATE-ONLY claim on the slot after
+    // the head (`next-of-<head sha256>`), under the bucket's lock prefix (added, never overwritten). The loser defers and
+    // deletes nothing. A claim whose manifest never landed (its run died) is stale after CLAIM_STALE_MS and the next slot
+    // (`.2`, `.3`…) is taken, again create-only.
+    st.stage = 'claim-chain-slot';
+    const claim = await claimChainSlot(bucket, prev?.sha256 ?? null, mKey, now);
+    if (!claim.ok) { st.outcome = 'deferred'; st.error = `${claim.reason}; nothing deleted, the next run continues`; return finish(); }
+    // …and the head must still be the one this run read (second check, immediately before the manifest put).
+    const relisted = await listManifestKeys(bucket);
+    if (relisted[relisted.length - 1] !== prev?.key) { st.outcome = 'deferred'; st.error = 'the manifest chain moved while this run was archiving; nothing deleted, the next run continues'; return finish(); }
+    st.stage = 'manifest';
     const total = parts.reduce((n, p) => n + p.rowCount, 0);
     const lastRowid = parts[parts.length - 1]!.lastRowid;
     const lastRow = await env.DB.prepare('SELECT rowid AS rowid, id, timestamp, inserted_at FROM audit_events WHERE rowid = ?').bind(lastRowid).first<Record<string, unknown>>();
@@ -366,9 +431,9 @@ export async function runAuditRetention(env: RetentionEnv, opts: RetentionOption
     if ((await sha256Hex(back)) !== (await sha256Hex(mBytes))) throw new Error(`manifest ${mKey} read back differs from what was written`);
     st.manifestKey = mKey; st.rowsArchived = total; st.partsWritten = parts.length;
 
-    // 5 — delete only the manifest's exact ranges (every part was read back above)
+    // 5 — delete only the archived row IDS of the verified parts (every part was read back above)
     st.stage = 'delete';
-    st.rowsDeleted += await deleteManifestRows(env.DB, manifest, sleep);
+    st.rowsDeleted += await deleteManifestRows(env.DB, manifest, idsByKey, true, sleep);
     st.outcome = 'archived_and_pruned'; st.stage = null;
     await emitAudit(env.DB, { action: 'vault.audit-retention.run', outcome: 'success', actor: { type: 'service', id: 'audit-retention' }, reason: `archived and pruned ${st.rowsDeleted} rows older than ${cutoff}`, context: { manifestKey: mKey, rows: total, parts: parts.length } } as never);
     return finish();
@@ -379,17 +444,32 @@ export async function runAuditRetention(env: RetentionEnv, opts: RetentionOption
   }
 }
 
-/** What `/health` says: the live size and the last run's record. No secret, no row content. */
-export async function retentionHealth(env: Partial<RetentionEnv>): Promise<Record<string, unknown>> {
+/** `/health` is unauthenticated, so it does NOT read D1 and reads R2 at most once per HEALTH_CACHE_MS per isolate: it serves
+ *  the last run's stored summary (size as the run saw it, outcome, rows, manifest key). A job that died without finishing
+ *  (CPU / memory / wall time) never writes a new summary, so the summary ages: `stale` is true past 2 hours. */
+export const HEALTH_STALE_MS = 2 * 3_600_000;
+export const HEALTH_CACHE_MS = 5 * 60_000;
+let healthCache: { at: number; lastRun: RetentionStatus | null; error?: string } | null = null;
+export const resetHealthCache = (): void => { healthCache = null; };
+
+export async function retentionHealth(env: Partial<RetentionEnv>, nowMs: number = Date.now()): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = { bucketBound: !!env.AUDIT_ARCHIVE, retentionDays: resolveRetentionDays(env.AUDIT_RETENTION_DAYS), thresholds: { warn: SIZE_WARN_RATIO, error: SIZE_ERROR_RATIO, capBytes: D1_CAP_BYTES } };
-  out.size = env.DB ? await readDatabaseSize(env.DB) : null;
-  if (!env.AUDIT_ARCHIVE) return { ...out, lastRun: null, note: 'no archive bucket: audit_events is not pruned' };
-  try {
-    const o = await env.AUDIT_ARCHIVE.get(STATUS_KEY);
-    out.lastRun = o ? JSON.parse(await o.text()) : null;
-    if (!o) out.note = 'no retention run has been recorded yet';
-  } catch (e) {
-    out.lastRun = null; out.error = `last run unreadable: ${String(e).slice(0, 120)}`;
+  if (!env.AUDIT_ARCHIVE) return { ...out, size: null, lastRun: null, stale: null, note: 'no archive bucket: audit_events is not pruned' };
+  if (!healthCache || nowMs - healthCache.at > HEALTH_CACHE_MS) {
+    try {
+      const o = await env.AUDIT_ARCHIVE.get(STATUS_KEY);
+      healthCache = { at: nowMs, lastRun: o ? (JSON.parse(await o.text()) as RetentionStatus) : null };
+    } catch (e) {
+      healthCache = { at: nowMs, lastRun: null, error: `last run unreadable: ${String(e).slice(0, 120)}` };
+    }
   }
+  const last = healthCache.lastRun;
+  out.lastRun = last;
+  out.size = last ? (last.sizeAfter ?? last.size) : null;
+  const age = last ? nowMs - Date.parse(last.at) : null;
+  out.stale = last ? (age as number) > HEALTH_STALE_MS : true;
+  out.lastRunAgeMinutes = age === null ? null : Math.round(age / 60_000);
+  if (!last) out.note = healthCache.error ?? 'no retention run has been recorded yet';
+  if (healthCache.error) out.error = healthCache.error;
   return out;
 }

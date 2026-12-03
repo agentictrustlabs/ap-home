@@ -2466,11 +2466,11 @@ if (process.env.NODE_ENV !== 'production') {
 
 /** Spec 445 follow-up — the JTI replay ledger (`token_usage`) only protects a token while it is valid (delegation tokens
  *  live at most an hour), yet nothing ever deleted a row: faithnet's D1 reached its 10 GB cap (4.1M rows) and every vault
- *  write failed. A bounded prune of rows older than two days (window unchanged; it now runs on the hourly cron, because a
+ *  write failed. A bounded prune of rows older than two days (window unchanged; statements cut from 50,000 to 2,500 rows, 2,500 being the size D1 tolerated for the audit deletes; it now runs on the hourly cron, because a
  *  once-a-day prune left up to ~3 days of rows standing and a 5x day built a 41k-row backlog). This function never touches
  *  audit rows: `audit_events` is archived to R2 and pruned by `runAuditRetention` (src/audit-retention.ts), which verifies
  *  the archive before it deletes anything. */
-export async function pruneExpiredJtis(db: D1Database, batches = 20, batch = 50_000): Promise<number> {
+export async function pruneExpiredJtis(db: D1Database, batches = 40, batch = 2_500): Promise<number> {
   let total = 0;
   for (let i = 0; i < batches; i++) {
     const r = await db.prepare(`DELETE FROM token_usage WHERE rowid IN (SELECT rowid FROM token_usage WHERE first_seen < datetime('now','-2 days') LIMIT ?)`).bind(batch).run();
@@ -2484,8 +2484,11 @@ export async function pruneExpiredJtis(db: D1Database, batches = 20, batch = 50_
 export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // Two independent steps: a failure in one never blocks the other.
-    ctx.waitUntil(pruneExpiredJtis(env.DB).then((n) => console.log(`[vault] pruned ${n} expired JTI rows`)).catch((e: unknown) => console.error('[vault] JTI prune failed', e)));
-    ctx.waitUntil(runAuditRetention(env).catch((e: unknown) => console.error('[vault] audit retention crashed', e)));
+    // Two steps, IN SEQUENCE on the one D1 (concurrent big deletes drew "D1 DB is overloaded"); a failure in one never
+    // blocks the other.
+    ctx.waitUntil((async () => {
+      await pruneExpiredJtis(env.DB).then((n) => console.log(`[vault] pruned ${n} expired JTI rows`)).catch((e: unknown) => console.error('[vault] JTI prune failed', e));
+      await runAuditRetention(env).catch((e: unknown) => console.error('[vault] audit retention crashed', e));
+    })());
   },
 };
