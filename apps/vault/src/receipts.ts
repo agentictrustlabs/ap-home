@@ -191,15 +191,16 @@ export async function buildReceiptsConfig(
       : secret
         ? demoHmacSigner(secret)
         : undefined;
+  const receiptVerifierId = kmsSigner ?? env.MCP_AUDIENCE;
   const receipts: ReceiptsConfig = {
     // The verifying service identity — and, since DATA-8 (spec 445), the `expectedSigner` a counterparty verifies
     // against: the body's `verifier` must BE the signer. With the KMS signer configured that is the KMS key's
     // address (owner decision: the expected signer is the KMS address, not the audience URN). The audience URN
     // stays the verifier only where nothing can be checked against it (demo-hmac / unsigned: host-verifiable
     // or inspect-only).
-    // The receipt body's `verifier` is the verifying service's IDENTITY (an address / URN), not a signature-check port; the
-    // key is written computed so the product's text scan for `verifier` ports (classified-hash-verifier) reads ports only.
-    ['verifier']: kmsSigner ?? env.MCP_AUDIENCE,
+    // The receipt body's `verifier` is the verifying service's IDENTITY (an address / URN), not a signature-check port.
+    // Listed in agentic.lock.json doctor.classifiedHashVerifier.allowedIdentityFields / allowedWrappers.
+    verifier: receiptVerifierId,
     policyVersion: 'demo-mcp/mcp-v2/1',
     ...(sign ? { sign } : {}),
     statusEvidence: () => latestBlockEvidence(env.RPC_URL),
