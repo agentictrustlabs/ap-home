@@ -24,6 +24,7 @@ import type { Address } from '@agenticprimitives/types';
 import { givePermission, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, authorizeContentSigningForOwner,
   authorizeServiceAgentWire, authorizeServicePeerSession, activateVaultIfNeeded, activateInboxDeliveryIfNeeded, activateInteractionsIfNeeded,
   isKmsVia, resolveVia, publishSocialConnectionKindIfNeeded, signHashFor, type Via, type Auth, homeBearerToken } from '../../home/onboarding';
+import {readyStudioBusiness} from '../../home/studio-business';
 import { ensurePlaybook } from '../../home/ensure-playbook';
 import { issueAskAsMeDelegation, issueOrganizationResourceAccessDelegation, issueSiteDelegation, issueWorkspaceMembershipAccessDelegation, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, type DelegationWire } from '../../lib/delegation';
 import { offerRelationshipCredential, relationshipOfferOf, resolveWorkspaceGovernor, type RelationshipOfferV1 } from '../../lib/workspace-governor';
@@ -276,7 +277,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
       // no eligible existing org it auto-creates under that name (no screen); with eligible
       // orgs it offers them — the app naming a new org must not silently mint a duplicate of
       // one the person already stewards. Everything else goes straight to consent.
-      setPhase(enroll.template === 'org-create' && !enroll.existingOrg ? 'choose-org' : 'consent');
+      setPhase(enroll.template === 'org-create' && !enroll.existingOrg && !(enroll.aud === 'wanderwell-studio' && enroll.orgBase) ? 'choose-org' : 'consent');
     })();
   }, [enroll, onUnrecognized]);
 
@@ -806,6 +807,12 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         // A TEAM is usable from the first approval or it is not created — the same storage trio
         // workspace-create runs (a team's own roster lives in its own vault). Scoped to field-team
         // and to a FRESH deploy: associating an existing org changes nothing about its storage.
+        if (enroll.aud === 'wanderwell-studio' && enroll.orgBase && !existingOrg) {
+          const org = created.org.orgAgent as Address;
+          setGrantProgress({step: 2,total: 2,label: 'Preparing the business vault…'});
+          const storage = await readyStudioBusiness(org, viaLower as Via, auth);
+          if (!storage.ok) return fail(storage.error);
+        }
         const freshTeamAgent =
           (enroll.purpose === 'field-team' || enroll.purpose === 'field-circle' || enroll.purpose === 'field-church') && !enroll.existingOrg && !orgSel?.existingOrg
             ? ((created.org as { orgAgent?: string }).orgAgent as Address | undefined)

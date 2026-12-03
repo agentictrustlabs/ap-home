@@ -1,3 +1,4 @@
+import { studioClient, studioProfileAsk, studioProfileReply, studioProfileHistory } from './studio-library.js';
 // THE STANDARD A2A 1.0 SURFACE, MOUNTED — spec 372 S2 (session-bearer mode).
 //
 // `POST /api/a2a` serves ONE wire — A2A 1.0 — and two things behind it (spec 372 S4, the fold):
@@ -79,7 +80,7 @@ export interface StandardMountDeps {
    *  THIS request's execution context — Hono refuses `c.executionCtx` without one, and the ask route uses it. */
   appFetch: (request: Request, env: unknown) => Promise<Response>;
   /** Verifies a Home session token → the person's SA. */
-  verifySession: (token: string) => Promise<{ ok: true; sa: Address } | { ok: false; status: number; error: string }>;
+  verifySession: (token: string) => Promise<{ ok: true; sa: Address; clientId?: string } | { ok: false; status: number; error: string }>;
   /**
    * Spec 439 F3 — THE DOOR'S WORD, CHECKED. A request that came through a federation door (ap-federation
    * `apps/door`) carries the door's receipt reference and the standing it admitted on. This verifies the receipt
@@ -180,13 +181,25 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
 
   const server = createStandardA2aServer({
     card,
-    tasks,
+    tasks: {
+      get: id => tasks.get(id), all: () => tasks.all(),
+      put: task => {
+        // Studio profile results belong in the business vault. SendMessage returns the
+        // in-flight result to the checked steward without retaining it for later task reads.
+        if (task.history?.some(message => studioProfileHistory(message) !== message)) {
+          task.history = task.history.map(studioProfileHistory);
+          task.metadata = {...task.metadata, studioProfile: true};
+        }
+        if (task.metadata?.studioProfile === true) return Promise.resolve();
+        return tasks.put(task);
+      },
+    },
     push: st.push,
     // A delegated task is the runtime's — it keeps its id; an engagement PROBE is answered with a MESSAGE and no
     // task (spec 384 W2 / 336 §5). The package's dispatch; this agent's runtime and probe answerer behind it.
     ...delegatedDispatch({ agent, ...(deps.delegatedRpc ? { rpc: deps.delegatedRpc } : {}), ...(deps.answerProbe ? { answerProbe: deps.answerProbe } : {}) }),
     // A delegated task is visible to its parties; a conversation, to whoever had it.
-    canSeeTask: canSeeDelegatedOrOwnTask,
+    canSeeTask: (task,principal) => principal?.clientId !== studioClient && task.metadata?.studioProfile !== true && canSeeDelegatedOrOwnTask(task, principal),
     // Spec 412 — THE PUBLIC LANE: a stranger's `SendMessage` whose data part names a public shelf read is answered
     // with a message (no task) from what the owner marked public. The package admits the shape; this agent answers.
     ...(deps.publicRead ? {
@@ -217,11 +230,19 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
         return isInWorkerRequest(request) ? { kind: 'agent', agent: internalAgent.toLowerCase() } : null;
       },
       wire: byWire,
-      bearer: async (token) => { const who = await deps.verifySession(token); return who.ok ? { agent: who.sa.toLowerCase(), session: token } : null; },
+      bearer: async (token) => { const who = await deps.verifySession(token); return who.ok ? { agent: who.sa.toLowerCase(), session: token, clientId: who.clientId } : null; },
     }),
     executor: {
       execute: async (ctx: ExecutionContext) => {
         const session = String(ctx.principal?.session ?? '');
+        const studio = ctx.principal?.clientId === studioClient;
+        if (studio) {
+          ctx.task.metadata = {...ctx.task.metadata,studioProfile:true};
+          const profile = subjectAskOf(ctx.message);
+          if (!profile || 'errors' in profile || !studioProfileAsk(profile.ask, String(ctx.principal?.agent), agent)) {
+            await ctx.reject([{text:'This Studio connection covers only the private business profile.'}]); return;
+          }
+        }
         const message = partsText(ctx.message.parts);
         // AN AGENT ASKING AS ITSELF (spec 372 S3c). It has no person's session and is given none: the run
         // is the same one a trigger fires — no mandate presented, reads bounded to what this agent's own
@@ -374,7 +395,8 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
           const body = JSON.stringify({ door: a2aDoor(ctx.message, ctx.task), ...(session ? { session } : {}), addressee: agent, message: ask.request.goal, ...(wholeAsk ? {} : { plan: { steps: [{ toolId: ask.request.capability, args: ask.request.args }] } }), subjectAsk: ask, ...(ask.continue ? {} : { runRef: routedRunRefFor(ask.correlation) }) });
           await ctx.working();
           const res = await deps.appFetch(markInWorker(new Request(`https://${host}/harness/ask`, { method: 'POST', headers: internalHeaders(deps.env, { 'content-type': 'application/json', accept: 'application/json', ...traceHeadersOf(ctx.headers) }), body })), deps.env);
-          const envelope = (await res.json().catch(() => null)) as (AskEnvelope & { subjectAnswer?: { outcome?: string; said?: string } }) | null;
+          const rawEnvelope = await res.json().catch(() => null);
+          const envelope = (studio ? studioProfileReply(rawEnvelope, ask, agent) : rawEnvelope) as (AskEnvelope & { subjectAnswer?: { outcome?: string; said?: string } }) | null;
           if (!envelope) { await ctx.fail([{ text: `the ask answered ${res.status} with no envelope` }]); return; }
           await ctx.artifact(subjectAnswerArtifact(envelope as Record<string, unknown>));
           const outcome = envelope.subjectAnswer?.outcome ?? (envelope.reply?.kind === 'answer' ? 'answer' : envelope.ok === false ? 'error' : 'refused');

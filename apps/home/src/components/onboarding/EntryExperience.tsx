@@ -6,6 +6,7 @@ import { WorkingBar } from './WorkingBar';
 // (onboarding / sign-in). The onboarding journey itself lives in <OnboardingJourney/>.
 import { useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
+import {readyStudioBusiness} from '../../home/studio-business';
 import { openHome, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, continueWithGoogle, continueWithYouVersion, resolveVia, signHashFor, secureHomeWalletNoName, type Via, type Auth } from '../../home/onboarding';
 import { passkeyLogin, fetchProfile, siweLogin, claimName, resolveHomeNameForLabel } from '../../connect-client';
 import { loadPasskey } from '../../lib/passkey';
@@ -1252,7 +1253,7 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
   const isWorkspace = api.enroll?.template === 'workspace-create';
   const preselected = !!api.enroll?.existingOrg;
   const [phase, setPhase] = useState<'choose' | 'consent' | 'busy' | 'connected' | 'error'>(
-    preselected || isWorkspace ? 'consent' : 'choose',
+    preselected || isWorkspace || (api.enroll?.aud === 'wanderwell-studio' && api.enroll.orgBase) ? 'consent' : 'choose',
   );
   const [choice, setChoice] = useState<OrgChoice | null>(null);
   const [err, setErr] = useState('');
@@ -1343,6 +1344,10 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
         });
       }
       if (!created.ok) { setErr(created.error); setPhase('error'); return; }
+      if (api.enroll.aud === 'wanderwell-studio' && api.enroll.orgBase && !existingOrg) {
+        const storage = await readyStudioBusiness(created.org.orgAgent as Address, via, auth);
+        if (!storage.ok) {setErr(storage.error);setPhase('error');return;}
+      }
       const proved = await personGrantForOrgCreate({ address: personAgent, name: api.enroll.name }, delegate, via, auth, created);
       if (!proved.ok) { setErr(proved.error); setPhase('error'); return; }
       const code = await api.submitGrant(grant_id, proved.grant, proved.org);

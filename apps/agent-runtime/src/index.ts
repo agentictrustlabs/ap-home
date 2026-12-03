@@ -167,6 +167,7 @@ import { parkableCommittedSteps } from './endeavor-committed-steps.js';
 import { publicLibraryRead } from './library-tools.js';
 import { isPublisherSkill, publisherRead } from './publisher-contract.js';
 import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public';
+import { studioClient, studioProfileAsk } from './studio-library.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
@@ -1617,7 +1618,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
       const home = await verifyHomeSession(token, c.env);
       if (home.ok || home.status === 403) return home;
       const relying = await verifyRelyingIdToken(token, c.env);
-      return relying.ok ? { ok: true, sa: relying.sa, caip: relying.caip } : home;
+      return relying.ok ? { ok: true, sa: relying.sa, caip: relying.caip, clientId: relying.clientId } : home;
     },
     // Spec 439 F3 — the door's receipt, checked at the door the allow-list names. The boundary id comes from the
     // request's header; the URL never does. A receipt that does not name THIS caller as admitted is no evidence.
@@ -5236,7 +5237,27 @@ app.post('/harness/ask', async (c) => {
   if ((!body?.session && !viaApp) || !body?.addressee || !(body.message?.trim() || body.runRef)) {
     return c.json({ ok: false, error: 'session (or an A2A-Session app delegation), addressee and either a message or the runRef of a run to resume are required' }, 400);
   }
-  const who = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
+  let who: {ok:true;sa:Address;caip:string} | {ok:false;status:number;error:string} = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
+  if (!who.ok && who.status === 401 && isInWorkerRequest(c.req.raw) && body.subjectAsk && body.session && body.addressee &&
+      Object.keys(body).every(k => ['session','addressee','door','message','plan','subjectAsk','runRef'].includes(k))) {
+    const identity = await verifyRelyingIdToken(body.session,c.env);
+    if (identity.ok && identity.clientId === studioClient) {
+      const ask = studioProfileAsk(body.subjectAsk, identity.sa, body.addressee);
+      const step = body.plan?.steps?.[0];
+      if (!ask || ask.asker.credential.kind !== 'home-session' || ask.asker.credential.token !== body.session ||
+          body.plan?.steps?.length !== 1 || step?.toolId !== ask.request.capability || JSON.stringify(step.args) !== JSON.stringify(ask.request.args))
+        return c.json({ok:false,error:'This Studio connection covers only the private business profile.'},403);
+      const d = harnessDeps(c.env, buildAuditSink(c.env));
+      const org = body.addressee;
+      if (await d.agentTypeOf?.(org) !== 'org' || !d.verifyStewardship ||
+          !await d.verifyStewardship({org,person:identity.sa,wire:ask.asker.presented![0]}).catch(() => false))
+        return c.json({ok:false,error:'An active stewardship grant from this organization is required.'},403);
+      who = identity;
+      body.rowsOnly = true;
+      body.message = ask.request.capability === 'library.file.save' ? 'Save the private Studio profile.' : 'Read the private Studio profile.';
+      body.runRef = 'studio-' + crypto.randomUUID(); // A scoped request cannot select or resume another run.
+    }
+  }
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   // Spec 397 — what a routed hop from this run presents in place of a session: the admission evidence, verbatim.
   const appCredential = viaApp?.ok && !forwardedCred && /^A2A-Session\s/i.test(c.req.header('authorization') ?? '') ? { authorization: c.req.header('authorization')!, body: rawAsk } : undefined;
