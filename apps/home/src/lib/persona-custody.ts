@@ -40,3 +40,28 @@ export function demoCustodySignHash(token: string): (h: Hex) => Promise<Hex> {
     return b.signature;
   };
 }
+
+// ─── aims-w2 review B1 — the estate's DEMO STEWARD (server: server/connect/demo-steward-approve.ts) ───
+const stewardProbes = new Map<string, Promise<string | null>>();
+
+/** The development estate's declared demo steward, or null (every production estate, and any Home without one). */
+export function demoStewardOf(token: string): Promise<string | null> {
+  const key = token.slice(-32);
+  let p = stewardProbes.get(key);
+  if (!p) {
+    p = fetch('/connect/demo-steward-approve', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' })
+      .then(async (r) => (r.ok ? (((await r.json().catch(() => ({}))) as { steward?: string }).steward ?? null) : null))
+      .catch(() => null);
+    stewardProbes.set(key, p);
+  }
+  return p;
+}
+
+/** Ask the estate's demo steward to approve the digest THIS parked run of hers is waiting on. The server re-reads the run,
+ *  checks the steward's stewardship on chain, and signs with the steward persona's own key. */
+export async function askDemoStewardToApprove(token: string, run: { addressee: string; runRef: string; digest: Hex }): Promise<{ signer: string; signature: Hex }> {
+  const r = await fetch('/connect/demo-steward-approve', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(run) });
+  const b = (await r.json().catch(() => ({}))) as { signer?: string; signature?: Hex; error?: string; detail?: string };
+  if (!r.ok || !b.signature || !b.signer) throw new Error(b.detail ?? b.error ?? `the demo steward could not approve this (${r.status})`);
+  return { signer: b.signer, signature: b.signature };
+}

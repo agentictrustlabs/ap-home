@@ -128,6 +128,14 @@ export interface Env {
   DEMO_PERSONAS_ENABLED?: string;
   /** "true" lets a roster persona flagged `systemRole: true` sign through persona-sign / demo-sign. Default off. */
   DEMO_PERSONA_SYSTEM_SIGNING?: string;
+  /** The estate declaration's stage (`development` | `production`), written by the builder. Only exactly
+   *  "development" lets /connect/demo-steward-approve sign (aims-w2 review B1). */
+  ESTATE_STAGE?: string;
+  /** A development estate's declared demo steward (its Smart Agent), written by the builder from the declaration. */
+  DEMO_APPROVAL_STEWARD?: string;
+  /** The demo steward persona's roster entry on its own (additive, like DEMO_PERSONA_KEYS_EXTRA): an existing Home's
+   *  unreadable roster secret need not be re-typed to add it. */
+  DEMO_PERSONA_KEYS_STEWARD?: string;
   /** JSON registry of the seeded DEMO personas this Home custodies: either the apps' seed shape
    *  `{handle: {sa, eoaPrivateKey, name, blurb, custodies?, systemRole?}}` or a flat `{"0x<sa>": "0x<privateKey>"}`
    *  map. Read only when DEMO_PERSONAS_ENABLED=true — demo keys ONLY (see server/_lib/demo-custody.ts). */

@@ -1,55 +1,122 @@
 /**
- * PROVISION A DEVELOPMENT ESTATE'S DEMO STEWARD (aims-w2 H12 × owner rule 2026-12-02: "live sites are dev estates; no
- * security fix may cost a demo persona a flow there"). NOT RUN BY THE BRANCH THAT ADDED IT — an operator runs it, per
- * development estate, after the runtime that reads `DEMO_APPROVAL_STEWARD` is deployed.
+ * PROVISION A DEVELOPMENT ESTATE'S DEMO STEWARD — ONE COMMAND PER ESTATE, idempotent: run it until it says done.
+ * (aims-w2 H12 × owner rule 2026-12-02: "live sites are dev estates; no security fix may cost a demo persona a flow there";
+ * review B1/F2.)
  *
- * Why: spec 448 §0 counts a person's OWN approval of her own high-risk act only from an account whose custody holds a
- * passkey. A demo persona's custodian is an EOA key in the Home's DEMO_PERSONA_KEYS, so "add a passkey", "send this
- * email as me" and every other high-risk act whose party is herself would be refused for ever. The own-voice rule is not
- * weakened. Instead a DISTINCT demo persona — the steward — is asked, and its approval counts the way every steward's
- * does: a signature over the loop's binding by an account holding a stewardship grant FROM HER that verifies on chain.
+ *   npx tsx scripts/provision-demo-steward.mts --estate <id> [--days 30] [--project <id>-home] [--write]
  *
- * What it does (no chain transaction; the grants are signatures her account validates by ERC-1271):
- *   1. refuses unless the estate is declared `development` (`check:estate-shape` refuses the setting on production);
- *   2. signs in as the steward persona (`--steward`, default `steward`, which must already be one of the Home's demo
- *      people — `scripts/estate-oneclick/demo-people.mts` makes demo people; this script makes none);
- *   3. for each resident persona (the declaration's `residents`, the steward excepted): signs in as her, mints the
- *      Home's oversight-shaped STEWARDSHIP wire her → steward (timestamp + value 0 + governance allowedTargets — the
- *      shape `chainStewardshipCheck` recognises), signs it with HER key through persona-sign, and records it as the
- *      steward's link to her (`POST /connect/related-orgs` under the STEWARD's session → the steward's
- *      `relationships.data`, where `stewardshipOver` finds it and re-verifies it on chain on every use);
- *   4. writes `runtimeSettings.DEMO_APPROVAL_STEWARD = <steward SA>` into the declaration and the derived var into the
- *      runtime's `[env.<id>.vars]` (deploy the runtime after).
+ * Without `--write` (the default) it is a DRY RUN: it reads the estate declaration, the chain record and the Home's public
+ * roster (`GET /connect/demo-personas`), and prints every step it would take — the exact grant (delegator, delegate,
+ * caveats, lifetime) and what that grant still allows — and changes nothing: no sign-in, no chain write, no Vercel write.
  *
- *   npx tsx scripts/provision-demo-steward.mts --estate faithnet [--steward steward] [--days 3650] [--write]
- *
- * Without `--write` it signs in, prints what it would mint and record, and changes nothing.
- * UNVERIFIED until first run: that `/connect/related-orgs` accepts a person-kind steward link (kind "person",
- * relationship "steward"); the smoke script (`scripts/smoke-demo-steward.mts`) proves the whole path after.
+ * With `--write` it does the next steps that are possible now, then says what remains:
+ *   1. refuses unless the estate is declared `development`;
+ *   2. THE STEWARD PERSONA — when the Home lists no `steward`, makes one: `demo-people.mts --steward-only` deploys its
+ *      Smart Agent (a CHAIN WRITE, paid by FUNDER_PRIVATE_KEY) and writes its key to the Home's own
+ *      `DEMO_PERSONA_KEYS_STEWARD` secret (Vercel; needs RPC_URL, FUNDER_PRIVATE_KEY, VERCEL_TOKEN[, VERCEL_TEAM_ID]);
+ *   3. THE DECLARATION — `runtimeSettings.DEMO_APPROVAL_STEWARD` in estates/<id>.estate.json, the runtime var it derives
+ *      (with ESTATE_STAGE) in apps/agent-runtime/wrangler.toml, and the Home's ESTATE_STAGE + DEMO_APPROVAL_STEWARD
+ *      (Vercel, plain; written by `demo-people.mts`, which reads them from the declaration);
+ *   — the Home and the runtime must be DEPLOYED with these before step 4 (one merge deploys every Home; the runtime by
+ *     `wrangler deploy --env <id>`); the command stops and says so;
+ *   4. THE GRANTS — for each demo person (the declaration's `residents`, else the Home's roster; never the steward or a
+ *      system-role persona): signs in as her, mints her → steward grant (`buildDemoStewardGrant`: the narrowest stewardship
+ *      fact that exists — see `DEMO_STEWARD_GRANT_DAYS` in estate-shape.mts), signs it with HER key through persona-sign
+ *      (ERC-1271, no transaction) and records it as the steward's link to her (`POST /connect/related-orgs` under the
+ *      steward's session). A grant with more than 7 days left is kept; re-running renews the rest.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { toHex, type Address, type Hex } from 'viem';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
-import { buildCaveat, encodeAllowedTargetsTerms, encodeTimestampTerms, encodeValueTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
-import { ESTATES_DIR, deriveVars, runtimeSettingFindings, setWranglerVar, type EstateDeclaration } from './estate-shape.mts';
+import { decodeTimestampTerms } from '@agenticprimitives/delegation';
+import { ESTATES_DIR, deploymentRecord, deriveVars, demoStewardGrantDays, runtimeSettingFindings, setWranglerVar, type EstateDeclaration } from './estate-shape.mts';
+import { buildDemoStewardGrant, type ChainRecord } from './demo-steward-grant.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
 const ESTATE = arg('estate') ?? fail('--estate <id> is required');
-const STEWARD = arg('steward') ?? 'steward';
-const DAYS = Number(arg('days') ?? 3650);
 const WRITE = process.argv.includes('--write');
+let DAYS = 0;
+try { DAYS = demoStewardGrantDays(arg('days')); } catch (e) { fail((e as Error).message); }
+const PROJECT = arg('project') ?? `${ESTATE}-home`;
+const RENEW_WITHIN_S = 7 * 86_400;
 
 const declFile = join(ESTATES_DIR, `${ESTATE}.estate.json`);
-const decl = JSON.parse(readFileSync(declFile, 'utf8')) as EstateDeclaration & { deployment?: string };
+let decl = JSON.parse(readFileSync(declFile, 'utf8')) as EstateDeclaration;
 if (decl.stage !== 'development') fail(`${ESTATE} is declared ${JSON.stringify(decl.stage ?? null)} — a demo steward is provisioned on a development estate only`);
+const { file: recordFile, record } = deploymentRecord(decl);
+if (!record) fail(`no chain record ${recordFile} in the pinned contracts release`);
+const R = record as unknown as ChainRecord & Record<string, string>;
 const HOME = `https://${decl.homeHost}`;
-const D = getDeployments((decl.deployment ?? decl.town) as never) as unknown as Record<string, string> & { chainId: number };
-const CHAIN = Number(D.chainId);
-const DM = D.delegationManager as Address;
-// The Home's oversight targets (apps/home/src/lib/chain.ts OVERSIGHT_CONTRACTS); absent means absent, never zero.
-const targets = [D.agentRelationship, D.agentNameRegistry, D.permissionlessSubregistry].filter((a): a is string => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a)) as Address[];
+const say = (m: string) => console.log(m);
+const would = (m: string) => console.log(`${WRITE ? '→' : '· would'} ${m}`);
+say(`${ESTATE} (${HOME}, eip155:${R.chainId}) — demo steward provisioning${WRITE ? '' : '  [DRY RUN: nothing is signed, written or deployed]'}`);
+
+type Persona = { handle: string; sa: string; systemRole?: boolean };
+async function roster(): Promise<Persona[]> {
+  const r = await fetch(`${HOME}/connect/demo-personas`);
+  const b = (await r.json().catch(() => ({}))) as { personas?: Persona[]; error?: string };
+  if (!r.ok || !Array.isArray(b.personas)) fail(`${HOME} lists no demo people (${r.status} ${b.error ?? ''}) — is the Home deployed with DEMO_PERSONAS_ENABLED?`);
+  return b.personas!;
+}
+const demoPeople = (extra: string[]) => execFileSync('npx', ['tsx', 'scripts/estate-oneclick/demo-people.mts', '--estate', ESTATE, '--project', PROJECT, '--steward-only', ...extra], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+
+// ── 2. the steward persona ────────────────────────────────────────────────────────────────────────────────────────────
+const people = await roster();
+let steward = people.find((p) => p.handle === 'steward')?.sa?.toLowerCase() as Address | undefined;
+const declared = decl.runtimeSettings?.DEMO_APPROVAL_STEWARD?.toLowerCase();
+let homeLagging = false;
+if (!steward) {
+  if (declared) { say(`· the declaration names the steward ${declared}, and ${HOME} does not list it yet — the Home has not been deployed with it`); steward = declared as Address; homeLagging = true; }
+  else if (!WRITE) { would(`create the steward persona: deploy its Smart Agent on eip155:${R.chainId} (chain write, paid by FUNDER_PRIVATE_KEY) and write its key to ${PROJECT}'s DEMO_PERSONA_KEYS_STEWARD (Vercel secret)`); }
+  else {
+    for (const k of ['RPC_URL', 'FUNDER_PRIVATE_KEY', 'VERCEL_TOKEN']) if (!process.env[k]) fail(`${k} is required to create the steward persona`);
+    const out = demoPeople([]);
+    const sa = /demo steward:\s+(0x[0-9a-fA-F]{40})/.exec(out)?.[1];
+    if (!sa) fail(`${PROJECT} already holds a DEMO_PERSONA_KEYS_STEWARD that ${HOME} does not list — deploy the Home, then run this again`);
+    steward = sa!.toLowerCase() as Address;
+    homeLagging = true;
+    say(`✓ steward persona ${steward} (its key is in ${PROJECT}'s DEMO_PERSONA_KEYS_STEWARD)`);
+  }
+}
+
+// ── 3. the declaration, the runtime var, the Home vars ───────────────────────────────────────────────────────────────
+if (steward && declared !== steward) {
+  const next = { ...decl, runtimeSettings: { ...(decl.runtimeSettings ?? {}), DEMO_APPROVAL_STEWARD: steward } } as EstateDeclaration;
+  const findings = runtimeSettingFindings(next);
+  if (findings.length) fail(`the declaration would not check green: ${JSON.stringify(findings)}`);
+  would(`declare runtimeSettings.DEMO_APPROVAL_STEWARD = ${steward} in ${declFile}, write DEMO_APPROVAL_STEWARD + ESTATE_STAGE into [env.${ESTATE}.vars] of apps/agent-runtime/wrangler.toml, and ESTATE_STAGE + DEMO_APPROVAL_STEWARD on ${PROJECT} (Vercel, plain)`);
+  if (WRITE) {
+    writeFileSync(declFile, `${JSON.stringify(next, null, 2)}\n`);
+    decl = next;
+    const toml = join('apps', 'agent-runtime', 'wrangler.toml');
+    const v = deriveVars(next);
+    for (const k of ['DEMO_APPROVAL_STEWARD', 'ESTATE_STAGE'] as const) setWranglerVar(toml, ESTATE, k, v[k]!);
+    for (const k of ['RPC_URL', 'FUNDER_PRIVATE_KEY', 'VERCEL_TOKEN']) if (!process.env[k]) fail(`${k} is required to write the Home's settings (demo-people.mts)`);
+    demoPeople([]); // keeps the steward, writes the declaration's Home settings (deriveHomeEstateVars)
+    homeLagging = true;
+    say(`✓ declared; the runtime and the Home must be deployed with it`);
+  }
+}
+// ── 4. the grants ────────────────────────────────────────────────────────────────────────────────────────────────────
+const nowS = Math.floor(Date.now() / 1000);
+const residents = (decl.residents?.length ? decl.residents : people.filter((p) => !p.systemRole).map((p) => p.handle)).filter((h) => h !== 'steward');
+const shape = buildDemoStewardGrant({ her: ('0x' + '0'.repeat(39) + '1') as Address, steward: (steward ?? '0x' + '0'.repeat(40)) as Address, record: R, nowS, days: DAYS, salt: 0n });
+const describeGrant = () => {
+say(`\nThe grant each demo person (${residents.join(', ') || 'none listed'}) gives the steward (her → ${steward ?? '<the steward persona, once made>'}), unsigned until --write:`);
+say(`  lifetime     ${DAYS} days (validUntil ${new Date(shape.validUntil * 1000).toISOString()}); renewed by re-running when under 7 days remain`);
+say(`  caveats      timestamp [now-60s, +${DAYS}d] · value = 0 · allowedTargets = AgentRelationship ${shape.targets[0]}, AgentNameRegistry ${shape.targets[1]}`);
+say(`  narrower?    no: the recogniser (OVERSIGHT_DELEGATION / chainStewardshipCheck) refuses any other caveat or fewer targets`);
+say(`  still allows a usable ERC-7710 delegation: the steward may redeem it to call those two contracts AS HER (value 0) until it lapses;`);
+say(`               it makes the steward a verified steward of her wherever stewardship is read; one hop, of an agent she chartered`);
+say(`               once the steward's own record holds that charter's wire. On a development estate all of it is open to anyone via demo-signin as her.`);
+};
+describeGrant();
+if (homeLagging || !steward) {
+  say(`\nNext: deploy the Home (one merge deploys every Home) and the runtime (wrangler deploy --env ${ESTATE}), then run this same command again to record the grants.`);
+  process.exit(0);
+}
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
 async function signIn(handle: string): Promise<{ session: string; sa: Address }> {
@@ -64,37 +131,32 @@ async function personaSign(session: string, digest: Hex): Promise<Hex> {
   return b.signature as Hex;
 }
 
-const steward = await signIn(STEWARD);
-console.log(`${ESTATE} (${HOME}, eip155:${CHAIN}) — demo steward ${STEWARD} = ${steward.sa}${WRITE ? '' : '  [dry run: nothing is recorded]'}`);
-const validUntil = Math.floor(Date.now() / 1000) + DAYS * 86_400;
-for (const handle of (decl.residents ?? []).filter((h) => h !== STEWARD)) {
+const stewardSession = WRITE ? await signIn('steward') : null;
+if (stewardSession && stewardSession.sa !== steward) fail(`the Home's "steward" persona is ${stewardSession.sa}, the declaration names ${steward} — they must be the same account`);
+// The steward's current links (its own Home record), to keep a grant that still has time on it.
+const held = new Map<string, number>();
+if (stewardSession) {
+  const links = await j(await fetch(`${HOME}/connect/related-orgs`, { headers: { authorization: `Bearer ${stewardSession.session}` } }));
+  for (const o of (links.orgs ?? []) as Array<{ orgAgent?: string; stewardshipDelegation?: { caveats?: Array<{ enforcer: string; terms: Hex }> } | null }>) {
+    const ts = o.stewardshipDelegation?.caveats?.find((c) => c.enforcer.toLowerCase() === R.timestampEnforcer.toLowerCase());
+    if (o.orgAgent && ts) { try { held.set(o.orgAgent.toLowerCase(), Number(decodeTimestampTerms(ts.terms).validUntil)); } catch { /* unreadable: re-mint */ } }
+  }
+}
+for (const handle of residents) {
+  const sa = people.find((p) => p.handle === handle)?.sa?.toLowerCase();
+  if (!WRITE) { would(`sign in as ${handle} (${sa ?? 'not on the roster'}), mint her → steward grant, sign it with HER key (persona-sign), and record it as the steward's link to her`); continue; }
   const her = await signIn(handle);
-  if (her.sa === steward.sa) fail(`${handle} and ${STEWARD} are the same account — a steward is a distinct persona`);
-  const d: Delegation = {
-    delegator: her.sa, delegate: steward.sa, authority: ROOT_AUTHORITY,
-    caveats: [
-      buildCaveat(D.timestampEnforcer as Address, encodeTimestampTerms(0, validUntil)),
-      buildCaveat(D.valueEnforcer as Address, encodeValueTerms(0n)),
-      buildCaveat(D.allowedTargetsEnforcer as Address, encodeAllowedTargetsTerms(targets)),
-    ],
-    salt: BigInt(toHex(crypto.getRandomValues(new Uint8Array(16)))), signature: '0x',
-  };
-  const digest = hashDelegation(d, CHAIN, DM);
-  if (!WRITE) { console.log(`· ${handle} ${her.sa} → ${STEWARD}: would mint stewardship ${digest.slice(0, 18)}… and record it as ${STEWARD}'s link`); continue; }
-  d.signature = await personaSign(her.session, digest); // HER key: her account validates it (ERC-1271), no transaction
-  const r = await j(await fetch(`${HOME}/connect/related-orgs`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${steward.session}` }, body: JSON.stringify({
-    person: steward.sa, orgAgent: her.sa, orgName: handle, purpose: 'demo-steward', requestedBy: 'provision-demo-steward',
-    kind: 'person', parent: steward.sa, relationship: 'steward', stewardshipDelegation: { ...d, salt: d.salt.toString() },
+  if (her.sa === steward) fail(`${handle} and the steward are the same account — a steward is a distinct persona`);
+  const until = held.get(her.sa);
+  if (until && until - nowS > RENEW_WITHIN_S) { say(`= ${handle} ${her.sa}: grant held until ${new Date(until * 1000).toISOString()} — kept`); continue; }
+  const { grant, digest } = buildDemoStewardGrant({ her: her.sa, steward: steward!, record: R, nowS, days: DAYS, salt: BigInt(toHex(crypto.getRandomValues(new Uint8Array(16)))) });
+  grant.signature = await personaSign(her.session, digest); // HER key: her account validates it (ERC-1271), no transaction
+  const r = await j(await fetch(`${HOME}/connect/related-orgs`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${stewardSession!.session}` }, body: JSON.stringify({
+    person: steward, orgAgent: her.sa, orgName: handle, purpose: 'demo-steward', requestedBy: 'provision-demo-steward',
+    kind: 'person', parent: steward, relationship: 'steward', stewardshipDelegation: { ...grant, salt: grant.salt.toString() },
   }) }));
-  console.log(`${r.ok === true || r.link || r.orgAgent ? '✓' : '✗'} ${handle} ${her.sa} → ${STEWARD}: ${JSON.stringify(r).slice(0, 160)}`);
+  const ok = r.ok === true || !!r.link || !!r.orgAgent;
+  say(`${ok ? '✓' : '✗'} ${handle} ${her.sa} → steward: ${ok ? `granted for ${DAYS} days` : JSON.stringify(r).slice(0, 200)}`);
+  if (!ok) process.exitCode = 1;
 }
-
-if (WRITE) {
-  const next = { ...decl, runtimeSettings: { ...(decl.runtimeSettings ?? {}), DEMO_APPROVAL_STEWARD: steward.sa } } as EstateDeclaration;
-  const findings = runtimeSettingFindings(next);
-  if (findings.length) fail(`the declaration would not check green: ${JSON.stringify(findings)}`);
-  writeFileSync(declFile, `${JSON.stringify(next, null, 2)}\n`);
-  const toml = join('apps', 'agent-runtime', 'wrangler.toml');
-  console.log(setWranglerVar(toml, ESTATE, 'DEMO_APPROVAL_STEWARD', deriveVars(next).DEMO_APPROVAL_STEWARD!));
-  console.log(`\nDeclared. Deploy the runtime for ${ESTATE}, then run: npx tsx scripts/smoke-demo-steward.mts --estate ${ESTATE} --by <persona>`);
-}
+say(WRITE ? `\nDone. Smoke: npx tsx scripts/smoke-demo-steward.mts --estate ${ESTATE} --by <persona>` : `\nRun again with --write to do the above.`);

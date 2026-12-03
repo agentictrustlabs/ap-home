@@ -162,6 +162,47 @@ export const deriveHomeVars = (d: EstateDeclaration): Record<DemoSetting, 'true'
   return { DEMO_PERSONAS_ENABLED: on('DEMO_PERSONAS_ENABLED'), DEMO_PERSONA_SYSTEM_SIGNING: on('DEMO_PERSONA_SYSTEM_SIGNING') };
 };
 
+/** The Home's estate facts the declaration decides (aims-w2 review B1): the STAGE, always, and — on a development estate
+ *  that declares one — the DEMO STEWARD. Read only server-side by /connect/demo-steward-approve, which signs nothing
+ *  unless the stage is exactly `development`. A production estate's Home never receives a steward. */
+export const deriveHomeEstateVars = (d: EstateDeclaration): { ESTATE_STAGE: string; DEMO_APPROVAL_STEWARD?: string } => {
+  const steward = d.runtimeSettings?.DEMO_APPROVAL_STEWARD;
+  return {
+    ESTATE_STAGE: d.stage ?? 'undeclared',
+    ...(d.stage === 'development' && typeof steward === 'string' && /^0x[0-9a-fA-F]{40}$/.test(steward) ? { DEMO_APPROVAL_STEWARD: steward.toLowerCase() } : {}),
+  };
+};
+
+/**
+ * THE DEMO STEWARD'S GRANT FROM EACH DEMO PERSON (aims-w2 review F2) — the NARROWEST shape the on-chain stewardship fact
+ * can take with what exists. The runtime and the Home recognise stewardship only as the ontology's oversight delegation
+ * (`OVERSIGHT_DELEGATION`, `chainStewardshipCheck`): EVERY caveat is allowedTargets · timestamp · value; allowedTargets
+ * names EVERY governance contract of the estate and nothing else; the timestamp is REQUIRED and current; value is zero.
+ * Any other caveat (allowedMethods, a record scope, a "never redeem" enforcer) and it is not stewardship. So:
+ *   · lifetime — `DEMO_STEWARD_GRANT_DAYS` (30) by default, `DEMO_STEWARD_GRANT_MAX_DAYS` (90) at most, re-minted by the
+ *     same command before it lapses;
+ *   · targets — exactly the governance contracts the recogniser requires (no others, no treasury, no asset);
+ *   · value — zero.
+ * What it STILL allows (it cannot be narrowed to "approve her own acts" with what exists): it is a usable ERC-7710
+ * delegation — the steward can redeem it to call AgentRelationship / AgentNameRegistry AS HER (value 0) inside the
+ * window; it makes the steward a verified steward of her everywhere stewardship is read (`mayActFor`, `deriveStanding`
+ * → `canGrant`); and, one hop, of an agent she chartered once the steward's own record holds that charter's wire. On a
+ * development estate every one of those is already open to anyone through demo-signin as her.
+ */
+export const DEMO_STEWARD_GRANT_DAYS = 30;
+export const DEMO_STEWARD_GRANT_MAX_DAYS = 90;
+export const demoStewardGrantDays = (asked: string | undefined): number => {
+  const n = asked === undefined ? DEMO_STEWARD_GRANT_DAYS : Number(asked);
+  if (!Number.isInteger(n) || n < 1 || n > DEMO_STEWARD_GRANT_MAX_DAYS) throw new Error(`--days must be a whole number from 1 to ${DEMO_STEWARD_GRANT_MAX_DAYS} (a demo steward's grant is short-lived; re-run to renew)`);
+  return n;
+};
+/** The governance targets the stewardship recogniser REQUIRES for a chain record, and no more: AgentRelationship and
+ *  AgentNameRegistry (`oversightGovernanceTargets`). The legacy subregistry a wire MAY also name is left out — narrower
+ *  than the 10-year grant this replaces, which named it too. */
+export const demoStewardGrantTargets = (record: Record<string, unknown>): string[] =>
+  [record.agentRelationship, record.agentNameRegistry]
+    .filter((a): a is string => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a));
+
 /** What is wrong with a declaration's demo settings (spec 448 §D / §P): a stage must be declared; each demo setting is
  *  declared as exactly "true" or "false"; a production estate declares both "false". Static — reads only the file. */
 export const demoSettingFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {

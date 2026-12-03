@@ -30,6 +30,8 @@ import { nameLabel } from '../../../lib/domain';
 import { activateVault, resolveVia, signHashFor } from '../../../home/onboarding';
 import { useVoice, blobToBase64 } from './useVoice';
 import { yesNo, matchChoice, listenAfter, plainSpeech, navigationIntent, closestOption } from './voice-text';
+import { signatureActionFor, demoStewardApprovedWords, type SignatureAction } from '../../../home/signature-prompt';
+import { demoStewardOf, askDemoStewardToApprove } from '../../../lib/persona-custody';
 import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, isPlanBound, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, answerForPrompt, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
 import type { AskSelection } from '../../../home/ask-selection';
 import { resolveNavigationTarget } from '../../../lib/interaction-registry';
@@ -190,6 +192,9 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
     } finally { setBusy(null); }
   };
   const [busy, setBusy] = useState<string | null>(null);
+  // aims-w2 review B1 — a development estate's declared demo steward (the Home's server decides; null everywhere else).
+  const [demoSteward, setDemoSteward] = useState<string | null>(null);
+  useEffect(() => { if (session?.token) void demoStewardOf(session.token).then(setDemoSteward); }, [session?.token]);
   // WHAT THE AGENT ACTUALLY DID, kept for the whole conversation rather than the last answer. A generated
   // query is the one piece of evidence a reader cannot reconstruct from the reply, and "the directory does
   // not list any organizations" — said of a directory holding 37 — was indistinguishable from a true answer
@@ -674,12 +679,28 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
       if (p.kind === 'data') {
         supplied = { stepRef: reply.resumeToken, data: Object.fromEntries(p.fields.map((f) => [f.name, given[f.name] ?? ''])) };
       } else if (p.kind === 'signature') {
-        const signature = await (await signAs(agentAddress as Address))(p.digest);
-        // Signed BY the person in front of us. A prompt that named no signer (an obligation with no
-        // particular approver) must not be answered as nobody — an approval attributed to '' verifies
-        // against nothing and is refused, which reads as "you approved and it was rejected".
-        const signer = p.signer || (agentAddress as string);
-        supplied = { stepRef: reply.resumeToken, signature: { digest: p.digest, signer, signature, payload: p.payload } };
+        // WHO SIGNS (aims-w2 review B1): her credential signs only a prompt that names her (or nobody, which means her).
+        // A prompt naming another account is NEVER answered with her key under that account's label.
+        const act = signatureActionFor(p, agentAddress, demoSteward);
+        if (act.kind === 'waiting') {
+          setBusy(null);
+          setErr(`This is waiting on ${act.signer}: only that account can approve it. Nothing was signed.`);
+          return;
+        }
+        if (act.kind === 'demo-steward') {
+          // A development estate's demo steward approves — with ITS OWN key, server-side, after the Home re-reads this run
+          // and the steward's stewardship of her on chain. Said plainly: the steward approved, not her.
+          setBusy('Asking the demo steward…');
+          const { signer, signature } = await askDemoStewardToApprove(session!.token, { addressee: state.addressee, runRef: state.runRef, digest: p.digest as `0x${string}` });
+          setThread((t) => [...t, { role: 'agent', text: demoStewardApprovedWords(signer) }]);
+          supplied = { stepRef: reply.resumeToken, signature: { digest: p.digest, signer, signature, payload: p.payload } };
+        } else {
+          const signature = await (await signAs(agentAddress as Address))(p.digest);
+          // Signed BY the person in front of us, and attributed to her. A prompt that named no signer (an obligation with
+          // no particular approver) must not be answered as nobody — an approval attributed to '' verifies against
+          // nothing and is refused, which reads as "you approved and it was rejected".
+          supplied = { stepRef: reply.resumeToken, signature: { digest: p.digest, signer: (agentAddress as string).toLowerCase(), signature, payload: p.payload } };
+        }
       } else if (p.kind === 'effect-uncertain') {
         supplied = answerForPrompt(p, reply.resumeToken, effect);
       } else {
@@ -886,6 +907,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         {pending?.reply.kind === 'prompt' && (
           <PromptCard
             prompt={pending.reply.prompt} answers={answers} setAnswers={setAnswers} busy={busy}
+            signAction={pending.reply.prompt.kind === 'signature' ? signatureActionFor(pending.reply.prompt, agentAddress, demoSteward) : undefined}
             onChoose={(value, label) => setChosen((m) => ({ ...m, [value.toLowerCase()]: label }))}
             onSuggest={(message) => { setPending(null); setQ(message); }}
             onAnswer={() => answer(pending.reply as never, pending.state)} onCancel={() => setPending(null)}
@@ -1514,8 +1536,10 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
 }
 
 /** A question for the person. Never a credential field — this surface answered those already. */
-function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onChoose, onSuggest, ceremonyUi, onEffect }: {
+function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onChoose, onSuggest, ceremonyUi, onEffect, signAction }: {
   prompt: AskPrompt; answers: Record<string, string>; setAnswers: (v: Record<string, string>) => void;
+  /** aims-w2 review B1 — who answers a signature prompt: her, the estate's demo steward, or nobody here (waiting). */
+  signAction?: SignatureAction;
   busy: string | null; onAnswer: () => void; onCancel: () => void;
   /** Spec 448 rule 4 — her answer to an effect-uncertain park: it went through, or it did not. */
   onEffect?: (effect: 'present' | 'absent') => void;
@@ -1585,7 +1609,17 @@ function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onC
           )}
         </div>
       ))}
-      {prompt.kind === 'signature' && (
+      {prompt.kind === 'signature' && signAction?.kind === 'waiting' && (
+        <p data-testid="ask-waiting-on-signer" style={{ fontSize: 12.5, margin: '6px 0 0', lineHeight: 1.5 }}>
+          Waiting on <span className="mono">{signAction.signer}</span>: only that account can approve this step. Nothing here signs for it.
+        </p>
+      )}
+      {prompt.kind === 'signature' && signAction?.kind === 'demo-steward' && (
+        <p data-testid="ask-demo-steward" className="muted" style={{ fontSize: 11.5, margin: '6px 0 0', lineHeight: 1.5 }}>
+          This development estate&rsquo;s demo steward (<span className="mono">{signAction.steward}</span>) approves it with its own key — not you. Your own approval counts only from an account with a passkey.
+        </p>
+      )}
+      {prompt.kind === 'signature' && signAction?.kind !== 'waiting' && signAction?.kind !== 'demo-steward' && (
         <p className="muted" style={{ fontSize: 11.5, margin: '6px 0 0', lineHeight: 1.5 }}>
           {/* WHAT IS BEING SIGNED, not what was being signed the day this was written. A person approving
               a payment was told "this creates the agent and makes your credential its custodian", which
@@ -1617,8 +1651,8 @@ function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onC
         </div>
       )}
       {prompt.kind !== 'effect-uncertain' && <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        {!ceremonyUi && <BusyButton busy={!!busy} busyLabel={busy ?? 'Working…'} disabled={!ready} onClick={onAnswer} className="btn primary" data-testid="ask-answer">
-          {prompt.kind === 'signature' ? 'Sign & continue' : prompt.kind === 'confirmation' ? (((s: unknown) => isSecurityCeremony(s) ? ceremonyButtonLabel(s) : (s as { ceremony?: string })?.ceremony === 'org-join' ? `Join ${(s as { orgName?: string })?.orgName ?? 'the organization'}` : 'Yes, continue')((prompt as { summary?: unknown }).summary)) : 'Continue'}
+        {!ceremonyUi && !(prompt.kind === 'signature' && signAction?.kind === 'waiting') && <BusyButton busy={!!busy} busyLabel={busy ?? 'Working…'} disabled={!ready} onClick={onAnswer} className="btn primary" data-testid="ask-answer">
+          {prompt.kind === 'signature' ? (signAction?.kind === 'demo-steward' ? 'Ask the demo steward to approve' : 'Sign & continue') : prompt.kind === 'confirmation' ? (((s: unknown) => isSecurityCeremony(s) ? ceremonyButtonLabel(s) : (s as { ceremony?: string })?.ceremony === 'org-join' ? `Join ${(s as { orgName?: string })?.orgName ?? 'the organization'}` : 'Yes, continue')((prompt as { summary?: unknown }).summary)) : 'Continue'}
         </BusyButton>}
         <button type="button" className="btn ghost" onClick={onCancel} disabled={!!busy}>Cancel</button>
       </div>}

@@ -638,6 +638,17 @@ const steps: Record<string, Step> = {
       await mustCheckpoint('home');
       const v = localVars();
       const home = `https://${d.homeHost}`;
+      const deployHome = async (): Promise<void> => {
+        const [org, repo] = REPO.split('/');
+        const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
+        for (let i = 0; i < 120; i++) {
+          const st = await (await vercel(`/v13/deployments/${dep.id}`)).json();
+          if (st.readyState === 'READY') return;
+          if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') throw new Error(`the Home's build ${st.readyState.toLowerCase()}`);
+          if (!DRY) await new Promise((ok) => setTimeout(ok, 10_000));
+        }
+        throw new Error('the Home did not finish building in 20 minutes');
+      };
       // Its OWN, EMPTY key-value store (runbook §5 ⚠: a shared store opens the wrong Home), made through the Vercel
       // account's Upstash integration, as the existing Homes' stores were (an Upstash account Vercel manages cannot
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
@@ -651,9 +662,8 @@ const steps: Record<string, Step> = {
           env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, // VERCEL_TOKEN / VERCEL_TEAM_ID come from the build's own environment
           secret: true,
         });
-        // aims-w2 H12 — the demo steward is ON for a development estate: once the Home and runtime answer, its
-        // stewardship grants are recorded and DEMO_APPROVAL_STEWARD declared (no chain transaction).
-        state.operatorNotes.push(`Demo steward: after the Home and runtime are live, run \`npx tsx scripts/provision-demo-steward.mts --estate ${request.id} --write\`, then deploy the runtime (a passkey-less demo person's own high-risk acts are approved by it).`);
+        // aims-w2 H12 / review B1·F2 — demo-people also made the estate's DEMO STEWARD (its own secret); its declaration,
+        // the runtime's var and its grants follow once this Home is live (below, `provisionDemoSteward`).
       } else {
         state.notes.push('No demo people: this build has no funder key to create them. Sign-in needs Google or email set up on the Home.');
       }
@@ -688,15 +698,21 @@ const steps: Record<string, Step> = {
       ];
       const r = await vercel(`/v10/projects/${state.vercelProjectId}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
       if (r.status >= 300) throw new Error(`Vercel refused the Home's settings (${r.status})`);
-      const [org, repo] = REPO.split('/');
-      const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
-      for (let i = 0; i < 120; i++) {
-        const st = await (await vercel(`/v13/deployments/${dep.id}`)).json();
-        if (st.readyState === 'READY') return;
-        if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') throw new Error(`the Home's build ${st.readyState.toLowerCase()}`);
-        if (!DRY) await new Promise((ok) => setTimeout(ok, 10_000));
+      await deployHome();
+      // THE DEMO STEWARD (development estates, never a manual step): declare it (estates/<id>.estate.json → the
+      // runtime's DEMO_APPROVAL_STEWARD + ESTATE_STAGE, the Home's ESTATE_STAGE + DEMO_APPROVAL_STEWARD), redeploy both,
+      // then record each demo person's short-lived grant to it (scripts/provision-demo-steward.mts; idempotent).
+      if (d.stage === 'development' && (funder || DRY)) {
+        const provision = () => ctx.sh('npx', ['tsx', 'scripts/provision-demo-steward.mts', '--estate', request.id, '--project', state.vercelProjectId ?? names.home, '--write'], {
+          env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, secret: true,
+        });
+        const first = provision();
+        if (DRY || /run this same command again/.test(first)) {
+          deployWorker('runtime');
+          await deployHome();
+          provision();
+        }
       }
-      throw new Error('the Home did not finish building in 20 minutes');
     },
   },
   'estate-name': {
