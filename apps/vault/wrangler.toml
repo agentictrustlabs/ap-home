@@ -55,7 +55,7 @@ name = "demo-mcp-faithnet"
 workers_dev = true
 
 [env.faithnet.triggers]
-crons = ["17 4 * * *"]   # daily JTI-ledger prune (src/index.ts pruneExpiredJtis)
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.faithnet.vars]
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"  # spec 441 posture — matches the runtime; the vault states it too
@@ -100,6 +100,13 @@ database_name = "demo-mcp-faithnet"
 database_id = "68afe2d0-412b-4c6f-b265-1794775d24a3"
 migrations_dir = "migrations"
 
+# Audit retention (2026-12-03) — DECLARED in estates/faithnet.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.faithnet.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "faithnet-vault-audit-archive"
+
 [[env.faithnet.durable_objects.bindings]]
 name = "SA_BUDGET"
 class_name = "SmartAgentBudgetDO"
@@ -131,7 +138,7 @@ name = "imb-vault"
 workers_dev = true
 
 [env.impact-agent.triggers]
-crons = ["17 4 * * *"]   # daily JTI-ledger prune (src/index.ts pruneExpiredJtis)
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 # ── REAL DNS FOR THIS ESTATE (2026-10-13) ─────────────────────────────────────────────────────────────
 # impact-agent was stood up on `workers.dev` and `imb-home.vercel.app` (`docs/runbooks/new-estate.md` §0: "A zone
@@ -195,6 +202,13 @@ database_name = "demo-mcp-imb"
 database_id = "491d4c46-8f7d-4ed2-82f5-6fe74f10459c"
 migrations_dir = "migrations"
 
+# Audit retention (2026-12-03) — DECLARED in estates/impact-agent.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.impact-agent.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "impact-agent-vault-audit-archive"
+
 [[env.impact-agent.durable_objects.bindings]]
 name = "SA_BUDGET"
 class_name = "SmartAgentBudgetDO"
@@ -208,6 +222,9 @@ new_sqlite_classes = ["SmartAgentBudgetDO"]
 [env.test-one]
 name = "test-one-vault"
 workers_dev = true
+
+[env.test-one.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.test-one.vars]
 AKCS_TENANT_ID = "test-one"
@@ -240,6 +257,13 @@ database_name = "test-one-db"
 database_id = "bb078b9d-8ba0-448d-9fab-d31f30e2b2a7"
 migrations_dir = "migrations"
 
+# Audit retention (2026-12-03) — DECLARED in estates/test-one.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.test-one.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "test-one-vault-audit-archive"
+
 [[env.test-one.durable_objects.bindings]]
 name = "SA_BUDGET"
 class_name = "SmartAgentBudgetDO"
@@ -253,6 +277,9 @@ new_sqlite_classes = ["SmartAgentBudgetDO"]
 [env.test-two]
 name = "test-two-vault"
 workers_dev = true
+
+[env.test-two.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.test-two.vars]
 AKCS_TENANT_ID = "test-two"
@@ -285,6 +312,13 @@ database_name = "test-two-db"
 database_id = "3f48db7d-bdfc-445f-8dff-5f5cd1095e21"
 migrations_dir = "migrations"
 
+# Audit retention (2026-12-03) — DECLARED in estates/test-two.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.test-two.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "test-two-vault-audit-archive"
+
 [[env.test-two.durable_objects.bindings]]
 name = "SA_BUDGET"
 class_name = "SmartAgentBudgetDO"
@@ -298,6 +332,9 @@ new_sqlite_classes = ["SmartAgentBudgetDO"]
 [env.test-three]
 name = "test-three-vault"
 workers_dev = true
+
+[env.test-three.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.test-three.vars]
 AKCS_TENANT_ID = "test-three"
@@ -330,6 +367,13 @@ database_name = "test-three-db"
 database_id = "b2478259-df5f-4769-b121-699d4500407f"
 migrations_dir = "migrations"
 
+# Audit retention (2026-12-03) — DECLARED in estates/test-three.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.test-three.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "test-three-vault-audit-archive"
+
 [[env.test-three.durable_objects.bindings]]
 name = "SA_BUDGET"
 class_name = "SmartAgentBudgetDO"
@@ -345,7 +389,7 @@ name = "isl-1-vault"
 workers_dev = true
 
 [env.isl-1.triggers]
-crons = ["17 4 * * *"]   # daily JTI-ledger prune (src/index.ts pruneExpiredJtis)
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.isl-1.vars]
 VAULT_KEY_SERVER_DELEGATE = "0xfFEc2E26F6dA9eEfDeB71C6Bb7fF4ea83dD75232"
@@ -377,6 +421,13 @@ database_name = "isl-1-db"
 database_id = "bbe2d1a2-d11e-40c4-90a3-28aa555777f6"
 migrations_dir = "migrations"
 
+# Audit retention (2026-12-03) — DECLARED in estates/isl-1.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.isl-1.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "isl-1-vault-audit-archive"
+
 [[env.isl-1.durable_objects.bindings]]
 name = "SA_BUDGET"
 class_name = "SmartAgentBudgetDO"
@@ -392,7 +443,7 @@ name = "coach-assist-vault"
 workers_dev = true
 
 [env.coach-assist.triggers]
-crons = ["17 4 * * *"]   # daily JTI-ledger prune (src/index.ts pruneExpiredJtis)
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.coach-assist.vars]
 VAULT_KEY_SERVER_DELEGATE = "0x9901fE6E73775Fc4ec465b43f23F73612112fB47"
@@ -423,6 +474,13 @@ binding = "DB"
 database_name = "coach-assist-db"
 database_id = "c4a124e6-8288-49e7-b02a-7bbca7585c2f"
 migrations_dir = "migrations"
+
+# Audit retention (2026-12-03) — DECLARED in estates/coach-assist.estate.json (auditArchive.bucket); check:estate-shape compares them.
+# An R2 binding, not a text binding: it does not count toward the 128 vars+secrets. The bucket + its lock rule are created
+# BEFORE the first deploy (apps/vault/docs/audit/guide.md, Retention).
+[[env.coach-assist.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "coach-assist-vault-audit-archive"
 
 [[env.coach-assist.durable_objects.bindings]]
 name = "SA_BUDGET"

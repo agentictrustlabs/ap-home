@@ -47,3 +47,11 @@ test('hosted approval precedes Home launch; an owner gets approval from the town
   assert.ok(OWN_STEPS.finish.includes('names'));
   assert.ok(!(OWN_STEPS.estate as readonly string[]).includes('names'));
 });
+
+test("a stamped vault gets ITS OWN audit archive bucket, never faithnet's (and keeps the hourly cron)", () => {
+  const vaultToml = readFileSync('apps/vault/wrangler.toml', 'utf8');
+  const { block } = stampEnvBlock(vaultToml, { ...input, app: 'vault' as const, from: 'faithnet' });
+  assert.match(block, /\[\[env.test-estate.r2_buckets\]\]\nbinding = "AUDIT_ARCHIVE"\nbucket_name = "test-estate-vault-audit-archive"/);
+  assert.doesNotMatch(block, /faithnet-vault-audit-archive/);
+  assert.match(block, /\[env.test-estate.triggers\]\ncrons = \["17 \* \* \* \*"\]/);
+});

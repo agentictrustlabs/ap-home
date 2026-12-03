@@ -21,6 +21,7 @@ import type { AkcsProtectionLevel } from '@agenticprimitives/key-custody';
 import { executeGcpProvision, createGcpRestStepExecutor, sanitizeKeyId } from '@agenticprimitives/key-custody/provision-gcp';
 import { declareTool } from '@agenticprimitives/tool-policy';
 import { holderBinding } from './holder-binding.js';
+import { runAuditRetention, retentionHealth } from './audit-retention';
 import {
   createConsoleAuditSink,
   composeSinks,
@@ -399,6 +400,13 @@ async function authorizePersonVaultOp(
 
 export interface Env extends AkcsEnv {
   DB: D1Database;
+  /** Audit retention (2026-12-03): this estate's R2 archive bucket, declared in `estates/<id>.estate.json` as
+   *  `auditArchive.bucket`. Absent ⇒ `audit_events` is never pruned (src/audit-retention.ts). Not a text binding. */
+  AUDIT_ARCHIVE?: R2Bucket;
+  /** Days of audit kept in D1 (default 30, minimum 7 — a lower value is refused). Declared as `auditArchive.retentionDays`. */
+  AUDIT_RETENTION_DAYS?: string;
+  /** This estate's id (stamped by the builder); named in each archive manifest. */
+  ESTATE_ID?: string;
   /** This deployment's vault server id — the `server` of every grant, the key of every binding (`vaultServerId`). */
   VAULT_SERVER_ID?: string;
 
@@ -700,7 +708,7 @@ app.get('/health', async (c) => {
   // `catalogDoor` — the paged Library index's tools (`get_catalog_records` / `catalog_commit`) are served here. The
   // agent-runtime's deploy preflight refuses to deploy against a vault that does not say so (docs/design/library-paged-catalog.md).
   // `legacyVaultKeyBindings` — how many pre-reset vault-key bindings still wait for their owners to re-bind (counts only).
-  return c.json({ ok: true, service: 'demo-mcp', runtime: 'cloudflare-workers', catalogDoor: CATALOG_PAGED_FORMAT, legacyVaultKeyBindings: await legacyVaultKeyHealth(c.env) });
+  return c.json({ ok: true, service: 'demo-mcp', runtime: 'cloudflare-workers', catalogDoor: CATALOG_PAGED_FORMAT, legacyVaultKeyBindings: await legacyVaultKeyHealth(c.env), auditRetention: await retentionHealth(c.env).catch((e: unknown) => ({ error: String(e).slice(0, 120) })) });
 });
 
 async function legacyVaultKeyHealth(env: Env): Promise<Record<string, unknown>> {
@@ -2458,8 +2466,10 @@ if (process.env.NODE_ENV !== 'production') {
 
 /** Spec 445 follow-up — the JTI replay ledger (`token_usage`) only protects a token while it is valid (delegation tokens
  *  live at most an hour), yet nothing ever deleted a row: faithnet's D1 reached its 10 GB cap (4.1M rows) and every vault
- *  write failed. A daily, bounded prune of rows older than two days. Audit rows are NOT touched — their retention is a
- *  policy decision, not housekeeping. */
+ *  write failed. A bounded prune of rows older than two days (window unchanged; it now runs on the hourly cron, because a
+ *  once-a-day prune left up to ~3 days of rows standing and a 5x day built a 41k-row backlog). This function never touches
+ *  audit rows: `audit_events` is archived to R2 and pruned by `runAuditRetention` (src/audit-retention.ts), which verifies
+ *  the archive before it deletes anything. */
 export async function pruneExpiredJtis(db: D1Database, batches = 20, batch = 50_000): Promise<number> {
   let total = 0;
   for (let i = 0; i < batches; i++) {
@@ -2474,6 +2484,8 @@ export async function pruneExpiredJtis(db: D1Database, batches = 20, batch = 50_
 export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Two independent steps: a failure in one never blocks the other.
     ctx.waitUntil(pruneExpiredJtis(env.DB).then((n) => console.log(`[vault] pruned ${n} expired JTI rows`)).catch((e: unknown) => console.error('[vault] JTI prune failed', e)));
+    ctx.waitUntil(runAuditRetention(env).catch((e: unknown) => console.error('[vault] audit retention crashed', e)));
   },
 };

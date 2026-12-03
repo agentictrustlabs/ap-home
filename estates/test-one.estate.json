@@ -39,5 +39,9 @@
   "runtimeSettings": {
     "SESSION_PROVENANCE_CUTOVER": "1796239506",
     "DEMO_APPROVAL_STEWARD": "0x0c0c81e62121407e6a59f176f1f22b42eb533cbf"
+  },
+  "_auditArchive": "2026-12-03 — the vault archives audit_events older than 30 days to this R2 bucket (lock rule on prefix audit_events/), verifies by reading back, then prunes. Create the bucket + lock rule BEFORE deploying the vault: see apps/vault/docs/audit/guide.md (Retention).",
+  "auditArchive": {
+    "bucket": "test-one-vault-audit-archive"
   }
 }

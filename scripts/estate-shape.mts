@@ -58,6 +58,48 @@ export type EstateDeclaration = {
   /** Vault settings the declaration decides: derived into the VAULT's `[env.<id>.vars]` by `deriveVaultVars`;
    *  `check:estate-shape` compares the vault's wrangler.toml and fails a production estate that allows legacy bindings. */
   vaultSettings?: Partial<Record<VaultDeclaredSetting, string>>;
+  /** Where this estate's vault archives `audit_events` before pruning it (2026-12-03: faithnet's vault D1 hit the 10 GB cap
+   *  on 9.6M append-only audit rows). `bucket` is an R2 bucket created with a lock rule on prefix `audit_events/`; the vault's
+   *  hourly cron archives rows older than `retentionDays` (default 30, minimum 7) to it, verifies them by reading them back,
+   *  and only then deletes them. An estate with no bucket does not prune at all; a PRODUCTION estate must declare one. */
+  auditArchive?: { bucket: string; retentionDays?: number };
+};
+
+/** The binding name the vault reads (`env.AUDIT_ARCHIVE`) and the floor its code enforces (src/audit-retention.ts). */
+export const AUDIT_ARCHIVE_BINDING = 'AUDIT_ARCHIVE';
+export const AUDIT_RETENTION_MIN_DAYS = 7;
+/** The builder's convention: one bucket per estate. */
+export const auditArchiveBucketFor = (id: string): string => `${id}-vault-audit-archive`;
+
+/** What is wrong with a declaration's audit archive. Absent is a finding only for a production estate (a development
+ *  estate that declares none simply never prunes, and says so every run). */
+export const auditArchiveFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const a = d.auditArchive;
+  if (!a) return d.stage === 'production'
+    ? [{ what: 'auditArchive', detail: 'absent on an estate declared production — its vault would never prune audit_events and the D1 database fills to its 10 GB cap (declare auditArchive.bucket)' }]
+    : [];
+  const out: { what: string; detail: string }[] = [];
+  if (typeof a.bucket !== 'string' || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(a.bucket)) out.push({ what: 'auditArchive.bucket', detail: `${JSON.stringify(a.bucket)} is not an R2 bucket name (3-63 lowercase letters, digits, hyphens)` });
+  if (a.retentionDays !== undefined && (!Number.isInteger(a.retentionDays) || a.retentionDays < AUDIT_RETENTION_MIN_DAYS)) out.push({ what: 'auditArchive.retentionDays', detail: `${JSON.stringify(a.retentionDays)} — a whole number of days, at least ${AUDIT_RETENTION_MIN_DAYS} (the vault refuses less)` });
+  return out;
+};
+
+/** The vault's `[env.<id>.vars]` entry the archive declaration decides (only when a window is declared; absent = the code's default). */
+export const deriveAuditRetentionVar = (d: EstateDeclaration): { AUDIT_RETENTION_DAYS?: string } =>
+  d.auditArchive?.retentionDays !== undefined ? { AUDIT_RETENTION_DAYS: String(d.auditArchive.retentionDays) } : {};
+
+/** The `bucket_name` of `[[env.<env>.r2_buckets]]` whose binding is `binding`, or undefined. */
+export const wranglerR2Bucket = (tomlPath: string, env: string, binding: string): string | undefined => {
+  const blocks: { binding?: string; bucket?: string }[] = [];
+  let cur: { binding?: string; bucket?: string } | null = null;
+  for (const line of readFileSync(tomlPath, 'utf8').split('\n')) {
+    const t = line.trim();
+    if (t.startsWith('[')) { cur = t === `[[env.${env}.r2_buckets]]` ? {} : null; if (cur) blocks.push(cur); continue; }
+    if (!cur || !t || t.startsWith('#')) continue;
+    const m = /^(binding|bucket_name)\s*=\s*"([^"]*)"/.exec(t);
+    if (m) { if (m[1] === 'binding') cur.binding = m[2]; else cur.bucket = m[2]; }
+  }
+  return blocks.find((x) => x.binding === binding)?.bucket;
 };
 
 /** PRE-RESET VAULT-KEY BINDINGS (spec 448, second live defect). `LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"` lets the

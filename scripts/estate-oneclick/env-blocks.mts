@@ -237,6 +237,11 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
         .replace(/^(\s*database_name\s*=\s*)".*"/, `$1"${input.id}-${binding.toLowerCase().replace(/_/g, '-')}"`)
         .replace(/^(\s*database_id\s*=\s*)".*"/, `$1"${ph}"`));
     }
+    if (suffix === '.r2_buckets') {
+      // The sibling's audit archive is the SIBLING's evidence: every estate gets its own bucket (created, with its lock
+      // rule, by the cloud-resources step), never a share of faithnet's.
+      lines = lines.map((l) => l.replace(/^(\s*bucket_name\s*=\s*)".*"/, `$1"${input.id}-vault-audit-archive"`));
+    }
     if (suffix === '.kv_namespaces') {
       const binding = /binding\s*=\s*"([^"]+)"/.exec(body.join('\n'))?.[1] ?? 'KV';
       const ph = `__KV_${binding}__`;

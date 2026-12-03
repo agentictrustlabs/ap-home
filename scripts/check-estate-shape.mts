@@ -17,6 +17,7 @@ import {
   FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
   deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
   deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, deriveVaultStage, VAULT_DECLARED_SETTINGS,
+  auditArchiveFindings, deriveAuditRetentionVar, wranglerR2Bucket, AUDIT_ARCHIVE_BINDING,
 } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
@@ -128,6 +129,17 @@ for (const d of decls) {
   for (const k of VAULT_DECLARED_SETTINGS) {
     if ((vault[k] ?? undefined) !== wantVault[k]) add(d.id, 'vault-settings', k, `declared ${wantVault[k] ?? '<absent>'} · vault has ${vault[k] ?? '<absent>'} (${VAULT_TOML})`);
   }
+  // audit retention (2026-12-03) — the declaration names the vault's archive bucket; the vault's wrangler.toml binds exactly
+  // that bucket (an undeclared bucket, or a different one, is drift), and a production estate must declare one.
+  for (const f of auditArchiveFindings(d)) add(d.id, 'audit-archive', f.what, f.detail);
+  {
+    const wantBucket = d.auditArchive?.bucket;
+    const gotBucket = wranglerR2Bucket(VAULT_TOML, d.id, AUDIT_ARCHIVE_BINDING);
+    if (wantBucket !== gotBucket) add(d.id, 'audit-archive', AUDIT_ARCHIVE_BINDING, `declared ${wantBucket ?? '<none>'} · vault binds ${gotBucket ?? '<none>'} (${VAULT_TOML})`);
+    if (!wantBucket && d.stage !== 'production') console.warn(`! ${d.id}: declares no auditArchive — its vault will NOT prune audit_events (a development estate may; a production one may not)`);
+    const wantDays = deriveAuditRetentionVar(d).AUDIT_RETENTION_DAYS;
+    if ((vault.AUDIT_RETENTION_DAYS ?? undefined) !== wantDays) add(d.id, 'audit-archive', 'AUDIT_RETENTION_DAYS', `declared ${wantDays ?? '<default>'} · vault has ${vault.AUDIT_RETENTION_DAYS ?? '<absent>'} (${VAULT_TOML})`);
+  }
   // w2 defect 1 — the vault reads its own stage (a pre-reset account is served only by a development vault).
   const wantStage = deriveVaultStage(d).ESTATE_STAGE;
   if (vault.ESTATE_STAGE !== wantStage) add(d.id, 'vault-settings', 'ESTATE_STAGE', `declared ${wantStage} · vault has ${vault.ESTATE_STAGE ?? '<absent>'} (${VAULT_TOML})`);
@@ -231,7 +243,7 @@ if (!findings.length) {
   process.exit(0);
 }
 console.log(`\n${findings.length} drift(s) — spec 441 §5 is this list:\n`);
-const order = ['FORBIDDEN-SECRET', 'text-bindings', 'demo-settings', 'vault-settings', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
+const order = ['FORBIDDEN-SECRET', 'text-bindings', 'demo-settings', 'vault-settings', 'audit-archive', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
 for (const f of [...findings].sort((a, b) => (order.indexOf(a.kind) + 99 * +(order.indexOf(a.kind) < 0)) - (order.indexOf(b.kind) + 99 * +(order.indexOf(b.kind) < 0)))) {
   console.log(`✗ [${f.estate}] ${f.kind} ${f.what}\n    ${f.detail}`);
 }
