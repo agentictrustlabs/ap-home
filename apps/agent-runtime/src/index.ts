@@ -1753,6 +1753,8 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
       const runRef = routedRunRefFor({ runRef: h.parent.runRef, stepRef: h.parent.stepRef });
       const { reply, spoken, result } = await runAgentAsk(c.env, {
         agent: parent, addressee: executor, ask: h.intent.goal, runRef, intent: h.intent,
+        // The step is performed ON THE PARENT RUN's behalf, in the parent's ledger slot (I5; REVIEW M-3).
+        handoverFrom: h.parent.runRef,
         resume: { plan: { steps: h.plan.steps }, presented: h.presented as never, supplied: (h.supplied ?? []) as never },
       });
       const receipts = ((result as { receipts?: Array<{ stepRef: string; capability?: { id?: string }; status: string }> }).receipts ?? []).map((rc) => ({ stepRef: rc.stepRef, ...(rc.capability?.id ? { capability: rc.capability.id } : {}), status: rc.status }));
@@ -2543,6 +2545,8 @@ export async function runAgentAsk(env: Env, input: { agent: Address; addressee: 
   /** Spec 414 A1b — how this run arrived, when the caller knows (an A2A message's ids). Absent ⇒ decided here:
    *  a resume is `resume`, a trigger's context is `trigger`, anything else is another agent's run asking (`routed`). */
   door?: RunDoorV1;
+  /** Spec 376 / 448 rule 4 (REVIEW M-3) — a specialist's hand-off: the parent run whose ledger slot this run takes over. */
+  handoverFrom?: string;
 }): Promise<{
   reply: { kind: string; text?: string; prompt?: { kind: string; prompt: string; stepRef: string }; error?: string; runRef?: string; capability?: string; stepRef?: string };
   spoken: string;
@@ -2586,6 +2590,7 @@ export async function runAgentAsk(env: Env, input: { agent: Address; addressee: 
   const tRun0 = Date.now();
   const { result, interactionFor, trace, tools, events, presentedRefs, bill } = await runUnderMandateBilled(env as unknown as HarnessEnv, deps, {
     intent, presented: input.resume?.presented ?? null, person: input.agent, runRef: input.runRef, addressee: input.addressee,
+    ...(input.handoverFrom ? { handoverFrom: input.handoverFrom } : {}),
     // No person is present on any run this function makes (audit H-5): the outbound tools handled in-Worker refuse.
     unattended: true,
     ...(input.material ? { material: input.material } : {}),

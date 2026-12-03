@@ -3313,6 +3313,9 @@ export interface HarnessRunInput {
   approvals?: SuppliedApprovalV1[];
   /** Spec 397 §11 — her standing approvals of the standing wires presented with this turn (act-as-me). Evidence only. */
   standingApprovals?: unknown[];
+  /** Spec 376 / 448 rule 4 (REVIEW M-3) — this run is a specialist's hand-off from the parent RUN named here: its use ledger
+   *  takes the parent's slot over for the one step it performs on the parent's behalf. Set by `runHandoff` only. */
+  handoverFrom?: string;
   /** Spec 350 §3.4 — answers to the prompts an earlier run of this ask raised (a resume). */
   supplied?: SuppliedInputV1[];
   /**
@@ -5883,7 +5886,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
         w = parent;
       }
       return null;
-    }),
+    }, input.handoverFrom ? { handoverFrom: input.handoverFrom } : {}),
     currentVersions: () => currentVersions,
     // Spec 383 — every wire this turn presented, so a child is verified with its parents or refused.
     presentedAll: () => (input.presented == null ? [] : Array.isArray(input.presented) ? input.presented : [input.presented]).map((w) => w as unknown as Delegation),

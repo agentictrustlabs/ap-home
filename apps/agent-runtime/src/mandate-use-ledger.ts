@@ -47,7 +47,12 @@ export async function claimMandateUse(
 
 /** What the slot stores: the attempt that holds the step, the key it gave the downstream, and whether it was handed
  *  over (`retried`) or its effect recorded (`done`). There is no timer: a held attempt is never taken over by age. */
-export interface MandateSlotRowV1 { holder: string; attempt: string; at: number; done: boolean; retried: boolean; operationId?: string }
+export interface MandateSlotRowV1 {
+  holder: string; attempt: string; at: number; done: boolean; retried: boolean; operationId?: string;
+  /** Spec 448 rule 4 (I5; REVIEW M-3) — the step was HANDED OVER from the parent's attempt to a specialist's: the parent's
+   *  holder and attempt, restored if the specialist performs nothing. A slot is handed over at most once. */
+  from?: { holder: string; attempt: string };
+}
 
 type SlotStorage = Pick<DurableObjectStorage, 'get' | 'put' | 'delete'>;
 type AttemptIn = MandateAttemptV1;
@@ -62,10 +67,17 @@ type AttemptIn = MandateAttemptV1;
  *   held(a), asked by another    → unchanged, `held(a, retried, operationId, holder)`
  *   done                         → `done`
  */
-export async function beginMandateAttempt(storage: SlotStorage, use: AttemptIn & { at: number; retryOf?: string; operationId?: string }): Promise<MandateBeginV1> {
+export async function beginMandateAttempt(storage: SlotStorage, use: AttemptIn & { at: number; retryOf?: string; operationId?: string; handoverFrom?: string }): Promise<MandateBeginV1> {
   const key = mandateSlotKey(use.mandateRef, use.stepNonce);
   const cur = (await storage.get(key)) as MandateSlotRowV1 | undefined;
   if (cur?.done) return { status: 'done' };
+  // THE HAND-OVER (I5; REVIEW M-3): a specialist the parent handed this signed step to performs it ON THE PARENT'S BEHALF.
+  // The parent's run began the slot and is now waiting on the specialist; the slot passes to the specialist's attempt —
+  // atomically, once, only from the named parent holder — so exactly one of them performs and its completion is the step's.
+  if (cur && use.handoverFrom !== undefined && cur.holder === use.handoverFrom && cur.attempt !== use.attempt && !cur.retried && !cur.from) {
+    await storage.put(key, { holder: use.holder, attempt: use.attempt, at: use.at, done: false, retried: false, from: { holder: cur.holder, attempt: cur.attempt }, ...(cur.operationId !== undefined ? { operationId: cur.operationId } : {}) } satisfies MandateSlotRowV1);
+    return { status: 'begun' };
+  }
   if (!cur) {
     await storage.put(key, { holder: use.holder, attempt: use.attempt, at: use.at, done: false, retried: false, ...(use.operationId !== undefined ? { operationId: use.operationId } : {}) } satisfies MandateSlotRowV1);
     return { status: 'begun' };
@@ -83,24 +95,27 @@ export async function beginMandateAttempt(storage: SlotStorage, use: AttemptIn &
 export async function completeMandateAttempt(storage: SlotStorage, use: AttemptIn): Promise<void> {
   const key = mandateSlotKey(use.mandateRef, use.stepNonce);
   const cur = (await storage.get(key)) as MandateSlotRowV1 | undefined;
-  await storage.put(key, { holder: cur?.holder ?? use.holder, attempt: cur?.attempt ?? use.attempt, at: cur?.at ?? 0, done: true, retried: cur?.retried ?? false, ...(cur?.operationId !== undefined ? { operationId: cur.operationId } : {}) } satisfies MandateSlotRowV1);
+  await storage.put(key, { holder: cur?.holder ?? use.holder, attempt: cur?.attempt ?? use.attempt, at: cur?.at ?? 0, done: true, retried: cur?.retried ?? false, ...(cur?.operationId !== undefined ? { operationId: cur.operationId } : {}), ...(cur?.from ? { from: cur.from } : {}) } satisfies MandateSlotRowV1);
 }
 
 /** The named attempt performed nothing. Frees only that attempt, only a first attempt, only while not done. */
 export async function releaseMandateAttempt(storage: SlotStorage, use: AttemptIn): Promise<void> {
   const key = mandateSlotKey(use.mandateRef, use.stepNonce);
   const cur = (await storage.get(key)) as MandateSlotRowV1 | undefined;
-  if (cur && !cur.done && !cur.retried && cur.attempt === use.attempt) await storage.delete(key);
+  if (!cur || cur.done || cur.retried || cur.attempt !== use.attempt) return;
+  // A handed-over step the specialist did not perform goes BACK to the parent's attempt, which still waits on it.
+  if (cur.from) { await storage.put(key, { holder: cur.from.holder, attempt: cur.from.attempt, at: cur.at, done: false, retried: false, ...(cur.operationId !== undefined ? { operationId: cur.operationId } : {}) } satisfies MandateSlotRowV1); return; }
+  await storage.delete(key);
 }
 
 /** The DO side of the slot routes: parse, validate, apply. `null` ⇒ the body is malformed (400). */
 export async function handleMandateSlotOp(storage: SlotStorage, path: string, body: unknown): Promise<{ status: MandateBeginV1['status'] | 'ok'; answer?: MandateBeginV1 } | null> {
-  const b = body as Partial<AttemptIn & { at: number; retryOf: string; operationId: string }> | null;
+  const b = body as Partial<AttemptIn & { at: number; retryOf: string; operationId: string; handoverFrom: string }> | null;
   if (!b || typeof b.mandateRef !== 'string' || typeof b.stepNonce !== 'string' || typeof b.holder !== 'string' || !b.holder || typeof b.attempt !== 'string' || !b.attempt) return null;
   const use: AttemptIn = { mandateRef: b.mandateRef as Hex, stepNonce: b.stepNonce as Hex, holder: b.holder, attempt: b.attempt };
   if (path === MANDATE_USE_BEGIN_PATH) {
-    if (typeof b.at !== 'number' || (b.retryOf !== undefined && typeof b.retryOf !== 'string') || (b.operationId !== undefined && typeof b.operationId !== 'string')) return null;
-    const answer = await beginMandateAttempt(storage, { ...use, at: b.at, ...(b.retryOf !== undefined ? { retryOf: b.retryOf } : {}), ...(b.operationId !== undefined ? { operationId: b.operationId } : {}) });
+    if (typeof b.at !== 'number' || (b.retryOf !== undefined && typeof b.retryOf !== 'string') || (b.operationId !== undefined && typeof b.operationId !== 'string') || (b.handoverFrom !== undefined && (typeof b.handoverFrom !== 'string' || !b.handoverFrom))) return null;
+    const answer = await beginMandateAttempt(storage, { ...use, at: b.at, ...(b.retryOf !== undefined ? { retryOf: b.retryOf } : {}), ...(b.operationId !== undefined ? { operationId: b.operationId } : {}), ...(b.handoverFrom !== undefined ? { handoverFrom: b.handoverFrom } : {}) });
     return { status: answer.status, answer };
   }
   if (path === MANDATE_USE_COMPLETE_PATH) { await completeMandateAttempt(storage, use); return { status: 'ok' }; }
@@ -112,7 +127,11 @@ export async function handleMandateSlotOp(storage: SlotStorage, path: string, bo
  *  use (the caller knows the presented wires); `null` ⇒ the use cannot be recorded ⇒ a refusal. Every call fails
  *  closed: no binding, no answer, a non-200 or a malformed answer is a throw — the loop treats an unanswered `begin`
  *  as a park (`ledger-unanswered`), never as permission. */
-export function durableMandateUseLedger(env: MandateUseEnv, principalOf: (mandateRef: Hex) => Address | null): MandateUseLedger {
+export function durableMandateUseLedger(env: MandateUseEnv, principalOf: (mandateRef: Hex) => Address | null, opts: {
+  /** This run is a specialist's, handed a step by the parent run named here (in-Worker `runHandoff`, its caller
+   *  verified as the parent agent): its `begin` takes the slot over from that parent's attempt (I5; REVIEW M-3). */
+  handoverFrom?: string;
+} = {}): MandateUseLedger {
   const call = async (path: string, mandateRef: Hex, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const ns = env.A2A_TASKS;
     if (!ns) throw new Error('mandate-use ledger: no A2A_TASKS binding — a use that cannot be recorded is refused');
@@ -131,7 +150,7 @@ export function durableMandateUseLedger(env: MandateUseEnv, principalOf: (mandat
       return body.first;
     },
     async begin(use) {
-      const body = await call(MANDATE_USE_BEGIN_PATH, use.mandateRef, { ...use });
+      const body = await call(MANDATE_USE_BEGIN_PATH, use.mandateRef, { ...use, ...(opts.handoverFrom ? { handoverFrom: opts.handoverFrom } : {}) });
       const a = body.answer as MandateBeginV1 | undefined;
       if (!a || (a.status !== 'begun' && a.status !== 'done' && !(a.status === 'held' && typeof a.attempt === 'string' && typeof a.retried === 'boolean'))) throw new Error('mandate-use ledger: begin was not answered');
       return a;
