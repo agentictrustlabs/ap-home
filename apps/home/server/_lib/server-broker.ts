@@ -131,6 +131,9 @@ export interface Env {
   /** The estate declaration's stage (`development` | `production`), written by the builder. Only exactly
    *  "development" lets /connect/demo-steward-approve sign (aims-w2 review B1). */
   ESTATE_STAGE?: string;
+  /** `allow-until-rebind` on a development estate that declares it (w2 defect 1): with ESTATE_STAGE, lets the delegation
+   *  checks serve an account whose implementation has no custody epoch (fresh reads only). Absent everywhere else. */
+  LEGACY_VAULT_KEY_BINDINGS?: string;
   /** A development estate's declared demo steward (its Smart Agent), written by the builder from the declaration. */
   DEMO_APPROVAL_STEWARD?: string;
   /** The demo steward persona's roster entry on its own (additive, like DEMO_PERSONA_KEYS_EXTRA): an existing Home's

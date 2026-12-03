@@ -50,7 +50,9 @@ export interface IncomingDelegation {
  *  same bounded budget there is cheap (almost always satisfied on the first call).
  *  Fail-closed if not visible after the retry budget. */
 export async function verifyDelegation(
-  env: { RPC_URL?: string },
+  // `ESTATE_STAGE` + `LEGACY_VAULT_KEY_BINDINGS` (w2 defect 1): a delegator whose account implementation has no custody
+  // epoch is verified only on a development Home whose estate declares the pre-reset allowance — and then fresh, every time.
+  env: { RPC_URL?: string; ESTATE_STAGE?: string; LEGACY_VAULT_KEY_BINDINGS?: string },
   d: IncomingDelegation,
 ): Promise<{ ok: true; digest: Hex } | { ok: false; reason: string }> {
   if (!d?.delegator || !d.signature || !Array.isArray(d.caveats)) return { ok: false, reason: 'malformed delegation' };
@@ -113,6 +115,7 @@ export async function verifyDelegation(
     CHAIN_ID: String(CHAIN_ID), RPC_URL: env.RPC_URL || DEFAULT_RPC_URL,
     DELEGATION_MANAGER: CONTRACTS.delegationManager, UNIVERSAL_SIGNATURE_VALIDATOR: CONTRACTS.universalSignatureValidator,
     ESTATE_ID: ESTATE_NAME || undefined,
+    ESTATE_STAGE: env.ESTATE_STAGE, LEGACY_VAULT_KEY_BINDINGS: env.LEGACY_VAULT_KEY_BINDINGS,
   });
   const observed = observedDelegationChecks<Delegation>(reads, () => digest);
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

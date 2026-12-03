@@ -1611,7 +1611,7 @@ export class InteractionsDO {
         // mistaken for current ones.
         return coldVerdictFor(this.deps?.authorityReads ?? authority.cache.act, grant, {
           delegationHash: hashDelegation(d, chainId, manager), chainId, manager, deploymentEpoch: `${chainId}:${manager.toLowerCase()}`,
-        });
+        }, { epochless: (p) => authority.epochless.isServedEpochless(p) });
       },
     });
     return new PrincipalGatewayDO(this.state as never, this.env as never, deps);

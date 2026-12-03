@@ -92,6 +92,7 @@ AKCS_TENANT_ID = "faithnet"
 # AKCS_TOKEN is a SECRET (wrangler secret put).
 LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
 LEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
+ESTATE_STAGE = "development"
 
 [[env.faithnet.d1_databases]]
 binding = "DB"
@@ -186,6 +187,7 @@ AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 # AKCS_TOKEN is a SECRET (wrangler secret put) — a bearer credential for the tenant, never a var.
 LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
 LEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
+ESTATE_STAGE = "development"
 
 [[env.impact-agent.d1_databases]]
 binding = "DB"
@@ -230,6 +232,7 @@ A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 # spec 445 — the delegate a person's VaultKeyAuthorization names: this estate's INTERACTIONS service agent (gen 4).
 VAULT_KEY_SERVER_DELEGATE = "0x964d26fB9bB5abAc4350FDD138a47DCdf2Ee657F"
+ESTATE_STAGE = "development"
 
 [[env.test-one.d1_databases]]
 binding = "DB"
@@ -274,6 +277,7 @@ A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 # spec 445 — the delegate a person's VaultKeyAuthorization names: this estate's INTERACTIONS service agent (gen 4).
 VAULT_KEY_SERVER_DELEGATE = "0x51d659D8845756F2F77cf3B5b17c544C6F73A382"
+ESTATE_STAGE = "development"
 
 [[env.test-two.d1_databases]]
 binding = "DB"
@@ -318,6 +322,7 @@ A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 # spec 445 — the delegate a person's VaultKeyAuthorization names: this estate's INTERACTIONS service agent (gen 4).
 VAULT_KEY_SERVER_DELEGATE = "0xC570dEcd81387D366901C48Bc11AB9D3206a62C3"
+ESTATE_STAGE = "development"
 
 [[env.test-three.d1_databases]]
 binding = "DB"
@@ -364,6 +369,7 @@ STAGE2_VERIFIED_LIMIT = "600"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
 A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
 
 [[env.isl-1.d1_databases]]
 binding = "DB"
@@ -410,6 +416,7 @@ STAGE2_VERIFIED_LIMIT = "600"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
 A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
 
 [[env.coach-assist.d1_databases]]
 binding = "DB"

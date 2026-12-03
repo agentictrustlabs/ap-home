@@ -43,16 +43,22 @@ const tools: ToolSpec[] = [{ id: 'treasury.payment.execute', description: 'pay',
 const plan = [{ id: 's0', toolId: 'treasury.payment.execute', args: { payer: TREASURY.toLowerCase(), payee: PAYEE, asset: ASSET, usdc: '5' } }];
 const CHILD_REF = `0x${'2'.repeat(64)}`;
 
-async function pay(approval: unknown) {
-  const pw = await templateWires();
+async function pay(approval: unknown, o: { present?: boolean; kept?: Map<string, unknown>; supplied?: unknown[]; pw?: Awaited<ReturnType<typeof templateWires>> } = {}) {
+  const pw = o.pw ?? await templateWires();
   const keyring = [{ ref: CHILD_REF, wire: { delegator: ACT_KEY, delegate: HARNESS, authority: pw.ref, caveats: [] } }, { ref: pw.ref, wire: pw.wire }] as never;
   const allow: MandateVerifier = { async verify() { return { decision: 'allow', obligations: [], evidence: { mandateRef: CHILD_REF, intentDigest: `0x${'1'.repeat(64)}`, evaluatedAt: 0, chain: { accountabilityRoot: TREASURY.toLowerCase(), actingAgent: HARNESS, links: [{ ref: pw.ref.toLowerCase(), delegator: TREASURY.toLowerCase(), delegate: ACT_KEY }, { ref: CHILD_REF, delegator: ACT_KEY, delegate: HARNESS }] } } } as never; } };
   const stewardOfTreasury = async (role: string, approver: string, party: string) => role === 'steward' && party.toLowerCase() === TREASURY.toLowerCase() && approver.toLowerCase() === PERSON.toLowerCase();
-  const a = harnessApprovals(deps, env as never, [], [], PERSON, keyring, stewardOfTreasury, undefined, PERSON, { standingApprovals: [approval ?? pw.approval], readStandingApproval: async () => null });
+  const kept = o.kept;
+  const a = harnessApprovals(deps, env as never, [], (o.supplied ?? []) as never, PERSON, keyring, stewardOfTreasury, undefined, PERSON, {
+    standingApprovals: o.present === false ? [] : [approval ?? pw.approval],
+    readStandingApproval: async (who: string, wireRef: string) => kept?.get(`${who.toLowerCase()}|${wireRef.toLowerCase()}`) ?? null,
+    ...(kept ? { keepStandingApproval: async (rec: { approver: string; wireRef: string }) => { kept.set(`${rec.approver.toLowerCase()}|${rec.wireRef.toLowerCase()}`, rec); } } : {}),
+  });
   const paid: string[] = [];
   const r = await runIntent({ goal: 'pay 5 usdc' }, {
     planner: createRuleBasedPlanner([{ match: () => true, steps: plan }]), tools, runRef: 'r1', principal: PERSON.toLowerCase(),
     presented: { ref: CHILD_REF, wire: {} },
+    ...(o.supplied ? { supplied: o.supplied as never } : {}),
     invoke: async () => { paid.push('paid'); return { paid: true }; },
     ports: {
       mandateVerifier: allow, policyEvaluator: riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } }), approvalPort: a.port, approvalVerifier: a.verifier,
@@ -89,5 +95,44 @@ describe('H12 — act-as-me: the Home template\'s EIP-712 standing approval is h
     const sig = await TREASURY_KEY.sign({ hash: standingApprovalDigest(unsigned as never) as Hex });
     const { paid } = await pay({ ...body, signature: sig });
     expect(paid).toEqual([]);
+  });
+});
+
+// W2 DEPLOY — `gate:member-payment` (ap-federation) resumed to `kind: prompt`. Its dues wire was issued by a script that
+// signed the WIRE and no standing approval (the wire file carries no `approval`), and the gate presents none. Since aims-w2
+// M-1 the wire is the treasury ROOT's signature and never its own second party; the second voice is HER signed standing
+// approval of that wire. The runtime therefore asks her for it ONCE — that is the second prompt the gate saw — and keeps
+// it in her vault, after which no payment under that wire prompts. The product is right; the gate must present her
+// standing approval (or answer that one prompt once). These pin that behaviour.
+describe('W2 gate:member-payment shape — a standing wire with NO standing approval', () => {
+  it('the resume parks ONCE for her standing approval of the wire (her signer, the wire\'s bounds) — nothing paid', async () => {
+    const { r, paid, pw } = await pay(undefined, { present: false, kept: new Map() });
+    expect(paid).toEqual([]);
+    expect(r.outcome).toBe('suspended');
+    expect(r.prompt).toMatchObject({ kind: 'signature', signer: PERSON.toLowerCase() });
+    expect((r.prompt as { payload?: { standingApproval?: { wireRef?: string; maxAmount?: string } } }).payload?.standingApproval).toMatchObject({ wireRef: pw.ref.toLowerCase(), maxAmount: '5000000' });
+  });
+  it('answered once, it is kept in her vault: that payment runs, and the NEXT one under the same wire runs with no prompt', async () => {
+    const kept = new Map<string, unknown>();
+    const pw = await templateWires(); // ONE wire, as she issued it once
+    const first = await pay(undefined, { present: false, kept, pw });
+    const digest = (first.r.prompt as { digest: Hex }).digest;
+    const signature = await PERSON_KEY.sign({ hash: digest });
+    const answered = await pay(undefined, { present: false, kept, supplied: [{ stepRef: 's0', signature: { digest, signer: PERSON.toLowerCase(), signature } }], pw });
+    expect(answered.r.outcome, JSON.stringify(answered.r.prompt ?? answered.r.error)).toBe('completed');
+    expect(kept.size).toBe(1);
+    const next = await pay(undefined, { present: false, kept, pw });
+    expect(next.r.outcome, next.r.error).toBe('completed');
+    expect(next.paid).toEqual(['paid']);
+  });
+  it('NEGATIVE TWIN: the TREASURY answering that prompt in her place discharges nothing', async () => {
+    const kept = new Map<string, unknown>();
+    const pw = await templateWires(); // ONE wire, as she issued it once
+    const first = await pay(undefined, { present: false, kept, pw });
+    const digest = (first.r.prompt as { digest: Hex }).digest;
+    const signature = await TREASURY_KEY.sign({ hash: digest });
+    const answered = await pay(undefined, { present: false, kept, supplied: [{ stepRef: 's0', signature: { digest, signer: TREASURY.toLowerCase(), signature } }], pw });
+    expect(answered.paid).toEqual([]);
+    expect(kept.size).toBe(0);
   });
 });

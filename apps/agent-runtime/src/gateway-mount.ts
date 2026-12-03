@@ -153,10 +153,15 @@ export async function coldVerdictFor(
   reads: ActAuthorityReads,
   grant: { delegator: string; delegate: string; signature: string },
   binding: { delegationHash: `0x${string}`; chainId: number; manager: string; deploymentEpoch: string },
+  /** w2 defect 1 — is this principal an account whose implementation has NO custody epoch (served as epoch 0 on a
+   *  development estate)? Its verdict is never minted: a cached verdict is invalidated only by an epoch move, and this
+   *  account's epoch can never move — the gateway would hold it until its own expiry. (`InteractionsDO` serves it.) */
+  opts: { epochless?: (principal: string) => boolean } = {},
 ): Promise<AuthorityVerdict | null> {
   const principal = grant.delegator.toLowerCase() as `0x${string}`;
   const sig = await reads.verifySignature({ signer: principal, digest: binding.delegationHash, signature: grant.signature as `0x${string}` }).catch(() => null);
   if (!sig || !sig.valid || !isConfirmedEvidence(sig.observation) || sig.observation.codeClass === null) return null;
+  if (opts.epochless?.(principal)) return null;
   const rev = await reads.isDelegationRevoked(principal, binding.delegationHash).catch(() => null);
   if (!rev || !isConfirmedEvidence(rev.observation) || rev.revoked) return null; // unreadable revocation is a refusal
   if (sig.observation.chainId !== binding.chainId) return null;

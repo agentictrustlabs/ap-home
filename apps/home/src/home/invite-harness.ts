@@ -72,7 +72,7 @@ export async function inviteThroughHarness(input: {
   if (!(await confirmAlso(lines))) return { ok: false, error: 'not signed — the additional approvals were declined' };
 
   // THE prompt: one org userOp approves the mandate + the grant.
-  const wire = await mintApprovedMandate(rep, signHash, session, lines.map((l) => l.digest));
+  const { wire } = await mintApprovedMandate(rep, signHash, session, lines.map((l) => l.digest));
 
   // Turn 2 — the run finds the grant approved on chain and completes without asking again.
   const t2 = await askTurn({ session: session.token, addressee: org.toLowerCase(), runRef: rep.runRef, presented: wire });

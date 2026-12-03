@@ -32,6 +32,7 @@ import { useVoice, blobToBase64 } from './useVoice';
 import { yesNo, matchChoice, listenAfter, plainSpeech, navigationIntent, closestOption } from './voice-text';
 import { signatureActionFor, demoStewardApprovedWords, type SignatureAction } from '../../../home/signature-prompt';
 import { demoStewardOf, askDemoStewardToApprove } from '../../../lib/persona-custody';
+import { stepApprovalOf, stepApprovalWords } from '../../../lib/step-approval';
 import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, isPlanBound, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, answerForPrompt, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
 import type { AskSelection } from '../../../home/ask-selection';
 import { resolveNavigationTarget } from '../../../lib/interaction-registry';
@@ -655,12 +656,14 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
             // ONE PROMPT (spec 361 I4): an act needing more signatures from the same delegator (an invitation
       // also needs the org→invitee grant) approveHashes them all in one org userOp — one signature covers
       // the mandate AND the rest, and the run finds the grant already approved instead of prompting again.
-      const wire = reply.alsoApprove?.length
+      // H12 point 7 — a high-risk act on her own authority: her approval of the step goes in the SAME operation, and rides
+      // back on the resume as an answer into that step. One prompt, then the run completes.
+      const minted = reply.alsoApprove?.length || reply.stepApproval
         ? await mintApprovedMandate(reply, await signAs(reply.delegator), session!, shown)
-        : await mintMandate(reply, await signAs(reply.delegator));
+        : { wire: await mintMandate(reply, await signAs(reply.delegator)), supplied: [] };
       setThread((t) => [...t, { role: 'agent', text: `Authority granted: ${capabilityWords(reply.capability)}, for this request.` }]);
       setPending(null);
-      await turn({ ...state, presented: wire }, 'Working…');
+      await turn({ ...state, presented: minted.wire, supplied: [...state.supplied, ...minted.supplied] }, 'Working…');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
       setBusy(null);
@@ -1410,7 +1413,10 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
   let also: Array<{ purpose: string; digest: `0x${string}` }> = [];
   let alsoError: string | null = null;
   try { also = alsoApprovedLines(reply); } catch (e) { alsoError = e instanceof Error ? e.message : String(e); }
-  const alsoBlock = (also.length > 0 || alsoError) && (
+  // H12 point 7 — her approval of this step, approved in the same operation (its digest is computed when the mandate is).
+  let stepLine: string | null = null;
+  try { stepLine = stepApprovalOf(reply) ? stepApprovalWords(capabilityWords(reply.capability)) : null; } catch (e) { alsoError = e instanceof Error ? e.message : String(e); }
+  const alsoBlock = (also.length > 0 || stepLine || alsoError) && (
     <div style={{ marginTop: 8 }} data-testid="ask-also-approve">
       {alsoError
         ? <p style={{ fontSize: 12, color: '#991b1b', margin: 0 }}>{alsoError}</p>
@@ -1421,6 +1427,7 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
                 • {a.purpose} <span className="muted" style={{ fontFamily: 'monospace', fontSize: 10.5, wordBreak: 'break-all' }}>{a.digest}</span>
               </div>
             ))}
+            {stepLine && <div style={{ fontSize: 12, marginTop: 2 }} data-testid="ask-step-approval">• {stepLine}</div>}
           </>}
     </div>
   );

@@ -145,11 +145,73 @@ import { RESOLUTION_REQUEST_TOOL } from './resolution-invitation.js';
 import { actionLink, resolutionRequestInvoker } from './resolution-request.js';
 import { partyRole, suffixesFor, COUNTERPARTY_ARGS, PARTY_ROLES, SUFFIX_FOR_CLASS, CLASS_FOR_SUFFIX, fanOutBindingFor } from '@agenticprimitives/ontology';
 import { decodePaymentTerms, type MandateUseLedger } from '@agenticprimitives/delegation';
+import { ladderObligations } from '@agenticprimitives/harness';
+type StepRiskClass = ResolvedStep['risk'];
 import { STANDING_APPROVAL_TYPE, asStandingApproval, standingApprovalDigest, runRefLedger, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@agenticprimitives/harness';
 import { approvalDigest, bindingWithAnchor, type PrincipalFactsPort, type RunRefLedger } from '@agenticprimitives/orchestration';
 /** Where a signed standing approval is kept: her own vault, keyed by the wire it approves (spec 397 §11). A record kept
  *  before H12 (keccak over JSON, no chain id) is not one (`asStandingApproval` refuses it): she is asked to sign again. */
 export const standingApprovalRecordType = (wireRef: string) => `act.standing-approval:${wireRef.toLowerCase()}`;
+
+/** Who may discharge each obligation the risk ladder imposes — ONE map, read by the run's policy and by the offer below. */
+export const STEP_APPROVAL_DISCHARGE = { 'second-party-approval': { role: 'steward' } } as const;
+
+/**
+ * H12 point 7 (aims-w2; spec 448 §0, harness `approvalsToSignWithMandate`) — THE STEP'S APPROVAL, OFFERED WITH THE MANDATE.
+ * A high-risk act on a person's OWN authority used to ask twice: once for the mandate, then — on the resume — again for her
+ * approval of the step. When her own voice will count (she is the delegator AND the step's principal, and her sourced
+ * facts make her a person whose own approval discharges), the reply names what the approval must bind, so her Home can
+ * compute its digest under the mandate digest IT computes and approve both in one operation. This offers; it decides
+ * nothing: the resume's approval port and the loop's `judgeApprovals` judge the approval exactly as any other, and an
+ * offer the loop would not count is never made (she is asked after, as before). Never for a treasury / organization /
+ * service root, never for another approver: an approved hash in the delegator's account answers only for that account.
+ */
+export interface StepApprovalWithMandateV1 {
+  /** Always the delegator — the account whose operation approves the mandate. */
+  approver: Address;
+  stepRef: string; toolId: string; capabilityId: string;
+  /** The step's arguments as the loop binds them (`valueDigest`). */
+  args: Record<string, unknown>;
+  /** The obligations her approval discharges, in the loop's order (the risk ladder's floor). */
+  obligations: Array<{ kind: string }>;
+}
+
+/** Would her OWN voice discharge a second-party approval of an act on her authority? The loop's rule (orchestration
+ *  `judgeApprovals` over `personFrom` + the declared policy), restated for the OFFER only — the loop still judges. Any
+ *  doubt answers no. */
+export function ownVoiceWouldCount(f: unknown): boolean {
+  const x = f as { codeClass?: unknown; agentType?: unknown; charteredUnder?: unknown; names?: unknown; custody?: { mode?: unknown; custodianCount?: unknown; passkeyCount?: unknown }; approvalPolicy?: { declared?: unknown; threshold?: unknown; distinctParty?: unknown; principalCounts?: unknown } } | null;
+  if (!x || x.codeClass !== 'contract' || x.agentType !== 'person') return false;
+  if (!Array.isArray(x.charteredUnder) || x.charteredUnder.length) return false;
+  if (!Array.isArray(x.names)) return false;
+  const names = x.names as Array<{ primary?: boolean; suffixClass?: unknown }>;
+  if (names.some((n) => n?.suffixClass === 'other')) return false;
+  const primary = names.find((n) => n?.primary);
+  if (primary && primary.suffixClass !== 'person') return false;
+  const c = x.custody;
+  const ints = [c?.mode, c?.custodianCount, c?.passkeyCount];
+  if (!c || !ints.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) return false;
+  if ((c.passkeyCount as number) > (c.custodianCount as number) || c.mode === 3 || (c.passkeyCount as number) < 1) return false;
+  const p = x.approvalPolicy;
+  if (!p || typeof p !== 'object') return false;
+  if (p.declared === false) return true;
+  return p.declared === true && p.distinctParty !== true && p.principalCounts !== false && (p.threshold === undefined || p.threshold === 1);
+}
+
+/** The offer, or undefined. `principal` is the person asking; `delegator` the party the requirement names to sign. */
+export async function stepApprovalWithMandate(
+  deps: Pick<HarnessDeps, 'principalFacts'> | undefined,
+  principal: string | undefined, delegator: string,
+  required: { stepRef: string; toolId: string; capability: { id: string }; risk: StepRiskClass; args: Record<string, unknown> },
+): Promise<StepApprovalWithMandateV1 | undefined> {
+  const who = String(principal ?? '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(who) || who !== delegator.toLowerCase()) return undefined;
+  const obligations = ladderObligations(required.risk, STEP_APPROVAL_DISCHARGE as never);
+  if (!obligations.length || obligations.some((o) => o.kind !== 'second-party-approval')) return undefined;
+  const facts = deps?.principalFacts ? await deps.principalFacts.factsOf(who).catch(() => null) : null;
+  if (!ownVoiceWouldCount(facts)) return undefined;
+  return { approver: who as Address, stepRef: required.stepRef, toolId: required.toolId, capabilityId: required.capability.id, args: required.args, obligations: obligations.map((o) => ({ kind: o.kind })) };
+}
 import { durableMandateUseLedger } from './mandate-use-ledger.js';
 import { preconditionRefusal } from './capability-preconditions.js';
 import { AUTHORITY_BEARING_CAPABILITIES } from './endeavor-authority-steps.js';
@@ -3757,7 +3819,9 @@ export type AskReplyVariant =
        *  surface can approveHash them in the same org userOp as the mandate's: one signature, every
        *  authority the act needs. Derived from the requirement (deterministic); display + ceremony
        *  input, verified on chain like everything else. */
-      alsoApprove?: Array<{ purpose: string; digest: Hex }> }
+      alsoApprove?: Array<{ purpose: string; digest: Hex }>;
+      /** H12 point 7 — the step's own approval, for her Home to approve with the mandate (one prompt). Offer only. */
+      stepApproval?: StepApprovalWithMandateV1 }
   | { kind: 'prompt'; runRef: string; resumeToken: string; prompt: NonNullable<RunResult['prompt']>;
       /** Spec 397 — the question is a routed target's: where it waits, kept on the checkpoint so the answer continues THAT run. */
       routedAt?: { agent: Address; name?: string; runRef: string; stepRef?: string } }
@@ -5267,6 +5331,8 @@ async function askReplyForInner(env: HarnessEnv, input: {
       ).catch((e: unknown) => { standingUnavailable = e instanceof Error ? e.message : String(e); return undefined; });
     }
     const note = standing ? standingNote(standing, CAPABILITY_WORDS[r.required.capability.id] ?? 'authority') : '';
+    // H12 point 7 — the loop's OWN step (its normalised args, not the re-resolved copy above): what the resume will bind.
+    const stepApproval = await stepApprovalWithMandate(input.deps, input.principal, delegator, r.required).catch(() => undefined);
     // Spec 421 W2 — WHOSE WORDS, judged against HER sentence at THIS door. The loop's own derivation was computed wherever the
     // step ran — for a step routed to an organization's harness (spec 366), against a routed restatement, not her words — and
     // the card said "the organization was taken from published words" of "invite nathan to missio nexus" (live 2026-09-29).
@@ -5276,6 +5342,7 @@ async function askReplyForInner(env: HarnessEnv, input: {
     return {
       kind: 'authority_required', runRef: r.runRef, requirement, delegator,
       ...(alsoApprove.length ? { alsoApprove } : {}),
+      ...(stepApproval ? { stepApproval } : {}),
       delegate: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
       capability: r.required.capability.id, stepRef: r.required.stepRef,
       summary: `${r.required.capability.id} on ${delegator}`,
@@ -6052,7 +6119,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
       return chainVerifier.verify(req);
     },
   } satisfies MandateVerifier;
-  const policy = riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } });
+  const policy = riskLadderPolicy({ discharge: STEP_APPROVAL_DISCHARGE });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
       && (await stewardshipOver({ readSubjectRecord: deps.readSubjectRecord, ...(deps.verifyStewardship ? { verifyStewardship: deps.verifyStewardship } : {}), ...(deps.standingContext ? { context: deps.standingContext } : {}) }, approver, party)).steward,
