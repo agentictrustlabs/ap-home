@@ -82,7 +82,7 @@ describe('external MCP servers as connectors (spec 404)', () => {
     await expect(bare(mcpToolId(rec.id, 'create_order'), { holder: HOLDER, sku: 'a' }, {} as never)).rejects.toThrow(/requires the holder's mandate/);
     expect(seen.filter((s) => s.method === 'tools/call').map((s) => (s.params as { name: string }).name)).toEqual(['list_topics']);
     const under = mcpConnectorInvoker(deps, { wire: { delegator: HOLDER } }, HOLDER, HOLDER /* the asker: the holder itself */);
-    const a = (await under(mcpToolId(rec.id, 'create_order'), { holder: HOLDER, sku: 'a' }, {} as never)) as { called: boolean; kind: string };
+    const a = (await under(mcpToolId(rec.id, 'create_order'), { holder: HOLDER, sku: 'a' }, { operationId: 'run1:s0' } as never)) as { called: boolean; kind: string };
     expect(a.called).toBe(true); expect(a.kind).toBe('act');
     expect(seen.at(-1)!.params).toEqual({ name: 'create_order', arguments: { sku: 'a' } });
     await expect(under(mcpToolId(rec.id, 'create_order'), { holder: '0x' + '2'.repeat(40) }, {} as never)).rejects.toThrow(/mandate is/);
@@ -106,5 +106,49 @@ describe('external MCP servers as connectors (spec 404)', () => {
   it('a record with removedAt is not offered (the reader filters it)', () => {
     const rec = { type: 'ap.mcp-connector.v1', id: 'abc', name: 'x', url: 'https://x/mcp', attachedAt: '', hasToken: false, server: { name: null, version: null, protocolVersion: null, instructions: null }, tools: [] } as McpConnectorRecordV1;
     expect(mcpConnectorTools([rec])).toEqual([]);
+  });
+
+  // H9 — real connector code, stubbed fetch only.
+  const recOf = async (f: typeof fetch) => probeMcpServer({ name: 'Catalog', url: 'https://mcp.example/mcp', reads: ['search_items'] }, f);
+  const headersOf = (init?: RequestInit) => Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
+  it('H9: an ACT sends a stable Idempotency-Key (the step operation id), the same on a retry; a READ sends none; an act with no operation id is refused', async () => {
+    const { f } = fakeServer(); const rec = await recOf(f);
+    const keys: Array<string | undefined> = [];
+    const spy = (async (u: string | URL | Request, init?: RequestInit) => { keys.push(headersOf(init)['idempotency-key']); return f(u, init); }) as unknown as typeof fetch;
+    const deps = { env, readConnectors: async () => [rec], fetch: spy };
+    const under = mcpConnectorInvoker(deps, { wire: { delegator: HOLDER } }, HOLDER, HOLDER);
+    const act = mcpToolId(rec.id, 'create_order');
+    await under(act, { holder: HOLDER, sku: 'a' }, { operationId: 'run1:s2' } as never);
+    await under(act, { holder: HOLDER, sku: 'a' }, { operationId: 'run1:s2' } as never);
+    expect(keys).toEqual(['run1:s2', 'run1:s2']);
+    await under(act, { holder: HOLDER, sku: 'a' }, { operationId: 'run1:s2', idempotencyKey: 'k-9' } as never);
+    expect(keys.at(-1)).toBe('k-9');
+    // negative twins: a read sends no key; an act without any operation identity never reaches the server
+    keys.length = 0;
+    await mcpConnectorInvoker(deps, null, HOLDER, HOLDER)(mcpToolId(rec.id, 'search_items'), { holder: HOLDER }, { operationId: 'run1:s3' } as never);
+    expect(keys).toEqual([undefined]);
+    keys.length = 0;
+    await expect(under(act, { holder: HOLDER }, {} as never)).rejects.toThrow(/Idempotency-Key/);
+    expect(keys).toEqual([]);
+  });
+  it('H9: a transport failure or an act the server answers with an error THROWS (ADR-0013), never an ok-looking result; a read\'s server error stays flagged evidence', async () => {
+    const { f } = fakeServer(); const rec = await recOf(f);
+    const failing = (mode: 'throw' | '500' | 'isError') => (async (u: string | URL | Request, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body)) as { id: number; method: string };
+      if (req.method !== 'tools/call') return f(u, init);
+      if (mode === 'throw') throw new Error('network down');
+      if (mode === '500') return new Response('boom', { status: 500 });
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { isError: true, content: [{ type: 'text', text: 'order refused' }] } }), { headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const act = mcpToolId(rec.id, 'create_order'); const ctx = { operationId: 'run1:s2' } as never;
+    for (const mode of ['throw', '500', 'isError'] as const) {
+      const under = mcpConnectorInvoker({ env, readConnectors: async () => [rec], fetch: failing(mode) }, { wire: { delegator: HOLDER } }, HOLDER, HOLDER);
+      await expect(under(act, { holder: HOLDER }, ctx)).rejects.toThrow(/did not answer|answered the act/);
+    }
+    // twin: a read that the server flags isError is still evidence, flagged (not thrown); a healthy act succeeds
+    const read = await mcpConnectorInvoker({ env, readConnectors: async () => [rec], fetch: failing('isError') }, null, HOLDER, HOLDER)(mcpToolId(rec.id, 'search_items'), { holder: HOLDER }, ctx) as { serverError?: boolean };
+    expect(read.serverError).toBe(true);
+    const ok = await mcpConnectorInvoker({ env, readConnectors: async () => [rec], fetch: f }, { wire: { delegator: HOLDER } }, HOLDER, HOLDER)(act, { holder: HOLDER }, ctx) as { called: boolean };
+    expect(ok.called).toBe(true);
   });
 });

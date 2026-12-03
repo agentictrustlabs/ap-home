@@ -47,13 +47,13 @@ export function parseMcpToolId(toolId: string): { connectorId: string; tool: str
 export const mcpToolId = (connectorId: string, tool: string): string => `${MCP_TOOL_PREFIX}${connectorId}.${tool}`;
 
 // ── The client: Streamable HTTP JSON-RPC, JSON or SSE answers, one request per call, no session kept ──
-export interface McpClient { call<T = unknown>(method: string, params?: unknown): Promise<T> }
+export interface McpClient { call<T = unknown>(method: string, params?: unknown, opts?: { idempotencyKey?: string }): Promise<T> }
 export function mcpClient(url: string, token: string | null, f: typeof fetch = fetch): McpClient {
   let id = 0;
   return {
-    async call<T>(method: string, params?: unknown): Promise<T> {
+    async call<T>(method: string, params?: unknown, opts?: { idempotencyKey?: string }): Promise<T> {
       const req = { jsonrpc: '2.0', id: ++id, method, ...(params !== undefined ? { params } : {}) };
-      const res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(req), redirect: 'manual' });
+      const res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(opts?.idempotencyKey ? { 'idempotency-key': opts.idempotencyKey } : {}) }, body: JSON.stringify(req), redirect: 'manual' });
       if (res.status >= 300 && res.status < 400) throw new Error(`the server redirected (${res.status}) — a connector is attached at its final URL`);
       const text = await res.text();
       if (!res.ok) throw new Error(`the server answered ${res.status}${text ? `: ${text.slice(0, 160)}` : ''}`);
@@ -241,7 +241,7 @@ export function evidenceOf(result: unknown): { text: string; structured: unknown
  *  stewards (`connectorHolder`); an act is the presented mandate's delegator's. The holder is decided before any record
  *  or credential is read. */
 export function mcpConnectorInvoker(deps: McpToolDeps, presented: { wire?: { delegator?: string } } | null, addressee: string | undefined, asker?: string): ToolInvoker {
-  return async (toolId, args) => {
+  return async (toolId, args, ctx) => {
     const standing = { asker, ...(deps.stewardOf ? { stewardOf: deps.stewardOf } : {}) };
     const common = { args, mandate: presented, fallback: addressee, standing, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}), what: 'connector' };
     // The kind is the holder's declaration, read from the holder's records, so the holder is first decided as for an
@@ -275,10 +275,17 @@ export function mcpConnectorInvoker(deps: McpToolDeps, presented: { wire?: { del
     if (rec.hasToken && !token) return { refused: `the ${rec.name} connector's credential is not on this deployment — attach it again here`, holder, connector: rec.name };
     const { holder: _h, ...toolArgs } = args;
     const client = mcpClient(rec.url, token, deps.fetch);
+    // An ACT carries a stable Idempotency-Key — the step's logical operation identity (the idempotency key, else
+    // `runRef:stepRef`) — so a retried or resumed act is not performed twice by the remote server.
+    const idempotencyKey = effectiveKind === 'act' ? (ctx?.idempotencyKey ?? ctx?.operationId) : undefined;
+    if (effectiveKind === 'act' && !idempotencyKey) throw new Error(`${toolId} is an act and needs a stable operation id for its Idempotency-Key — none was supplied`);
+    // ADR-0013: a transport or protocol failure is an ERROR, never an ok-looking `{called:false}` result the loop could
+    // record as a completed observation.
     let raw: unknown;
-    try { raw = await client.call('tools/call', { name: tool.name, arguments: toolArgs }); }
-    catch (e) { return { called: false, refused: `${rec.name} did not answer: ${e instanceof Error ? e.message : String(e)}`, holder, connector: rec.name, tool: tool.name }; }
+    try { raw = await client.call('tools/call', { name: tool.name, arguments: toolArgs }, idempotencyKey ? { idempotencyKey } : undefined); }
+    catch (e) { throw new Error(`${rec.name} did not answer ${tool.name}: ${e instanceof Error ? e.message : String(e)}`); }
     const ev = evidenceOf(raw);
+    if (ev.isError && effectiveKind === 'act') throw new Error(`${rec.name} answered the act ${tool.name} with an error: ${ev.text.slice(0, 400)}`);
     return {
       called: true, holder, connector: rec.name, connectorId: rec.id, tool: tool.name, kind: effectiveKind, untrusted: true,
       ...(ev.isError ? { serverError: true } : {}), ...(ev.truncated ? { truncated: true } : {}),
