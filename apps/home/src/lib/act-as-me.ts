@@ -18,7 +18,7 @@ import { APPROVED_HASH_SENTINEL } from './delegation';
 import { formatUnits, parseUnits } from 'viem';
 import { COINS, type Coin } from './coins';
 // aims-w2 H12 — the standing approval is the harness's EIP-712 record (chain-bound); the keccak-over-JSON form is retired.
-import { standingApprovalDigest, standingApprovalFor, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@agenticprimitives/harness';
+import { standingApprovalDigest, standingApprovalFor, type StandingApprovalBodyV1, type StandingApprovalV1 } from './standing-approval-eip712';
 
 export const ACT_TEMPLATE = 'act-as-me' as const;
 export const ACT_VALIDITY_SECONDS = 60 * 60 * 24 * 30;
