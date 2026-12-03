@@ -30,7 +30,7 @@ import { nameLabel } from '../../../lib/domain';
 import { activateVault, resolveVia, signHashFor } from '../../../home/onboarding';
 import { useVoice, blobToBase64 } from './useVoice';
 import { yesNo, matchChoice, listenAfter, plainSpeech, navigationIntent, closestOption } from './voice-text';
-import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, answerForPrompt, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
+import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, isPlanBound, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, answerForPrompt, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
 import type { AskSelection } from '../../../home/ask-selection';
 import { resolveNavigationTarget } from '../../../lib/interaction-registry';
 import { resultApp, reviewApp } from './interaction-apps';
@@ -638,7 +638,16 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         setThread((t) => [...t, { role: 'agent', text: `You can’t grant this: ${short(reply.delegator)} is custodied by a different credential than the one you are signed in with. Whoever custodies it has to grant this authority.` }]);
         return;
       }
-      // ONE PROMPT (spec 361 I4): an act needing more signatures from the same delegator (an invitation
+      // A REQUEST FROM BEFORE THE UPDATE (REVIEW L-2): a run parked under the retired hand-off exception asks for a mandate
+      // bound to no plan, which this Home never signs. Nothing is signed: the same run is asked again, and her agent
+      // re-derives the request from the checked plan (a specialist's step now travels in the member form).
+      if (!isPlanBound(reply.requirement)) {
+        setPending(null);
+        setThread((t) => [...t, { role: 'agent', text: 'That request was made before an update — asking your agent for it again.' }]);
+        await turn({ ...state }, 'Working…');
+        return;
+      }
+            // ONE PROMPT (spec 361 I4): an act needing more signatures from the same delegator (an invitation
       // also needs the org→invitee grant) approveHashes them all in one org userOp — one signature covers
       // the mandate AND the rest, and the run finds the grant already approved instead of prompting again.
       const wire = reply.alsoApprove?.length

@@ -843,6 +843,12 @@ export function mandateCaveats(requirement: MandateRequirementV1, enforcers: Rec
  *  authority for "this sentence, any plan" — the intent-only binding rule 4 makes an explicit opt-out, never a default.
  *  So a requirement without it is refused here, before anything is built or signed. Also refused: a deployment with no
  *  `DigestBindingEnforcer`, which cannot bind a mandate to anything. */
+/** Does this requirement name the checked plan's digest? (A request parked before the pin bump under the retired
+ *  hand-off exception does not.) */
+export function isPlanBound(requirement: Pick<MandateRequirementV1, 'planDigest'>): boolean {
+  return /^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''));
+}
+
 export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string): void {
   if (/^0x0{40}$/i.test(digestBinding)) throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
   // No exception: a step the agent hands to a specialist is plan-bound too — the specialist presents the member form.
