@@ -969,7 +969,7 @@ export class InteractionsDO {
       isSteward: async () => opts?.steward ?? false,
       verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
       writeAudit: (action, subject, timestamp) =>
-        doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }),
+        doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }).then(() => undefined),
       putTopicBody: async (envelope, bodyText) => {
         const store = createVaultMessageBodyStore(this.vaultFor(g), principal);
         await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
@@ -4574,7 +4574,7 @@ export class InteractionsDO {
             isSteward: async () => false,
             verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
             writeAudit: (action, subject, timestamp) =>
-              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: requester }, subject }),
+              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: requester }, subject }).then(() => undefined),
             putTopicBody: async (envelope, bodyText) => {
               const store = createVaultMessageBodyStore(this.vaultFor(g), principal);
               await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
@@ -4610,7 +4610,7 @@ export class InteractionsDO {
             isSteward: async () => false,
             verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
             writeAudit: (action, subject, timestamp) =>
-              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }),
+              doorAudit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'service', id: principal }, subject }).then(() => undefined),
             putTopicBody: async (envelope, bodyText) => {
               const store = createVaultMessageBodyStore(this.vaultFor(g), principal);
               await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
@@ -5708,7 +5708,7 @@ export class InteractionsDO {
           isSteward: () => this.isSteward(principal, sessionSa, body.stewardship as IncomingDelegation | undefined),
           verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
           writeAudit: (action, subject, timestamp) =>
-            audit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject }),
+            audit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject }).then(() => undefined),
           putTopicBody: async (envelope, bodyText) => {
             const store = createVaultMessageBodyStore(this.vaultFor(grant), principal);
             await store.putBody({ messageId: envelope.id, bytes: new TextEncoder().encode(bodyText), contentType: 'text/plain', classification: 'internal', resource: envelope.body.resource });
