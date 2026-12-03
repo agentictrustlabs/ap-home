@@ -58,7 +58,10 @@ export interface AskSuggestion { label: string; message: string }
 export type AskPrompt =
   | { kind: 'data'; stepRef: string; toolId: string; prompt: string; fields: AskField[] ; suggest?: AskSuggestion }
   | { kind: 'signature'; stepRef: string; toolId: string; prompt: string; digest: Hex; signer: string; payload?: unknown }
-  | { kind: 'confirmation'; stepRef: string; toolId: string; prompt: string; summary: unknown };
+  | { kind: 'confirmation'; stepRef: string; toolId: string; prompt: string; summary: unknown }
+  /** Spec 448 rule 4 — the step may have acted and nobody can tell: only the person says whether it happened. Her answer
+   *  names THIS prompt (`uncertainty`), or it is not taken. */
+  | { kind: 'effect-uncertain'; stepRef: string; toolId: string; prompt: string; operationId: string; ledger: 'held' | 'done'; why: string; uncertainty: string; reason?: string };
 
 /** One step showing its work: which tool ran, how it read the question, and what it sent. */
 export interface AskEvidence {
@@ -188,6 +191,25 @@ export interface SuppliedInput {
   data?: Record<string, unknown>;
   signature?: { digest: string; signer: string; signature: string; payload?: unknown };
   confirmed?: boolean;
+  /** Spec 448 rule 4 — her answer to an effect-uncertain park. */
+  effect?: 'present' | 'absent';
+  /** Spec 448 rule 8 — which prompt a `confirmed` / `effect` answer answers. */
+  answers?: string;
+}
+
+/**
+ * THE ANSWER NAMES THE PROMPT (spec 448 rules 4 and 8; I6). A yes to an outbound step's confirmation is a yes to the
+ * disclosure that card showed — sent as the agent asked (`summary.confirmWith`, i.e. `data.disclosure`); a bare
+ * `confirmed: true` is not taken for it and the run asks again. An answer to an effect-uncertain park names that
+ * park's `uncertainty`. Pure: what the surface sends, never a gate.
+ */
+export function answerForPrompt(prompt: AskPrompt, stepRef: string, effect?: 'present' | 'absent'): SuppliedInput {
+  if (prompt.kind === 'effect-uncertain') {
+    if (effect !== 'present' && effect !== 'absent') throw new Error('say whether it happened');
+    return { stepRef, effect, answers: prompt.uncertainty };
+  }
+  const confirmWith = prompt.kind === 'confirmation' ? (prompt.summary as { confirmWith?: { data?: Record<string, unknown> } } | null)?.confirmWith : undefined;
+  return { stepRef, confirmed: true, ...(confirmWith?.data && typeof confirmWith.data === 'object' ? { data: confirmWith.data } : {}) };
 }
 
 /**

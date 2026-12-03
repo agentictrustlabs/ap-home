@@ -30,7 +30,7 @@ import { nameLabel } from '../../../lib/domain';
 import { activateVault, resolveVia, signHashFor } from '../../../home/onboarding';
 import { useVoice, blobToBase64 } from './useVoice';
 import { yesNo, matchChoice, listenAfter, plainSpeech, navigationIntent, closestOption } from './voice-text';
-import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
+import { ask, hear, warmHearing, fetchProgress, type ProgressLine, mintMandate, mintApprovedMandate, alsoApprovedLines, voiceApproval, canGrantAs, describeRequirement, homeScope, homeVocabulary, homeModels, readDraft, capabilityWords, type AskReply, type AskPrompt, type AskTurnState, type SuppliedInput, answerForPrompt, type AskField, type AskEvidence, type UnfinishedRun, type PlannerTrace, type AskVocabularyEntry, type CommandField, type AskModelOption, listConfirmations, forgetConfirmation, type RememberedChoice, listInstructions, forgetInstruction, type StandingInstruction } from '../../../home/ask';
 import type { AskSelection } from '../../../home/ask-selection';
 import { resolveNavigationTarget } from '../../../lib/interaction-registry';
 import { resultApp, reviewApp } from './interaction-apps';
@@ -414,6 +414,8 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         else voice.speak('Say approve to sign it, or no to cancel.', () => listenRef.current());
         return;
       }
+      // Whether a step happened is answered on the card, where what it was is shown — never guessed from a spoken word.
+      if (prompt.kind === 'effect-uncertain') { voice.speak('Please answer on the screen whether it went through.'); return; }
       const fields = prompt.fields.filter((f) => f.type !== 'credential');
       const target = fields.find((f) => f.required && !(answers[f.name] ?? '').trim()) ?? fields[0];
       if (!target) return;
@@ -653,7 +655,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
 
   /** Answer a prompt. Data goes back as typed; a signature is signed with the connected credential over
    *  the digest the agent derived — and the agent re-derives and checks it before it acts on it. */
-  const answer = async (reply: Extract<AskReply, { kind: 'prompt' }>, state: AskTurnState, withAnswers?: Record<string, string>) => {
+  const answer = async (reply: Extract<AskReply, { kind: 'prompt' }>, state: AskTurnState, withAnswers?: Record<string, string>, effect?: 'present' | 'absent') => {
     const p = reply.prompt;
     const given = withAnswers ?? answers;
     setBusy(p.kind === 'signature' ? 'Signing…' : 'Working…');
@@ -669,6 +671,8 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         // against nothing and is refused, which reads as "you approved and it was rejected".
         const signer = p.signer || (agentAddress as string);
         supplied = { stepRef: reply.resumeToken, signature: { digest: p.digest, signer, signature, payload: p.payload } };
+      } else if (p.kind === 'effect-uncertain') {
+        supplied = answerForPrompt(p, reply.resumeToken, effect);
       } else {
         // Spec 421 — A CONFIRMATION THAT NAMES A CEREMONY is answered by running it: "accept the invitation to Missio Nexus"
         // asks her Home to JOIN — the same ceremony the Join button runs (joinOrganization), signed by her credential. The
@@ -685,7 +689,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
           setBusy(ceremonyButtonLabel(ceremony) + '…');
           await runSecurityCeremony({ person: agentAddress as Address, session, profile, onStep: (st) => setBusy(st) }, ceremony);
         }
-        supplied = { stepRef: reply.resumeToken, confirmed: true };
+        supplied = answerForPrompt(p, reply.resumeToken);
       }
       setPending(null);
       setAnswers({});
@@ -876,6 +880,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
             onChoose={(value, label) => setChosen((m) => ({ ...m, [value.toLowerCase()]: label }))}
             onSuggest={(message) => { setPending(null); setQ(message); }}
             onAnswer={() => answer(pending.reply as never, pending.state)} onCancel={() => setPending(null)}
+            onEffect={(effect) => answer(pending.reply as never, pending.state, undefined, effect)}
             ceremonyUi={(() => {
               // Spec 422 — linking a channel IS the code she verifies: the card runs the ceremony; once linked, her vault
               // records it and the run resumes confirmed, so the agent reads it back from her records.
@@ -1500,9 +1505,11 @@ function AuthorityCard({ reply, busy, onGrant, onCancel, checkCustody, onRequest
 }
 
 /** A question for the person. Never a credential field — this surface answered those already. */
-function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onChoose, onSuggest, ceremonyUi }: {
+function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onChoose, onSuggest, ceremonyUi, onEffect }: {
   prompt: AskPrompt; answers: Record<string, string>; setAnswers: (v: Record<string, string>) => void;
   busy: string | null; onAnswer: () => void; onCancel: () => void;
+  /** Spec 448 rule 4 — her answer to an effect-uncertain park: it went through, or it did not. */
+  onEffect?: (effect: 'present' | 'absent') => void;
   /** Spec 422 — a ceremony that IS a form (an email / phone code): rendered in place of the confirm button. */
   ceremonyUi?: ReactNode;
   /** Remember the label this surface showed for a chosen value, so the next card can say it back. */
@@ -1591,12 +1598,21 @@ function PromptCard({ prompt, answers, setAnswers, busy, onAnswer, onCancel, onC
         >{prompt.suggest.label}</button>
       )}
       {ceremonyUi && <div style={{ marginTop: 10 }}>{ceremonyUi}</div>}
-      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+      {/* THE STEP MAY HAVE ACTED AND NOTHING CAN TELL (spec 448 rule 4). Only she can say whether it happened: "it did" records
+          it done and performs nothing; "it did not" lets it run once more under the same operation id. */}
+      {prompt.kind === 'effect-uncertain' && onEffect && (
+        <div style={{ display: 'flex', gap: 8, marginTop: 10 }} data-testid="ask-effect-uncertain">
+          <BusyButton busy={!!busy} busyLabel={busy ?? 'Working…'} onClick={() => onEffect('present')} className="btn primary" data-testid="ask-effect-present">It went through</BusyButton>
+          {prompt.ledger === 'held' && <button type="button" className="btn" disabled={!!busy} onClick={() => onEffect('absent')} data-testid="ask-effect-absent">It did not happen — try once more</button>}
+          <button type="button" className="btn ghost" onClick={onCancel} disabled={!!busy}>Not now</button>
+        </div>
+      )}
+      {prompt.kind !== 'effect-uncertain' && <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
         {!ceremonyUi && <BusyButton busy={!!busy} busyLabel={busy ?? 'Working…'} disabled={!ready} onClick={onAnswer} className="btn primary" data-testid="ask-answer">
           {prompt.kind === 'signature' ? 'Sign & continue' : prompt.kind === 'confirmation' ? (((s: unknown) => isSecurityCeremony(s) ? ceremonyButtonLabel(s) : (s as { ceremony?: string })?.ceremony === 'org-join' ? `Join ${(s as { orgName?: string })?.orgName ?? 'the organization'}` : 'Yes, continue')((prompt as { summary?: unknown }).summary)) : 'Continue'}
         </BusyButton>}
         <button type="button" className="btn ghost" onClick={onCancel} disabled={!!busy}>Cancel</button>
-      </div>
+      </div>}
     </div>
   );
 }
