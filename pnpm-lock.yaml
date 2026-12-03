@@ -543,12 +543,18 @@ importers:
 
   apps/shared:
     dependencies:
+      '@agenticprimitives/chain-state-viem':
+        specifier: 0.0.0-alpha.7
+        version: 0.0.0-alpha.7(@agenticprimitives/chain-state@0.0.0-alpha.5)(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/context':
         specifier: 0.0.0-alpha.32
         version: 0.0.0-alpha.32(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/fabric':
         specifier: 0.0.0-alpha.43
         version: 0.0.0-alpha.43(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+      '@agenticprimitives/types':
+        specifier: 1.0.0-alpha.50
+        version: 1.0.0-alpha.50
       viem:
         specifier: 2.52.2
         version: 2.52.2(typescript@5.7.3)(zod@4.6.7)
@@ -619,6 +625,9 @@ importers:
       '@agenticprimitives/verification-receipts':
         specifier: 0.0.0-alpha.24
         version: 0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50)
+      '@ap-home/shared':
+        specifier: workspace:*
+        version: link:../shared
       '@modelcontextprotocol/sdk':
         specifier: '>=1.29.0 <2'
         version: 1.32.2(zod@4.6.7)

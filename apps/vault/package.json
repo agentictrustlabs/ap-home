@@ -34,6 +34,7 @@
     "@agenticprimitives/vault": "0.0.0-alpha.6",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
+    "@ap-home/shared": "workspace:*",
     "@modelcontextprotocol/sdk": ">=1.29.0 <2",
     "hono": "4.13.23",
     "viem": "2.52.2",
