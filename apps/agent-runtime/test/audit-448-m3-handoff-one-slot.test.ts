@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { runIntent, createRuleBasedPlanner, planDigest, planMembershipOf, NotPerformed, type ToolSpec, type PlanStep } from '@agenticprimitives/orchestration';
 import { deriveMandate, intentDigest, buildDigestBindingCaveat, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY, CAPABILITY_RAR_TYPE, type Delegation, type EnforcerAddresses, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { delegationMandateVerifier } from '@agenticprimitives/harness';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
 const { handoffChildRequirement, planMemberOfWire } = await import('../src/harness-run.js');
 const { durableMandateUseLedger } = await import('../src/mandate-use-ledger.js');
@@ -21,7 +22,7 @@ const SPECIALIST = '0x0a60000000000000000000000000000000000009' as const;
 const HOME = '0x0a60000000000000000000000000000000000002' as const;
 const NOW = 1_800_000_000; const CHAIN = 34348; const DM = '0x0000000000000000000000000000000000000010' as const;
 const E: EnforcerAddresses = { delegationManager: DM, timestamp: '0x0000000000000000000000000000000000000011', value: '0x0000000000000000000000000000000000000012', allowedTargets: '0x0000000000000000000000000000000000000022', allowedMethods: '0x0000000000000000000000000000000000000033', payment: '0x0000000000000000000000000000000000000044', digestBinding: '0x00000000000000000000000000000000000000d1' };
-const checks = { isRevoked: async () => false, verifySignature: async () => true, delegationDigest: (d: Delegation) => hashDelegation(d, CHAIN, DM) };
+const checks = observedChecksFrom<Delegation>({ isRevoked: () => false, verifySignature: () => true, delegationDigest: (d: Delegation) => hashDelegation(d, CHAIN, DM) }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM });
 const tools: ToolSpec[] = [{ id: 'org.addMember', description: 'add', capability: { id: 'organization.membership.add', action: 'add', resourceArg: 'org' }, risk: 'medium', inputSchema: { type: 'object', properties: { org: {}, member: {} } } }];
 const intent = { goal: 'add sarah to the org', context: { org: ORG } };
 const steps: PlanStep[] = [{ id: 's0', toolId: 'org.addMember', args: { org: ORG, member: 'sarah' } }];
@@ -35,7 +36,7 @@ function taskNamespace() {
     if (!objects.has(name)) {
       const m = new Map<string, unknown>();
       const storage = { async get(k: string) { return structuredClone(m.get(k)); }, async put(k: string, v: unknown) { m.set(k, structuredClone(v)); }, async delete(k: string) { return m.delete(k); }, async list() { return new Map(m); }, async setAlarm() {}, async getAlarm() { return null; }, async deleteAlarm() {} };
-      objects.set(name, new A2aTaskDO({ storage } as never, env, { verifySignature: async () => true, isRevoked: async () => false }));
+      objects.set(name, new A2aTaskDO({ storage } as never, env, { verifySignature: async () => true, isRevoked: async () => false, authorityReads: observedActReads({ isValidSig: () => true }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }) }));
     }
     return objects.get(name)!;
   };

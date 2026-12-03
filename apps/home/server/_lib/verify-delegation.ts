@@ -18,6 +18,9 @@ import {
   type EnforcerAddressMap,
 } from '@agenticprimitives/delegation';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import type { ObservedCheckAnswer } from '@agenticprimitives/delegation';
+import { actReadsOf, isConfirmedEvidence, observedDelegationChecks } from '@ap-home/shared/authority-observations';
+import { ESTATE_NAME } from '../../src/lib/domain';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 
@@ -73,11 +76,6 @@ export async function verifyDelegation(
   // replica lag (the bundler returns the receipt from the included node before
   // every replica has the block). Budget: 4 attempts × 500ms = max 2s, well below
   // the 12-15s polling the original wording rejected.
-  // ── The decision: window + caveats + revocation, all in one place ────────
-  // Signature verification is deferred to the retry-wrapped ERC-1271 call below (the app's concern),
-  // so the port here reports "verified" and lets that code make the actual call. Everything the
-  // hand-rolled version dropped — revocation, malformed-term denial, unknown-enforcer denial — is
-  // decided by the substrate.
   const enforcers: EnforcerAddressMap = {
     delegationManager: CONTRACTS.delegationManager as Address,
     timestamp: CONTRACTS.timestampEnforcer as Address,
@@ -93,32 +91,6 @@ export async function verifyDelegation(
     digestBinding: CONTRACTS.digestBindingEnforcer as Address,
   };
 
-  // Revocation read with a BOUNDED retry of the same call (ADR-0013). Still fail-closed, but a
-  // public-RPC hiccup must not masquerade as an on-chain revocation: a fresh random-salt grant
-  // cannot be revoked, yet an unreadable chain used to surface as "delegation is revoked" —
-  // a false claim the person cannot act on. Persistent failure now says what actually happened.
-  let revokedRead: boolean | null = null;
-  for (let attempt = 0; attempt < 3 && revokedRead === null; attempt++) {
-    revokedRead = await isRevokedOnChain(env, digest);
-    if (revokedRead === null && attempt < 2) await new Promise((r) => setTimeout(r, 500));
-  }
-  if (revokedRead === null) return { ok: false, reason: 'revocation check unavailable (chain read failed) — please retry' };
-
-  const revoked = revokedRead;
-  const live = await verifyLiveDelegation({
-    delegation,
-    enforcers,
-    now: Math.floor(Date.now() / 1000),
-    checks: {
-      delegationDigest: () => digest,
-      isRevoked: async () => revoked,
-      // The ERC-1271 call needs the app's deploy/approved-hash retry budget, so it happens below
-      // rather than here. Reporting `true` is not a bypass — the call still gates the return.
-      verifySignature: async () => true,
-    },
-  });
-  if (!live.ok) return { ok: false, reason: live.reason };
-
   let deployed = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     if (await accounts.isDeployed(d.delegator)) {
@@ -130,47 +102,47 @@ export async function verifyDelegation(
   if (!deployed) {
     return { ok: false, reason: 'delegator account not yet deployed (retry shortly)' };
   }
-  // B4 (approved-hash grants): an `0x03` delegation validates via the SA's ERC-1271 `0x03` branch →
-  // `ApprovedHashRegistry.isApproved`, which depends on the `approveHash` userOp (batched by givePermission
-  // moments earlier) being RPC-visible. Like the `isDeployed` check above, ride out brief read-replica lag
-  // with a BOUNDED retry of the SAME `isValidSignature` call (ADR-0013 — same call, not a weaker mechanism).
-  // A normal signed (ECDSA/1271) delegation is self-contained, so it needs no retry (attempts = 1).
+  // ── The decision: window + caveats + revocation + signature, all in `verifyLiveDelegation` ──────────
+  // aims-w2 H2 (spec 450 §15) — each check returns its answer WITH the chain observation it rested on (the estate's
+  // chain-state reader, act class: fresh, never remembered). Bounded retries of the SAME observed read (ADR-0013):
+  //  - revocation: a public-RPC hiccup must not masquerade as an on-chain revocation (an unreadable chain used to
+  //    surface as "delegation is revoked", a claim the person cannot act on) — up to 3 reads until one is confirmed;
+  //  - B4 approved-hash grants (`0x03`): the `approveHash` userOp batched moments earlier may not be RPC-visible yet —
+  //    up to 5 reads of the same signature check. A normal signed delegation is self-contained: one read.
+  const reads = actReadsOf({
+    CHAIN_ID: String(CHAIN_ID), RPC_URL: env.RPC_URL || DEFAULT_RPC_URL,
+    DELEGATION_MANAGER: CONTRACTS.delegationManager, UNIVERSAL_SIGNATURE_VALIDATOR: CONTRACTS.universalSignatureValidator,
+    ESTATE_ID: ESTATE_NAME || undefined,
+  });
+  const observed = observedDelegationChecks<Delegation>(reads, () => digest);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let revocation: ObservedCheckAnswer | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    revocation = await observed.isRevoked(delegation).catch(() => null);
+    if (revocation && isConfirmedEvidence(revocation.observation as never)) break;
+    revocation = null;
+    if (attempt < 2) await sleep(500);
+  }
+  if (!revocation) return { ok: false, reason: 'revocation check unavailable (chain read failed) — please retry' };
   const approvedHash = d.signature.toLowerCase() === '0x03';
-  const attempts = approvedHash ? 5 : 1;
-  let lastErr = '';
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    try {
-      if (await accounts.isValidSignature(d.delegator, digest, d.signature)) return { ok: true, digest };
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e);
-    }
-    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 600));
+  let signature: ObservedCheckAnswer | null = null;
+  for (let attempt = 0, attempts = approvedHash ? 5 : 1; attempt < attempts; attempt++) {
+    signature = await observed.verifySignature({ signer: d.delegator, digest, signature: d.signature }).catch(() => null);
+    if (signature?.answer && isConfirmedEvidence(signature.observation as never)) break;
+    if (attempt < attempts - 1) await sleep(600);
   }
-  return { ok: false, reason: lastErr ? `ERC-1271 call failed: ${lastErr}` : 'ERC-1271 verification failed against the delegator' };
-}
-
-
-/** `DelegationManager.isRevoked(digest)`. Returns `null` when the chain could not be read —
- *  the caller stays fail-closed but reports the read failure truthfully instead of "revoked". */
-async function isRevokedOnChain(env: { RPC_URL?: string }, digest: Hex): Promise<boolean | null> {
-  const { createPublicClient, http } = await import('viem');
-  try {
-    const client = createPublicClient({ transport: http((env.RPC_URL || DEFAULT_RPC_URL)) });
-    return (await client.readContract({
-      address: CONTRACTS.delegationManager as Address,
-      abi: [
-        {
-          type: 'function',
-          name: 'isRevoked',
-          stateMutability: 'view',
-          inputs: [{ name: 'delegationHash', type: 'bytes32' }],
-          outputs: [{ name: '', type: 'bool' }],
-        },
-      ] as const,
-      functionName: 'isRevoked',
-      args: [digest],
-    })) as boolean;
-  } catch {
-    return null;
+  const live = await verifyLiveDelegation({
+    delegation,
+    enforcers,
+    now: Math.floor(Date.now() / 1000),
+    checks: {
+      delegationDigest: () => digest,
+      isRevoked: async () => revocation!,
+      verifySignature: async () => { if (!signature) throw new Error('the signature read failed'); return signature; },
+    },
+  });
+  if (!live.ok) {
+    return { ok: false, reason: /signature/.test(live.reason) ? `ERC-1271 verification failed against the delegator (${live.reason})` : live.reason };
   }
+  return { ok: true, digest };
 }

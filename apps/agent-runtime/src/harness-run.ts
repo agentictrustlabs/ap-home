@@ -109,6 +109,8 @@ import {
   encodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY, CAPABILITY_RAR_TYPE, PAYMENT_RAR_TYPE,
   type Caveat, type Delegation, type EnforcerAddresses, type MandateRequirementV1, methodSelector, deriveMandate, readMandate, readDigestBindings, registerDefaultSubsetHandlers, NO_SEMANTICS_DIGEST, type VersionBindingV1, isStandingWire, decodeAllowedMethodsTerms } from '@agenticprimitives/delegation';
 import { universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
+import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
+import { failClosedActReads, observedDelegationChecks } from '@ap-home/shared/authority-observations';
 import { RELATIONSHIP_TYPE, ROLE, ROLE_IRI } from '@agenticprimitives/agent-relationships';
 import type { AuditSink } from '@agenticprimitives/audit';
 import { enforcersFromEnv } from './org-wire.js';
@@ -1054,20 +1056,35 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
 }
 
 /**
- * A CHAIN PROOF, REMEMBERED BRIEFLY. Every act re-proved the same presented wire on chain — "not revoked" and its
- * signature — two RPC round trips before each save an app makes (the reader's highlights paid them on every mark). A
- * POSITIVE answer is remembered in this isolate for CHAIN_PROOF_MS — the InteractionsDO's own wire memo is the same 20 s —
- * which bounds how long a revocation can go unnoticed; a revoked wire or a failed signature is never remembered.
+ * THE ACT READS (aims-w2 H2; spec 450 §4.1 "an act re-reads: policy 0"). The 20 s positive-verdict memo that stood
+ * here (CHAIN_PROOF_MS) let a revoked wire act for up to 20 s; it is gone. Every mandate check reads through the
+ * estate's observation cache's `act` entry point — fresh, never stored — and returns the observation it rested on.
+ * `deps.authorityReads` is the injection seam (tests drive the REAL cache over a stand-in chain client).
  */
-const CHAIN_PROOF_MS = 20_000;
-const chainProofs = new Map<string, number>();
-export function chainProofRemembered(key: string): boolean {
-  const until = chainProofs.get(key);
-  return until !== undefined && until > Date.now();
+export function actReads(deps: Pick<HarnessDeps, 'authorityReads'>, env: HarnessEnv): ActAuthorityReads {
+  // Not wired ⇒ every check refuses as unconfirmed (never a second, ad-hoc read path).
+  return deps.authorityReads ?? failClosedActReads('authority-reads-not-wired', Number(env.CHAIN_ID) || 0);
 }
-export function rememberChainProof(key: string): void {
-  chainProofs.set(key, Date.now() + CHAIN_PROOF_MS);
-  if (chainProofs.size > 2000) for (const [k, v] of chainProofs) if (v <= Date.now()) chainProofs.delete(k);
+
+/**
+ * The mandate verifier's chain checks (aims-w2 H2): revocation and the delegator's signature, FRESH on every step, each
+ * with its observation (Ring 0 refuses a favourable answer without a confirmed one; the receipt carries them). An
+ * approval made a moment ago may not have reached the node this read lands on (chain-settle.ts): for the approved-hash
+ * sentinel only, the SAME act read is repeated, bounded — never a different mechanism.
+ */
+export function mandateActChecksFor(deps: Pick<HarnessDeps, 'authorityReads'>, env: HarnessEnv) {
+  const chainId = Number(env.CHAIN_ID);
+  const dm = env.DELEGATION_MANAGER as Address;
+  const observed = observedDelegationChecks<Delegation>(actReads(deps, env), (d) => hashDelegation(d, chainId, dm));
+  return {
+    delegationDigest: observed.delegationDigest,
+    isRevoked: observed.isRevoked,
+    verifySignature: async (input: { signer: Address; digest: Hex; signature: Hex }) => {
+      let last: Awaited<ReturnType<typeof observed.verifySignature>> | undefined;
+      await verifyAllowingSettle(async () => { last = await observed.verifySignature(input); return last.answer; }, input.signature);
+      return last ?? observed.verifySignature(input);
+    },
+  };
 }
 
 /** How long "this person keeps no standing instructions" is remembered (their own write clears it at once). */
@@ -1111,6 +1128,9 @@ const REDEEM_ABI = [{
 /** What the Worker must supply: chain reads and the service SA's signing + submission. Injected so the
  *  module is testable without a Worker. */
 export interface HarnessDeps {
+  /** aims-w2 H2 — the estate's ACT reads (chain-state observation cache, `cache.act`). Production: `harnessDeps`
+   *  binds the estate's; absent ⇒ built from env, or fail-closed reads when the env names no chain. */
+  authorityReads?: ActAuthorityReads;
   /** Spec 426 §5 — THE SESSION SEAM for executor-invoke: an id_token for the run's principal, scoped to the
    *  executor's client (prod: the principal's own credential; demo: demo-signin `{ as }`). null ⇒ the invoke
    *  step refuses. Absent ⇒ invoke capabilities refuse (the estate wires this where demo-signin lives). */
@@ -1484,16 +1504,17 @@ export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, present
 /** ERC-1271 `isValidSignature(bytes32,bytes)` — asked with the 0x03 sentinel: did the account APPROVE this digest? */
 const ERC1271_IS_VALID_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 
-function libraryGrantChecks(env: HarnessEnv, deps: Pick<HarnessDeps, 'readContract'>): LibraryGrantChecks {
+function libraryGrantChecks(env: HarnessEnv, deps: Pick<HarnessDeps, 'authorityReads'>): LibraryGrantChecks {
   const chainId = Number(env.CHAIN_ID);
   const dm = env.DELEGATION_MANAGER as Address;
-  const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
+  // aims-w2 H2 — a grant read under a delegation is judged on the act reads (fresh), with their observations.
+  const checks = observedDelegationChecks<Delegation>(actReads(deps, env), (d) => hashDelegation(d, chainId, dm));
   return {
     enforcers: enforcersFromEnv(env as Record<string, string | undefined>),
     vaultServer: vaultServerId(env),
-    delegationDigest: (d) => hashDelegation(d, chainId, dm),
-    isRevoked: async (d) => (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, chainId, dm)] })) as boolean,
-    verifySignature: async ({ signer, digest, signature }) => !!validator && (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] })) === true,
+    delegationDigest: checks.delegationDigest,
+    isRevoked: checks.isRevoked,
+    verifySignature: checks.verifySignature,
   };
 }
 
@@ -5075,7 +5096,7 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const plan = /^0x[0-9a-f]{40}$/.test(owner) ? libraryGrantPlan(owner, args) : { refused: 'no owner' };
       if (!('refused' in plan)) {
         requirement.validAfter ??= Math.floor(Date.now() / 1000) - 60;
-        const g = libraryGrantFor(libraryGrantChecks(env, { readContract: async () => null }), owner, plan, { intentDigest: requirement.intentDigest, validAfter: requirement.validAfter }, r.required.stepRef);
+        const g = libraryGrantFor(libraryGrantChecks(env, { authorityReads: failClosedActReads('grant-shape-only') }), owner, plan, { intentDigest: requirement.intentDigest, validAfter: requirement.validAfter }, r.required.stepRef);
         alsoApprove.push({ purpose: `your read grant ${owner.slice(0, 10)}… → ${plan.delegate.slice(0, 10)}… (it may read ${'id' in plan.scope ? `the document ${plan.scope.id}` : `everything under ${plan.scope.folder}/`} until ${new Date(g.validUntil * 1000).toISOString().slice(0, 10)})`, digest: g.digest });
       }
     }
@@ -5880,6 +5901,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   // (its port is synchronous), keyed by the step, so the answer it reads is the one computed for THIS step.
   const principals = new Map<string, Address | null>();
   const principalKey = (req: StepAuthorityRequest): string => `${req.step.runRef}:${req.step.stepRef}`;
+  const mandateActChecks = mandateActChecksFor(deps, env);
   const chainVerifier = delegationMandateVerifier({
     actor: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
     principalFor: (req) => principals.get(principalKey(req)) ?? null,
@@ -5901,23 +5923,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     // Spec 383 — every wire this turn presented, so a child is verified with its parents or refused.
     presentedAll: () => (input.presented == null ? [] : Array.isArray(input.presented) ? input.presented : [input.presented]).map((w) => w as unknown as Delegation),
     checks: {
-      delegationDigest: (d) => hashDelegation(d, chainId, dm),
-      isRevoked: async (d) => {
-        const h = hashDelegation(d, chainId, dm);
-        if (chainProofRemembered(`live:${h}`)) return false;
-        const revoked = (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [h] })) as boolean;
-        if (revoked === false) rememberChainProof(`live:${h}`);
-        return revoked;
-      },
-      verifySignature: async ({ signer, digest, signature }) => {
-        if (!validator) return false;
-        const k = `sig:${String(signer).toLowerCase()}:${digest}:${signature}`;
-        if (chainProofRemembered(k)) return true;
-        // an approval made a moment ago may not have reached the node this read lands on (chain-settle.ts)
-        const ok = await verifyAllowingSettle(async () => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, signature] })) === true, signature);
-        if (ok) rememberChainProof(k);
-        return ok;
-      },
+      ...mandateActChecks,
     },
     now,
   });

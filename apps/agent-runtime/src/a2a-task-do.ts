@@ -38,8 +38,8 @@ import { createDurableObjectTaskStore } from '@agenticprimitives/a2a/cloudflare'
 // Content fabric over A2A→MCP (ADR-0055): the content intents ride the existing vault seam.
 import { A2A_CONTENT_INTENTS, parseVaultResourceId, toVaultRecordResource } from '@agenticprimitives/content-storage';
 import { createDurableObjectBudgetStore } from '@agenticprimitives/rate-control-cloudflare';
-import { createChainAuthorityReader } from '@agenticprimitives/chain-state';
-import { createViemChainProvider } from '@agenticprimitives/chain-state-viem';
+import type { ChainAuthorityReader, ActAuthorityReads } from '@agenticprimitives/chain-state';
+import { estateAuthority, actReadsOf, observedDelegationChecks, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 // ADR-0044 — the Ring-0 agentic loop. The `orchestrate` skill runs the SHARED orchestration core (tools +
 // planner selection live in ./orchestration, reused by the /a2a/intent relayer); the LLM binding stays
 // behind the Planner port (the chain-state-viem pattern), selected by env at request time.
@@ -615,23 +615,10 @@ function normalizeDelegation(d: Record<string, unknown>): Delegation {
 // provider validates signatures via the UniversalSignatureValidator (ECDSA/1271/6492) + reports `deployed`;
 // circuit-breaker + bounded-freshness/divergence evidence wrap it. Memoized per isolate; falls back to the
 // inline single-client reads when no RPC/USV. SINGLE provider (demo) — add more for divergence detection.
-let _a2aChainReader: ReturnType<typeof createChainAuthorityReader> | undefined;
-let _a2aChainReaderTried = false;
-function a2aChainReader(env: Env): ReturnType<typeof createChainAuthorityReader> | undefined {
-  if (_a2aChainReaderTried) return _a2aChainReader;
-  _a2aChainReaderTried = true;
-  const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
-  if (!env.RPC_URL || !usv) return undefined;
-  _a2aChainReader = createChainAuthorityReader({
-    chainId: chainIdOf(env),
-    providers: [createViemChainProvider({
-      source: 'base-sepolia-rpc',
-      delegationManager: env.DELEGATION_MANAGER as Address,
-      universalSignatureValidator: usv as Address,
-      rpcUrl: env.RPC_URL,
-    })],
-  });
-  return _a2aChainReader;
+// aims-w2 H2 — the estate's ONE reader (`@ap-home/shared/authority-observations`): its provider id is the estate's
+// (`<estate>-rpc`; it was a hard-coded 'base-sepolia-rpc' on every chain), memoized per isolate per deployment.
+function a2aChainReader(env: Env): ChainAuthorityReader | undefined {
+  return estateAuthority({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(env)) })?.reader;
 }
 
 /**
@@ -652,6 +639,8 @@ export interface A2aTaskDeps {
   verifySignature?(signer: Address, digest: Hex, signature: Hex): Promise<boolean>;
   /** Delegation revocation by hash. Default: the chain reader, else a DelegationManager read. */
   isRevoked?(delegationHash: Hex): Promise<boolean>;
+  /** aims-w2 H2 — the act reads the OBSERVED checks use (a granted Library read). Default: the estate's. */
+  authorityReads?: ActAuthorityReads;
 }
 
 export class A2aTaskDO extends HarnessRunDO<Env> {
@@ -861,14 +850,16 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         makeLibraryGrantedReadSkill(agentSA, () => {
           const read = harnessDeps(env, buildAuditSink(env)).readSubjectRecord;
           if (!read) throw new Error('the private tier is not configured — no Library to read');
+          // aims-w2 H2 — the grant is re-decided on the ACT reads, each with its observation (spec 450 §15).
+          const observed = observedDelegationChecks<Delegation>(this.deps?.authorityReads ?? actReadsOf({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainId) }), (d) => hashDelegation(d, chainId, dm));
           return {
             readSubjectRecord: read,
             grantChecks: {
               enforcers: enforcersFromEnv(env as unknown as Record<string, string | undefined>),
               vaultServer: vaultServerId(env as unknown as { VAULT_SERVER_ID?: string }),
-              delegationDigest: (d) => hashDelegation(d, chainId, dm),
-              isRevoked: isRevokedFn,
-              verifySignature: ({ signer, digest, signature }) => verifySig(signer, digest, signature),
+              delegationDigest: observed.delegationDigest,
+              isRevoked: observed.isRevoked,
+              verifySignature: observed.verifySignature,
             },
           };
         }),

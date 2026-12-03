@@ -13,6 +13,7 @@ import { delegationMandateVerifier } from '@agenticprimitives/harness';
 import { planDigest } from '@agenticprimitives/orchestration';
 import { askReplyFor, harnessEnforcers } from '../src/harness-run.js';
 import { wranglerVars } from '../../../scripts/estate-shape.mts';
+import { observedChecksFrom } from './helpers/observed-chain.js';
 
 const { mintMandate } = await import('../../home/src/home/ask');
 
@@ -38,11 +39,11 @@ function verifier() {
     principalFor: () => ORG,
     enforcers: harnessEnforcers(env as never),
     uses: createMemoryMandateUseLedger(),
-    checks: {
+    checks: observedChecksFrom<Delegation>({
       delegationDigest: (d) => hashDelegation(d, chainId, dm),
-      isRevoked: async () => false,
+      isRevoked: () => false,
       verifySignature: async ({ signer, digest, signature }) => signer.toLowerCase() === ORG && (await recoverAddress({ hash: digest as Hex, signature: signature as Hex })).toLowerCase() === KEY.address.toLowerCase(),
-    },
+    }, { CHAIN_ID: String(chainId), DELEGATION_MANAGER: dm }),
   });
 }
 const request = (wire: unknown, digest: string) => ({

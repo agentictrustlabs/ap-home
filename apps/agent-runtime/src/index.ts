@@ -176,6 +176,7 @@ import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
 import type { AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { chainStewardshipCheck, deriveStanding, governingSubjectOf, governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
 import { NO_HARNESS_AGENT, oversightCheckInputs, oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
+import { actReadsOf, estateAuthority, isConfirmedEvidence, observedDelegationChecks, observedWireChecks, readClassReads, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 import { clubTurn, CLUB_RECORDS } from './card-room-club.js';
 import { charteredAgentsReader, charteredOwnerReader } from './chartered-agents.js';
 import { relationshipRows } from '@agenticprimitives/context';
@@ -2478,8 +2479,8 @@ async function cardRoomAsk(env: Env, deps: ReturnType<typeof harnessDeps>, input
         grant, delegator, delegate, family, enforcers: enforcersFromEnv(env as unknown as Record<string, string | undefined>),
         checks: {
           digest: (d) => hashDelegation(d, chainId, dm),
-          erc1271: async (signer, digest, sig) => (await deps.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [signer, digest, sig] }).catch(() => false)) === true,
-          isRevoked: async (digest) => (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI_FOR_STANDING, functionName: 'isRevoked', args: [digest] })) === true,
+          // aims-w2 H2 — a consultation's grant is judged on the ACT reads, each answer with its observation.
+          ...observedWireChecks(actReadsOf(env as unknown as AuthorityEnv)),
         },
       });
     },
@@ -3928,13 +3929,15 @@ app.post('/harness/assess', async (c) => {
     try { signer = (await recoverAddress({ hash: hashMessage({ raw: bytes32 }), signature: signature as Hex })).toLowerCase() as Address; }
     catch { return { ok: false }; }
     const d2 = delegationOfWire(body.wire as never);
+    const observedAssess = observedDelegationChecks<Delegation>(actReadsOf(c.env as unknown as AuthorityEnv), (dd) => hashDelegation(dd, Number(c.env.CHAIN_ID ?? 0), c.env.DELEGATION_MANAGER as Address));
     const r = await authorizeMethodDelegation({
       delegation: d2, delegate: signer, target: evaluator as Address, selector: skillSelector('assessment.issue'),
       enforcers: enforcersFromEnv(c.env as unknown as Record<string, string | undefined>),
       checks: {
         delegationDigest: (dd) => hashDelegation(dd, Number(c.env.CHAIN_ID ?? 0), c.env.DELEGATION_MANAGER as Address),
-        isRevoked: async (dd) => (await depsAs.readContract({ address: c.env.DELEGATION_MANAGER as Address, abi: [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'h', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const, functionName: 'isRevoked', args: [hashDelegation(dd, Number(c.env.CHAIN_ID ?? 0), c.env.DELEGATION_MANAGER as Address)] }).catch(() => true)) === true,
-        verifySignature: async ({ signer: s2, digest: dg, signature: sg }) => (await depsAs.readContract({ address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [s2, dg, sg] }).catch(() => false)) === true,
+        // aims-w2 H2 — the evaluator's wire, judged on the ACT reads with their observations (spec 450 §15).
+        isRevoked: observedAssess.isRevoked,
+        verifySignature: observedAssess.verifySignature,
       },
       now: Math.floor(Date.now() / 1000),
     });
@@ -7047,6 +7050,8 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
   const deps: HarnessDeps = {
     publicReadFetch: reachFetchFor(env, opts.executionCtx, { inWorker: true }),
     readContract: (a) => pub.readContract(a as never) as Promise<unknown>,
+    // aims-w2 H2 — the estate's act reads (chain-state observation cache, `act`: fresh, observed).
+    authorityReads: actReadsOf(env as unknown as AuthorityEnv),
     audit,
     teamGenesis: teamGenesisDeps(env, audit),
     // Spec 427 — an organization's own object, asked and written IN-WORKER (the in-Worker marker; never a session RPC):
@@ -10612,8 +10617,8 @@ app.post('/mcp/youversion/:type', async (c) => {
   if (!passageId) return c.json({ ok: false, error: 'passage_required', detail: 'YouVersion highlights are per chapter; pass passageId (chapter USFM, e.g. JHN.3)' }, 400);
   // 1. Verify the person→app delegation (delegate == requester, ERC-1271 against the delegator person SA).
   // R712-H1 — YouVersion highlights are special-category religious-activity data (spec 265); never front
-  // them with the 60s positive-verdict cache (same posture as get_pii/get_org_sensitive, NEW-H4), so an
-  // on-chain revocation is honored on the next read, not up to VERDICT_TTL_MS later per warm isolate.
+  // them as a private read (same posture as get_pii/get_org_sensitive, NEW-H4): `cacheable: false` is the
+  // REGULATED-READ class (policy 0), so an on-chain revocation is honored on the next read.
   const v = await verifyDelegation(c.env, body.delegation, body.requester, { cacheable: false });
   if (!v.ok) return c.json({ ok: false, error: `delegation_invalid: ${v.reason}` }, 403);
   const person = body.delegation.delegator;
@@ -10825,33 +10830,11 @@ const IS_REVOKED_ABI = [
 /** spec 253 — the approved-hash sentinel wire signature (validated via the SA's ERC-1271 0x03 branch). */
 const APPROVED_HASH_SENTINEL = '0x03';
 
-// spec 316 §3a — the ARGS-INDEPENDENT authority verdict (this digest is not-revoked + its signature
-// ERC-1271-verifies) is cacheable; the per-call caveat pass is NOT and stays downstream. Without this,
-// every vault body read re-runs 2 eth_calls, and an inbox poll resolving N bodies every 5s per user
-// multiplies straight into RPC 429s (2026-07-09 Alchemy throttle). POSITIVE verdicts only (a transient
-// RPC error must never stick; failures always re-check). Isolate-local by design.
-//
-// HONEST TRADEOFF (FAB-A2A-1): the routes this fronts (/mcp/vault/*, /mcp/person/pii, /mcp/youversion/*)
-// are PURE off-chain reads — there is NO on-chain redeem to catch a revoked delegation, so a revoked
-// delegate keeps reading for up to VERDICT_TTL_MS per warm isolate. This is an accepted TESTNET posture;
-// the durable fix is spec 316 open-decision (b) (pin one freshness policy in chain-state) + retiring this
-// inline verifyDelegation for the fabric AuthorityVerdictCache (spec 316 §9-W2). Tracked: findings.yaml
-// FAB-A2A-1. The key BINDS THE SIGNATURE (FAB-A2A-2): hashDelegation excludes `signature` from the digest,
-// so a bogus signature over identical fields must NOT ride a cached verdict — key = `digest:signature`.
-const VERDICT_TTL_MS = 60_000;
-const delegationVerdictCache = new Map<string, number>(); // `digest:signature` → expiry epoch-ms
-const verdictKey = (digest: string, signature: string): string => `${digest}:${signature.toLowerCase()}`;
-function verdictCached(digest: string, signature: string): boolean {
-  const k = verdictKey(digest, signature);
-  const exp = delegationVerdictCache.get(k);
-  if (exp === undefined) return false;
-  if (Date.now() >= exp) { delegationVerdictCache.delete(k); return false; }
-  return true;
-}
-function cacheVerdict(digest: string, signature: string): void {
-  if (delegationVerdictCache.size > 500) delegationVerdictCache.clear(); // bound the isolate's memory
-  delegationVerdictCache.set(verdictKey(digest, signature), Date.now() + VERDICT_TTL_MS);
-}
+// aims-w2 H2 — the 60 s positive-verdict cache (VERDICT_TTL_MS, FAB-A2A-1) that stood here is gone: a revoked
+// delegate kept reading for up to a minute per warm isolate. The reads now go through the estate's chain-state
+// observation cache: a body poll is a PRIVATE READ (revocation ≤ 12 s, a signature verdict keyed by the account's
+// custody epoch), a pii.* / regulated.* read is a REGULATED READ (policy 0: always fresh). The bound is chain-state's
+// freshness policy, the same everywhere, and every answer names the block that gave it.
 
 interface IncomingCaveat {
   enforcer: Address;
@@ -10871,11 +10854,9 @@ async function verifyDelegation(
   env: Env,
   delegation: IncomingDelegation,
   expectedDelegate: Address,
-  // NEW-H4 (FAB-A2A-1): the 60s positive-verdict cache is a deliberate RPC-429 mitigation for the
-  // HIGH-FREQUENCY, non-sensitive path (inbox/channel body polls, classification 'internal'). It must
-  // NEVER front a PII/regulated read — there a revoked delegate would keep decrypting for up to
-  // VERDICT_TTL_MS/isolate. Callers pass `cacheable: false` for pii.*/regulated.* tools so the verdict
-  // is neither read nor written for them; every such read re-runs the on-chain revocation check.
+  // NEW-H4 (FAB-A2A-1), aims-w2 H2: `cacheable` picks chain-state's READ CLASS — the high-frequency, non-sensitive
+  // path (inbox/channel body polls) is a private read; pii.* / regulated.* callers pass `cacheable: false`, the
+  // regulated-read class (policy 0), so every such read re-runs the on-chain revocation and signature reads.
   opts: { cacheable?: boolean } = {},
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const cacheable = opts.cacheable !== false;
@@ -10930,33 +10911,26 @@ async function verifyDelegation(
     chainIdOf(env),
     env.DELEGATION_MANAGER as Address,
   );
-  // spec 316 §3a — a fresh POSITIVE verdict for this exact digest skips the two eth_calls below
-  // (the time-window checks above already re-ran; the caveat pass runs downstream regardless).
-  if (cacheable && verdictCached(digest, delegation.signature)) return { ok: true };
+  const authority = estateAuthority({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(env)) });
+  if (!authority) return { ok: false, reason: 'this deployment names no chain authority reader (CHAIN_ID / RPC_URL / DELEGATION_MANAGER / UNIVERSAL_SIGNATURE_VALIDATOR)' };
+  const reads = readClassReads(authority.cache, cacheable ? 'private-read' : 'regulated-read');
   // spec 253 (auditor P0 #2) — fail closed on revocation BEFORE trusting the signature. For an
   // approved-hash (0x03 sentinel) delegation the approved hash never expires, so owner revocation
   // is the only kill switch; it must be honored here off-chain, not only at on-chain redeem. We
   // check it for ALL delegations (the same gap existed for signature-bearing ones). On any error
   // we reject (ADR-0013: one mechanism, fail closed — never proceed on unknown revocation state).
   try {
-    const revoked = (await pub.readContract({
-      address: env.DELEGATION_MANAGER as Address,
-      abi: IS_REVOKED_ABI,
-      functionName: 'isRevoked',
-      args: [digest],
-    })) as boolean;
-    if (revoked) return { ok: false, reason: 'delegation revoked by owner' };
+    const r = await reads.isDelegationRevoked(delegation.delegator, digest);
+    if (!isConfirmedEvidence(r.observation)) return { ok: false, reason: `revocation check failed: the chain read did not confirm (${r.observation.source})` };
+    if (r.revoked) return { ok: false, reason: 'delegation revoked by owner' };
   } catch (e) {
     return { ok: false, reason: `revocation check failed: ${e instanceof Error ? e.message : String(e)}` };
   }
   try {
-    const magic = (await pub.readContract({
-      address: delegation.delegator,
-      abi: ERC1271_ABI,
-      functionName: 'isValidSignature',
-      args: [digest, delegation.signature],
-    })) as Hex;
-    if (magic.toLowerCase() !== ERC1271_MAGIC) {
+    const sig = await reads.verifySignature({ signer: delegation.delegator, digest, signature: delegation.signature });
+    if (!(sig.valid && isConfirmedEvidence(sig.observation))) {
+      // Diagnostics only (never a decision): what the account's own ERC-1271 answers.
+      const magic = (await pub.readContract({ address: delegation.delegator, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [digest, delegation.signature] }).catch(() => '0x') as Hex);
       // spec 253 — approved-hash (0x03 sentinel) delegation: a mismatch means the SA did NOT
       // have this digest approved (never approved, wrong digest, or the approval is absent). The
       // WebAuthn diagnostics below don't apply; return a clear, specific reason. (Revocation was
@@ -11063,7 +11037,6 @@ async function verifyDelegation(
       }
       return { ok: false, reason: `ERC-1271 returned ${magic} (expected ${ERC1271_MAGIC})` };
     }
-    if (cacheable) cacheVerdict(digest, delegation.signature); // spec 316 §3a — not-revoked + signature-valid, TTL-bounded (never for pii.*/regulated.*, NEW-H4)
     return { ok: true };
   } catch (e) {
     console.error('[verifyDelegation] ERC-1271 call threw:', delegation.delegator, String(e));

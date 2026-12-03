@@ -21,6 +21,7 @@ import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWi
 import { grantedLibraryRead, libraryEntryScope, libraryInvoker, LIBRARY_GRANTED_FETCH, LIBRARY_GRANTED_READ, type LibraryEntry, type LibraryToolDeps } from '../src/library-tools.js';
 import { grantedReadSender } from '../src/library-granted-fetch.js';
 import type { Env, IncomingDelegation } from '../src/index.js';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
 
 const PUBLISHER_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
 const WORKSPACE_PK = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a' as const;
@@ -106,6 +107,7 @@ function workspaceObject(o: { isService?: boolean; seed?: Record<string, unknown
     {
       erc1271: (account, digest, signature) => ecdsa(account, digest, signature),
       isRevoked: async (d) => revoked.has(d.toLowerCase()),
+      authorityReads: observedActReads({ isValidSig: (account, digest, signature) => ecdsa(account, digest, signature), isRevoked: (h) => revoked.has(h.toLowerCase()) }),
       sessionKeyAddress: async () => SESSION_KEY,
       isService: async () => o.isService ?? true,
       // the person's passkey custodies the .svc she chartered (what entitles her to read and clear its wires)
@@ -249,8 +251,8 @@ const publisherDeps: LibraryToolDeps = {
     return type === 'content.artifact.art-restricted' ? { id: 'art-restricted', bytesB64: enc('In the beginning') } : null;
   },
   grantChecks: {
-    enforcers: E, vaultServer: VAULT, delegationDigest: (d) => hashDelegation(d, CHAIN, DM), isRevoked: async () => false,
-    verifySignature: ({ signer, digest, signature }) => ecdsa(signer, digest, signature),
+    enforcers: E, vaultServer: VAULT,
+    ...observedChecksFrom<Delegation>({ delegationDigest: (d) => hashDelegation(d, CHAIN, DM), isRevoked: () => false, verifySignature: ({ signer, digest, signature }) => ecdsa(signer, digest, signature) }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }),
   },
 };
 async function grantToWorkspace() {

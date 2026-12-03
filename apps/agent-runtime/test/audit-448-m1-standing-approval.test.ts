@@ -11,6 +11,7 @@ import { runIntent, createRuleBasedPlanner, type ToolSpec, type MandateVerifier 
 import { riskLadderPolicy } from '@agenticprimitives/harness';
 import { buildStandingWire, signedStandingWire, hashDelegation } from '@agenticprimitives/delegation';
 import { STANDING_APPROVAL_TYPE, standingApprovalDigest, type StandingApprovalV1 } from '@ap-home/shared/standing-approval';
+import { observedFromReadContract } from './helpers/observed-chain.js';
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
 const { harnessApprovals } = await import('../src/harness-run.js');
 
@@ -35,11 +36,13 @@ const signed = (over: Partial<StandingApprovalV1> = {}) => { const b = body(over
 
 // A stand-in signature verifies only for the digest it was made for (the digest itself); who signed is what the record names.
 function deps(revoked = false) {
-  return { readContract: async (c: { functionName: string; args: unknown[] }) => {
+  const readContract = async (c: { functionName: string; args: readonly unknown[] }) => {
     if (c.functionName === 'isRevoked') return revoked;
     if (c.functionName === 'isValidSig') { const [, digest, sig] = c.args as [string, string, string]; return String(sig).toLowerCase() === String(digest).toLowerCase(); }
     return false;
-  } } as never;
+  };
+  // aims-w2 H2 — the mandate checks read through the REAL observation cache over this same chain.
+  return { readContract, authorityReads: observedFromReadContract(readContract as never, env as never) } as never;
 }
 const stewardOfTreasury = async (role: string, approver: string, party: string) => role === 'steward' && party.toLowerCase() === TREASURY && approver.toLowerCase() === PERSON;
 const tools: ToolSpec[] = [{ id: 'treasury.payment.execute', description: 'pay', capability: { id: 'treasury.payment.execute', action: 'execute', resourceArg: 'asset', authorityArg: 'payer', redeemsOnChain: true }, risk: 'high', inputSchema: { type: 'object', properties: { payer: {}, payee: {}, asset: {}, usdc: {} } } }];

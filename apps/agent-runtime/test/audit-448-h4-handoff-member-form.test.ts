@@ -9,6 +9,7 @@ import { runIntent, createRuleBasedPlanner, planDigest, planMembershipOf, type T
 import { createMemoryMandateUseLedger, deriveMandate, intentDigest, buildDigestBindingCaveat, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY,
   CAPABILITY_RAR_TYPE, type Delegation, type EnforcerAddresses, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { delegationMandateVerifier } from '@agenticprimitives/harness';
+import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
 
 const SPECIALISTS = [{ capability: 'poker.advise', executor: 'coach.svc' }];
 vi.mock('../src/playbook-aliases.js', async (orig) => ({ ...(await orig<object>()), loadPlaybook: async () => ({ specialists: SPECIALISTS }) }));
@@ -48,7 +49,7 @@ const E: EnforcerAddresses = {
   allowedTargets: '0x0000000000000000000000000000000000000022', allowedMethods: '0x0000000000000000000000000000000000000033',
   payment: '0x0000000000000000000000000000000000000044', digestBinding: '0x00000000000000000000000000000000000000d1',
 };
-const checks = { isRevoked: async () => false, verifySignature: async () => true, delegationDigest: (d: Delegation) => hashDelegation(d, CHAIN, DM) };
+const checks = observedChecksFrom<Delegation>({ isRevoked: () => false, verifySignature: () => true, delegationDigest: (d: Delegation) => hashDelegation(d, CHAIN, DM) }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM });
 const tools: ToolSpec[] = [{ id: 'org.addMember', description: 'add', capability: { id: 'organization.membership.add', action: 'add', resourceArg: 'org' }, risk: 'medium', inputSchema: { type: 'object', properties: { org: {}, member: {} } } }];
 const addTwo = { goal: 'add sarah and bob to the org', context: { org: ORG } };
 const parentPlan: PlanStep[] = [{ id: 's0', toolId: 'org.addMember', args: { org: ORG, member: 'sarah' } }, { id: 's1', toolId: 'org.addMember', args: { org: ORG, member: 'bob' } }];

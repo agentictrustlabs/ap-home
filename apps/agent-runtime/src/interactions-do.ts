@@ -30,6 +30,8 @@ import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
 import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
+import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
+import { observedWireChecks, privateReadsOf, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 import { buildMountedGatewayDeps } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
 import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
@@ -562,6 +564,9 @@ export interface InteractionsDeps {
   erc1271?(account: Address, digest: Hex, signature: Hex): Promise<boolean>;
   /** DelegationManager.isRevoked for a wire verified by `verifyWire`. Default: a chain read via `env.RPC_URL`. */
   isRevoked?(digest: Hex): Promise<boolean>;
+  /** aims-w2 H2 — the reads `verifyWire` judges a standing wire on (signature + revocation, each with its
+   *  observation). Default: the estate's private-read class. Tests pass the REAL cache over a stand-in chain. */
+  authorityReads?: ActAuthorityReads;
   /** One demo-mcp vault tool call. Default: bound-mint transport over `env.MCP_URL`. */
   vaultTool?(
     grant: IncomingDelegation,
@@ -652,18 +657,13 @@ export class InteractionsDO {
   /** Leases a Worker holds across its own read→write of one record (`internal.coordination.lease`). */
   private leases = new Map<string, { holder: string; until: number }>();
 
-  // VERIFY MEMO (perf, 2026-10-02). verifyWire does TWO on-chain RPC round-trips per read (an ERC-1271
-  // isValidSignature and an isRevoked) and runs on EVERY authorized read — a single Home page load fans
-  // out to many inbox/relationships/vault reads against the SAME standing wire, so the same two chain
-  // reads ran dozens of times (the 7-25s reads). This memoizes a wire that was PROVEN VALID, keyed by
-  // (expectedDelegator, expectedDelegate, signature), for a short TTL. It is NOT a fallback (ADR-0013):
-  // the one mechanism — verifyDelegationWire — still decides; this only skips re-running it when it just
-  // said yes. Only TRUE results are cached, so a failing verify is never locked in, and the TTL bounds
-  // how long a revocation or a removed credential can go unnoticed. The DO instance is per-owner and
-  // lives across requests, so the memo is warm for the burst that caused the problem.
-  private static readonly VERIFY_MEMO_TTL_MS = 20_000;
-  private static readonly VERIFY_MEMO_MAX = 256;
-  private verifyMemo = new Map<string, number>(); // key → expiry epoch ms (only proven-valid wires)
+  // aims-w2 H2 — the 20 s VERIFY MEMO that stood here (a wire proven valid was not re-read for 20 s, so a revoked
+  // wire kept reading) is gone. A standing wire behind an authorized READ is judged on chain-state's private-read
+  // class: the bound is the freshness policy's (revocation 12 s, a signature verdict keyed by the custody epoch),
+  // and every answer names the block that gave it. The burst that motivated the memo is served by that cache.
+  private authorityReads(): ActAuthorityReads {
+    return this.deps?.authorityReads ?? privateReadsOf({ ...(this.env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(this.env)) });
+  }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.mutating.then(fn, fn);
@@ -1850,46 +1850,16 @@ export class InteractionsDO {
    * "allowedMethods must be ABSENT" or "these terms must name the governance registries".
    */
   private async verifyWire(wire: IncomingDelegation, expectedDelegator: string, sessionSa: Address): Promise<boolean> {
-    // Memo hit: this exact wire was proven valid within the TTL — skip the two chain reads. The signature
-    // identifies the wire; delegator+delegate pin the expectation the proof was made against.
-    const memoKey = `${expectedDelegator.toLowerCase()}:${sessionSa.toLowerCase()}:${wire.signature ?? ''}`;
-    const now = Date.now();
-    const exp = this.verifyMemo.get(memoKey);
-    if (exp !== undefined) {
-      if (exp > now) return true;
-      this.verifyMemo.delete(memoKey);
-    }
-    const ok = await verifyDelegationWire({
+    return verifyDelegationWire({
       wire: wire as unknown as DelegationWireLike,
       expectedDelegator,
       expectedDelegate: sessionSa,
       enforcers: enforcersFromEnv(this.env as unknown as Record<string, string | undefined>),
       checks: {
         digest: (d) => hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address),
-        erc1271: (signer, digest, sig) => this.erc1271(signer, digest, sig),
-        isRevoked: async (digest) => this.deps?.isRevoked ? this.deps.isRevoked(digest as Hex) :
-          (await this.pub().readContract({
-            address: this.env.DELEGATION_MANAGER as Address,
-            abi: IS_REVOKED_ABI,
-            functionName: 'isRevoked',
-            args: [digest],
-          })) as boolean,
+        ...observedWireChecks(this.authorityReads()),
       },
     });
-    if (ok) {
-      // Only cache a proven-valid wire. Prune expired entries (and a few of the oldest if we are at the
-      // cap) so the memo stays bounded on a busy object.
-      if (this.verifyMemo.size >= InteractionsDO.VERIFY_MEMO_MAX) {
-        for (const [k, e] of this.verifyMemo) if (e <= now) this.verifyMemo.delete(k);
-        while (this.verifyMemo.size >= InteractionsDO.VERIFY_MEMO_MAX) {
-          const oldest = this.verifyMemo.keys().next().value;
-          if (oldest === undefined) break;
-          this.verifyMemo.delete(oldest);
-        }
-      }
-      this.verifyMemo.set(memoKey, now + InteractionsDO.VERIFY_MEMO_TTL_MS);
-    }
-    return ok;
   }
 
   /** Spec 445 (audit RUNC-1 / STEWARD-SHAPE-CONFUSION-1) — ONE definition of stewardship in this repository:

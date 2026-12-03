@@ -20,12 +20,17 @@
     "./classified-signature": {
       "types": "./src/classified-signature.ts",
       "import": "./src/classified-signature.ts"
+    },
+    "./authority-observations": {
+      "types": "./src/authority-observations.ts",
+      "import": "./src/authority-observations.ts"
     }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@agenticprimitives/chain-state": "0.0.0-alpha.5",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7",
     "@agenticprimitives/context": "0.0.0-alpha.32",
     "@agenticprimitives/fabric": "0.0.0-alpha.43",
