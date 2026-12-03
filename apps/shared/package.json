@@ -13,10 +13,6 @@
       "types": "./src/oversight-check.ts",
       "import": "./src/oversight-check.ts"
     },
-    "./standing-approval": {
-      "types": "./src/standing-approval.ts",
-      "import": "./src/standing-approval.ts"
-    },
     "./classified-signature": {
       "types": "./src/classified-signature.ts",
       "import": "./src/classified-signature.ts"

@@ -10,10 +10,11 @@ import { describe, it, expect } from 'vitest';
 import { runIntent, createRuleBasedPlanner, type ToolSpec, type MandateVerifier } from '@agenticprimitives/orchestration';
 import { riskLadderPolicy } from '@agenticprimitives/harness';
 import { buildStandingWire, signedStandingWire, hashDelegation } from '@agenticprimitives/delegation';
-import { STANDING_APPROVAL_TYPE, standingApprovalDigest, type StandingApprovalV1 } from '@ap-home/shared/standing-approval';
-import { observedFromReadContract } from './helpers/observed-chain.js';
+import { STANDING_APPROVAL_TYPE, standingApprovalDigest, type StandingApprovalV1 } from '@agenticprimitives/harness';
+import { createMemoryMandateUseLedger } from '@agenticprimitives/delegation';
+import { observedFromReadContract, principalFactsOver } from './helpers/observed-chain.js';
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
-const { harnessApprovals } = await import('../src/harness-run.js');
+const { harnessApprovals, runRefsFor } = await import('../src/harness-run.js');
 
 const PERSON = '0x00000000000000000000000000000000000000a1';
 const TREASURY = '0x00000000000000000000000000000000000000c1';
@@ -31,7 +32,7 @@ const wire = signedStandingWire(standing, `0x${'ab'.repeat(65)}`);
 const WIRE_REF = wire.ref.toLowerCase();
 const CHILD_REF = `0x${'2'.repeat(64)}`;
 const keyring = [{ ref: CHILD_REF, wire: { delegator: ACT_KEY, delegate: HARNESS, authority: wire.ref, caveats: [] } }, { ref: wire.ref, wire: wire.wire }] as never;
-const body = (over: Partial<StandingApprovalV1> = {}) => ({ type: STANDING_APPROVAL_TYPE, wireRef: WIRE_REF, capability: 'treasury.payment.execute', payee: PAYEE, asset: ASSET, maxAmount: '5000000', validUntil: Number(standing.requirement.validUntil), approver: PERSON, ...over }) as StandingApprovalV1;
+const body = (over: Partial<StandingApprovalV1> = {}) => ({ type: STANDING_APPROVAL_TYPE, chainId: CHAIN, wireRef: WIRE_REF, capability: 'treasury.payment.execute', payee: PAYEE, asset: ASSET, maxAmount: '5000000', validUntil: Number(standing.requirement.validUntil), approver: PERSON, ...over }) as StandingApprovalV1;
 const signed = (over: Partial<StandingApprovalV1> = {}) => { const b = body(over); return { ...b, signature: standingApprovalDigest(b) } as StandingApprovalV1; };
 
 // A stand-in signature verifies only for the digest it was made for (the digest itself); who signed is what the record names.
@@ -48,7 +49,9 @@ const stewardOfTreasury = async (role: string, approver: string, party: string) 
 const tools: ToolSpec[] = [{ id: 'treasury.payment.execute', description: 'pay', capability: { id: 'treasury.payment.execute', action: 'execute', resourceArg: 'asset', authorityArg: 'payer', redeemsOnChain: true }, risk: 'high', inputSchema: { type: 'object', properties: { payer: {}, payee: {}, asset: {}, usdc: {} } } }];
 const plan = [{ id: 's0', toolId: 'treasury.payment.execute', args: { payer: TREASURY, payee: PAYEE, asset: ASSET, usdc: '5' } }];
 // The mandate verifier's verdict, as the harness verifier gives it for this chain: allowed, root = the treasury.
-const allowAsChain: MandateVerifier = { async verify() { return { decision: 'allow', obligations: [], evidence: { mandateRef: CHILD_REF, intentDigest: `0x${'1'.repeat(64)}`, evaluatedAt: 0, chain: { accountabilityRoot: TREASURY, actingAgent: HARNESS } } } as never; } };
+const allowAsChain: MandateVerifier = { async verify() { return { decision: 'allow', obligations: [], evidence: { mandateRef: CHILD_REF, intentDigest: `0x${'1'.repeat(64)}`, evaluatedAt: 0, chain: { accountabilityRoot: TREASURY, actingAgent: HARNESS, links: [{ ref: WIRE_REF, delegator: TREASURY, delegate: ACT_KEY }, { ref: CHILD_REF, delegator: ACT_KEY, delegate: HARNESS }] } } } as never; } };
+// aims-w2 H12 — the principal's SOURCED facts: the treasury is a treasury chartered under her; she is a Person.
+const facts = await principalFactsOver({ [TREASURY]: { type: 'treasury', charteredUnder: [{ owner: PERSON }], name: 'alice.treasury' }, [PERSON]: {} });
 
 async function pay(opts: { standingApprovals?: unknown[]; kept?: StandingApprovalV1 | null; supplied?: unknown[]; revoked?: boolean; now?: number } = {}) {
   const paid: string[] = []; const keptNow: StandingApprovalV1[] = [];
@@ -62,7 +65,7 @@ async function pay(opts: { standingApprovals?: unknown[]; kept?: StandingApprova
     planner: createRuleBasedPlanner([{ match: () => true, steps: plan }]), tools, runRef: 'r1',
     presented: { ref: CHILD_REF, wire: {} }, ...(opts.supplied ? { supplied: opts.supplied as never } : {}),
     invoke: async () => { paid.push('paid'); return { paid: true }; },
-    ports: { mandateVerifier: allowAsChain, policyEvaluator: riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } }), approvalPort: a.port, approvalVerifier: a.verifier },
+    ports: { mandateVerifier: allowAsChain, policyEvaluator: riskLadderPolicy({ discharge: { 'second-party-approval': { role: 'steward' } } }), approvalPort: a.port, approvalVerifier: a.verifier, principalFacts: facts, runRefs: runRefsFor(env, { mandateUses: createMemoryMandateUseLedger() }, PERSON, false) },
   });
   return { r, paid, keptNow };
 }
@@ -92,6 +95,19 @@ describe('act-as-me: her person\'s standing approval is the second voice (REVIEW
     expect(second.keptNow[0]!.wireRef).toBe(WIRE_REF);
     // …and from then on the kept record answers without a prompt
     expect((await pay({ kept: second.keptNow[0]! })).paid).toEqual(['paid']);
+  });
+  it('a record kept BEFORE H12 (keccak over JSON, no chain id) is not one: she is asked to sign again — parked, never denied, never a 500', async () => {
+    const { chainId: _c, ...old } = signed();
+    const { r, paid } = await pay({ kept: old as never });
+    expect(paid).toEqual([]);
+    expect(r.outcome).toBe('suspended');
+    expect((r.prompt as { digest: string }).digest).toBe(standingApprovalDigest(body()).toLowerCase());
+  });
+  it('NEGATIVE TWIN: a record signed for another chain discharges nothing', async () => {
+    const b = body({ chainId: 1 });
+    const { r, paid } = await pay({ standingApprovals: [{ ...b, signature: standingApprovalDigest(b) }] });
+    expect(paid).toEqual([]);
+    expect(r.outcome).not.toBe('completed');
   });
   it.each([
     ['another wire', { standingApprovals: [signed({ wireRef: `0x${'7'.repeat(64)}` })] }],

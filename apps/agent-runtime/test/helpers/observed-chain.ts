@@ -107,3 +107,35 @@ export function observedFromReadContract(
   if (!authority) throw new Error('observedFromReadContract: the env names no chain');
   return authority.cache.act;
 }
+
+/**
+ * aims-w2 H12 — the REAL principal-facts port (`principalFactsFor` → harness `chainPrincipalFacts`) over a stand-in chain
+ * that answers, per account: its `atl:agentType`, its code, its charter edges (subject → owner, in a status), its primary
+ * name and its custody. Default: a Person — a contract account, chartered under nobody, a `.me` name, one passkey.
+ */
+export interface AccountFacts { type?: string | null; code?: Hex; charteredUnder?: Array<{ owner: string; status?: number }>; name?: string | null; mode?: number; custodians?: number; passkeys?: number }
+export async function principalFactsOver(facts: Record<string, AccountFacts>) {
+  const { principalFactsFor } = await import('../../src/principal-facts.js');
+  const { RELATIONSHIP_TYPE } = await import('@agenticprimitives/agent-relationships');
+  const REL = '0x00000000000000000000000000000000000000e7' as Address;
+  const of = (a: string): AccountFacts => facts[a.toLowerCase()] ?? {};
+  const edgeId = (subject: string, i: number) => (`0x${subject.slice(2).padStart(62, '0')}${i.toString(16).padStart(2, '0')}`) as Hex;
+  return principalFactsFor({
+    relationships: REL,
+    getCode: async ({ address }) => of(address).code ?? CONTRACT_CODE,
+    derivedTypeOf: async (a) => (of(a).type === undefined ? 'person' : of(a).type!),
+    primaryNameOf: async (a) => (of(a).name === undefined ? 'someone.me' : of(a).name!),
+    readContract: async ({ functionName, args, address }) => {
+      if (functionName === 'getEdgesBySubject') return (of(String(args![0])).charteredUnder ?? []).map((_, i) => edgeId(String(args![0]), i));
+      if (functionName === 'getEdge') {
+        const id = String(args![0]);
+        const subject = Object.keys(facts).find((s) => (of(s).charteredUnder ?? []).some((_, i) => edgeId(s, i) === id))!;
+        const e = of(subject).charteredUnder![parseInt(id.slice(-2), 16)]!;
+        return { object_: e.owner, relationshipType: RELATIONSHIP_TYPE.CHARTERED_UNDER, status: e.status ?? 2 };
+      }
+      if (functionName === 'custodianCount') return BigInt(of(address).custodians ?? 1);
+      if (functionName === 'passkeyCount') return BigInt(of(address).passkeys ?? 1);
+      throw new Error(`stub chain: no answer for ${functionName}`);
+    },
+  })!;
+}

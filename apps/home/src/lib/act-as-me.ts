@@ -17,7 +17,8 @@ import { CHAIN_ID, CONTRACTS } from './chain';
 import { APPROVED_HASH_SENTINEL } from './delegation';
 import { formatUnits, parseUnits } from 'viem';
 import { COINS, type Coin } from './coins';
-import { STANDING_APPROVAL_TYPE, standingApprovalDigest, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@ap-home/shared/standing-approval';
+// aims-w2 H12 — the standing approval is the harness's EIP-712 record (chain-bound); the keccak-over-JSON form is retired.
+import { standingApprovalDigest, standingApprovalFor, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@agenticprimitives/harness';
 
 export const ACT_TEMPLATE = 'act-as-me' as const;
 export const ACT_VALIDITY_SECONDS = 60 * 60 * 24 * 30;
@@ -81,11 +82,8 @@ export function buildActAsMeSet(person: Address, actDelegate: Address, choices: 
     const k = delegator.toLowerCase();
     byDelegator.set(k, [...(byDelegator.get(k) ?? []), s.ref]);
     if (isPayment && delegator.toLowerCase() !== person.toLowerCase()) {
-      const body: StandingApprovalBodyV1 = {
-        type: STANDING_APPROVAL_TYPE, wireRef: s.ref.toLowerCase(), capability: c.capability,
-        payee: c.payment!.payee.toLowerCase(), asset: c.payment!.asset.toLowerCase(), maxAmount: c.payment!.maxAmount.toString(),
-        validUntil: Number(s.requirement.validUntil), approver: person.toLowerCase(),
-      };
+      // The wire's own act, payment bounds, chain and expiry — never wider (harness `standingApprovalFor`).
+      const body: StandingApprovalBodyV1 = standingApprovalFor(s, person);
       const digest = standingApprovalDigest(body);
       approvals.push({ wireRef: body.wireRef, body, digest });
       const pk = person.toLowerCase();

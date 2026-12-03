@@ -176,6 +176,7 @@ import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
 import type { AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { chainStewardshipCheck, deriveStanding, governingSubjectOf, governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
 import { NO_HARNESS_AGENT, oversightCheckInputs, oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
+import { principalFactsFor } from './principal-facts.js';
 import { actReadsOf, estateAuthority, isConfirmedEvidence, observedDelegationChecks, observedWireChecks, readClassReads, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 import { clubTurn, CLUB_RECORDS } from './card-room-club.js';
 import { charteredAgentsReader, charteredOwnerReader } from './chartered-agents.js';
@@ -192,7 +193,7 @@ import { sessionWirePrincipal, parseSessionAuthorization, STANDARD_SURFACE_SKILL
 const IS_REVOKED_ABI_FOR_STANDING = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 import { askVocabulary, commandFieldsFor, waitingOn, ACCESS_LIST_CAPABILITY, PROFILE_READ_CAPABILITY, HOUSEHOLD_READ_CAPABILITY, CAPABILITY_WORDS, type PlannerTraceV1 } from './harness-run.js';
 import { beatEntry, friendsPresence, livePresence, presencePort } from './presence.js';
-import { expectedDeliversOfGold, harnessEnforcers, standingAbsentKey } from './harness-run.js';
+import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey } from './harness-run.js';
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
 import { submitUntilRun, receiptOfRejectedOp } from './chain-settle.js';
@@ -5594,11 +5595,20 @@ app.post('/harness/ask', async (c) => {
       progressChain = progressChain.then(async () => { await runStoreFor(c.env as never).appendProgress(addressee, runRef, (askerSa).toLowerCase() as Address, full); }).catch(() => undefined);
       c.executionCtx.waitUntil(progressChain);
     };
+    // aims-w2 H12 (spec 448 R2-2) — A RUN REFERENCE STARTS ONE RUN. A new run begins its reference here, once, durably;
+    // a reference already begun is refused in words (409), never a 500 from inside the loop. A parked run's turn is
+    // the run that began it (`runRefsFor`).
+    const turnRunRefs = runRefsFor(c.env as never, askDeps, addressee, !!stored);
+    if (!stored) {
+      const begun = await turnRunRefs.begin(runRef).then((b) => ({ b }), (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+      if ('error' in begun) return c.json({ ok: false, error: `the run could not be begun: ${begun.error}` }, 503);
+      if (begun.b !== true) return c.json({ ok: false, error: 'this run reference was already used — a new ask takes a new reference', runRefReused: true }, 409);
+    }
     const runStartMs = Date.now();
     const { result, resolved, interactionFor, trace, tools: offeredTools, events: runEvents, presentedRefs, playbook: askedPlaybook, bill } = await runUnderMandateBilled(c.env as unknown as HarnessEnv, askDeps, {
       traceContext: traceContextOf(c.req.raw.headers), marks,
       ...(faithCollaboration ? {faithCollaborationRole: faithCollaboration.role} : {}),
-      intent, presented: turn.presented, person: who.sa as Address, session: body.session, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
+      intent, presented: turn.presented, person: who.sa as Address, session: body.session, runRefs: { begin: async () => true } /* begun above, by this turn */, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
       conversation: conversation && conversation.type === 'ap.context.conversation-memory.v1' ? conversation : null,
       ...(memory && memory.entries.length ? { memory } : {}),
       ...(inResponseTo ? { inResponseTo } : {}),
@@ -7041,6 +7051,22 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     readContract: (a) => pub.readContract(a as never) as Promise<unknown>,
     // aims-w2 H2 — the estate's act reads (chain-state observation cache, `act`: fresh, observed).
     authorityReads: actReadsOf(env as unknown as AuthorityEnv),
+    // aims-w2 H12 — the principal's sourced facts, read strictly (a failed read throws; the loop refuses her own voice).
+    ...(() => {
+      const naming = () => {
+        if (!env.PROFILE_RESOLVER || !env.AGENT_NAME_REGISTRY || !env.AGENT_NAME_UNIVERSAL_RESOLVER) throw new Error('naming is not configured (atl:agentType and names cannot be read)');
+        return new AgentNamingClient({ rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), registry: env.AGENT_NAME_REGISTRY as Address, universalResolver: env.AGENT_NAME_UNIVERSAL_RESOLVER as Address, profileResolver: env.PROFILE_RESOLVER as Address });
+      };
+      const facts = principalFactsFor({
+        readContract: (a) => pub.readContract(a as never),
+        getCode: (a) => pub.getCode(a),
+        derivedTypeOf: async (agent) => (await naming().readDerivedType(agent)).agentType ?? null,
+        primaryNameOf: (agent) => naming().reverseResolve(agent),
+        ...(env.AGENT_RELATIONSHIP ? { relationships: env.AGENT_RELATIONSHIP } : {}),
+        ...(env.CUSTODY_POLICY ? { custodyPolicy: env.CUSTODY_POLICY } : {}),
+      });
+      return facts ? { principalFacts: facts } : {};
+    })(),
     getCode: (a) => pub.getCode(a),
     audit,
     teamGenesis: teamGenesisDeps(env, audit),

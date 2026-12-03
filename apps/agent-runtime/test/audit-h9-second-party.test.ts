@@ -6,13 +6,15 @@ import { describe, it, expect } from 'vitest';
 process.env.A2A_SESSION_SECRET ??= 'ab'.repeat(32);
 import { suppliedApprovalsPort, harnessApprovals, approvalDigestFor } from '../src/harness-run.js';
 import { judgeApprovals, valueDigest } from '@agenticprimitives/orchestration';
+import { observedActReads } from './helpers/observed-chain.js';
 
 const ALICE = '0x' + 'a'.repeat(40);    // the asker; holds the mandate; a steward of ORG
 const STEWARD2 = '0x' + '5'.repeat(40); // a second steward of the organization
 const STRANGER = '0x' + '7'.repeat(40); // any key at all
 const ORG = '0x' + 'c'.repeat(40);
-const deps = { getCode: async () => '0x6001', readContract: async ({ functionName }: { functionName: string }) => (functionName === 'isValidSignature' ? '0x1626ba7e' : true) } as never; // every signature verifies: a refusal below is never crypto
-const env = { UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '9'.repeat(40), DIGEST_BINDING_ENFORCER: '0x' + '8'.repeat(40) } as never;
+// Every signature verifies (through the REAL observation cache over a stand-in chain): a refusal below is never crypto.
+const deps = { readContract: async () => true, authorityReads: observedActReads({ isValidSig: () => true }) } as never;
+const env = { CHAIN_ID: '84532', UNIVERSAL_SIGNATURE_VALIDATOR: '0x' + '9'.repeat(40), DIGEST_BINDING_ENFORCER: '0x' + '8'.repeat(40) } as never;
 const holdsRole = async (role: string, approver: string, party: string) => role === 'steward' && party === ORG && (approver === ALICE || approver === STEWARD2);
 const noPolicy = async () => null;
 const secondStewardPolicy = async () => ({ secondSteward: true });
@@ -112,8 +114,10 @@ describe('an approval record is judged by the verifier, against the loop\'s bind
     const verifier = { ...approvals.verifier }; // the approval verifier the loop judges records with (a copy of the object, not a signature-check port)
     const out = await port.request(req) as unknown as { status: string; records: unknown[] };
     expect(out.status).toBe('discharged');
-    const judge = (records: unknown) => judgeApprovals({ obligations: (req as { obligations: never }).obligations, records, step: stepOf(ORG) as never, planDigest: PLAN, evidence: { chain: { accountabilityRoot: ORG, actingAgent: '0x' + 'd'.repeat(40) } } as never, verifier });
-    expect(await judge(out.records)).toMatchObject({ ok: true, approved: [{ approver: ALICE }] });
+    const judge = (records: unknown) => judgeApprovals({ obligations: (req as { obligations: never }).obligations, records, step: stepOf(ORG) as never, planDigest: PLAN, evidence: { chain: { accountabilityRoot: ORG, actingAgent: '0x' + 'd'.repeat(40) } } as never, verifier, runRefFresh: true });
+    const j = await judge(out.records); expect(j, JSON.stringify(j)).toMatchObject({ ok: true, approved: [{ approver: ALICE }] });
+    // aims-w2 H12 (spec 448 R2-2): an approval bound only to the run reference is judged only when the reference was begun once.
+    expect((await judgeApprovals({ obligations: (req as { obligations: never }).obligations, records: out.records, step: stepOf(ORG) as never, planDigest: PLAN, evidence: { chain: { accountabilityRoot: ORG, actingAgent: '0x' + 'd'.repeat(40) } } as never, verifier })).ok).toBe(false);
     const forged = (out.records as Array<Record<string, unknown>>).map((r) => ({ ...r, approver: STRANGER }));
     expect((await judge(forged)).ok).toBe(false);
     const otherDigest = (out.records as Array<Record<string, unknown>>).map((r) => ({ ...r, evidence: { kind: 'signature', digest: '0x' + '9'.repeat(64), signature: '0x' } }));

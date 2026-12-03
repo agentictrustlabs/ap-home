@@ -17,7 +17,7 @@ import { registerDefaultSubsetHandlers, isStandingWire, hashDelegation } from '@
 import type { Address, Hex } from '@agenticprimitives/types';
 import { actCapabilitiesOf, buildActAsMeSet, signActAsMeSet, actWireWords, PAYMENT_CAPABILITY } from './act-as-me';
 import { CHAIN_ID, CONTRACTS } from './chain';
-import { standingApprovalDigest } from '@ap-home/shared/standing-approval';
+import { standingApprovalDigest } from '@agenticprimitives/harness';
 
 registerDefaultSubsetHandlers();
 const ALICE = '0x1111111111111111111111111111111111111111' as Address;
