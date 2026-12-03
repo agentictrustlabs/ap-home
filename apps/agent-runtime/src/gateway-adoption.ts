@@ -25,11 +25,11 @@ export const GATEWAY_ADOPTION: AdoptionLedger = {
     volatileFields: [],
     note:
       'first op on the ladder; the exchange stream is untouched, so no ordering claim is being made. ' +
-      'BEFORE PROMOTING (audit G-5): the auth concern here is bounded verdict reuse — the gateway caches ' +
-      'verdict (A) for VERDICT_TTL_MS (60s) where InteractionsDO verifies per call, so a revoked ' +
-      'delegation can pass admission for up to that window. demo-mcp re-enforces per record and is the ' +
-      'authority, which bounds the exposure to admission only — but it is a real behaviour change and it ' +
-      'must be stated, not discovered. ' +
+      'BEFORE PROMOTING (audit G-5): the auth concern here is verdict reuse — the gateway caches verdict (A); ' +
+      'since fabric alpha.43 (aims-w2 H3) every warm read re-reads the principal\'s custody key and the ' +
+      'delegation\'s revocation at private-read freshness (≤ 12 s) and refuses delegation_revoked / ' +
+      'revocation_unconfirmed, where InteractionsDO reads at the same private-read class. demo-mcp re-enforces ' +
+      'per record and is the authority. ' +
       'NOISE MODEL (audit G-4): no volatile fields — both planes read the same stored document and ' +
       'inboxRevision is a pure content hash. The only benign difference is a RACE (a delivery landing ' +
       'between the two reads), which the re-read classifies as `raced` rather than leaving it to look ' +

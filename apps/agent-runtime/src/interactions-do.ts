@@ -31,8 +31,8 @@ import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/contex
 import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
-import { observedWireChecks, privateReadsOf, type AuthorityEnv } from '@ap-home/shared/authority-observations';
-import { buildMountedGatewayDeps } from './gateway-mount.js';
+import { estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
+import { buildMountedGatewayDeps, coldVerdictFor } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
 import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
 import { classifyDivergence, recordDivergence, shouldShadow, SHADOW_INTERVAL_MS, type Divergence } from '@agenticprimitives/fabric';
@@ -567,6 +567,8 @@ export interface InteractionsDeps {
   /** aims-w2 H2 — the reads `verifyWire` judges a standing wire on (signature + revocation, each with its
    *  observation). Default: the estate's private-read class. Tests pass the REAL cache over a stand-in chain. */
   authorityReads?: ActAuthorityReads;
+  /** aims-w2 H3 — the reader the mounted gateway's warm lane reads custody + revocation through. Default: the estate's. */
+  gatewayAuthority?: EstateAuthority;
   /** One demo-mcp vault tool call. Default: bound-mint transport over `env.MCP_URL`. */
   vaultTool?(
     grant: IncomingDelegation,
@@ -1594,39 +1596,26 @@ export class InteractionsDO {
     const chainId = chainIdOf(this.env);
     const manager = (this.env.DELEGATION_MANAGER ?? '') as Address;
     const vault = this.vaultFor(grant);
+    const authority = this.deps?.gatewayAuthority ?? estateAuthority({ ...(this.env as unknown as AuthorityEnv), CHAIN_ID: String(chainId) });
+    if (!authority) throw new Error('the gateway cannot be mounted: this deployment names no chain authority reader');
     const deps = buildMountedGatewayDeps({
       vault,
       // The gateway is built around ONE grant, so the token parameter carries nothing and is ignored —
       // there is no second grant it could name. The verification below is the real one either way.
+      // aims-w2 H3 — the warm lane re-reads custody + revocation through THIS reader (fabric's observation cache).
+      authority: { reader: authority.reader, deployment: authority.deployment },
       verify: async () => {
         const d: Delegation = {
           ...grant,
           salt: BigInt(grant.salt),
           caveats: grant.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })),
         } as Delegation;
-        const digest = hashDelegation(d, chainId, manager);
-        // Signature, then revocation. Both, because either alone is a different and weaker claim: a valid
-        // signature on a revoked delegation is exactly what revocation exists to defeat, and this verdict
-        // is about to be CACHED — so a check skipped here is a check skipped for every warm call after it.
-        if (!(await this.erc1271(grant.delegator as Address, digest, grant.signature as Hex))) return null;
-        try {
-          const revoked = (await this.pub().readContract({
-            address: manager, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [digest as Hex],
-          })) as boolean;
-          if (revoked) return null;
-        } catch {
-          return null; // an unavailable revocation check is a refusal, never an assumption of validity
-        }
-        return {
-          principal: grant.delegator.toLowerCase(),
-          sessionKey: grant.delegate.toLowerCase(),
-          delegationHash: digest,
-          // The epoch keys verdict invalidation (spec 311). `chainId:manager` is the real thing that
-          // changes on a full reset — new contracts, new DelegationManager — so cached verdicts from the
-          // previous deployment cannot be mistaken for current ones. Not a placeholder.
-          epoch: `${chainId}:${manager.toLowerCase()}`,
-          manager: manager.toLowerCase(),
-        };
+        // The epoch keys verdict invalidation (spec 311). `chainId:manager` is the real thing that changes on a full
+        // reset — new contracts, new DelegationManager — so cached verdicts from the previous deployment cannot be
+        // mistaken for current ones.
+        return coldVerdictFor(this.deps?.authorityReads ?? authority.cache.act, grant, {
+          delegationHash: hashDelegation(d, chainId, manager), chainId, manager, deploymentEpoch: `${chainId}:${manager.toLowerCase()}`,
+        });
       },
     });
     return new PrincipalGatewayDO(this.state as never, this.env as never, deps);
