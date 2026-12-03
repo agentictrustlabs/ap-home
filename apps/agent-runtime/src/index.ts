@@ -197,7 +197,7 @@ import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitatio
 import { submitUntilRun } from './chain-settle.js';
 /** EntryPoint v0.7 `getNonce(sender, key)` — whether a userOp's nonce has been used. */
 const ENTRY_POINT_NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
-import { judgeOutcomePerClass } from '@agenticprimitives/orchestration';
+import { judgeOutcomePerClass, markThirdParty } from '@agenticprimitives/orchestration';
 import { stateCheckOf, recordTypeOfClass, fieldsOfShape, type DomainShapeV1 } from './state-check.js';
 import { workersAiTranscriber, repairTranscript, hearingVocabulary, spokenFor } from './voice.js';
 import { DECISION_POINTS } from '@agenticprimitives/ontology';
@@ -2498,6 +2498,18 @@ export function resumeMarkedUntrusted<E extends { plan: Plan; completed: Array<{
   return { ...(executed ?? {}), plan: p, completed: [...(executed?.completed ?? []), { stepRef: '@supplied-by-peer', result: { untrusted: true, note: 'a peer\'s reply supplied to this run' } }] } as E;
 }
 
+/**
+ * TEXT THE PRINCIPAL DID NOT WRITE IS MARKED BEFORE THE FIRST MODEL CALL (spec 448 rule 5, audit H-5). What fired a run — a
+ * mail, a calendar item, a message, a webhook payload — rides in the context as `untrustedArrival`; it is marked the
+ * trigger's in the intent's provenance, so the planner is shown it framed as data, the run starts tainted, and admission
+ * and derivation never read it as her words. The goal (the declarer's own instruction) is not marked. Pure.
+ */
+export function markArrival<I extends { goal: string; context?: Record<string, unknown> }>(intent: I): I {
+  const ctx = intent.context ?? {};
+  if (ctx.untrustedArrival === undefined) return intent;
+  return markThirdParty(intent as never, { kind: 'trigger', ...(typeof ctx.trigger === 'string' ? { from: ctx.trigger } : {}) }, { context: ['untrustedArrival'] }) as unknown as I;
+}
+
 export async function runAgentAsk(env: Env, input: { agent: Address; addressee: Address; ask: string; runRef: string; context?: Record<string, unknown>;
   /** The message's data part naming a skill — what `playbook.answer` reasons over (never part of the intent's digest). */
   material?: Record<string, unknown> | null;
@@ -2541,7 +2553,7 @@ export async function runAgentAsk(env: Env, input: { agent: Address; addressee: 
   const deps = harnessDeps(env, buildAuditSink(env, input.executionCtx ? { deferVia: input.executionCtx } : {}));
   deps.addresseeKind = await remembered(`kind:${input.addressee.toLowerCase()}`, () => deps.agentTypeOf?.(input.addressee).catch(() => null) ?? Promise.resolve(null)) ?? null;
   const tKind = Date.now() - askT0;
-  const intent = input.intent ?? { goal: input.ask, context: { addressee: input.addressee, asker: input.agent, ...(input.context ?? {}) } };
+  const intent = input.intent ?? markArrival({ goal: input.ask, context: { addressee: input.addressee, asker: input.agent, ...(input.context ?? {}) } });
   // A NAMED, ADVERTISED SKILL IS ITS OWN PLAN. When the message's data part names a skill this agent
   // publicly advertises, asking a model to choose `playbook.answer` from twenty-five tools is a whole
   // planner call spent confirming the obvious — five seconds and the entire playbook doctrine as prompt,
