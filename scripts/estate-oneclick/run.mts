@@ -651,6 +651,9 @@ const steps: Record<string, Step> = {
           env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, // VERCEL_TOKEN / VERCEL_TEAM_ID come from the build's own environment
           secret: true,
         });
+        // aims-w2 H12 — the demo steward is ON for a development estate: once the Home and runtime answer, its
+        // stewardship grants are recorded and DEMO_APPROVAL_STEWARD declared (no chain transaction).
+        state.operatorNotes.push(`Demo steward: after the Home and runtime are live, run \`npx tsx scripts/provision-demo-steward.mts --estate ${request.id} --write\`, then deploy the runtime (a passkey-less demo person's own high-risk acts are approved by it).`);
       } else {
         state.notes.push('No demo people: this build has no funder key to create them. Sign-in needs Google or email set up on the Home.');
       }

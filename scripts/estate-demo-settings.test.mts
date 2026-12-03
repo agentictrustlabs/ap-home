@@ -129,3 +129,16 @@ test('the declared vault settings are what the vault deploys with: faithnet and 
     else assert.deepEqual(want, {}, d.id);
   }
 });
+
+test('aims-w2 H12 — a demo steward is a development estate\'s alone: refused on production, an address, derived only for development', () => {
+  const steward = `0x${'5'.repeat(40)}`;
+  const dev = { ...base, stage: 'development' as const, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } };
+  assert.deepEqual(runtimeSettingFindings(dev), []);
+  assert.equal(deriveVars(dev).DEMO_APPROVAL_STEWARD, steward);
+  const prod = { ...base, stage: 'production' as const, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } };
+  assert.equal(runtimeSettingFindings(prod).length, 1);
+  assert.match(runtimeSettingFindings(prod)[0]!.detail, /demo people never live where real people do/);
+  assert.equal(deriveVars(prod).DEMO_APPROVAL_STEWARD, undefined, 'never written into a production runtime');
+  assert.equal(runtimeSettingFindings({ ...dev, runtimeSettings: { DEMO_APPROVAL_STEWARD: 'steward' } }).length, 1, 'a handle is not an address');
+  assert.equal(runtimeSettingFindings({ ...base, runtimeSettings: { DEMO_APPROVAL_STEWARD: steward } }).length, 1, 'no stage declared is not development');
+});

@@ -95,7 +95,12 @@ export const deriveVaultVars = (d: EstateDeclaration): Partial<Record<VaultDecla
  *  organization, team, treasury) per UTC day (spec 448 §0 owner decision; the runtime's `sessionDeployCapRefusal`). The
  *  runtime uses 50 when the estate declares none. */
 export const SESSION_DEPLOY_DAILY_CAP_DEFAULT = '50';
-export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER', 'SESSION_DEPLOY_DAILY_CAP'] as const;
+/** `DEMO_APPROVAL_STEWARD` — a DEVELOPMENT estate's demo steward (aims-w2 H12 × owner rule 2026-12-02): the Smart Agent
+ *  of a distinct demo persona the runtime ASKS to approve a passkey-less demo persona's own high-risk act, which her own
+ *  voice cannot (spec 448 §0). Its approval counts only through a stewardship grant from her that verifies on chain
+ *  (`scripts/provision-demo-steward.mts` records them). Never declared on a production estate; derived only for a
+ *  development one. */
+export const RUNTIME_DECLARED_SETTINGS = ['SESSION_PROVENANCE_CUTOVER', 'SESSION_DEPLOY_DAILY_CAP', 'DEMO_APPROVAL_STEWARD'] as const;
 export type RuntimeDeclaredSetting = (typeof RUNTIME_DECLARED_SETTINGS)[number];
 
 /** What is wrong with a declaration's runtime settings: the cut-over, when declared, is whole unix seconds; the per-person
@@ -106,6 +111,11 @@ export const runtimeSettingFindings = (d: EstateDeclaration): { what: string; de
   if (v !== undefined && !/^\d{10}$/.test(v)) out.push({ what: 'runtimeSettings.SESSION_PROVENANCE_CUTOVER', detail: `declared ${JSON.stringify(v)} — must be whole unix seconds (a value the runtime cannot parse signs every person out)` });
   const cap = d.runtimeSettings?.SESSION_DEPLOY_DAILY_CAP;
   if (cap !== undefined && !/^[1-9]\d{0,5}$/.test(cap)) out.push({ what: 'runtimeSettings.SESSION_DEPLOY_DAILY_CAP', detail: `declared ${JSON.stringify(cap)} — must be a positive whole number of deploys per person per day (the runtime would read anything else as ${SESSION_DEPLOY_DAILY_CAP_DEFAULT})` });
+  const steward = d.runtimeSettings?.DEMO_APPROVAL_STEWARD;
+  if (steward !== undefined) {
+    if (d.stage !== 'development') out.push({ what: 'runtimeSettings.DEMO_APPROVAL_STEWARD', detail: `declared on an estate whose stage is ${JSON.stringify(d.stage ?? null)} — a demo steward approves for demo people only, and demo people never live where real people do (spec 448 §P)` });
+    else if (!/^0x[0-9a-fA-F]{40}$/.test(steward)) out.push({ what: 'runtimeSettings.DEMO_APPROVAL_STEWARD', detail: `declared ${JSON.stringify(steward)} — must be the demo steward persona's Smart Agent address (provision it: npx tsx scripts/provision-demo-steward.mts --estate ${d.id})` });
+  }
   return out;
 };
 
@@ -223,7 +233,14 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   };
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
-  for (const k of RUNTIME_DECLARED_SETTINGS) { const v = d.runtimeSettings?.[k]; if (v !== undefined) vars[k] = v; }
+  for (const k of RUNTIME_DECLARED_SETTINGS) {
+    const v = d.runtimeSettings?.[k];
+    if (v === undefined) continue;
+    // A demo steward is derived for a development estate only — a production declaration that names one is a finding,
+    // and is never written into its runtime.
+    if (k === 'DEMO_APPROVAL_STEWARD' && d.stage !== 'development') continue;
+    vars[k] = v;
+  }
   return vars;
 };
 

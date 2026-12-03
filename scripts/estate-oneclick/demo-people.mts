@@ -28,6 +28,10 @@ export const DEMO_PEOPLE = [
   { handle: 'samuel', name: 'Samuel Okafor', blurb: 'Demo person' },
   { handle: 'grace', name: 'Grace Lee', blurb: 'Demo person' },
   { handle: 'daniel', name: 'Daniel Ruiz', blurb: 'Demo person' },
+  // aims-w2 H12 — the estate's DEMO STEWARD: a distinct demo person the runtime asks to approve a passkey-less demo
+  // person's own high-risk act (her own voice cannot count without a passkey, spec 448 §0). Becomes their steward only
+  // through stewardship grants from each of them that verify on chain (scripts/provision-demo-steward.mts).
+  { handle: 'steward', name: 'Demo Steward', blurb: 'Approves for demo people who have no passkey' },
 ] as const;
 
 const arg = (k: string) => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };

@@ -160,6 +160,14 @@ import { verifySignatureClassified } from '@ap-home/shared/classified-signature'
 
 
 export interface HarnessEnv {
+  /** aims-w2 H12 × owner rule 2026-12-02 ("no security fix may cost a demo persona a flow on a dev estate") — the
+   *  DEVELOPMENT estate's demo steward: a distinct demo persona's Smart Agent. When a step's party is the person herself
+   *  and her own voice cannot count (her custody holds no passkey — a demo persona's key is an EOA custodian), the
+   *  approval is ASKED of this steward instead. Asked, never assumed: the steward's approval counts only as any steward's
+   *  does — a signature over the loop's binding by an account holding a stewardship grant from her that verifies on
+   *  chain. The own-voice rule is untouched. Derived from the estate declaration; `check:estate-shape` refuses it on a
+   *  production estate. Absent ⇒ she is asked, as before. */
+  DEMO_APPROVAL_STEWARD?: string;
   /** Spec 445 / AUTH-5 — the per-agent task objects that hold the durable mandate-use ledger (`mandate-use-ledger.ts`).
    *  Absent ⇒ a step that does not redeem on chain cannot record its use, and is refused (`single-use-unrecorded`). */
   A2A_TASKS?: DurableObjectNamespace;
@@ -1649,6 +1657,22 @@ async function approvalSetting(x: ApprovalInputs, req: ApprovalRequest): Promise
 }
 
 /**
+ * THE DEMO STEWARD TO ASK (aims-w2 H12 × owner rule 2026-12-02), or null. Only when: the deployment declares one
+ * (`DEMO_APPROVAL_STEWARD`, development estates only); the step's party is the person herself and the obligation names
+ * no approver; her OWN voice cannot count because her custody holds no passkey (read from the same sourced facts the
+ * loop judges her by); the steward is another account; and the steward holds the steward role over her on evidence the
+ * chain confirms (`holdsRole`). Any read that fails ⇒ null (she is asked, as before). Nothing here discharges anything:
+ * the steward's signature is judged by the port and the loop like every steward's.
+ */
+async function demoStewardFor(x: ApprovalInputs, st: { selfParty: boolean; party: string }, allowed: string[]): Promise<string | null> {
+  const steward = String(x.env.DEMO_APPROVAL_STEWARD ?? '').toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(steward) || !st.selfParty || allowed.length || steward === st.party || !x.holdsRole || !x.deps.principalFacts) return null;
+  const facts = await x.deps.principalFacts.factsOf(st.party).catch(() => null);
+  if (!facts || !(facts.custody.passkeyCount < 1)) return null;
+  return (await x.holdsRole('steward', steward, st.party).catch(() => false)) ? steward : null;
+}
+
+/**
  * IS THIS STANDING APPROVAL HER SECOND VOICE FOR THIS STEP? (spec 397 §11 × spec 448 rule 6, audit M-1). A standing wire
  * is signed by the chain's ROOT (her treasury for a payment, herself for her own act), and a root is never its own second
  * party — so the wire itself never discharges. What does is her PERSON's signed record, bound to that wire: it names the
@@ -1812,13 +1836,17 @@ export function harnessApprovals(
         if (!discharged && sawUnqualified && !sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approver does not hold the role "${role ?? 'named'}" over ${st.party || 'the step'}, or is the requester` };
         if (discharged) continue;
         // A signature was offered and did not verify: that is a refusal, not a question to ask again.
-        const asks = allowed[0] ?? (st.selfParty || !st.secondSteward ? person ?? '' : '');
+        let asks = allowed[0] ?? (st.selfParty || !st.secondSteward ? person ?? '' : '');
+        const demoSteward = await demoStewardFor(x, st, allowed);
+        if (demoSteward) asks = demoSteward;
         if (sawInvalid) return { status: 'refused', reason: `obligation ${ob.kind} (${ob.imposedBy}) not discharged: the approval did not verify against its approver` };
         return {
           status: 'pending', resumeToken: req.stepRef,
           prompt: {
             kind: 'signature', stepRef: req.stepRef, toolId: req.step.tool.id,
-            prompt: st.selfParty || allowed.length
+            prompt: demoSteward
+              ? `This needs a second party to approve it: your own approval counts only from an account with a passkey, so ${demoSteward} (this development estate's demo steward, a steward of yours on chain) is asked to approve ${req.step.capability.id}.`
+              : st.selfParty || allowed.length
               ? `This needs a second party to approve it. Sign to approve ${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}.`
               : st.secondSteward
                 ? `This needs a steward of ${st.party} other than you to approve it (${req.step.capability.id}${req.step.capability.resource ? ` on ${req.step.capability.resource}` : ''}).`
