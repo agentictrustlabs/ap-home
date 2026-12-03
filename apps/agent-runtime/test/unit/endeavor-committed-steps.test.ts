@@ -27,9 +27,9 @@ function run(cmds: CoordinationCommandV1[]): { state: CoordinationStateV1; event
 }
 const base = (): CoordinationCommandV1[] => [
   { kind: 'SubmitEndeavorRequest', actor: ALICE, issuedAt: AT, requestId: 'ereq_1', targetPrincipal: ORG, goal: 'Corridor kickoff', entryPoint: 'home-request' },
-  { kind: 'AdoptEndeavor', actor: ORG, issuedAt: AT, requestId: 'ereq_1', endeavorId: 'end_1', situationId: 'sit_1', title: 'Corridor kickoff', outcome: { outcomeId: 'out_1', criteria: [{ criterionId: 'c1', kind: 'attestable', statement: 'kicked off' }] }, initialParticipations: [{ participationId: 'part_a', participant: ALICE, role: 'coordinator' }] },
-  { kind: 'ProposePlan', actor: ALICE, issuedAt: AT, endeavorId: 'end_1', planId: 'plan_1', revision: 1, steps: STEPS as never, edges: [], milestones: [] },
-  { kind: 'AdoptPlan', actor: ALICE, issuedAt: AT, endeavorId: 'end_1', planRef: REF },
+  { kind: 'AdoptEndeavor', actor: ORG, issuedAt: AT, requestId: 'ereq_1', endeavorId: 'end_1', situationId: 'sit_1', title: 'Corridor kickoff', outcome: { outcomeId: 'out_1', criteria: [{ criterionId: 'c1', kind: 'attestable', statement: 'kicked off' }] }, initialParticipations: [{ participationId: 'part_a', participant: ORG, role: 'coordinator' }] },
+  { kind: 'ProposePlan', actor: ORG, issuedAt: AT, endeavorId: 'end_1', planId: 'plan_1', revision: 1, steps: STEPS as never, edges: [], milestones: [] },
+  { kind: 'AdoptPlan', actor: ORG, issuedAt: AT, endeavorId: 'end_1', planRef: REF },
   { kind: 'InviteParticipant', actor: ORG, issuedAt: AT, endeavorId: 'end_1', participationId: 'part_b', participant: BOB, role: 'contributor' },
   { kind: 'AcceptParticipation', actor: BOB, issuedAt: AT, endeavorId: 'end_1', participationId: 'part_b' },
   { kind: 'ProposeContribution', actor: BOB, issuedAt: AT, endeavorId: 'end_1', proposalId: 'prop_b', planRef: REF, steps: ['step_deposit'] },
@@ -48,6 +48,8 @@ describe('parkableCommittedSteps', () => {
     const { state, events } = run(base());
     expect(parkableCommittedSteps(state, events, ORG).steps).toEqual([]);
     const own = run([...base(),
+      { kind: 'InviteParticipant', actor: ORG, issuedAt: AT, endeavorId: 'end_1', participationId: 'part_a2', participant: ALICE, role: 'contributor' },
+      { kind: 'AcceptParticipation', actor: ALICE, issuedAt: AT, endeavorId: 'end_1', participationId: 'part_a2' },
       { kind: 'ProposeContribution', actor: ALICE, issuedAt: AT, endeavorId: 'end_1', proposalId: 'prop_o', planRef: REF, steps: ['step_notes'] },
       { kind: 'AllocateContribution', actor: ORG, issuedAt: AT, endeavorId: 'end_1', allocationId: 'alloc_o', proposalRef: 'prop_o', participant: ALICE, steps: ['step_notes'] },
       { kind: 'CommitContribution', actor: ALICE, issuedAt: AT, endeavorId: 'end_1', commitmentId: 'commit_o', allocationRef: 'alloc_o', planRef: REF, steps: ['step_notes'], signature: SIG(ALICE, 'alloc_o', ['step_notes']) },

@@ -938,9 +938,11 @@ export async function handleEndeavorOp(
         situationId: `sit_${crypto.randomUUID()}`,
         title: String(body.title ?? '').trim() || goal.slice(0, 80),
         outcome: { outcomeId: `out_${crypto.randomUUID()}`, criteria },
-        // The acting steward is the endeavor's coordinator (spec 332 §6: adoption asserts the
-        // sponsor/coordinator participations). Selection only — no delegation is minted here.
-        initialParticipations: [{ participationId: makeParticipationId(crypto.randomUUID()), participant: viewer, role: 'coordinator' }],
+        // THE ORGANIZATION ADOPTS AS ITS OWN COORDINATOR (spec 332 §6; spec 448 §0 / audit T4-6b). Adoption seats only
+        // the adopter: seating anyone else needs that participant's signed acceptance (`stewardAcceptancePayloadHash`),
+        // which this route does not collect. The steward acts for the organization (`isSteward` above, verified), and
+        // every steward operation on the endeavor records as the organization. Selection only — no delegation is minted.
+        initialParticipations: [{ participationId: makeParticipationId(crypto.randomUUID()), participant: principal, role: 'coordinator' }],
       };
       const r = validateCoordinationCommand(state0, stampIssuedAt(command));
       if (!r.ok) return json({ error: r.reason }, commandRejectStatus(r.reason));
@@ -1334,7 +1336,8 @@ export async function handleEndeavorOp(
     const reason = String(body.reason ?? '').trim();
     const command: CoordinationCommandV1 = {
       kind: 'AbandonEndeavor',
-      actor: viewer,
+      // A steward records as the organization (its coordinator); anyone else as themselves — the reducer re-gates both.
+      actor: (await deps.isSteward()) ? principal : viewer,
       issuedAt: new Date().toISOString(),
       endeavorId: endeavorId as `end_${string}`,
       ...(reason ? { reason } : {}),
@@ -1366,11 +1369,12 @@ export async function handleEndeavorOp(
     const quorum = body.quorum === undefined ? undefined : Number(body.quorum);
     const decisionId = makeDecisionId(crypto.randomUUID());
     const raiser = (await deps.isSteward()) ? principal : viewer;
-    // Spec 445 / NAME-12 (owner decision) — SEPARATION OF DUTIES: whoever raises a decision scoped to plan steps is not one of
-    // its approvers. A steward raises AS the organization, so an organization that names ITSELF approves its own request;
-    // name the people who decide instead. Said here in words; the reducer refuses it too.
-    if (stepIds?.length && approvers.includes(raiser.toLowerCase())) {
-      return json({ error: 'a decision scoped to plan steps cannot name its own requester as an approver — when you raise it for the organization, name other people to decide (the organization itself cannot approve its own request)' }, 400);
+    // Spec 445 / NAME-12, spec 448 (audit T4-6) — SEPARATION OF DUTIES: whoever raises a decision — ANY decision, not only
+    // one scoped to plan steps — is not one of its approvers. A steward raises AS the organization, so an organization that
+    // names ITSELF would approve its own request; name the people who decide instead. Said here in words; the reducer
+    // refuses it too.
+    if (approvers.includes(raiser.toLowerCase())) {
+      return json({ error: 'a decision cannot name its own requester as an approver — when you raise it for the organization, name other people to decide (the organization itself cannot approve its own request)' }, 400);
     }
     const command: CoordinationCommandV1 = {
       kind: 'RaiseDecisionRequest',

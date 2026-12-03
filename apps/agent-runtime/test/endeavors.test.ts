@@ -267,13 +267,18 @@ describe('endeavor.* serving plane', () => {
   it('endeavor.decision.request + endeavor.decide: the named approver decides once; a stranger and an UN-NAMED steward are refused; My Work lists it pending only for the approver, only while pending', async () => {
     const h = makeHarness();
     const { endeavorId } = await driveToAllocation(h);
-    const raised = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Book the lodge?', decisionKind: 'go-no-go', approvers: [REQUESTER], stepIds: ['step_draft'] }));
+    // A decision SCOPED TO PLAN STEPS is recorded only by an approver who stewards the endeavor (spec 448, audit T4-6):
+    // the requester, a member who is no steward of it, may be named but cannot record it.
+    const scoped = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Scoped', approvers: [REQUESTER], stepIds: ['step_draft'] }));
+    const scopedDecide = await handleEndeavorOp(h.as(REQUESTER), 'endeavor.decide', { endeavorId, decisionId: String(scoped.decisionId), outcome: 'approved', reason: 'sure' });
+    expect(scopedDecide.status).toBeGreaterThanOrEqual(400);
+    const raised = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Book the lodge?', decisionKind: 'go-no-go', approvers: [REQUESTER] }));
     expect(raised.ok).toBe(true);
     const decisionId = String(raised.decisionId);
     expect(decisionId.startsWith('dec_')).toBe(true);
     // pending for the approver's My Work — and for nobody else
     const mine = await out(await handleEndeavorOp(h.as(REQUESTER, { member: 'requester' }), 'endeavor.list', {}));
-    expect(((mine.mine as { decisions: Array<Record<string, unknown>> }).decisions).map((d) => [d.decisionId, d.status, d.approver])).toEqual([[decisionId, 'pending', REQUESTER]]);
+    expect(((mine.mine as { decisions: Array<Record<string, unknown>> }).decisions).filter((d) => d.decisionId === decisionId).map((d) => [d.decisionId, d.status, d.approver])).toEqual([[decisionId, 'pending', REQUESTER]]);
     const stewardMine = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.list', {}));
     expect((stewardMine.mine as { decisions: unknown[] }).decisions).toEqual([]);
     // the twins
@@ -293,9 +298,9 @@ describe('endeavor.* serving plane', () => {
     expect(again.status).toBe(409);
     // the detail carries the record; My Work no longer lists it
     const detail = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.get', { endeavorId }));
-    expect(detail.decisions).toEqual([expect.objectContaining({ decisionId, status: 'recorded', outcome: 'approved', decidedBy: REQUESTER, rationale: 'within budget', stepIds: ['step_draft'], mayDecide: false, approvals: 1, records: [expect.objectContaining({ actor: REQUESTER, outcome: 'approved' })] })]);
+    expect(detail.decisions).toEqual(expect.arrayContaining([expect.objectContaining({ decisionId, status: 'recorded', outcome: 'approved', decidedBy: REQUESTER, rationale: 'within budget', mayDecide: false, approvals: 1, records: [expect.objectContaining({ actor: REQUESTER, outcome: 'approved' })] })]));
     const after = await out(await handleEndeavorOp(h.as(REQUESTER, { member: 'requester' }), 'endeavor.list', {}));
-    expect((after.mine as { decisions: unknown[] }).decisions).toEqual([]);
+    expect((after.mine as { decisions: Array<{ decisionId: string }> }).decisions.map((d) => d.decisionId)).not.toContain(decisionId);
     expect(h.audits).toEqual(expect.arrayContaining(['interactions.endeavor.decision.request', 'interactions.endeavor.decide']));
   });
 
@@ -303,9 +308,9 @@ describe('endeavor.* serving plane', () => {
   it('the index carries the parties (participants, allocated, committed, approvers); a stranger\'s My Work reads no log; a rebuild backfills', async () => {
     const h = makeHarness();
     const { endeavorId } = await driveToAllocation(h);
-    await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'x', approvers: [ORG] }));
+    await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'x', approvers: [REQUESTER] }));
     const index = h.docs.get(COORDINATION_INDEX_RESOURCE) as CoordinationIndexDocV1;
-    expect(index.endeavors[endeavorId]!.parties).toEqual(expect.arrayContaining([STEWARD, ORG]));
+    expect(index.endeavors[endeavorId]!.parties).toEqual(expect.arrayContaining([STEWARD, REQUESTER]));
     const reads = h.reads.length;
     const strangerList = await out(await handleEndeavorOp(h.as(STRANGER, { member: 'stranger' }), 'endeavor.list', {}));
     expect((strangerList.mine as { allocations: unknown[] }).allocations).toEqual([]);
@@ -329,19 +334,14 @@ describe('endeavor.* serving plane', () => {
     expect((h.docs.get(COORDINATION_INDEX_RESOURCE) as CoordinationIndexDocV1).endeavors[endeavorId]!.work?.allocations).toHaveLength(1);
   });
 
-  it('the organization named as approver is decided AS the organization by a steward; a stranger may not raise one', async () => {
+  it('NEGATIVE TWIN (audit T4-6, pin bump): a steward raises AS the organization, so the organization cannot be named as an approver of its own request — any decision, not only a step-scoped one; a stranger may not raise one', async () => {
     const h = makeHarness();
     const { endeavorId } = await driveToAllocation(h);
     const refused = await handleEndeavorOp(h.as(STRANGER), 'endeavor.decision.request', { endeavorId, title: 'x', approvers: [ORG] });
     expect(refused.status).toBe(403);
-    const raised = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Spend the reserve?', approvers: [ORG] }));
-    const decisionId = String(raised.decisionId);
-    const mine = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.list', {}));
-    expect(((mine.mine as { decisions: Array<Record<string, unknown>> }).decisions).map((d) => [d.decisionId, d.approver, d.decidesAs])).toEqual([[decisionId, ORG, ORG]]);
-    const deferred = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decide', { endeavorId, decisionId, outcome: 'deferred', reason: 'treasurer is away' }));
-    expect(deferred).toMatchObject({ ok: true, outcome: 'deferred', decidedBy: ORG, status: 'pending' });
-    const decided = await out(await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decide', { endeavorId, decisionId, outcome: 'rejected', reason: 'not this quarter' }));
-    expect(decided).toMatchObject({ ok: true, outcome: 'rejected', decidedBy: ORG, status: 'decided' });
+    const self = await handleEndeavorOp(h.as(STEWARD, { steward: true }), 'endeavor.decision.request', { endeavorId, title: 'Spend the reserve?', approvers: [ORG] });
+    expect(self.status).toBe(400);
+    expect(String((await out(self)).error)).toContain('cannot name its own requester');
   });
 
   // Rule 2d — conversation never mutates state: post writes fabric only, endeavor-ref-linked.
@@ -401,6 +401,10 @@ describe('endeavor.* serving plane', () => {
       'ParticipationAsserted',
       'PlanProposed',
       'PlanAdopted',
+      // The organization adopts as its own coordinator (audit T4-6b): the steward who proposes a contribution joins as a
+      // contributor first — invited by the organization, accepted by her own session.
+      'ParticipationInvited',
+      'ParticipationAsserted',
       'ContributionProposed',
       'ContributionAllocated',
     ]);
