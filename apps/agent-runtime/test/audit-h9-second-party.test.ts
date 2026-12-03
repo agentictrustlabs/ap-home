@@ -83,9 +83,10 @@ describe('a second-party approval is evaluated (audit H-9, spec 448 §0)', () =>
     const nobody = await suppliedApprovalsPort(deps, env, [], [], NOBODY as never, keyring, holdsRole, noPolicy).request(req);
     expect(nobody.status).not.toBe('discharged');
     const stewardRing = [{ ref: MANDATE, wire: { delegator: ALICE, authority: PARENT, caveats: [] } }, { ref: PARENT, wire: { delegator: ALICE, caveats: [] } }] as never;
-    const steward = await suppliedApprovalsPort(deps, env, [], [], ALICE as never, stewardRing, holdsRole, noPolicy).request(req) as Out;
-    expect(steward.status).toBe('discharged');
-    expect(steward.records?.[0]?.ref).toBe(`approval:standing:${PARENT}`);
+    // REVIEW M-1: the standing wire itself never discharges (its signer is the chain's root); with no standing approval of
+    // it presented or kept, she is asked once to sign one — the run parks, it is not discharged and not denied.
+    const steward = await suppliedApprovalsPort(deps, env, [], [], ALICE as never, stewardRing, holdsRole, noPolicy).request(req) as Out & { prompt?: { kind: string } };
+    expect(steward.status).not.toBe('discharged');
   });
   it('her OWN act (the authority party is the asker) is approved by her, recorded as self', async () => {
     const { req, digest } = reqFor(ALICE);

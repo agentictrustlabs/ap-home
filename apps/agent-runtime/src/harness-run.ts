@@ -969,10 +969,10 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     const tld = CHILD_AGENT_TLD[toolId];
     const noun = CHILD_AGENT_KINDS.find((k) => k.capability === toolId)?.noun ?? 'agent';
     const aNoun = `${/^[aeiou]/.test(noun) ? 'an' : 'a'} ${noun}`;
-    if (!tld) throw new Error(`${toolId} is not a child-agent capability`);
+    if (!tld) throw new NotPerformed(`${toolId} is not a child-agent capability`);
     const parent = String(args.parent ?? '').toLowerCase() as Address;
-    if (parent !== wire.delegator.toLowerCase()) throw new Error(`the ${noun} is chartered by the mandate's delegator (${wire.delegator}); the plan named ${parent || 'no parent'}`);
-    if (!person) throw new Error(`no connected user: ${aNoun} is custodied by the connected user, and there is none on this run`);
+    if (parent !== wire.delegator.toLowerCase()) throw new NotPerformed(`the ${noun} is chartered by the mandate's delegator (${wire.delegator}); the plan named ${parent || 'no parent'}`);
+    if (!person) throw new NotPerformed(`no connected user: ${aNoun} is custodied by the connected user, and there is none on this run`);
 
     const data = dataFor(ctx.supplied, stepRef);
     // Spoken or typed, a name is what the person SAID: "ABC Organization" becomes `abc.org`, "Riverside
@@ -991,7 +991,7 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
       ask(fields, label ? `Which credential will custody the ${noun}?` : `What should the ${noun} be called?`);
     }
     const name = `${label}.${tld}`;
-    if (!(await genesis.isCustodianOf(person, credential!))) throw new Error(`the supplied credential does not custody the connected user's agent ${person} — custody is always the connected user`);
+    if (!(await genesis.isCustodianOf(person, credential!))) throw new NotPerformed(`the supplied credential does not custody the connected user's agent ${person} — custody is always the connected user`);
 
     // Deterministic from the intent: the same ask derives the same child, so a resume rebuilds what was
     // signed, and a second identical ask finds the team already there instead of chartering a twin.
@@ -1002,7 +1002,7 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     // is the same on every run of this ask.
     const enforcers = harnessEnforcers(env);
     const ts = wire.caveats.find((c) => c.enforcer.toLowerCase() === enforcers.timestamp.toLowerCase());
-    if (!ts) throw new Error('the mandate carries no timestamp caveat');
+    if (!ts) throw new NotPerformed('the mandate carries no timestamp caveat');
     const validUntil = Number(decodeTimestampTerms(ts.terms as Hex).validAfter) + 365 * 24 * 3600;
 
     const g = await genesis.build({ credential: credential!, salt, label, tld, parent, stewardship: { salt: stewardshipSalt, validUntil } });
@@ -1035,14 +1035,14 @@ export function childAgentCreateInvoker(genesis: TeamGenesisDeps, env: HarnessEn
     // (credential + salt), callData (name, type, stewardship) — and the hash the EntryPoint computes over
     // the supplied op must be the digest the credential signed.
     const op = (signed.payload as { userOp?: GenesisUserOpJson } | undefined)?.userOp;
-    if (!op) throw new Error('the signature answer carries no userOp payload');
+    if (!op) throw new NotPerformed('the signature answer carries no userOp payload');
     const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
     if (!same(op.sender, g.child) || !same(op.initCode, g.userOp.initCode) || !same(op.callData, g.userOp.callData)) {
-      throw new Error(`the signed genesis is not the one this ask derives (sender/initCode/callData differ) — refusing to submit`);
+      throw new NotPerformed(`the signed genesis is not the one this ask derives (sender/initCode/callData differ) — refusing to submit`);
     }
     const hash = await genesis.userOpHash(op);
-    if (!same(hash, signed.digest)) throw new Error(`the signed digest ${signed.digest} is not the hash of the supplied userOp (${hash})`);
-    if (signed.signer.toLowerCase() !== signerOf(credential!).toLowerCase()) throw new Error(`the signature is not from the credential that will custody the ${noun}`);
+    if (!same(hash, signed.digest)) throw new NotPerformed(`the signed digest ${signed.digest} is not the hash of the supplied userOp (${hash})`);
+    if (signed.signer.toLowerCase() !== signerOf(credential!).toLowerCase()) throw new NotPerformed(`the signature is not from the credential that will custody the ${noun}`);
     const { txHash } = await genesis.submit({ ...op, signature: signed.signature as Hex });
     // THE PLANES, in the same act. The signature just submitted approved their digests; storing the wires
     // is what turns "a team exists" into "a team with a roster, discussions and mail". REPORTED, never
@@ -1881,15 +1881,15 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     const wire = presented.wire as Delegation;
     const org = String(args.org ?? '').toLowerCase() as Address;
     const invitee = String(args.invitee ?? '').toLowerCase() as Address;
-    if (org !== wire.delegator.toLowerCase()) throw new Error(`the invitation is issued by the mandate's delegator (${wire.delegator}); the plan named ${org || 'no organization'}`);
+    if (org !== wire.delegator.toLowerCase()) throw new NotPerformed(`the invitation is issued by the mandate's delegator (${wire.delegator}); the plan named ${org || 'no organization'}`);
     if (!/^0x[0-9a-f]{40}$/.test(invitee)) {
       throw new InputRequired({
         kind: 'data', stepRef, toolId, prompt: 'Who should be invited? Give their agent address.',
         fields: [{ name: 'invitee', label: 'Invitee', type: 'address', required: true, hint: 'their smart-agent address (0x…) — search the directory if you only have a name' }],
       });
     }
-    if (invitee === org) throw new Error('an organization cannot invite itself');
-    if (person && invitee === person.toLowerCase()) throw new Error('you are already the steward of this organization — an invitation to yourself grants nothing');
+    if (invitee === org) throw new NotPerformed('an organization cannot invite itself');
+    if (person && invitee === person.toLowerCase()) throw new NotPerformed('you are already the steward of this organization — an invitation to yourself grants nothing');
     // HOUSEHOLD FACETS (spec 368): kinship and role travel with the invitation and onto the membership
     // (`aphh:kinRelation` / `aphh:householdRole`). Declarative — they authorize nothing (a guardian still
     // needs a delegation to act for anyone) — so they are carried, never verified here.
@@ -1901,7 +1901,7 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
     const chainId = Number(env.CHAIN_ID);
     const dm = env.DELEGATION_MANAGER as Address;
     const ts = wire.caveats.find((c) => c.enforcer.toLowerCase() === harnessEnforcers(env).timestamp.toLowerCase());
-    if (!ts) throw new Error('the mandate carries no timestamp caveat');
+    if (!ts) throw new NotPerformed('the mandate carries no timestamp caveat');
     const validUntil = Number(decodeTimestampTerms(ts.terms as Hex).validAfter) + 365 * 24 * 3600;
     const salt = BigInt(keccak256(toBytes(`${digest}:${stepRef}:invite:${invitee}`)));
     const grant = buildInviteGrant(env, org, invitee, salt, validUntil);
@@ -1973,16 +1973,16 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
  */
 async function refuseUnlessTreasury(deps: HarnessDeps, agent: string, end: string): Promise<void> {
   const who = String(agent ?? '').toLowerCase();
-  if (!/^0x[0-9a-f]{40}$/.test(who)) throw new Error(`the account ${end} did not resolve to an agent — money moves between treasuries`);
+  if (!/^0x[0-9a-f]{40}$/.test(who)) throw new NotPerformed(`the account ${end} did not resolve to an agent — money moves between treasuries`);
   const name = (await deps.nameOf?.(who).catch(() => null)) ?? null;
   const label = name ?? `${who.slice(0, 8)}…${who.slice(-4)}`;
-  if (!deps.agentTypeOf) throw new Error(`this agent cannot read what kind of account ${label} is, and money only moves between treasuries — nothing was paid`);
+  if (!deps.agentTypeOf) throw new NotPerformed(`this agent cannot read what kind of account ${label} is, and money only moves between treasuries — nothing was paid`);
   const type = (await deps.agentTypeOf(who).catch(() => null))?.toLowerCase() ?? null;
   if (type === 'treasury') return;
   if (type === 'person') {
-    throw new Error(`${label} is a person, and money moves between treasuries — a person is who a payment is FOR, an account is where it GOES. Name their treasury, or ask them to mark one to be paid into.`);
+    throw new NotPerformed(`${label} is a person, and money moves between treasuries — a person is who a payment is FOR, an account is where it GOES. Name their treasury, or ask them to mark one to be paid into.`);
   }
-  throw new Error(type
+  throw new NotPerformed(type
     ? `${label} is ${type === 'org' ? 'an organization' : `a ${type}`}, and money moves between treasuries — name the treasury it charters.`
     : `${label} has no agent type recorded on chain, so this agent cannot tell it is a treasury — money only moves between treasuries, and nothing was paid.`);
 }
@@ -1998,7 +1998,7 @@ async function refuseUnlessTreasury(deps: HarnessDeps, agent: string, end: strin
 function digestBindingArgsFor(c: Caveat, digests: { intent: Hex; offer?: Hex; projection?: Hex; plan?: Hex; stepNonce: Hex; generation?: ContractsGeneration }): Hex {
   const { kind } = decodeDigestBindingTerms(c.terms as Hex);
   const presented = kind === 'intent' ? digests.intent : kind === 'offer' ? digests.offer : kind === 'plan' ? digests.plan : digests.projection;
-  if (!presented) throw new Error(`the mandate binds ${kind === 'offer' ? 'an offer' : kind === 'plan' ? 'a plan' : 'a projection'} this step does not name — nothing was redeemed`);
+  if (!presented) throw new NotPerformed(`the mandate binds ${kind === 'offer' ? 'an offer' : kind === 'plan' ? 'a plan' : 'a projection'} this step does not name — nothing was redeemed`);
   // R917-C-4 (spec 408 §1.4): the step's nonce rides with the digest, so THIS step redeems once on chain — on a
   // generation-2 estate. Generation 1's enforcer takes the digest alone (a deployment fact, never a retry).
   return encodeDigestBindingArgs(presented, digests.generation === 1 ? { generation: 1 } : { generation: 2, stepNonce: digests.stepNonce });
@@ -2019,12 +2019,12 @@ const stepDigests = (args: Record<string, unknown>, intent: Hex, stepRef: string
 async function partyAddress(value: unknown, deps: HarnessDeps, what: string): Promise<Address> {
   const raw = String(value ?? '').trim();
   if (/^0[xX][0-9a-fA-F]{40}$/.test(raw)) return raw.toLowerCase() as Address;
-  if (!raw) throw new Error(`${what} is required`);
+  if (!raw) throw new NotPerformed(`${what} is required`);
   // By the time an invoker reads an argument the normaliser has already resolved it (and asked, if it had
   // to). This is the last-resort exact-name read for a caller that bypassed it — never a search.
-  if (!deps.resolveName || !raw.includes('.')) throw new Error(`${what} did not resolve to an agent ("${raw}")`);
+  if (!deps.resolveName || !raw.includes('.')) throw new NotPerformed(`${what} did not resolve to an agent ("${raw}")`);
   const resolved = await deps.resolveName(raw.toLowerCase());
-  if (!resolved) throw new Error(`no agent holds the name "${raw}" — check it, or give the address`);
+  if (!resolved) throw new NotPerformed(`no agent holds the name "${raw}" — check it, or give the address`);
   return resolved.toLowerCase() as Address;
 }
 
@@ -2033,12 +2033,12 @@ async function partyAddress(value: unknown, deps: HarnessDeps, what: string): Pr
 export function fundingAmount(args: Record<string, unknown>): bigint {
   const raw = String(args.amount ?? '').trim();
   if (raw) {
-    if (!/^\d+$/.test(raw)) throw new Error(`amount must be whole smallest units (got "${raw}") — use the usdc argument for a decimal figure`);
+    if (!/^\d+$/.test(raw)) throw new NotPerformed(`amount must be whole smallest units (got "${raw}") — use the usdc argument for a decimal figure`);
     return BigInt(raw);
   }
   const human = String(args.usdc ?? '').trim();
-  if (!human) throw new Error('how much? give `usdc` (e.g. "12.11") or `amount` in smallest units');
-  if (!/^\d+(\.\d{1,6})?$/.test(human)) throw new Error(`"${human}" is not an amount of USDC (up to 6 decimal places)`);
+  if (!human) throw new NotPerformed('how much? give `usdc` (e.g. "12.11") or `amount` in smallest units');
+  if (!/^\d+(\.\d{1,6})?$/.test(human)) throw new NotPerformed(`"${human}" is not an amount of USDC (up to 6 decimal places)`);
   const [whole, frac = ''] = human.split('.');
   return BigInt(whole!) * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
 }
@@ -2061,9 +2061,9 @@ export function fundInvoker(deps: HarnessDeps, env: HarnessEnv, presented: Manda
     // The demo token is a DEPLOYMENT fact, not something to ask a planner to remember: default it, and
     // let an explicit arg override only if someone means a different token.
     const asset = (String(args.asset || env.MOCK_USDC || '')).toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(asset)) throw new Error('treasury.fund: no demo token is configured on this deployment');
+    if (!/^0x[0-9a-f]{40}$/.test(asset)) throw new NotPerformed('treasury.fund: no demo token is configured on this deployment');
     const funder = String(args.funder ?? '').toLowerCase();
-    if (funder && funder !== wire.delegator.toLowerCase()) throw new Error(`the funding is made by the mandate's delegator (${wire.delegator}); the plan named ${funder}`);
+    if (funder && funder !== wire.delegator.toLowerCase()) throw new NotPerformed(`the funding is made by the mandate's delegator (${wire.delegator}); the plan named ${funder}`);
     const treasury = await partyAddress(args.treasury, deps, 'the treasury to fund');
     const amount = fundingAmount(args);
     const digest = intentDigest(ctx.intent);
@@ -2148,10 +2148,10 @@ export function primaryPayeeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
   return async (_toolId, args, ctx) => {
     const wire = presented.wire as Delegation;
     const relationships = (env.AGENT_RELATIONSHIP ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new Error('the relationship record is not configured on this deployment');
+    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new NotPerformed('the relationship record is not configured on this deployment');
     const owner = wire.delegator.toLowerCase() as Address;
     const named = String(args.holder ?? '').toLowerCase();
-    if (named && named !== owner) throw new Error(`the preference is the owner's to set (${wire.delegator}); the plan named ${named}`);
+    if (named && named !== owner) throw new NotPerformed(`the preference is the owner's to set (${wire.delegator}); the plan named ${named}`);
     const treasury = await partyAddress(args.treasury, deps, 'the treasury to be paid');
     const on = args.on === undefined ? true : isFlagTrue(args.on);
     // WHICH STANDING ROLE. Receiving and spending are different questions about the same account, and
@@ -2257,9 +2257,9 @@ export function primaryAcceptInvoker(deps: HarnessDeps, env: HarnessEnv, present
   return async (_toolId, args, ctx) => {
     const wire = presented.wire as Delegation;
     const relationships = (env.AGENT_RELATIONSHIP ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new Error('the relationship record is not configured on this deployment');
+    if (!/^0x[0-9a-f]{40}$/.test(relationships)) throw new NotPerformed('the relationship record is not configured on this deployment');
     const treasury = await partyAddress(args.treasury, deps, 'the treasury');
-    if (wire.delegator.toLowerCase() !== treasury) throw new Error(`the treasury's half is signed under the treasury's own mandate (${treasury}); this mandate is ${wire.delegator}'s`);
+    if (wire.delegator.toLowerCase() !== treasury) throw new NotPerformed(`the treasury's half is signed under the treasury's own mandate (${treasury}); this mandate is ${wire.delegator}'s`);
     const owner = String((await deps.ownerOf?.(treasury).catch(() => null)) ?? '').toLowerCase() as Address;
     if (!/^0x[0-9a-f]{40}$/.test(owner)) return { declared: false, treasury, note: 'that treasury is chartered under nobody on the public record, so there is no mark to join' };
     const roleWord = /^pay(er|ing|s)?$|from|spend/i.test(String(args.role ?? '')) ? 'payer' : 'payee';
@@ -2335,7 +2335,7 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
   return async (_toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
     const wire = presented.wire as Delegation;
-    if (!deps.readGrantWire) throw new Error('this agent cannot read the grant to revoke (no read-grant seam wired)');
+    if (!deps.readGrantWire) throw new NotPerformed('this agent cannot read the grant to revoke (no read-grant seam wired)');
     const app = String(args.app ?? '').trim().toLowerCase();
     const digestArg = String(args.digest ?? '').trim().toLowerCase();
     // Spec 442 §8 — AN ACCOUNT AT A COMPANY (the Security section's row, keyed `identity.external-account-link:<issuer digest>`)
@@ -2343,9 +2343,9 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     // and the row says the company was not told — the personal-agent service revokes the Account Token at the company's
     // revocation endpoint when it next acts for her (one mechanism per side; nothing is forwarded from here).
     if (digestArg.startsWith('identity.external-account-link:')) {
-      if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('this agent cannot retire an account link (no record seams wired)');
+      if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('this agent cannot retire an account link (no record seams wired)');
       const me = wire.delegator.toLowerCase() as Address;
-      if (person && me !== person.toLowerCase()) throw new Error(`an account at a company is retired by the person who holds it (${person}); the mandate is from ${wire.delegator}`);
+      if (person && me !== person.toLowerCase()) throw new NotPerformed(`an account at a company is retired by the person who holds it (${person}); the mandate is from ${wire.delegator}`);
       const rec = (await deps.readSubjectRecord(me, digestArg)) as { type?: string; issuer?: string; status?: string; revocation?: unknown } | null;
       if (!rec || rec.type !== 'ap.external-account-link.v1') return { revoked: false, digest: digestArg, note: 'no account at a company is recorded under that key — nothing to retire' };
       if (rec.status === 'revoked') return { revoked: true, digest: digestArg, note: 'already retired', alreadyRevoked: true };
@@ -2364,7 +2364,7 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
     // WHOSE GRANT: the mandate's delegator — the person for their own, the organization when its steward signs FOR it
     // (spec 400 W2 B4: an org's grants are revoked from the org's grants screen under the org's mandate).
     const holder = wire.delegator.toLowerCase();
-    if (person && !digestArg && wire.delegator.toLowerCase() !== person.toLowerCase()) throw new Error(`a grant is revoked by the person who issued it (${person}); the mandate is from ${wire.delegator}`);
+    if (person && !digestArg && wire.delegator.toLowerCase() !== person.toLowerCase()) throw new NotPerformed(`a grant is revoked by the person who issued it (${person}); the mandate is from ${wire.delegator}`);
     const found = digestArg
       ? (deps.grantWireByDigest ? await deps.grantWireByDigest(holder, digestArg) : null)
       : await deps.readGrantWire(holder, app);
@@ -2373,7 +2373,7 @@ export function accessRevokeInvoker(deps: HarnessDeps, env: HarnessEnv, presente
       return { revoked: false, ...(app ? { app } : { digest: digestArg }), note: digestArg ? `no grant with digest ${digestArg.slice(0, 14)}… was issued by ${holder} — nothing to revoke` : `no read grant for "${app}" is stored here — nothing to revoke` };
     }
     const grant = found.wire as unknown as { delegator: string; delegate: string; authority: string; caveats: Array<{ enforcer: string; terms: string; args?: string }>; salt: string; signature: string };
-    if (grant.delegator.toLowerCase() !== holder) throw new Error('that grant was issued by someone else — it is not yours to revoke');
+    if (grant.delegator.toLowerCase() !== holder) throw new NotPerformed('that grant was issued by someone else — it is not yours to revoke');
 
     const { txHash, alreadyRedeemed } = await revokeByOwnerUnderMandate(deps, env, presented, grant, args, ctx);
     return { revoked: true, app, grantHash: found.hash, ...(txHash ? { txHash } : {}), ...(alreadyRedeemed ? { alreadyRedeemed } : {}), holder };
@@ -2461,8 +2461,8 @@ function redemptionProbe(deps: Pick<HarnessDeps, 'readContract'>, env: HarnessEn
 export function standingInstructionInvoker(deps: HarnessDeps, person: Address | undefined, addressee: Address | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!person) throw new Error('a standing instruction is kept as you, and there is no signed-in person on this run');
-    if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('this agent cannot keep standing instructions');
+    if (!person) throw new NotPerformed('a standing instruction is kept as you, and there is no signed-in person on this run');
+    if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('this agent cannot keep standing instructions');
     const me = person.toLowerCase();
     const context = instructionContextOf(addressee && addressee.toLowerCase() !== me ? addressee : undefined);
     // WHICH ACT: its id, or the person's word for it (a verb the tool lists, or its CAPABILITY_WORDS phrase).
@@ -2526,8 +2526,8 @@ export function standingInstructionInvoker(deps: HarnessDeps, person: Address | 
 export function householdRecordInvoker(deps: HarnessDeps, person: Address | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!person) throw new Error('a household is recorded as you, and there is no signed-in person on this run');
-    if (!deps.recordHouseholdMember) throw new Error('the household record is not reachable from this agent');
+    if (!person) throw new NotPerformed('a household is recorded as you, and there is no signed-in person on this run');
+    if (!deps.recordHouseholdMember) throw new NotPerformed('the household record is not reachable from this agent');
     const member = String(args.member ?? '').trim().toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(member)) {
       throw new InputRequired({
@@ -2624,8 +2624,8 @@ export async function householdNextFor(
 export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!person) throw new Error('a profile is changed as you, and there is no signed-in person on this run');
-    if (!deps.mergeProfile) throw new Error('the profile record is not reachable from this agent');
+    if (!person) throw new NotPerformed('a profile is changed as you, and there is no signed-in person on this run');
+    if (!deps.mergeProfile) throw new NotPerformed('the profile record is not reachable from this agent');
     const fields: Record<string, string> = {};
     for (const f of CONTACT_FIELD_ARGS) {
       const v = String(args[f] ?? '').trim();
@@ -2658,7 +2658,7 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
     // regex here is how two surfaces come to disagree about what an address is.
     if (fields.email) {
       const read = readValue('EmailAddress', fields.email);
-      if (!read.ok) throw new Error(`"${read.said}" ${read.because} — give it in full, like name@example.org`);
+      if (!read.ok) throw new NotPerformed(`"${read.said}" ${read.because} — give it in full, like name@example.org`);
       fields.email = read.value;
     }
     // Her contact details are where her notices are mailed: changed on her own turn only, read back when the value is not
@@ -2687,16 +2687,16 @@ export function profileUpdateInvoker(deps: HarnessDeps, person: Address | undefi
 export function messageInvoker(deps: HarnessDeps, presented: MandatePresentation, person: Address | undefined, session: string | undefined, chain?: { presentedAll: MandatePresentation[]; chainId: number; delegationManager: Address }): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!deps.sendDirectMessage) throw new Error('messaging is not wired on this agent');
+    if (!deps.sendDirectMessage) throw new NotPerformed('messaging is not wired on this agent');
     // Spec 400 W2a — AN AGENT SENDING AS ITSELF, with no one's session. The run is the agent's own (an outside runtime
     // answering on its inbox) and the mandate is a CHAIN the verifier already judged: a standing grant its custodian
     // signed once (root delegator = this agent) → the child the runtime derived for this intent. The act is the
     // agent's, on its own rail, in-Worker (`internal.messaging.send`). A chain rooted anywhere else, or no chain,
     // with no session, is refused as before — a session-less send is never quietly sent as someone.
     const asSelf = !session && !!person && !!chain && rootDelegatorOf(presented, chain).toLowerCase() === person.toLowerCase();
-    if (!person || (!session && !asSelf)) throw new Error('a direct message is sent as you, and there is no signed-in person on this run');
+    if (!person || (!session && !asSelf)) throw new NotPerformed('a direct message is sent as you, and there is no signed-in person on this run');
     const recipient = String(args.recipient ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(recipient)) throw new Error(`the recipient did not resolve to an agent (${String(args.recipient ?? '')})`);
+    if (!/^0x[0-9a-f]{40}$/.test(recipient)) throw new NotPerformed(`the recipient did not resolve to an agent (${String(args.recipient ?? '')})`);
     // WHO THE MESSAGE IS FROM (spec 400 W1 / 375 W2). The mandate's delegator is the agent this act is an act OF. When
     // that is the person, the message is theirs, on their own rail. When it is an agent they STEWARD — an outside
     // runtime answering a message sent to it, an organization replying — the message is FROM that agent: the person
@@ -2708,7 +2708,7 @@ export function messageInvoker(deps: HarnessDeps, presented: MandatePresentation
     if (!asSelf && /^0x[0-9a-f]{40}$/.test(delegator) && delegator !== person.toLowerCase()) {
       const links = deps.readSubjectRecord ? await deps.readSubjectRecord(person.toLowerCase(), 'relationships.data').catch(() => null) : null;
       const row = relationshipRows(links).find((r) => r.agent.toLowerCase() === delegator && r.relationship === 'steward' && r.stewardshipDelegation);
-      if (!row) throw new Error(`this message would be sent as ${delegator}, which you do not steward`);
+      if (!row) throw new NotPerformed(`this message would be sent as ${delegator}, which you do not steward`);
       sender = delegator as Address;
       stewardship = row.stewardshipDelegation;
     }
@@ -2746,11 +2746,11 @@ export function messageInvoker(deps: HarnessDeps, presented: MandatePresentation
 export function topicPostInvoker(deps: HarnessDeps, presented: MandatePresentation, person: Address | undefined, session: string | undefined, chain?: { presentedAll: MandatePresentation[]; chainId: number; delegationManager: Address }): ToolInvoker {
   return async (toolId, args, ctx) => {
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
-    if (!deps.postTopic) throw new Error('topic posting is not wired on this agent');
+    if (!deps.postTopic) throw new NotPerformed('topic posting is not wired on this agent');
     const asSelf = !session && !!person && !!chain && rootDelegatorOf(presented, chain).toLowerCase() === person.toLowerCase();
-    if (!person || (!session && !asSelf)) throw new Error('a topic post is made as you, and there is no signed-in person on this run');
+    if (!person || (!session && !asSelf)) throw new NotPerformed('a topic post is made as you, and there is no signed-in person on this run');
     const org = String(args.org ?? '').toLowerCase() as Address;
-    if (!/^0x[0-9a-f]{40}$/.test(org)) throw new Error(`the organization did not resolve to an agent (${String(args.org ?? '')})`);
+    if (!/^0x[0-9a-f]{40}$/.test(org)) throw new NotPerformed(`the organization did not resolve to an agent (${String(args.org ?? '')})`);
     const channelId = String(args.channelId ?? '').trim();
     if (!channelId) throw new InputRequired({ kind: 'data', stepRef, toolId, prompt: 'Which topic? (its id is in the mention\'s context)', fields: [{ name: 'channelId', label: 'Topic id', type: 'text', required: true }] });
     const delegator = asSelf ? person.toLowerCase() : String((presented?.wire as { delegator?: string } | undefined)?.delegator ?? '').toLowerCase();
@@ -2758,7 +2758,7 @@ export function topicPostInvoker(deps: HarnessDeps, presented: MandatePresentati
     if (!asSelf && /^0x[0-9a-f]{40}$/.test(delegator) && delegator !== person.toLowerCase()) {
       const links = deps.readSubjectRecord ? await deps.readSubjectRecord(person.toLowerCase(), 'relationships.data').catch(() => null) : null;
       const row = relationshipRows(links).find((r) => r.agent.toLowerCase() === delegator && r.relationship === 'steward' && r.stewardshipDelegation);
-      if (!row) throw new Error(`this post would be made as ${delegator}, which you do not steward`);
+      if (!row) throw new NotPerformed(`this post would be made as ${delegator}, which you do not steward`);
       sender = delegator as Address; stewardship = row.stewardshipDelegation;
     }
     const supplied = dataFor(ctx.supplied, stepRef);
@@ -2893,7 +2893,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (unattended && UNATTENDED_REFUSED(toolId)) return { refused: `${toolId} is not available to an unattended run — a person asks that` };
     // Unreachable for a capability tool (the loop refuses or reports before invoking one without a
     // mandate); explicit so a future caller cannot make it reachable quietly.
-    if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === PRIMARY_ACCEPT_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new Error(`${toolId} requires a mandate and none was presented`);
+    if (!presented && (CHILD_AGENT_TLD[toolId] || toolId === 'treasury.payment.execute' || toolId === 'treasury.fund' || toolId === 'messaging.direct.send' || toolId === 'messaging.topic.post' || GITHUB_ACTS.has(toolId) || BUILD_ACTS.has(toolId) || CALENDAR_ACTS.has(toolId) || MAIL_DRIVE_ACTS.has(toolId) || toolId === ORG_INVITE_CAPABILITY || toolId === MEMBER_ROLE_SET_CAPABILITY || toolId === CREDENTIAL_ISSUE_CAPABILITY || toolId === FRIEND_ADD_TOOL.id || toolId === FRIEND_REMOVE_TOOL.id || toolId === PRIMARY_PAYEE_CAPABILITY || toolId === PRIMARY_ACCEPT_CAPABILITY || toolId === ACCESS_REVOKE_CAPABILITY || LIBRARY_GRANT_ACTS.has(toolId))) throw new NotPerformed(`${toolId} requires a mandate and none was presented`);
     if (toolId === ASK_CLARIFY_TOOL.id) {
       const ids = Array.isArray(args.options) ? (args.options as unknown[]).map(String).slice(0, 2) : [];
       const purposes = Array.isArray(args.purposes) ? (args.purposes as unknown[]).map(String) : [];
@@ -2998,7 +2998,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (toolId === 'messaging.topic.post') return topicPostInvoker(deps, presented!, person, session, { presentedAll, chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address })(toolId, args, ctx);
     if (toolId === ORG_INVITE_CAPABILITY) return inviteInvoker(env, presented!, person, deps, session)(toolId, args, ctx);
     if (CHILD_AGENT_TLD[toolId]) {
-      if (!deps.teamGenesis) throw new Error(`${toolId} is not configured on this agent (no genesis substrate)`);
+      if (!deps.teamGenesis) throw new NotPerformed(`${toolId} is not configured on this agent (no genesis substrate)`);
       return childAgentCreateInvoker(deps.teamGenesis, env, presented!, person)(toolId, args, ctx);
     }
     if (toolId === 'treasury.fund') return fundInvoker(deps, env, presented!)(toolId, args, ctx);
@@ -3020,9 +3020,9 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (CALENDAR_TOOLS.some((t) => t.id === toolId)) return calendarInvoker({ env: env as never, stewardOf, ...(deps.resolveName ? { resolveName: deps.resolveName } : {}) }, (presented ?? null) as never, person)(toolId, args, ctx);
     // The publisher contract, read by the owner's own agent over the whole Library (the private lane): the reader's
     // workspace asks it as the person for her marks at a verse; a stranger gets the public lane at the A2A door instead.
-    if (PUBLISHER_TOOLS.some((t) => t.id === toolId)) { if (!deps.readSubjectRecord) throw new Error('the private tier is not configured'); return publisherRead({ readSubjectRecord: deps.readSubjectRecord }, (addressee ?? person) as string, 'private', toolId, args); }
+    if (PUBLISHER_TOOLS.some((t) => t.id === toolId)) { if (!deps.readSubjectRecord) throw new NotPerformed('the private tier is not configured'); return publisherRead({ readSubjectRecord: deps.readSubjectRecord }, (addressee ?? person) as string, 'private', toolId, args); }
     if (LIBRARY_TOOLS.some((t) => t.id === toolId)) {
-      if (!deps.readSubjectRecord) throw new Error('the private tier is not configured');
+      if (!deps.readSubjectRecord) throw new NotPerformed('the private tier is not configured');
       // Slice S4 — the grant acts carry the presented mandate (whose, and when its window opens: the grant is derived from
       // it), the one-prompt approval read on the owner's account, and the on-chain revoke under that mandate. The release
       // signer (`signAsOwner`, the session leaf) is NEVER used for a grant — see library-tools' S4 note.
@@ -3056,17 +3056,17 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     if (isSecurityTool(toolId)) return securityInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...securityChainDeps(env as never) }, person)(toolId, args, ctx);
     // Spec 427 — the organization's agent rewrites the role on its member's record, under the mandate this run presented.
     if (toolId === MEMBER_ROLE_SET_CAPABILITY) {
-      if (!deps.setMemberRoleAt) throw new Error('setting a member\u2019s role is not configured on this estate');
+      if (!deps.setMemberRoleAt) throw new NotPerformed('setting a member\u2019s role is not configured on this estate');
       return memberRoleSetInvoker({ setRoleAt: deps.setMemberRoleAt, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, (presented!.wire as Delegation).delegator, person)(toolId, args, ctx);
     }
     // Spec 444 W3 — the organization issues its member a credential, under the mandate this run presented.
     if (toolId === CREDENTIAL_ISSUE_CAPABILITY) {
-      if (!deps.credentialIssuer || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('issuing credentials is not configured on this estate');
+      if (!deps.credentialIssuer || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('issuing credentials is not configured on this estate');
       return credentialIssueInvoker({ ...deps.credentialIssuer, readRecord: deps.readSubjectRecord, writeRecord: deps.writeSubjectRecord, ...(deps.survey ? { survey: deps.survey } : {}), ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, (presented!.wire as Delegation).delegator, person)(toolId, args, ctx);
     }
     // Spec 444 W4 — the member asks her organization for a credential (her own act; the steward issues).
     if (toolId === CREDENTIAL_REQUEST_CAPABILITY) {
-      if (!deps.memberRoleAt || !deps.survey || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('asking for a credential is not configured on this estate');
+      if (!deps.memberRoleAt || !deps.survey || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('asking for a credential is not configured on this estate');
       return credentialRequestInvoker({ memberRoleAt: deps.memberRoleAt, survey: deps.survey, readRecord: deps.readSubjectRecord, writeRecord: deps.writeSubjectRecord, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
     }
     if (toolId === MEMBERSHIP_ACCEPT_CAPABILITY) return membershipAcceptInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
@@ -3102,10 +3102,10 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     const paymentPresented = presentedAll.length > 1
       ? selectByPayee({ capability: { id: 'treasury.payment.execute' }, args }, presentedAll, harnessEnforcers(env).payment)
       : presented;
-    if (!paymentPresented) throw new Error('no presented mandate names this payee — each fanned-out payment needs its own');
+    if (!paymentPresented) throw new NotPerformed('no presented mandate names this payee — each fanned-out payment needs its own');
     const dm = env.DELEGATION_MANAGER as Address;
     const enforcers = harnessEnforcers(env);
-    if (!enforcers.payment) throw new Error('harness: PAYMENT_ENFORCER is not configured');
+    if (!enforcers.payment) throw new NotPerformed('harness: PAYMENT_ENFORCER is not configured');
     const asset = String(args.asset).toLowerCase() as Address;
     // Spec 376 — THE PAYER IS THE CHAIN'S ROOT DELEGATOR. A child mandate's delegator is the harness that
     // attenuated it; the USDC that moves is the ROOT delegator's (the treasury the person signed for), and
@@ -3170,7 +3170,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     let auth = String(wire.authority).toLowerCase();
     for (let hop = 0; hop < 4 && auth !== ROOT_AUTHORITY.toLowerCase(); hop++) {
       const link = presentedAll.map((p) => p.wire as Delegation).find((d) => hashDelegation(d, Number(env.CHAIN_ID), dm).toLowerCase() === auth);
-      if (!link) throw new Error('the presented mandate is a child whose parent was not presented — a chain is redeemed whole or not at all');
+      if (!link) throw new NotPerformed('the presented mandate is a child whose parent was not presented — a chain is redeemed whole or not at all');
       const bound = readDigestBindings(link.caveats, enforcers.digestBinding).intent ?? digest;
       const linkCaveats = link.caveats.map((c) => {
         const e = c.enforcer.toLowerCase();
@@ -6800,7 +6800,7 @@ step is then handed to that agent under authority the person grants; leave it ou
   };
   const instructionIds = new Set(instructionTools.map((t) => t.id));
   const localInvoke: ToolInvoker = async (toolId, args, ctx) => {
-    if (input.faithCollaborationRole && !faithCollaborationTools(input.faithCollaborationRole).has(toolId)) throw new Error('This read collaboration does not offer ' + toolId);
+    if (input.faithCollaborationRole && !faithCollaborationTools(input.faithCollaborationRole).has(toolId)) throw new NotPerformed('This read collaboration does not offer ' + toolId);
     if (toolId === FAITH_CONTRIBUTIONS_TOOL.id && input.faithCollaborationRole === 'synthesis') return faithContributionEvidence((input.intent.context as {faithContributions:Record<string,unknown>}).faithContributions,args.section);
     mark(`invoke:${toolId}:start`);
     try { return await (answerInvoke && toolId === PLAYBOOK_ANSWER_TOOL.id ? answerInvoke(toolId, args, ctx) : skillInvoke && instructionIds.has(toolId) ? skillInvoke(toolId, args, ctx) : harnessLocal(toolId, args, ctx)); }
@@ -6895,7 +6895,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     // Spec 374 §1 — a step routed to another agent is JUDGED there: no mandate is asked of the asker here.
     authorityJudgedElsewhere: (rs) => routedSubjectFor(rs.tool, rs.args, input.addressee),
     invoke: async (toolId, args, ctx) => {
-      if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new Error('This read collaboration does not authorize this invocation or handoff.');
+      if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new NotPerformed('This read collaboration does not authorize this invocation or handoff.');
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
       // A STEP HANDED OVER IN THE MEMBER FORM (spec 448 rule 4) runs under the PARENT plan's digest: the chain binds that
