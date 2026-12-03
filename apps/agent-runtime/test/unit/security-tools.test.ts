@@ -2,7 +2,8 @@
 // and the invoker only reports what her records show afterwards.
 import { describe, it, expect } from 'vitest';
 import { InputRequired } from '@agenticprimitives/orchestration';
-import { credentialItems, postureOf, securityInvoker, refKey, type CredentialLabelV1, type ChannelV1, type SecurityDeps } from '../../src/security-tools.js';
+import { ADAPTER } from '../../src/adapter-declarations.js';
+import { CREDENTIAL_ADD_TOOL, SECURITY_ACT_TOOLS, credentialItems, postureOf, securityInvoker, refKey, type CredentialLabelV1, type ChannelV1, type SecurityDeps } from '../../src/security-tools.js';
 
 const ME = '0x1dba000000000000000000000000000000000001';
 const D1 = `0x${'11'.repeat(32)}` as const;
@@ -84,5 +85,11 @@ describe('securityInvoker', () => {
     const done = await securityInvoker(deps({ records: { 'security.credentials': { v: 1, items: labels }, 'security.channels': { v: 1, items: [{ ...channels[0]!, unlinkedAt: '2026-10-01T00:00:00Z' }] } } }), ME)('person.channel.unlink', { kind: 'phone', channel: '+13035551234' }, ctx([{ stepRef: 's0', confirmed: true }])) as { unlinked?: boolean; refused?: string };
     // after the ceremony the record says unlinked — but the match itself now finds nothing live:
     expect(done.refused ?? (done.unlinked ? 'ok' : '')).toMatch(/no phone is linked|ok/);
+  });
+  it('H8: adding a credential is an on-chain custody change and declares the chain adapter; vault-only acts (label, channels) stay sync', () => {
+    expect(CREDENTIAL_ADD_TOOL.adapter).toEqual(ADAPTER.chain);
+    expect(CREDENTIAL_ADD_TOOL.adapter).not.toEqual(ADAPTER.sync);
+    const byAction = Object.fromEntries(SECURITY_ACT_TOOLS.map((t) => [t.capability!.action, t.adapter]));
+    expect(byAction).toEqual({ add: ADAPTER.chain, label: ADAPTER.sync, link: ADAPTER.sync, unlink: ADAPTER.sync });
   });
 });
