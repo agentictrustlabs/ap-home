@@ -11,7 +11,10 @@ import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import type { CredentialPrincipal, Hex } from '@agenticprimitives/types';
-import { createPublicClient, http, type Address } from 'viem';
+import { BaseError, ContractFunctionRevertedError, createPublicClient, http, type Address } from 'viem';
+
+/** Did this read REVERT (the contract answered) rather than fail to be read? */
+const isRevert = (e: unknown): boolean => e instanceof BaseError && !!e.walk((c) => c instanceof ContractFunctionRevertedError);
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 import { getServer, json, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { withRecognition } from '../_lib/recognition';
@@ -93,11 +96,13 @@ const onRequestPostImpl = async ({ request, env }: FnContext): Promise<Response>
       const code = await pc.getCode({ address: agent as Address });
       const once = {
         getCode: async () => code,
-        readContract: async (a: never) => { try { return await pc.readContract(a); } catch (e) { chainError = e instanceof Error ? e.message : String(e); throw e; } },
+        // A REVERT is the account answering "no" (a malformed or foreign signature): a decision, so 403 below. Only a
+        // read that did not reach an answer (transport, timeout, RPC error) is the chain being unavailable.
+        readContract: async (a: never) => { try { return await pc.readContract(a); } catch (e) { if (!isRevert(e)) chainError = e instanceof Error ? e.message : String(e); throw e; } },
       };
       valid = await verifySignatureClassified(once, { signer: agent, digest: body.challenge, signature: body.signature }, { usv: CONTRACTS.universalSignatureValidator });
     } catch (e) {
-      chainError = chainError ?? (e instanceof Error ? e.message : String(e));
+      if (!isRevert(e)) chainError = chainError ?? (e instanceof Error ? e.message : String(e));
     }
     if (chainError) {
       return json(

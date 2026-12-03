@@ -10,7 +10,7 @@ const DIGEST = `0x${'ab'.repeat(32)}`;
 const CHALLENGE = `0x${'cd'.repeat(32)}`;
 const SIG = `0x01${'ee'.repeat(64)}`;
 
-const chain = { codeFails: false, readFails: false };
+const chain = { codeFails: false, readFails: false, reverts: false };
 const classified = vi.fn();
 
 vi.mock('../_lib/server-broker', () => ({
@@ -43,7 +43,10 @@ vi.mock('viem', async (orig) => ({
   ...(await orig<typeof import('viem')>()),
   createPublicClient: () => ({
     getCode: async () => { if (chain.codeFails) throw new Error('rpc down'); return '0x6080'; },
-    readContract: async () => { throw new Error('rpc down'); },
+    readContract: async () => {
+      if (chain.reverts) { const { ContractFunctionRevertedError, ContractFunctionExecutionError } = await orig<typeof import('viem')>(); throw new ContractFunctionExecutionError(new ContractFunctionRevertedError({ abi: [], functionName: 'isValidSignature', message: 'invalid signature' }), { abi: [], functionName: 'isValidSignature', contractAddress: AGENT as `0x${string}` }); }
+      throw new Error('rpc down');
+    },
   }),
 }));
 
@@ -61,7 +64,7 @@ const ask = () => onRequestPost({
 } as never);
 
 beforeEach(() => {
-  chain.codeFails = false; chain.readFails = false; classifiedVerdict.valid = true; classified.mockClear();
+  chain.codeFails = false; chain.readFails = false; chain.reverts = false; classifiedVerdict.valid = true; classified.mockClear();
   kv.clear(); kv.set(`pkchallenge:${CHALLENGE}`, '1');
 });
 
@@ -90,5 +93,9 @@ describe('with-name passkey branch uses the classified verifier', () => {
   it('a failed verify read is also 503, never 403', async () => {
     chain.readFails = true; classifiedVerdict.valid = false;
     expect((await ask()).status).toBe(503);
+  });
+  it('a REVERT from the account is its answer — 403, not 503 (the chain was read)', async () => {
+    chain.readFails = true; chain.reverts = true; classifiedVerdict.valid = false;
+    expect((await ask()).status).toBe(403);
   });
 });
