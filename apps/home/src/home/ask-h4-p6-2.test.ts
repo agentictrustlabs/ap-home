@@ -83,7 +83,7 @@ describe('a one-prompt batch co-approves only digests the card showed (audit P6-
       bodies.push(b);
       return new Response(JSON.stringify(b.userOp ? { ok: true } : { ok: true, ...batchFor(b.digests as `0x${string}`[]) }));
     });
-    const wire = await mintApprovedMandate(reply({ alsoApprove: [{ purpose: 'the invitation grant', digest: SIB }] }) as never, async (h) => { signedHashes.push(h); return `0x${'cd'.repeat(65)}`; }, { token: 't' }, [SIB]);
+    const { wire } = await mintApprovedMandate(reply({ alsoApprove: [{ purpose: 'the invitation grant', digest: SIB }] }) as never, async (h) => { signedHashes.push(h); return `0x${'cd'.repeat(65)}`; }, { token: 't' }, [SIB]);
     expect((bodies[0]!.digests as string[]).slice(1)).toEqual([SIB]);
     expect(readDigestBindings(wire.caveats as never, DB).plan).toBe(PLAN);
     expect(signedHashes).toEqual([batchFor(bodies[0]!.digests as `0x${string}`[]).userOpHash]);

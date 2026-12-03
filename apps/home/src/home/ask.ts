@@ -17,6 +17,7 @@
 // a team's workspace, an organization's person. They are usually the same agent and never assumed to be.
 // The mandate is signed by the credential that custodies the DELEGATOR, which for everything a person
 // steward does is their own credential (an SA validates its custodians' signatures, ERC-1271).
+import { stepApprovalDigests, stepApprovalOf, stepApprovalWords, type StepApprovalOffer } from '../lib/step-approval';
 import type { RunDoorView, VariantView, ModelCallView, EngagementView, RunOperationalView, TurnCallsSource } from './run-trace-view';
 import { createPublicClient, decodeFunctionData, hashTypedData, http, parseAbi } from 'viem';
 import { buildApproveHashCall, readCustodyEpoch } from '@agenticprimitives/agent-account';
@@ -100,6 +101,9 @@ export type AskReplyVariant =
       /** Spec 361 I4 — other digests the act needs from the SAME delegator; approveHash'd with the
        *  mandate's in one userOp (one signature). */
       alsoApprove?: { purpose: string; digest: `0x${string}` }[];
+      /** aims-w2 H12 point 7 — what her approval of THIS step binds, offered so her one operation approves it with the
+       *  mandate. The Home computes its digest itself (`stepApprovalDigests`) under the mandate digest it computed. */
+      stepApproval?: StepApprovalOffer;
       /** What the words became. "send nathan a message" is authorized against an ADDRESS; this is where a
        *  person sees which one, before they sign rather than after. */
       parties?: Array<{
@@ -932,7 +936,9 @@ export function alsoApprovedLines(reply: Extract<AskReply, { kind: 'authority_re
 export function voiceApproval(reply: Extract<AskReply, { kind: 'authority_required' }>): { digests: Hex[]; words: string } {
   try {
     const also = alsoApprovedLines(reply);
-    return { digests: also.map((a) => a.digest), words: also.length ? `The same signature also approves: ${also.map((a) => a.purpose).join('; ')}.` : '' };
+    const step = stepApprovalOf(reply) ? [stepApprovalWords(capabilityWords(reply.capability))] : [];
+    const said = [...also.map((a) => a.purpose), ...step];
+    return { digests: also.map((a) => a.digest), words: said.length ? `The same signature also approves: ${said.join('; ')}.` : '' };
   } catch { return { digests: [], words: '' }; }
 }
 
@@ -960,7 +966,7 @@ export async function mintApprovedMandate(
   /** The co-approved digests the card SHOWED the person (`alsoApprovedLines`, rendered). Any the reply carries that
    *  are not here are refused before anything is signed (audit 2026-12-02 P6-2). */
   shown: readonly Hex[],
-): Promise<DelegationWire> {
+): Promise<MintedMandate> {
   const enforcers = {
     delegationManager: CONTRACTS.delegationManager, timestamp: CONTRACTS.timestampEnforcer,
     allowedTargets: CONTRACTS.allowedTargetsEnforcer, allowedMethods: CONTRACTS.allowedMethodsEnforcer,
@@ -980,7 +986,11 @@ export async function mintApprovedMandate(
   for (const b of bytes) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const mandateDigest = hashDelegation(mandate, CHAIN_ID, CONTRACTS.delegationManager);
-  const digests = [mandateDigest, ...also.map((a) => a.digest)];
+  // H12 point 7 (spec 448 §0, harness `approvalsToSignWithMandate`) — HER APPROVAL OF THE STEP, under THIS mandate, in the
+  // same operation: computed here from the offer and the mandate digest this surface computed, never accepted as a digest.
+  const step = stepApprovalOf(reply);
+  const stepDigests = step ? await stepApprovalDigests(step, mandateDigest, reply.requirement.planDigest as string) : [];
+  const digests = [mandateDigest, ...also.map((a) => a.digest), ...stepDigests];
 
   const j = async (r: Response) => (await r.json().catch(() => ({}))) as Record<string, unknown>;
   await ensureCsrfToken();
@@ -1001,8 +1011,14 @@ export async function mintApprovedMandate(
     await new Promise((r) => setTimeout(r, 4000 * (attempt + 1)));
   }
   mandate.signature = '0x03';
-  return toWire(mandate);
+  // The approvals ride back on the resume as answers into THAT step: her account answers ERC-1271 for each approved hash
+  // (the `0x03` approved-hash form), and the runtime's port judges each against the binding the loop computes.
+  const supplied: SuppliedInput[] = step ? stepDigests.map((digest) => ({ stepRef: step.stepRef, signature: { digest, signer: step.approver.toLowerCase(), signature: '0x03' } })) : [];
+  return { wire: toWire(mandate), supplied };
 }
+
+/** A minted mandate and, when her approval of the step was approved with it, the answers that carry it on the resume. */
+export interface MintedMandate { wire: DelegationWire; supplied: SuppliedInput[] }
 
 export async function mintMandate(
   reply: Extract<AskReply, { kind: 'authority_required' }>,
