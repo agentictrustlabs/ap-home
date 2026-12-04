@@ -330,6 +330,8 @@ export { InteractionsDO } from './interactions-do.js';
 export { HuddleRoomDO } from './huddle-room-do.js';
 export { PresenceDO } from './presence-do.js';
 export { ProviderMeterDO } from './provider-meter-do.js';
+export { AuditChainDO } from './audit-chain.js';
+import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
@@ -377,6 +379,10 @@ export interface Env {
   /** Spec 388 W3 — the deployment's shared per-minute token meter (one object). Unbound ⇒ each isolate
    *  counts its own minute, which is W1's behaviour and is said so on the trace. */
   PROVIDER_METER?: DurableObjectNamespace;
+  /** aims-w2 H10 — the one writer of this runtime's audit chain (`audit-chain.ts`). */
+  AUDIT_CHAIN?: DurableObjectNamespace;
+  /** aims-w2 H10 — this estate's runtime audit archive (`<estate>-runtime-audit-archive`); absent ⇒ not pruned. */
+  AUDIT_ARCHIVE?: R2Bucket;
   /** Spec 415 A5 — the Lab's experiments: one object per plan id, a comparison run on this deployment one case per
    *  alarm (experiment-do.ts). Unbound ⇒ `/harness/experiments` answers 503 and comparisons run from the CLI only. */
   EXPERIMENTS?: DurableObjectNamespace;
@@ -1315,15 +1321,21 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
-app.get('/health', (c) =>
-  c.json({
-    ok: true,
+app.get('/health', async (c) => {
+  // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
+  // its size as the last retention run read it (alarm at 70 % / 90 % of D1's 10 GB), and that run's outcome.
+  const auditStore = await runtimeAuditHealth(c.env).catch((e: unknown) => ({ red: `audit store state unreadable: ${String(e).slice(0, 120)}` }) as Record<string, unknown>);
+  const red = typeof auditStore.red === 'string' ? auditStore.red : null;
+  return c.json({
+    ok: !red,
+    ...(red ? { error: red } : {}),
     service: 'demo-a2a',
     chainId: Number(c.env.CHAIN_ID),
     factory: c.env.AGENT_ACCOUNT_FACTORY,
     runtime: 'cloudflare-workers',
-  }),
-);
+    auditStore,
+  }, red ? 503 : 200);
+});
 
 // ─── A2A by personal subdomain (spec 231) ─────────────────────────────
 // `<handle>.impact-agent.io` is one agent's unified endpoint. demo-sso (Pages)
@@ -7098,6 +7110,8 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     })(),
     getCode: (a) => pub.getCode(a),
     audit,
+    // aims-w2 H10 — the required, hash-chained store of authority events (OPS + AUDIT_CHAIN); null ⇒ acts refused.
+    decisionAudit: chainedAuditSinkFor(env),
     teamGenesis: teamGenesisDeps(env, audit),
     // Spec 427 — an organization's own object, asked and written IN-WORKER (the in-Worker marker; never a session RPC):
     // what it records of one member, and the role on that record under the organization's mandate.
@@ -11804,6 +11818,26 @@ const TOPUP_PAYMASTER_ABI = [
   { type: 'function', name: 'deposit', stateMutability: 'payable', inputs: [], outputs: [] },
 ] as const;
 
+// aims-w2 H10, review F1 — OPERATOR REPAIR of the runtime's audit chain after its newest rows were removed (a D1 Time
+// Travel restore of OPS, an operator's delete). Same credential as the top-up (AP_OPERATOR_TOKEN; unset ⇒ no route).
+// The re-anchor is itself the first event of the continued chain (old head, new head, who, why). Runbook: the H10 report.
+app.post('/admin/audit-chain/reanchor', async (c) => {
+  const operatorToken = (c.env as unknown as { AP_OPERATOR_TOKEN?: string }).AP_OPERATOR_TOKEN;
+  if (!operatorToken) return c.json({ ok: false, error: 'not_enabled' }, 404);
+  const presented = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!presented || !timingSafeEqual(presented, operatorToken)) return c.json({ ok: false, error: 'operator credential required' }, 401);
+  if (!c.env.OPS || !c.env.AUDIT_CHAIN) return c.json({ ok: false, error: 'no audit store bound' }, 503);
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown; operator?: unknown };
+  if (typeof body.reason !== 'string' || body.reason.trim().length < 8) return c.json({ ok: false, error: 'a reason (at least 8 characters) is required' }, 400);
+  const operator = typeof body.operator === 'string' && body.operator.trim() ? body.operator.trim() : 'operator';
+  try {
+    const { status, out } = await callAuditChain(c.env, { op: 'reanchor', reason: body.reason, operator: `operator:${operator}` });
+    return c.json(out, status === 200 ? 200 : 502);
+  } catch (e) {
+    return c.json({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) }, 502);
+  }
+});
+
 app.post('/admin/topup-paymaster', async (c) => {
   // AN OPERATOR'S ROUTE (audit H-16): it moves the top-up account's ETH, so it answers only a caller holding the
   // operator credential (`Authorization: Bearer <AP_OPERATOR_TOKEN>`). Unset ⇒ the route does not exist here.
@@ -12577,7 +12611,9 @@ export default {
   queue: (batch: MessageBatch<unknown>, env: Env) => consumeRuntimeWakes(batch, env),
   // Perf (2026-10-02) — keep the heavy read chain warm for the agents ops names in WARM_AGENTS. Cloudflare
   // only calls this on an env that declares a cron trigger; a no-op where WARM_AGENTS is empty.
-  scheduled: (_controller: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(warmReadChain(env, ctx)),
+  // aims-w2 H10 — the hourly cron (RUNTIME_AUDIT_RETENTION_CRON) runs the audit retention; every other cron warms reads.
+  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(
+    controller.cron === RUNTIME_AUDIT_RETENTION_CRON ? runRuntimeAuditRetention(env).then(() => undefined) : warmReadChain(env, ctx)),
 };
 export { RuntimeContainer } from './runtime-container.js';
 export { HolderProverContainer } from './holder-prover-container.js';

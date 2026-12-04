@@ -47,3 +47,21 @@ test('hosted approval precedes Home launch; an owner gets approval from the town
   assert.ok(OWN_STEPS.finish.includes('names'));
   assert.ok(!(OWN_STEPS.estate as readonly string[]).includes('names'));
 });
+
+test("a stamped vault gets ITS OWN audit archive bucket, never faithnet's (and keeps the hourly cron)", () => {
+  const vaultToml = readFileSync('apps/vault/wrangler.toml', 'utf8');
+  const { block } = stampEnvBlock(vaultToml, { ...input, app: 'vault' as const, from: 'faithnet' });
+  assert.match(block, /\[\[env.test-estate.r2_buckets\]\]\nbinding = "AUDIT_ARCHIVE"\nbucket_name = "test-estate-vault-audit-archive"/);
+  assert.doesNotMatch(block, /faithnet-vault-audit-archive/);
+  assert.match(block, /\[env.test-estate.triggers\]\ncrons = \["17 \* \* \* \*"\]/);
+});
+
+test("aims-w2 H10 — a stamped RUNTIME gets its own runtime audit archive, the chain writer, and only the retention cron", () => {
+  const runtimeToml = readFileSync('apps/agent-runtime/wrangler.toml', 'utf8');
+  const { block } = stampEnvBlock(runtimeToml, { ...input, app: 'runtime' as const, from: 'faithnet' });
+  assert.match(block, /\[\[env.test-estate.r2_buckets\]\]\nbinding = "AUDIT_ARCHIVE"\nbucket_name = "test-estate-runtime-audit-archive"/);
+  assert.doesNotMatch(block, /faithnet-runtime-audit-archive|test-estate-vault-audit-archive/);
+  assert.match(block, /name = "AUDIT_CHAIN", class_name = "AuditChainDO"/);
+  assert.match(block, /\[env.test-estate.triggers\]\ncrons = \["17 \* \* \* \*"\]/);
+  assert.doesNotMatch(block, /\*\/2 \* \* \* \*/); // faithnet's cache warmer is not copied
+});

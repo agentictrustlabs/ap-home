@@ -458,6 +458,12 @@ const steps: Record<string, Step> = {
           ids[m[2]] = id;
         }
         if (Object.keys(ids).length) { toml = fillPlaceholders(toml, ids); writeFileSync(path, toml); }
+        // The vault's and the runtime's audit archives (2026-12-03; aims-w2 H10): each bucket, then the lock rule that makes an archived object permanent.
+        // `bucket create` of an existing bucket and `lock add` of an existing rule are not errors; anything else is.
+        for (const m of toml.matchAll(new RegExp(`bucket_name\\s*=\\s*"(${request.id}-(?:vault|runtime)-audit-archive)"`, 'g'))) {
+          try { wrangler(['r2', 'bucket', 'create', m[1]]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
+          try { wrangler(['r2', 'bucket', 'lock', 'add', m[1], 'audit-archive-immutable', 'audit_events/', '--retention-indefinite', '-y']); } catch (e) { if (!/already exists|same name/i.test(String(e))) throw e; }
+        }
         for (const q of new Set([...toml.matchAll(/queue\s*=\s*"([^"]*)"/g)].map((m) => m[1]).filter((q) => q.endsWith(`-${request.id}`)))) {
           try { wrangler(['queues', 'create', q]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
         }

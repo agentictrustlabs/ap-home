@@ -58,6 +58,90 @@ export type EstateDeclaration = {
   /** Vault settings the declaration decides: derived into the VAULT's `[env.<id>.vars]` by `deriveVaultVars`;
    *  `check:estate-shape` compares the vault's wrangler.toml and fails a production estate that allows legacy bindings. */
   vaultSettings?: Partial<Record<VaultDeclaredSetting, string>>;
+  /** Where this estate's vault archives `audit_events` before pruning it (2026-12-03: faithnet's vault D1 hit the 10 GB cap
+   *  on 9.6M append-only audit rows). `bucket` is an R2 bucket created with a lock rule on prefix `audit_events/`; the vault's
+   *  hourly cron archives rows older than `retentionDays` (default 30, minimum 7) to it, verifies them by reading them back,
+   *  and only then deletes them. An estate with no bucket does not prune at all; a PRODUCTION estate must declare one. */
+  auditArchive?: { bucket: string; retentionDays?: number };
+  /** Where this estate's AGENT RUNTIME archives its own `audit_events` (aims-w2 H10: the runtime's authority events are
+   *  REQUIRED and hash-chained, in its `OPS` D1). A bucket of its own — never the vault's — created with a lock rule on
+   *  prefix `audit_events/`; the runtime's hourly cron (:17) archives rows older than 30 days, verifies them by reading them
+   *  back AND as one stretch of the chain, and only then deletes them. No `retentionDays`: the runtime Worker is at the
+   *  text-binding limit and takes no `AUDIT_RETENTION_DAYS` (the shared default, 30, applies). */
+  runtimeAuditArchive?: { bucket: string };
+};
+
+/** The binding name the vault reads (`env.AUDIT_ARCHIVE`) and the floor its code enforces (src/audit-retention.ts). */
+export const AUDIT_ARCHIVE_BINDING = 'AUDIT_ARCHIVE';
+export const AUDIT_RETENTION_MIN_DAYS = 7;
+/** The builder's convention: one bucket per estate. */
+export const auditArchiveBucketFor = (id: string): string => `${id}-vault-audit-archive`;
+
+/** What is wrong with a declaration's audit archive. Absent is a finding only for a production estate (a development
+ *  estate that declares none simply never prunes, and says so every run). */
+export const auditArchiveFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const a = d.auditArchive;
+  if (!a) return d.stage === 'production'
+    ? [{ what: 'auditArchive', detail: 'absent on an estate declared production — its vault would never prune audit_events and the D1 database fills to its 10 GB cap (declare auditArchive.bucket)' }]
+    : [];
+  const out: { what: string; detail: string }[] = [];
+  if (typeof a.bucket !== 'string' || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(a.bucket)) out.push({ what: 'auditArchive.bucket', detail: `${JSON.stringify(a.bucket)} is not an R2 bucket name (3-63 lowercase letters, digits, hyphens)` });
+  if (a.retentionDays !== undefined && (!Number.isInteger(a.retentionDays) || a.retentionDays < AUDIT_RETENTION_MIN_DAYS)) out.push({ what: 'auditArchive.retentionDays', detail: `${JSON.stringify(a.retentionDays)} — a whole number of days, at least ${AUDIT_RETENTION_MIN_DAYS} (the vault refuses less)` });
+  return out;
+};
+
+/** The vault's `[env.<id>.vars]` entry the archive declaration decides (only when a window is declared; absent = the code's default). */
+export const deriveAuditRetentionVar = (d: EstateDeclaration): { AUDIT_RETENTION_DAYS?: string } =>
+  d.auditArchive?.retentionDays !== undefined ? { AUDIT_RETENTION_DAYS: String(d.auditArchive.retentionDays) } : {};
+
+/** The builder's convention for the runtime's archive: one bucket per estate, never the vault's. */
+export const runtimeAuditArchiveBucketFor = (id: string): string => `${id}-runtime-audit-archive`;
+/** The runtime's audit chain writer binding and its retention cron (apps/agent-runtime/src/audit-chain.ts). */
+export const RUNTIME_AUDIT_CHAIN_BINDING = 'AUDIT_CHAIN';
+export const RUNTIME_AUDIT_RETENTION_CRON = '17 * * * *';
+
+/** What is wrong with a declaration's RUNTIME audit archive (aims-w2 H10). Absent is a finding only for a production
+ *  estate; a window is refused (the runtime takes no text variable for it); sharing the vault's bucket is refused (two
+ *  archives of different formats under one lock prefix). */
+export const runtimeAuditArchiveFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const a = d.runtimeAuditArchive as ({ bucket?: unknown } & Record<string, unknown>) | undefined;
+  if (!a) return d.stage === 'production'
+    ? [{ what: 'runtimeAuditArchive', detail: 'absent on an estate declared production — its runtime would never prune audit_events and its OPS D1 fills to the 10 GB cap, after which every act is refused (declare runtimeAuditArchive.bucket)' }]
+    : [];
+  const out: { what: string; detail: string }[] = [];
+  if (typeof a.bucket !== 'string' || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(a.bucket)) out.push({ what: 'runtimeAuditArchive.bucket', detail: `${JSON.stringify(a.bucket)} is not an R2 bucket name (3-63 lowercase letters, digits, hyphens)` });
+  else if (a.bucket === d.auditArchive?.bucket) out.push({ what: 'runtimeAuditArchive.bucket', detail: `${a.bucket} is the vault's archive bucket — the runtime's chain is archived in its own bucket` });
+  for (const k of Object.keys(a)) if (k !== 'bucket') out.push({ what: `runtimeAuditArchive.${k}`, detail: k === 'retentionDays' ? 'the runtime takes no AUDIT_RETENTION_DAYS (it is at the text-binding limit); its window is the shared default, 30 days' : 'not a runtime archive setting' });
+  return out;
+};
+
+/** Does `[env.<env>.durable_objects]` bind `name`, and does `[env.<env>.triggers]` carry `cron`? Line-level reads of the toml. */
+export const wranglerEnvHas = (tomlPath: string, env: string): { durableObject: (name: string) => boolean; cron: (cron: string) => boolean } => {
+  const lines = readFileSync(tomlPath, 'utf8').split('\n');
+  const section = (header: string): string => {
+    const i = lines.findIndex((l) => l.trim() === header);
+    if (i < 0) return '';
+    const j = lines.findIndex((l, k) => k > i && /^\s*\[/.test(l) && !/^\s*\[\s*$/.test(l) && !l.trim().startsWith('{'));
+    return lines.slice(i + 1, j < 0 ? undefined : j).filter((l) => !l.trim().startsWith('#')).join('\n');
+  };
+  return {
+    durableObject: (name) => new RegExp(`name\\s*=\\s*"${name}"`).test(section(`[env.${env}.durable_objects]`)),
+    cron: (cron) => section(`[env.${env}.triggers]`).includes(`"${cron}"`),
+  };
+};
+
+/** The `bucket_name` of `[[env.<env>.r2_buckets]]` whose binding is `binding`, or undefined. */
+export const wranglerR2Bucket = (tomlPath: string, env: string, binding: string): string | undefined => {
+  const blocks: { binding?: string; bucket?: string }[] = [];
+  let cur: { binding?: string; bucket?: string } | null = null;
+  for (const line of readFileSync(tomlPath, 'utf8').split('\n')) {
+    const t = line.trim();
+    if (t.startsWith('[')) { cur = t === `[[env.${env}.r2_buckets]]` ? {} : null; if (cur) blocks.push(cur); continue; }
+    if (!cur || !t || t.startsWith('#')) continue;
+    const m = /^(binding|bucket_name)\s*=\s*"([^"]*)"/.exec(t);
+    if (m) { if (m[1] === 'binding') cur.binding = m[2]; else cur.bucket = m[2]; }
+  }
+  return blocks.find((x) => x.binding === binding)?.bucket;
 };
 
 /** PRE-RESET VAULT-KEY BINDINGS (spec 448, second live defect). `LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"` lets the
