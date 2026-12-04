@@ -6,6 +6,9 @@ import { createPublicClient, encodeFunctionData, hashTypedData, http, parseAbi, 
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { delegationDomain, DELEGATION_EIP712_TYPES, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 
+import { askGrant, fixtureAccount, runtime } from './lib/faithnet-demo-grant.mts';
+import { callAsPerson, isDelegationRefusal } from '../apps/home-mcp/src/a2a.ts';
+
 const rpc = createPublicClient({ transport: http('https://a2a.faithnet.io/rpc'), cacheTime: 0 });
 const chainId = 34348;
 const manager = '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490';
@@ -41,4 +44,34 @@ assert.equal((await rpc.getBlock({blockNumber: after.number})).hash, after.hash)
 console.log(JSON.stringify({chainId, manager, grantDigest: digest, expiry: Number(until), method: 'balanceOf', value: 0,
   accepted: { block: Number(before.number), hash: before.hash, time: Number(before.timestamp) },
   refused: { block: Number(after.number), hash: after.hash, time: Number(after.timestamp) }, publicTransactions: 0}));
-console.log('✓ verify-faithnet-native-expiry · identical signed read grant accepted inside its window and refused after expiry on Faithchain');
+// Exercise the actual Estate resource with the demo holder's ordinary Home signing path.
+const person = await fixtureAccount('alice');
+const key = generatePrivateKey();
+const holder = privateKeyToAccount(key);
+const expiry = Math.floor(Date.now() / 1000) + 25;
+const original = await askGrant(person, holder.address, expiry);
+const resource = '/harness/records';
+const read = (issued: typeof original) => callAsPerson({ agent: person.actor, privateKey: key, wire: issued.wire },
+  runtime, resource, { addressee: person.actor });
+const first = await read(original);
+assert.ok(first.ok && first.status === 200 && Array.isArray(first.body.records), 'expected original scoped read');
+assert.ok(Date.now() / 1000 < expiry, 'first read did not finish before expiry');
+const deadlineMs = Date.now() + 90_000;
+let observed = await rpc.getBlock();
+while ((observed.timestamp <= BigInt(expiry) || Date.now() <= expiry * 1000) && Date.now() < deadlineMs) {
+  await wait(1500);
+  observed = await rpc.getBlock();
+}
+assert.ok(observed.timestamp > BigInt(expiry) && Date.now() > expiry * 1000, 'no observed block after the resource grant expired');
+const expired = await read(original);
+assert.ok(!expired.ok && isDelegationRefusal(expired.status, expired.error), 'expected the resource to refuse the expired wire');
+const renewed = await askGrant(person, holder.address, Math.floor(Date.now() / 1000) + 90);
+assert.notEqual(renewed.digest, original.digest);
+const next = await read(renewed);
+assert.ok(next.ok && next.status === 200 && Array.isArray(next.body.records), 'expected the same holder to read with its newly signed grant');
+const prior = await read(original);
+assert.ok(!prior.ok && isDelegationRefusal(prior.status, prior.error), 'expected original grant to remain expired');
+console.log(JSON.stringify({ resource: runtime + resource, credentialClass: 'ask-as-me-wire', fixture: person.handle,
+  originalDigest: original.digest, renewedDigest: renewed.digest, expiry, observedBlock: Number(observed.number),
+  originalRead: first.status, expiredRead: expired.status, renewedRead: next.status, originalAfterRenewal: prior.status }));
+console.log('✓ verify-faithnet-native-expiry · the manager and the protected resource rejected expired grants and the holder renewed its resource grant');
