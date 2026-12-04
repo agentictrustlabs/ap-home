@@ -35,6 +35,13 @@ authority (ADR-0041); the vault is the record and DO storage a serving plane (AD
 - Declared-effect writes into a principal's own vault are allowlisted by record type (`EFFECT_WRITABLE_RECORDS` in
   `src/interactions-do.ts`); the grant's additive scopes live in `apps/shared/src/index.ts`.
 
+For a Faithnet workload identity, `GET /workload-identities` resolves declared public service accounts.
+A resident uses `GET /workload-identities/me` with their Home bearer session to resolve their own chain-qualified subject privately.
+
+To renew a static outbound MCP credential, the holder or steward reattaches the same HTTPS server through Tool servers,
+supplying a current token and the desired read declarations. The runtime requires fresh consent within 90 days of attachment.
+The attach API accepts an optional `tokenExpiresAt` in Unix seconds for a shorter provider lifetime.
+
 ## What this app does not own
 Delegation semantics → `delegation`; MCP middleware → `mcp-runtime`; the vault tools → `apps/vault`; browser UX →
 `apps/home`; contracts → Ring 0.

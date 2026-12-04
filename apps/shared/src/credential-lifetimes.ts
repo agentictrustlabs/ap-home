@@ -12,6 +12,7 @@
 
 const H = 3600;
 const D = 24 * H;
+export const MCP_BEARER_CONSENT_SECONDS = 90 * D;
 
 export type LifetimeSeconds = number | 'single-use';
 
@@ -71,7 +72,7 @@ export const CREDENTIAL_LIFETIMES: readonly CredentialLifetimeClassV1[] = [
   { id: 'home-mcp-access', mintedAt: 'home-mcp (mcp-oauth AS_DEFAULTS.accessTtlSeconds)', usedBy: 'MCP clients (Claude.ai)', maxSeconds: H, profileMaxSeconds: H, renewal: 'refresh token' },
   { id: 'home-mcp-refresh', mintedAt: 'home-mcp (mcp-oauth AS_DEFAULTS.refreshTtlSeconds)', usedBy: 'MCP clients', maxSeconds: 30 * D, profileMaxSeconds: 30 * D, renewal: 'rotating refresh' },
   { id: 'home-mcp-connection-key', mintedAt: 'home-mcp operator.ts KEY_ACCESS_TTL_SECONDS', usedBy: 'an operator-registered connection key client', maxSeconds: 30 * D, profileMaxSeconds: H, renewal: 'run /connect/key again', overProfile: 'a pasted key has no refresh path (owner decision)' },
-  { id: 'mcp-connector-bearer', mintedAt: 'agent-runtime connectors/mcp-connector.ts keepMcpToken (10 y expiry checked before each use by tokenFor)', usedBy: 'the runtime calling a person\'s attached MCP server', maxSeconds: 10 * 365 * D, profileMaxSeconds: 90 * D, renewal: null, overProfile: 'a static bearer the person pasted; no re-consent UI exists, so a 90 d record would silently break connectors (owner decision)' },
+  { id: 'mcp-connector-bearer', mintedAt: 'runtime bounds the holder-provided token at attach, enforced on each outgoing MCP call', usedBy: 'the runtime calling the holder’s attached MCP server', maxSeconds: MCP_BEARER_CONSENT_SECONDS, profileMaxSeconds: MCP_BEARER_CONSENT_SECONDS, renewal: 'the holder reattaches the connector with a current token' },
 ];
 
 export const credentialLifetime = (id: string): CredentialLifetimeClassV1 | undefined => CREDENTIAL_LIFETIMES.find((c) => c.id === id);

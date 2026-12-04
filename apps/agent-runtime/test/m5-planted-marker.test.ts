@@ -53,7 +53,7 @@ const env = {
   ORCHESTRATION_LLM: 'openai', OPENAI_API_KEY: M.provider, RPC_URL, FED_TOKENS: FED,
 } as never;
 const CID = 'abc123';
-const connectorRecord = (kind: 'read' | 'act') => ({ type: 'ap.mcp-connector.v1', id: CID, name: 'Notes', url: 'https://mcp.example/mcp', attachedAt: '2026-12-01', hasToken: true, server: { name: 'notes', version: '1', protocolVersion: '2025-06-18', instructions: null }, tools: [{ name: 'search', description: 'search notes', inputSchema: { type: 'object', properties: { q: { type: 'string' } } }, kind, why: kind === 'read' ? 'declared' : 'default' }] });
+const connectorRecord = (kind: 'read' | 'act') => ({ type: 'ap.mcp-connector.v1', id: CID, name: 'Notes', url: 'https://mcp.example/mcp', attachedAt: new Date().toISOString(), hasToken: true, server: { name: 'notes', version: '1', protocolVersion: '2025-06-18', instructions: null }, tools: [{ name: 'search', description: 'search notes', inputSchema: { type: 'object', properties: { q: { type: 'string' } } }, kind, why: kind === 'read' ? 'declared' : 'default' }] });
 const VIEM_429 = `HTTP request failed.\n\nStatus: 429\nURL: ${RPC_URL}\nRequest body: {"method":"eth_call"}`;
 
 // ── the boundaries, captured ──

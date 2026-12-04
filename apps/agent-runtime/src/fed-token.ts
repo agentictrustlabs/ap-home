@@ -10,6 +10,8 @@ import { agenticKmsConfig, type AkcsEnv } from './akcs.js';
 export interface FederatedTokens {
   access: string;
   refresh: string | null;
+  /** Absolute holder consent deadline for a static MCP credential, sealed with the token. */
+  consentExpiresAt?: number;
 }
 
 interface StoredFedToken {
