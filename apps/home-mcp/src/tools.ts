@@ -256,8 +256,16 @@ export async function publicShelfTool(env: ToolEnv, person: Person, args: Record
   if (out.error) return { error: out.error.message ?? `the agent refused (${res.status})`, cardUri };
   const part = out.result?.parts?.find((p) => p.data && typeof p.data === 'object')?.data ?? {};
   const receipt = out.result?.metadata?.disclosureReceipt;
+  // Released standard cards identify their JSON-RPC interface and can omit the legacy agentAddress field.
+  // Resolve the selected registry name at the Home without forwarding the calling person's credentials.
+  let receiver = card?.agentAddress?.toLowerCase();
+  if (args.disclosureReceipt === true && !receiver) {
+    const lookup = await fetchImpl(env.HOME_ORIGIN + '/connect/name-info?name=' + encodeURIComponent(name), { headers: { accept: 'application/json' } });
+    const row = lookup.ok ? await lookup.json() as { agent?: string } : null;
+    receiver = row?.agent?.toLowerCase();
+  }
   if (args.disclosureReceipt === true &&
-      (!receipt || receipt.messageId !== messageId || receipt.receiver !== card?.agentAddress?.toLowerCase() ||
+      (!receipt || receipt.messageId !== messageId || !receiver || !/^0x[0-9a-f]{40}$/.test(receiver) || receipt.receiver !== receiver ||
        receipt.bodyDigest !== keccak256(stringToHex(body)) || receipt.applicationCredentialHeaders !== 0 || receipt.lane !== 'anonymous-public-read')) {
     return { error: 'The receiving agent did not confirm the anonymous disclosure.', cardUri };
   }
