@@ -1,0 +1,223 @@
+// THE ESTATE'S AIMS CONFORMANCE STATEMENT — generated, never hand-written (spec 450 §10; aims-w2 H13).
+//
+// Every input is a sourced, attested fact from the producer the generator requires (registry-kit/conformance):
+//   estate · retentionPolicy · personaSigning · the five declared absences  ← the estate declaration (output digest)
+//   standards                                                              ← the pinned standards lock (output digest)
+//   governance.{executor, timelockSeats, guardianVeto, privilegedRoles}    ← the pinned deployment record (output digest)
+//   governance.timelock                                                    ← the chain (getMinDelay, re-readable at a block)
+//   operationalKeys                                                        ← the pinned deployment record (output digest)
+//   requirements.M1…M17                                                    ← a live-gates report (output digest), or
+//                                                                            lastGreen null for every row when none is given
+// The generator is Ring 0's; this file only gathers facts and checks attestations. It never supplies a clearing value
+// the producer did not state, and it has ONE mechanism per input: no RPC ⇒ it refuses (the timelock delay is not in the
+// record and is never assumed).
+//
+//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates live-gates-report.json] [--out f.json]
+//
+// The output is UNSIGNED: signing needs the registry agent's `statement`-scope ClientKeyBindingV1 and its key-service
+// P-256 key (signAimsConformanceStatementEs256), which is a custodian ceremony this script does not perform.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
+import {
+  generateAimsConformanceStatement, notAvailableFact, aimsChainReadResultDigest, AIMS_FACT_MAX_AGE_MS,
+  type AimsStatementInputsV1, type AimsFactSubjectV1, type AimsFactSourceV1, type AimsFactSourceKind, type SourcedFactV1,
+  type AimsConformanceStatementV1, type AimsRequirementId,
+} from '@agenticprimitives/registry-kit/conformance';
+import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
+
+export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
+export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
+export const DEFAULT_RETENTION_DAYS = 30;
+/** `getMinDelay()` on an OpenZeppelin TimelockController. */
+export const GET_MIN_DELAY = '0xf27a0c92';
+
+export interface ChainReader {
+  /** The latest block's number (DECIMAL string, as an attestation carries it) and hash. */
+  head(): Promise<{ number: string; hash: string }>;
+  /** The block at a number (its hash), for a verifier re-reading. */
+  blockHash(number: string): Promise<string>;
+  call(to: string, data: string, block: string): Promise<string>;
+}
+
+export function rpcChainReader(url: string): ChainReader {
+  let id = 0;
+  const rpc = async (method: string, params: unknown[]): Promise<unknown> => {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) });
+    const b = (await r.json()) as { result?: unknown; error?: { message?: string } };
+    if (b.error || b.result === undefined) throw new Error(`${method} at the chain: ${b.error?.message ?? `status ${r.status}`}`);
+    return b.result;
+  };
+  const hex = (n: string) => `0x${BigInt(n).toString(16)}`;
+  return {
+    async head() { const b = (await rpc('eth_getBlockByNumber', ['latest', false])) as { number: string; hash: string }; return { number: BigInt(b.number).toString(10), hash: b.hash }; },
+    async blockHash(n) { return ((await rpc('eth_getBlockByNumber', [hex(n), false])) as { hash: string }).hash; },
+    async call(to, data, block) { return String(await rpc('eth_call', [{ to, data }, hex(block)])); },
+  };
+}
+
+export const fileDigest = (root: string, ref: string): `sha256:${string}` => `sha256:${createHash('sha256').update(readFileSync(join(root, ref.split('#')[0]))).digest('hex')}`;
+
+type Deployment = Record<string, unknown>;
+const lower = (a: unknown) => String(a ?? '').toLowerCase();
+
+export interface GatherOptions {
+  root: string;
+  declarationFile: string;
+  now: string;
+  chain: ChainReader | null;
+  /** A live-gates report (`live-gates-report.json`), relative to root. */
+  gatesReport?: string;
+  /** For tests: the deployment record to read instead of the pinned one (a path relative to root). */
+  deploymentFile?: string;
+}
+
+/** Gather every input as a sourced, attested fact. Throws (never guesses) when a producer is missing. */
+export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: AimsStatementInputsV1; subject: AimsFactSubjectV1 }> {
+  const d = JSON.parse(readFileSync(join(o.root, o.declarationFile), 'utf8')) as EstateDeclaration;
+  // A declaration the shape check fails makes no statement: what it would say is not what the estate is (a production
+  // declaration with personas on is derived OFF, so a statement read from it would clear a condition the file contradicts).
+  const findings = [...demoSettingFindings(d), ...runtimeSettingFindings(d), ...aimsDeclarationFindings(d)];
+  if (findings.length) throw new Error(`${o.declarationFile}: ${findings.map((f) => `${f.what} ${f.detail}`).join('; ')}`);
+  const registry = d.agents?.registry;
+  if (!registry) throw new Error(`${d.id} declares no agents.registry — a statement has no subject and no signer without one (no statement is generated about another agent)`);
+  const depFile = o.deploymentFile ?? deploymentRecord(d).file;
+  const dep = JSON.parse(readFileSync(join(o.root, depFile), 'utf8')) as Deployment;
+  const chainId = Number(dep.chainId);
+  const generation = String(dep.contractsGeneration ?? '');
+  if (!Number.isInteger(chainId) || !generation) throw new Error(`${depFile} names no chainId / contractsGeneration`);
+  // The subject's estate is the registry agent's CAIP-10 (the statement is ABOUT that agent); the declaration's id names the file.
+  const subject: AimsFactSubjectV1 = { estate: `eip155:${chainId}:${registry}`, chainId, deployment: `${d.deployment ?? d.town}-generation-${generation}` };
+
+  const fileSource = (kind: AimsFactSourceKind, ref: string, producedBy: string): AimsFactSourceV1 =>
+    ({ kind, ref, producedBy, at: o.now, attestation: { kind: 'output-digest', outputDigest: fileDigest(o.root, ref) } });
+  const decl = (producedBy: string) => fileSource('estate-declaration', o.declarationFile, producedBy);
+  const manifest = (producedBy: string) => fileSource('deployment-manifest', depFile, producedBy);
+  const fact = <T,>(value: T, source: AimsFactSourceV1): SourcedFactV1<T> => ({ value, subject, source });
+
+  // ── the declaration ────────────────────────────────────────────────────────────────────────────────────────────
+  const home = deriveHomeVars(d);
+  const vaultDays = d.auditArchive?.retentionDays ?? DEFAULT_RETENTION_DAYS;
+  const retention = `vault audit_events: ${vaultDays} days online, then archived to R2 ${d.auditArchive?.bucket ?? '(no bucket declared)'} (locked, verified by read-back before prune); runtime audit chain: ${DEFAULT_RETENTION_DAYS} days online, then archived to R2 ${d.runtimeAuditArchive?.bucket ?? '(no bucket declared)'}; archives are not pruned`;
+  const absent = d.aims?.absent ?? {};
+  const absence = (k: (typeof AIMS_ABSENT_INPUTS)[number]) => {
+    const why = absent[k];
+    if (!why) throw new Error(`${d.id}: ${k} has no producer in this repository and the declaration does not declare it absent (aims.absent.${k})`);
+    return notAvailableFact({ reason: why, subject, source: decl('estate-declaration aims.absent') });
+  };
+
+  // ── the standards lock ─────────────────────────────────────────────────────────────────────────────────────────
+  const lock = JSON.parse(readFileSync(join(o.root, STANDARDS_LOCK_FILE), 'utf8'));
+
+  // ── governance and operational keys, from the deployment record ────────────────────────────────────────────────
+  // An address equal to the record's `deployer` (the broadcaster that deployed the generation) is a one-key EOA. The
+  // record names no multisig; a holder that is not the deployer and is not classified by a read is `contract` — never a
+  // `multisig` (nothing here recognised its code), which can only fail a check, never clear one.
+  const deployer = lower(dep.deployer);
+  const kindOf = (a: unknown) => (lower(a) === deployer ? 'eoa' as const : 'contract' as const);
+  const executors = (dep.timelockExecutors as string[] | undefined) ?? [];
+  const proposers = (dep.timelockProposers as string[] | undefined) ?? [];
+  const execAddr = executors[0] ?? '';
+  const timelockAddr = String(dep.timelockController ?? '');
+  const seats = [
+    ...proposers.map((a) => ({ role: 'proposer' as const, address: a, kind: kindOf(a) })),
+    ...executors.map((a) => ({ role: 'executor' as const, address: a, kind: kindOf(a) })),
+    // OpenZeppelin's TimelockController grants CANCELLER_ROLE to every proposer.
+    ...proposers.map((a) => ({ role: 'canceller' as const, address: a, kind: kindOf(a) })),
+    ...(dep.timelockAdmin ? [{ role: 'admin' as const, address: String(dep.timelockAdmin), kind: kindOf(dep.timelockAdmin) }] : []),
+  ];
+  const guardian = String(dep.governanceGuardian ?? '');
+  const holderKeys = ['bundlerSigner', 'sessionIssuer', 'verifyingSigner'] as const;
+  const opKeys = holderKeys.filter((k) => typeof dep[k] === 'string').map((k) => ({ role: k === 'verifyingSigner' ? 'paymaster.verifyingSigner' : `factory.${k}`, holder: String(dep[k]) }));
+
+  // ── the timelock, read from the chain at a block ───────────────────────────────────────────────────────────────
+  if (!o.chain) throw new Error('governance.timelock needs a chain read (the record carries no delay): set AIMS_RPC_URL to the chain\'s RPC');
+  if (!/^0x[0-9a-fA-F]{40}$/.test(timelockAddr)) throw new Error(`${depFile} names no timelockController`);
+  const head = await o.chain.head();
+  const raw = await o.chain.call(timelockAddr, GET_MIN_DELAY, head.number);
+  const timelockFact = fact({ present: true, address: timelockAddr, delaySeconds: Number(BigInt(raw)) }, {
+    kind: 'chain-read', ref: `eip155:${chainId}:${timelockAddr}#getMinDelay`, producedBy: 'aims-statement eth_call', at: o.now,
+    attestation: { kind: 'chain-read', chainId, blockNumber: head.number, blockHash: head.hash, read: { to: timelockAddr, data: GET_MIN_DELAY }, resultDigest: aimsChainReadResultDigest(raw) },
+  });
+
+  // ── requirement rows ───────────────────────────────────────────────────────────────────────────────────────────
+  const map = JSON.parse(readFileSync(join(o.root, REQUIREMENTS_FILE), 'utf8')) as { requirements: Record<string, { mechanism: string; gate: string | null; described: boolean; implemented: boolean; enforcedAtBoundary: boolean }> };
+  const report = o.gatesReport ? (JSON.parse(readFileSync(join(o.root, o.gatesReport), 'utf8')) as { at: string; home: string; results: Array<{ id: string; ok: boolean }> }) : null;
+  const reportAge = report ? Date.parse(o.now) - Date.parse(report.at) : Infinity;
+  const reportFresh = report !== null && reportAge >= 0 && reportAge <= AIMS_FACT_MAX_AGE_MS.gate;
+  const requirements = Object.entries(map.requirements).map(([id, r]) => {
+    const green = reportFresh && r.gate !== null && report!.results.some((x) => x.id === r.gate && x.ok);
+    const ref = report ? `${o.gatesReport}#${r.gate ?? 'no-gate'}` : `${REQUIREMENTS_FILE}#${id}`;
+    return fact({
+      id: id as AimsRequirementId, mechanism: r.mechanism, gate: r.gate ?? 'none', lastGreen: green ? report!.at : null,
+      described: r.described, implemented: r.implemented, enforcedAtBoundary: r.enforcedAtBoundary, independentlyVerified: false,
+    }, {
+      kind: 'gate', ref, at: report && reportFresh ? report.at : o.now, attestation: { kind: 'output-digest', outputDigest: fileDigest(o.root, ref) },
+      producedBy: report ? (reportFresh ? 'live-gates runner report' : `live-gates runner report older than ${AIMS_FACT_MAX_AGE_MS.gate / 86_400_000} days: no green counts`) : 'no gate report supplied: lastGreen is null',
+    });
+  });
+
+  const inputs: AimsStatementInputsV1 = {
+    estate: fact(`eip155:${chainId}:${registry}`, decl('estate-declaration agents.registry')),
+    standards: fact(lock, fileSource('standards-lock', STANDARDS_LOCK_FILE, '@agenticprimitives/registry-kit standards-lock.json (pinned)')),
+    retentionPolicy: fact(retention, decl('estate-declaration auditArchive + runtimeAuditArchive')),
+    personaSigning: fact({ demoPersonasEnabled: home.DEMO_PERSONAS_ENABLED === 'true', demoPersonaSystemSigning: home.DEMO_PERSONA_SYSTEM_SIGNING === 'true' }, decl('estate-shape deriveHomeVars')),
+    governance: {
+      executor: fact({ address: execAddr, kind: kindOf(execAddr), threshold: 1, signers: execAddr ? [execAddr] : [] }, manifest('deployment record timelockExecutors')),
+      timelock: timelockFact,
+      timelockSeats: fact(seats, manifest('deployment record timelockProposers/Executors/Admin')),
+      guardianVeto: fact(guardian ? { present: true, address: guardian, kind: kindOf(guardian), threshold: 1, signers: [guardian] } : { present: false }, manifest('deployment record governanceGuardian')),
+      privilegedRoles: fact({
+        deployer: String(dep.deployer ?? ''),
+        roles: dep.timelockAdmin ? [{ role: 'TimelockController.DEFAULT_ADMIN_ROLE', contract: timelockAddr, holder: String(dep.timelockAdmin), kind: 'governance' as const }] : [],
+        postDeployVerification: null,
+      }, manifest('deployment record (no post-deploy verification recorded)')),
+    },
+    operationalKeys: fact({ deployer: String(dep.deployer ?? ''), keys: opKeys, paymasterDevMode: dep.paymasterDevMode === true }, manifest('deployment record paymasterDevMode')),
+    keyService: absence('keyService'),
+    contracts: absence('contracts'),
+    durableResume: absence('durableResume'),
+    missingAdapters: absence('missingAdapters'),
+    httpSignatureProfile: absence('httpSignatureProfile'),
+    requirements,
+  };
+  return { inputs, subject };
+}
+
+/** Check a fact's attestation the way a verifier with the repository and an RPC would. */
+export function attestationVerifier(root: string, chain: ChainReader | null) {
+  return async (f: { source: AimsFactSourceV1 }): Promise<boolean> => {
+    const a = f.source.attestation;
+    if (a.kind === 'output-digest') { try { return fileDigest(root, f.source.ref) === a.outputDigest; } catch { return false; } }
+    if (a.kind === 'chain-read') {
+      if (!chain) return false;
+      if ((await chain.blockHash(a.blockNumber)) !== a.blockHash) return false;
+      return aimsChainReadResultDigest(await chain.call(a.read.to, a.read.data, a.blockNumber)) === a.resultDigest;
+    }
+    return false; // a signature attestation needs a declared producer key; none is declared here
+  };
+}
+
+export async function generateEstateStatement(o: GatherOptions): Promise<AimsConformanceStatementV1> {
+  const { inputs, subject } = await gatherAimsInputs(o);
+  return generateAimsConformanceStatement(inputs, { subject, now: o.now, verifyAttestation: attestationVerifier(o.root, o.chain) });
+}
+
+// ── CLI ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const args = process.argv.slice(2);
+  const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
+  const estate = flag('estate');
+  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
+  const rpc = process.env.AIMS_RPC_URL;
+  const root = resolve(new URL('..', import.meta.url).pathname);
+  try {
+    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates') });
+    const out = flag('out');
+    if (out) writeFileSync(out, JSON.stringify(s, null, 2));
+    console.log(`${s.estate} · ${s.subject.deployment} · claimable ${s.claimable}`);
+    for (const b of s.blockedBy) console.log(`  ✗ ${b}: ${(s.blockedDetail[b] ?? []).join(' · ').slice(0, 300)}`);
+    console.log(`  rows demonstrated: ${s.rows.filter((r) => r.assurance === 'demonstrated').map((r) => r.id).join(', ') || 'none'}`);
+    if (out) console.log(`  written ${out} (UNSIGNED — signing is the registry agent's statement-scope key ceremony)`);
+  } catch (e) { console.error(`no statement: ${e instanceof Error ? e.message : String(e)}`); process.exit(1); }
+}

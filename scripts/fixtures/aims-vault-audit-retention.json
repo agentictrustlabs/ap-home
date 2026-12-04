@@ -1,0 +1,45 @@
+{
+  "_captured": "GET https://mcp.impact-agent.io/health \u2192 auditRetention, 2026-12-04",
+  "auditRetention": {
+    "bucketBound": true,
+    "retentionDays": {
+      "ok": true,
+      "days": 30
+    },
+    "thresholds": {
+      "warn": 0.7,
+      "error": 0.9,
+      "capBytes": 10000000000
+    },
+    "lastRun": {
+      "at": "2026-12-04T01:17:37.750Z",
+      "outcome": "archived_and_pruned",
+      "stage": null,
+      "retentionDays": 30,
+      "cutoff": "2026-11-04T01:17:00.000Z",
+      "rowsArchived": 28522,
+      "rowsDeleted": 28522,
+      "partsWritten": 2,
+      "more": false,
+      "manifestKey": "audit_events/manifests/cutoff-2026-11-04T01-17-00.000Z.json",
+      "size": {
+        "bytes": 34750464,
+        "percent": 0.3,
+        "level": "ok"
+      },
+      "sizeAfter": {
+        "bytes": 19382272,
+        "percent": 0.2,
+        "level": "ok"
+      },
+      "error": null
+    },
+    "size": {
+      "bytes": 19382272,
+      "percent": 0.2,
+      "level": "ok"
+    },
+    "stale": false,
+    "lastRunAgeMinutes": 35
+  }
+}

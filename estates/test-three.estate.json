@@ -47,5 +47,15 @@
   "_runtimeAuditArchive": "aims-w2 H10 (2026-12-03) — the agent runtime's REQUIRED, hash-chained audit store (OPS D1) is archived here: rows older than 30 days, verified by reading back and as one stretch of the chain, then pruned. Its own bucket, never the vault's. Create the bucket + lock rule (prefix audit_events/) BEFORE deploying the runtime.",
   "runtimeAuditArchive": {
     "bucket": "test-three-runtime-audit-archive"
+  },
+  "_aims": "spec 450 §2 / §10 — the AIMS conformance statement's DECLARED ABSENCES: each input below has no producer yet, so the statement carries it as { available: false, reason } and its condition BLOCKS the claim. This file may only declare an absence, never a clearing value (the generator refuses one). The statement itself is generated from this file, the chain record and the live chain by scripts/aims-statement.mts — never written by hand.",
+  "aims": {
+    "absent": {
+      "keyService": "the key service (faithkms) caller profile estate-runtime grants RAW_32_BYTE_DIGEST and EIP7702_AUTHORIZATION to every key it reaches, role keys included, and the key service publishes no signed policy a statement could cite (aims-w2 D11)",
+      "contracts": "no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)",
+      "durableResume": "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
+      "missingAdapters": "no adapter-census gate is a producer yet; the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are recompiled by the corpus service and re-pinned (aims-w2 H14)",
+      "httpSignatureProfile": "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)"
+    }
   }
 }

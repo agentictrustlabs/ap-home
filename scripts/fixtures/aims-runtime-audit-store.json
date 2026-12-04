@@ -1,0 +1,63 @@
+{
+  "_captured": "GET https://a2a.faithnet.io/health \u2192 auditStore, 2026-12-04",
+  "auditStore": {
+    "red": null,
+    "alarm": null,
+    "store": {
+      "bound": true,
+      "database": "OPS",
+      "unit": "runtime:faithnet",
+      "chained": true,
+      "required": "harness acts, mandate decisions, approval verdicts"
+    },
+    "chain": {
+      "reachable": true,
+      "head": {
+        "seq": 18,
+        "entryHash": "be15b11e4b883969d0e771604e79f8e119aec1e49b7732008a133a5acce732f7",
+        "timestamp": "2026-12-04T01:02:47.096Z"
+      },
+      "anchorError": null
+    },
+    "bucketBound": true,
+    "retentionDays": {
+      "ok": true,
+      "days": 30
+    },
+    "thresholds": {
+      "warn": 0.7,
+      "error": 0.9,
+      "capBytes": 10000000000
+    },
+    "lastRun": {
+      "at": "2026-12-04T01:17:36.699Z",
+      "outcome": "nothing_to_archive",
+      "stage": "archive",
+      "retentionDays": 30,
+      "cutoff": "2026-11-04T01:17:00.000Z",
+      "rowsArchived": 0,
+      "rowsDeleted": 0,
+      "partsWritten": 0,
+      "more": false,
+      "manifestKey": null,
+      "size": {
+        "bytes": 71311360,
+        "percent": 0.7,
+        "level": "ok"
+      },
+      "sizeAfter": {
+        "bytes": 71311360,
+        "percent": 0.7,
+        "level": "ok"
+      },
+      "error": null
+    },
+    "size": {
+      "bytes": 71311360,
+      "percent": 0.7,
+      "level": "ok"
+    },
+    "stale": false,
+    "lastRunAgeMinutes": 35
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "_comment": "spec 450 §3 — for each AIMS requirement, the mechanism this estate meets it by and the live gate (scripts/live-gates.json id) whose green run demonstrates it. `gate: null` = no gate demonstrates it yet, so its row can never read demonstrated (blocker undemonstrated-requirement). The spec 446 facts (described / implemented / enforcedAtBoundary) are this repository's claim about its own code; independentlyVerified is always false here (a gate runner is not an outside assessor). Read by scripts/aims-statement.mts; ledger: docs/audits/2026-12-02-production-readiness-audit/aims-compliance-ledger-2026-12-04.md (Ring 0).",
+  "requirements": {
+    "M1": {
+      "mechanism": "one Smart Agent address per agent; admission requires exact chain-qualified CAIP-10 ids (@agenticprimitives/admission)",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M2": {
+      "mechanism": "E2: wimse://…/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; not yet presented by this estate's doors)",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": false
+    },
+    "M3": {
+      "mechanism": "E3: ClientKeyBindingV1 + resolver-confirmed signing-key binding at the door; WorkloadIdentityBinding v2 not composed",
+      "gate": null,
+      "described": true,
+      "implemented": false,
+      "enforcedAtBoundary": false
+    },
+    "M4": {
+      "mechanism": "every credential checked carries an explicit expiry (mandates, session wires, standing wires, grants)",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M5": {
+      "mechanism": "no credential material in model context or errors (planted-marker gate not built)",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": false
+    },
+    "M6": {
+      "mechanism": "single-use challenges, digest-bound signatures, plan-bound mandates, at-most-once per signed step",
+      "gate": "verify-durable-run",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M7": {
+      "mechanism": "resource servers verify against the account address on the signed path; Home MCP tokens carry it in sub/act",
+      "gate": "verify-home-mcp-authority",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M8": {
+      "mechanism": "E1: confirmation is the mandate signature bound to the plan; approvals evaluated",
+      "gate": "verify-home-mcp-act",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M9": {
+      "mechanism": "a principal's answer binds only from a host-verified voice to a bound digest",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M10": {
+      "mechanism": "pairwise subject, predicate proofs, opaque tokens at the company's door (ap-federation pap-door)",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M11": {
+      "mechanism": "PROV-O trace of every intent at the A2A door (run.provenance:<runRef>)",
+      "gate": "verify-intent-trace",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": false
+    },
+    "M12": {
+      "mechanism": "revocation re-read on chain per run; a grant revoked on chain refuses the next step",
+      "gate": "verify-grant-revocation",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M13": {
+      "mechanism": "authority observation on every act; custody epoch in cache keys",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M14": {
+      "mechanism": "required audit sink: an act is recorded before it runs or it does not run (runtime AuditChainDO + OPS D1; vault audit_events)",
+      "gate": "verify-aims-audit-store",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M15": {
+      "mechanism": "hash-chained runtime audit, head anchored in the chain object, archived to a locked R2 bucket after 30 days; receipt digests anchored on chain",
+      "gate": "verify-aims-audit-store",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M16": {
+      "mechanism": "flat posture on every AuditEvent from the authority observation",
+      "gate": null,
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true
+    },
+    "M17": {
+      "mechanism": "each adapter's standards-lock entry lists the security BCP it follows",
+      "gate": null,
+      "described": true,
+      "implemented": false,
+      "enforcedAtBoundary": false
+    }
+  }
+}
