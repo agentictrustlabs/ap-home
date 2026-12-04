@@ -1,0 +1,15 @@
+card: 4 extension(s) — run-provenance/v1 declared
+alice → alice.me: "which organizations am I part of?"
+  17.6s · task dc1c1abe-154d-49d1-a0c8-236a8fa71df5 · TASK_STATE_COMPLETED · run run-3b35d9a3-d065-423a-83f4-883762a9802f
+
+── the door ──
+  {"id":"urn:ap:prov:door:run-3b35d9a3-d065-423a-83f4-883762a9802f","type":["Entity","Door"],"doorKind":"a2a-message","a2aMessageId":"m-6dc892c5-a577-4b2c-b836-b5155fd1dd6b","a2aContextId":"0318ed19-a39e-42ff-bc51-675a33a4b567","a2aTaskId":"dc1c1abe-154d-49d1-a0c8-236a8fa71df5"}
+── the variant ── sha256:96fe6e54ff8… planner compiled · route first · build -
+── engagements ── planAdmission:noChange · skillSelectionOntology:changedPlan · plannerCompiledShape:changedPlan · playbook:changedPlan
+── model calls ── compose:gemini
+── measurements ── 16 written=true
+
+── the direct ask's Link ──
+  <urn:ap:prov:bundle:run-1c14da61-1498-4225-88a8-b1362275c80c>; rel="http://www.w3.org/ns/prov#has_provenance", <https://demo-a2a-faithnet.richardpedersen3.workers.dev/harness/provenance>; rel="http://www.w3.org/ns/prov#has_query_service"
+
+✓ spec 414 A1: the intent arrived at the A2A door and the run's PROV graph names that door, its variant, its model calls and the harness capabilities that engaged — without a word of the ask.

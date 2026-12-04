@@ -1,0 +1,630 @@
+{
+  "draft": {
+    "name": "draft-ietf-wimse-aims",
+    "revision": "01",
+    "sourceDigest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7"
+  },
+  "estate": "eip155:34348:0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e",
+  "subject": {
+    "chainId": 34348,
+    "deployment": "faithchain-generation-4"
+  },
+  "generatedAt": "2026-12-04T18:32:08.391Z",
+  "facts": {
+    "digest": "sha256:721879b5f0faf600f9f9fdd8047367b014543a0c542b083172ab6662c842857b",
+    "entries": [
+      {
+        "name": "estate",
+        "kind": "estate-declaration",
+        "ref": "estates/faithnet.estate.json",
+        "producedBy": "estate-declaration agents.registry",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:9b0e267677fbb58a1e9cfabfc870d89a91857da9699d7f356e412809a4e0d023"
+      },
+      {
+        "name": "standards",
+        "kind": "standards-lock",
+        "ref": "node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json",
+        "producedBy": "@agenticprimitives/registry-kit standards-lock.json (pinned)",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:8c35fc47ccd75aae6fc95f869ad4d62b5faca5907adb83b65849e5bd1facb813"
+      },
+      {
+        "name": "retentionPolicy",
+        "kind": "estate-declaration",
+        "ref": "estates/faithnet.estate.json",
+        "producedBy": "estate-declaration auditArchive + runtimeAuditArchive",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:0b3fc0e96d1cf2039517d11dda56eb0b69d1a12aaaaacb01a36985a8ffa045c1"
+      },
+      {
+        "name": "personaSigning",
+        "kind": "estate-declaration",
+        "ref": "estates/faithnet.estate.json",
+        "producedBy": "estate-shape deriveHomeVars",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:1da527f65345288a5770c6654b51299426d09a5e2368ffedddebdb36a4c8d1a0"
+      },
+      {
+        "name": "keyService",
+        "kind": "estate-declaration",
+        "ref": "estates/faithnet.estate.json",
+        "producedBy": "estate-declaration aims.absent",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:8229a41e6b77ca1b21edee196540ea570b1264fb1292994fda87d1ab0f7ea7f3"
+      },
+      {
+        "name": "contracts",
+        "kind": "estate-declaration",
+        "ref": "estates/faithnet.estate.json",
+        "producedBy": "estate-declaration aims.absent",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:202d9516922c10d39c80dbe6b9c83d23f49530128377766192f42bbf6a6c2d78"
+      },
+      {
+        "name": "durableResume",
+        "kind": "estate-declaration",
+        "ref": "estates/faithnet.estate.json",
+        "producedBy": "estate-declaration aims.absent",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:0d43fbb3e03cebf9b31bd0775ab650ff4d837e0b9ad393d183cd14c4303ab7ab"
+      },
+      {
+        "name": "missingAdapters",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#missingAdapters",
+        "producedBy": "verify-faithnet-adapter-census",
+        "at": "2026-12-04T18:25:47.132Z",
+        "attestation": "output-digest",
+        "digest": "sha256:0a0d8d96352a97320f3373b56d55029717a1de8652a14d53c3f460081fed17e3"
+      },
+      {
+        "name": "httpSignatureProfile",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#httpSignatureProfile",
+        "producedBy": "faithnet-federation-door-signature",
+        "at": "2026-12-04T18:25:45.336Z",
+        "attestation": "output-digest",
+        "digest": "sha256:0ffada42963e80b1c59f7b8b53d3c0007f116158f85dcb9cdea15e514e526967"
+      },
+      {
+        "name": "operationalKeys",
+        "kind": "deployment-manifest",
+        "ref": "node_modules/@agenticprimitives/contracts/deployments-faithchain.json",
+        "producedBy": "deployment record paymasterDevMode",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:8a4aca583313610e84c4eef0713b327225fd322a9d932cb9a8cf39ce907387df"
+      },
+      {
+        "name": "governance.executor",
+        "kind": "deployment-manifest",
+        "ref": "node_modules/@agenticprimitives/contracts/deployments-faithchain.json",
+        "producedBy": "deployment record timelockExecutors",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:4ada08bcac80e0103647c0967befcf9b515c2f34ac5caed5f3638f7dbac4c866"
+      },
+      {
+        "name": "governance.timelock",
+        "kind": "chain-read",
+        "ref": "eip155:34348:0xa0cBd8B0F71184eACC5107d9BED2702784EA04C2#getMinDelay",
+        "producedBy": "aims-statement eth_call",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "chain-read",
+        "digest": "sha256:acce36dc3080d74824e5150116339ab3ac362bbcbeb841552bb400660fcd87e2"
+      },
+      {
+        "name": "governance.timelockSeats",
+        "kind": "deployment-manifest",
+        "ref": "node_modules/@agenticprimitives/contracts/deployments-faithchain.json",
+        "producedBy": "deployment record timelockProposers/Executors/Admin",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:ed0d39cc84eb4ed0c0ce39402ffbb906bc92e5fcbbb9a2a59609bbba069ad0bf"
+      },
+      {
+        "name": "governance.guardianVeto",
+        "kind": "deployment-manifest",
+        "ref": "node_modules/@agenticprimitives/contracts/deployments-faithchain.json",
+        "producedBy": "deployment record governanceGuardian",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:54e3cce34b9294f959e8e7228d34ee838beb4db8ee3ebfc8de01b845faf373e1"
+      },
+      {
+        "name": "governance.privilegedRoles",
+        "kind": "deployment-manifest",
+        "ref": "node_modules/@agenticprimitives/contracts/deployments-faithchain.json",
+        "producedBy": "deployment record (no post-deploy verification recorded)",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:ad68415fa96dd5d071d8544be41c2c1ce14a4a40493f42a023f7f9e198281289"
+      },
+      {
+        "name": "requirements.M1",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#M1",
+        "producedBy": "signed gate report",
+        "at": "2026-12-04T18:24:55.094Z",
+        "attestation": "output-digest",
+        "digest": "sha256:d66fb869ba1433130bbe4bae893cc077ec5bbd71a6a32fa123f8d0aa94406eba"
+      },
+      {
+        "name": "requirements.M2",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M2",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:b773e1dc58967ec660b4215802a1cc4b78ae5621c3148fef5c38976ab137a076"
+      },
+      {
+        "name": "requirements.M3",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M3",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:9fe154410c82a383eb8405c3e32a0e261f0ab95af1fbe5b990925f4a3fce999d"
+      },
+      {
+        "name": "requirements.M4",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M4",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:9286ca03c649249aa757c70facbfa8fe4755c5e128b2d1350e63cef2478ad688"
+      },
+      {
+        "name": "requirements.M5",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#M5",
+        "producedBy": "signed gate report",
+        "at": "2026-12-04T18:24:56.698Z",
+        "attestation": "output-digest",
+        "digest": "sha256:ab33c50b1d01e921f153d9e3b1498589691a292fea16b031f9bfc5ed4f2df087"
+      },
+      {
+        "name": "requirements.M6",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M6",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:a3659df48b0fd5eb124ff74f5e795e3f8d756afab7df36c5e66dfeb89e0c086d"
+      },
+      {
+        "name": "requirements.M7",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M7",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:3db371f658fce28a1eed0c66c11b433688b119693d7eb50f51518bc76bd769c0"
+      },
+      {
+        "name": "requirements.M8",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M8",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:cb8d38045cb35c69ddd600dafaa9db382e50b92c918dc7a117cbbb79ff4084cc"
+      },
+      {
+        "name": "requirements.M9",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M9",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:a81def2ac509136c7e1cd482bf77ae86aa83448ea93073a28d61daa172c052b3"
+      },
+      {
+        "name": "requirements.M10",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M10",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:0542e484686ece42358ded849d1d94e33f10cec0f69755f7dffb2b9f51b0451b"
+      },
+      {
+        "name": "requirements.M11",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#M11",
+        "producedBy": "signed gate report",
+        "at": "2026-12-04T18:25:40.716Z",
+        "attestation": "output-digest",
+        "digest": "sha256:061d1cf91443dc0cf42da2e3ffd7973b6a67fbdf27f3144c1b71fbbb700632f9"
+      },
+      {
+        "name": "requirements.M12",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M12",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:2c6d3ddabcd87fc393766fa322db379b91913e50fa20404579af0575f8bca794"
+      },
+      {
+        "name": "requirements.M13",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M13",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:44dead506a6dcf791d87508c0e05afb8f07d88749c7af620d503c240d9cf9e97"
+      },
+      {
+        "name": "requirements.M14",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#M14",
+        "producedBy": "signed gate report",
+        "at": "2026-12-04T18:24:57.283Z",
+        "attestation": "output-digest",
+        "digest": "sha256:ac6d9020fc19a1a6dd4418432b43ee0a660e42c2a599db4b8e7a70cb2de11c36"
+      },
+      {
+        "name": "requirements.M15",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#M15",
+        "producedBy": "signed gate report",
+        "at": "2026-12-04T18:24:57.283Z",
+        "attestation": "output-digest",
+        "digest": "sha256:41c8ee63ddc6c0fe2c91bbbeac1f4e675ca80da4a1fe25653de206ee1295e7e2"
+      },
+      {
+        "name": "requirements.M16",
+        "kind": "gate",
+        "ref": "docs/aims/faithnet-authority-2026-12-04/estate.json#M16",
+        "producedBy": "signed gate report",
+        "at": "2026-12-04T18:24:57.872Z",
+        "attestation": "output-digest",
+        "digest": "sha256:92c6eac3f74315d43b348f89737e1b0104eedd4f745bcfcf4911457f33403903"
+      },
+      {
+        "name": "requirements.M17",
+        "kind": "gate",
+        "ref": "scripts/aims-requirements.json#M17",
+        "producedBy": "no current signed pass for this requirement",
+        "at": "2026-12-04T18:32:08.391Z",
+        "attestation": "output-digest",
+        "digest": "sha256:ffec4dac522a7f07c4a0528440c685e369457a695d661f7722683c2f42158c7d"
+      }
+    ]
+  },
+  "claimable": false,
+  "blockedBy": [
+    "persona-signing",
+    "single-key-or-weak-governance",
+    "operational-keys",
+    "raw-digest-signing",
+    "unaudited-generation",
+    "preview-durable-resume",
+    "missing-adapter",
+    "undemonstrated-requirement"
+  ],
+  "blockedDetail": {
+    "single-key-or-weak-governance": [
+      "executor-threshold-below-2",
+      "eoa-in-timelock-seat",
+      "standing-timelock-admin",
+      "guardian-not-a-quorum",
+      "guardian-overlaps-executor",
+      "privileged-role-not-the-timelock",
+      "privileged-role-held-by-deployer",
+      "no-clean-post-deploy-verification"
+    ],
+    "operational-keys": [
+      "operational-key-unset",
+      "paymaster-dev-mode"
+    ],
+    "raw-digest-signing": [
+      "not-available: the key service (faithkms) caller profile estate-runtime grants RAW_32_BYTE_DIGEST and EIP7702_AUTHORIZATION to every key it reaches, role keys included, and the key service publishes no signed policy a statement could cite (aims-w2 D11)"
+    ],
+    "unaudited-generation": [
+      "not-available: no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)"
+    ],
+    "preview-durable-resume": [
+      "not-available: the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)"
+    ],
+    "missing-adapter": [
+      "access.grant.revoke",
+      "build.promote",
+      "build.run",
+      "calendar.event.create",
+      "calendar.event.delete",
+      "context.instruction.declare",
+      "coordination.commitment.reallocate",
+      "coordination.commitment.withdraw",
+      "coordination.contribution.allocate",
+      "coordination.contribution.propose",
+      "coordination.decision.record",
+      "coordination.decision.request",
+      "coordination.endeavor.request",
+      "coordination.endeavor.satisfy",
+      "coordination.milestone.achieve",
+      "coordination.step.satisfy",
+      "github.pr.comment",
+      "github.pr.merge",
+      "github.pr.open",
+      "gmail.draft.create",
+      "gmail.draft.delete",
+      "gmail.message.send",
+      "household.create",
+      "household.member.record",
+      "library.file.publish",
+      "library.file.save",
+      "library.file.visibility",
+      "library.grant.issue",
+      "messaging.direct.send",
+      "messaging.topic.post",
+      "organization.create",
+      "organization.member.role.set",
+      "organization.membership.accept",
+      "organization.membership.invite",
+      "organization.team.create",
+      "person.channel.link",
+      "person.channel.unlink",
+      "person.church.home.save",
+      "person.contact.invite",
+      "person.contact.remove",
+      "person.create",
+      "person.credential.add",
+      "person.credential.label",
+      "person.faith.care.request",
+      "person.faith.journey.record",
+      "person.faith.prayer.save",
+      "person.memory.forget",
+      "person.memory.remember",
+      "person.preferences.set",
+      "person.routine.declare",
+      "person.routine.remove",
+      "profile.contact.update",
+      "resolution.invitation.request",
+      "service.create",
+      "treasury.create",
+      "treasury.fund",
+      "treasury.payment.execute",
+      "treasury.primary.declare",
+      "wanderwell.keep.household.planning.limits",
+      "wanderwell.save.household.plan.record"
+    ],
+    "undemonstrated-requirement": [
+      "M2",
+      "M3",
+      "M4",
+      "M6",
+      "M7",
+      "M8",
+      "M9",
+      "M10",
+      "M12",
+      "M13",
+      "M17"
+    ]
+  },
+  "retentionPolicy": "vault audit_events: 30 days online, then archived to R2 faithnet-vault-audit-archive (locked, verified by read-back before prune); runtime audit chain: 30 days online, then archived to R2 faithnet-runtime-audit-archive; archives are not pruned",
+  "equivalences": [
+    "E1",
+    "E2",
+    "E3"
+  ],
+  "rows": [
+    {
+      "id": "M1",
+      "disposition": "met",
+      "assurance": "demonstrated",
+      "mechanism": "one Smart Agent address per agent; admission requires exact chain-qualified CAIP-10 ids (@agenticprimitives/admission)",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-aims-admission",
+      "lastGreen": "2026-12-04T18:24:55.094Z"
+    },
+    {
+      "id": "M2",
+      "disposition": "met-by-equivalent",
+      "assurance": "unassessed",
+      "mechanism": "E2: wimse://…/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; each deployed agent and door needs its own coverage)",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": false,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M3",
+      "disposition": "met-by-equivalent",
+      "assurance": "unassessed",
+      "mechanism": "E3: ClientKeyBindingV1 + resolver-confirmed signing-key binding at the door; WorkloadIdentityBinding v2 not composed",
+      "described": true,
+      "implemented": false,
+      "enforcedAtBoundary": false,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M4",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "every credential checked carries an explicit expiry (mandates, session wires, standing wires, grants)",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M5",
+      "disposition": "met",
+      "assurance": "demonstrated",
+      "mechanism": "no credential material in model context, tool results, errors, receipts, audit rows, events or provenance: connector clients scrub their own token; the harness scrubs every invoker result, error, event and the final result against the deployment's secret bindings + the run's own credentials; the vault console carries the guardrail-redacted event",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-aims-no-credential-leak",
+      "lastGreen": "2026-12-04T18:24:56.698Z"
+    },
+    {
+      "id": "M6",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "single-use challenges, digest-bound signatures, plan-bound mandates, at-most-once per signed step",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-durable-run",
+      "lastGreen": ""
+    },
+    {
+      "id": "M7",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "resource servers verify against the account address on the signed path; Home MCP tokens carry it in sub/act",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-home-mcp-authority",
+      "lastGreen": ""
+    },
+    {
+      "id": "M8",
+      "disposition": "met-by-equivalent",
+      "assurance": "unassessed",
+      "mechanism": "E1: confirmation is the mandate signature bound to the plan; approvals evaluated",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-home-mcp-act",
+      "lastGreen": ""
+    },
+    {
+      "id": "M9",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "a principal's answer binds only from a host-verified voice to a bound digest",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M10",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "pairwise subject, predicate proofs, opaque tokens at the company's door (ap-federation pap-door)",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M11",
+      "disposition": "met",
+      "assurance": "demonstrated",
+      "mechanism": "PROV-O trace of every intent at the A2A door (run.provenance:<runRef>)",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": false,
+      "independentlyVerified": false,
+      "gate": "verify-intent-trace",
+      "lastGreen": "2026-12-04T18:25:40.716Z",
+      "scope": "runs that complete in one turn"
+    },
+    {
+      "id": "M12",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "Native grants are checked against the delegation manager at use. Demonstration requires a deployed on-chain revocation and a subsequent protected operation refused under that grant.",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M13",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "authority observation on every act; custody epoch in cache keys",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    },
+    {
+      "id": "M14",
+      "disposition": "met",
+      "assurance": "demonstrated",
+      "mechanism": "required audit sink: an act is recorded before it runs or it does not run — harness acts, the five task rails, interactions authority ops, A2A ingress and Card Studio authority ops (runtime AuditChainDO + OPS D1); vault audit_events",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-aims-audit-store",
+      "lastGreen": "2026-12-04T18:24:57.283Z"
+    },
+    {
+      "id": "M15",
+      "disposition": "met",
+      "assurance": "demonstrated",
+      "mechanism": "hash-chained runtime audit, head anchored in the chain object, archived to a locked R2 bucket after 30 days; receipt digests anchored on chain",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-aims-audit-store",
+      "lastGreen": "2026-12-04T18:24:57.283Z"
+    },
+    {
+      "id": "M16",
+      "disposition": "met",
+      "assurance": "demonstrated",
+      "mechanism": "flat posture on every AuditEvent: runtime required events from the authority observation (harness, task rails, interactions authority ops, A2A ingress, studio); vault events from the chain reads it already made for the request (context_json.posture), summarised on /health.auditPosture",
+      "described": true,
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "independentlyVerified": false,
+      "gate": "verify-aims-audit-posture",
+      "lastGreen": "2026-12-04T18:24:57.872Z"
+    },
+    {
+      "id": "M17",
+      "disposition": "met",
+      "assurance": "unassessed",
+      "mechanism": "each adapter's standards-lock entry lists the security BCP it follows",
+      "described": true,
+      "implemented": false,
+      "enforcedAtBoundary": false,
+      "independentlyVerified": false,
+      "gate": "none",
+      "lastGreen": ""
+    }
+  ]
+}

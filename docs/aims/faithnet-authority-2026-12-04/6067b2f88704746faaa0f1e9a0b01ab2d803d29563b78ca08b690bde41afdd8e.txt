@@ -1,0 +1,5 @@
+faithnet: runtime https://a2a.faithnet.io · vault https://mcp.faithnet.io
+  M14/M15 runtime: ✓ required + chained, head seq 1509
+  M15 vault:       ✓ retention ran, archive bound
+  twin (anchor error planted in the live shape): ✓ refused
+✓ verify-aims-audit-store

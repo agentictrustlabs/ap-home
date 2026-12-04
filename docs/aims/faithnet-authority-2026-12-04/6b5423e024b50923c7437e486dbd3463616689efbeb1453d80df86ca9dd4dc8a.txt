@@ -1,0 +1,15 @@
+boundary ap-federation-door:faithnet 34348 https://door-faithnet.ap-federation.faithnet.io
+
+━━ https://door-faithnet.ap-federation.faithnet.io ━━
+✓ public: /health answers unsigned — ap-federation-door:faithnet
+✓ public: a challenge is issued unsigned (stateless; useless without the subject's own signatures) — 200
+✓ a knock signed by a key the acting agent bound passes the signature and the request proof, then admission judges it (nothing cited ⇒ 403 at admission, with a receipt) — 403 ["FOREIGN_ESTATE_NOT_PRESENTED","NO_AFFIRMATIVE_OPINION"]
+✓ TWIN replayed: the same signed request again is refused at the signature (its nonce is spent) — 401 authentication_failed
+✓ TWIN unsigned: refused 401 authentication_required at the signature — 401 authentication_required
+✓ TWIN tampered: the body changed after signing is refused (content-digest) — 401 authentication_failed
+✓ TWIN another door's signature: a request signed for another @authority is refused here — 401 authentication_failed
+✓ TWIN stale: a signature created two minutes ago is refused (strict lifetime 60 s) — 401 authentication_failed
+✓ TWIN not bound to the caller: a request proof by another account than the key's binding names is refused — 401 authentication_failed
+✓ TWIN an unsigned write: POST /federation/present without a signature is refused — 401 authentication_required
+
+DOOR SIGNATURE GATE GREEN · 10 checks across 1 door(s), incl. 7 refusals
