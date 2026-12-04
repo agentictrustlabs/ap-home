@@ -29,7 +29,8 @@ import {
 } from '@agenticprimitives/registry-kit/conformance';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
-import { federationSignatureGate, strictProfileReport, readRunnerKey, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
+import { censusGate, releasedAdapterCensus } from './lib/faithnet-adapter-census.mts';
+import { federationSignatureGate, strictProfileReport, readRunnerKey, verifyScopedOutput, outputFile } from './lib/faithnet-gate-reports.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
 export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
@@ -97,13 +98,23 @@ async function readGateReports(root: string, file: string, subject: AimsFactSubj
     const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);
     if (!checked.ok || checked.value.kid !== entry.signer) throw new Error('invalid gate report signature');
     const report = checked.value.report;
-    if (report.gateId === federationSignatureGate.id) throw new Error('strict-profile evidence requires the scoped runner');
+    if ([federationSignatureGate.id, censusGate].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
     if (report.subject.estate !== subject.estate || report.subject.chainId !== subject.chainId ||
         report.subject.deployment !== subject.deployment) throw new Error('gate report belongs to another estate or deployment');
     if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
     reports.set(report.gateId, report);
   }
   return reports;
+}
+
+// A snapshot can establish a known missing declaration. Clearing this blocker also requires evidence of
+// deployed enforcement for active assignments. An empty source census by itself cannot do so.
+function confirmedAdapterGaps(root: string, file: string, report?: GateReportV1) {
+  if (!report || report.gateId !== censusGate || report.result !== 'green' || report.checks.skipped) return null;
+  const source = releasedAdapterCensus(root);
+  const retained = readFileSync(join(dirname(join(root, file)), outputFile(report)), 'utf8');
+  if (retained.split('\n')[0] !== JSON.stringify(source) || !source.capabilities.length) return null;
+  return { capabilities: source.capabilities };
 }
 
 /** Gather every input as a sourced, attested fact. Throws (never guesses) when a producer is missing. */
@@ -181,6 +192,10 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   const age = doorReport ? Date.parse(o.now) - Date.parse(doorReport.finishedAt) : Infinity;
   const currentStrict = doorReport && o.gatesReport && age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate &&
     strictProfileReport(doorReport, dirname(join(o.root, o.gatesReport)));
+  const census = reports.get(censusGate);
+  const censusAge = census ? Date.parse(o.now) - Date.parse(census.finishedAt) : Infinity;
+  const gaps = o.gatesReport && censusAge >= 0 && censusAge <= AIMS_FACT_MAX_AGE_MS.gate
+    ? confirmedAdapterGaps(o.root, o.gatesReport, census) : null;
   const requirements = Object.entries(map.requirements).map(([id, r]) => {
     const report = r.gate ? reports.get(r.gate) : undefined;
     const age = report ? Date.parse(o.now) - Date.parse(report.finishedAt) : Infinity;
@@ -216,7 +231,9 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     keyService: absence('keyService'),
     contracts: absence('contracts'),
     durableResume: absence('durableResume'),
-    missingAdapters: absence('missingAdapters'),
+    missingAdapters: gaps && census
+      ? fact(gaps, { ...fileSource('gate', `${o.gatesReport}#missingAdapters`, censusGate), at: census.finishedAt })
+      : absence('missingAdapters'),
     httpSignatureProfile: currentStrict
       ? fact({ profile: 'strict' as const }, { ...fileSource('gate', `${o.gatesReport}#httpSignatureProfile`, federationSignatureGate.id), at: doorReport.finishedAt })
       : absence('httpSignatureProfile'),
@@ -233,6 +250,13 @@ export function attestationVerifier(root: string, chain: ChainReader | null) {
       try {
         if (fileDigest(root, f.source.ref) !== a.outputDigest) return false;
         if (f.source.kind !== 'gate') return true;
+        if (f.name === 'missingAdapters') {
+          const [file, id] = f.source.ref.split('#');
+          if (!file || id !== f.name || !f.subject) return false;
+          const report = (await readGateReports(root, file, f.subject)).get(censusGate);
+          const gaps = confirmedAdapterGaps(root, file, report);
+          return !!gaps && report?.finishedAt === f.source.at && JSON.stringify(f.value) === JSON.stringify(gaps);
+        }
         if (f.name === 'httpSignatureProfile') {
           const [file, id] = f.source.ref.split('#');
           if (!file || id !== f.name || !f.subject || (f.value as { profile?: string })?.profile !== 'strict') return false;

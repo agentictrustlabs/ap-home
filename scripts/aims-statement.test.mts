@@ -126,6 +126,8 @@ test('only a current signed run for this gate, estate and deployment demonstrate
   ]) { await save(other); assert.deepEqual(await demonstrated(), []); }
   await save({ ...report, subject: { ...subject, deployment: 'other' } });
   await assert.rejects(demonstrated(), /another estate or deployment/);
+  await save({ ...report, gateId: 'verify-faithnet-adapter-census' });
+  await assert.rejects(demonstrated(), /scoped runner/);
   await save(report);
   writeFileSync(join(root, 'agentic.lock.json'), '{}');
   await assert.rejects(demonstrated(), /declared public key/);
@@ -181,4 +183,15 @@ test('the strict signature fact needs the named receiving door, chain, gate sour
   assert.equal(strictProfileReport({ ...good, runId: 'other/fixture' }, dir), false);
   assert.equal(strictProfileReport(make(boundary.replace(gate.boundary, 'another-door'), gate.marker), dir), false);
   assert.equal(strictProfileReport(make(boundary, 'skipped'), dir), false);
+});
+
+
+test('the Faithnet release census checks every pinned playbook and names the missing capabilities once', async () => {
+  const { releasedAdapterCensus } = await import('./lib/faithnet-adapter-census.mts');
+  const { definitions, capabilities } = releasedAdapterCensus(ROOT);
+  assert.equal(definitions.length, 6);
+  assert.equal(capabilities.length, 60);
+  assert.ok(definitions.every(d => /^0x[0-9a-f]{64}$/.test(d.digest)));
+  assert.deepEqual(capabilities, [...new Set(definitions.flatMap(d => d.missing))].sort());
+  assert.ok(capabilities.includes('treasury.fund'));
 });

@@ -9,7 +9,7 @@
       "enforcedAtBoundary": true
     },
     "M2": {
-      "mechanism": "E2: wimse://\u2026/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; not yet presented by this estate's doors)",
+      "mechanism": "E2: wimse://\u2026/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; each deployed agent and door needs its own coverage)",
       "gate": null,
       "described": true,
       "implemented": true,

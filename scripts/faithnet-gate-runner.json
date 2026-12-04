@@ -23,7 +23,8 @@
         "verify-intent-trace",
         "verify-aims-oauth-discovery",
         "faithnet-federation-door-signature",
-        "verify-faithnet-authority-paths"
+        "verify-faithnet-authority-paths",
+        "verify-faithnet-adapter-census"
       ]
     },
     {
