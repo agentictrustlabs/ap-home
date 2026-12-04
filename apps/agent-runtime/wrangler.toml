@@ -505,6 +505,11 @@ binding = "RELEASED_CARDS"
 id = "7212055cf68d460aac90ac54b0bee5c8"
 
 [[env.faithnet.services]]
+binding = "HOME_MCP_CONSENT"
+service = "home-mcp-faithnet"
+entrypoint = "ConsentSignals"
+
+[[env.faithnet.services]]
 binding = "WIMSE_TOWN"
 service = "faithchain-town-agent"
 

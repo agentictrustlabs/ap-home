@@ -75,6 +75,8 @@ export interface ForeignStandingEvidenceV1 {
 }
 
 export interface StandardMountDeps {
+  /** Exact inbound HTTP entity for an opt-in anonymous disclosure receipt. */
+  publicRequestDigest?: () => string;
   env: InternalMarkerEnv & Record<string, unknown>;
   /** The Worker's own app, so the ask runs in-process (a Worker cannot fetch its own hostname). Called with
    *  THIS request's execution context — Hono refuses `c.executionCtx` without one, and the ask route uses it. */
@@ -205,14 +207,25 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
     ...(deps.publicRead ? {
       public: {
         admits: (m: MessageV1) => publicLaneSkillOf(m) !== null,
-        answer: async (m: MessageV1) => {
+        answer: async (m: MessageV1, headers: Headers) => {
           const q = publicLaneSkillOf(m)!;
           const result = await deps.publicRead!({ agent, skill: q.skill, args: q.args });
           const said = typeof result.answer === 'string' ? result.answer : '';
           // church.describe/1's data part is exactly the description (spec 203 §2): its sentence rides the text part only.
           const { answer: _said, ...described } = result;
           const data = q.skill === CHURCH_DESCRIBE ? described : result;
-          return { messageId: crypto.randomUUID(), role: 'ROLE_AGENT' as const, parts: [...(said ? [{ text: said }] : []), { data: { skill: q.skill, ...data } }] } as never;
+          let disclosureReceipt;
+          if (headers.get('x-ap-disclosure-receipt') === '1' && deps.publicRequestDigest &&
+              (q.skill === 'library.public.list' || q.skill === 'library.public.read')) {
+            const credentialHeaders = new Set(['authorization', 'proxy-authorization', 'cookie', 'signature', 'signature-input', 'workload-identity-token', 'dpop']);
+            let applicationCredentialHeaders = 0;
+            headers.forEach((_value, name) => {
+              if (credentialHeaders.has(name) || (name.startsWith('x-ap-') && name !== 'x-ap-disclosure-receipt')) applicationCredentialHeaders++;
+            });
+            disclosureReceipt = { lane: 'anonymous-public-read', receiver: agent.toLowerCase(), messageId: m.messageId,
+              bodyDigest: deps.publicRequestDigest(), applicationCredentialHeaders };
+          }
+          return { messageId: crypto.randomUUID(), role: 'ROLE_AGENT' as const, ...(disclosureReceipt ? { metadata: { disclosureReceipt } } : {}), parts: [...(said ? [{ text: said }] : []), { data: { skill: q.skill, ...data } }] } as never;
         },
       },
     } : {}),

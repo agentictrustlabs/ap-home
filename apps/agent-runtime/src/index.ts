@@ -377,6 +377,7 @@ export interface Env {
   WIMSE_TRUST_DOMAIN?: string;
   WIMSE_REGISTRY_SA?: string;
   WIMSE_TOWN?: Fetcher;
+  HOME_MCP_CONSENT?: { withdraw(sub: string, client: string, notice: string): Promise<{ accepted: boolean; effectiveAt?: number; notice?: string }> };
   INTERACTIONS: DurableObjectNamespace;
   /** Spec 378 — one huddle room per scope key. */
   HUDDLES?: DurableObjectNamespace;
@@ -1394,6 +1395,26 @@ app.get('/workload-identities/me', async (c) => {
   try { return c.json({ agentId, identifier: workloadIdentifierFor(agentId, domain).value }); }
   catch { return c.json({ error: 'workload identity configuration is invalid' }, 503); }
 });
+// The holder withdraws one MCP client's consent. The Estate derives the subject from the verified
+// Home session and waits for the MCP authorization store to commit before acknowledging the notice.
+app.post('/connections/mcp/withdraw', async c => {
+  c.header('Cache-Control', 'private, no-store');
+  if (!c.env.HOME_MCP_CONSENT) return c.json({ error: 'MCP consent notifications are unavailable' }, 503);
+  const bearer = /^Bearer ([^\s]+)$/i.exec(c.req.header('authorization') ?? '');
+  if (!bearer) return c.json({ error: 'a Home session is required' }, 401);
+  const who = await ownRecordsSession(bearer[1], c.env);
+  if (!who.ok) return c.json({ error: who.error }, who.status as 401 | 403 | 503);
+  const sub = `eip155:${c.env.CHAIN_ID}:${who.sa.toLowerCase()}`;
+  if (who.caip.toLowerCase() !== sub) return c.json({ error: 'invalid session subject' }, 403);
+  const body = await c.req.json<{ clientId?: string; notice?: string }>().catch(() => null);
+  if (!body || typeof body.clientId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(body.clientId) ||
+      typeof body.notice !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(body.notice))
+    return c.json({ error: 'expected a clientId and a UUID notice' }, 400);
+  try {
+    const result = await c.env.HOME_MCP_CONSENT.withdraw(sub, body.clientId, body.notice);
+    return result.accepted ? c.json(result) : c.json({ error: 'unknown MCP client' }, 404);
+  } catch { return c.json({ error: 'MCP consent notification could not be confirmed' }, 503); }
+});
 app.get('/health', async (c) => {
   // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
   // its size as the last retention run read it (alarm at 70 % / 90 % of D1's 10 GB), and that run's outcome.
@@ -1685,6 +1706,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   const dm = c.env.DELEGATION_MANAGER as Address;
   const validator = c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   const server = standardServerFor(agent, card, host, {
+    publicRequestDigest: () => keccak256(toHex(raw)),
     env: c.env as never,
     appFetch: async (req, env) => app.fetch(req, env as Env, c.executionCtx),
     /**
