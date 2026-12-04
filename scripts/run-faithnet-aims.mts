@@ -55,7 +55,7 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   for (const id of scope.gates) {
     const isTown = name === 'town';
     const isFederation = id === federationGate.id;
-    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census'].includes(id);
+    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive'].includes(id);
     const script = localDiagnostic ? `scripts/${id}.mts` : isFederation ? 'scripts/gate-door-signature.mts' : isTown ? 'scripts/gate-card-signature.mts' : ledger.gates.find((g: {id: string}) => g.id === id)?.script;
     if (!script || (isTown && id !== 'gate:card-signature')) throw new Error('unknown gate ' + id);
     const cwd = isFederation ? federation : isTown ? join(town, 'apps/town-agent') : root;
@@ -70,7 +70,7 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
       boundary = `boundary ${door.boundaryId} ${subject.chainId} ${federationGate.origin}\n`;
     }
     const startedAt = new Date().toISOString();
-    const run = spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: 300_000, maxBuffer: 8 * 1024 * 1024,
+    const run = spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: id === 'verify-faithnet-workspace-archive' ? 600_000 : 300_000, maxBuffer: 8 * 1024 * 1024,
       env: { PATH: process.env.PATH, FEDERATION_DOOR_URL: federationGate.origin, HOME_URL: home, A2A_URL: runtime, HOME_MCP_URL: d.hosts?.homeMcp ?? `https://home-mcp.${d.zone}`, RPC_URL: rpc } });
     const output = Buffer.concat([Buffer.from(boundary), run.stdout ?? Buffer.alloc(0), run.stderr ?? Buffer.alloc(0)]);
     const marker = isFederation ? federationGate.marker : isTown ? 'CARD SIGNATURE GATE GREEN' : id === 'verify-intent-trace' ? '✓ spec 414 A1:' : '✓ ' + id;

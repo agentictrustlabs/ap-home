@@ -24,7 +24,8 @@
         "verify-aims-oauth-discovery",
         "faithnet-federation-door-signature",
         "verify-faithnet-authority-paths",
-        "verify-faithnet-adapter-census"
+        "verify-faithnet-adapter-census",
+        "verify-faithnet-workspace-archive"
       ]
     },
     {
