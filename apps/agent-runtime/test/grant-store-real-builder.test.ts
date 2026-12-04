@@ -18,6 +18,7 @@ import { INTERACTIONS_GRANT_CORE_SCOPES, interactionsGrantScopes } from '@agenti
 import { INTERACTIONS_APP_SCOPES, INTERACTIONS_GRANT_SCOPES, APP_STEWARD_RECORD_SCOPES, ENTITLEMENT_ADMIN_SCOPE, groupsMeetRequirement, scopeRequirement } from '@ap-home/shared';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES, INTERACTIONS_STORE_REQUIREMENT, DELIVERY_STORE_REQUIREMENT } from '../src/interactions-do.js';
 import { buildGenesisPlanes } from '../src/genesis-planes.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const KEY = privateKeyToAccount(`0x${'4c'.repeat(32)}`);
 const PASSKEY = `0x${'5a'.repeat(32)}` as Hex;
@@ -72,12 +73,12 @@ function object(principal: Address, approved = new Set<string>()) {
   };
   const dobj = new InteractionsDO(
     { id: { name: principal }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    {
+    withRealAudit({
       RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN_ID), DELEGATION_MANAGER: CONTRACTS.delegationManager,
       TIMESTAMP_ENFORCER: CONTRACTS.timestampEnforcer, VALUE_ENFORCER: CONTRACTS.valueEnforcer,
       INTERACTIONS_SERVICE_SA: SVC, VAULT_SERVER_ID: MCP_SERVER_ID,
       BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso',
-    } as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+    }) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
   const post = async (op: string, body: Record<string, unknown>) => dobj.fetch(new Request(`https://do.test/interactions/${principal.toLowerCase()}/${op}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }));
   const status = async () => (await (await dobj.fetch(new Request(`https://do.test/interactions/${principal.toLowerCase()}/status`, { method: 'POST', body: '{}' }))).json()) as { granted?: boolean; recordScopes?: string[] };

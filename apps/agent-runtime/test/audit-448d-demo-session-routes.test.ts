@@ -6,6 +6,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import app from '../src/index.js';
 import { verifyHomeSession, DEMO_SESSION_MARK } from '../src/custody-oidc.js';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const PERSONA = '0x3333333333333333333333333333333333333333';
 const PERSONA_EOA = '0x9999999999999999999999999999999999999999';
@@ -127,7 +128,7 @@ describe('the interactions object holds a demo session to on-chain custody (spec
     const deps: InteractionsDeps = { isCustodian: async (a, c) => custodies(a, c), async erc1271() { return true; } };
     const dobj = new InteractionsDO(
       { id: { name: owner }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-      ENV as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+      withRealAudit(ENV) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
     );
     return { store, call: async (op: string, token: string, extra: Record<string, unknown> = {}) => dobj.fetch(new Request(`https://do.test/interactions/${owner}/${op}`, { method: 'POST', body: JSON.stringify({ session: token, ...extra }), headers: { 'Content-Type': 'application/json' } })) };
   };

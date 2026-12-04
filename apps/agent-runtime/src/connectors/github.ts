@@ -8,6 +8,7 @@
 // and the RUN it came from → review (comments; the forge's checks as test evidence) → PROMOTION: a merge that is
 // refused unless the mandate presented for it is bound to the very intent the PR names. GitHub is the forge; we
 // keep no forge of our own.
+import { scrubCredential } from '../secret-scrub.js';
 import type { Address } from 'viem';
 
 export interface GithubEnv { [k: string]: unknown }
@@ -34,7 +35,7 @@ export function githubApi(token: string, fetchImpl: typeof fetch = fetch): Githu
         method, headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'agenticprimitives-connector', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
-      const text = await res.text();
+      const text = scrubCredential(await res.text(), token); // AIMS M5: never the token in what GitHub said back
       let data: unknown = null; try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text.slice(0, 300) }; }
       return { ok: res.ok, status: res.status, data: data as T };
     },

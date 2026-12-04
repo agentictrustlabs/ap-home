@@ -1,6 +1,7 @@
 // The runtime's audit store over a real SQLite (node:sqlite) shaped as D1 — the table is created by the code under test
 // (`ensureAuditTable`), so the stored shape is the production one. Switches: the store is down, and `size_after`.
 import { DatabaseSync } from 'node:sqlite';
+import { AuditChainDO as AuditChainDOClass } from '../../src/audit-chain.js';
 export { FakeR2 } from '@ap-home/shared/fixtures/fake-r2';
 
 export interface SqliteD1 {
@@ -52,4 +53,24 @@ export function memoryHeadStore() {
 export function memoryDoState() {
   const m = new Map<string, unknown>();
   return { storage: { get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => { m.set(k, v); }, delete: async (k: string) => m.delete(k) } } as never;
+}
+
+/** An env whose REQUIRED chained store is real: `OPS` over SQLite and `AUDIT_CHAIN` handing each request to one real
+ *  `AuditChainDO` — what `chainedAuditSinkFor(env)` reaches in production. `d.down = true` takes the store down. */
+export async function realChainEnv(d: SqliteD1 = sqliteD1()): Promise<{ d: SqliteD1; env: { OPS: D1Database; AUDIT_CHAIN: DurableObjectNamespace; A2A_INTERNAL_MARKER: string; ESTATE_ID: string }; actions: () => string[]; rows: () => Record<string, unknown>[] }> {
+  const { AuditChainDO } = await import('../../src/audit-chain.js');
+  const base = { OPS: d.db, ESTATE_ID: 'test', A2A_INTERNAL_MARKER: 'm'.repeat(40) };
+  const obj = new AuditChainDO(memoryDoState(), base as never);
+  const ns = { idFromName: (n: string) => n, get: () => ({ fetch: async (url: string, init: RequestInit) => obj.fetch(new Request(url, init)) }) } as unknown as DurableObjectNamespace;
+  const rows = () => { try { return d.sqlite.prepare('SELECT * FROM audit_events ORDER BY chain_seq').all() as Record<string, unknown>[]; } catch { return []; } };
+  return { d, env: { ...base, AUDIT_CHAIN: ns }, rows, actions: () => rows().map((r) => String(r.action)) };
+}
+
+/** `env` with a REAL required store bound (`OPS` + `AUDIT_CHAIN` over one real `AuditChainDO` sharing the env's marker):
+ *  for tests of an object whose authority ops now record before they run (B6). `d` is the store, for reading rows. */
+export function withRealAudit<T extends object>(env: T, d: SqliteD1 = sqliteD1()): T & { OPS: D1Database; AUDIT_CHAIN: DurableObjectNamespace; A2A_INTERNAL_MARKER: string } {
+  const marker = String((env as { A2A_INTERNAL_MARKER?: unknown }).A2A_INTERNAL_MARKER ?? 'm'.repeat(40));
+  let obj: InstanceType<typeof AuditChainDOClass> | null = null;
+  const ns = { idFromName: (n: string) => n, get: () => ({ fetch: async (url: string, init: RequestInit) => (obj ??= new AuditChainDOClass(memoryDoState(), { OPS: d.db, ESTATE_ID: 'test', A2A_INTERNAL_MARKER: marker } as never)).fetch(new Request(url, init)) }) } as unknown as DurableObjectNamespace;
+  return { ...env, OPS: d.db, AUDIT_CHAIN: ns, A2A_INTERNAL_MARKER: marker };
 }

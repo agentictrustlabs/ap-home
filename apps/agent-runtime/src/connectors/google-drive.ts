@@ -1,6 +1,7 @@
 // GOOGLE DRIVE AS A CAPABILITY — spec 402 W2, read-only in this wave. Search files by words (name or full text), read
 // one file's text (a Google Doc / Sheet / Slides exported as text or CSV; a text-like file as it is; anything else is
 // named and not read). The person's own connector on the Calendar's shape; the token never leaves the Worker.
+import { scrubCredential } from '../secret-scrub.js';
 import type { Address } from 'viem';
 import { accessFor as accessForProvider, googleApi, type TokenEnv } from './google-token.js';
 
@@ -41,7 +42,7 @@ export async function readFile(env: TokenEnv, sa: Address, id: string, f: typeof
   if (!exportAs && !textLike) return { file: meta, text: null, truncated: false, note: `a ${meta.kind} is not read as text here — open it in Drive` };
   const url = exportAs ? `${API}/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent(exportAs)}` : `${API}/files/${encodeURIComponent(id)}?alt=media`;
   const res = await f(url, { headers: { authorization: `Bearer ${got.access}` } });
-  if (!res.ok) throw new Error(`Google Drive ${res.status}: ${(await res.text()).slice(0, 120)}`);
-  const full = await res.text();
+  if (!res.ok) throw new Error(`Google Drive ${res.status}: ${scrubCredential(await res.text(), got.access).slice(0, 120)}`);
+  const full = scrubCredential(await res.text(), got.access); // AIMS M5
   return { file: meta, text: full.slice(0, capChars), truncated: full.length > capChars };
 }

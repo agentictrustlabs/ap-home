@@ -9,6 +9,7 @@ import { buildCaveat, buildVaultRecordScopeCaveat, encodeAllowedTargetsTerms, en
 import { oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const ORG = '0x2222222222222222222222222222222222222222';
 const PERSON = '0x3333333333333333333333333333333333333333';
@@ -75,7 +76,7 @@ function make(o: { custodies?: Array<[string, string]>; links?: Record<string, u
   };
   const dobj = new InteractionsDO(
     { id: { name: ORG }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    ENV as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+    withRealAudit(ENV) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
   const call = (op: string, body: Record<string, unknown>, headers: Record<string, string> = {}) => dobj.fetch(new Request(`https://do.test/interactions/${ORG}/${op}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } }));
   return { store, call, vaultCalls };

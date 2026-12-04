@@ -36,6 +36,8 @@ import {
   type StudioVault,
 } from '../src/agent-card-studio.js';
 import { hostForName } from '../src/host-context.js';
+import { AuditChainWriter, chainedAuditSinkOver } from '../src/audit-chain.js';
+import { sqliteD1, memoryHeadStore, type SqliteD1 } from './helpers/audit-store.js';
 
 const AGENT = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as Address;
 const STEWARD = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as Address;
@@ -75,11 +77,13 @@ interface World {
   /** What the public route serves on re-fetch: derived from the KV fake (the real route) unless overridden. */
   serve?: () => Response;
   audit: MemoryAuditSink;
+  /** B6 — the REQUIRED chained store, real (SQLite in D1's shape, the real writer). */
+  store: SqliteD1;
   clock: number;
 }
 
 function makeWorld(): World {
-  return { vault: new Map(), batchReads: [], kv: new Map(), chainRecords: {}, erc1271Ok: true, audit: createMemoryAuditSink(), clock: Date.parse('2026-08-30T12:00:00.000Z') };
+  return { vault: new Map(), batchReads: [], kv: new Map(), chainRecords: {}, erc1271Ok: true, audit: createMemoryAuditSink(), store: sqliteD1(), clock: Date.parse('2026-08-30T12:00:00.000Z') };
 }
 
 function deps(w: World, opts: { sod?: 'strict' | 'off'; kv?: boolean } = {}): StudioDeps {
@@ -121,6 +125,7 @@ function deps(w: World, opts: { sod?: 'strict' | 'off'; kv?: boolean } = {}): St
     releasedCards: opts.kv === false ? null : { get: async (k) => w.kv.get(k) ?? null, put: async (k, v) => { w.kv.set(k, v); }, delete: async (k) => { w.kv.delete(k); } },
     sources,
     audit: w.audit,
+    required: chainedAuditSinkOver(new AuditChainWriter(w.store.db as never, memoryHeadStore(), 'runtime:test')),
     env: { chainId: CHAIN_ID, namingRegistry: REGISTRY, separationOfDuties: opts.sod ?? 'off' },
     now: () => new Date((w.clock += 1000)).toISOString(),
     newId: () => `id-${w.clock}`,
@@ -714,5 +719,37 @@ describe('card.capabilityCandidates', () => {
 
     const r = (await ok(studio.run(as(STEWARD), 'card.capabilityCandidates', { cardResourceId: card }))) as { unsourced: string[] };
     expect(r.unsourced, 'an unclaimed id on the card must be surfaced, not tolerated').toContain('summarize-transactions');
+  });
+});
+
+describe('B6 / spec 450 M14 — a Studio approval is recorded in the REQUIRED store before it counts', () => {
+  const prepared = async (studio: AgentCardStudio) => {
+    const c = await ok<{ resource: A2AAgentCardResourceV1 }>(studio.run(as(STEWARD), 'card.create', mutation()));
+    const card = c.resource.cardResourceId;
+    const r = await ok<{ release: A2AAgentCardReleaseV1 }>(studio.run(as(STEWARD), 'card.createRelease', { cardResourceId: card, ...mutation() }));
+    await ok(studio.run(as(STEWARD), 'release.requestApproval', { cardResourceId: card, releaseId: r.release.releaseId, ...mutation() }));
+    return { card, releaseId: r.release.releaseId };
+  };
+  const actions = (w: World) => { try { return (w.store.sqlite.prepare('SELECT action FROM audit_events ORDER BY chain_seq').all() as Array<{ action: string }>).map((x) => x.action); } catch { return []; /* no table: nothing was ever written */ } };
+
+  it('approved: studio.act.begin + done are chained rows; drafting wrote none', async () => {
+    const w = makeWorld(); const studio = new AgentCardStudio(deps(w));
+    const { card, releaseId } = await prepared(studio);
+    expect(actions(w)).toEqual([]);
+    const a = await ok<{ release: A2AAgentCardReleaseV1 }>(studio.run(as(REVIEWER), 'release.approve', { cardResourceId: card, releaseId, ...mutation() }));
+    expect(a.release.state).toBe('approved');
+    expect(actions(w)).toEqual(['studio.act.begin', 'studio.act.done']);
+  });
+
+  it('NEGATIVE TWIN — store down: the approval is refused in words and the release stays unapproved', async () => {
+    const w = makeWorld(); const studio = new AgentCardStudio(deps(w));
+    const { card, releaseId } = await prepared(studio);
+    w.store.down = true;
+    const r = await studio.run(as(REVIEWER), 'release.approve', { cardResourceId: card, releaseId, ...mutation() });
+    expect(r.status).toBe(503);
+    expect(r.body.error).toBe('audit_unrecorded');
+    w.store.down = false;
+    const again = await ok<{ release: A2AAgentCardReleaseV1 }>(studio.run(as(REVIEWER), 'release.approve', { cardResourceId: card, releaseId, ...mutation() }));
+    expect(again.release.state).toBe('approved');   // it had not been approved; now it is, once
   });
 });

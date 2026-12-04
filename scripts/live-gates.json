@@ -681,6 +681,9 @@
       "twin": "the same facts checked by a verifier whose chain answers another block hash are refused (run in the gate); unit twins: an edited declaration, a clearing value, a production declaration with personas on (scripts/aims-statement.test.mts)",
       "required": true,
       "timeoutSec": 60
-    }
+    },
+    { "id": "verify-aims-admission", "script": "scripts/verify-aims-admission.mts", "spec": "450 M1 (aims wave 3 item 4)", "proves": "a demo persona's own Home session names her as an exact CAIP-10 id on the estate's chain (as the runtime's /health declares it), and the runtime admits it at her own account (her grants ledger answers 200)", "twin": "live: the same session addressed at another person's account is refused, and the same request with no session is refused; the judge refuses a bare address and another chain's id", "required": true, "timeoutSec": 60},
+    { "id": "verify-aims-no-credential-leak", "script": "scripts/verify-aims-no-credential-leak.mts", "spec": "450 M5", "proves": "a credential a caller plants (Home session bearer, JWT-shaped session, A2A-Session bearer, mandate signature, interactions grant) never comes back in the runtime's answer or error text, raw or encoded", "twin": "each live answer with its marker spliced in is refused by the same judge", "required": true, "timeoutSec": 60},
+    { "id": "verify-aims-audit-posture", "script": "scripts/verify-aims-audit-posture.mts", "spec": "450 M16 (aims wave 3 item 2/4)", "proves": "every one of the vault's newest audit rows carries the authority posture it rested on, some rest on a chain observation, and observations name their kind and block — read from the vault's public /health.auditPosture (counts and key names only)", "twin": "live: the same summary with one row's posture removed is refused by the same judge; unit twins scripts/aims-posture-health.test.mts. RED until the vault carrying M16 is deployed and has written 50 rows since — not required until then", "required": false, "timeoutSec": 60}
   ]
 }

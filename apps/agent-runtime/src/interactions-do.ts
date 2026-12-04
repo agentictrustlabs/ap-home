@@ -93,6 +93,9 @@ import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-sco
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
+import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
+import { recordedEffect, requestDigestOf } from './required-audit.js';
+import { interactionsOpClass } from './audit-classes.js';
 import { PAIRING_KEY, PAIRING_INDEX_KEY, PAIRING_TTL_MS, PAIRING_CAP, mintCode, parsePairingOptions, claim as pairingClaim, complete as pairingComplete, take as pairingTake, isExpired as pairingExpired, checkProof as pairingCheckProof, noteMiss as pairingNoteMiss, confirmationOf as pairingConfirmationOf, PAIRING_MISS_KEY, type PairingStateV1 } from './runtime-pairing.js';
 import { parseRuntimeHost, memberWakeSecret, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
 import type { A2aTransport } from '@agenticprimitives/a2a';
@@ -2784,7 +2787,38 @@ export class InteractionsDO {
 
   /** Spec 396 — every op runs under a fresh cost counter; the response carries the numbers as headers. */
   async fetch(request: Request): Promise<Response> {
-    return countedOp(() => this.handleOp(request));
+    return countedOp(() => this.recordedOp(request));
+  }
+
+  /** B6 / spec 450 M14 — an AUTHORITY op (`audit-classes.ts`) is recorded in the REQUIRED chained store before it runs,
+   *  and its outcome after. Not recorded ⇒ refused in words, nothing done (503 `audit-unrecorded`). Recorded but the
+   *  outcome of a SUCCESSFUL op is not ⇒ the op stands, the answer carries `auditUnrecorded` (effect-uncertain) and the
+   *  console says so. Telemetry and reads pass straight through: a message never waits on the audit store. The row holds
+   *  the op, the principal, who called (internal / external) and the request body's DIGEST — never the body. */
+  private async recordedOp(request: Request): Promise<Response> {
+    const parts = new URL(request.url).pathname.split('/').filter(Boolean);
+    const op = parts[2] ?? '';
+    const principal = (parts[1] ?? '').toLowerCase();
+    if (parts.length !== 3 || !isInteractionsOp(op) || !/^0x[0-9a-f]{40}$/.test(principal) || interactionsOpClass(op) !== 'authority') return this.handleOp(request);
+    const requestDigest = await requestDigestOf(await request.clone().text().catch(() => ''));
+    const rec = await recordedEffect({
+      sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), kind: 'interactions.op',
+      actor: { type: 'service', id: principal }, subject: { type: 'interactions-op', id: `${principal}:${op}` }, correlationId: requestDigest,
+      context: { op, principal, caller: isInternalCall(request, this.env) ? 'internal' : 'external', requestDigest },
+      posture: { basis: isInternalCall(request, this.env) ? 'in-worker' : 'session-or-bridge', observations: 0 },
+    }, () => this.handleOp(request), (res) => ({
+      outcome: res.status < 400 ? 'success' : res.status >= 500 ? 'error' : 'denied',
+      ...(res.status >= 400 ? { reason: `HTTP ${res.status}` } : {}),
+      context: { status: res.status },
+    }));
+    if (!rec.performed) return json({ ok: false, error: rec.words, code: 'audit-unrecorded' }, 503);
+    if (!rec.auditUnrecorded) return rec.value;
+    // The op ran and succeeded; its record did not land. Said on the answer, never hidden, never retried.
+    const res = rec.value;
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return res;
+    const out = (await res.clone().json().catch(() => null)) as Record<string, unknown> | null;
+    if (!out || typeof out !== 'object' || Array.isArray(out)) return res;
+    return json({ ...out, auditUnrecorded: rec.auditUnrecorded }, res.status);
   }
 
   /** WHOSE OBJECT THIS IS. Every owner and steward check compares the caller with the principal named in the request

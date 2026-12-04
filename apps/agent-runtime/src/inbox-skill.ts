@@ -16,6 +16,7 @@
 // below is the total capability surface, and the invoker enforces at-most-one reply per turn.
 import { runIntent, createRuleBasedPlanner, type Planner, type ToolSpec, type RunResult } from '@agenticprimitives/orchestration';
 import { selectPlanner, type PlannerEnv, type PlannerKind, llmConfigured as isLlmConfigured } from './orchestration.js';
+import { taskRailGate, type TaskRailAuditV1, type AuditUnrecordedV1 } from './harness-audit.js';
 
 export interface InboxRespondInput {
   principal: string;
@@ -33,6 +34,8 @@ export interface InboxRespondInput {
 export interface InboxIo {
   readConversation: () => Promise<unknown>;
   post: (bodyText: string) => Promise<{ messageId?: string }>;
+  /** The REQUIRED audit store (B6): the reply is recorded before it is posted, or it is not posted. */
+  audit: TaskRailAuditV1;
 }
 
 /** What `internal.inbox.read` returns (the slice the goal-context builder needs). */
@@ -85,7 +88,7 @@ export async function handleInboxRespond(
   env: PlannerEnv,
   input: InboxRespondInput,
   io: InboxIo,
-): Promise<{ result: RunResult; plannerKind: PlannerKind; posted: boolean; messageId?: string }> {
+): Promise<{ result: RunResult & { auditUnrecorded?: AuditUnrecordedV1 }; plannerKind: PlannerKind; posted: boolean; messageId?: string }> {
   // Harness context pre-fetch (LLM turns only — the template ignores it). Best-effort ENRICHMENT,
   // not authority and not a second mechanism: a failed read just means a trigger-only goal and the
   // default playbook. Also carries the archetype's compiled INSTRUCTIONS (spec 354 K3), which open the
@@ -135,9 +138,10 @@ export async function handleInboxRespond(
     `Send exactly one concise, helpful reply as ${input.displayName}'s assistant (call post_inbox_reply with the full reply as bodyText).` +
     conversationContext;
 
-  const result = await runIntent(
+  const rail = taskRailGate('inbox', io.audit, INBOX_TOOLS, ['post_inbox_reply']);
+  const result = rail.finish(await runIntent(
     { goal, context: { principal: input.principal, conversationId: input.conversationId } },
-    { planner: effective, tools: INBOX_TOOLS, invoke },
-  );
+    { planner: effective, tools: INBOX_TOOLS, invoke: rail.invoke(invoke), runRef: rail.runRef, ports: rail.ports },
+  ));
   return { result, plannerKind: kind, posted, ...(messageId ? { messageId } : {}) };
 }

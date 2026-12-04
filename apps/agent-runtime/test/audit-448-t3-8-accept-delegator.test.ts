@@ -23,6 +23,6 @@ describe('whose grant a task runs under (audit T3-8, spec 448 §0)', () => {
   });
   it('the task agent is built with this policy (the package default would refuse every sender\'s delivery)', () => {
     const src = readFileSync(new URL('../src/a2a-task-do.ts', import.meta.url), 'utf8');
-    expect(src).toMatch(/createA2aAgent\(\{[\s\S]*acceptDelegator: acceptDelegatorFor,[\s\S]*handlers: ownGrantByDefault/);
+    expect(src).toMatch(/createA2aAgent\(\{[\s\S]*acceptDelegator: acceptDelegatorFor,[\s\S]*handlers: auditedIngress\(ownGrantByDefault/);
   });
 });

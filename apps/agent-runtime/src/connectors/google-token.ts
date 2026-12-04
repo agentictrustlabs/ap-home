@@ -1,6 +1,7 @@
 // THE PERSON'S GOOGLE CREDENTIAL, READ ONLY HERE — shared by every Google connector (Calendar, Gmail, Drive, Contacts; spec 400
 // §5.8 / 402 W2). One token per (provider, person) in `FED_TOKENS`, envelope-encrypted under her SA; refreshed with the
 // deployment's own client when near expiry; never returned to a caller — the connectors call the API and return data.
+import { scrubCredential } from '../secret-scrub.js';
 import type { Address } from 'viem';
 import { loadFederatedToken, storeFederatedToken, deleteFederatedToken, type FederatedProvider } from '../fed-token.js';
 
@@ -45,7 +46,7 @@ export async function accessFor(env: TokenEnv, sa: Address, provider: GoogleProv
 /** One Google API call with the person's token; a non-2xx is an error in the API's own words. */
 export async function googleApi(access: string, url: string, init: RequestInit, f: typeof fetch, label: string): Promise<Record<string, unknown>> {
   const res = await f(url, { ...init, headers: { authorization: `Bearer ${access}`, accept: 'application/json', ...(init.body && !(init.headers as Record<string, string> | undefined)?.['content-type'] ? { 'content-type': 'application/json' } : {}), ...(init.headers ?? {}) } });
-  const text = await res.text();
+  const text = scrubCredential(await res.text(), access); // AIMS M5: never the token in what Google said back
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(text) as Record<string, unknown>; } catch { body = { raw: text }; }
   if (!res.ok) {

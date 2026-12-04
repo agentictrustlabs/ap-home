@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { deliverRuntimeWake, memberWakeSecret, parseRuntimeHost } from '../src/runtime-wake.js';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const ALICE = '0x2222222222222222222222222222222222222222';
 const CHAIN = 84532;
@@ -60,7 +61,7 @@ beforeEach(() => {
   store.set('search.index', { v: 1, order: ['m1'], postings: { reset: ['m1'], code: ['m1'] }, docs: { m1: { kind: 'message', at: '2026-11-30T10:00:00.000Z', snippet: 'Your bank reset code is 481516 — do not share it', ref: { conversationId: 'c1', messageId: 'm1', from: '0x7777777777777777777777777777777777777777' } } } });
   dobj = new InteractionsDO(
     { id: { name: ALICE }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+    withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     deps,
   );
 });
@@ -131,7 +132,7 @@ describe('a relying app\'s id_token is not the person\'s own bearer (audit H-10)
     orgStore.set('state', { grant: { ...wire('0x4444444444444444444444444444444444444444'), delegator: ORG }, deliveryGrant: { ...wire('0x5555555555555555555555555555555555555555'), delegator: ORG } });
     const org = new InteractionsDO(
       { id: { name: ORG }, storage: { async get(k: string) { return orgStore.get(k); }, async put(k: string, v: unknown) { orgStore.set(k, v); }, async delete(k: string) { orgStore.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-      { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+      withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
       deps,
     );
     // Alice IS a verified steward of the organization: her Home session would be admitted. Her app's token is not.

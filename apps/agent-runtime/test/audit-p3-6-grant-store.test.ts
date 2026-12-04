@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms } from '@agenticprimitives/delegation';
+import { withRealAudit, sqliteD1, type SqliteD1 } from './helpers/audit-store.js';
 
 const ALICE = '0x2222222222222222222222222222222222222222';
 const MALLORY = '0x6666666666666666666666666666666666666666';
@@ -39,12 +40,12 @@ const wire = (groups: Group[], salt = '7', window?: [number, number]) => {
 };
 const full = (salt = '7', window?: [number, number]) => wire([{ resources: [...REQUIRED_SCOPES], ops: ['read', 'write'] }], salt, window);
 const delivery = (salt = '9') => wire([{ resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] }], salt);
-const make = (revoked: boolean, over: Record<string, unknown> = {}) => {
+const make = (revoked: boolean, over: Record<string, unknown> = {}, audit: SqliteD1 = sqliteD1()) => {
   const store = new Map<string, unknown>();
   const deps: InteractionsDeps = { async erc1271() { return true; }, async isRevoked() { return revoked; }, async isCustodian() { return false; } };
   const dobj = new InteractionsDO(
     { id: { name: ALICE }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: '0x' + '3'.repeat(40), INTERACTIONS_SERVICE_SA: SVC, TIMESTAMP_ENFORCER: TS, BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ...over } as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+    withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: '0x' + '3'.repeat(40), INTERACTIONS_SERVICE_SA: SVC, TIMESTAMP_ENFORCER: TS, BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ...over }, audit) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
   const put = async (op: string, w: unknown, who: string | null = ALICE) => dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/${op}`, { method: 'POST', body: JSON.stringify({ delegation: w, ...(who ? { session: await session(who) } : {}) }), headers: { 'Content-Type': 'application/json' } }));
   return { store, put };
@@ -96,5 +97,32 @@ describe('who may store, and which wire (audit P3-6 review)', () => {
     const bare = make(false, { INTERACTIONS_SERVICE_SA: undefined });
     expect((await bare.put('grant', full())).status).toBe(503);
     expect((await bare.put('grant.delivery.put', delivery())).status).toBe(503);
+  });
+});
+
+describe('B6 / spec 450 M14 — storing the grant is an authority op: recorded before it runs', () => {
+  it('stored: interactions.op.begin + done in the chained store, with the body by digest only', async () => {
+    const d = sqliteD1();
+    const { store, put } = make(false, {}, d);
+    expect((await put('grant', full())).status).toBe(200);
+    expect(store.get('state')).toBeDefined();
+    const rows = d.sqlite.prepare('SELECT action, context_json FROM audit_events ORDER BY chain_seq').all() as Array<{ action: string; context_json: string }>;
+    expect(rows.map((r) => r.action)).toEqual(['interactions.op.begin', 'interactions.op.done']);
+    const ctx = JSON.stringify(rows);
+    expect(ctx).toContain('requestDigest');
+    expect(ctx).not.toContain('ab'.repeat(65));   // the wire's signature never enters the store
+  });
+  it('NEGATIVE TWIN — store down: 503 in words, and the grant is NOT stored', async () => {
+    const d = sqliteD1(); d.down = true;
+    const { store, put } = make(false, {}, d);
+    const r = await put('grant', full());
+    expect(r.status).toBe(503);
+    expect(((await r.json()) as { code?: string }).code).toBe('audit-unrecorded');
+    expect(store.get('state')).toBeUndefined();
+  });
+  it('a read op answers with the store down (reads never wait on it)', async () => {
+    const d = sqliteD1(); d.down = true;
+    const { put } = make(false, {}, d);
+    expect((await put('status', null)).status).not.toBe(503);
   });
 });

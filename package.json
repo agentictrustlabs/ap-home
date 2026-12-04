@@ -11,7 +11,7 @@
   "scripts": {
     "estate:new": "tsx scripts/estate-new.mts",
     "check:estate-shape": "tsx scripts/check-estate-shape.mts",
-    "test:estate-scripts": "tsx --test scripts/estate-demo-settings.test.mts scripts/estate-text-bindings.test.mts scripts/estate-audit-archive.test.mts scripts/estate-oneclick/readiness.test.mts scripts/wrangler-deploy.test.mts scripts/standing-wire-asset.test.mts scripts/aims-statement.test.mts scripts/aims-audit-health.test.mts",
+    "test:estate-scripts": "tsx --test scripts/estate-demo-settings.test.mts scripts/estate-text-bindings.test.mts scripts/estate-audit-archive.test.mts scripts/estate-oneclick/readiness.test.mts scripts/wrangler-deploy.test.mts scripts/standing-wire-asset.test.mts scripts/aims-statement.test.mts scripts/aims-audit-health.test.mts scripts/aims-posture-health.test.mts",
     "doctor": "ap doctor",
     "doctor:rules": "ap doctor --rules",
     "test": "pnpm -r test",

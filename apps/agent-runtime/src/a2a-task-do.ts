@@ -51,6 +51,10 @@ import { draftEndeavorPlan } from './endeavor-plan-skill.js';
 import { executeEndeavorStep, synthesizeEndeavorOutcome, gatherReferenceContext } from './endeavor-work-skill.js';
 import { handleInboxRespond, type InboxRespondInput } from './inbox-skill.js';
 import { handleConsultRespond } from './consult-skill.js';
+import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
+import { recordedEffect } from './required-audit.js';
+import { auditedIngress } from './audit-classes.js';
+import { WorkUnrecordedError } from './endeavor-work-skill.js';
 import { parseSessionWrappedSignature, verifySessionWrappedSignature, wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
@@ -567,7 +571,13 @@ function makeConsultSkill(env: Env, agentSA: Address, storage: DurableObjectStor
             if (!resp.ok || out.ok === false) throw new Error(out.error ?? `consult context read failed (${resp.status})`);
             return out;
           },
+          audit: { sink: chainedAuditSinkFor(env as unknown as ChainedSinkEnv), actor: agentSA, correlationId: request.context.questionId },
         });
+        // B6 — the answer's record could not be written: it has not left, so it does not leave unrecorded.
+        if (turn.result.auditUnrecorded) {
+          await auditRow('a2a.consult.answered', 'error', request.context.questionId, turn.result.auditUnrecorded.words);
+          return { state: 'failed', error: turn.result.auditUnrecorded.words };
+        }
         if (!turn.answer) {
           await auditRow('a2a.consult.answered', 'error', request.context.questionId, turn.error ?? turn.result.error ?? 'turn completed without a terminal');
           return { state: 'failed', error: turn.error ?? turn.result.error ?? 'consult turn completed without posting an answer' };
@@ -773,6 +783,10 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     // unauthorized grant, or a tool-level error throws → the loop observes the failure.
     const mcp: McpClient = a2aMcpSeam(env, callMcpToolWithProof);
 
+    // B6 / spec 450 M14 — every task admitted at this door under a delegation is an authority decision: recorded in the
+    // REQUIRED store before its handler runs (unrecorded ⇒ the task fails, nothing done), its outcome after. Only the
+    // skills `audit-classes.ts` names as telemetry are exempt. The delegation itself is recorded by its digest only.
+    const ingressAudit = { sink: () => chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), agentSA, chainId: Number(chainId), delegationManager: dm as Address };
     this.agent = createA2aAgent({
       agentSA, chainId, delegationManager: dm,
       enforcers: { timestamp: this.env.TIMESTAMP_ENFORCER as Address, allowedTargets: this.env.ALLOWED_TARGETS_ENFORCER as Address, allowedMethods: this.env.ALLOWED_METHODS_ENFORCER as Address },
@@ -814,8 +828,8 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // archetype-skill.test.ts), so no `paymentGate` is wired on purpose. a2a (spec 445 RUNB-6) PARKS a priced skill
       // that has no gate — it never runs it unpaid — and resumes a parked payment once via `settlePayment` →
       // `PaymentGate.verifySettlement`. Pricing an archetype therefore needs a gate wired here first.
-      resolveHandler: resolveArchetypeMethod(this.env, agentSA),
-      checks, handlers: ownGrantByDefault([echo,
+      resolveHandler: (() => { const r = resolveArchetypeMethod(this.env, agentSA); return (m: string) => { const h = r(m); return h ? auditedIngress([h], ingressAudit)[0] : undefined; }; })(),
+      checks, handlers: auditedIngress(ownGrantByDefault([echo,
         // THE RELAY, registered inline because it needs `this` — the dispatch and collect it
         // composes are the same methods the step loop uses, so a relayed call and an endeavor-driven
         // one take exactly one path.
@@ -872,7 +886,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
           if (!resp.ok || !out.ok) throw new Error(out.error ?? `application append failed (${resp.status})`);
         }),
         ...makeMessagingSkills(agentSA, (recipient, envelope, body, admitted) => this.admitInbound(recipient, envelope, body, admitted)),
-      ], agentSA), vault, mcp, hashBody, budget,
+      ], agentSA), ingressAudit), vault, mcp, hashBody, budget,
       // spec 303 W3 — mint verification receipts at the message/send +
       // resubmit terminals; the accept receipt rides the send result so the
       // SENDER retains it, and rows persist to D1 (migration 0002).
@@ -1166,6 +1180,15 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         post: async (bodyText: string, contextRefs?: unknown[]) => (await call('internal.channels.post', {
           channelId: p.channelId, bodyText, ...(contextRefs?.length ? { contextRefs } : {}),
         })) as { messageId?: string },
+        audit: { sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), actor: p.principal.toLowerCase(), correlationId: p.channelId },
+      };
+      // B6 — a post this rail makes OUTSIDE its loop (the routed reply, the provider-failure notice) is the same act: recorded
+      // before it is posted, or not posted. Only ids and the channel are recorded; the words stay in the vault.
+      const recordedPost = async (what: string, bodyText: string, contextRefs?: unknown[]): Promise<{ messageId?: string }> => {
+        const r = await recordedEffect({ sink: io.audit.sink, kind: 'task-rail.discussion.post', actor: { type: 'service', id: p.principal.toLowerCase() }, subject: { type: 'channel', id: p.channelId }, correlationId: p.channelId, context: { what } },
+          () => io.post(bodyText, contextRefs), () => ({ outcome: 'success' }));
+        if (!r.performed) throw new Error(r.words);
+        return r.value;
       };
       // Spec 380 W3 — THE ROUTED TOPIC TURN IS ONE HARNESS RUN AT THE ORGANIZATION. Eligibility and the
       // 329 ranking still decide WHO (the harness-computed, discovery-ranked, opt-in set); the chosen
@@ -1212,7 +1235,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
                 });
                 const text = String(run.reply.text ?? '').trim();
                 if (text) {
-                  const posted = await io.post(text, [routedConsultationContextRef(p.principal, p.channelId, questionId)]);
+                  const posted = await recordedPost('routed-reply', text, [routedConsultationContextRef(p.principal, p.channelId, questionId)]);
                   return Response.json({ ok: true, messageId: posted.messageId, plannerKind: 'harness', asked: chosen.length, runRef });
                 }
                 await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.routing.degraded', outcome: 'error', actor: { type: 'service', id: p.principal }, subject: { type: 'routing-question', id: questionId } });
@@ -1257,7 +1280,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
           const notice = providerFailureNotice(p.displayName || 'The assistant', failure);
           let noticeMessageId: string | undefined;
           if (notice) {
-            try { noticeMessageId = (await io.post(notice)).messageId; }
+            try { noticeMessageId = (await recordedPost('provider-failure-notice', notice)).messageId; }
             catch (e) { console.error(`[discussion-respond] the provider-failure notice could not be posted: ${e instanceof Error ? e.message : String(e)}`); }
           }
           return Response.json({ ok: false, error: cause, plannerKind: turn.plannerKind, providerFailure: failure.kind, ...(noticeMessageId ? { noticeMessageId } : {}) }, { status: 502 });
@@ -1325,6 +1348,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         const turn = await handleInboxRespond(this.env, p, {
           readConversation: () => call('internal.inbox.read', { conversationId: p.conversationId }),
           post: async (bodyText) => (await call('internal.inbox.post', { conversationId: p.conversationId, bodyText })) as { messageId?: string },
+          audit: { sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), actor: p.principal.toLowerCase(), correlationId: p.conversationId },
         });
         if (turn.result.outcome !== 'completed' || !turn.posted) {
           return Response.json({ ok: false, error: turn.result.error ?? 'assistant turn completed without sending a reply', plannerKind: turn.plannerKind }, { status: 502 });
@@ -1680,6 +1704,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
         } else {
           const turn = await executeEndeavorStep(this.env, {
             principal, endeavorId, goal, stepKind: step.kind, stepDescription: step.description, priorOutputs, playbook, references,
+            audit: { sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), actor: principal.toLowerCase(), correlationId: `${endeavorId}:${step.stepId}` },
           });
           output = turn.output;
         }
@@ -1719,9 +1744,13 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       let outcomeNote = `Completed ${after.plan!.steps.length} plan steps for "${goal}".`;
       try {
         if (!firstTurn) await pace(); // don't burst straight from the last step turn into synthesis
-        const synth = await synthesizeEndeavorOutcome(this.env, { principal, endeavorId, goal, deliverables: priorOutputs, playbook, references });
+        const synth = await synthesizeEndeavorOutcome(this.env, { principal, endeavorId, goal, deliverables: priorOutputs, playbook, references, audit: { sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), actor: principal.toLowerCase(), correlationId: `${endeavorId}:outcome` } });
         if (synth.answer.trim()) outcomeNote = synth.answer.trim();
-      } catch { /* keep the deterministic count */ }
+      } catch (e) {
+        // B6 — the answer could not be recorded: the endeavor is not satisfied on an unrecorded act (the caller's failure path says so).
+        if (e instanceof WorkUnrecordedError) throw e;
+        /* otherwise keep the deterministic count */
+      }
       await this.interactionsInternal(principal, 'internal.endeavor.satisfy', {
         endeavorId, note: outcomeNote,
       }).catch(() => undefined);

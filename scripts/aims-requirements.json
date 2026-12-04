@@ -1,15 +1,15 @@
 {
-  "_comment": "spec 450 §3 — for each AIMS requirement, the mechanism this estate meets it by and the live gate (scripts/live-gates.json id) whose green run demonstrates it. `gate: null` = no gate demonstrates it yet, so its row can never read demonstrated (blocker undemonstrated-requirement). The spec 446 facts (described / implemented / enforcedAtBoundary) are this repository's claim about its own code; independentlyVerified is always false here (a gate runner is not an outside assessor). Read by scripts/aims-statement.mts; ledger: docs/audits/2026-12-02-production-readiness-audit/aims-compliance-ledger-2026-12-04.md (Ring 0).",
+  "_comment": "spec 450 \u00a73 \u2014 for each AIMS requirement, the mechanism this estate meets it by and the live gate (scripts/live-gates.json id) whose green run demonstrates it. `gate: null` = no gate demonstrates it yet, so its row can never read demonstrated (blocker undemonstrated-requirement). The spec 446 facts (described / implemented / enforcedAtBoundary) are this repository's claim about its own code; independentlyVerified is always false here (a gate runner is not an outside assessor). Read by scripts/aims-statement.mts; ledger: docs/audits/2026-12-02-production-readiness-audit/aims-compliance-ledger-2026-12-04.md (Ring 0).",
   "requirements": {
     "M1": {
       "mechanism": "one Smart Agent address per agent; admission requires exact chain-qualified CAIP-10 ids (@agenticprimitives/admission)",
-      "gate": null,
+      "gate": "verify-aims-admission",
       "described": true,
       "implemented": true,
       "enforcedAtBoundary": true
     },
     "M2": {
-      "mechanism": "E2: wimse://…/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; not yet presented by this estate's doors)",
+      "mechanism": "E2: wimse://\u2026/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; not yet presented by this estate's doors)",
       "gate": null,
       "described": true,
       "implemented": true,
@@ -30,11 +30,11 @@
       "enforcedAtBoundary": true
     },
     "M5": {
-      "mechanism": "no credential material in model context or errors (planted-marker gate not built)",
-      "gate": null,
+      "mechanism": "no credential material in model context, tool results, errors, receipts, audit rows, events or provenance: connector clients scrub their own token; the harness scrubs every invoker result, error, event and the final result against the deployment's secret bindings + the run's own credentials; the vault console carries the guardrail-redacted event",
+      "gate": "verify-aims-no-credential-leak",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": false
+      "enforcedAtBoundary": true
     },
     "M6": {
       "mechanism": "single-use challenges, digest-bound signatures, plan-bound mandates, at-most-once per signed step",
@@ -93,7 +93,7 @@
       "enforcedAtBoundary": true
     },
     "M14": {
-      "mechanism": "required audit sink: an act is recorded before it runs or it does not run (runtime AuditChainDO + OPS D1; vault audit_events)",
+      "mechanism": "required audit sink: an act is recorded before it runs or it does not run \u2014 harness acts, the five task rails, interactions authority ops, A2A ingress and Card Studio authority ops (runtime AuditChainDO + OPS D1); vault audit_events",
       "gate": "verify-aims-audit-store",
       "described": true,
       "implemented": true,
@@ -107,8 +107,8 @@
       "enforcedAtBoundary": true
     },
     "M16": {
-      "mechanism": "flat posture on every AuditEvent from the authority observation",
-      "gate": null,
+      "mechanism": "flat posture on every AuditEvent: runtime required events from the authority observation (harness, task rails, interactions authority ops, A2A ingress, studio); vault events from the chain reads it already made for the request (context_json.posture), summarised on /health.auditPosture",
+      "gate": "verify-aims-audit-posture",
       "described": true,
       "implemented": true,
       "enforcedAtBoundary": true

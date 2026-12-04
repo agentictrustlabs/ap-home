@@ -23,6 +23,12 @@ import {
   parseArchetypeWorkInput,
   runArchetypeTurn,
 } from '../src/archetype-skill.js';
+import { chainedAuditSinkFor } from '../src/audit-chain.js';
+import { realChainEnv } from './helpers/audit-store.js';
+
+// B6 — the rail records its post in the REQUIRED store; these tests run on a real one (twins: test/audit-b6-task-rails.test.ts).
+const chain = await realChainEnv();
+const audit = { sink: chainedAuditSinkFor(chain.env), actor: '0xabc', correlationId: 't1' };
 
 const body = (extra: Record<string, unknown> = {}) => ({
   version: 'ap.archetype.work.v1', archetype: 'ontologist', stepGoal: 'Author the T-box for Mission & Goal.', ...extra,
@@ -140,15 +146,15 @@ describe('runArchetypeTurn', () => {
   it('REFUSES to answer as a specialist with no SKILL.md', async () => {
     // Falling back to a default playbook would make this a generic model turn wearing a
     // specialist's name — the exact thing the module exists to prevent.
-    await expect(runArchetypeTurn({} as never, { input, readSkillMd: async () => null }))
+    await expect(runArchetypeTurn({} as never, { input, readSkillMd: async () => null, audit }))
       .rejects.toThrow(/no SKILL.md for archetype "ontologist"/);
-    await expect(runArchetypeTurn({} as never, { input, readSkillMd: async () => '   ' }))
+    await expect(runArchetypeTurn({} as never, { input, readSkillMd: async () => '   ', audit }))
       .rejects.toThrow(/refusing to answer as a specialist/);
   });
 
   it('DECLINES rather than inventing a deliverable when no model is configured', async () => {
     // Filler that reads like ontology work would be merged; an explicit decline cannot be.
-    const out = await runArchetypeTurn({} as never, { input, readSkillMd: async () => '---\nname: ontologist\n---\n# Ontologist\nGround every class.' });
+    const out = await runArchetypeTurn({} as never, { input, readSkillMd: async () => '---\nname: ontologist\n---\n# Ontologist\nGround every class.', audit });
     expect(out.plannerKind).toBe('rule-based');
     expect(out.deliverable?.declined).toBe(true);
     expect(out.deliverable?.deliverable).toBe('');
@@ -301,7 +307,7 @@ describe('resolveArchetypeMethod', () => {
     'ontology-grounding': '---\nname: ontology-grounding\n---\nGround first.',
   };
   const env = () => ({
-    A2A_INTERNAL_MARKER: 'marker',
+    ...chain.env,
     INTERACTIONS: {
       idFromName: (n: string) => n,
       get: () => ({

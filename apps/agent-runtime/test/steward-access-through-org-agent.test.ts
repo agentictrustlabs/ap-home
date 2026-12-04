@@ -8,6 +8,7 @@ import { oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { sqliteAvailable, sqliteVault, vaultTools } from '../../vault/test/support/sqlite-vault.js';
 import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const ORG = '0x2222222222222222222222222222222222222222';
 const OTHER_ORG = '0x7777777777777777777777777777777777777770';
@@ -83,7 +84,7 @@ beforeEach(() => {
   const store = new Map<string, unknown>([['state', { grant }]]);
   dobj = new InteractionsDO(
     { id: { name: ORG }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { ...ENV, RPC_URL: 'https://rpc.example.test', MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: 'https://home.example.test/jwks', DEMO_SSO_AUD: AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+    withRealAudit({ ...ENV, RPC_URL: 'https://rpc.example.test', MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: 'https://home.example.test/jwks', DEMO_SSO_AUD: AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     deps,
   );
 });

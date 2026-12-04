@@ -50,7 +50,7 @@ import { isDemoCustodyHome, demoCustodySignHash } from '../lib/persona-custody';
 import { agentClassOf } from '../lib/agent-class';
 import { writeOrganizationMembership } from '../lib/membership-write';
 import { getClient } from '../lib/oidc-clients';
-import { buildApprovedSiteDelegation, buildApprovedOperationalIntentDelegation, buildApprovedOrgReadDelegation, issueOrgReadDelegation, issueWorkspaceOperatingDelegation, buildApprovedSelfVaultGrant, buildApprovedSessionDelegation, buildApprovedInboxDeliveryDelegation, buildApprovedInteractionsDelegation, issueSessionDelegation, issueSiteDelegation, issuePaymentDelegation, issueInboxDeliveryDelegation, issueInteractionsDelegation, issueServiceAgentWireDelegation, issueServicePeerSessionDelegation, OPEN_DELEGATION, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, ORG_INTERACTIONS_SESSION_LEAF_LADDER_RUNGS, PERSON_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, buildVaultKeyAuthorization, APPROVED_HASH_SENTINEL, type DelegationWire, type SelfVaultGrantConfig, type VaultKeyCeremonyParams } from '../lib/delegation';
+import { buildApprovedSiteDelegation, buildApprovedOperationalIntentDelegation, buildApprovedOrgReadDelegation, issueOrgReadDelegation, issueWorkspaceOperatingDelegation, buildApprovedSelfVaultGrant, buildApprovedSessionDelegation, buildApprovedInboxDeliveryDelegation, buildApprovedInteractionsDelegation, issueSessionDelegation, issueSiteDelegation, issuePaymentDelegation, issueInboxDeliveryDelegation, issueInteractionsDelegation, issueServiceAgentWireDelegation, issueServicePeerSessionDelegation, OPEN_DELEGATION, PERSON_SITE_GRANT_VALIDITY_SECONDS, wireExpiresAtMs, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, ORG_INTERACTIONS_SESSION_LEAF_LADDER_RUNGS, PERSON_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, buildVaultKeyAuthorization, APPROVED_HASH_SENTINEL, type DelegationWire, type SelfVaultGrantConfig, type VaultKeyCeremonyParams } from '../lib/delegation';
 import { vaultWriteWithDelegation, vaultReadWithDelegation } from '../lib/vault-client';
 import { saveStandingGrant, loadStandingGrant, saveStandingGrantWithSelfVault, loadStandingGrantWithSelfVault } from '../lib/grant-cache';
 import { DELIVERY_SERVICE_SA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } from '../lib/inbox-delivery';
@@ -1296,7 +1296,8 @@ export async function givePermission(
     // relying app; its session private key never leaves its origin. The verifier validates each leaf via the
     // person SA's ERC-1271 `0x03` branch (UniversalSignatureValidator → ApprovedHashRegistry) — identical to
     // the org-create outbound grants, and to a signed leaf for the binding checks. (spec 253 + 270 v4 W2.)
-    const siteApp = buildApprovedSiteDelegation(home.address, delegate);
+    // AIMS M4 — the person's sign-in grant is 90 d (renewed by every connect; the cache below reuses it only while ≥ 30 d remain).
+    const siteApp = buildApprovedSiteDelegation(home.address, delegate, PERSON_SITE_GRANT_VALIDITY_SECONDS);
     // Spec 408 §2.1 — the relying app's session key presents the person's delegations to THAT app's SA only.
     const sessionApp = sessionKeyAddress ? buildApprovedSessionDelegation(home.address, sessionKeyAddress, [delegate]) : undefined;
     // spec 345 — the self-vault grant folds into the SAME batch: delegator = delegate = home.address,
@@ -1365,11 +1366,16 @@ export async function givePermission(
     // carrying a session leaf, payment, or self-vault grant are per-connect by construction —
     // never cached (see the matching read-side condition above).
     if (!sessionKeyAddress && !payment && !selfVaultScope) {
-      saveStandingGrant(home.address, delegate, wire, Date.now() + 365 * 86_400_000);
+      // The entry dies with the grant: its expiry is read off the wire's own timestamp caveat, never a separate number.
+      const expiresAt = wireExpiresAtMs(wire);
+      if (expiresAt !== null) saveStandingGrant(home.address, delegate, wire, expiresAt);
     }
     if (!sessionKeyAddress && !payment && selfVaultScope && reuse?.reuseWithSelfVault && selfVaultApp) {
-      // Both grants carry 365-day validity; the cache's own 30-day margin (grant-cache.ts) applies on read.
-      saveStandingGrantWithSelfVault(home.address, delegate, selfVaultScope, wire, toWire(selfVaultApp.delegation), Date.now() + 365 * 86_400_000);
+      // Both grants carry 90-day validity (AIMS M4); the entry dies with the EARLIER of the two, and the cache's own
+      // 30-day margin (grant-cache.ts) applies on read — so the app is handed a fresh pair at least 30 d before either lapses.
+      const selfWire = toWire(selfVaultApp.delegation);
+      const both = [wireExpiresAtMs(wire), wireExpiresAtMs(selfWire)];
+      if (both.every((x) => x !== null)) saveStandingGrantWithSelfVault(home.address, delegate, selfVaultScope, wire, selfWire, Math.min(...(both as number[])));
     }
     return {
       ok: true,

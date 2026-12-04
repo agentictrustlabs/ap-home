@@ -334,7 +334,7 @@ export interface ChainedSinkEnv extends InternalMarkerEnv {
  *  harness then DENIES every act and says why (`harness-audit.ts`); it never falls back to a best-effort sink. The PII
  *  guardrail redacts before the event leaves for the object, so the redacted form is the one hashed and stored. */
 /** Public digests a receipt links its evidence by (review F7): kept as they are, never redacted as if they were keys. */
-export const AUDIT_PUBLIC_HEX32_KEYS = ['outputDigest', 'operationId'];
+export const AUDIT_PUBLIC_HEX32_KEYS = ['outputDigest', 'operationId', 'requestDigest'];
 /** `idempotencyKey` is the loop's own digest of the step (public), but its NAME ends in `Key`, which the guardrail's
  *  secret-by-name rule refuses even when allow-listed for 32-byte hex — so it is skipped by key, the narrowest option. */
 export const AUDIT_PUBLIC_KEYS = ['idempotencyKey'];

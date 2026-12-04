@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { verifyOwnRecordsSession } from '../src/custody-oidc.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const VICTIM = '0x2222222222222222222222222222222222222222';
 const PERSONA = '0x3333333333333333333333333333333333333333';
@@ -69,7 +70,7 @@ describe('the own-records routes refuse a session whose credential does not cust
     const deps: InteractionsDeps = { isCustodian: async (a, c) => isCustodian(a, c), async erc1271() { return true; } };
     const dobj = new InteractionsDO(
       { id: { name: VICTIM }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-      env as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+      withRealAudit(env) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
     );
     const token = await homeSession(VICTIM);
     const call = async (op: string, extra: Record<string, unknown> = {}) => dobj.fetch(new Request(`https://do.test/interactions/${VICTIM}/${op}`, { method: 'POST', body: JSON.stringify({ session: token, ...extra }), headers: { 'Content-Type': 'application/json' } }));

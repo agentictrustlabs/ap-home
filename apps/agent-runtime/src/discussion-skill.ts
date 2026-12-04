@@ -21,6 +21,7 @@ import { runIntent, createRuleBasedPlanner, type Planner, type PlanStep, type To
 import { selectPlanner, type PlannerEnv, type PlannerKind, llmConfigured as isLlmConfigured } from './orchestration.js';
 import { gatherReferenceContext } from './endeavor-work-skill.js';
 import type { PublicGraphEnv } from './public-graph.js';
+import { taskRailGate, type TaskRailAuditV1, type AuditUnrecordedV1 } from './harness-audit.js';
 
 export interface DiscussionRespondInput {
   principal: string;
@@ -43,6 +44,8 @@ export interface DiscussionIo {
    *  grounding is simply not offered (the turn grounds on topic messages + playbook only). Invoked
    *  BY THE HARNESS's gather sub-turn, never by the post planner. */
   readOrgRecord?: (recordType: string) => Promise<{ ok: boolean; data?: unknown; error?: string; needsEnable?: boolean }>;
+  /** The REQUIRED audit store (B6): the topic post is recorded before it is posted, or it is not posted. */
+  audit: TaskRailAuditV1;
 }
 
 /** What `internal.channels.read` returns (the slice the goal-context builder needs). */
@@ -102,7 +105,7 @@ export async function handleDiscussionRespond(
   env: PlannerEnv & PublicGraphEnv,
   input: DiscussionRespondInput,
   io: DiscussionIo,
-): Promise<{ result: RunResult; plannerKind: PlannerKind; posted: boolean; messageId?: string }> {
+): Promise<{ result: RunResult & { auditUnrecorded?: AuditUnrecordedV1 }; plannerKind: PlannerKind; posted: boolean; messageId?: string }> {
   const llmConfigured = isLlmConfigured(env);
   let topicContext = '';
   let playbook = NO_PLAYBOOK_NOTICE('missing');
@@ -151,6 +154,7 @@ export async function handleDiscussionRespond(
     throw new Error(`unknown tool: ${toolId}`);
   };
   const { planner, kind } = selectPlanner(env, { systemPrompt: playbook + DISCUSSION_CONTRACT });
+  const rail = taskRailGate('discussion', io.audit, DISCUSSION_TOOLS, ['post_topic_message']);
   const deterministic: Planner = createRuleBasedPlanner([{ match: () => true, steps: [
     { toolId: 'post_topic_message', args: { bodyText: `${input.displayName} here — thanks for the mention, ${input.triggerAuthor}. A steward will follow up in this topic.` } },
   ] as PlanStep[] }]);
@@ -160,7 +164,7 @@ export async function handleDiscussionRespond(
     `${input.triggerAuthor} just posted: "${input.triggerBody}". ` +
     'Post exactly one concise, helpful reply as the organization (call post_topic_message with the full reply as bodyText).' +
     topicContext;
-  const result = await runIntent({ goal, context: { principal: input.principal, channelId: input.channelId } }, { planner: effective, tools: DISCUSSION_TOOLS, invoke });
+  const result = rail.finish(await runIntent({ goal, context: { principal: input.principal, channelId: input.channelId } }, { planner: effective, tools: DISCUSSION_TOOLS, invoke: rail.invoke(invoke), runRef: rail.runRef, ports: rail.ports }));
   return { result, plannerKind: kind, posted, ...(messageId ? { messageId } : {}) };
 }
 
