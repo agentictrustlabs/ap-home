@@ -4,6 +4,7 @@
 // same INSERT … ON CONFLICT … RETURNING atomic pattern for JTI.
 
 import type { JtiStore } from '@agenticprimitives/delegation';
+import { contextJsonOf } from './audit-posture';
 import { createRequiredAuditSink, type AuditEvent, type RequiredAuditSink } from '@agenticprimitives/audit';
 
 export interface Profile {
@@ -128,7 +129,7 @@ export function createD1AuditSink(
         event.audience ?? null,
         event.chainId ?? null,
         event.digest ?? null,
-        event.context ? JSON.stringify(event.context) : null,
+        contextJsonOf(event),
       )
       .run()) as { success?: boolean; meta?: { changes?: number } } | null;
     const changes = r?.meta?.changes;

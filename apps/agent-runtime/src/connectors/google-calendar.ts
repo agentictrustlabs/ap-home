@@ -8,7 +8,7 @@
 // client the Home signs in with). A connector's credential is never an agent's: a runtime, a steward or an app asks the
 // harness, which answers as her.
 import type { Address } from 'viem';
-import { accessFor as accessForProvider, connectorStatus, disconnectConnector, googleApi, hasScope, refreshGoogleToken as refresh, type TokenEnv } from './google-token.js';
+import { accessFor as accessForProvider, connectorStatus, disconnectConnector, googleApi, hasScope, type GoogleCredential, refreshGoogleToken as refresh, type TokenEnv } from './google-token.js';
 
 export type CalendarEnv = TokenEnv;
 export const refreshGoogleToken = refresh;
@@ -26,7 +26,7 @@ export async function calendarStatus(env: TokenEnv, sa: Address): Promise<{ conn
 }
 export const disconnectCalendar = (env: TokenEnv, sa: Address): Promise<void> => disconnectConnector(env, sa, 'google-calendar');
 const accessFor = (env: TokenEnv, sa: Address, f: typeof fetch) => accessForProvider(env, sa, 'google-calendar', f);
-const api = (access: string, path: string, init: RequestInit, f: typeof fetch) => googleApi(access, `${API}${path}`, init, f, 'Google Calendar');
+const api = (access: GoogleCredential, path: string, init: RequestInit, f: typeof fetch) => googleApi(access, `${API}${path}`, init, f, 'Google Calendar');
 
 const eventOf = (e: Record<string, unknown>): CalendarEvent => {
   const start = (e.start as { dateTime?: string; date?: string } | undefined) ?? {};
@@ -49,7 +49,7 @@ export async function listEvents(env: TokenEnv, sa: Address, opts: { timeMin?: s
   const to = opts.timeMax ?? new Date(Date.parse(from) + 24 * 3600_000).toISOString();
   const calendar = opts.calendarId ?? 'primary';
   const q = new URLSearchParams({ timeMin: from, timeMax: to, singleEvents: 'true', orderBy: 'startTime', maxResults: String(Math.min(Math.max(opts.max ?? 25, 1), 100)), ...(opts.query ? { q: opts.query } : {}) });
-  const body = await api(got.access, `/calendars/${encodeURIComponent(calendar)}/events?${q.toString()}`, { method: 'GET' }, f);
+  const body = await api(got, `/calendars/${encodeURIComponent(calendar)}/events?${q.toString()}`, { method: 'GET' }, f);
   const items = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
   return { events: items.map(eventOf), window: { from, to }, calendar };
 }
@@ -62,7 +62,7 @@ export async function createEvent(env: TokenEnv, sa: Address, input: { summary: 
   const calendar = input.calendarId ?? 'primary';
   const when = (v: string) => (input.allDay ? { date: v.slice(0, 10) } : { dateTime: v });
   const payload: Record<string, unknown> = { summary: input.summary, start: when(input.start), end: when(input.end), ...(input.location ? { location: input.location } : {}), ...(input.description ? { description: input.description } : {}), ...(input.attendees?.length ? { attendees: input.attendees.map((email) => ({ email })) } : {}) };
-  const body = await api(got.access, `/calendars/${encodeURIComponent(calendar)}/events`, { method: 'POST', body: JSON.stringify(payload) }, f);
+  const body = await api(got, `/calendars/${encodeURIComponent(calendar)}/events`, { method: 'POST', body: JSON.stringify(payload) }, f);
   return eventOf(body);
 }
 
@@ -72,6 +72,6 @@ export async function deleteEvent(env: TokenEnv, sa: Address, input: { id: strin
   if (!got) return null;
   if (!hasScope(got.scope, CALENDAR_SCOPE_EVENTS)) throw new Error('this calendar was connected read-only — reconnect it with permission to change events');
   if (!input.id.trim()) throw new Error('which event? — its id, from the calendar read or the receipt');
-  await api(got.access, `/calendars/${encodeURIComponent(input.calendarId ?? 'primary')}/events/${encodeURIComponent(input.id)}`, { method: 'DELETE' }, f);
+  await api(got, `/calendars/${encodeURIComponent(input.calendarId ?? 'primary')}/events/${encodeURIComponent(input.id)}`, { method: 'DELETE' }, f);
   return { deleted: true, id: input.id };
 }

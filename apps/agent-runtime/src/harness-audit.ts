@@ -7,9 +7,9 @@
 //     acceptance could not be recorded does not count, so the step is not discharged;
 //   - every HARNESS act (a step `runUnderMandate` invokes), immediately before its effect (`harness.act.begin`): self-
 //     acting, mandated, routed, a hand-off, a compensation — any step whose tool exercises a capability, unless it is a
-//     dry run or a replay. Not stored ⇒ nothing is invoked. The A2A task-rail skills that post through their own
-//     invokers (inbox reply, topic message, consult answer, archetype deliverable, endeavor work/answer) are OUTSIDE
-//     this store (best effort, as before) — a follow-up, not covered by this claim;
+//     dry run or a replay. Not stored ⇒ nothing is invoked. The five A2A TASK-RAIL skills that post through their own
+//     invokers (inbox reply, topic message, consult answer, archetype deliverable, endeavor work/answer) run the SAME
+//     gate (`taskRailGate`, B6 closed 2026-12-04): their one post tool is an act (`acts`), recorded before it runs;
 //   - every act's RECEIPT (`harness.step.<status>`). If the receipt of an act that RAN cannot be stored, the effect has
 //     already left: the run does not become "denied" and is not retried — it ends `effect-uncertain` on its record
 //     (`auditUnrecorded`), the reply says so in words, the console says so loudly, and no further act of THIS
@@ -18,8 +18,14 @@
 //     Vault READS under a delegation are recorded where they are enforced — the vault's own required sink (H-6, vault
 //     half): the runtime's read is denied when the vault cannot record it, so they are not written twice.
 // NOT gated on this store: informational steps (plain reads: their receipts go to the console only), health, the Ask's
-// planning and composing turns, interactions-plane events and the other `buildAuditSink` users (best-effort, as before).
-// An Ask that only talks answers with the audit store down.
+// planning and composing turns. The interactions plane, the A2A ingress and the Card Studio record their AUTHORITY ops
+// in this same store through `required-audit.ts` (`recordedEffect`), classified in `audit-classes.ts`; their per-site
+// `buildAuditSink` rows are telemetry (best effort, kept). An Ask that only talks answers with the audit store down.
+//
+// REMEDIATION EVENTS (spec 450 §9.1, M14 -01 wording) are written to this store too: `harness.remediation.revocation-
+// observed` (a decision or approval refused because a grant was revoked) and `harness.remediation.slot-settled` (an
+// uncertain step settled by the principal's answer or by a reader, never by a second effect). They follow a decision
+// or an effect that already stands, so a failure to store one is loud and changes nothing.
 //
 // Every decision event carries `posture` — the chain reads the decision rested on (`chain-state.observationAuditFields` per
 // observation in the decision's evidence), the basis (mandate / self / routed / approval) and how many reads there were.
@@ -79,9 +85,14 @@ export interface HarnessAuditGateOptions {
   /** How the run was admitted (`via`), recorded in the posture. */
   via?: string | null;
   log?: (line: string) => void;
+  /** Tools that are ACTS though they declare no capability: a task rail's one post tool (it carries no mandate, so it
+   *  is not a capability step of the loop — it is still the agent acting for its principal). */
+  acts?: ReadonlySet<string>;
 }
 
-const isAct = (tool: ToolSpec | undefined): boolean => !!tool?.capability;
+const isAct = (tool: ToolSpec | undefined, acts?: ReadonlySet<string>): boolean => !!tool?.capability || (!!tool && !!acts?.has(tool.id));
+/** A refusal or deny that names a revocation (the chain said the grant is revoked): a remediation event follows it. */
+const REVOKED = /revok/i;
 
 export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
   const log = o.log ?? ((l: string) => console.error(l));
@@ -102,6 +113,11 @@ export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
     }
   }
   const loud = (event: string, fields: Record<string, unknown>) => log(JSON.stringify({ level: 'error', event: `harness.audit.${event}`, runRef: o.runRef ?? null, ...fields }));
+  /** A remediation event (spec 450 §9.1): it follows something that already stands, so it never changes an outcome. */
+  const remediation = async (kind: 'revocation-observed' | 'slot-settled', e: Omit<AuditEvent, 'id' | 'timestamp' | 'action' | 'actor'>) => {
+    const w = await required({ ...e, action: `harness.remediation.${kind}`, actor: { type: 'service', id: o.actor } });
+    if (!w.ok) loud('remediation-unrecorded', { kind, error: w.error });
+  };
   const refuse = (why: string, fields: Record<string, unknown>) => { refusedWhy ??= why; loud('act-refused', { why, ...fields }); };
 
   return {
@@ -122,6 +138,12 @@ export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
             context: { toolId: req.step.tool.id, capability: req.step.capability?.id ?? null, risk: req.step.risk, mandateRef: req.presented?.ref ?? null, afterApproval: req.afterApproval, obligations: d.decision === 'deny' ? 0 : d.obligations.length },
             posture: decisionPosture(d, { basis: 'mandate', afterApproval: req.afterApproval, via }),
           });
+          if (d.decision === 'deny' && d.reasons.some((r) => REVOKED.test(`${r.code} ${r.message}`))) {
+            await remediation('revocation-observed', { outcome: 'denied', subject: { type: 'harness-step', id: `${req.step.runRef}:${stepRef}` }, correlationId: req.step.runRef,
+              reason: d.reasons.filter((r) => REVOKED.test(`${r.code} ${r.message}`)).map((r) => `${r.code}: ${r.message}`).join('; ').slice(0, 500),
+              context: { toolId: req.step.tool.id, mandateRef: req.presented?.ref ?? null, observedIn: 'mandate-decision' },
+              posture: decisionPosture(d, { basis: 'mandate', afterApproval: req.afterApproval, via }) });
+          }
           if (w.ok) return d;
           if (d.decision === 'deny') { loud('deny-unrecorded', { stepRef, error: w.error }); return d; }
           refuse('mandate decision not recorded', { stepRef, error: w.error });
@@ -147,6 +169,11 @@ export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
             context: { approver: String(input.record.approver ?? ''), obligation: input.obligation.kind, roles: verdict.valid ? (verdict.roles ?? []).join(',') : null },
             posture: { basis: 'approval', voice: voice?.form ?? null, observations: 0, via },
           });
+          if (!verdict.valid && REVOKED.test(verdict.reason)) {
+            await remediation('revocation-observed', { outcome: 'denied', subject: { type: 'approval', id: String(input.record.ref ?? '') },
+              reason: verdict.reason.slice(0, 500), context: { approver: String(input.record.approver ?? ''), observedIn: 'approval-verdict' },
+              posture: { basis: 'approval', observations: 0, via } });
+          }
           if (w.ok || !verdict.valid) { if (!w.ok) loud('approval-reject-unrecorded', { error: w.error }); return verdict; }
           refuse('approval verdict not recorded', { approver: input.record.approver, error: w.error });
           return { valid: false, reason: `${refusedWords()} (${w.error})` };
@@ -157,10 +184,10 @@ export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
     invoke(inner, toolOf) {
       return async (toolId, args, ctx) => {
         const tool = toolOf(toolId);
-        if (!isAct(tool) || ctx.dryRun) return inner(toolId, args, ctx);
+        if (!isAct(tool, o.acts) || ctx.dryRun) return inner(toolId, args, ctx);
         const stepRef = ctx.step.id ?? `s${ctx.index}`;
         if (refusedWhy) throw new NotPerformed(refusedWords());
-        const basis = tool?.selfAuthorized ? 'self' : 'mandate-or-routed';
+        const basis = tool?.selfAuthorized ? 'self' : !tool?.capability ? 'task-rail' : 'mandate-or-routed';
         const w = await required({
           action: 'harness.act.begin', outcome: 'success',
           actor: { type: 'service', id: o.actor }, subject: { type: 'harness-step', id: `${o.runRef ?? 'run'}:${stepRef}` }, correlationId: o.runRef ?? 'run',
@@ -190,8 +217,17 @@ export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
           };
           if (mirror) { try { await mirror.write(buildEvent(event as Parameters<typeof buildEvent>[0])); } catch { /* best effort */ } }
           // A read's receipt is not an authority event: never required, never stored here (an Ask that only talks needs no store).
-          if (r.risk === 'informational') return;
+          // A task rail's post tool is an act although it carries no capability (`acts`), so its receipt is required.
+          if (r.risk === 'informational' && !o.acts?.has(r.toolId)) return;
           const w = await required(event);
+          // Remediation (spec 450 §9.1): a step settled without acting — by the principal's answer or a reader's — is
+          // recorded as such, so an uncertain effect's settlement reconstructs from the audit store alone.
+          if (r.reconciled && w.ok) {
+            const byPrincipal = (r.observation?.evidence ?? []).some((x) => x.kind === 'principal-attested');
+            await remediation('slot-settled', { outcome: 'success', subject: { type: 'harness-step', id: `${r.runRef}:${r.stepRef}` }, correlationId: r.runRef,
+              context: { toolId: r.toolId, settledBy: byPrincipal ? 'principal' : 'reader', attests: r.attests ?? null, operationId: (r as { operationId?: string }).operationId ?? null },
+              ...(event.posture ? { posture: event.posture } : {}) });
+          }
           if (w.ok) return;
           if (r.status === 'executed' || r.status === 'compensated') {
             outcomeUnrecorded.push({ stepRef: r.stepRef, toolId: r.toolId, status: r.status, error: w.error });
@@ -221,5 +257,33 @@ export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
       }
       return result;
     },
+  };
+}
+
+// ── the task rails (B6) ──────────────────────────────────────────────────────────────────────────────────────────────
+/** What a task rail is given to record its act: the REQUIRED store (`null` ⇒ none bound ⇒ the post is refused), whose
+ *  agent acts, and the correlation id of the turn (the conversation / question / endeavor it answers). */
+export interface TaskRailAuditV1 {
+  sink: RequiredAuditSink | null;
+  actor: string;
+  correlationId: string;
+  log?: (line: string) => void;
+}
+
+/** The harness gate, applied to a task rail's ONE post tool: recorded before it runs (unrecorded ⇒ nothing is posted),
+ *  its receipt required (unrecorded after the post ⇒ `effect-uncertain`, loud, never retried). The rail's message BODY
+ *  never enters the store — the gate records the tool id, the turn and the outcome; the vault holds the words. */
+export function taskRailGate(rail: string, a: TaskRailAuditV1, tools: readonly ToolSpec[], actTools: readonly string[]) {
+  const runRef = `${rail}:${a.correlationId}`;
+  const gate = harnessAuditGate({ sink: a.sink, actor: a.actor, runRef, via: `task-rail:${rail}`, acts: new Set(actTools), ...(a.log ? { log: a.log } : {}) });
+  return {
+    runRef,
+    gate,
+    /** Wrap the rail's invoker: an act is recorded first, or `NotPerformed` is thrown and the inner invoker never runs. */
+    invoke(inner: (toolId: string, args: Record<string, unknown>) => Promise<unknown>): ToolInvoker {
+      return gate.invoke((toolId, args) => inner(toolId, args), (id) => tools.find((t) => t.id === id));
+    },
+    ports: { receiptSink: gate.receiptSink() },
+    finish: (r: RunResult) => gate.finish(r),
   };
 }

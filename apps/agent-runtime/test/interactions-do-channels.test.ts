@@ -22,6 +22,7 @@ import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js
 import { REQUIRED_SCOPES as SOURCE_REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms, encodeValueTerms } from '@agenticprimitives/delegation';
 import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const ORG = '0x1111111111111111111111111111111111111111';
 const MEMBER = '0x2222222222222222222222222222222222222222';
@@ -136,8 +137,8 @@ beforeEach(async () => {
       async put(k: string, v: unknown) { m.set(k, v); },
       async delete(k: string) { m.delete(k); },
     } } as unknown as DurableObjectState,
-    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
-      BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+    withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
+      BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     depsFor(w),
   );
 });
@@ -340,8 +341,8 @@ describe('the injected seam is an injection point, not a bypass', () => {
         async put(k: string, v: unknown) { m.set(k, v); },
         async delete(k: string) { m.delete(k); },
       } } as unknown as DurableObjectState,
-      { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
-        BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+      withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
+        BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     );
     const token = await mint(signer, caip(MEMBER));
     const r = await prod.fetch(new Request(`https://do.test/interactions/${ORG}/channels.list`, {
@@ -577,11 +578,11 @@ describe('a governed workspace admits members of its governing organization', ()
         async put(k: string, v: unknown) { m.set(k, v); },
         async delete(k: string) { m.delete(k); },
       } } as unknown as DurableObjectState,
-      { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
+      withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
         BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD, A2A_INTERNAL_MARKER: MARKER,
         DELEGATION_MANAGER: DM, TIMESTAMP_ENFORCER: TS, VALUE_ENFORCER: VAL,
         ...(requireMandate ? { WORKSPACE_GOVERNOR_MANDATE: 'required' } : {}),
-        INTERACTIONS: interactions } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+        INTERACTIONS: interactions }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
       depsFor(world),
     );
   };

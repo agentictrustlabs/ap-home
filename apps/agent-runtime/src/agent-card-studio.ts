@@ -103,7 +103,8 @@ import {
   type StudioAuditContextV1,
   type StudioScope,
 } from '@agenticprimitives/home';
-import { buildEvent, type AuditSink } from '@agenticprimitives/audit';
+import { buildEvent, type AuditSink, type RequiredAuditSink } from '@agenticprimitives/audit';
+import { recordedEffect } from './required-audit.js';
 
 // ─── Ports ───────────────────────────────────────────────────────────────────────────────────────────
 
@@ -164,6 +165,10 @@ export interface StudioSources {
   principalKind(address: Address): Promise<'human' | 'service-agent'>;
 }
 
+/** B6 — the Studio ops that are AUTHORITY acts (approve · sign · publish · deprecate · revoke a release; approve or record
+ *  a projection's publication): required in the chained store. Drafting, previews and plans are telemetry. */
+export const STUDIO_AUTHORITY_OPS: ReadonlySet<string> = new Set(['release.approve', 'release.sign', 'release.publish', 'release.deprecate', 'release.revoke', 'projection.approve', 'projection.recordPublication']);
+
 export interface StudioEnv {
   chainId: number;
   /** The AgentNameRegistry the AP Naming projection targets by default. */
@@ -176,6 +181,9 @@ export interface StudioDeps {
   releasedCards: StudioReleasedCards | null;
   sources: StudioSources;
   audit: AuditSink;
+  /** B6 / spec 450 M14 — the REQUIRED chained store. An approval, signature, publication, deprecation or revocation is
+   *  recorded in it before it runs, or it does not run (`null` ⇒ none bound ⇒ refused). Drafting stays telemetry. */
+  required: RequiredAuditSink | null;
   env: StudioEnv;
   now?: () => string;
   newId?: () => string;
@@ -416,7 +424,11 @@ export class AgentCardStudio {
   }
 
   /** Run one operation. Authorization → idempotency replay → the op → audit. Errors map to HTTP statuses. */
+  /** The caller of the op being run (the studio is constructed per request; set by `run`). */
+  private currentCaller: StudioCaller | null = null;
+
   async run(caller: StudioCaller, op: string, args: Record<string, unknown>): Promise<StudioResult> {
+    this.currentCaller = caller;
     if (!isStudioOp(op)) return { status: 404, body: { ok: false, error: 'unknown_op', detail: `no Studio op "${op}"` } };
     try {
       const auth = await this.scopesFor(caller);
@@ -476,6 +488,23 @@ export class AgentCardStudio {
   // ── idempotency ──
 
   private async mutation(op: StudioOp, args: Record<string, unknown>, fn: (m: StudioMutationV1) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    if (STUDIO_AUTHORITY_OPS.has(op)) {
+      const m0 = parseMutation(args);
+      const rec = await recordedEffect({
+        sink: this.deps.required, kind: 'studio.act',
+        actor: { type: 'service', id: String(this.currentCaller?.principal ?? 'unknown').toLowerCase() },
+        subject: { type: op.startsWith('projection') ? 'projection' : 'agent-card', id: String(args.cardResourceId ?? args.instanceId ?? args.releaseId ?? '') },
+        correlationId: m0.correlationId,
+        context: { op, agent: String(this.currentCaller?.agent ?? '').toLowerCase(), idempotencyKey: m0.idempotencyKey },
+        posture: { basis: 'studio-scope', observations: 0 },
+      }, () => this.mutationNow(op, args, fn), () => ({ outcome: 'success' }), (e) => ({ outcome: e instanceof StudioError && e.status < 500 ? 'denied' : 'error', reason: e instanceof Error ? e.message : String(e) }));
+      if (!rec.performed) throw new StudioError(503, 'audit_unrecorded', rec.words);
+      return rec.auditUnrecorded ? { ...rec.value, auditUnrecorded: rec.auditUnrecorded } : rec.value;
+    }
+    return this.mutationNow(op, args, fn);
+  }
+
+  private async mutationNow(op: StudioOp, args: Record<string, unknown>, fn: (m: StudioMutationV1) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
     const m = parseMutation(args);
     const key = STUDIO_KEYS.idempotency(m.idempotencyKey);
     const prior = await this.deps.vault.get<{ op: string; response: Record<string, unknown> }>(key);

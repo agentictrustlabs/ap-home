@@ -42,7 +42,15 @@ export type EstateDeclaration = {
   residents?: string[];
   altZones?: string[];
   extraOrigins?: string[];
-  agents?: { harness?: string; interactions?: string };
+  /** OUTPUTS of the build. `registry` (spec 450 §10, aims-w2 D5): the estate's REGISTRY AGENT — the Smart Agent its AIMS
+   *  conformance statement is about and signed by (`estate`: `eip155:<chainId>:<registry>`). Required on a production
+   *  estate; an estate without one gets no statement at all (`scripts/aims-statement.mts` refuses), never one about
+   *  another agent. */
+  agents?: { harness?: string; interactions?: string; estate?: string; registry?: string };
+  /** Spec 450 §2 / §10 — what this estate DECLARES for its AIMS conformance statement. Only absences: an input whose
+   *  producer does not exist yet is declared `{ available: false, reason }` here (the generator lets the estate
+   *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
+  aims?: { absent?: Partial<Record<AimsAbsentInput, string>> };
   extras?: Record<string, string>;
   /** Where each Worker answers when the estate has NO zone of its own (the one-click estate, on workers.dev hosts):
    *  there is no `mcp.<zone>` or `edge.<zone>` to derive, so the builder records the four hosts it deployed to. */
@@ -248,6 +256,40 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
   }
   writeFileSync(tomlPath, lines.join('\n'));
   return { before, changed: true };
+};
+
+/** The statement inputs that may be declared absent (registry-kit/conformance `MAYBE_AVAILABLE`) — each holds its blocker. */
+export const AIMS_ABSENT_INPUTS = ['keyService', 'contracts', 'durableResume', 'missingAdapters', 'httpSignatureProfile'] as const;
+export type AimsAbsentInput = (typeof AIMS_ABSENT_INPUTS)[number];
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+/** The absences every estate declares TODAY (2026-12-04), each with the work that ends it. A new estate gets these from
+ *  the builder; an input leaves this list only when its producer exists and the estate's statement reads it from there. */
+export const AIMS_DEFAULT_ABSENCES: Readonly<Record<AimsAbsentInput, string>> = {
+  keyService: "the key service (faithkms) caller profile estate-runtime grants RAW_32_BYTE_DIGEST and EIP7702_AUTHORIZATION to every key it reaches, role keys included, and the key service publishes no signed policy a statement could cite (aims-w2 D11)",
+  contracts: "no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)",
+  durableResume: "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
+  missingAdapters: "no adapter-census gate is a producer yet; the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are recompiled by the corpus service and re-pinned (aims-w2 H14)",
+  httpSignatureProfile: "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)",
+};
+
+/** What is wrong with a declaration's AIMS section (spec 450 §2/§10). A production estate must name its registry agent
+ *  (no statement can be made about, or signed by, an estate that has none); an absence names a known input and says
+ *  why in words; nothing else may appear (a positive value is the input's own producer's to state, never this file's). */
+export const aimsDeclarationFindings = (d: EstateDeclaration): { what: string; detail: string }[] => {
+  const out: { what: string; detail: string }[] = [];
+  const reg = d.agents?.registry;
+  if (reg === undefined) {
+    if (d.stage === 'production') out.push({ what: 'agents.registry', detail: 'absent on an estate declared production — its AIMS conformance statement has no subject and no signer (charter the estate\'s registry agent and declare it here)' });
+  } else if (typeof reg !== 'string' || !ADDRESS_RE.test(reg)) out.push({ what: 'agents.registry', detail: `${JSON.stringify(reg)} is not a Smart Agent address` });
+  const a = d.aims as Record<string, unknown> | undefined;
+  if (a === undefined) return out;
+  for (const k of Object.keys(a)) if (k !== 'absent') out.push({ what: `aims.${k}`, detail: 'not an AIMS declaration field (the declaration declares absences only; a value is its producer\'s)' });
+  const absent = (a.absent ?? {}) as Record<string, unknown>;
+  for (const [k, why] of Object.entries(absent)) {
+    if (!(AIMS_ABSENT_INPUTS as readonly string[]).includes(k)) out.push({ what: `aims.absent.${k}`, detail: `not an input that may be declared absent (${AIMS_ABSENT_INPUTS.join(', ')})` });
+    else if (typeof why !== 'string' || why.trim().length < 12) out.push({ what: `aims.absent.${k}`, detail: 'an absence says WHY in words (it is printed in the statement\'s blockedDetail)' });
+  }
+  return out;
 };
 
 export type EstateStage = 'development' | 'production';

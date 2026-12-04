@@ -23,6 +23,7 @@ import {
 } from '@agenticprimitives/fabric/messaging';
 import type { CanonicalAgentId } from '@agenticprimitives/types';
 import { selectPlanner, type PlannerEnv, type PlannerKind, llmConfigured as isLlmConfigured } from './orchestration.js';
+import { taskRailGate, type TaskRailAuditV1, type AuditUnrecordedV1 } from './harness-audit.js';
 
 export const CONSULT_TOOLS: ToolSpec[] = [
   {
@@ -68,6 +69,8 @@ export interface ConsultIo {
   /** Harness pre-read of the member's playbook/display name (BY THE HARNESS, never the planner).
    *  Best-effort enrichment: a failed read means the default playbook, same mechanism. */
   readContext: () => Promise<unknown>;
+  /** The REQUIRED audit store (B6): the member's answer is recorded before it is composed for sending, or there is none. */
+  audit: TaskRailAuditV1;
 }
 
 function tailLines(request: ConsultRequestV1): string {
@@ -85,7 +88,7 @@ export async function handleConsultRespond(
   env: PlannerEnv,
   args: { member: CanonicalAgentId; request: ConsultRequestV1; orgLabel?: string },
   io: ConsultIo,
-): Promise<{ result: RunResult; plannerKind: PlannerKind; answer: ConsultAnswerV1 | null; error?: string }> {
+): Promise<{ result: RunResult & { auditUnrecorded?: AuditUnrecordedV1 }; plannerKind: PlannerKind; answer: ConsultAnswerV1 | null; error?: string }> {
   const { request } = args;
   const llmConfigured = isLlmConfigured(env);
   let playbook = DEFAULT_CONSULT_SKILL_MD;
@@ -146,9 +149,10 @@ export async function handleConsultRespond(
     'Answer it via post_consult_answer (or decline per your instructions).' +
     tailLines(request);
 
-  const result = await runIntent(
+  const rail = taskRailGate('consult', io.audit, CONSULT_TOOLS, ['post_consult_answer']);
+  const result = rail.finish(await runIntent(
     { goal, context: { orgSA: request.context.orgSA, topicId: request.context.topicId, questionId: request.context.questionId } },
-    { planner: effective, tools: CONSULT_TOOLS, invoke },
-  );
+    { planner: effective, tools: CONSULT_TOOLS, invoke: rail.invoke(invoke), runRef: rail.runRef, ports: rail.ports },
+  ));
   return { result, plannerKind: kind, answer: posted ? answer : null, ...(buildError && !posted ? { error: buildError } : {}) };
 }

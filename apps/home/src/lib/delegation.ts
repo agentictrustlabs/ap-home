@@ -11,6 +11,7 @@ import {
   type VaultRecordScopeGrant,
   buildCaveat,
   encodeTimestampTerms,
+  decodeTimestampTerms,
   encodeAllowedTargetsTerms,
   encodeAllowedMethodsTerms,
   encodeValueTerms,
@@ -1140,10 +1141,24 @@ export interface SelfVaultGrantConfig {
   readonly ops: readonly ('read' | 'write')[];
 }
 
-/** One year — same structural reasoning as ORG_READ_GRANT_VALIDITY_SECONDS: the app holds this
- *  grant and reads/writes the person's own record in place; the person's exit is the on-chain
- *  revoke, not expiry. */
-export const SELF_VAULT_GRANT_VALIDITY_SECONDS = 365 * 24 * 60 * 60;
+/** 90 days (AIMS M4, spec 450 §8.1; was one year). Renewal already exists on both paths that hold one: every relying-app
+ *  connect mints a fresh one (the browser reuses it only while ≥ 30 d remain — grant-cache.ts), and the Agent Card
+ *  Studio re-mints when /connect/self-grant answers null for an expired one (studio-self-grant.ts). The person's exit
+ *  is still the on-chain revoke; expiry bounds a leaked copy. Table: `@ap-home/shared/credential-lifetimes`. */
+export const SELF_VAULT_GRANT_VALIDITY_SECONDS = 90 * 24 * 60 * 60;
+
+/** The PERSON's sign-in site grant to a relying app (givePermission): 90 days (AIMS M4; the builder's one-year default
+ *  stays for the org-connect and stewardship grants, which nothing re-issues). Minted on every connect; the browser
+ *  reuses it only while ≥ 30 d remain, so a relying app always holds a live one for the session that follows. */
+export const PERSON_SITE_GRANT_VALIDITY_SECONDS = 90 * 24 * 60 * 60;
+
+/** When a minted wire stops verifying, in ms — read off its own timestamp caveat (the one bound that is signed), so a
+ *  cache entry can never outlive the grant it holds. Null when it carries none. */
+export function wireExpiresAtMs(wire: { caveats: ReadonlyArray<{ enforcer: string; terms: string }> }): number | null {
+  const ts = wire.caveats.find((c) => c.enforcer.toLowerCase() === CONTRACTS.timestampEnforcer.toLowerCase());
+  if (!ts) return null;
+  try { return Number(decodeTimestampTerms(ts.terms as Hex).validUntil) * 1000; } catch { return null; }
+}
 
 /**
  * The SELF VAULT grant `personSA → personSA` (whitelabel `self_vault_grant`) — a vault-record-

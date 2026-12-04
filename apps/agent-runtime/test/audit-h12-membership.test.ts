@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, decodeVaultRecordScopeTerms } from '@agenticprimitives/delegation';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const ORG = '0x2222222222222222222222222222222222222222';
 const STRANGER = '0x6666666666666666666666666666666666666666';
@@ -63,7 +64,7 @@ beforeEach(() => {
   store.set('state', { grant: wire('0x4444444444444444444444444444444444444444'), deliveryGrant: deliveryWire('0x5555555555555555555555555555555555555555') });
   dobj = new InteractionsDO(
     { id: { name: ORG }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: 'https://home.example.test/jwks', DEMO_SSO_AUD: AUD } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+    withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: 'https://home.example.test/jwks', DEMO_SSO_AUD: AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     deps,
   );
 });

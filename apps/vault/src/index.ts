@@ -8,6 +8,7 @@ import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVault
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
 import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
+import { withPosture, withPostureScope, noteObservation, fromEvidence, postureHealth } from './audit-posture.js';
 import {
   withDelegation,
   McpAuthError,
@@ -28,6 +29,7 @@ import {
   composeFailHardSinks,
   buildEvent,
   createPiiGuardrailSink,
+  asBestEffortAuditSink,
   type AuditSink,
 } from '@agenticprimitives/audit';
 import type { Address } from '@agenticprimitives/types';
@@ -109,7 +111,7 @@ import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeC
 const CRITICAL_AUDIT_ACTION =
   /^(key_release\.|read$|.*\.with-delegation\.accept$|.*\.service-mac\.accept$|delegation\.(mint|revoke)|custody\.|account-custody\.credential|key-custody\.)/;
 
-function buildAuditSink(env: Env): AuditSink {
+export function buildAuditSink(env: Env): AuditSink {
   // Pass 5g (AUD-1): wrap the durable D1 sink with the PII guardrail so accidental secret leaks in emitted
   // events get redacted at the sink boundary BEFORE they hit the append-only forensics table. Console
   // intentionally bypasses the guardrail: ops debugging in `wrangler tail` benefits from raw values.
@@ -122,14 +124,17 @@ function buildAuditSink(env: Env): AuditSink {
       );
     },
   });
-  const consoleSink = createConsoleAuditSink({ prefix: '[AUDIT mcp]' });
+  // AIMS M5 (spec 450 §8.3): the console is a log the Worker emits, so it gets the SAME redacted event as the store —
+  // never the raw one (it used to bypass the guardrail "for ops debugging").
+  const consoleSink = asBestEffortAuditSink(createPiiGuardrailSink(createConsoleAuditSink({ prefix: '[AUDIT mcp]' }), { mode: 'redact' }));
   const failSoft = composeSinks(consoleSink, durable);        // telemetry — a D1 blip never breaks the request
   const failHard = composeFailHardSinks(durable, consoleSink); // ARCH-H5 — durable-write failure THROWS
-  return {
+  // AIMS M16 — every event carries the posture of the request it belongs to (src/audit-posture.ts).
+  return withPosture({
     async write(event) {
       return (CRITICAL_AUDIT_ACTION.test(event.action) ? failHard : failSoft).write(event);
     },
-  };
+  });
 }
 
 /**
@@ -153,7 +158,7 @@ function getCorrelationId(c: { req: { header: (k: string) => string | undefined 
 // ids/refs/field-names, never raw PII (spec §16). Action vocabulary is demo-mcp's
 // own (documented in docs/audit/guide.md): key_release.approved, vault.object.decrypted.
 function requiredAuditSink(env: Env): AuditSink {
-  return composeFailHardSinks(createPiiGuardrailSink(createD1AuditSink(env.DB), { mode: 'redact' }));
+  return withPosture(composeFailHardSinks(createPiiGuardrailSink(createD1AuditSink(env.DB), { mode: 'redact' })));
 }
 
 /** Emit a required (fail-hard) audit event; returns false if it could not commit
@@ -587,11 +592,25 @@ export interface VaultChainReaders {
 }
 export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders {
   return {
-    chainRevocationReader: { isDelegationRevoked: (hash) => authority.reader.isDelegationRevoked(hash) },
-    chainAcceptanceReader: { isSessionDelegationAccepted: (principal, hash) => authority.reader.isSessionDelegationAccepted(principal, hash) },
+    // AIMS M16 — each answer is also noted for the request's audit posture (src/audit-posture.ts); no extra read.
+    chainRevocationReader: {
+      async isDelegationRevoked(hash) {
+        const r = await authority.reader.isDelegationRevoked(hash);
+        noteObservation(fromEvidence('revocation', r.revoked, r.evidence));
+        return r;
+      },
+    },
+    chainAcceptanceReader: {
+      async isSessionDelegationAccepted(principal, hash) {
+        const r = await authority.reader.isSessionDelegationAccepted(principal, hash);
+        noteObservation(fromEvidence('acceptance', r.accepted, r.evidence));
+        return r;
+      },
+    },
     chainSignatureReader: {
       async verifySmartAgentSignature(input) {
         const r = await authority.cache.verifySignature(input, 'private-read');
+        noteObservation(fromEvidence('signature', r.valid, r.observation));
         return { valid: r.valid, deployed: r.deployed, evidence: r.observation };
       },
     },
@@ -700,7 +719,8 @@ const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 // No chain-gateway key in any response (src/secret-scrub.ts; ported from global-church/gcid 76a3b81f). First, so it
 // wraps every route and every error handler's answer.
 app.use('*', async (c, next) => {
-  await next();
+  // AIMS M16 — one posture collector per request: the chain reads this request makes are the posture of its audit events.
+  await withPostureScope(() => next());
   c.res = await scrubResponse(c.res, gatewaySecrets(c.env as unknown as Record<string, unknown>));
 });
 
@@ -708,7 +728,7 @@ app.get('/health', async (c) => {
   // `catalogDoor` — the paged Library index's tools (`get_catalog_records` / `catalog_commit`) are served here. The
   // agent-runtime's deploy preflight refuses to deploy against a vault that does not say so (docs/design/library-paged-catalog.md).
   // `legacyVaultKeyBindings` — how many pre-reset vault-key bindings still wait for their owners to re-bind (counts only).
-  return c.json({ ok: true, service: 'demo-mcp', runtime: 'cloudflare-workers', catalogDoor: CATALOG_PAGED_FORMAT, legacyVaultKeyBindings: await legacyVaultKeyHealth(c.env), auditRetention: await retentionHealth(c.env).catch((e: unknown) => ({ error: String(e).slice(0, 120) })) });
+  return c.json({ ok: true, service: 'demo-mcp', runtime: 'cloudflare-workers', catalogDoor: CATALOG_PAGED_FORMAT, legacyVaultKeyBindings: await legacyVaultKeyHealth(c.env), auditRetention: await retentionHealth(c.env).catch((e: unknown) => ({ error: String(e).slice(0, 120) })), auditPosture: await postureHealth(c.env.DB) });
 });
 
 async function legacyVaultKeyHealth(env: Env): Promise<Record<string, unknown>> {

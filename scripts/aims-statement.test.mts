@@ -1,0 +1,123 @@
+// aims-w2 H13 — the AIMS conformance statement is generated from the estate declaration, the pinned deployment record and
+// the chain, by Ring 0's generator. Run: pnpm exec tsx --test scripts/aims-statement.test.mts
+// Real: the generator (registry-kit/conformance), the estate declarations, the pinned generation-4 records, the standards
+// lock, the estate-shape checks. Stand-in: the chain (a reader answering what faithchain's timelock answered on
+// 2026-12-04, getMinDelay = 86400, at a fixed block).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { aimsDeclarationFindings, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
+import { generateEstateStatement, gatherAimsInputs, attestationVerifier, type ChainReader } from './aims-statement.mts';
+import { generateAimsConformanceStatement } from '@agenticprimitives/registry-kit/conformance';
+
+const ROOT = resolve(new URL('..', import.meta.url).pathname);
+const NOW = '2026-12-04T12:00:00.000Z';
+const BLOCK = { number: '4815162', hash: `0x${'ab'.repeat(32)}` };
+const DELAY_86400 = `0x${(86_400).toString(16).padStart(64, '0')}`;
+const chain = (over: Partial<{ hash: string; result: string }> = {}): ChainReader => ({
+  async head() { return BLOCK; },
+  async blockHash(n) { return n === BLOCK.number ? (over.hash ?? BLOCK.hash) : `0x${'00'.repeat(32)}`; },
+  async call(_to, data, block) { assert.equal(data, '0xf27a0c92'); assert.equal(block, BLOCK.number); return over.result ?? DELAY_86400; },
+});
+const tmp = mkdtempSync(join(tmpdir(), 'aims-statement-'));
+/** A declaration written beside the real ones' shape: the real faithnet file, edited. Returns its path relative to the repo. */
+const declared = (name: string, edit: (d: EstateDeclaration & Record<string, unknown>) => void): string => {
+  const d = JSON.parse(readFileSync(join(ROOT, 'estates/faithnet.estate.json'), 'utf8'));
+  edit(d);
+  const f = join(tmp, `${name}.estate.json`);
+  writeFileSync(f, JSON.stringify(d, null, 2));
+  return relative(ROOT, f);
+};
+const base = { root: ROOT, now: NOW, chain: chain() };
+
+test('faithnet: an honest claimable:false statement, every blocker named, from the declaration and the record', async () => {
+  const s = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json' });
+  assert.equal(s.estate, 'eip155:34348:0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e');
+  assert.deepEqual(s.subject, { chainId: 34348, deployment: 'faithchain-generation-4' });
+  assert.equal(s.claimable, false);
+  assert.deepEqual(s.blockedBy, ['persona-signing', 'single-key-or-weak-governance', 'operational-keys', 'raw-digest-signing', 'unaudited-generation', 'preview-durable-resume', 'missing-adapter', 'http-signature-default-profile', 'undemonstrated-requirement']);
+  assert.ok(s.blockedDetail['single-key-or-weak-governance']?.includes('privileged-role-held-by-deployer'));
+  assert.ok(s.blockedDetail['operational-keys']?.includes('paymaster-dev-mode'));
+  // the delay was read (86400 ≥ the floor), so the timelock-delay sub-conditions do NOT appear — the read is real input
+  assert.ok(!s.blockedDetail['single-key-or-weak-governance']?.some((x) => x.startsWith('timelock')));
+  assert.equal(s.rows.length, 17);
+  assert.match(s.retentionPolicy, /faithnet-vault-audit-archive/);
+});
+
+test('NEGATIVE TWIN: the delay read from the chain decides — a zero-delay timelock is named', async () => {
+  const s = await generateEstateStatement({ ...base, chain: chain({ result: `0x${'0'.repeat(64)}` }), declarationFile: 'estates/faithnet.estate.json' });
+  assert.ok(s.blockedDetail['single-key-or-weak-governance']?.includes('timelock-zero-delay'));
+});
+
+test('persona signing is read from the declaration: a production-shaped declaration clears ONLY that condition', async () => {
+  const prod = declared('prod', (d) => { d.stage = 'production'; d.homeSettings = { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false' }; delete d.runtimeSettings; delete d.vaultSettings; });
+  const s = await generateEstateStatement({ ...base, declarationFile: prod });
+  assert.ok(!s.blockedBy.includes('persona-signing'));
+  assert.equal(s.claimable, false);
+  assert.ok(s.blockedBy.includes('single-key-or-weak-governance'));
+});
+
+test('NEGATIVE TWIN: a production declaration that still turns personas on is a shape finding, and makes no statement', async () => {
+  const bad = declared('prod-personas', (d) => { d.stage = 'production'; });
+  const d = JSON.parse(readFileSync(join(ROOT, bad), 'utf8')) as EstateDeclaration;
+  const { demoSettingFindings } = await import('./estate-shape.mts');
+  assert.ok(demoSettingFindings(d).length > 0);
+  await assert.rejects(generateEstateStatement({ ...base, declarationFile: bad }), /homeSettings\.DEMO_PERSONAS_ENABLED/);
+});
+
+test('a production estate with no registry agent is a finding, and no statement is generated about anyone else', async () => {
+  const none = declared('no-registry', (d) => { d.stage = 'production'; delete (d.agents as Record<string, string>).registry; });
+  const d = JSON.parse(readFileSync(join(ROOT, none), 'utf8')) as EstateDeclaration;
+  assert.deepEqual(aimsDeclarationFindings(d).map((f) => f.what), ['agents.registry']);
+  await assert.rejects(generateEstateStatement({ ...base, declarationFile: none }), /agents\.registry absent on an estate declared production/);
+  // twin: development may go without one (a warning, not a finding)
+  assert.deepEqual(aimsDeclarationFindings({ ...d, stage: 'development' }), []);
+});
+
+test('NEGATIVE TWIN: the declaration may only declare absences — a clearing value or a missing reason is refused', async () => {
+  const clearing = declared('clearing', (d) => { (d.aims as Record<string, unknown>).keyService = { signsRawDigestForRoleKeys: false }; });
+  assert.deepEqual(aimsDeclarationFindings(JSON.parse(readFileSync(join(ROOT, clearing), 'utf8'))).map((f) => f.what), ['aims.keyService']);
+  await assert.rejects(generateEstateStatement({ ...base, declarationFile: clearing }), /aims\.keyService/);
+  const unexplained = declared('unexplained', (d) => { delete (d.aims as { absent: Record<string, string> }).absent.contracts; });
+  await assert.rejects(generateEstateStatement({ ...base, declarationFile: unexplained }), /contracts has no producer/);
+});
+
+test('NEGATIVE TWIN: an edited fact is refused — the declaration changed after it was read, or the chain disagrees', async () => {
+  const f = declared('edited', () => undefined);
+  const { inputs, subject } = await gatherAimsInputs({ ...base, declarationFile: f });
+  const ctx = { subject, now: NOW, verifyAttestation: attestationVerifier(ROOT, chain()) };
+  await generateAimsConformanceStatement(inputs, ctx); // as read: accepted
+  writeFileSync(join(ROOT, f), readFileSync(join(ROOT, f), 'utf8').replace('"development"', '"production"'));
+  await assert.rejects(generateAimsConformanceStatement(inputs, ctx), /attestation/);
+  const { inputs: again, subject: s2 } = await gatherAimsInputs({ ...base, declarationFile: 'estates/faithnet.estate.json' });
+  await assert.rejects(generateAimsConformanceStatement(again, { subject: s2, now: NOW, verifyAttestation: attestationVerifier(ROOT, chain({ hash: `0x${'cd'.repeat(32)}` })) }), /attestation/);
+});
+
+test('no RPC ⇒ no statement (the delay is never assumed)', async () => {
+  await assert.rejects(generateEstateStatement({ ...base, chain: null, declarationFile: 'estates/faithnet.estate.json' }), /AIMS_RPC_URL/);
+});
+
+test('a fresh green gate report demonstrates its rows; a stale one demonstrates none', async () => {
+  const report = (at: string) => {
+    const f = join(tmp, `report-${at.slice(0, 10)}.json`);
+    writeFileSync(f, JSON.stringify({ at, home: 'https://www.faithnet.me', passed: 2, failed: 1, results: [
+      { id: 'verify-aims-audit-store', spec: '450', ok: true, required: true, ms: 1, status: 'passed', tail: [] },
+      { id: 'verify-grant-revocation', spec: '370', ok: false, required: true, ms: 1, status: 'failed', tail: [] },
+      { id: 'verify-intent-trace', spec: '414', ok: true, required: true, ms: 1, status: 'passed', tail: [] },
+    ], ledger: [] }));
+    return relative(ROOT, f);
+  };
+  const fresh = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', gatesReport: report('2026-12-04T06:00:00.000Z') });
+  assert.deepEqual(fresh.rows.filter((r) => r.assurance === 'demonstrated').map((r) => r.id), ['M11', 'M14', 'M15']);
+  assert.ok(fresh.blockedDetail['undemonstrated-requirement']?.includes('M12'));
+  const stale = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', gatesReport: report('2026-11-20T06:00:00.000Z') });
+  assert.deepEqual(stale.rows.filter((r) => r.assurance === 'demonstrated'), []);
+});
+
+test('every declared estate passes the AIMS shape; the two with registry agents generate', async () => {
+  for (const d of readDeclarations()) assert.deepEqual(aimsDeclarationFindings(d), [], d.id);
+  const withRegistry = readDeclarations().filter((d) => d.agents?.registry).map((d) => d.id);
+  assert.deepEqual(withRegistry, ['faithnet', 'impact-agent']);
+});
