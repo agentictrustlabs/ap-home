@@ -30,6 +30,7 @@ import { assembleAttention } from '../apps/home/src/home/attention';
 import { workItemOf } from '../apps/home/src/home/work-item';
 import { artifactIdentity } from '../apps/home/src/home/artifact-identity';
 import { projectAllocationEntry, projectCommitmentEntry, projectDecisionCard } from '../apps/home/src/lib/work-client';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A, resolveOrgAgent } from './fixture.mts';
 
 
@@ -68,7 +69,7 @@ const sign = async (token: string, digest: Hex): Promise<Hex> => {
   return b.signature;
 };
 async function mintMandate(token: string, reply: { requirement: MandateRequirementV1; delegate: Address; delegator: Address }) {
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(reply.requirement, E as never), buildDigestBindingCaveat(E.digestBinding, 'intent', reply.requirement.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(reply.requirement, E);
   const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
   const d: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   d.signature = await sign(token, hashDelegation(d, CHAIN, E.delegationManager));

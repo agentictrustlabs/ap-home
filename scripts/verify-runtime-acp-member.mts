@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { encodeFunctionData, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, buildRevokeDelegationCall, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { runtimeJoin, runRuntimeMember, personaCustodian, askAs, loadRuntimeMember, type TurnReport } from '@agenticprimitives/runtime-member';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A, skipUnless } from './fixture.mts';
 
 const R = skipUnless(fx.acpRuntime, 'ACP runtime member (acpRuntime: its .svc and workspace)');
@@ -43,7 +44,7 @@ type Reply = { kind?: string; error?: string; text?: string; runRef?: string; re
 /** The steward's one-prompt approval of a run parked at `addressee` (her own agent's, or one she custodies). */
 async function approve(addressee: Address, runRef: string, rep: Reply): Promise<Reply> {
   if (!rep.requirement || !rep.delegator || !rep.delegate) fail(`nothing to approve on ${runRef}: ${JSON.stringify(rep).slice(0, 200)}`);
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(rep.requirement!, ENF as never), buildDigestBindingCaveat(ENF.digestBinding as Address, 'intent', rep.requirement!.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(rep.requirement!, ENF);
   let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: rep.delegator!, delegate: rep.delegate!, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const a = await post('/harness/authorize', { session: steward.bearer, delegator: rep.delegator, digests: [hashDelegation(mandate, C.chainId, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

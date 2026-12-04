@@ -10,6 +10,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHORITY, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 const CHAIN = 34348;
@@ -49,7 +50,7 @@ console.log(`\n── alice → team: "${note}" ──`);
 let r1 = await post('/harness/ask', { session: alice.homeSession, addressee: ME, message: `message ${team!.orgName} that ${note}`, plan: { steps: [{ toolId: 'messaging.direct.send', args: { recipient: team!.orgName, message: note } }] } });
 let rep = r1.reply as { kind?: string; error?: string; text?: string; runRef?: string; requirement?: MandateRequirementV1; delegator?: Address; delegate?: Address; alsoApprove?: Array<{ digest: Hex }>; prompt?: { kind: string; prompt: string } } | undefined;
 if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(rep.requirement, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', rep.requirement.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(rep.requirement, ENFORCERS);
   let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const a = await post('/harness/authorize', { session: alice.homeSession, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

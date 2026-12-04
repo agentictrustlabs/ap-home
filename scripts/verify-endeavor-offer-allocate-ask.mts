@@ -15,6 +15,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHORITY, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A, resolveOrgAgent } from './fixture.mts';
 
 
@@ -66,7 +67,7 @@ const describe = (rep: Reply) => `${rep.kind}${rep.kind === 'prompt' ? ` (${(rep
 /** The mandate a parked run asks for, granted by `s` as its delegator's custodian (their own, or the organization's as its steward) — or the attempt's refusal. */
 const grantMandate = async (s: Session, rep: Reply): Promise<{ ok: true; mandate: Delegation; salt: bigint } | { ok: false; error: string }> => {
   const reqm = rep.requirement!;
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(reqm, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', reqm.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(reqm, ENFORCERS);
   let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: rep.delegator!, delegate: rep.delegate!, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const a = await post('/harness/authorize', { session: s.homeSession, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

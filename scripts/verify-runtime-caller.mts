@@ -23,6 +23,7 @@ import {
 import { encodeFunctionData } from 'viem';
 import { skillSelector } from '@agenticprimitives/a2a';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import {
   STANDARD_SURFACE_SKILL, callerAssertionDigest, requestBodyHash, sessionAuthorizationHeader,
   type CallerAssertionV1,
@@ -185,7 +186,7 @@ else {
   const salt2 = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
   const m: Delegation = {
     delegator: pickUp.reply.delegator, delegate: HARNESS_SA, authority: ROOT_AUTHORITY,
-    caveats: [...paymentHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest)],
+    caveats: gateMandateCaveats(req, ENFORCERS),
     salt: salt2, signature: '0x',
   };
   m.signature = await custodianSign(hashDelegation(m, CHAIN, DM));

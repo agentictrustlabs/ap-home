@@ -10,6 +10,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHORITY, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 const CHAIN = 34348;
@@ -54,7 +55,7 @@ const mine = runs.find((r) => r.runRef === rep.runRef);
 console.log(`  checkpoint: ${mine ? `routedAt ${JSON.stringify(mine.routedAt)} awaiting ${JSON.stringify(mine.awaiting)}` : 'not listed'}`);
 // She grants it as the organization's custodian, the way the Home does for any org mandate.
 const req = rep.requirement;
-const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
 let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
 const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 const digests = [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)];

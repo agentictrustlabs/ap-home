@@ -21,6 +21,7 @@ import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHO
 import type { Address, Hex } from 'viem';
 // Priorities §3.2 G4 — the cross-Home leg (CROSS=1): preflighted; skipped-and-said until B holds its caller token.
 import { requireCrossHome } from './cross-home-preflight.mts';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 if (process.env.CROSS === '1') await requireCrossHome('verify-cross-deployment', { needsParentWire: false });
 
 const HOME = 'https://www.faithnet.me';
@@ -77,7 +78,7 @@ console.log(`  → ${rep2?.kind} (${((Date.now() - t2) / 1000).toFixed(1)}s)${re
 if (rep2?.kind !== 'authority_required' || !rep2.requirement || !rep2.delegator || !rep2.delegate) fail(`expected the organization's authority request relayed as dave's own: ${JSON.stringify(r2).slice(0, 700)}`);
 if (rep2!.delegator!.toLowerCase() !== ORG) fail(`the mandate asked is not the organization's (delegator ${rep2!.delegator})`);
 const req = rep2!.requirement!;
-const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
 let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
 const mandate: Delegation = { delegator: rep2!.delegator!, delegate: rep2!.delegate!, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 const a = await post('/harness/authorize', { session: dave.homeSession, delegator: rep2!.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep2!.alsoApprove ?? []).map((x) => x.digest)] });

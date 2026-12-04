@@ -15,6 +15,7 @@
 import { toHex, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { fixture as fx, HOME, resolveOrgAgent } from './fixture.mts';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const CHAIN = 34348;
 const E = {
@@ -47,11 +48,7 @@ const post = async (body: unknown) =>
   j(await fetch(`${HOME}/a2a/harness/ask`, { method: 'POST', headers: { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token ?? '' }, body: JSON.stringify(body) }));
 
 async function mintMandate(token: string, reply: { requirement: MandateRequirementV1; delegate: Address; delegator: Address }) {
-  // Spec 448 rule 4 (audit H-4): the mandate binds the checked PLAN as well as the sentence (an intent-only mandate is
-  // refused `plan-unbound`) — the same caveats the Home's `mandateCaveats` builds.
-  const req = reply.requirement;
-  const bind = (kind: 'intent' | 'projection' | 'offer' | 'plan', d: unknown): Caveat[] => (typeof d === 'string' && /^0x[0-9a-fA-F]{64}$/.test(d) ? [buildDigestBindingCaveat(E.digestBinding, kind, d as Hex, req.maxRedemptions)] : []);
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, E as never), ...bind('intent', req.intentDigest), ...bind('projection', req.projectionDigest), ...bind('offer', req.offerDigest), ...bind('plan', req.planDigest)];
+  const caveats: Caveat[] = gateMandateCaveats(reply.requirement, E);   // plan-bound, as the Home mints (scripts/lib/mandate-caveats.mts)
   const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
   const d: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   d.signature = await sign(token, hashDelegation(d, CHAIN, E.delegationManager));

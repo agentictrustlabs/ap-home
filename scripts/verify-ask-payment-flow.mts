@@ -10,6 +10,7 @@
  */
 import { toHex, type Hex } from 'viem';
 import { buildDigestBindingCaveat, paymentHandler, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY, PAYMENT_RAR_TYPE, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 registerDefaultSubsetHandlers();
 const HOME='https://www.faithnet.me'; const CHAIN=34348;
 const D={dm:'0x710cb1bF08C234Df397e0910331e0A29710EF4F7',timestamp:'0x73A7B878168b7DE48677617179A8bE894f0Dfe96',allowedTargets:'0x2156311097A936de1916a878bF53Bfd43c7b5715',allowedMethods:'0xdBb2E47793393C499efB0f3fcbf6Ca8669791a41',value:'0x8759c1a6cEBF1D5069e9434EF46327Bf2ef69975',payment:'0x07fA0aE59FdE4B7ce8962d6fE7a1d648ec3DD5CE',digestBinding:'0xA3bb9BCC9b2F6F2419E1aBe5ED6Fd5399b9E68e1'} as const;
@@ -40,7 +41,7 @@ for (let turn=0; turn<8; turn++) {
   } else if (k==='authority_required') {
     const req=r.reply.requirement as MandateRequirementV1;
     const handler=req.type===PAYMENT_RAR_TYPE?paymentHandler:capabilityHandler;
-    const caveats=[...handler.toCaveats(req,enforcers as never),buildDigestBindingCaveat(D.digestBinding,'intent',req.intentDigest as Hex)];
+    const caveats=gateMandateCaveats(req, enforcers);
     const salt=BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
     const mandate:Delegation={delegator:r.reply.delegator,delegate:r.reply.delegate,authority:ROOT_AUTHORITY,caveats,salt,signature:'0x'};
     mandate.signature=await sign(hashDelegation(mandate,CHAIN,D.dm));

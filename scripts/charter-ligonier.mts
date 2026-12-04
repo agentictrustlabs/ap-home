@@ -14,6 +14,7 @@ import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import type { Address, Hex } from 'viem';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 // Addresses from the pinned deployment record, never a generation's literals (spec 445 estate reset).
@@ -61,7 +62,7 @@ async function act(message: string, toolId: string, args: Record<string, unknown
   for (let round = 0; round < 6; round++) {
     if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
       const req = rep.requirement;
-      const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding!, 'intent', req.intentDigest as Hex)];
+      const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
       let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
       const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
       const a = await post('/harness/authorize', { session: alice.homeSession, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

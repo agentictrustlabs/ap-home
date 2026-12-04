@@ -41,6 +41,7 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createPublicClient, erc20Abi, formatUnits, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { buildCaveat, buildDigestBindingCaveat, capabilityHandler, encodeAllowedTargetsTerms, encodeTimestampTerms, encodeValueTerms, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A } from './fixture.mts';
 
 const DRY = process.argv.includes('--dry-run');
@@ -92,7 +93,7 @@ async function act(s: Session, addressee: Address, message: string, toolId: stri
   for (let round = 0; round < 6; round++) {
     if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
       const req = rep.requirement;
-      const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding as Address, 'intent', req.intentDigest as Hex)];
+      const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
       let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
       const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
       const a = await post('/harness/authorize', { session: s.token, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

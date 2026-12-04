@@ -20,6 +20,7 @@ import {
 import { buildA2aGrantCaveats, hashA2aMessage } from '@agenticprimitives/a2a';
 import { delegatedInputPart, withDelegatedTask } from '@agenticprimitives/a2a/standard';
 import { hashDeliveryBody } from '../apps/agent-runtime/src/outbound-delivery.js';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 registerDefaultSubsetHandlers();
 
@@ -70,7 +71,7 @@ const req: MandateRequirementV1 = {
   intentDigest: intentDigest(intent), validAfter: now - 60, validUntil: now + 3600,
 };
 const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
-const mandate: Delegation = { delegator: ALICE, delegate: HARNESS_SA, authority: ROOT_AUTHORITY, caveats: [...capabilityHandler.toCaveats(req, { delegationManager: D.dm, timestamp: D.timestamp, allowedTargets: D.allowedTargets, allowedMethods: D.allowedMethods, value: D.value, digestBinding: D.digestBinding } as never), buildDigestBindingCaveat(D.digestBinding, 'intent', req.intentDigest)], salt, signature: '0x' };
+const mandate: Delegation = { delegator: ALICE, delegate: HARNESS_SA, authority: ROOT_AUTHORITY, caveats: gateMandateCaveats(req, { delegationManager: D.dm, timestamp: D.timestamp, allowedTargets: D.allowedTargets, allowedMethods: D.allowedMethods, value: D.value, digestBinding: D.digestBinding }), salt, signature: '0x' };
 mandate.signature = await sign(hashDelegation(mandate, CHAIN, D.dm));
 const wire = { ...mandate, salt: salt.toString() };
 console.log(`mandate  messaging.direct.send at ${RECIPIENT}, bound to this ask`);
