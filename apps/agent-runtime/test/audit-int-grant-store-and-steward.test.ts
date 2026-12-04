@@ -49,8 +49,9 @@ const passkeySession = (sub = PERSON) => session(sub, { kind: 'passkey', id: PAS
 const kmsSession = (sub = PERSON) => session(sub, { kind: 'oidc', id: 'https://accounts.google.com#42' });
 
 const scope = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: [...REQUIRED_SCOPES], ops: ['read', 'write'] }] as Parameters<typeof buildVaultRecordScopeCaveat>[0]);
-const grantWire = (salt = '7') => ({ delegator: ORG, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }], salt, signature: '0x03' });
-const delivery = (() => { const c = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] }] as never); return { delegator: ORG, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: c.enforcer, terms: c.terms, args: '0x' }], salt: '9', signature: '0x03' }; })();
+const planeWindow = buildCaveat(ENV.TIMESTAMP_ENFORCER as A, encodeTimestampTerms(0, Math.floor(Date.now() / 1000) + 3600));
+const grantWire = (salt = '7') => ({ delegator: ORG, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }, planeWindow], salt, signature: '0x03' });
+const delivery = (() => { const c = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] }] as never); return { delegator: ORG, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: c.enforcer, terms: c.terms, args: '0x' }, planeWindow], salt: '9', signature: '0x03' }; })();
 /** The organization's oversight wire to `person`, the way the Home mints it. */
 const oversight = (org: string, person: string) => {
   const caveats: Caveat[] = [

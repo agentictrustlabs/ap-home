@@ -2875,19 +2875,29 @@ export class InteractionsDO {
     return may.ok ? { ok: true } : { ok: false, status: 403, reason: 'only this agent, its custodian or its steward stores its grant' };
   }
 
+  /** Both plane grants need a finite timestamp window. Evaluate all timestamp caveats like the manager,
+   * including the final second. Installation allows a short clock skew. Status describes usability now. */
+  private planeGrantWindowError(grant: IncomingDelegation, startSkewSeconds = 0): string | null {
+    const enforcer = this.env.TIMESTAMP_ENFORCER?.toLowerCase();
+    const windows = (grant.caveats ?? []).filter(c => enforcer && c.enforcer?.toLowerCase() === enforcer);
+    if (!windows.length) return 'this grant needs a timestamp caveat with an explicit expiry';
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    try {
+      for (const caveat of windows) {
+        const { validAfter, validUntil } = decodeTimestampTerms(caveat.terms as Hex);
+        if (validUntil === 0n || validUntil < validAfter) return 'this grant needs a finite, ordered validity window';
+        if (now > validUntil) return 'this grant has expired';
+        if (validAfter > now + BigInt(startSkewSeconds)) return 'this grant is not valid yet';
+      }
+    } catch { return "this grant's timestamp caveat cannot be read"; }
+    return null;
+  }
+
   /** A wire to be stored is live NOW (its timestamp caveat's window holds) and is not one this object already replaced
    *  (its digest in the ledger, other than the one stored) — a stale or rolled-back wire is refused (audit P3-6). */
   private async wireFreshForStore(wire: IncomingDelegation, digest: Hex, stored: IncomingDelegation | undefined, ledger: Array<{ hash: string }> | undefined): Promise<string | null> {
-    const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
-    const cav = wire.caveats.find((c) => (c.enforcer ?? '').toLowerCase() === ts);
-    if (cav?.terms) {
-      try {
-        const { validAfter, validUntil } = decodeTimestampTerms(cav.terms as Hex);
-        const now = Math.floor(Date.now() / 1000);
-        if (Number(validUntil) !== 0 && Number(validUntil) < now) return 'this wire has expired — not stored';
-        if (Number(validAfter) > now + 300) return 'this wire is not valid yet — not stored';
-      } catch { return 'this wire\'s validity window cannot be read — not stored'; }
-    }
+    const windowError = this.planeGrantWindowError(wire, 300);
+    if (windowError) return windowError + ' — not stored';
     const storedDigest = stored ? hashDelegation({ ...stored, salt: BigInt(stored.salt), caveats: stored.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address).toLowerCase() : null;
     if ((ledger ?? []).some((r) => r.hash.toLowerCase() === digest.toLowerCase()) && digest.toLowerCase() !== storedDigest) return 'this wire was already replaced here — a superseded grant is not stored again';
     return null;
@@ -3072,8 +3082,10 @@ export class InteractionsDO {
     }
     if (op === 'status') {
       const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      const grantWindowLive = st.grant ? !this.planeGrantWindowError(st.grant) : null;
+      const deliveryWindowLive = st.deliveryGrant ? !this.planeGrantWindowError(st.deliveryGrant) : null;
       return json({
-        ok: true, granted: !!st.grant,
+        ok: true, granted: !!st.grant, grantWindowLive, deliveryWindowLive,
         // `current` must mean "this principal can actually transact", not merely "a grant exists with
         // the right scopes". The stored DEL-001 session leaf names the DO's interactions-session key as
         // its delegate BY ADDRESS, so rotating that key strands every principal: the leaf still points at
@@ -3081,7 +3093,7 @@ export class InteractionsDO {
         // cheerfully reported `current: true` — so the Home's activateInteractionsIfNeeded skipped and
         // nothing ever re-issued. Seen live on the 2026-09-02 AKCS cutover. Including the leaf's delegate
         // here makes a key rotation self-heal on the principal's next sign-in.
-        current: !!st.grant && this.grantIsCurrent(st.grant) && await this.sessionLeafMatchesSigner(st) && this.sessionLeafLive(st) !== false && this.sessionLeafAudienceOk(st),
+        current: !!st.grant && grantWindowLive === true && this.grantIsCurrent(st.grant) && await this.sessionLeafMatchesSigner(st) && this.sessionLeafLive(st) !== false && this.sessionLeafAudienceOk(st),
         // The leaf's own window, so a Home can say "your agent's session leaf expired on …" rather than "stale".
         leafLive: this.sessionLeafLive(st),
         // Spec 408 §2.1 — does the leaf carry an audience? A pre-408 leaf reports live+matched but mcp rejects it;
@@ -3097,7 +3109,8 @@ export class InteractionsDO {
             return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].sort() : [];
           } catch { return []; }
         })(),
-        deliveryGranted: !!st.deliveryGrant,
+        // Existing Homes renew delivery when this flag is false. A stored, expired wire cannot receive an inbox write.
+        deliveryGranted: deliveryWindowLive === true,
         // The migration, visible from outside. A ladder whose rungs can only be read by grepping the
         // source is one nobody checks before promoting — and promotion is exactly the decision that
         // needs the evidence in front of it. `divergences` carries outcomes, INCLUDING `equal`: a report
