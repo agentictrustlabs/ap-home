@@ -7,7 +7,11 @@
         "chainId": 34348,
         "deployment": "faithchain-generation-4"
       },
+      "boundaryEvidence": {
+        "M2": "The Estate runtime derives one canonical WIMSE URI for each published Town account, declared service role and signed-in Home subject. The federation receiver and workspace pilot expose the same projection for their own accounts."
+      },
       "gates": {
+        "M2": "verify-faithnet-authority-paths",
         "M6": "verify-faithnet-bound-approval",
         "M7": "verify-faithnet-resource-subject",
         "M8": "verify-faithnet-bound-approval",

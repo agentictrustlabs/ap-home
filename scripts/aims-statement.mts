@@ -40,13 +40,20 @@ interface Requirement {
 
 /** Preserve each other estate's gate assignments, including deployments on the same chain. */
 export function requirementsFor(root: string, subject: AimsFactSubjectV1): Record<string, Requirement> {
-  const file: { requirements: Record<string, Requirement>; gateProfiles?: { subject: AimsFactSubjectV1; gates: Record<string, string> }[] }
+  const file: { requirements: Record<string, Requirement>; gateProfiles?: { subject: AimsFactSubjectV1; gates: Record<string, string>; boundaryEvidence?: Record<string, string> }[] }
     = JSON.parse(readFileSync(join(root, REQUIREMENTS_FILE), 'utf8'));
   const profiles = file.gateProfiles?.filter(p => sameSubject(p.subject, subject)) ?? [];
   if (profiles.length > 1) throw new Error('ambiguous requirement gate profile');
   for (const [id, gate] of Object.entries(profiles[0]?.gates ?? {})) {
     if (!file.requirements[id] || !gate) throw new Error('invalid requirement gate override ' + id);
     file.requirements[id].gate = gate;
+  }
+  for (const [id, mechanism] of Object.entries(profiles[0]?.boundaryEvidence ?? {})) {
+    const row = file.requirements[id];
+    if (!profiles[0]?.gates[id] || !row?.implemented || typeof mechanism !== 'string' || !mechanism.trim())
+      throw new Error('invalid scoped boundary evidence ' + id);
+    row.enforcedAtBoundary = true;
+    row.mechanism = mechanism;
   }
   return file.requirements;
 }

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPublicClient, http } from 'viem';
-import { home, runtime, chainId, demoHandles, fixtureAccount } from './lib/faithnet-demo-grant.mts';
+import { home, runtime, chainId, demoHandles, declaredDemoHandles, fixtureAccount } from './lib/faithnet-demo-grant.mts';
 const vault = 'https://mcp.faithnet.io/mcp/v2';
 const connector = 'https://home-mcp.faithnet.io';
 const door = 'https://door-faithnet.ap-federation.faithnet.io';
@@ -63,11 +63,34 @@ for (const role of publicRoles) {
   const code = await client.getCode({ address, blockNumber: block.number });
   assert.ok(code && code !== '0x', role + ' has no deployed account code at checked block');
 }
+const town = await get('https://town.faithnet.io/api/town');
+assert.equal(town.chain.id, chainId);
+const placements = town.residents.faithnet;
+assert.equal(placements.estate, 'faithnet');
+assert.equal(placements.truncated, false);
+assert.ok(placements.agents.length > 0 && placements.read >= placements.agents.length);
+const expected = new Map<string, { agentId: string; identifier: string }>();
+for (const placement of placements.agents) {
+  assert.equal(placement.estate, 'faithnet');
+  assert.ok(['estate-edge', 'agent-zone'].includes(placement.how));
+  assert.match(placement.smartAgent, /^0x[0-9a-f]{40}$/i);
+  const agentId = 'eip155:' + chainId + ':' + placement.smartAgent.toLowerCase();
+  expected.set(agentId, { agentId, identifier: 'wimse://' + catalog.trustDomain + '/agent/' + agentId.replaceAll(':', '/') });
+}
+const directory = await get(endpoint + '/published');
+const publicAccounts = [...expected.values()].sort((a,b) => a.agentId.localeCompare(b.agentId));
+assert.deepEqual(directory, { trustDomain: declaration.zone, estate: 'faithnet', source: 'town-published-endpoints', identities: publicAccounts });
+assert.equal(new Set(publicAccounts.map(a => a.identifier)).size, publicAccounts.length);
+for (const row of [publicAccounts[0], publicAccounts[publicAccounts.length - 1]]) {
+  assert.deepEqual(await get(endpoint + '/published?identifier=' + encodeURIComponent(row.identifier)), row);
+}
+assert.deepEqual([...declaration.residents].sort(), [...declaredDemoHandles].sort());
 const roster = await get(home + '/connect/demo-personas');
 const privateSubjects = new Set<string>();
 const selfUrl = endpoint + '/me';
 assert.equal((await fetch(selfUrl, { redirect: 'error' })).status, 401);
-for (const handle of demoHandles) {
+let liveGrantWindows = 0;
+for (const handle of declaredDemoHandles) {
   const person = roster.personas.find((p: { handle: string }) => p.handle === handle);
   assert.match(person?.sa ?? '', /^0x[a-f0-9]{40}$/i);
   const owner = await fixtureAccount(handle);
@@ -78,12 +101,14 @@ for (const handle of demoHandles) {
   assert.deepEqual(await self.json(), { agentId, identifier: 'wimse://' + catalog.trustDomain + '/agent/' + agentId.replaceAll(':', '/') });
   assert.ok(!catalog.identities.some((entry: { agentId: string }) => entry.agentId === agentId));
   privateSubjects.add(agentId);
+  if (!demoHandles.some(grantHolder => grantHolder === handle)) continue;
   const status = await get(runtime + '/interactions/' + person.sa.toLowerCase() + '/status');
   assert.ok(status.granted && status.current && status.deliveryGranted);
   assert.equal(status.grantWindowLive, true);
   assert.equal(status.deliveryWindowLive, true);
+  liveGrantWindows += 2;
 }
-assert.equal(privateSubjects.size, demoHandles.length);
+assert.equal(privateSubjects.size, declaredDemoHandles.length);
 console.log(JSON.stringify({ runtime, trustDomain: catalog.trustDomain, publicWorkloadRoles: publicRoles,
-  resolvedAgainstBlock: Number(block.number), blockHash: block.hash, demoAccounts: demoHandles.length, liveGrantWindows: demoHandles.length * 2, privateSubjects: privateSubjects.size, workspace, estate: info.estateIdentity }));
-console.log('✓ verify-faithnet-authority-paths · native vault discovery, OAuth challenge, federation and workspace boundaries, three public runtime roles, six private subjects, receiver and workspace identities and twelve live grant windows');
+  resolvedAgainstBlock: Number(block.number), blockHash: block.hash, publishedAccounts: publicAccounts.length, demoAccounts: declaredDemoHandles.length, liveGrantWindows, privateSubjects: privateSubjects.size, workspace, estate: info.estateIdentity }));
+console.log('✓ verify-faithnet-authority-paths · native vault discovery, OAuth challenge, federation and workspace boundaries, complete Town placement directory, three runtime roles, all declared demo holders, receiver and workspace identities and twelve live grant windows');
