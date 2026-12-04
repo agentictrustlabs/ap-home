@@ -12,6 +12,7 @@
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORITY, registerDefaultSubsetHandlers, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { canonicalizeMessage, sha256Hex32 } from '@agenticprimitives/fabric/messaging';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 registerDefaultSubsetHandlers();
 
 const HOME = 'https://www.faithnet.me';
@@ -139,7 +140,7 @@ type Reply = { kind?: string; error?: string; runRef?: string; text?: string; re
   prompt?: { kind?: string; stepRef?: string; digest?: Hex; prompt?: string; signer?: string; payload?: unknown; fields?: Array<{ name: string; type: string; choices?: Array<{ value: string; label?: string; hint?: string }> }> } };
 const mint = async (who: { homeSession: string }, rep: Reply): Promise<Record<string, unknown>> => {
   const req = rep.requirement!;
-  const caveats: Caveat[] = [...paymentHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
   let salt = 0n; for (const x of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(x);
   const d: Delegation = { delegator: rep.delegator!, delegate: rep.delegate!, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   d.signature = await signerFor(who.homeSession)(hashDelegation(d, CHAIN, DM));

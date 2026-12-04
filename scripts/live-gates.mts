@@ -53,6 +53,19 @@ if (process.env.LIVE_GATES_RENEW !== '0' && chainId && /^0x[0-9a-fA-F]{40}$/.tes
     const last = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').filter((l) => l && !/^npm warn/.test(l)).slice(-1)[0] ?? '';
     console.log(`  ${r.status === 0 ? '✓' : '✗'} ${handle}: ${last.slice(0, 180)}`);
   }
+  // A pinned playbook the lock does not approve is refused and the agent runs bare (scripts/reconcile-persona-playbook.mts).
+  for (const handle of handles) {
+    const r = spawnSync('npx', ['tsx', 'scripts/reconcile-persona-playbook.mts', '--home', HOME, '--handle', handle], { cwd: ROOT, env: process.env, encoding: 'utf8', timeout: 120_000 });
+    const last = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').filter((l) => l && !/^npm warn/.test(l)).slice(-1)[0] ?? '';
+    console.log(`  ${r.status === 0 ? '✓' : '✗'} playbook ${last.slice(0, 180)}`);
+  }
+  // The steward's organization-class agents have their own leaf (see renew-persona-session.mts --orgs).
+  if (fixture.people.steward) {
+    const r = spawnSync('npx', ['tsx', 'scripts/renew-persona-session.mts', '--home', HOME, '--handle', fixture.people.steward, '--orgs'], { cwd: ROOT, env: { ...process.env, NEXT_PUBLIC_CHAIN_ID: chainId, NEXT_PUBLIC_INTERACTIONS_SERVICE_SA: interactionsSa }, encoding: 'utf8', timeout: 180_000 });
+    const lines = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').filter((l) => /^org /.test(l));
+    console.log(`  ${r.status === 0 ? '✓' : '✗'} ${fixture.people.steward}'s organizations`);
+    for (const l of lines) console.log(`      ${l.slice(0, 200)}`);
+  }
   console.log('');
 }
 

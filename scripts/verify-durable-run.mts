@@ -15,6 +15,7 @@
 import { toHex, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { fixture as fx, HOME, resolveOrgAgent } from './fixture.mts';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const CHAIN = 34348;
 const E = {
@@ -47,7 +48,7 @@ const post = async (body: unknown) =>
   j(await fetch(`${HOME}/a2a/harness/ask`, { method: 'POST', headers: { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token ?? '' }, body: JSON.stringify(body) }));
 
 async function mintMandate(token: string, reply: { requirement: MandateRequirementV1; delegate: Address; delegator: Address }) {
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(reply.requirement, E as never), buildDigestBindingCaveat(E.digestBinding, 'intent', reply.requirement.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(reply.requirement, E);   // plan-bound, as the Home mints (scripts/lib/mandate-caveats.mts)
   const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
   const d: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   d.signature = await sign(token, hashDelegation(d, CHAIN, E.delegationManager));

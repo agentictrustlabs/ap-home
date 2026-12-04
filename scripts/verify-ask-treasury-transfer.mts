@@ -10,6 +10,7 @@
  */
 import { toHex, keccak256, toBytes, createPublicClient, http, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, paymentHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -54,7 +55,7 @@ if ((req.locations ?? []).some((l) => l.toLowerCase() !== E.usdc.toLowerCase()))
 if (String(req.limits?.payee).toLowerCase() !== TO.toLowerCase()) throw new Error(`the payee is not alice2.treasury: ${req.limits?.payee}`);
 if (r.reply.delegator.toLowerCase() !== FROM.toLowerCase()) throw new Error(`the payer is not nathan.treasury: ${r.reply.delegator}`);
 
-const caveats: Caveat[] = [...paymentHandler.toCaveats(req, E as never), buildDigestBindingCaveat(E.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, E);
 const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
 const d: Delegation = { delegator: r.reply.delegator, delegate: r.reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 d.signature = await sign(hashDelegation(d, CHAIN, E.delegationManager));

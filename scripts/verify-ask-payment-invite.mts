@@ -12,6 +12,7 @@
  *            org → invitee access grant the invitee redeems on join.
  */
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import {
   buildDigestBindingCaveat, capabilityHandler, paymentHandler, hashDelegation, ROOT_AUTHORITY,
   type Caveat, type Delegation, type MandateRequirementV1,
@@ -51,7 +52,7 @@ const post = async (body: unknown) =>
 /** What the flyout's "Grant & continue" does — caveats built HERE from the requirement. */
 async function mintMandate(reply: { requirement: MandateRequirementV1; delegate: Address; delegator: Address }) {
   const handler = reply.requirement.type.endsWith('treasury.payment.execute') ? paymentHandler : capabilityHandler;
-  const caveats: Caveat[] = [...handler.toCaveats(reply.requirement, E as never), buildDigestBindingCaveat(E.digestBinding, 'intent', reply.requirement.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(reply.requirement, E);
   const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
   const d: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   d.signature = await sign(hashDelegation(d, CHAIN, E.delegationManager));

@@ -14,6 +14,7 @@ import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORIT
 import type { Address, Hex } from 'viem';
 // Priorities §3.2 G6 — the cross-Home leg (CROSS=1): preflighted; skipped-and-said until B holds its caller token and the parent wire exists.
 import { requireCrossHome } from './cross-home-preflight.mts';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A, skipUnless } from './fixture.mts';
 if (process.env.CROSS === '1') await requireCrossHome('verify-authority-chain', { needsParentWire: true });
 registerDefaultSubsetHandlers();
@@ -48,7 +49,7 @@ let rep = r1.reply as Reply;
 console.log(`ask → ${rep?.kind}${rep?.error ? ` ${rep.error}` : ''}`);
 if (rep?.kind !== 'authority_required' || !rep.requirement || !rep.delegator || !rep.delegate) throw new Error(`expected the parent mandate to be asked: ${JSON.stringify(r1).slice(0, 500)}`);
 const req = rep.requirement;
-const caveats: Caveat[] = [...paymentHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
 const parent: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt: salt(), signature: '0x' };
 parent.signature = await sign(hashDelegation(parent, CHAIN, DM));
 const parentRef = hashDelegation(parent, CHAIN, DM).toLowerCase();
@@ -102,7 +103,7 @@ const req2 = rep2.requirement;
 const forged: Delegation = {
   delegator: rep2.delegator, delegate: rep2.delegate,
   authority: `0x${'7'.repeat(63)}e` as Hex, // a parent nobody presented — and nobody has
-  caveats: [...paymentHandler.toCaveats(req2, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req2.intentDigest as Hex)], salt: salt(), signature: '0x',
+  caveats: gateMandateCaveats(req2, ENFORCERS), salt: salt(), signature: '0x',
 };
 forged.signature = await sign(hashDelegation(forged, CHAIN, DM));
 const r3 = await post('/harness/ask', { session: alice.homeSession, addressee: ALICE, runRef: rep2.runRef, presented: { ...forged, salt: forged.salt.toString() } });

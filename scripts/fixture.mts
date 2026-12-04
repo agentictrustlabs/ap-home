@@ -159,6 +159,15 @@ export function skipUnless<T>(value: T | null | undefined, what: string): T {
   return value;
 }
 
+/** A gate that needs an operator-held SECRET (a registration secret, a key, a token) that CI deliberately does not hold says so
+ *  by name and exits 0 — SKIPPED, never a pass. Only ABSENCE skips: when the secret is present the gate runs and a failure
+ *  stays red (the same rule as ap-federation's `skipIfOperatorFilesAbsent`). */
+export function skipUnlessOperatorSecret(value: string | null | undefined, gate: string, what: string): string {
+  if (value && value.trim()) return value.trim();
+  console.log(`⊘ skipped: ${gate} is operator-only — ${what} is not present on this machine (secrets stay out of CI)`);
+  process.exit(0);
+}
+
 /** The organization's address: the fixture's, or the one the steward's own links give that name. */
 export async function resolveOrgAgent(token: string, org: { name?: string; handle?: string; agent?: string } = fixture.org): Promise<string> {
   if (org.agent) return org.agent.toLowerCase();

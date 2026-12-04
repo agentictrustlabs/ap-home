@@ -12,6 +12,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHORITY, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 const CHAIN = 34348;
@@ -61,7 +62,7 @@ if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && re
   // Spec 393 W2 tail — A REQUEST IS THE REQUESTER'S ACT: the mandate asked is alice's own, never the team's.
   if (rep.delegator.toLowerCase() !== String(alice.agent).toLowerCase()) throw new Error(`the request's mandate should be the requester's (alice), not ${rep.delegator}`);
   console.log(`  the request asks for the REQUESTER's own mandate (${rep.delegator.slice(0, 10)}…)`);
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(rep.requirement, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', rep.requirement.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(rep.requirement, ENFORCERS);
   let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const a = await post('/harness/authorize', { session: alice.homeSession, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

@@ -22,6 +22,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
@@ -69,7 +70,7 @@ console.log(`  ask → ${rep?.kind}${rep?.error ? ` ${rep.error}` : ''}`);
 for (let round = 0; round < 8; round++) {
   if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
     const req = rep.requirement;
-    const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding!, 'intent', req.intentDigest as Hex)];
+    const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
     let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
     const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
     const a = await post('/harness/authorize', { session, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { fixture as fx, HOME } from './fixture.mts';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200), _status: r.status }; } };
 let bad = 0;
 const check = (label: string, ok: boolean, detail: string) => { console.log(`  ${ok ? '✓' : '✗'} ${label} — ${detail}`); if (!ok) bad++; };
@@ -43,7 +44,7 @@ console.log(`── ${fx.people.steward} grants, then withdraws, a way to reach 
   let r = await ask({ message: `ask ${fx.people.steward}.me for a way to reach a treasury of theirs (revocation gate ${Date.now().toString(36)})`, plan: { steps: [{ toolId: 'resolution.invitation.request', args: { owner: `${fx.people.steward}.me`, wants: 'treasury', purpose: 'the revocation gate' } }] } });
   let rep = r.reply;
   if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
-    const caveats: Caveat[] = [...capabilityHandler.toCaveats(rep.requirement, ENF as never), buildDigestBindingCaveat(ENF.digestBinding as Address, 'intent', rep.requirement.intentDigest as Hex)];
+    const caveats: Caveat[] = gateMandateCaveats(rep.requirement as MandateRequirementV1, ENF);   // plan-bound, as the Home mints (scripts/lib/mandate-caveats.mts)
     let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
     const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
     const authorize = async (body: Record<string, unknown>) => j(await fetch(`${HOME}/a2a/harness/authorize`, { method: 'POST', headers: H, body: JSON.stringify({ session: nathan.homeSession, delegator: rep!.delegator, ...body }) }));

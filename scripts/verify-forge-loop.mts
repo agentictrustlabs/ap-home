@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { personaCustodian } from '@agenticprimitives/runtime-member';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, skipUnless } from './fixture.mts';
 
 const F = skipUnless(fx.forge, 'a forge repository the organization holds a connector for (forge: { repo })');
@@ -38,7 +39,7 @@ const post = async (path: string, body: unknown) => j(await fetch(`${HOME}/a2a${
 type Reply = { kind?: string; error?: string; text?: string; runRef?: string; requirement?: MandateRequirementV1; delegator?: Address; delegate?: Address; alsoApprove?: Array<{ digest: Hex }>; result?: unknown; results?: Array<{ toolId: string; result: unknown }> };
 async function approve(runRef: string, rep: Reply): Promise<Reply> {
   if (!rep.requirement || !rep.delegator || !rep.delegate) fail(`nothing to approve on ${runRef}: ${JSON.stringify(rep).slice(0, 200)}`);
-  const caveats: Caveat[] = [...capabilityHandler.toCaveats(rep.requirement!, ENF as never), buildDigestBindingCaveat(ENF.digestBinding as Address, 'intent', rep.requirement!.intentDigest as Hex)];
+  const caveats: Caveat[] = gateMandateCaveats(rep.requirement!, ENF);
   let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
   const mandate: Delegation = { delegator: rep.delegator!, delegate: rep.delegate!, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const a = await post('/harness/authorize', { session: steward.bearer, delegator: rep.delegator, digests: [hashDelegation(mandate, C.chainId, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

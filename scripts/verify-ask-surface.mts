@@ -18,6 +18,7 @@
  * refuses to act under a mandate minted for a different sentence.
  */
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import {
   buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY,
   type Caveat, type Delegation, type MandateRequirementV1,
@@ -61,10 +62,7 @@ const post = async (body: unknown) =>
 /** What the flyout's "Grant & continue" does: build the caveats HERE from the requirement (never accept
  *  them from the server), sign as the delegator's custodian. */
 async function mintMandate(reply: { requirement: MandateRequirementV1; delegate: Address; delegator: Address }) {
-  const caveats: Caveat[] = [
-    ...capabilityHandler.toCaveats(reply.requirement, E as never),
-    buildDigestBindingCaveat(E.digestBinding, 'intent', reply.requirement.intentDigest as Hex),
-  ];
+  const caveats: Caveat[] = gateMandateCaveats(reply.requirement, E);
   const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
   const d: Delegation = { delegator: reply.delegator, delegate: reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   d.signature = await sign(hashDelegation(d, CHAIN, E.delegationManager));

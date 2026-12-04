@@ -10,6 +10,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORITY, registerDefaultSubsetHandlers, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A } from './fixture.mts';
 registerDefaultSubsetHandlers();
 
@@ -38,7 +39,7 @@ let rep = r1.reply as { kind?: string; error?: string; runRef?: string; requirem
 console.log(`ask → ${rep?.kind}${rep?.error ? ` ${rep.error}` : ''}`);
 if (rep?.kind !== 'authority_required' || !rep.requirement || !rep.delegator || !rep.delegate) throw new Error(`expected the mandate to be asked: ${JSON.stringify(r1).slice(0, 500)}`);
 const req = rep.requirement;
-const caveats: Caveat[] = [...paymentHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
 let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
 const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 mandate.signature = await sign(hashDelegation(mandate, CHAIN, DM));

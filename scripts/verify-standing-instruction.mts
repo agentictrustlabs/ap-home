@@ -34,6 +34,8 @@ const nonce = Date.now().toString(36);
 
 // the two treasuries, by name → address (the resolver's own naming service, through the vocabulary's resolver)
 const resolveName = async (name: string): Promise<string> => {
+  // the fixture's unnamed treasuries are raw addresses (scripts/fixture.mts, 2026-12-02 roster): an address names itself
+  if (/^0x[0-9a-fA-F]{40}$/.test(name)) return name.toLowerCase();
   const o = await post('/harness/resolve', { name });
   if (o.ok && typeof o.agent === 'string') return String(o.agent).toLowerCase();
   // fall back to alice's own links, which name her treasuries
