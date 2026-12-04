@@ -302,8 +302,20 @@ async function claimChainSlot(bucket: RetentionBucket, prevSha: string | null, m
   for (let n = 1; n <= 20; n++) {
     const key = n === 1 ? `${base}.json` : `${base}.${n}.json`;
     const body = JSON.stringify({ at: now.toISOString(), manifestKey: mKey, previousSha256: prevSha });
-    const put = await bucket.put(key, body, { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
-    if (put) return { ok: true, claimKey: key };
+    // Look first: on a bucket with the lock rule, a put over an existing key under audit_events/ is refused with error 10069
+    // before the create-only precondition is read (it does NOT answer null; the first faithnet run left a claim and every
+    // later run died here). So an existing slot is read, never put over; a put that races and loses is read the same way.
+    let taken = !!(await bucket.head(key));
+    if (!taken) {
+      try {
+        const put = await bucket.put(key, body, { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
+        if (put) return { ok: true, claimKey: key };
+        taken = true;
+      } catch (e) {
+        if (!/locked by the bucket policy|\(10069\)/.test(String(e instanceof Error ? e.message : e))) throw e;
+        taken = true;
+      }
+    }
     // The slot is taken. Done (its manifest landed) or in flight (fresh) ⇒ defer; stale and never landed ⇒ the next slot.
     let held: { at?: string; manifestKey?: string } | null = null;
     try { const o = await bucket.get(key); held = o ? (JSON.parse(await o.text()) as { at?: string; manifestKey?: string }) : null; } catch { held = null; }

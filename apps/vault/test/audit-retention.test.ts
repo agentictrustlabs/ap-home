@@ -462,6 +462,17 @@ describe.skipIf(!d1Available)('audit retention', () => {
       expect(r2.keys(CLAIM_PREFIX)).toContain(`${CLAIM_PREFIX}next-of-genesis.2.json`);
       expect(count()).toBe(0);
     });
+    it('REGRESSION (faithnet 2026-12-04): on a locked bucket a create-only put over a held slot THROWS 10069 (not null); a held claim is read, and a stale one is skipped', async () => {
+      seed(5, 0, 0);
+      await r2.put(`${CLAIM_PREFIX}next-of-genesis.json`, JSON.stringify({ at: NOW.toISOString(), manifestKey: 'audit_events/manifests/cutoff-2099-01-01T00-00-00.000Z.json', previousSha256: null }));
+      await expect(r2.put(`${CLAIM_PREFIX}next-of-genesis.json`, 'x', { onlyIf: { etagDoesNotMatch: '*' } })).rejects.toThrow(/10069/);   // what production does
+      const held = await run();
+      expect(held.outcome).toBe('deferred');          // fresh claim: defers, does not fail
+      expect(held.error).not.toMatch(/10069/);
+      const later = await run(env(), { now: new Date(NOW.getTime() + CLAIM_STALE_MS + 60_000) });
+      expect(later.outcome).toBe('archived_and_pruned');   // an hour later the dead claim is skipped to slot .2
+      expect(count()).toBe(0);
+    });
     it('a claim whose manifest landed means the slot is taken', async () => {
       seed(5, 0, 0);
       const mk = manifestKeyFor('2026-11-03T11-00-00.000Z'.replace(/-(\d\d)-(\d\d)\./, ':$1:$2.'));
