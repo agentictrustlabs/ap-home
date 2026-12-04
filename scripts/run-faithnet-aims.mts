@@ -55,7 +55,7 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   for (const id of scope.gates) {
     const isTown = name === 'town';
     const isFederation = id === federationGate.id;
-    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive'].includes(id);
+    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive', 'verify-faithnet-native-expiry'].includes(id);
     const script = localDiagnostic ? `scripts/${id}.mts` : isFederation ? 'scripts/gate-door-signature.mts' : isTown ? 'scripts/gate-card-signature.mts' : ledger.gates.find((g: {id: string}) => g.id === id)?.script;
     if (!script || (isTown && id !== 'gate:card-signature')) throw new Error('unknown gate ' + id);
     const cwd = isFederation ? federation : isTown ? join(town, 'apps/town-agent') : root;

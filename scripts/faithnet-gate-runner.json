@@ -25,7 +25,8 @@
         "faithnet-federation-door-signature",
         "verify-faithnet-authority-paths",
         "verify-faithnet-adapter-census",
-        "verify-faithnet-workspace-archive"
+        "verify-faithnet-workspace-archive",
+        "verify-faithnet-native-expiry"
       ]
     },
     {
