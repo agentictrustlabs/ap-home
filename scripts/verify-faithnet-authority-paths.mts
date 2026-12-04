@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPublicClient, http } from 'viem';
-import { home, runtime, chainId } from './lib/faithnet-demo-grant.mts';
+import { home, runtime, chainId, demoHandles, fixtureAccount } from './lib/faithnet-demo-grant.mts';
 const vault = 'https://mcp.faithnet.io/mcp/v2';
 const connector = 'https://home-mcp.faithnet.io';
 const door = 'https://door-faithnet.ap-federation.faithnet.io';
@@ -29,6 +29,10 @@ assert.equal(info.chainId,34348);
 const address = '0x1ee254011bab5e1fcf3cdb015c9d55212f562b0c'; // federation register's governance account
 assert.equal(info.estateIdentity?.agentId, 'eip155:34348:'+address);
 assert.equal(info.estateIdentity?.identifier, 'wimse://faithnet.io/agent/eip155/34348/'+address);
+const workspace = (await get(pilot + '/health')).workspaceIdentity;
+assert.match(workspace?.agentId, /^eip155:34348:0x[a-f0-9]{40}$/);
+assert.equal(workspace.identifier, 'wimse://faithnet.io/agent/' + workspace.agentId.replaceAll(':', '/'));
+assert.notEqual(workspace.agentId, info.estateIdentity.agentId);
 const card = await (await fetch(pilot+'/.well-known/agent-card.json',{redirect:'error'})).json();
 assert.equal(card.name,'ws-pilot.workspace');
 assert.ok(card.supportedInterfaces.some((i: {url:string}) => i.url === pilot+'/a2a'));
@@ -60,15 +64,26 @@ for (const role of publicRoles) {
   assert.ok(code && code !== '0x', role + ' has no deployed account code at checked block');
 }
 const roster = await get(home + '/connect/demo-personas');
-const handles = ['alice', 'bob', 'carol', 'dave', 'david', 'nathan'];
-for (const handle of handles) {
+const privateSubjects = new Set<string>();
+const selfUrl = endpoint + '/me';
+assert.equal((await fetch(selfUrl, { redirect: 'error' })).status, 401);
+for (const handle of demoHandles) {
   const person = roster.personas.find((p: { handle: string }) => p.handle === handle);
   assert.match(person?.sa ?? '', /^0x[a-f0-9]{40}$/i);
+  const owner = await fixtureAccount(handle);
+  const self = await fetch(selfUrl, { headers: { authorization: 'Bearer ' + owner.token }, redirect: 'error' });
+  assert.equal(self.status, 200, handle + ' private workload discovery');
+  assert.match(self.headers.get('cache-control') ?? '', /private, no-store/);
+  const agentId = 'eip155:' + chainId + ':' + person.sa.toLowerCase();
+  assert.deepEqual(await self.json(), { agentId, identifier: 'wimse://' + catalog.trustDomain + '/agent/' + agentId.replaceAll(':', '/') });
+  assert.ok(!catalog.identities.some((entry: { agentId: string }) => entry.agentId === agentId));
+  privateSubjects.add(agentId);
   const status = await get(runtime + '/interactions/' + person.sa.toLowerCase() + '/status');
   assert.ok(status.granted && status.current && status.deliveryGranted);
   assert.equal(status.grantWindowLive, true);
   assert.equal(status.deliveryWindowLive, true);
 }
+assert.equal(privateSubjects.size, demoHandles.length);
 console.log(JSON.stringify({ runtime, trustDomain: catalog.trustDomain, publicWorkloadRoles: publicRoles,
-  resolvedAgainstBlock: Number(block.number), blockHash: block.hash, demoAccounts: handles.length, liveGrantWindows: handles.length * 2 }));
-console.log('✓ verify-faithnet-authority-paths · native vault discovery, OAuth challenge, federation and workspace boundaries, three public workload identifiers and twelve live grant windows');
+  resolvedAgainstBlock: Number(block.number), blockHash: block.hash, demoAccounts: demoHandles.length, liveGrantWindows: demoHandles.length * 2, privateSubjects: privateSubjects.size, workspace, estate: info.estateIdentity }));
+console.log('✓ verify-faithnet-authority-paths · native vault discovery, OAuth challenge, federation and workspace boundaries, three public runtime roles, six private subjects, receiver and workspace identities and twelve live grant windows');

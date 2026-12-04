@@ -51,14 +51,16 @@ const parked = proposal.body.reply as { kind?: string; runRef?: string; delegato
 assert.ok(parked?.kind === 'authority_required' && parked.delegator?.toLowerCase() === person.actor &&
   typeof parked.runRef === 'string' && parked.alsoApprove?.some(a => a.purpose.includes(id)), 'expected an approval for this fixture');
 const runRef = parked.runRef;
+console.log('parked synthetic owner request', runRef);
 const ownerHeaders = await homeHeaders(person);
 let stopped = false;
 async function cancelFixture() {
-  const res = await post(home + '/a2a/harness/cancel', { session: person.token, addressee: person.actor, runRef, note: 'AIMS demo completed' }, ownerHeaders);
+  const res = await post(runtime + '/harness/cancel', { session: person.token, addressee: person.actor, runRef, note: 'AIMS demo completed' }, ownerHeaders);
   const result = await res.json();
-  assert.ok(res.ok && result.ok && result.state === 'canceled' && result.stoppedAfter === 0 && result.happened?.length === 0,
-    'expected the owner to cancel the fixture with zero completed steps, status ' + res.status);
+  assert.ok(res.ok && result.ok && result.state === 'canceled' && Array.isArray(result.happened) && result.stoppedAfter === result.happened.length,
+    'expected owner cancellation with a checkpoint summary, status ' + res.status + ', result ' + (result.state ?? result.error ?? 'unknown'));
   stopped = true;
+  return result.stoppedAfter as number;
 }
 try {
   // Generation 4 lets the delegator revoke its own struct without publishing the usable grant signature.
@@ -95,15 +97,23 @@ try {
   const resumed = await ask({ runRef, supplied: [{ stepRef: 's0', data: { keep: 'yes' } }] });
   assert.ok(!resumed.ok && resumed.status === 401 && /app delegation did not verify/i.test(resumed.error),
     'expected a revoked caller to be refused before resume, status ' + resumed.status);
-  await cancelFixture();
   assert.ok(Date.now() / 1000 < expires, 'grant expired during the exercise');
   assert.equal((await client.getBlock({ blockNumber: receipt.blockNumber })).hash, receipt.blockHash);
+  const checkpointSteps = await cancelFixture();
+  const listed = await post(runtime + '/harness/ask', { session: person.token, addressee: person.actor,
+    message: 'List my read grants for my audit fixture ' + id,
+    plan: { steps: [{ id: 's0', toolId: 'library.grants.list', args: { id, delegate: childAddress } }] } }, ownerHeaders);
+  const reply = (await listed.json()).reply;
+  const ledger = reply?.results?.find((step: { toolId: string }) => step.toolId === 'library.grants.list')?.result ?? reply?.result;
+  assert.ok(listed.ok && ledger?.owner?.toLowerCase() === person.actor && Array.isArray(ledger.grants) && ledger.grants.length === 0,
+    'expected the private ledger to contain no grant for the synthetic document and delegate');
   console.log(JSON.stringify({ chainId, resource: runtime + path, manager, grant: digest, fixture: person.handle, beforeBlock: Number(before.number),
     transaction: hash, revokedAtBlock: Number(receipt.blockNumber), blockHash: receipt.blockHash, firstRead: initial.status, firstReadAfterReceipt: after.status,
     childGrant: childDigest, childSeparatelyRevoked: false, derivedChainBefore: 'valid', derivedChainAfter: 'revoked',
-    parkedRun: runRef, resumeStatus: resumed.status, ownerCanceled: stopped, completedSteps: 0,
+    parkedRun: runRef, resumeStatus: resumed.status, ownerCanceled: stopped, checkpointSteps, documentGrantsIssued: 0,
     refusalObservedMsAfterReceiptCheck: refusedAt - observed, unexpired: true, value: 0, gasPrice: 0 }));
-} finally {
-  if (!stopped) await cancelFixture();
+} catch (error) {
+  if (!stopped) await cancelFixture().catch(cleanup => console.error(String(cleanup)));
+  throw error;
 }
 console.log('✓ verify-faithnet-native-revocation · the next protected Estate read refused the same unexpired, revoked demo grant');

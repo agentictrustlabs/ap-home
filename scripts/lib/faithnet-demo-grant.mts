@@ -16,7 +16,8 @@ export function post(url: string, body: unknown, headers: Record<string, string>
   return fetch(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
 }
-export async function fixtureAccount(handle: 'alice' | 'dave' | 'david') {
+export const demoHandles = ['alice', 'bob', 'carol', 'dave', 'david', 'nathan'] as const;
+export async function fixtureAccount(handle: typeof demoHandles[number]) {
   const roster = await fetch(home + '/connect/demo-personas', { redirect: 'error' });
   assert.equal(roster.status, 200);
   const entry = (await roster.json()).personas.find((p: {handle: string}) => p.handle === handle);

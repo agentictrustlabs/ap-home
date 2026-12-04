@@ -1,8 +1,10 @@
 // M7. Exercise both Estate resource paths. OAuth uses the ordinary PKCE callback and only the test client's tokens.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { askGrant, fixtureAccount, home, post } from './lib/faithnet-demo-grant.mts';
+import { askGrant, fixtureAccount, home, homeHeaders, post, runtime } from './lib/faithnet-demo-grant.mts';
 import { FAITHNET_FIXTURE } from './fixture.mts';
+
+import { probeMcpServer } from '../apps/agent-runtime/src/connectors/mcp-connector.ts';
 
 const mcp = 'https://home-mcp.faithnet.io';
 const resource = mcp + '/mcp';
@@ -99,6 +101,53 @@ async function connect(person: typeof dave) {
     client_id: clientId, redirect_uri: redirect, code_verifier: verifier, resource });
   return tokenPair(exchange);
 }
+// A disposable attachment isolates the runtime consent deadline from the provider access token's lifetime.
+async function verifyConnectorConsent(person: typeof dave, token: string) {
+  const headers = await homeHeaders(person);
+  const submit = (route: string, fields: object) => post(runtime + route, { session: person.token, ...fields }, headers);
+  const connector = (fields: object) => submit('/harness/connectors/mcp', fields);
+  const input = { name: 'AIMS demo consent', url: resource + '?aims-consent=' + randomUUID(), reads: ['my_runs'], token };
+  const { id } = await probeMcpServer(input);
+  const prior = await connector({ op: 'list' });
+  const entries = (await prior.json()).connectors;
+  assert.ok(prior.ok && Array.isArray(entries) && !entries.some((c: {id: string}) => c.id === id), 'fixture connector ID must be unused');
+  const toolId = 'mcp.' + id + '.my_runs';
+  async function attach(deadline: number) {
+    const r = await connector({ op: 'attach', ...input, tokenExpiresAt: deadline });
+    const result = await r.json();
+    assert.ok(r.ok && result.connector?.id === id && result.connector.tools.some((t: { capability: string; kind: string }) =>
+      t.capability === toolId && t.kind === 'read'), 'fixture attachment returned ' + r.status + (result.error === 'record_scope_denied' ? ' record_scope_denied' : ''));
+  }
+  async function read() {
+    const r = await submit('/harness/ask', { addressee: person.actor, message: 'Read my most recent run through my AIMS demo connector',
+      plan: { steps: [{ id: 's0', toolId, args: { limit: 1 } }] } });
+    const reply = (await r.json()).reply;
+    assert.ok(r.ok && reply, 'fixture Ask status ' + r.status);
+    return reply.results?.find((s: {toolId: string}) => s.toolId === toolId)?.result ?? reply.result;
+  }
+  const deadline = Math.floor(Date.now() / 1000) + 60;
+  try {
+    await attach(deadline);
+    const initial = await read();
+    assert.ok(initial?.called === true && initial.connectorId === id && initial.tool === 'my_runs', 'expected a connector read before expiry');
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, (deadline + 1) * 1000 - Date.now())));
+    const expired = await read();
+    assert.match(expired?.refused ?? '', /needs a current credential/);
+    await subjectRead(person, token);
+    await attach(Math.floor(Date.now() / 1000) + 120);
+    const renewed = await read();
+    assert.ok(renewed?.called === true && renewed.connectorId === id, 'expected a connector read after renewed consent');
+  } finally {
+    const removed = await connector({ op: 'remove', id });
+    assert.ok(removed.ok || removed.status === 404, 'fixture cleanup returned ' + removed.status);
+    const remaining = await connector({ op: 'list' });
+    const list = (await remaining.json()).connectors;
+    assert.ok(remaining.ok && Array.isArray(list) && !list.some((c: {id: string}) => c.id === id), 'fixture connector remains listed');
+  }
+  console.log(JSON.stringify({ outboundConnector: 'Faithnet demo', tool: 'my_runs', beforeExpiry: 'called', afterExpiry: 'credential required',
+    sameProviderCredentialAfterConsentExpired: 'accepted at provider', afterRenewal: 'called', fixtureRemoved: true }));
+}
+
 async function revoke(token: string) {
   const result = await form('/oauth/revoke', { client_id: clientId, token });
   assert.ok(result.ok, 'test-token revocation ' + result.status);
@@ -135,6 +184,7 @@ try {
   const next = await tokenPair(await renew(first.refresh));
   assert.ok(next.access !== first.access && next.refresh !== first.refresh);
   await subjectRead(dave, next.access);
+  if (process.argv.includes('--check-connector-consent')) await verifyConnectorConsent(dave, next.access);
   assert.equal((await rpc('resources/list', {}, first.access)).status, 401);
   await assertSpent(first.refresh);
   await revoke(next.access);
