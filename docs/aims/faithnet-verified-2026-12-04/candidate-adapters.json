@@ -1,0 +1,1653 @@
+{
+  "checkedAt": "2026-12-04T20:00:50.046Z",
+  "homeRevision": "db6cf56e24696e7e9eabc28152a621478dcd9b52",
+  "corpusRevision": "0628006d69a8b655e73a03eab8a9e1d4d7ae5ed2",
+  "definitions": 6,
+  "sourceVersions": 124,
+  "counts": {
+    "adds-adapter": 60,
+    "unchanged": 64
+  },
+  "assignmentFixtureHarness": "0.0.0-alpha.35",
+  "expectedPins": [
+    {
+      "name": "agentic-trust/coordinator",
+      "releasedDigest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+      "expectedAdapterOnlyDigest": "0xd250ece68478240aba7630782c49a81182250a0325c550ed1df06e84f93e3212",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 30
+      }
+    },
+    {
+      "name": "agentic-trust/household-steward",
+      "releasedDigest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+      "expectedAdapterOnlyDigest": "0x8875758a57e77e6e82f039efa07ae813f17ec7138ecc7275e6220f258fb66d15",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 10
+      }
+    },
+    {
+      "name": "agentic-trust/org-steward",
+      "releasedDigest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+      "expectedAdapterOnlyDigest": "0xead5247858f8a21d6019497d340108f27bbb9eaaba478648cad4e2db0e3197d9",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 49
+      }
+    },
+    {
+      "name": "agentic-trust/person-steward",
+      "releasedDigest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+      "expectedAdapterOnlyDigest": "0x7200ccec7aa1354241d4933d741d83a225e4a819e57d39c6860918845e106f14",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 91
+      }
+    },
+    {
+      "name": "agentic-trust/treasury-steward",
+      "releasedDigest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+      "expectedAdapterOnlyDigest": "0x8420bce2b8f2e9abae9583a03ea9da61e46d0434f0136394126f7ea61a1ab95e",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 5
+      }
+    },
+    {
+      "name": "wanderwell/wanderwell-household",
+      "releasedDigest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+      "expectedAdapterOnlyDigest": "0x3166e79c04b83dd4219f9b0932b24208fcbef60b9524037cae793d59bfc87e0f",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 19
+      }
+    }
+  ],
+  "rows": [
+    {
+      "id": "skill:agentic-trust/person-message-send",
+      "releasedVersion": 5,
+      "releasedDigest": "0xe08dfb9b507dc9b0688fecd2e82e610e8efd5326a9a04509acfe222823fabfa1",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x2252fd868888b500c88f89072e7428b2aa4b9bad3be493905774231470285749",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-membership-read",
+      "releasedVersion": 3,
+      "releasedDigest": "0xd6d2632e2f8710dc4f31f7076e36fc76dfd1c307853d48f7b03e76eb43289f31",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xd6d2632e2f8710dc4f31f7076e36fc76dfd1c307853d48f7b03e76eb43289f31",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/coordinator",
+      "releasedVersion": 8,
+      "releasedDigest": "0xddc2ea78fccc32d5594c1ad245cf129b41012c5b675be5b0869ce7f367f06409",
+      "definitions": [
+        "agentic-trust/coordinator"
+      ],
+      "candidateDigest": "0xddc2ea78fccc32d5594c1ad245cf129b41012c5b675be5b0869ce7f367f06409",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/org-work-read",
+      "releasedVersion": 8,
+      "releasedDigest": "0x9f7bd38245d4d6739d5192379a73c7c996060a1d024cf687f603ee3dde2cafe0",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x9f7bd38245d4d6739d5192379a73c7c996060a1d024cf687f603ee3dde2cafe0",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/org-endeavor-read",
+      "releasedVersion": 7,
+      "releasedDigest": "0x52ec7431f31c46a9c1c1adeb9c6d4d877f786c80774fc8d50c077980a98c2442",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x52ec7431f31c46a9c1c1adeb9c6d4d877f786c80774fc8d50c077980a98c2442",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/org-endeavor-request",
+      "releasedVersion": 8,
+      "releasedDigest": "0xeca28d33272014187fd6b35c7e48cfab6b06cf221deda047f1b47705254988e4",
+      "definitions": [
+        "agentic-trust/coordinator"
+      ],
+      "candidateDigest": "0x45f486dd32f1efaa6f75a328b34c11b070af8da08e7e539334e204f128345532",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-contribution-propose",
+      "releasedVersion": 9,
+      "releasedDigest": "0x6c9d881de28106b05230d0c1aa63a6ec3dd412e9e3175099e66b104d5015a469",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x3d04f555305eac86948aff8082d60898b0ad39ff036726de0447510a109d67a6",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-contribution-allocate",
+      "releasedVersion": 7,
+      "releasedDigest": "0xa555279d17af7d5b98ec240816473e33b29e96d28df88cf7fc28416cff07da7d",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0xa27e2adf5fcd714ebb70f9d35361dce3287da3294f7355e2e7d880e9a923863e",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-endeavor-satisfy",
+      "releasedVersion": 7,
+      "releasedDigest": "0xaaa47c05a134980a55024150c4a6953e23c79f9846d2e4a7732f859895170b77",
+      "definitions": [
+        "agentic-trust/coordinator"
+      ],
+      "candidateDigest": "0x1f90e1c59c76441d8d7878d04bfd25880246a0082a288388bff58bf5c309793c",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-endeavor-milestone",
+      "releasedVersion": 2,
+      "releasedDigest": "0x3692ae582fd1e33ce84e9911cdcfe06d6e0e3d05a6157de46c335ef437708d94",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0xa704bade00a61ecc212c968ec46d07517489d937b0af314e29cd475dc55e6038",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-endeavor-decision-request",
+      "releasedVersion": 2,
+      "releasedDigest": "0xec04cd2f91283bdce49317d5a1d7566a6b624485499ed48597a6c261b7d1b54e",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x2d4f1bb7f3a6d5639e84e8b409c49574264af2b2ce47f00cb8f9cf1d1aef86b9",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-endeavor-decide",
+      "releasedVersion": 2,
+      "releasedDigest": "0x19fa414eb198b3ad232c5875f79548053ad47f1aebb6d439d6b1962013bfdb47",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x141e2527083e200910bc3f3e9466290b86e8cdcb8838c173b2f9356b9490aaac",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-standing-instruction",
+      "releasedVersion": 4,
+      "releasedDigest": "0xa7412e65c628fc8101a6331129a8d64e15d1b410679423937f61f9e60e37bfca",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x5f566f11cb772703ac8d5e1fd4ce10d4a1d56838d5628716750ea4ca3807c4cc",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-commitment-withdraw",
+      "releasedVersion": 3,
+      "releasedDigest": "0x3759328f436bf6361aebf7ff983585f341ee564edf0c98ce3dca27b24c812822",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0xfec2d5faa7262eb5cf036a84baf11a2b3b8ea2db3588a609502f95ac03432352",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-commitment-reallocate",
+      "releasedVersion": 3,
+      "releasedDigest": "0x38fd7f1a07fbf40860f7a7da912b65d97aee2ddda67f159c59008a28178a6365",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x6b38e6c510652b342992d1f5498332d259083c7aa80a93305e197a679ddcd90c",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-step-satisfy",
+      "releasedVersion": 2,
+      "releasedDigest": "0xa1092989439296cf9029099ef129a90d74dc572e953fb23728ab5c440544979d",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0xfa4d90d3f621a131a2cdb970dc76cb78d37849dc4b1dc0f71328c4e42391162f",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/member-topic-post",
+      "releasedVersion": 1,
+      "releasedDigest": "0x0f54a8c8631f81146b31b55a84aae4a1a356cf6d79c8c3997b1a1e64f5cf8f96",
+      "definitions": [
+        "agentic-trust/coordinator"
+      ],
+      "candidateDigest": "0x9c2ed16ca9b2d24115a69e89854dfa0c8662234e58add6351317c677f84777d4",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/github-repo-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0x9b79dbfc488bfc2ae9279a5feaebfa3e1344500719472062ffdf21c16a134de7",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x9b79dbfc488bfc2ae9279a5feaebfa3e1344500719472062ffdf21c16a134de7",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/build-run",
+      "releasedVersion": 3,
+      "releasedDigest": "0x2453126e375e4d376dcbbe63a40b2ed30a8d0b609441e72a3d972b8cb3ecf655",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x9177cecaa0cdfc33013e21ab895da7d0ad56c07c35f3f47171f0ff8e0e83f5c6",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/build-run-list",
+      "releasedVersion": 2,
+      "releasedDigest": "0x1db8b01989069f7bca3be4eebd242dc2efed64d71f800a92ff6c6c2733b26a57",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x1db8b01989069f7bca3be4eebd242dc2efed64d71f800a92ff6c6c2733b26a57",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/github-repos-list",
+      "releasedVersion": 1,
+      "releasedDigest": "0x1af1743bb9c32870f8254b599d72e73ecc8242721846e4f4be8e8802003d89ea",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x1af1743bb9c32870f8254b599d72e73ecc8242721846e4f4be8e8802003d89ea",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/mcp-connectors-list",
+      "releasedVersion": 1,
+      "releasedDigest": "0x688021dc4a8d8c6f3b5dcd5fb481985fd04f5548d6e72164659d3d5a7a53bee5",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x688021dc4a8d8c6f3b5dcd5fb481985fd04f5548d6e72164659d3d5a7a53bee5",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/library-files-list",
+      "releasedVersion": 2,
+      "releasedDigest": "0x44fb24225c7c115e49f840179a1141da98941966a0e086c40f23acad6ea284f8",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x44fb24225c7c115e49f840179a1141da98941966a0e086c40f23acad6ea284f8",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/library-file-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0xb6f5e8c43e86a8c134d1b5744b884f160cb15689b2b145fb47c6ae25911cb7fe",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xb6f5e8c43e86a8c134d1b5744b884f160cb15689b2b145fb47c6ae25911cb7fe",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/build-review",
+      "releasedVersion": 1,
+      "releasedDigest": "0x92ddd77ece07257da14a8acaac6ab17af68caa53206ae21da9974cfcdb9afa4f",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x92ddd77ece07257da14a8acaac6ab17af68caa53206ae21da9974cfcdb9afa4f",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/build-promote",
+      "releasedVersion": 1,
+      "releasedDigest": "0xed5cb260b0a707da974917bbbf1763848afa97169931e81bf5351a6e011a5657",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x6567f1a86e233774f245e70a7209444b933c767cb1367dc6a29cbacf5bee091a",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/library-public-list",
+      "releasedVersion": 2,
+      "releasedDigest": "0xf53a5686315b80acecf162265d37d8c860af5d31c74528d8e4770efe4ecb3e96",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xf53a5686315b80acecf162265d37d8c860af5d31c74528d8e4770efe4ecb3e96",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/library-public-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0xbd676204ed3c2c5831b146e4494fc8fb541c510d758f35ecb8d9eec3d16154f3",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xbd676204ed3c2c5831b146e4494fc8fb541c510d758f35ecb8d9eec3d16154f3",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/library-file-save",
+      "releasedVersion": 1,
+      "releasedDigest": "0x6bf760c57e8843bd027a8a6dbfbf27bd2113887e4942a70e59c2a74d7b48f789",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x8313c36ac0ef70403fc9b1ab0645be0099f7da39f8e95631634c99a16d844261",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/library-file-visibility",
+      "releasedVersion": 1,
+      "releasedDigest": "0xcbdc298bb6e10f7712cbf0a11973b9df5afa3b3226daf34617f4bdb98e33043f",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x524793c60fc99b2fa262c6f8f2fcfc6166a55ac0021ef2ef0737308bc9cdc3db",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/library-file-publish",
+      "releasedVersion": 1,
+      "releasedDigest": "0x693d1b587246254c0f4aacbc085ffc1cae948b4d98bf1bcd7c29fbc1bb38b54c",
+      "definitions": [
+        "agentic-trust/coordinator",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x88b3b21bb5a9382c894afa0abac7aeb56d580e0e054a22bbaee1f5ceaf7437f3",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-treasury-charter",
+      "releasedVersion": 4,
+      "releasedDigest": "0x5675a17789be482b0bc0b984b6bbef0a2cd257ff0e91b3aae71a05bb30076905",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x576b75335a33da368155fe1e34b631980dd736a623473c7678dbce072ee0064e",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-records-read",
+      "releasedVersion": 3,
+      "releasedDigest": "0x4a382d31db6bb2181bba65c1d82512ee7b4628ff744f537ce99a7e393e2dfb91",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "agentic-trust/treasury-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x4a382d31db6bb2181bba65c1d82512ee7b4628ff744f537ce99a7e393e2dfb91",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-treasury-fund",
+      "releasedVersion": 4,
+      "releasedDigest": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "agentic-trust/treasury-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-membership-invite",
+      "releasedVersion": 7,
+      "releasedDigest": "0xd374bf750b36c3b60806f4e73d658663fa7ba9b324f703506aff5b4bf5296787",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x540ccd005180829906d52dde54002ed14a81d2c7779e3481eb656885d3b920b7",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-primary-payee",
+      "releasedVersion": 3,
+      "releasedDigest": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "agentic-trust/treasury-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-access-revoke",
+      "releasedVersion": 4,
+      "releasedDigest": "0xd4fb77f37ea2b199d01b7a49100ac585fd280785f8beb10effb4ebe5625dc9cc",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x5cf03a26fd7cdb54c56749c02ca083bbaa70285fc03107e9636ecb606a18e0f7",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/treasury-payment-execute",
+      "releasedVersion": 3,
+      "releasedDigest": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "agentic-trust/treasury-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/household-steward",
+      "releasedVersion": 1,
+      "releasedDigest": "0xbc10a8c969fffe7a69344e293c17e21ccff8763002003db075add88a2683ff58",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xbc10a8c969fffe7a69344e293c17e21ccff8763002003db075add88a2683ff58",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/treasury-balance-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0x6da6c0cbd4776d7d4e3e2e840a89f1307a7c4494a7e4f530fd49c342afa5c260",
+      "definitions": [
+        "agentic-trust/household-steward",
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward",
+        "agentic-trust/treasury-steward",
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x6da6c0cbd4776d7d4e3e2e840a89f1307a7c4494a7e4f530fd49c342afa5c260",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/org-steward",
+      "releasedVersion": 2,
+      "releasedDigest": "0x6adfc426c5f16c308ce68774152351e9be1362fb9392afa0e004dccad048d228",
+      "definitions": [
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x6adfc426c5f16c308ce68774152351e9be1362fb9392afa0e004dccad048d228",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-service-charter",
+      "releasedVersion": 2,
+      "releasedDigest": "0x480d6c770299d554fccb3e08a0599c25223ffb1da57cd365faa00f59642c205e",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xd48e2a7ec812aa39d18045d6c34c372b6b5a2c68cb18b1fa41b84120bdc54359",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-discovery-find",
+      "releasedVersion": 8,
+      "releasedDigest": "0xc8d3e299a5fdb00abc79a12500768209423843f86169c0c8f65b5cd3c90e7b21",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xc8d3e299a5fdb00abc79a12500768209423843f86169c0c8f65b5cd3c90e7b21",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-engagement-invoke",
+      "releasedVersion": 7,
+      "releasedDigest": "0x242531df921d97426163e6f14293d5c62d5d8eaa33c6b1fd7937223e8e8bea91",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x242531df921d97426163e6f14293d5c62d5d8eaa33c6b1fd7937223e8e8bea91",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-discovery-inspect",
+      "releasedVersion": 3,
+      "releasedDigest": "0xd2fd3a6df2385f837ef8dd5cc064500be76002e1ebc49c27d04400bbf1aee4e6",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xd2fd3a6df2385f837ef8dd5cc064500be76002e1ebc49c27d04400bbf1aee4e6",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-invitations-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0x930073f5fbbe78d652f90688c3e5979fed0c3c8f6c12c98994334f64026da34f",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x930073f5fbbe78d652f90688c3e5979fed0c3c8f6c12c98994334f64026da34f",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/team-charter",
+      "releasedVersion": 3,
+      "releasedDigest": "0x5512c4e51ded410ba6f212f164462e291e6f2f9559d29e0dc2525bf2ca0153b2",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xd03f8aceae1aab7ac8289209c1e749bf98336eb64e3d5f477a8435196fa73c94",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/access-grants-audit",
+      "releasedVersion": 2,
+      "releasedDigest": "0x8b8353e25a7f11b70f53f2fa1d1ac01afbb3227c344faed030b746a3538ef699",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x8b8353e25a7f11b70f53f2fa1d1ac01afbb3227c344faed030b746a3538ef699",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/github-pr-open",
+      "releasedVersion": 1,
+      "releasedDigest": "0xb3c5bdc49ba0aa5a7708c55fa2e3e226d9896a4ebc98d7551531a23457e7a83d",
+      "definitions": [
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x018d87d11159e9491a55279e66fcc1e78afd6a0d6812c12e3b12144b15946ae2",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/github-pr-comment",
+      "releasedVersion": 1,
+      "releasedDigest": "0xa1a363644f60fbb8b97b82853ba48c775ed3169fa82feb91f5d797be4f8b5aa7",
+      "definitions": [
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0xd37191f936e777b1150d37ab798fa4e2882d6040af746d6479c13fbceb242cc6",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/github-pr-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0xbb427259a8bd2fb69ba046b1407b1118574a0a6aa3d2da911d03d1cc2e24a035",
+      "definitions": [
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0xbb427259a8bd2fb69ba046b1407b1118574a0a6aa3d2da911d03d1cc2e24a035",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/github-pr-merge",
+      "releasedVersion": 1,
+      "releasedDigest": "0x1830250d6155043ba417d9d8e226e03d55b5934cd0bc670a0b1c5c91d45bf3af",
+      "definitions": [
+        "agentic-trust/org-steward"
+      ],
+      "candidateDigest": "0x171be51b222010ebb49734f87f7117facdbf2576fae3fda0c1c2347f26eed879",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/org-invitations-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0xc0b22385605795c7b5df23b37389285aff6b8bfddb93530509043a918b855fb3",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xc0b22385605795c7b5df23b37389285aff6b8bfddb93530509043a918b855fb3",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/agent-holdings-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0x2b11f5c07a7356f761aa792c295d68cedee33db7ec196f34eabf12ef08c02882",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x2b11f5c07a7356f761aa792c295d68cedee33db7ec196f34eabf12ef08c02882",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/org-member-role-set",
+      "releasedVersion": 1,
+      "releasedDigest": "0xbfae6362c8145c1301539b9725b8246c59b41725bd98d9732bef336b0a8e7961",
+      "definitions": [
+        "agentic-trust/org-steward",
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x7741c767d63f250dd639b8e4804a90290ad4ccf9b562a220abaae67ecdef0ad6",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-resolution-request",
+      "releasedVersion": 4,
+      "releasedDigest": "0xd45de65d02d3bf1ec936086aff8e6c3fee86bf35b88cc9a53b83cf2a4bb7651b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xfcfcdb9d15f0b357eedaba195ad79009ff64ef9d6fd4f13bf1bb39daab6a047a",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-org-charter",
+      "releasedVersion": 4,
+      "releasedDigest": "0xde0020d9f0b841eed1c78dfb161a316c3836cf720189d3092c739cdcc7c32e81",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x1edb765d0955845e3c974b2891ae838ff695db9fa7522bdb9f037c8fa40299fd",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-profile-edit",
+      "releasedVersion": 4,
+      "releasedDigest": "0x1251f4fbce686e5312003d74e71823ca3659cb370cdb7e08c06cebbdd47e3b32",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x86b24c3fdc53c5b65b34d2cbbbfcd03cf453027f8615e4f77db793460591517f",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-household",
+      "releasedVersion": 4,
+      "releasedDigest": "0xaba7e523ae45431c0a4f1a9ce3fd526491b7d5074c82c5566390b8ad9dc73d64",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x4078dc715ada9e3eccd5fa6ab515e613e125d615c416b0b9279c322e79b14e66",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-steward",
+      "releasedVersion": 3,
+      "releasedDigest": "0x3f8f49f60276cafca97a0081b0dde87a4b331e225273362e8dc8adc129239254",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x3f8f49f60276cafca97a0081b0dde87a4b331e225273362e8dc8adc129239254",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-household-charter",
+      "releasedVersion": 2,
+      "releasedDigest": "0x1fa94e447c1ab6ac0deda69709c92b0a94448f4b279f3bed19818f9d5659728c",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xfbfec05e15462d5a1d64345062c27961bb199d3fc571d5a648f650f2a916913f",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:card-room/canasta-consult",
+      "releasedVersion": 2,
+      "releasedDigest": "0x6a91dfe743359fc549b7b6305c73d5db71c85164c3c77ae86d0c1d2dcd9a2977",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x6a91dfe743359fc549b7b6305c73d5db71c85164c3c77ae86d0c1d2dcd9a2977",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-inbox-read",
+      "releasedVersion": 3,
+      "releasedDigest": "0x7f87f5050e813d124910a6d61451d58aea6e370f498e1a4e3bc31941251d1f7f",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x7f87f5050e813d124910a6d61451d58aea6e370f498e1a4e3bc31941251d1f7f",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-contact-invite",
+      "releasedVersion": 7,
+      "releasedDigest": "0x0aac9b4f3160ad42814673a1fe2cfedcb4cf9621dee43fd43dca4ececc381d07",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x4b9c8a266dd1240a3368dae873ead6a1157278da06fcbd3d2544412c1106b1e2",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-contact-read",
+      "releasedVersion": 7,
+      "releasedDigest": "0xcd8f234f67eb340f61a0f4e4157eacb602c7590dcd92c329c8c060a79e1231e5",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xcd8f234f67eb340f61a0f4e4157eacb602c7590dcd92c329c8c060a79e1231e5",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-contact-remove",
+      "releasedVersion": 7,
+      "releasedDigest": "0x2480b1e70df6768f5647a1ae2151ea123dfa3be8050ae917e452460af35e2aeb",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x043341c4ffd5a2dc063aa0653839b9019be5664ea3387e2357207945567b1fed",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-work-search",
+      "releasedVersion": 4,
+      "releasedDigest": "0x3a6373fc7d9ab487170f84fcf163572c8532c5df8acf940217f05eb5a4b49558",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x3a6373fc7d9ab487170f84fcf163572c8532c5df8acf940217f05eb5a4b49558",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/calendar-events-list",
+      "releasedVersion": 3,
+      "releasedDigest": "0xba9dd6f58d39969e942aa6445e6735b72af9bd2f822dacd92d117b3bf24adf5d",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xba9dd6f58d39969e942aa6445e6735b72af9bd2f822dacd92d117b3bf24adf5d",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/calendar-status",
+      "releasedVersion": 2,
+      "releasedDigest": "0xa6bf1b291a457796206adee1c3cd5146188da3d014f2211419452f2420f6521d",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xa6bf1b291a457796206adee1c3cd5146188da3d014f2211419452f2420f6521d",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/calendar-event-create",
+      "releasedVersion": 3,
+      "releasedDigest": "0x86168bfc6f5c4ab24289f339e5b0db9da09cdfb6962f7daa4a9591b018e90687",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x55127f7a1d9bbbe8b0b3e0478d693b527bd78c402f385794c0f5ca6136d15361",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-memory-remember",
+      "releasedVersion": 2,
+      "releasedDigest": "0x5c2b521ecca7c467e6da23f4a59eb42d8712efb670e2f7a580a6ed7e9e4d4c4f",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xccbe25b47e8645360adbf952c7e3e9e46a15f8f8a09a14b6eda008da1b63b2bc",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-memory-list",
+      "releasedVersion": 2,
+      "releasedDigest": "0x7421d1f32104b266af272036fb22db75030029f72ab6f1b60ac975fede51bcce",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x7421d1f32104b266af272036fb22db75030029f72ab6f1b60ac975fede51bcce",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-memory-forget",
+      "releasedVersion": 1,
+      "releasedDigest": "0x9b45daf27669b9a6dff8d00e45147d7aa5d1967978160fa34bd33855602f5a0b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x41732c84ae6abf26eaddd09157b51cf0efa1c2ec602072ea2923038ea7763f1e",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/gmail-threads-search",
+      "releasedVersion": 2,
+      "releasedDigest": "0x8ff10df8cbc1eff11d466f4655daec5d499f8441659fce9ccb3f5d6f25fb4ddb",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x8ff10df8cbc1eff11d466f4655daec5d499f8441659fce9ccb3f5d6f25fb4ddb",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/gmail-thread-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0x649fcfdc2eddd00ee6fa7c70657270ebdcb573adabf1bd8b4c327316c5a6cf61",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x649fcfdc2eddd00ee6fa7c70657270ebdcb573adabf1bd8b4c327316c5a6cf61",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/gmail-draft-create",
+      "releasedVersion": 2,
+      "releasedDigest": "0xee1e17a4903ebd7f9a97b039d67c05a01f17b050fedeec14c6a7277d90bd4e06",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xf64b9144cd2017c1dfc39def9b5522892188a498b595f94bd462c923b640142b",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/drive-files-search",
+      "releasedVersion": 2,
+      "releasedDigest": "0xd192b9c8c582890e88312a06e5d7fb951b131eb314309e5fdca373ab0a25cbb0",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xd192b9c8c582890e88312a06e5d7fb951b131eb314309e5fdca373ab0a25cbb0",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/drive-file-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0x8cf6ac19e682e835096da694115e70644361d15b477ea66426fa5df67d49bbec",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x8cf6ac19e682e835096da694115e70644361d15b477ea66426fa5df67d49bbec",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-routine-declare",
+      "releasedVersion": 6,
+      "releasedDigest": "0xebca05ed8f2aa8c48d81d5cbfd520b4b9eaf3528ed894b492e5db19c18fe6cfd",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x4803bfeeaa2b5cc9ddf1ba44a3d3c0b845bc07c4868c39f7657dc5902d7e4a60",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-routine-list",
+      "releasedVersion": 2,
+      "releasedDigest": "0xabf14a94e0336a263b1ff76f78d38c3b0ddfce33e1e5fb12fee2a075e9f3df4b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xabf14a94e0336a263b1ff76f78d38c3b0ddfce33e1e5fb12fee2a075e9f3df4b",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-routine-remove",
+      "releasedVersion": 1,
+      "releasedDigest": "0xc4addac7c3e13df65de18956b014a947e24b9128919dc0476b69d06abe94e77b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xf1c004b15f8693b2eb09cc8b8c9ea1423295c663f1206215303482b69e27ae9d",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/gmail-message-send",
+      "releasedVersion": 1,
+      "releasedDigest": "0xb3f48889d0abcd64a5faf5a5309bc05e638b3c3043db1aedd8b9a2a876f7e7db",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x3d7c67350b9148ae9e80e5e9e34de2e27c46f0e877756a154cd31373c0bec42a",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/web-page-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0x2caec50ade649e71a25cf9f8ad08f6f3319aed87451634f08515af45c1528768",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x2caec50ade649e71a25cf9f8ad08f6f3319aed87451634f08515af45c1528768",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/web-search",
+      "releasedVersion": 4,
+      "releasedDigest": "0x2964ed55c10a9592cfd4435ab754924cdc356ad4ba0a99341560119acf16960e",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x2964ed55c10a9592cfd4435ab754924cdc356ad4ba0a99341560119acf16960e",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-preferences-set",
+      "releasedVersion": 3,
+      "releasedDigest": "0x35db088c03c29bd8df472df4aaa2213daa8e2e873fbab4ca83ba63650ba70ed8",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xacb011ea2c4705f11a35f9d482a3eccd20c0f7a503ca477168b136f1e4a33c75",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-preferences-get",
+      "releasedVersion": 3,
+      "releasedDigest": "0x5242b99d6e393f3544724dfd26df6b946e852c39bb3ae9dcac76f7fcfbb01c9d",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x5242b99d6e393f3544724dfd26df6b946e852c39bb3ae9dcac76f7fcfbb01c9d",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/calendar-event-delete",
+      "releasedVersion": 3,
+      "releasedDigest": "0xbac4d205b4d3391a8daa41512d20614ae5366e38665de912b7ba4cd52718aef2",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xa6107e238b380504bb5e3e9fe24e27abcef70abc542809815275c3321e0ef3dc",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/gmail-draft-delete",
+      "releasedVersion": 3,
+      "releasedDigest": "0xe3f987fc0e37452720fd068fcd0c1b3966a0ddc5f069b893bbaf623f4fc31872",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x56edad97d11a2a98af8fd286b9ecb2090ccaa10863d1ce43812920a6e6cc5803",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-person-charter",
+      "releasedVersion": 1,
+      "releasedDigest": "0xca4ec55b74afcc5cfb23c825c604ece6213d874fcdd8d688bcb2a04fb5438a0e",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xa439d4aa5674a091f79a592135783cc28298c419bcfc760efe4161fe9c778243",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-household-roster",
+      "releasedVersion": 1,
+      "releasedDigest": "0x5f5dd650c22a3ce265f8ef390166d3f24fc21da46287d2b32c5743642414bff6",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x5f5dd650c22a3ce265f8ef390166d3f24fc21da46287d2b32c5743642414bff6",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-profile-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0xcf26af535a6721a9ec4853b65f4c5a7aa4b821b75f029b70008f67204dc47608",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xcf26af535a6721a9ec4853b65f4c5a7aa4b821b75f029b70008f67204dc47608",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/access-grants-list",
+      "releasedVersion": 1,
+      "releasedDigest": "0x4848933ec9c8820c4dc94259d65768e462ce7d39eab2d1c48ffb03087c8440d5",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x4848933ec9c8820c4dc94259d65768e462ce7d39eab2d1c48ffb03087c8440d5",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-affiliations-list",
+      "releasedVersion": 1,
+      "releasedDigest": "0xdce11f1ca9c447718c9ec0c8aeb77e0182d1d52a26892b8324e204cb427f51e5",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xdce11f1ca9c447718c9ec0c8aeb77e0182d1d52a26892b8324e204cb427f51e5",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-invitation-accept",
+      "releasedVersion": 1,
+      "releasedDigest": "0x955b989bff7d1911b004715bf027bf8768f0cc9266751a378092092680be679e",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x703c6f4f273dc2b9f583c96b1994ed15cdcc559c4fb19d7da892d0a5bb993e56",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-waiting-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0x793206c874b71f3e7495b139dbbb791c8aae006f56ec0562eef27e63fb743df7",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x793206c874b71f3e7495b139dbbb791c8aae006f56ec0562eef27e63fb743df7",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-credentials-list",
+      "releasedVersion": 2,
+      "releasedDigest": "0x4a9e32510839330147c8a5fa58276d0458d88eac5225348e4ff928591f31175b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x4a9e32510839330147c8a5fa58276d0458d88eac5225348e4ff928591f31175b",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-security-posture",
+      "releasedVersion": 2,
+      "releasedDigest": "0x0ba0e294e61589f3c3af08a8aff8c65784ca2bba076287e25687933d4859b982",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x0ba0e294e61589f3c3af08a8aff8c65784ca2bba076287e25687933d4859b982",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-credential-add",
+      "releasedVersion": 2,
+      "releasedDigest": "0xc7369c81b2afe3caa97221d9a3c8a9d8f3b3b5b289a23ef50f714f41b244bd62",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x4edb5592fcda40f8acddd16b878cbb3ed3356eaf495fe39485ca38e6989d998f",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-credential-label",
+      "releasedVersion": 2,
+      "releasedDigest": "0x615fb5ff0462d9295fc5aa9198a432c1deaa104b840f046f18f324733a0d4e5b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x338fccdceb6a69e38b047898f1f42ad09205f6f0ab213086510e02f92325c417",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-channel-link",
+      "releasedVersion": 2,
+      "releasedDigest": "0x65f322d8c5720f8553617b0e3bcdd2edc01cb5662819d10d87c97792b070580e",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xd769b5d85c93a0d61fd0751b6c99baa1c8c81306814cf38d1cc8fcb654793657",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-channel-unlink",
+      "releasedVersion": 2,
+      "releasedDigest": "0x42d3c7f0222cda3df95bb9a370b1e07b98e950fc7c9a48296469e837dd7d8bc3",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x9d377ddebc6d2c858f7dcaba91e673ebba836dbe6c603fa32d5d4cf0c2b61e1e",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:agentic-trust/person-roles-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0x66ae707c8c9bfc0cc13a2306ff0ee678d5fa9ef4d225c7a888f8dbd30abe471d",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x66ae707c8c9bfc0cc13a2306ff0ee678d5fa9ef4d225c7a888f8dbd30abe471d",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/credential-request",
+      "releasedVersion": 2,
+      "releasedDigest": "0xe7d66d58f029968d2c48063aa1d483298785f3f3bc90d165da271c0b7532005f",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xe7d66d58f029968d2c48063aa1d483298785f3f3bc90d165da271c0b7532005f",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-friend-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0x12b5d2ddee86395e18cc030c7ba5e1aa275ac9069bbbd4e5a57f32667c1bdc29",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x12b5d2ddee86395e18cc030c7ba5e1aa275ac9069bbbd4e5a57f32667c1bdc29",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/person-presence-read",
+      "releasedVersion": 1,
+      "releasedDigest": "0x52d02e3b9bf88557e408530e0112d57b78ec757b371d52ec1d24c659c77b974b",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x52d02e3b9bf88557e408530e0112d57b78ec757b371d52ec1d24c659c77b974b",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:card-room/holdem-consult",
+      "releasedVersion": 4,
+      "releasedDigest": "0xd2309e3eaa3859a7da30d843af5143d1303238df2a46bcf8c2ad471df3f2df1f",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xd2309e3eaa3859a7da30d843af5143d1303238df2a46bcf8c2ad471df3f2df1f",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:faith/person-faith-journey-read",
+      "releasedVersion": 5,
+      "releasedDigest": "0xa5a9ee40e4b85c0be6b0cc18244a8925a7c86a7c38cbe772614239accb10c31c",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xa5a9ee40e4b85c0be6b0cc18244a8925a7c86a7c38cbe772614239accb10c31c",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:faith/person-faith-journey-record",
+      "releasedVersion": 5,
+      "releasedDigest": "0x17b9e81e37e0c8a1209b0f3dff773896d0ae514238b3943932bd1b3428444d22",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x32ce4cbc6d697049b61e989d26fba34c96a142de1842ce9e0f9be38511d62386",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:faith/person-prayer-read",
+      "releasedVersion": 5,
+      "releasedDigest": "0x8d37752e88bc0bd68c8f5d53673a2995a2963b71ff9a9763c91d4d5710eb6842",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x8d37752e88bc0bd68c8f5d53673a2995a2963b71ff9a9763c91d4d5710eb6842",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:faith/person-prayer-record",
+      "releasedVersion": 5,
+      "releasedDigest": "0xeb47e9278a9abffa8b8bec9b5b06707c850b4169a96f14003ab3e33f3f11ee60",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x7993d783b6871fa20bfa6ecf70f80a3ca016a400469c3788d5cf408dfeb726a2",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:faith/person-care-request",
+      "releasedVersion": 5,
+      "releasedDigest": "0x68fae04361dd007d74aaab5e5588e75f9d13968ba0b3584ef9716a3cbfd04dc7",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x099e08cc51f10170ff51d054503781d8cadba907f55f41ceb342f2ddf0001b2c",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:faith/person-faith-shared-view",
+      "releasedVersion": 5,
+      "releasedDigest": "0x813e6ed2b344d2e11c29cdaab5c6aeae833928d0315a712ef23edc558c9c16b7",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x813e6ed2b344d2e11c29cdaab5c6aeae833928d0315a712ef23edc558c9c16b7",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/library-grant-issue",
+      "releasedVersion": 4,
+      "releasedDigest": "0xf8445fc889caf72ed73c402c042e4c4b0850d69675aed381a3cb11536627a2ce",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0xa59a7f33bcdc61c7b86b85031acf4c31ee852134bf528718f0ad89c141fc67b7",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:faith/person-church-home-read",
+      "releasedVersion": 2,
+      "releasedDigest": "0x3ddcb0a7f47aa39d6a55b5f2af7bd77df8742a851d41005f96efe053c1198342",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x3ddcb0a7f47aa39d6a55b5f2af7bd77df8742a851d41005f96efe053c1198342",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:faith/person-church-home-record",
+      "releasedVersion": 2,
+      "releasedDigest": "0xb0671e1dc12fd7908fa740cad405a11f26941a84fa9999d8cb64f55951eef6e3",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x194c6a8c2af2d4b6e8f72029b7a63bbb8ea1ce1e9f2659a98871a582ad6963df",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:faith/person-faith-context",
+      "releasedVersion": 1,
+      "releasedDigest": "0x55ce066f385ce69e3b42f61c7170b29accbee3b2b88015404db35093c7269e20",
+      "definitions": [
+        "agentic-trust/person-steward"
+      ],
+      "candidateDigest": "0x55ce066f385ce69e3b42f61c7170b29accbee3b2b88015404db35093c7269e20",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:agentic-trust/treasury-steward",
+      "releasedVersion": 26,
+      "releasedDigest": "0xdb3a65b3897f8ad87fa11a8f26fec9c6db7a32678ab4a26503d114df8f30d21c",
+      "definitions": [
+        "agentic-trust/treasury-steward"
+      ],
+      "candidateDigest": "0xdb3a65b3897f8ad87fa11a8f26fec9c6db7a32678ab4a26503d114df8f30d21c",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:wanderwell/read-household-plan-record",
+      "releasedVersion": 1,
+      "releasedDigest": "0x9f5e7eef2aadfefcba3d37cffc49b5cf6058f489a18cdbfc3160accb7c6435f2",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x9f5e7eef2aadfefcba3d37cffc49b5cf6058f489a18cdbfc3160accb7c6435f2",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:wanderwell/save-household-plan-record",
+      "releasedVersion": 1,
+      "releasedDigest": "0x01196a6e2712bfc140a82c9d8bc54ab9a8dcf313ca8ab379b08a833e982c95ff",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0x3ea798187e40a10e7ad13f8074c1efd29cdc3cc7582f88d73204ef008f7df0a8",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:wanderwell/describe-household-people",
+      "releasedVersion": 1,
+      "releasedDigest": "0xbc79d508dfa6b8827a82266b5b6b9f4cf2c2a53d733cedaae223d57498423c54",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xbc79d508dfa6b8827a82266b5b6b9f4cf2c2a53d733cedaae223d57498423c54",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:wanderwell/keep-household-planning-limits",
+      "releasedVersion": 1,
+      "releasedDigest": "0xd0bf5f8169802065603febcb47e146f5f87c8164ed41caddc824ad5ea6cb5f96",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xa87fbbbd5b0c4f6c88cd4ec2ee48593778090be40d551043c4ef725bb8196768",
+      "status": "adds-adapter",
+      "changedFields": [
+        "adapter"
+      ],
+      "bodyChanged": false
+    },
+    {
+      "id": "skill:wanderwell/say-who-decides",
+      "releasedVersion": 1,
+      "releasedDigest": "0xd73a232d0f8943485866a855255a97583db2289b470792a5e0ec69bd37f1377c",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xd73a232d0f8943485866a855255a97583db2289b470792a5e0ec69bd37f1377c",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:wanderwell/refuse-unmandated-registration",
+      "releasedVersion": 1,
+      "releasedDigest": "0xbc5d1b77425a85cb28daa657eff5f3d6aecc15f9523c3bb978ecba74547a1478",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xbc5d1b77425a85cb28daa657eff5f3d6aecc15f9523c3bb978ecba74547a1478",
+      "status": "unchanged"
+    },
+    {
+      "id": "skill:archetypes/wanderwell-household",
+      "releasedVersion": 1,
+      "releasedDigest": "0xdb035bf94a9d3ea682a8b7a8c75bdc4412c1a935903ea640f07c5f1f7a2cbb1b",
+      "definitions": [
+        "wanderwell/wanderwell-household"
+      ],
+      "candidateDigest": "0xdb035bf94a9d3ea682a8b7a8c75bdc4412c1a935903ea640f07c5f1f7a2cbb1b",
+      "status": "unchanged"
+    }
+  ]
+}

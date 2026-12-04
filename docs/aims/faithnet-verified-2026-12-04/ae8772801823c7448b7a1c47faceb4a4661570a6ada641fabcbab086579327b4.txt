@@ -1,0 +1,9 @@
+subject eip155:34348:0x13b7d9e9c2243417b75290149fcbaa2b2abc3baa
+checkpoint sha256:af8133948ad8d8df5a500845e2df91ff2738b59c81f6a776767ea056976c94e8
+through 5
+restoredPages 4
+correlation 23296e89-1494-41a4-835d-ce8232c70f2a
+sequence 5
+completedAuthorizedReads 0
+completedSignedHighImpact 0
+✓ verify-faithnet-workspace-archive · signed-in refusal matched D1 and a complete digest-verified R2 restoration

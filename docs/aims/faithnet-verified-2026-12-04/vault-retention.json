@@ -1,0 +1,46 @@
+{
+  "checkedAt": "2026-12-04T20:17:45.586144+00:00",
+  "endpoint": "https://mcp.faithnet.io/health",
+  "retention": {
+    "bucketBound": true,
+    "retentionDays": {
+      "ok": true,
+      "days": 30
+    },
+    "thresholds": {
+      "warn": 0.7,
+      "error": 0.9,
+      "capBytes": 10000000000
+    },
+    "lastRun": {
+      "at": "2026-12-04T20:17:17.524Z",
+      "outcome": "archived_and_pruned",
+      "stage": null,
+      "retentionDays": 30,
+      "cutoff": "2026-11-04T20:17:00.000Z",
+      "rowsArchived": 21643,
+      "rowsDeleted": 29819,
+      "partsWritten": 1,
+      "more": false,
+      "manifestKey": "audit_events/manifests/cutoff-2026-11-04T20-17-00.000Z.json",
+      "size": {
+        "bytes": 5871337472,
+        "percent": 58.7,
+        "level": "ok"
+      },
+      "sizeAfter": {
+        "bytes": 5852024832,
+        "percent": 58.5,
+        "level": "ok"
+      },
+      "error": null
+    },
+    "size": {
+      "bytes": 5852024832,
+      "percent": 58.5,
+      "level": "ok"
+    },
+    "stale": false,
+    "lastRunAgeMinutes": 0
+  }
+}

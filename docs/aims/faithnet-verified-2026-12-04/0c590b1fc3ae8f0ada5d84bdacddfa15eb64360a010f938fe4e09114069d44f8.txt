@@ -1,0 +1,2 @@
+{"runtime":"https://a2a.faithnet.io","trustDomain":"faithnet.io","publicWorkloadRoles":["harness","interactions","registry"],"resolvedAgainstBlock":187697,"blockHash":"0xa9282ddc671b2bd1ff1a4763e0da668c09f9f42d214782a46289a2ed9d8a0058","demoAccounts":6,"liveGrantWindows":12}
+✓ verify-faithnet-authority-paths · native vault discovery, OAuth challenge, federation and workspace boundaries, three public workload identifiers and twelve live grant windows

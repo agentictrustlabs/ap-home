@@ -1,0 +1,16 @@
+  ok   the served card carries 1 signature(s)
+  ok   the key set publishes the key the kid names (9LbEMmxQ66TSYpRdDo2e197NY2isRA911uSr5v45n4o)
+  ok   the published key hashes to its kid (RFC 7638) — nothing was swapped
+  ok   the signature verifies over the card's own RFC 8785 canonical bytes
+  ok   a tampered card is refused
+  ok   a foreign, well-formed key is refused
+  ok   the binding names this card's unsigned digest
+  ok   the binding names this card's signed digest — the served signature is the released one
+  ok   the binding authorizes the key that signed
+  ok   the agent's own account accepts the binding (0xcfd3119574a5fb2da234b9c16eb2146f9f68d406, ERC-1271, chain 34348)
+  ok   origin, RPC chain, agent and signed digest match the declared release
+  ok   the verifier refuses the published binding before issuance and after expiry
+  ok   a binding pointed at another agent is refused before any read (agent_mismatch)
+  ok   restated for another agent so the shape agrees, the CHAIN refuses the signature (signature_invalid)
+
+CARD SIGNATURE GATE GREEN · 14 checks incl. 4 refusals — this is the card 0xcfd3119574a5fb2da234b9c16eb2146f9f68d406 published

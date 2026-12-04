@@ -1,0 +1,22 @@
+{
+  "checkedAt": "2026-12-04T20:19:40.751187+00:00",
+  "bucket": "faithnet-vault-audit-archive",
+  "previousManifestLinkVerified": true,
+  "compressedAndUncompressedDigestsVerified": true,
+  "manifests": [
+    {
+      "manifest": "audit_events/manifests/cutoff-2026-11-04T20-17-00.000Z.json",
+      "sha256": "7ebfc2cfe2bd6cdf339dfe19c63d8ce91dfff786886b6b440a160169a993b350",
+      "partsDigest": "91e1cc37d25e027c297e217134107ea849567dc24f9772f6204c6952f5d7a45c",
+      "restoredParts": 1,
+      "restoredRows": 21643
+    },
+    {
+      "manifest": "audit_events/manifests/cutoff-2026-11-04T19-17-00.000Z.json",
+      "sha256": "6cb59015ba617dbe3bfc1f647d11656b3710ad30c95a95c38a6a625e063631ec",
+      "partsDigest": "de22d82012e41042b4267b257abd3d93307d1f708d1aef3ab6f3add7b3adb4f4",
+      "restoredParts": 2,
+      "restoredRows": 30676
+    }
+  ]
+}

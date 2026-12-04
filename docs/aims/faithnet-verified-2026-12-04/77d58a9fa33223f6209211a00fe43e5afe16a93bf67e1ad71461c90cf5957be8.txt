@@ -1,0 +1,4 @@
+faithnet: vault https://mcp.faithnet.io
+  M16 vault: ✓ {"rows":50,"withPosture":50,"withObservations":36,"outsideRequest":0,"newestHour":"2026-12-04T20:00Z","keys":["basis","chainId","full","o*.answer","o*.at","o*.block","o*.custodyEpoch","o*.derivation","o*.kind","observations","postureRef","scope","source"]}
+  twin (one row's posture removed from the live summary): ✓ refused
+✓ verify-aims-audit-posture

@@ -1,0 +1,35 @@
+{
+  "checkedAt": "2026-12-04T20:18:46.325Z",
+  "results": [
+    {
+      "service": "home",
+      "url": "https://www.faithnet.me",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8"
+    },
+    {
+      "service": "town",
+      "url": "https://town.faithnet.io/.well-known/agent-card.json",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "service": "estate",
+      "url": "https://a2a.faithnet.io/health",
+      "status": 200,
+      "contentType": "application/json"
+    },
+    {
+      "service": "vault",
+      "url": "https://mcp.faithnet.io/health",
+      "status": 200,
+      "contentType": "application/json"
+    },
+    {
+      "service": "workspace",
+      "url": "https://ws-pilot-a2a-faithnet.richardpedersen3.workers.dev/.well-known/agent-card.json",
+      "status": 200,
+      "contentType": "application/json"
+    }
+  ]
+}
