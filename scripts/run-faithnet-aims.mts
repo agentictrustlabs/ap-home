@@ -1,17 +1,17 @@
-// Run from this checkout: pnpm exec tsx scripts/run-faithnet-aims.mts <new-output-directory> <ap-town-checkout> [ap-federation-checkout]
+// Run from this checkout: pnpm exec tsx scripts/run-faithnet-aims.mts <new-output-directory> <ap-town-checkout> [ap-federation-checkout] [previous-signed-directory]
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
+import { AIMS_FACT_MAX_AGE_MS, gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
 import { gatherAimsInputs, generateEstateStatement, requirementsFor, rpcChainReader } from './aims-statement.mts';
 import { estateForRuntime, runtimeOf } from './lib/estate-hosts.mts';
-import { federationSignatureGate as federationGate, gateResult, outputFile, readRunnerKey, sameSubject, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
+import { federationSignatureGate as federationGate, gateResult, outputFile, readRunnerKey, sameSubject, strictProfileReport, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const [directory, checkout, federationCheckout] = process.argv.slice(2);
+const [directory, checkout, federationCheckout, previous] = process.argv.slice(2);
 if (!directory || !checkout) throw new Error('expected a new output directory and ap-town checkout');
 const federation = resolve(federationCheckout ?? process.env.AP_FEDERATION_CHECKOUT ?? join(dirname(resolve(checkout)), 'ap-federation'));
 const out = resolve(directory);
@@ -69,6 +69,32 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
       if (door.boundaryId !== federationGate.boundary || door.receivingEstate !== estate.id || Number(door.chainId) !== subject.chainId)
         throw new Error('federation door does not identify the target estate and chain');
       boundary = `boundary ${door.boundaryId} ${subject.chainId} ${federationGate.origin}\n`;
+      if (previous) {
+        // The deployment must have served all traffic continuously since before the signed observation.
+        const doorDir = join(federation, 'apps/door');
+        const deployments = JSON.parse(execFileSync(join(doorDir, 'node_modules/.bin/wrangler'),
+          ['deployments', 'list', '--env', 'faithnet', '--json'], { cwd: doorDir, encoding: 'utf8' })) as {
+          created_on: string; versions: { version_id: string; percentage: number }[];
+        }[];
+        const latest = deployments.sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on))[0];
+        if (latest?.versions.length !== 1 || latest.versions[0].percentage !== 100)
+          throw new Error('cannot carry federation evidence across a split deployment');
+        const since = Date.parse(latest.created_on);
+        const prior = JSON.parse(readFileSync(join(previous, 'estate.json'), 'utf8')) as { reports: { signer: string; jws: string }[] };
+        const verified = await Promise.all(prior.reports.map(async entry => ({ entry,
+          report: await verifyScopedOutput(entry.jws, key, target, previous) })));
+        const matches = verified.filter(({ report }) => report.gateId === id);
+        if (matches.length !== 1) throw new Error('expected one signed federation report');
+        const { entry, report } = matches[0];
+        const start = Date.parse(report.startedAt), end = Date.parse(report.finishedAt), age = Date.now() - end;
+        if (entry.signer !== key.id || !(since <= start && start <= end && age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate) ||
+            !strictProfileReport(report, previous)) throw new Error('federation evidence is stale or predates the current deployment');
+        copyFileSync(join(previous, outputFile(report)), join(out, outputFile(report)));
+        await verifyScopedOutput(entry.jws, key, target, out);
+        reports.push(entry);
+        console.log(name, id, report.result, report.outputDigest, 'original observation', report.finishedAt, 'Worker', latest.versions[0].version_id);
+        continue;
+      }
     }
     const startedAt = new Date().toISOString();
     const run = spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: id === 'verify-faithnet-workspace-archive' ? 600_000 : 300_000, maxBuffer: 8 * 1024 * 1024,
