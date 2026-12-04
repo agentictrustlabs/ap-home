@@ -6,7 +6,7 @@
 // (served by the server's own expiry rule, `validUntilOf`).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { decodeTimestampTerms } from '@agenticprimitives/delegation';
+import { decodeTimestampTerms, evaluateCaveats } from '@agenticprimitives/delegation';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { CREDENTIAL_LIFETIMES, NOT_A_LIFETIME_BUILDER, judgeLifetime } from '@ap-home/shared/credential-lifetimes';
 import { CONTRACTS } from './chain';
@@ -41,17 +41,17 @@ const RECIPES: Record<string, { cls: string; mint?: () => Promise<{ caveats: Rea
   issueInteractionsDelegation: { cls: 'interactions-grant', mint: () => del.issueInteractionsDelegation(P, Q, SERVER, sign) },
   buildApprovedInteractionsDelegation: { cls: 'interactions-grant', mint: () => del.buildApprovedInteractionsDelegation(P, Q, SERVER).delegation },
   buildInteractionsGrantForScript: { cls: 'interactions-grant', caller: 'operator scripts' },
-  issueOrganizationResourceAccessDelegation: { cls: 'org-resource-access-grant', caller: 'enroll ceremony (RecognizedEnroll)' },
-  issueOrganizationLibraryMemberAccessDelegation: { cls: 'org-resource-access-grant', caller: 'enroll ceremony' },
-  issueWorkspaceMembershipAccessDelegation: { cls: 'org-resource-access-grant', caller: 'enroll ceremony' },
+  issueOrganizationResourceAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueOrganizationResourceAccessDelegation(P, Q, SERVER, sign) },
+  issueOrganizationLibraryMemberAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueOrganizationLibraryMemberAccessDelegation(P, Q, ['study'], SERVER, sign) },
+  issueWorkspaceMembershipAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueWorkspaceMembershipAccessDelegation(P, Q, SERVER, sign) },
   issueLibraryAccessDelegation: { cls: 'org-resource-access-grant', caller: 'library share' },
   issueMemberProfileAccessDelegation: { cls: 'org-resource-access-grant', caller: 'enroll ceremony' },
   issueConsultabilityDelegation: { cls: 'consult-grant', caller: 'consult enable' },
-  issueOrgConsultRoutingDelegation: { cls: 'consult-grant', caller: 'routing enable' },
-  issueServiceLibraryReadWire: { cls: 'consult-grant', caller: 'library-read ceremony' },
-  issueArchetypeDispatchDelegation: { cls: 'archetype-dispatch-grant', caller: 'archetype grant' },
-  issueServiceAgentWireDelegation: { cls: 'service-agent-wire', caller: 'service charter' },
-  issueServicePeerSessionDelegation: { cls: 'service-agent-wire', caller: 'service charter' },
+  issueOrgConsultRoutingDelegation: { cls: 'consult-grant', mint: () => del.issueOrgConsultRoutingDelegation(P, Q, sign, undefined, [], S) },
+  issueServiceLibraryReadWire: { cls: 'consult-grant', mint: () => del.issueServiceLibraryReadWire(P, Q, S, sign) },
+  issueArchetypeDispatchDelegation: { cls: 'archetype-dispatch-grant', mint: () => del.issueArchetypeDispatchDelegation(P, Q, ['reader'], sign) },
+  issueServiceAgentWireDelegation: { cls: 'service-agent-wire', mint: () => del.issueServiceAgentWireDelegation(P, Q, ['library.public.read'], sign) },
+  issueServicePeerSessionDelegation: { cls: 'service-agent-wire', mint: () => del.issueServicePeerSessionDelegation(P, Q, S, sign) },
   issueAgentSigningWire: { cls: 'service-agent-wire', caller: 'validity is a required argument' },
   issueOperationalIntentDelegation: { cls: 'operational-intent-grant', caller: 'org create' },
   buildApprovedOperationalIntentDelegation: { cls: 'operational-intent-grant', mint: () => del.buildApprovedOperationalIntentDelegation(P, Q).delegation },
@@ -89,8 +89,16 @@ describe('M4 — every Home credential class is in the lifetime table, and its r
   for (const [name, r] of Object.entries(RECIPES)) {
     if (!r.mint) continue;
     it(`${name} (${r.cls}) mints within its class's maximum`, async () => {
-      const v = judgeLifetime(r.cls, boundOf(await r.mint!()));
+      const minted = await r.mint!();
+      const v = judgeLifetime(r.cls, boundOf(minted));
       expect(v, JSON.stringify(v)).toEqual({ ok: true });
+      const ts = minted.caveats.find(c => c.enforcer.toLowerCase() === CONTRACTS.timestampEnforcer.toLowerCase())!;
+      const { validUntil } = decodeTimestampTerms(ts.terms as Hex);
+      const judge = (timestamp: number) => evaluateCaveats([{ enforcer: ts.enforcer as Address, terms: ts.terms as Hex, args: '0x' }],
+        { timestamp }, { delegationManager: CONTRACTS.delegationManager, timestamp: CONTRACTS.timestampEnforcer,
+          value: CONTRACTS.valueEnforcer, allowedTargets: CONTRACTS.allowedTargetsEnforcer, allowedMethods: CONTRACTS.allowedMethodsEnforcer })[0];
+      expect(judge(Number(validUntil)).allowed).toBe(true);
+      expect(judge(Number(validUntil) + 1)).toMatchObject({ allowed: false, reason: 'after validUntil' });
     });
   }
   it('the two shortened classes are 90 d, within spec 450\'s profile', () => {
