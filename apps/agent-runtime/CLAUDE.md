@@ -36,6 +36,7 @@ authority (ADR-0041); the vault is the record and DO storage a serving plane (AD
   `src/interactions-do.ts`); the grant's additive scopes live in `apps/shared/src/index.ts`.
 
 For a Faithnet workload identity, `GET /workload-identities` resolves declared public service accounts.
+The Faithnet runtime reads the Town’s public endpoint inventory through its Cloudflare service binding at `GET /workload-identities/published`. An incomplete inventory returns 503. Both public directories accept an exact `identifier` query.
 A resident uses `GET /workload-identities/me` with their Home bearer session to resolve their own chain-qualified subject privately.
 
 To renew a static outbound MCP credential, the holder or steward reattaches the same HTTPS server through Tool servers,

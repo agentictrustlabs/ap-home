@@ -376,6 +376,7 @@ export interface Env {
   ESTATE_ID?: string;
   WIMSE_TRUST_DOMAIN?: string;
   WIMSE_REGISTRY_SA?: string;
+  WIMSE_TOWN?: Fetcher;
   INTERACTIONS: DurableObjectNamespace;
   /** Spec 378 — one huddle room per scope key. */
   HUDDLES?: DurableObjectNamespace;
@@ -1348,6 +1349,35 @@ app.get('/workload-identities', (c) => {
   if (requested === undefined) return c.json({ trustDomain: domain, identities: [...identities.values()] });
   const row = identities.get(requested);
   return row ? c.json(row) : c.json({ error: 'unknown public workload identifier' }, 404);
+});
+// Project the town's complete PUBLIC placement view, through the configured service binding.
+// Placement describes the published endpoints. It confers no authority at an agent or a door.
+app.get('/workload-identities/published', async (c) => {
+  const { WIMSE_TOWN: town, WIMSE_TRUST_DOMAIN: domain, ESTATE_ID: estate, CHAIN_ID: chainId } = c.env;
+  if (!town || !domain || !estate) return c.json({ error: 'public workload directory is not configured here' }, 404);
+  try {
+    const res = await town.fetch('https://town/api/town', { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('town unavailable');
+    type Row = { estate: string; how: string; smartAgent: string };
+    const snapshot = await res.json<{ chain: { id: number }; residents: Record<string, { estate: string; agents: Row[]; truncated: boolean; read: number }> }>();
+    const roster = snapshot.residents[estate];
+    if (snapshot.chain.id !== Number(chainId) || !roster || roster.estate !== estate || roster.truncated !== false ||
+        !Array.isArray(roster.agents) || !Number.isSafeInteger(roster.read) || roster.read < roster.agents.length) throw new Error('incomplete roster');
+    const published = new Map<string, { agentId: string; identifier: string }>();
+    for (const row of roster.agents) {
+      if (row.estate !== estate || !['agent-zone', 'estate-edge'].includes(row.how) || !/^0x[0-9a-f]{40}$/i.test(row.smartAgent) ||
+          /^0x0{40}$/i.test(row.smartAgent)) throw new Error('invalid roster row');
+      const agentId = `eip155:${chainId}:${row.smartAgent.toLowerCase()}`;
+      const identifier = workloadIdentifierFor(agentId, domain).value;
+      published.set(identifier, { agentId, identifier });
+    }
+    const requested = c.req.query('identifier');
+    if (requested !== undefined) {
+      const row = published.get(requested);
+      return row ? c.json(row) : c.json({ error: 'unknown published workload identifier' }, 404);
+    }
+    return c.json({ trustDomain: domain, estate, source: 'town-published-endpoints', identities: [...published.values()].sort((a, b) => a.agentId.localeCompare(b.agentId)) });
+  } catch { return c.json({ error: 'complete town workload inventory unavailable' }, 503); }
 });
 // A private agent can resolve its own canonical identifier with a verified Home session.
 // The public workload catalog and its role list contain only the declared infrastructure accounts.

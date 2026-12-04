@@ -29,3 +29,25 @@ describe('public workload discovery', () => {
     expect((await get('', { WIMSE_TRUST_DOMAIN: 'https://invalid.example' })).status).toBe(503);
   });
 });
+
+describe('town-published workload identities', () => {
+  const entry = { estate: 'fixture', how: 'agent-zone', smartAgent: first };
+  const roster = { estate: 'fixture', read: 5, truncated: false, agents: [entry, { ...entry, smartAgent: first.toLowerCase() }] };
+  const getDirectory = (snapshot: unknown, path = '') => worker.fetch(new Request('https://worker.example/workload-identities/published' + path), {
+    ...env, ESTATE_ID: 'fixture', WIMSE_TOWN: { fetch: async () => Response.json(snapshot) },
+  } as unknown as Env);
+  it('resolves distinct published accounts, including aliases, only from the selected estate', async () => {
+    const snapshot = { chain: { id: 34348 }, residents: { fixture: roster, other: { ...roster, agents: [{ ...entry, smartAgent: second }] } } };
+    const r = await getDirectory(snapshot);
+    const row = { agentId: 'eip155:34348:' + first.toLowerCase(), identifier: 'wimse://estate.example/agent/eip155/34348/' + first.toLowerCase() };
+    expect(await r.json()).toEqual({ estate: 'fixture', trustDomain: 'estate.example', source: 'town-published-endpoints', identities: [row] });
+    expect(await (await getDirectory(snapshot, '?identifier=' + encodeURIComponent(row.identifier))).json()).toEqual(row);
+    expect((await getDirectory(snapshot, '?identifier=absent')).status).toBe(404);
+  });
+  it('withholds incomplete, mixed-estate and wrong-chain snapshots', async () => {
+    for (const changed of [{ ...roster, truncated: true }, { ...roster, agents: [{ ...entry, estate: 'other' }] }, { ...roster, read: 0 }]) {
+      expect((await getDirectory({ chain: { id: 34348 }, residents: { fixture: changed } })).status).toBe(503);
+    }
+    expect((await getDirectory({ chain: { id: 1 }, residents: { fixture: roster } })).status).toBe(503);
+  });
+});
