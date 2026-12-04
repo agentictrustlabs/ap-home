@@ -1,0 +1,257 @@
+{
+  "checkedAt": "2026-12-04T22:38:11.528Z",
+  "registryKitVersion": "0.0.0-alpha.31",
+  "coreRevision": "6c0c4f1f1c00fc58fe5d6505ef850fc8d7f1ab64",
+  "releasedComplete": 0,
+  "candidateComplete": 13,
+  "targets": [
+    {
+      "id": "aims",
+      "family": "identity",
+      "released": {
+        "present": true,
+        "sourceDigest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7",
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "wimse-identifier",
+      "family": "identity",
+      "released": {
+        "present": true,
+        "sourceDigest": "sha256:6dab3bce02dc085f40e0f84fb0575b1acc7f6b4cc87221ec3518eff6a7b1bceb",
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:6dab3bce02dc085f40e0f84fb0575b1acc7f6b4cc87221ec3518eff6a7b1bceb",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "wimse-http-sig",
+      "family": "identity",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:80af70b9b6f34b799ab9c2889d189ac22693339fbc96aa0799cf4a185b0eda68",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "wimse-credentials",
+      "family": "identity",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:a329bbd4a969813914ec9f78b4643d6af24fca831f5272622d0fb864c9bf5538",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "rfc9421",
+      "family": "identity",
+      "released": {
+        "present": true,
+        "sourceDigest": "sha256:612655786bf4293bfc486e4177571467fbb3de6e6f0eea90cb74c346a34fdf3c",
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:612655786bf4293bfc486e4177571467fbb3de6e6f0eea90cb74c346a34fdf3c",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "authzen-1",
+      "family": "authorization",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:f0ee89cc4a688f9f409dc323c8342579d74c45dc776a6b04a622ba9738de82bc",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "authzen-coaz",
+      "family": "authorization",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:328a885dffd80a81808f94a166f198fcb2c00d6c2a0cac866b64971cceb9ee72",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "authzen-coaz-mcp",
+      "family": "authorization",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:ca2da20dff27becaf6d66082b7120cfdb25b46b56dc7f879621b1c93e00a8a1c",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "authzen-aarp",
+      "family": "authorization",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:7bef3b72320a1d660b69294fc9b160e87e2b7e46e499286f1900ede0768042f9",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "rfc8693",
+      "family": "tokenExchange",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:358d658014738bf4dc56c8aae2094ce716ede23b6d5a80488a7dc8e8d72da609",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "rfc9449",
+      "family": "tokenExchange",
+      "released": {
+        "present": true,
+        "sourceDigest": "sha256:3842c58e1f6043389416023b9bb8d765048266024982fbbd90640e05943f4e13",
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:3842c58e1f6043389416023b9bb8d765048266024982fbbd90640e05943f4e13",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc9700",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "ssf-1",
+      "family": "signals",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:240e1567017d628d835fa61f0c1cc75f566605f3decaa26a6742c33f7ecd4f16",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    },
+    {
+      "id": "caep-1",
+      "family": "signals",
+      "released": {
+        "present": false,
+        "sourceDigest": null,
+        "securityReferences": [],
+        "complete": false
+      },
+      "candidate": {
+        "present": true,
+        "sourceDigest": "sha256:46337de47b7433b09008395896310cb0ed356e66abb4f99b33d2a31045a75931",
+        "securityReferences": [
+          "https://www.rfc-editor.org/rfc/rfc9325",
+          "https://www.rfc-editor.org/rfc/rfc8725"
+        ],
+        "complete": true
+      }
+    }
+  ]
+}

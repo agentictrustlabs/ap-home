@@ -1,0 +1,15 @@
+{
+  "mode": "historical delivery to operator process",
+  "checkedAt": "2026-12-04T22:35:39.838Z",
+  "gateOutputDigest": "sha256:6b0c044f3efe2ef688b158ace340b60c07bed595e7666bf1358a34455c3c5c77",
+  "transaction": "0x2f802001e31c1ad9dd2026cd43e7fa7bb3cc4b94baa7910a3cbf5e1ef65da34f",
+  "manager": "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490",
+  "grant": "0x39a08acde271960bfa53857d3320538400febcdd2a34b57ff7a5c18711c23db8",
+  "logIndex": 1,
+  "beforeBlock": 187872,
+  "revokedAtBlock": 187876,
+  "blockHash": "0x12dd7a4fe1e67b2f5a463f662b6eee3f35fc795cf2ac27fa5d58f230dc57195d",
+  "cachedBeforeNotice": "derived",
+  "readAfterNotice": "chain",
+  "revoked": true
+}

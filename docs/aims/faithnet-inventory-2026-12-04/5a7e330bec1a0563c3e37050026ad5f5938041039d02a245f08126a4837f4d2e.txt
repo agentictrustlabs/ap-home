@@ -1,0 +1,4 @@
+unsigned confirmation parked at run-9c63db2f-8c57-42c2-b35a-44344ce2da46
+signed mandate resume 200 prompt
+{"chainId":34348,"holder":"dave","tool":"library.grant.issue","runRef":"run-9c63db2f-8c57-42c2-b35a-44344ce2da46","document":"aims-dc5e3753-15a4-4461-a156-190ec4bd4d6f","mandateDigest":"0x79cca0a530cb5824e75aa1b42ed0f0ae0a28fa7f39d705c422299e463bddb1d9","grantDigest":"0x32a66f210782b5db23806978cc3299630c9ab6c25f9fa5b60e01f38d5f9e3657","unsignedConfirmation":"parked","signedGrant":"recorded","authorizedOnResume":true,"grantsBefore":0,"grantsAfter":1,"grantsAfterRetry":1,"signedRetryStatus":404}
+✓ verify-faithnet-bound-approval · unsigned confirmation parked, signed mandate and document approval verified on resume, one grant after retry

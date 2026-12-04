@@ -1,0 +1,20 @@
+{
+  "checkedAt": "2026-12-04T22:29:38.160Z",
+  "clientId": "https://pap.faithnet.io/client.json",
+  "companyIssuer": "https://ligonier-door.ap-federation.faithnet.io",
+  "window": 50,
+  "receipts": 50,
+  "fields": [
+    "at",
+    "effect",
+    "kind",
+    "subjectDigest"
+  ],
+  "counts": {
+    "door.sign-out:ADMIT": 10,
+    "door.operation:ADMIT": 10,
+    "door.sign-in:ADMIT": 10,
+    "door.sign-in:DENY": 9,
+    "door.session:ADMIT": 11
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "checkedAt": "2026-12-04T22:37:17.191Z",
+  "chainId": 34348,
+  "fixture": "alice",
+  "scope": "workload",
+  "bindingLifetimeSeconds": 120,
+  "custodyEpoch": 0,
+  "block": 187889,
+  "blockHash": "0x29baa74528e8a260cf1418cadc25d32d02f449ae81538afd439f51e3d1dfd5eb",
+  "homeSelfIdentityMatched": true,
+  "accountSignatureVerified": true,
+  "ephemeralKeyPossessionVerified": true,
+  "submittedRegistryTransaction": false,
+  "presentedAtFederationDoor": false
+}

@@ -1,0 +1,13 @@
+{
+  "checkedAt": "2026-12-04T22:29:38.282Z",
+  "estate": "faithnet",
+  "chainId": 34348,
+  "resolver": "0xc86d67D5ef2ed185e26a5f97f63e506CdA4e45C1",
+  "block": 187869,
+  "blockHash": "0xf6b204b3bf9d52a4982fdc0857441923a38c2effe742ba3f787b2612293394c3",
+  "publishedAccounts": 34,
+  "accountsWithClientKeys": 0,
+  "listedWorkloadKeys": 0,
+  "currentWorkloadKeys": 0,
+  "malformedRecords": 0
+}

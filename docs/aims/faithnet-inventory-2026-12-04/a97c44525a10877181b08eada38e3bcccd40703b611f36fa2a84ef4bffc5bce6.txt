@@ -1,0 +1,3 @@
+native workspace 0x4f654b59c87502b2f0b5c60aef705a2cfa8b97e9 · Alice authorized 200 · Dave outside 403 · assignment present false
+{"resource":"https://home-mcp.faithnet.io/mcp","protectedSubjects":2,"originalAccessSeconds":3600,"renewedAccessSeconds":3600,"renewedRead":200,"previousAccess":401,"previousRefresh":"invalid_grant","revokedAccess":401,"revokedRefresh":"invalid_grant","otherSubjectRead":200}
+✓ verify-faithnet-resource-subject · account-bound reads on the native and optional OAuth paths

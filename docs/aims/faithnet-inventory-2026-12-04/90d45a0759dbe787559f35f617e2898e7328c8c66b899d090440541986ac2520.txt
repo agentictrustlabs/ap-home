@@ -1,0 +1,7 @@
+runtime https://a2a.faithnet.io
+  ✓ ask, opaque session + presented mandate: HTTP 403, no planted credential in the answer
+  ✓ ask, JWT-shaped session: HTTP 403, no planted credential in the answer
+  ✓ ask, A2A-Session app bearer: HTTP 401, no planted credential in the answer
+  ✓ cancel, opaque session: HTTP 403, no planted credential in the answer
+  ✓ interactions, session + grant: HTTP 401, no planted credential in the answer
+✓ verify-aims-no-credential-leak (twin: each live answer with its marker spliced in was refused)
