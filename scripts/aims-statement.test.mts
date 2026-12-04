@@ -119,6 +119,9 @@ test('only a current signed run for this gate, estate and deployment demonstrate
   const demonstrated = async () => (await generateEstateStatement(options)).rows.filter(r => r.assurance === 'demonstrated').map(r => r.id);
   await save(report);
   assert.deepEqual(await demonstrated(), ['M14', 'M15']);
+  // The private resolver can withdraw an invitation without a delegation-manager transaction.
+  await save({ ...report, gateId: 'verify-grant-revocation', requirements: ['M12'] });
+  assert.deepEqual(await demonstrated(), []);
   for (const other of [
     { ...report, startedAt: '2026-11-01T00:00:00Z', finishedAt: '2026-11-01T00:00:00Z' },
     { ...report, checks: { passed: 1, skipped: 1, failed: 0, total: 2 } },

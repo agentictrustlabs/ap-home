@@ -79,8 +79,8 @@
       "enforcedAtBoundary": false
     },
     "M12": {
-      "mechanism": "revocation re-read on chain per run; a grant revoked on chain refuses the next step",
-      "gate": "verify-grant-revocation",
+      "mechanism": "Native grants are checked against the delegation manager at use. Demonstration requires a deployed on-chain revocation and a subsequent protected operation refused under that grant.",
+      "gate": null,
       "described": true,
       "implemented": true,
       "enforcedAtBoundary": true
