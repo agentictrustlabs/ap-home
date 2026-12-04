@@ -12,6 +12,7 @@
 // Bindings are created by the connected-custodian ceremony (P5). Until one exists
 // for an owner, this module returns null and the handlers return vault_key_unauthorized.
 
+import { noteObservation } from './audit-posture';
 import { createPublicClient, http, keccak256, stringToHex, type Address } from 'viem';
 import type { Vault } from '@agenticprimitives/vault';
 import {
@@ -369,10 +370,13 @@ export function buildVaultKeyVerifier(
         await noteLegacyVaultKeyUse(env.DB, binding.ownerPersonSA, binding.allowedServerId, manager).catch((e) =>
           console.warn('[vault-key] legacy use not counted:', e instanceof Error ? e.message : String(e)));
       };
-      if (bound && (await hasSigVerdict(env.DB, verdictKey))) return true;
+      // AIMS M16 — what this answer rested on goes into the request's audit posture: a verdict served from D1 (B3) or a
+      // live read (which carries no block here). Recorded, never re-read.
+      const vkNote = (source: string, answer: boolean | null) => noteObservation({ kind: 'vault-key-authorization', chainId: Number(env.CHAIN_ID), source, answer });
+      if (bound && (await hasSigVerdict(env.DB, verdictKey))) { vkNote('d1-verdict', true); return true; }
       if (legacy.allow) {
         for (const manager of legacy.managers) {
-          if (await hasSigVerdict(env.DB, legacyVerdictKey(manager))) { await servedAsLegacy(manager); return true; }
+          if (await hasSigVerdict(env.DB, legacyVerdictKey(manager))) { vkNote('d1-verdict-legacy', true); await servedAsLegacy(manager); return true; }
         }
       }
 
@@ -394,6 +398,7 @@ export function buildVaultKeyVerifier(
         ]).then(([ok, revoked]) => ({ digest, ok, revoked }));
       };
       const current = await ask(env.DELEGATION_MANAGER as Address);
+      vkNote('chain-direct', current.ok === true && current.revoked === false);
       if (current.ok === true && current.revoked === false) {
         if (bound) await putSigVerdict(env.DB, verdictKey, Number(env.CHAIN_ID)).catch(() => {});
         return true;

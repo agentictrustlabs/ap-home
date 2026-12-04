@@ -28,6 +28,8 @@
 import { runIntent, createRuleBasedPlanner, type Planner, type ToolSpec, type RunResult } from '@agenticprimitives/orchestration';
 import { selectPlanner, withPlaybook, type PlannerEnv, type PlannerKind } from './orchestration.js';
 import { EVIDENCE_MAX } from './endeavors.js';
+import { taskRailGate, type TaskRailAuditV1, type AuditUnrecordedV1 } from './harness-audit.js';
+import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
 
 /**
  * The A2A METHOD that addresses an archetype — `ontologist` → `archetype.ontologist`.
@@ -488,7 +490,7 @@ export interface ArchetypeTurnResult {
    *  load. Worth reporting: a specialist missing half its skills gives a plausible, weaker answer. */
   bundle?: { skills: string[]; missing: string[] };
   plannerKind: PlannerKind;
-  result: RunResult;
+  result: RunResult & { auditUnrecorded?: AuditUnrecordedV1 };
   error?: string;
 }
 
@@ -504,7 +506,7 @@ export interface ArchetypeTurnResult {
  */
 export async function runArchetypeTurn(
   env: PlannerEnv,
-  args: { input: ArchetypeWorkInputV1; readSkillMd: (slug: string) => Promise<string | null> },
+  args: { input: ArchetypeWorkInputV1; readSkillMd: (slug: string) => Promise<string | null>; /** B6 — the REQUIRED audit store: the deliverable is recorded before it is captured for sending, or there is none. */ audit: TaskRailAuditV1 },
 ): Promise<ArchetypeTurnResult> {
   // The role AND the skills it composes, both from the hosting org's own library.
   const bundle = await loadArchetypeBundle(args.readSkillMd, args.input.archetype);
@@ -548,6 +550,8 @@ export async function runArchetypeTurn(
   };
 
   const goal = archetypeGoal(args.input);
+  const rail = taskRailGate('archetype', args.audit, ARCHETYPE_TOOLS, ['post_archetype_deliverable']);
+  const ports = { invoke: rail.invoke(invoke), runRef: rail.runRef, ports: rail.ports };
   if (kind === 'rule-based') {
     // No model on this deployment. A specialist that cannot think does NOT emit a plausible-looking
     // deliverable — it declines, so the requester sees "nobody did this" rather than filler that
@@ -558,12 +562,12 @@ export async function runArchetypeTurn(
         declineReason: 'no model is configured on this deployment, so this archetype cannot produce a deliverable',
       } },
     ]);
-    const result = await runIntent({ goal, context: {} }, { planner: deterministic, tools: ARCHETYPE_TOOLS, invoke });
-    return { deliverable: captured, plannerKind: kind, result, bundle: { skills: bundle.skills.map((x) => x.name), missing: bundle.missing } };
+    const result = rail.finish(await runIntent({ goal, context: {} }, { planner: deterministic, tools: ARCHETYPE_TOOLS, ...ports }));
+    return { deliverable: captured, plannerKind: kind, result, ...(captured ? {} : { error: result.error ?? 'no deliverable' }), bundle: { skills: bundle.skills.map((x) => x.name), missing: bundle.missing } };
   }
 
   try {
-    const result = await runIntent({ goal, context: {} }, { planner, tools: ARCHETYPE_TOOLS, invoke });
+    const result = rail.finish(await runIntent({ goal, context: {} }, { planner, tools: ARCHETYPE_TOOLS, ...ports }));
     return {
       deliverable: captured, plannerKind: kind, result,
       bundle: { skills: bundle.skills.map((x) => x.name), missing: bundle.missing },
@@ -630,7 +634,7 @@ export function resolveArchetypeMethod(env: ArchetypeHarnessEnv, agentSA: string
         if (!parsed.ok) return { state: 'failed', error: parsed.error };
         let turn: ArchetypeTurnResult;
         try {
-          turn = await runArchetypeTurn(env, { input: parsed.input, readSkillMd: read });
+          turn = await runArchetypeTurn(env, { input: parsed.input, readSkillMd: read, audit: { sink: chainedAuditSinkFor(env as unknown as ChainedSinkEnv), actor: agentSA, correlationId: String(ctx.taskId ?? 'task') } });
         } catch (e) {
           // A definition this agent cannot read is a FAILED task with the reason attached, never a
           // silent default — the caller must be able to tell "you do not host this role" from "the
@@ -640,6 +644,8 @@ export function resolveArchetypeMethod(env: ArchetypeHarnessEnv, agentSA: string
         if (!turn.deliverable) {
           return { state: 'failed', error: turn.error ?? 'archetype turn produced no deliverable' };
         }
+        // B6 — the deliverable's receipt could not be recorded: it has not left yet, so it does not leave unrecorded.
+        if (turn.result.auditUnrecorded) return { state: 'failed', error: turn.result.auditUnrecorded.words };
         await ctx.emitArtifact({
           artifactKind: 'archetype.deliverable',
           body: turn.deliverable,

@@ -13,6 +13,7 @@ import { writeFileSync } from 'node:fs';
 import { createPublicClient, http, parseUnits, type Address, type Hex } from 'viem';
 import { buildStandingWire, signedStandingWire } from '@agenticprimitives/delegation';
 import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
+import { standingWireAsset } from './lib/standing-wire-asset.mts';
 // The Home's chain.ts resolves enforcers from the app's config, which is empty under a script; these are faithchain's
 // (Ring 0 deployments-faithchain.json), the same addresses the Home's act-as-me consent uses when it runs in the app.
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? 34348);
@@ -34,7 +35,11 @@ const by = flag('by'); const treasuryArg = flag('treasury'); const payee = (flag
 // harness refuses an asker naming itself as its own counterparty, so the two are different accounts — the visitor's
 // agent and the visitor's treasury-shaped payee.
 const delegate = (flag('delegate') ?? payee).toLowerCase() as Address;
-const asset = ((flag('asset') ?? '0xdaE09066A2cc32f6203605619137dcF01A9B49Ae') as Address); // the treasury's payment rail on faithchain (mock USDC, 6 decimals; Ring 0 deployments-faithchain.json#mockUsdc)
+// The treasury's payment rail (mock USDC, 6 decimals): --asset, else the --deployment-file record's `mockUsdc` (refused when
+// the record has none), else the built-in generation-1 set's. Never another generation's default (scripts/lib/standing-wire-asset.mts).
+const assetPick = standingWireAsset({ flag: flag('asset'), deployment: DEP, deploymentFile: depFile });
+if (!assetPick.ok) { console.error(assetPick.error); process.exit(1); }
+const asset = assetPick.asset as Address;
 // The wire's bounds beyond the per-payment cap: the aggregate over the window and how many redemptions the window
 // admits (the package's defaults are the cap itself and ONE per day — right for a person's wire, too tight for a gate
 // that runs nightly). Said on the command line, never silently widened.

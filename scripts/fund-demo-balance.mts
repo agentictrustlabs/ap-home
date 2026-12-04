@@ -7,6 +7,7 @@
  * Defaults: alice funds Missio Nexus with 500 USDC. A faucet mint credits without debiting anyone.
  */
 import { toHex, type Address, type Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import {
   intentDigest, buildDigestBindingCaveat, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY,
   type Delegation, type MandateRequirementV1,
@@ -48,7 +49,7 @@ const message = `fund ${recipient} with ${usdc} USDC`;
 const first = await ask({ message });
 if (first.reply?.kind !== 'authority_required') throw new Error(`expected authority_required: ${JSON.stringify(first).slice(0, 400)}`);
 const req = first.reply.requirement as MandateRequirementV1;
-const caveats = [...capabilityHandler.toCaveats(req, enforcers as never), buildDigestBindingCaveat(D.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats = gateMandateCaveats(req, enforcers);
 const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
 const mandate: Delegation = { delegator: first.reply.delegator, delegate: first.reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 mandate.signature = await sign(hashDelegation(mandate, CHAIN, D.dm));

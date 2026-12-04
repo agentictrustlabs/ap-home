@@ -13,6 +13,7 @@ import { decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { wranglerVars } from '../../../scripts/estate-shape.mts';
 import { observedActReads } from './helpers/observed-chain.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const H = await import('../../home/src/lib/delegation');
 const { CHAIN_ID, CONTRACTS } = await import('../../home/src/lib/chain');
@@ -69,7 +70,7 @@ function organization() {
   };
   const dobj = new InteractionsDO(
     { id: { name: ORG }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { ...FAITHNET, RPC_URL: 'https://rpc.example.test', BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso' } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+    withRealAudit({ ...FAITHNET, RPC_URL: 'https://rpc.example.test', BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso' }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     deps,
   );
   const call = async (op: string, sub: string, extra: Record<string, unknown>) => {

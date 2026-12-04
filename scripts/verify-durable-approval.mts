@@ -11,6 +11,7 @@
  */
 import { createPublicClient, http, keccak256, toBytes, toHex, type Address, type Hex } from 'viem';
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, intentDigest, ROOT_AUTHORITY, PAYMENT_RAR_TYPE, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -49,7 +50,7 @@ const req: MandateRequirementV1 = {
   intentDigest: intentDigest(intent), validAfter: now - 60, validUntil: now + 3600,
 };
 const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
-const mandate: Delegation = { delegator: ORG, delegate: HARNESS_SA, authority: ROOT_AUTHORITY, caveats: [...paymentHandler.toCaveats(req, enforcers as never), buildDigestBindingCaveat(D.digestBinding, 'intent', req.intentDigest)], salt, signature: '0x' };
+const mandate: Delegation = { delegator: ORG, delegate: HARNESS_SA, authority: ROOT_AUTHORITY, caveats: gateMandateCaveats(req, enforcers), salt, signature: '0x' };
 const mandateRef = hashDelegation(mandate, CHAIN, D.dm);
 mandate.signature = await sign(mandateRef);
 const wire = { ...mandate, salt: salt.toString() };

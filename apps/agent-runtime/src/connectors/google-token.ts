@@ -1,6 +1,7 @@
 // THE PERSON'S GOOGLE CREDENTIAL, READ ONLY HERE — shared by every Google connector (Calendar, Gmail, Drive, Contacts; spec 400
 // §5.8 / 402 W2). One token per (provider, person) in `FED_TOKENS`, envelope-encrypted under her SA; refreshed with the
 // deployment's own client when near expiry; never returned to a caller — the connectors call the API and return data.
+import { scrubCredential } from '../secret-scrub.js';
 import type { Address } from 'viem';
 import { loadFederatedToken, storeFederatedToken, deleteFederatedToken, type FederatedProvider } from '../fed-token.js';
 
@@ -31,21 +32,27 @@ export async function disconnectConnector(env: TokenEnv, sa: Address, provider: 
 }
 
 /** An access token for the person, refreshed when near expiry (and the refreshed one kept). `null` = not connected. */
-export async function accessFor(env: TokenEnv, sa: Address, provider: GoogleProvider, f: typeof fetch): Promise<{ access: string; scope: string | null } | null> {
+export async function accessFor(env: TokenEnv, sa: Address, provider: GoogleProvider, f: typeof fetch): Promise<{ access: string; refresh: string | null; scope: string | null } | null> {
   const loaded = await loadFederatedToken(env, sa, provider);
   if (!loaded) return null;
-  if (loaded.exp - Math.floor(Date.now() / 1000) > 60) return { access: loaded.tokens.access, scope: loaded.scope };
+  if (loaded.exp - Math.floor(Date.now() / 1000) > 60) return { access: loaded.tokens.access, refresh: loaded.tokens.refresh ?? null, scope: loaded.scope };
   if (!loaded.tokens.refresh) return null;
   const r = await refreshGoogleToken(env, loaded.tokens.refresh, f);
   if (!r) return null;
   await storeFederatedToken(env, sa, { access: r.access, refresh: loaded.tokens.refresh }, r.expiresIn, r.scope ?? loaded.scope, loaded.appKey, provider);
-  return { access: r.access, scope: r.scope ?? loaded.scope };
+  return { access: r.access, refresh: loaded.tokens.refresh, scope: r.scope ?? loaded.scope };
 }
 
 /** One Google API call with the person's token; a non-2xx is an error in the API's own words. */
-export async function googleApi(access: string, url: string, init: RequestInit, f: typeof fetch, label: string): Promise<Record<string, unknown>> {
+/** The person's Google credential as a call holds it: the access token, and the refresh token so an echo of EITHER is
+ *  scrubbed from what Google says back (review F6). A bare string is an access token alone. */
+export type GoogleCredential = string | { access: string; refresh?: string | null };
+
+export async function googleApi(cred: GoogleCredential, url: string, init: RequestInit, f: typeof fetch, label: string): Promise<Record<string, unknown>> {
+  const access = typeof cred === 'string' ? cred : cred.access;
+  const refresh = typeof cred === 'string' ? null : cred.refresh ?? null;
   const res = await f(url, { ...init, headers: { authorization: `Bearer ${access}`, accept: 'application/json', ...(init.body && !(init.headers as Record<string, string> | undefined)?.['content-type'] ? { 'content-type': 'application/json' } : {}), ...(init.headers ?? {}) } });
-  const text = await res.text();
+  const text = scrubCredential(await res.text(), access, refresh); // AIMS M5: never a token in what Google said back
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(text) as Record<string, unknown>; } catch { body = { raw: text }; }
   if (!res.ok) {

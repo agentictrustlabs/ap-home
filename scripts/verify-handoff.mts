@@ -13,6 +13,7 @@ import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORIT
 import type { Address, Hex } from 'viem';
 // Priorities §3.2 G5 — the cross-Home leg (CROSS=1): preflighted; skipped-and-said until B holds its caller token and the parent wire exists.
 import { requireCrossHome } from './cross-home-preflight.mts';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A, skipUnless } from './fixture.mts';
 if (process.env.CROSS === '1') await requireCrossHome('verify-handoff', { needsParentWire: true });
 registerDefaultSubsetHandlers();
@@ -54,7 +55,7 @@ console.log(`  ask → ${rep?.kind}${rep?.error ? ` ${rep.error}` : ''}${rep?.de
 if (rep?.kind === 'prompt') console.log(`  prompt: ${JSON.stringify((rep as { prompt?: unknown }).prompt).slice(0, 600)}`);
 if (rep?.kind !== 'authority_required' || !rep.requirement || !rep.delegator || !rep.delegate) throw new Error(`expected the PARENT mandate to be asked of alice first: ${JSON.stringify(r1).slice(0, 500)}`);
 const req = rep.requirement;
-const caveats: Caveat[] = [...paymentHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
 let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
 const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 mandate.signature = await sign(hashDelegation(mandate, CHAIN, DM));

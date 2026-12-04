@@ -86,7 +86,7 @@ import { chainFor, chainIdOf } from './chain';
 import { isInteractionsOp } from './interactions-op.js';
 import { rpcProxyCheck } from './rpc-proxy.js';
 import { accountDeployedFor } from './deploy-landed.js';
-import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
+import { runtimeSecrets, scrubResponse } from './secret-scrub.js';
 import {
   AgentAccountClient,
   buildExecuteBatchCallData,
@@ -1034,7 +1034,8 @@ const app = new Hono<{ Bindings: Env }>();
 // wraps every route and every error handler's answer.
 app.use('*', async (c, next) => {
   await next();
-  c.res = await scrubResponse(c.res, gatewaySecrets(c.env as unknown as Record<string, unknown>));
+  // AIMS M5 — and no secret binding of this deployment either (keys, shared secrets, service tokens): exact needles.
+  c.res = await scrubResponse(c.res, runtimeSecrets(c.env as unknown as Record<string, unknown>));
 });
 
 /**
@@ -6356,6 +6357,7 @@ app.post('/agent-cards/:op', async (c) => {
     releasedCards: kv ? { get: (k) => kv.get(k), put: (k, v) => kv.put(k, v), delete: (k) => kv.delete(k) } : null,
     sources: studioSources(c.env),
     audit: buildAuditSink(c.env),
+    required: chainedAuditSinkFor(c.env),
     env: { chainId: Number(c.env.CHAIN_ID), namingRegistry: c.env.AGENT_NAME_REGISTRY as Address, separationOfDuties: sod },
   };
   const studio = new AgentCardStudio(deps);

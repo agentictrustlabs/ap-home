@@ -17,7 +17,10 @@ export class FakeR2 {
   beforeManifestPut: ((key: string) => Promise<void>) | null = null;
   async put(key: string, value: string | Uint8Array, opts?: { onlyIf?: { etagDoesNotMatch?: string } }) {
     if (this.beforeManifestPut && key.startsWith('audit_events/manifests/')) { const h = this.beforeManifestPut; this.beforeManifestPut = null; await h(key); }
-    // create-only (what R2 does for onlyIf etagDoesNotMatch '*'): an existing key yields null, no error
+    // Production (observed 2026-12-04 on a bucket with the lock rule): a put over an existing key under the locked prefix is
+    // refused with error 10069 BEFORE the create-only precondition is evaluated, so it does not answer null. Outside the
+    // locked prefix create-only yields null on an existing key.
+    if (key.startsWith('audit_events/') && this.objects.has(key)) throw new Error('put: The object is locked by the bucket policy. (10069)');
     if (opts?.onlyIf?.etagDoesNotMatch === '*' && this.objects.has(key)) return null;
     if (this.unreachable || this.failPut) throw new Error('R2 put failed (simulated)');
     // The production lock rule: objects under audit_events/ can be added, never overwritten.

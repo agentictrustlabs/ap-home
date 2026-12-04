@@ -16,15 +16,17 @@ import { join } from 'node:path';
 import { fixture as fx, HOME_MCP } from './fixture.mts';
 
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
-const CREATE_APP = process.env.CREATE_APP ?? join(process.cwd(), 'packages/create-app/bin/create-app.mjs');
 const PIN = process.env.DEVKIT_PIN ?? (JSON.parse(execSync('npm view @agenticprimitives/devkit version --json', { encoding: 'utf8' })) as string);
+// A product repo has no `packages/create-app` (that path is Ring 0's checkout: MODULE_NOT_FOUND in the nightly). The generator is
+// the PUBLISHED package at the devkit's pin; CREATE_APP=<bin> still points at a local build.
+const CREATE_APP = process.env.CREATE_APP ? `node ${process.env.CREATE_APP}` : `npx --yes @agenticprimitives/create-app@${PIN}`;
 const root = mkdtempSync(join(tmpdir(), 'ap-starter-'));
 const dir = join(root, 'my-agent-app');
 const sh = (cmd: string, cwd = dir): string => { try { return execSync(cmd, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: '1' } }); } catch (e) { const err = e as { stdout?: string; stderr?: string; message: string }; fail(`${cmd}\n${(err.stdout ?? '').slice(-1200)}\n${(err.stderr ?? '').slice(-800)}`); return ''; } };
 const t0 = Date.now();
 console.log(`── devkit starter · home-client · devkit ${PIN} · ${dir} ──`);
 try {
-  const gen = sh(`node ${CREATE_APP} my-agent-app --template home-client --pin ${PIN}`, root);
+  const gen = sh(`${CREATE_APP} my-agent-app --template home-client --pin ${PIN}`, root);
   if (!/agentic\.lock\.json/.test(gen) || !existsSync(join(dir, 'src/lib/home-agent.ts'))) fail(`generation did not write the starter: ${gen.slice(-400)}`);
   console.log(`  generated (${gen.split('\n').filter((l) => /^\s{2}\S/.test(l)).length} files)`);
   sh('pnpm install --silent');

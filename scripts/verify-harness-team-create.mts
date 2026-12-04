@@ -24,6 +24,7 @@ import {
   CAPABILITY_RAR_TYPE, type Delegation, type MandateRequirementV1,
 } from '@agenticprimitives/delegation';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 registerDefaultSubsetHandlers();
 
@@ -71,7 +72,7 @@ const req: MandateRequirementV1 = {
   intentDigest: intentDigest(intent), validAfter: now - 60, validUntil: now + 3600,
 };
 const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
-const mandate: Delegation = { delegator: WORKSPACE, delegate: HARNESS_SA, authority: ROOT_AUTHORITY, caveats: [...capabilityHandler.toCaveats(req, enforcers as never), buildDigestBindingCaveat(D.digestBinding, 'intent', req.intentDigest)], salt, signature: '0x' };
+const mandate: Delegation = { delegator: WORKSPACE, delegate: HARNESS_SA, authority: ROOT_AUTHORITY, caveats: gateMandateCaveats(req, enforcers), salt, signature: '0x' };
 const mandateRef = hashDelegation(mandate, CHAIN, D.dm);
 mandate.signature = await sign(mandateRef);   // the workspace's custodian (Alice) signs the mandate
 console.log(`mandate  ${mandateRef}\n  workspace ${WORKSPACE} → harness ${HARNESS_SA}, organization.team.create, intent ${req.intentDigest.slice(0, 18)}…`);

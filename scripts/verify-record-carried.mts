@@ -15,9 +15,11 @@
  */
 import { keccak256, toBytes, type Hex } from 'viem';
 import { personaCustodian } from '@agenticprimitives/runtime-member';
-import { fixture as fx, HOME } from './fixture.mts';
+import { fixture as fx, HOME, skipUnless } from './fixture.mts';
 
-const SECOND_HOME = process.env.SECOND_HOME ?? 'https://home-rho-orpin.vercel.app';
+// The default second Home (`home-rho-orpin.vercel.app`) was a deployment that no longer exists (DEPLOYMENT_NOT_FOUND, nightly
+// 2026-12-03). There is no fixture role for a second Home: name one with SECOND_HOME, or this gate reports SKIPPED by name.
+const SECOND_HOME = skipUnless(process.env.SECOND_HOME?.trim() || null, 'second Home (set SECOND_HOME to another Home that serves /connect/demo-signin)');
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
 const stable = (v: unknown): string => v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? `[${v.map(stable).join(',')}]` : `{${Object.keys(v as object).sort().filter((k) => (v as Record<string, unknown>)[k] !== undefined).map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}`;

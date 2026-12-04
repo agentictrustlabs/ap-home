@@ -11,6 +11,7 @@ import {
   type RetentionTable, type RetentionOptions, type RetentionStatus, type RetentionDb, type RetentionBucket,
 } from '@ap-home/shared/audit-retention';
 import { createD1AuditSink } from './db';
+import { withPosture } from './audit-posture';
 
 export {
   AUDIT_RETENTION_DAYS_DEFAULT, AUDIT_RETENTION_MIN_DAYS, PART_MAX_ROWS, PART_MAX_ROWID_SPAN, DELETE_BATCH, MAX_PARTS_PER_RUN,
@@ -39,7 +40,7 @@ function vaultTable(db: D1Database): RetentionTable {
     databaseBinding: 'DB',
     job: 'apps/vault/src/audit-retention.ts',
     emitAudit: async (e) => {
-      await createD1AuditSink(db).write(buildEvent({ action: e.action, outcome: e.outcome, actor: { type: 'service', id: 'audit-retention' }, reason: e.reason, context: e.context } as Parameters<typeof buildEvent>[0]) as AuditEvent);
+      await withPosture(createD1AuditSink(db)).write(buildEvent({ action: e.action, outcome: e.outcome, actor: { type: 'service', id: 'audit-retention' }, reason: e.reason, context: e.context } as Parameters<typeof buildEvent>[0]) as AuditEvent);
     },
   };
 }

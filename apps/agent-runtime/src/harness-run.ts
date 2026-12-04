@@ -148,6 +148,7 @@ import { decodePaymentTerms, type MandateUseLedger } from '@agenticprimitives/de
 import { ladderObligations } from '@agenticprimitives/harness';
 type StepRiskClass = ResolvedStep['risk'];
 import { STANDING_APPROVAL_TYPE, asStandingApproval, standingApprovalDigest, runRefLedger, type StandingApprovalBodyV1, type StandingApprovalV1 } from '@agenticprimitives/harness';
+import { runtimeSecrets, credentialNeedles, scrubDeep, scrubErrorWords } from './secret-scrub.js';
 import { harnessAuditGate, type AuditUnrecordedV1 } from './harness-audit.js';
 import { approvalDigest, bindingWithAnchor, type PrincipalFactsPort, type RunRefLedger } from '@agenticprimitives/orchestration';
 /** Where a signed standing approval is kept: her own vault, keyed by the wire it approves (spec 397 §11). A record kept
@@ -7107,7 +7108,20 @@ step is then handed to that agent under authority the person grants; leave it ou
   // conversational ask never sets rowsOnly and still meets admission's refusal in words.
   const unoffered = !!(input.plan && input.rowsOnly && !input.resume && input.plan.steps.length
     && input.plan.steps.every((st) => !tools.some((t) => t.id === st.toolId)));
-  const auditedInvoke = (f: ToolInvoker): ToolInvoker => input.replayOf ? f : auditGate.invoke(f, (id) => tools.find((t) => t.id === id));
+  // AIMS M5 (spec 450 §8.3) — NO CREDENTIAL CROSSES OUT OF A STEP. Whatever a tool returns or throws is scrubbed of this
+  // deployment's secrets (the RPC gateway key a viem error prints, keys, shared secrets), the asker's session token and
+  // every presented mandate's signature — exact-match needles (secret-scrub.ts) — before it becomes an observation the
+  // model reads on its next call, a receipt or an audit row. Inside the audit gate, so the record holds the scrubbed form.
+  // AIMS M5 — the deployment's secrets and the session bearer are scrubbed from everything; a presented mandate's
+  // SIGNATURE only from error words (review F5): a tool may legitimately return that wire (a grants listing a later step
+  // reads), and stripping it there would break the step, while an error never has a reason to carry it.
+  const runSecrets = [...new Set([...runtimeSecrets(env as unknown as Record<string, unknown>), ...credentialNeedles([input.session])])].sort((a, b) => b.length - a.length);
+  const signatureNeedles = credentialNeedles(presentedList.map((p) => (p.wire as { signature?: string }).signature));
+  const scrubOut = <T>(v: T): T => scrubErrorWords(scrubDeep(v, runSecrets), signatureNeedles);
+  const scrubbedInvoke = (f: ToolInvoker): ToolInvoker => async (toolId, args, ctx) => {
+    try { return scrubOut(await f(toolId, args, ctx)); } catch (e) { throw scrubDeep(scrubDeep(e, runSecrets), signatureNeedles); }
+  };
+  const auditedInvoke = (f: ToolInvoker): ToolInvoker => input.replayOf ? f : auditGate.invoke(scrubbedInvoke(f), (id) => tools.find((t) => t.id === id));
   const rawResult: RunResult = unoffered ? {
     outcome: 'completed', runRef: input.runRef ?? 'run', receipts: [], plan: { steps: input.plan!.steps.map((st) => ({ toolId: st.toolId, args: st.args ?? {}, ...(st.id ? { id: st.id } : {}) })) },
     steps: input.plan!.steps.map((st, i) => ({ step: { toolId: st.toolId, args: st.args ?? {} }, ok: true, stepRef: st.id ?? `s${i}`, result: { connected: false, offered: false, refused: `this agent does not offer ${st.toolId}` } })),
@@ -7465,7 +7479,10 @@ step is then handed to that agent under authority the person grants; leave it ou
       required: (tool.inputSchema as { required?: string[] } | undefined)?.required ?? [],
     }),
     ports: {
-      events: (e) => {
+      events: (e0) => {
+        // AIMS M5 — a RunFailed carries the planner's error, which can carry a provider's answer: scrubbed before it is kept,
+        // projected into the record and the provenance graph, or streamed as progress.
+        const e = scrubOut(e0);
         events.push(e);
         mark(`event:${e.type}`);
         if (e.type === 'PlanRefused') trace.admission.push({ refused: e.violations, replanned: e.replanning });
@@ -7614,7 +7631,8 @@ step is then handed to that agent under authority the person grants; leave it ou
     now,
   });
   // aims-w2 H10 — an act refused for its record ⇒ denied in words; an act that ran without a record ⇒ effect-uncertain.
-  const result = auditGate.finish(rawResult);
+  // AIMS M5 — the run's own words too (a planner or composer error can carry a provider's answer): scrubbed, same needles.
+  const result = scrubOut(auditGate.finish(rawResult));
   // Spec 361 I2 — the interaction bindings of the tools this run OFFERED (contract-merged), keyed by
   // capability id, so the reply can say where its outcome lives. Display data; decides nothing.
   mark('runIntent-done');

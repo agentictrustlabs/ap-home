@@ -13,6 +13,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORITY, registerDefaultSubsetHandlers, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, HOME_MCP } from './fixture.mts';
 registerDefaultSubsetHandlers();
 const MCP = HOME_MCP;
@@ -62,7 +63,7 @@ let r = await home({ runRef });
 let rep = r.reply as { kind?: string; error?: string; runRef?: string; requirement?: MandateRequirementV1; delegator?: Address; delegate?: Address; prompt?: { kind?: string; stepRef?: string; digest?: Hex } };
 console.log(`her Home resumes → ${rep?.kind}`);
 if (rep?.kind !== 'authority_required' || !rep.requirement || !rep.delegator || !rep.delegate) fail(`the Home's resume should show the requirement: ${JSON.stringify(r).slice(0, 400)}`);
-const caveats: Caveat[] = [...paymentHandler.toCaveats(rep.requirement, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', rep.requirement.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(rep.requirement, ENFORCERS);
 let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
 const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 mandate.signature = await sign(hashDelegation(mandate, CHAIN, DM));

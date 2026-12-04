@@ -88,11 +88,14 @@ import { generateMessageId, messageBodyResource, type MessageEnvelopeV2 } from '
 import { mentionsIn, resolveMentions, topicThreadId, topicContextRef } from './mentions.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchDocV1, type SearchIndexV1 } from './work-search.js';
 // spec 341 §5.1b — outbound delivery, performed here because this is where the signing key is.
-import { deliverOutbound, wireTargets } from './outbound-delivery.js';
+import { deliverOutbound, OutboundDeliveryFailed, wireTargets } from './outbound-delivery.js';
 import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-scope.js';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
+import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
+import { recordedEffect, requestDigestOf } from './required-audit.js';
+import { interactionsOpClass } from './audit-classes.js';
 import { PAIRING_KEY, PAIRING_INDEX_KEY, PAIRING_TTL_MS, PAIRING_CAP, mintCode, parsePairingOptions, claim as pairingClaim, complete as pairingComplete, take as pairingTake, isExpired as pairingExpired, checkProof as pairingCheckProof, noteMiss as pairingNoteMiss, confirmationOf as pairingConfirmationOf, PAIRING_MISS_KEY, type PairingStateV1 } from './runtime-pairing.js';
 import { parseRuntimeHost, memberWakeSecret, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
 import type { A2aTransport } from '@agenticprimitives/a2a';
@@ -2784,7 +2787,40 @@ export class InteractionsDO {
 
   /** Spec 396 — every op runs under a fresh cost counter; the response carries the numbers as headers. */
   async fetch(request: Request): Promise<Response> {
-    return countedOp(() => this.handleOp(request));
+    return countedOp(() => this.recordedOp(request));
+  }
+
+  /** B6 / spec 450 M14 — an AUTHORITY op (`audit-classes.ts`) is recorded in the REQUIRED chained store before it runs,
+   *  and its outcome after. Not recorded ⇒ refused in words, nothing done (503 `audit-unrecorded`). Recorded but the
+   *  outcome of a SUCCESSFUL op is not ⇒ the op stands, the answer carries `auditUnrecorded` (effect-uncertain) and the
+   *  console says so. Telemetry and reads pass straight through: the SENDER's `messaging.send` does not wait on its own audit store —
+   *  but the RECIPIENT's A2A door records the admission (`a2a.ingress.*`, B6), so a send to a recipient whose store refuses
+   *  answers 503 and records nothing as sent (review B1, `outbound-delivery.ts`). The row holds
+   *  the op, the principal, who called (internal / external) and the request body's DIGEST — never the body. */
+  private async recordedOp(request: Request): Promise<Response> {
+    const parts = new URL(request.url).pathname.split('/').filter(Boolean);
+    const op = parts[2] ?? '';
+    const principal = (parts[1] ?? '').toLowerCase();
+    if (parts.length !== 3 || !isInteractionsOp(op) || !/^0x[0-9a-f]{40}$/.test(principal) || interactionsOpClass(op) !== 'authority') return this.handleOp(request);
+    const requestDigest = await requestDigestOf(await request.clone().text().catch(() => ''));
+    const rec = await recordedEffect({
+      sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), kind: 'interactions.op',
+      actor: { type: 'service', id: principal }, subject: { type: 'interactions-op', id: `${principal}:${op}` }, correlationId: requestDigest,
+      context: { op, principal, caller: isInternalCall(request, this.env) ? 'internal' : 'external', requestDigest },
+      posture: { basis: isInternalCall(request, this.env) ? 'in-worker' : 'session-or-bridge', observations: 0 },
+    }, () => this.handleOp(request), (res) => ({
+      outcome: res.status < 400 ? 'success' : res.status >= 500 ? 'error' : 'denied',
+      ...(res.status >= 400 ? { reason: `HTTP ${res.status}` } : {}),
+      context: { status: res.status },
+    }));
+    if (!rec.performed) return json({ ok: false, error: rec.words, code: 'audit-unrecorded' }, 503);
+    if (!rec.auditUnrecorded) return rec.value;
+    // The op ran and succeeded; its record did not land. Said on the answer, never hidden, never retried.
+    const res = rec.value;
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return res;
+    const out = (await res.clone().json().catch(() => null)) as Record<string, unknown> | null;
+    if (!out || typeof out !== 'object' || Array.isArray(out)) return res;
+    return json({ ...out, auditUnrecorded: rec.auditUnrecorded }, res.status);
   }
 
   /** WHOSE OBJECT THIS IS. Every owner and steward check compares the caller with the principal named in the request
@@ -6534,6 +6570,8 @@ export class InteractionsDO {
             return json({ ok: true, taskId: out.taskId, messageId: out.taskId });
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
+            // B1: the organization's audit store refusing for now is a 503 the Home may retry — never "sent".
+            if (e instanceof OutboundDeliveryFailed && e.retryable) return json({ error: `the organization could not record the application just now — it was not delivered; try again shortly (${reason})`, code: 'recipient-audit-unrecorded', retryable: true }, 503);
             return json({ error: `application rejected by the organization: ${reason}` }, 409);
           }
         }
@@ -6589,6 +6627,8 @@ export class InteractionsDO {
           await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.messaging.send', outcome: 'denied', actor: { type: 'user', id: sessionSa }, subject: { type: 'message', id: envelope.id }, reason }).catch(() => undefined);
           // NOT caught into a weaker path. The in-Worker `internal.deliver` marker would land this
           // message without any of the above being true, which is the authority this replaces.
+          // B1: a recipient whose audit store refused for now FAILED the task — not delivered, not sent, retryable.
+          if (e instanceof OutboundDeliveryFailed && e.retryable) return json({ error: `the recipient could not record the message just now — it was not delivered; try again shortly (${reason})`, code: 'recipient-audit-unrecorded', retryable: true }, 503);
           return json({ error: `delivery rejected by the recipient: ${reason}` }, 409);
         }
 

@@ -11,6 +11,7 @@
  */
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 registerDefaultSubsetHandlers();
 
 const HOME = 'https://www.faithnet.me';
@@ -62,7 +63,7 @@ for (let turn = 0; turn < 5; turn++) {
   } else if (k === 'authority_required') {
     const req = r.reply.requirement as MandateRequirementV1;
     console.log(`  mandate: ${r.reply.capability} on ${r.reply.delegator}`);
-    const caveats = [...capabilityHandler.toCaveats(req, enforcers as never), buildDigestBindingCaveat(D.digestBinding, 'intent', req.intentDigest as Hex)];
+    const caveats = gateMandateCaveats(req, enforcers);
     const salt = BigInt(toHex(crypto.getRandomValues(new Uint8Array(16))));
     const mandate: Delegation = { delegator: r.reply.delegator, delegate: r.reply.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
     mandate.signature = await sign(hashDelegation(mandate, CHAIN, D.dm));

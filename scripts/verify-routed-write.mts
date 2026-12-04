@@ -13,6 +13,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHORITY, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';
 const CHAIN = 34348;
@@ -77,7 +78,7 @@ console.log(`  alice picks it up → ${rp?.kind}${rp?.error ? ` ${rp.error}` : '
 if (rp?.kind !== 'authority_required' || !rp.requirement || !rp.delegator) throw new Error(`expected the organization's mandate to be asked of its steward: ${JSON.stringify(pick).slice(0, 500)}`);
 if (rp.delegator.toLowerCase() !== ORG) throw new Error('the mandate asked is not the organization\'s');
 const req = rp.requirement;
-const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
 let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
 const mandate: Delegation = { delegator: rp.delegator, delegate: rp.delegate!, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
 const digests = [hashDelegation(mandate, CHAIN, DM), ...(rp.alsoApprove ?? []).map((x) => x.digest)];

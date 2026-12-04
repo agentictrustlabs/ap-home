@@ -36,6 +36,10 @@
     "./fixtures/fake-r2": {
       "types": "./fixtures/fake-r2.ts",
       "import": "./fixtures/fake-r2.ts"
+    },
+    "./credential-lifetimes": {
+      "types": "./src/credential-lifetimes.ts",
+      "import": "./src/credential-lifetimes.ts"
     }
   },
   "scripts": {

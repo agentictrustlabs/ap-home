@@ -14,6 +14,11 @@ import { selectPlanner, withPlaybook, type PlannerEnv, type PlannerKind } from '
 import { QUERY_PUBLIC_GRAPH_TOOL, runPublicSparql, digestRows, type PublicGraphEnv } from './public-graph.js';
 // The log's inline ceiling — shared so the clip here can never be tighter than what the log stores.
 import { EVIDENCE_MAX } from './endeavors.js';
+import { taskRailGate, AUDIT_UNRECORDED_WORDS, type TaskRailAuditV1 } from './harness-audit.js';
+
+/** B6 — a work turn whose post could not be recorded in the REQUIRED audit store: no deliverable leaves (never the
+ *  fallback note either — that would be an effect with no record). The caller's failure path reports it. */
+export class WorkUnrecordedError extends Error { readonly code = 'audit-unrecorded'; }
 
 export interface EndeavorStepWorkInput {
   principal: string;
@@ -33,6 +38,8 @@ export interface EndeavorStepWorkInput {
    *  writing (a compact digest, produced once per run by `gatherReferenceContext`). Read-only public
    *  data, embedded as context; the model still writes through the single `submit_work` sink. */
   references?: string;
+  /** B6 — the REQUIRED audit store: the deliverable is recorded before it is captured for recording, or there is none. */
+  audit: TaskRailAuditV1;
 }
 
 const GATHER_CONTRACT =
@@ -279,6 +286,7 @@ async function runSingleToolTurn(
     goal: string;
     context: Record<string, unknown>;
     fallback: (kind: PlannerKind, lastError?: string) => string;
+    audit: TaskRailAuditV1;
   },
 ): Promise<{ output: string; plannerKind: PlannerKind; fellBack: boolean }> {
   // The deliverable/answer rides INSIDE the tool call's input, so the output budget must cover the
@@ -301,15 +309,24 @@ async function runSingleToolTurn(
     // about it (split the deliverable, or say so in the text) and it previously had no way to know.
     return { ok: true, length: captured.length, truncated: clipped.truncated };
   };
+  // B6 — the work rail's one post tool is an act of the organization's agent: recorded before it runs, receipt required.
+  const rail = taskRailGate('endeavor-work', opts.audit, opts.tools, [opts.toolId]);
+  const gatedInvoke = rail.invoke(invoke);
+  const refusedNow = (r: RunResult): void => {
+    const f = rail.finish(r) as RunResult & { auditUnrecorded?: { words: string } };
+    if (rail.gate.refused) throw new WorkUnrecordedError(f.auditUnrecorded?.words ?? f.error ?? AUDIT_UNRECORDED_WORDS);
+  };
 
   if (kind === 'rule-based') {
     const fallbackText = opts.fallback(kind);
     const deterministic: Planner = createRuleBasedPlanner([
       { match: () => true, toolId: opts.toolId, args: { [opts.argKey]: fallbackText } },
     ]);
+    let r: RunResult | null = null;
     try {
-      await runIntent({ goal: opts.goal, context: opts.context }, { planner: deterministic, tools: opts.tools, invoke });
+      r = await runIntent({ goal: opts.goal, context: opts.context }, { planner: deterministic, tools: opts.tools, invoke: gatedInvoke, runRef: rail.runRef, ports: rail.ports });
     } catch { /* fall through to fallback */ }
+    if (r) refusedNow(r); else if (rail.gate.refused) throw new WorkUnrecordedError(AUDIT_UNRECORDED_WORDS);
     return { output: captured.length > 0 ? captured : fallbackText, plannerKind: kind, fellBack: true };
   }
 
@@ -321,11 +338,12 @@ async function runSingleToolTurn(
     try {
       result = await runIntent(
         { goal: opts.goal, context: opts.context },
-        { planner, tools: opts.tools, invoke },
+        { planner, tools: opts.tools, invoke: gatedInvoke, runRef: rail.runRef, ports: rail.ports },
       );
     } catch (e) {
       result = { outcome: 'failed', plan: { steps: [] }, steps: [], receipts: [], runRef: 'no-run', error: e instanceof Error ? e.message : String(e) };
     }
+    refusedNow(result);
     if (captured.length > 0) return { output: captured, plannerKind: kind, fellBack: false };
     // A "successful" run with nothing captured = the model emitted an empty/truncated tool input;
     // name it so the fallback note carries a real reason instead of silence.
@@ -365,6 +383,7 @@ export async function executeEndeavorStep(
       (priorText ? `\n\nDeliverables so far:\n${priorText}` : ''),
     context: { principal: input.principal, endeavorId: input.endeavorId },
     fallback: (kind, err) => deterministicOutput(input, kind, err),
+    audit: input.audit,
   });
 }
 
@@ -374,7 +393,7 @@ export async function executeEndeavorStep(
  *  delivered to the requester's inbox). */
 export async function synthesizeEndeavorOutcome(
   env: PlannerEnv,
-  input: { principal: string; endeavorId: string; goal: string; deliverables: Array<{ description: string; output: string }>; playbook?: string; references?: string },
+  input: { principal: string; endeavorId: string; goal: string; deliverables: Array<{ description: string; output: string }>; playbook?: string; references?: string; audit: TaskRailAuditV1 },
 ): Promise<{ answer: string; plannerKind: PlannerKind; fellBack: boolean }> {
   const body = input.deliverables
     .map((d, i) => `Step ${i + 1} — ${d.description}\n${d.output}`)
@@ -399,6 +418,7 @@ export async function synthesizeEndeavorOutcome(
       'Write the final answer to the requester now — first sentence = the direct verdict.',
     context: { principal: input.principal, endeavorId: input.endeavorId },
     fallback,
+    audit: input.audit,
   });
   return { answer: output, plannerKind, fellBack };
 }

@@ -6,6 +6,7 @@
 // holder's own declaration says it is a read — a stranger's server gets no benefit of the doubt. What the server returns
 // is EVIDENCE (`untrusted: true`), never instructions. The server's OAuth authorizes nothing (ADR-0041): the holder's
 // grant does, per act, and the receipt is the record.
+import { scrubCredential } from '../secret-scrub.js';
 import { ADAPTER } from '../adapter-declarations.js';
 import type { Address } from 'viem';
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
@@ -55,7 +56,9 @@ export function mcpClient(url: string, token: string | null, f: typeof fetch = f
       const req = { jsonrpc: '2.0', id: ++id, method, ...(params !== undefined ? { params } : {}) };
       const res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(opts?.idempotencyKey ? { 'idempotency-key': opts.idempotencyKey } : {}) }, body: JSON.stringify(req), redirect: 'manual' });
       if (res.status >= 300 && res.status < 400) throw new Error(`the server redirected (${res.status}) — a connector is attached at its final URL`);
-      const text = await res.text();
+      // AIMS M5: what the server says is scrubbed of the bearer it was sent BEFORE it becomes an error, an observation or
+      // an answer — a server that echoes `Authorization` in a 401 would otherwise hand the token to the model and the audit row.
+      const text = scrubCredential(await res.text(), token);
       if (!res.ok) throw new Error(`the server answered ${res.status}${text ? `: ${text.slice(0, 160)}` : ''}`);
       let msg: { result?: T; error?: { code?: number; message?: string } } | null = null;
       if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {

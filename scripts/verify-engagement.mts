@@ -12,6 +12,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORITY, registerDefaultSubsetHandlers, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 registerDefaultSubsetHandlers();
 
 const HOME = 'https://www.faithnet.me';
@@ -63,7 +64,7 @@ if (rep2?.kind !== 'authority_required' || !rep2.requirement || !rep2.delegator 
 if (rep2.requirement.offerDigest?.toLowerCase() !== OFFER.toLowerCase()) throw new Error('the requirement does not name the offer');
 const req = rep2.requirement;
 const mint = async (withOffer: boolean): Promise<Record<string, unknown>> => {
-  const caveats: Caveat[] = [...paymentHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex), ...(withOffer ? [buildDigestBindingCaveat(ENFORCERS.digestBinding, 'offer', OFFER)] : [])];
+  const caveats: Caveat[] = gateMandateCaveats(withOffer ? req : { ...req, offerDigest: undefined }, ENFORCERS)   // the twin (withOffer=false) names no offer; the plan stays bound;
   const d: Delegation = { delegator: rep2.delegator!, delegate: rep2.delegate!, authority: ROOT_AUTHORITY, caveats, salt: salt(), signature: '0x' };
   d.signature = await sign(hashDelegation(d, CHAIN, DM));
   return { ...d, salt: d.salt.toString() };

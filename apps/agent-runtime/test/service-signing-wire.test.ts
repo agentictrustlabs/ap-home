@@ -22,6 +22,7 @@ import { grantedLibraryRead, libraryEntryScope, libraryInvoker, LIBRARY_GRANTED_
 import { grantedReadSender } from '../src/library-granted-fetch.js';
 import type { Env, IncomingDelegation } from '../src/index.js';
 import { observedActReads, observedChecksFrom, observedWireChecksFrom } from './helpers/observed-chain.js';
+import { withRealAudit } from './helpers/audit-store.js';
 
 const PUBLISHER_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
 const WORKSPACE_PK = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a' as const;
@@ -103,7 +104,7 @@ function workspaceObject(o: { isService?: boolean; seed?: Record<string, unknown
   };
   const obj = new InteractionsDO(
     { storage: { async get(k: string) { return storage.get(k); }, async put(k: string, v: unknown) { storage.set(k, v); }, async delete(k: string) { storage.delete(k); }, async list(o: { prefix?: string } = {}) { return new Map([...storage].filter(([k]) => k.startsWith(o.prefix ?? ''))); } } } as never,
-    env as never,
+    withRealAudit(env) as never,
     {
       erc1271: (account, digest, signature) => ecdsa(account, digest, signature),
       isRevoked: async (d) => revoked.has(d.toLowerCase()),
@@ -373,7 +374,7 @@ describe('the agent\'s signing wires are its own business (audit CR-4, rule 1 â€
   it('a session that neither is, custodies nor stewards the agent cannot read or clear them', async () => {
     const w = workspaceObject();
     const someoneElse = ('0x' + '9e'.repeat(20)) as Address;
-    const obj = new InteractionsDO({ storage: { async get() { return undefined; }, async put() {}, async delete() {}, async list() { return new Map(); } } } as never, w.env as never, { erc1271: async () => true, isRevoked: async () => false, hasPasskey: async () => false, isCustodian: async () => false, readLinks: async () => null });
+    const obj = new InteractionsDO({ storage: { async get() { return undefined; }, async put() {}, async delete() {}, async list() { return new Map(); } } } as never, withRealAudit(w.env) as never, { erc1271: async () => true, isRevoked: async () => false, hasPasskey: async () => false, isCustodian: async () => false, readLinks: async () => null });
     const r = await obj.fetch(new Request(`https://do/interactions/${WORKSPACE}/signing.wireStatus`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: await mint(someoneElse), target: PUBLISHER }) }));
     expect(r.status).toBe(403);
     const c = await obj.fetch(new Request(`https://do/interactions/${WORKSPACE}/signing.wireClear`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: await mint(someoneElse), target: PUBLISHER }) }));

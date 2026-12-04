@@ -26,6 +26,7 @@ import { resolve as resolvePath } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
 import type { Address, Hex } from 'viem';
+import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 // Addresses come from the pinned deployment record (DEPLOYMENT, default faithchain) — never a hard-coded generation. The
 // gen-1 literals that stood here chartered against a record the estate had left (spec 445 gen-4 rebuild, 2026-11-11).
@@ -97,7 +98,7 @@ async function actAs(who: Who, message: string, toolId: string, args: Record<str
   for (let round = 0; round < 6; round++) {
     if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
       const req = rep.requirement;
-      const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENFORCERS as never), buildDigestBindingCaveat(ENFORCERS.digestBinding, 'intent', req.intentDigest as Hex)];
+      const caveats: Caveat[] = gateMandateCaveats(req, ENFORCERS);
       let salt = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) salt = (salt << 8n) | BigInt(b);
       const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
       const a = await post('/harness/authorize', { session: who.session, delegator: rep.delegator, digests: [hashDelegation(mandate, CHAIN, DM), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });

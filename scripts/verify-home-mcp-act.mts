@@ -15,18 +15,19 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createPublicClient, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME, A2A, HOME_MCP, skipUnless } from './fixture.mts';
+import { fixture as fx, HOME, A2A, HOME_MCP, skipUnless, skipUnlessOperatorSecret } from './fixture.mts';
 const MCP = HOME_MCP;
 const RPC = process.env.RPC_URL ?? `${A2A}/rpc`;
 const CHAIN = 34348;
 const DM = '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490' as Address;
 const USDC = '0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89' as Address;
-const ACT_SECRET = skipUnless(process.env.HOME_MCP_ACT_REGISTRATION_SECRET?.trim() || null, 'act registration secret (HOME_MCP_ACT_REGISTRATION_SECRET)');
+const ACT_SECRET = skipUnlessOperatorSecret(process.env.HOME_MCP_ACT_REGISTRATION_SECRET, 'verify-home-mcp-act', 'HOME_MCP_ACT_REGISTRATION_SECRET (the act registration secret)');
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
 function fail(m: string): never { console.error(`\n✗ ${m}`); process.exit(1); }
 const b64u = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${MCP}${path}`, { method: 'POST', headers: { 'content-type': typeof body === 'string' ? 'application/x-www-form-urlencoded' : 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
-const nameOf = async (n: string): Promise<Address> => { const b = await j(await fetch(`${HOME}/connect/name-info?name=${encodeURIComponent(n)}`)); if (!b.exists || !b.agent) fail(`${n} is not registered`); return String(b.agent).toLowerCase() as Address; };
+// The fixture's unnamed treasuries are raw addresses (scripts/fixture.mts, 2026-12-02 roster): an address names itself.
+const nameOf = async (n: string): Promise<Address> => { if (/^0x[0-9a-fA-F]{40}$/.test(n)) return n.toLowerCase() as Address; const b = await j(await fetch(`${HOME}/connect/name-info?name=${encodeURIComponent(n)}`)); if (!b.exists || !b.agent) fail(`${n} is not registered`); return String(b.agent).toLowerCase() as Address; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const PAYEE = await nameOf(fx.treasuries.payee);
