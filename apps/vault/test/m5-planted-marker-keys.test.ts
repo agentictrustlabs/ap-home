@@ -100,7 +100,6 @@ describe.skipIf(!d1Available)('M5 — no credential marker leaves the vault (the
     const sigPart = token.split('.').pop()!;
     const res = [await toolCall('get_pii', token), await toolCall('get_profile', token), await toolCall('set_vault_record', token)];
     expect(consoleText.length + JSON.parse(auditText()).length).toBeGreaterThan(0); // the channels were exercised
-    (await import('node:fs')).writeFileSync('/tmp/claude-1000/-home-barb-agenticprimitives/e78d5449-decd-41c5-b450-159d51621823/scratchpad/m5k.json', JSON.stringify({ res, consoleText, audit: auditText() }, null, 1));
     expect(leaks({ ...secretNeedles, token, tokenSig: sigPart }, res)).toEqual([]);
   }, 90_000);
 
