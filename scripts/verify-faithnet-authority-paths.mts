@@ -1,5 +1,8 @@
 // Diagnostic evidence for the specific Faithnet boundaries. No resident grant is used.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createPublicClient, http } from 'viem';
+import { home, runtime, chainId } from './lib/faithnet-demo-grant.mts';
 const vault = 'https://mcp.faithnet.io/mcp/v2';
 const connector = 'https://home-mcp.faithnet.io';
 const door = 'https://door-faithnet.ap-federation.faithnet.io';
@@ -32,4 +35,40 @@ assert.ok(card.supportedInterfaces.some((i: {url:string}) => i.url === pilot+'/a
 const guest = await rpc(pilot+'/a2a','SendMessage',{message:{messageId:crypto.randomUUID(),role:'ROLE_USER',parts:[{data:{capability:'pilot.notes.list',args:{}}}]}});
 assert.equal(guest.raw.status,401);
 assert.equal(guest.body.error?.data?.code,'unauthenticated');
-console.log('✓ verify-faithnet-authority-paths · native vault discovery and credential refusal, optional OAuth challenge, registered estate identifier, pilot card and guest refusal');
+const declaration = JSON.parse(readFileSync(new URL('../estates/faithnet.estate.json', import.meta.url), 'utf8'));
+assert.equal(declaration.publishWorkloadIdentities, true);
+const endpoint = runtime + '/workload-identities';
+async function get(url: string) {
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+const catalog = await get(endpoint);
+assert.equal(catalog.trustDomain, declaration.zone);
+const publicRoles = ['harness', 'interactions', 'registry'];
+assert.equal(catalog.identities.length, publicRoles.length);
+const client = createPublicClient({ transport: http(runtime + '/rpc') });
+assert.equal(await client.getChainId(), chainId);
+const block = await client.getBlock();
+for (const role of publicRoles) {
+  const address = declaration.agents[role].toLowerCase();
+  const identifier = 'wimse://' + declaration.zone + '/agent/eip155/' + chainId + '/' + address;
+  const row = { agentId: 'eip155:' + chainId + ':' + address, identifier, roles: [role] };
+  assert.deepEqual(catalog.identities.filter((entry: { roles: string[] }) => entry.roles.includes(role)), [row]);
+  assert.deepEqual(await get(endpoint + '?identifier=' + encodeURIComponent(identifier)), row);
+  const code = await client.getCode({ address, blockNumber: block.number });
+  assert.ok(code && code !== '0x', role + ' has no deployed account code at checked block');
+}
+const roster = await get(home + '/connect/demo-personas');
+const handles = ['alice', 'bob', 'carol', 'dave', 'david', 'nathan'];
+for (const handle of handles) {
+  const person = roster.personas.find((p: { handle: string }) => p.handle === handle);
+  assert.match(person?.sa ?? '', /^0x[a-f0-9]{40}$/i);
+  const status = await get(runtime + '/interactions/' + person.sa.toLowerCase() + '/status');
+  assert.ok(status.granted && status.current && status.deliveryGranted);
+  assert.equal(status.grantWindowLive, true);
+  assert.equal(status.deliveryWindowLive, true);
+}
+console.log(JSON.stringify({ runtime, trustDomain: catalog.trustDomain, publicWorkloadRoles: publicRoles,
+  resolvedAgainstBlock: Number(block.number), blockHash: block.hash, demoAccounts: handles.length, liveGrantWindows: handles.length * 2 }));
+console.log('✓ verify-faithnet-authority-paths · native vault discovery, OAuth challenge, federation and workspace boundaries, three public workload identifiers and twelve live grant windows');
