@@ -31,6 +31,30 @@ assert.ok(typeof clientId === 'string' && clientId.length > 0);
 const form = (path: string, fields: Record<string,string>) => fetch(mcp + path, { method: 'POST', redirect: 'error',
   body: new URLSearchParams(fields), signal: AbortSignal.timeout(30_000) });
 
+const obtained = new Set<string>();
+async function tokenPair(response: Response) {
+  const body = await response.json();
+  const access: unknown = body.access_token;
+  const refresh: unknown = body.refresh_token;
+  // Track each returned secret before validating the response. Never include its value in assertion diagnostics.
+  if (typeof access === 'string') obtained.add(access);
+  if (typeof refresh === 'string') obtained.add(refresh);
+  assert.ok(response.ok && typeof access === 'string' && typeof refresh === 'string' && access !== refresh,
+    'expected a distinct MCP access and refresh token, status ' + response.status);
+  assert.ok(Number.isInteger(body.expires_in) && body.expires_in > 0 && body.expires_in <= 3600, 'access token needs a positive expiry within one hour');
+  return { access, refresh, accessLifetime: Number(body.expires_in) };
+}
+const renew = (refresh: string) => form('/oauth/token', { grant_type: 'refresh_token', client_id: clientId, resource, refresh_token: refresh });
+async function assertSpent(refresh: string) {
+  const response = await renew(refresh);
+  if (response.ok) {
+    await tokenPair(response);
+    throw new Error('the spent test refresh token unexpectedly issued a new pair');
+  }
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, 'invalid_grant');
+}
+
 async function connect(person: typeof dave) {
   const verifier = randomBytes(48).toString('base64url');
   const state = randomUUID();
@@ -73,11 +97,8 @@ async function connect(person: typeof dave) {
   assert.ok(back.searchParams.get('code'));
   const exchange = await form('/oauth/token', { grant_type: 'authorization_code', code: back.searchParams.get('code')!,
     client_id: clientId, redirect_uri: redirect, code_verifier: verifier, resource });
-  const token = (await exchange.json()).access_token;
-  assert.ok(exchange.ok && typeof token === 'string', 'OAuth token exchange ' + exchange.status);
-  return token as string;
+  return tokenPair(exchange);
 }
-const obtained = new Set<string>();
 async function revoke(token: string) {
   const result = await form('/oauth/revoke', { client_id: clientId, token });
   assert.ok(result.ok, 'test-token revocation ' + result.status);
@@ -107,16 +128,21 @@ async function subjectRead(person: typeof dave, token: string) {
 }
 try {
   const first = await connect(dave);
-  obtained.add(first);
   const second = await connect(david);
-  obtained.add(second);
-  assert.ok(first !== second);
-  await subjectRead(dave, first);
-  await subjectRead(david, second);
-  await revoke(first);
-  assert.equal((await rpc('resources/list', {}, first)).status, 401);
-  await subjectRead(david, second);
-  console.log('OAuth resource ' + resource + ' · two distinct Home subjects · two protected run-list reads · revoked token 401 · other subject still served');
+  assert.ok(first.access !== second.access && first.refresh !== second.refresh);
+  await subjectRead(dave, first.access);
+  await subjectRead(david, second.access);
+  const next = await tokenPair(await renew(first.refresh));
+  assert.ok(next.access !== first.access && next.refresh !== first.refresh);
+  await subjectRead(dave, next.access);
+  assert.equal((await rpc('resources/list', {}, first.access)).status, 401);
+  await assertSpent(first.refresh);
+  await revoke(next.access);
+  assert.equal((await rpc('resources/list', {}, next.access)).status, 401);
+  await assertSpent(next.refresh);
+  await subjectRead(david, second.access);
+  console.log(JSON.stringify({ resource, protectedSubjects: 2, originalAccessSeconds: first.accessLifetime, renewedAccessSeconds: next.accessLifetime,
+    renewedRead: 200, previousAccess: 401, previousRefresh: 'invalid_grant', revokedAccess: 401, revokedRefresh: 'invalid_grant', otherSubjectRead: 200 }));
 } finally {
   for (const token of obtained) await revoke(token);
 }
