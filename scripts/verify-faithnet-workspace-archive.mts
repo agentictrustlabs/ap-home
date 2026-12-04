@@ -67,15 +67,29 @@ try {
   }
   if (!head || head.through < row.seq) throw new Error('the scheduled archive did not include the recorded refusal before the deadline');
   let through = head.through, digest = head.digest, pages = 0, found = 0;
+  const completed = new Map<string, number>();
+  let verifiedReads = 0, verifiedHighImpact = 0;
   while (through > 0) {
     const bytes = getObject('pages/' + digest + '.json');
     assert.equal(hash(bytes), digest);
     const page = JSON.parse(bytes.toString());
     assert.ok(page.format === head.format && page.subject === subject && Number.isSafeInteger(page.after) && page.after >= 0);
     assert.ok(Array.isArray(page.events) && page.events.length > 0 && page.events.length <= 100 && page.after + page.events.length === through);
-    for (const [i, event] of page.events.entries()) {
+    // Restore newest first so a completed operation can be matched to its earlier authorization across page boundaries.
+    for (let i = page.events.length - 1; i >= 0; i--) {
+      const event = page.events[i];
       assert.equal(event.seq, page.after + i + 1);
       if (event.id === id) { assert.deepEqual(event, row); found++; }
+      if ((event.tool === 'pilot.notes.list' || event.tool === 'pilot.notes.clear') &&
+          /^0x[a-f0-9]{40}$/.test(event.actor) && /^0x[a-f0-9]{64}$/.test(event.grant_digest)) {
+        const key = JSON.stringify([event.task_id, event.actor, event.tool, event.grant_digest]);
+        if (event.state === 'completed' && event.reason === 'tool_returned') completed.set(key, event.seq);
+        if (event.state === 'authorized' && (completed.get(key) ?? 0) > event.seq) {
+          if (event.tool === 'pilot.notes.list' && event.reason === 'workspace_grant') verifiedReads++;
+          if (event.tool === 'pilot.notes.clear' && event.reason === 'signed_approval') verifiedHighImpact++;
+          completed.delete(key);
+        }
+      }
     }
     through = page.after;
     if (through === 0) assert.equal(page.previous, null);
@@ -85,6 +99,7 @@ try {
   }
   assert.equal(found, 1);
   console.log('subject ' + subject + '\ncheckpoint sha256:' + head.digest + '\nthrough ' + head.through + '\nrestoredPages ' + pages + '\ncorrelation ' + id + '\nsequence ' + row.seq);
+  console.log('completedAuthorizedReads ' + verifiedReads + '\ncompletedSignedHighImpact ' + verifiedHighImpact);
   console.log('✓ verify-faithnet-workspace-archive · signed-in refusal matched D1 and a complete digest-verified R2 restoration');
 } finally {
   rmSync(tmp, { recursive: true, force: true });
