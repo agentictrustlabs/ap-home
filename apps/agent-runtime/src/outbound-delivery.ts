@@ -209,7 +209,10 @@ export async function deliverOutbound(input: OutboundDeliveryInput): Promise<Out
     signature,
   };
 
-  const client = new A2aWireAdapter(input.transport);
+  // The raw answer is kept so a FAILED task's own words (status.message) can be carried: `submitTask` returns the state only.
+  let lastResult: unknown = null;
+  const recording = Object.assign(Object.create(input.transport) as A2aTransport, { rpc: async (...args: Parameters<A2aTransport['rpc']>) => { const r = await input.transport.rpc(...args); lastResult = r; return r; } });
+  const client = new A2aWireAdapter(recording);
   const { taskId, state } = await client.submitTask(input.recipientSA, {
     // Spent as-is, and NOT re-serialized into a `Delegation`: the grant's `salt` is a decimal STRING on
     // the wire and a bigint in the type, and `JSON.stringify` throws on bigint. Every other sender here
@@ -220,5 +223,33 @@ export async function deliverOutbound(input: OutboundDeliveryInput): Promise<Out
     input: input.payload,
   });
 
+  // A task the recipient FAILED, REJECTED or CANCELED is not a delivery (review B1, 2026-12-04): before this, the answer
+  // was returned as if it were one and the sender recorded the message as sent while the recipient had nothing. The
+  // commonest new cause is the recipient's required audit store refusing the admission (B6) — that one is retryable.
+  if (state === 'failed' || state === 'rejected' || state === 'canceled') throw new OutboundDeliveryFailed(taskId, state, taskErrorOf(lastResult));
   return { taskId, state };
+}
+
+/** A delivery the recipient did not accept. `retryable` = the recipient's audit store refused for now (B6) — the same
+ *  send may succeed shortly; anything else (a refused grant, a bad envelope) will not. */
+export class OutboundDeliveryFailed extends Error {
+  readonly retryable: boolean;
+  constructor(readonly taskId: string, readonly state: string, readonly recipientError: string | null) {
+    super(`the recipient ${state === 'failed' ? 'failed' : state} the delivery${recipientError ? `: ${recipientError}` : ''}`);
+    this.name = 'OutboundDeliveryFailed';
+    this.retryable = isRetryableAuditRefusal(recipientError);
+  }
+}
+
+/** The recipient's audit store refused the admission for now (its words, `harness-audit.ts` AUDIT_UNRECORDED_WORDS) —
+ *  not an unbound store or a broken anchor, which a retry does not cure. */
+export const isRetryableAuditRefusal = (text: string | null | undefined): boolean =>
+  /^audit-unrecorded:/.test(String(text ?? '')) && !/no audit store bound|needs repair/.test(String(text));
+
+/** The failed task's error words from a JSON-RPC `SendMessage` answer (`status.message.parts[0].text`), or null. */
+function taskErrorOf(res: unknown): string | null {
+  const r = (res as { result?: unknown })?.result ?? res;
+  const t = ((r as { task?: unknown })?.task ?? r) as { status?: { message?: { parts?: Array<{ text?: unknown }> } } } | null;
+  const text = t?.status?.message?.parts?.find((x) => typeof x.text === 'string')?.text;
+  return typeof text === 'string' ? text.slice(0, 500) : null;
 }

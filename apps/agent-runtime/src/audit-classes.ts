@@ -8,10 +8,11 @@
 // TELEMETRY is everything else that writes: a person's own message, post, reaction or record write (her session is the
 // authority; the vault is the record of the words, ADR-0055), coordination bookkeeping whose acts run under the harness
 // or a task rail's own gate, a playbook assignment (a playbook is never authority, spec 354), rate-limit and routing
-// notes. It stays best effort (`buildAuditSink`), because making it required would put every message a demo persona
-// sends behind the audit store's availability without recording any decision. READS are neither.
+// notes. It stays best effort (`buildAuditSink`) on the SENDER's object. A message still reaches the recipient through
+// its A2A door, whose admission IS required (`auditedIngress`): a recipient whose store refuses fails the task, and the
+// sender answers 503 and records nothing as sent (review B1). READS are neither.
 //
-// The tables are total over the ops the object serves: `test/audit-classes.test.ts` enumerates every op literal in
+// The tables are total over the ops the object serves: `test/audit-b6-m14.test.ts` enumerates every op literal in
 // `interactions-do.ts` and fails on one that is unclassified. An op missing from all three at runtime is treated as
 // AUTHORITY (the safe default), so forgetting a table entry costs availability, never a record.
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
@@ -69,6 +70,11 @@ export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Objec
   'internal.resolution.grant': r('records a resolution grant issued to this principal'),
   'internal.resolution.approve': r('the owner approves a resolution request (issues a grant)'),
   'internal.resolution.revoke': r('revokes a resolution grant'),
+  'channels.create': r('creates a topic — with `members` it is members-only and admits each listed address as a reader, the same effect `channels.invite` has (review B2)'),
+  'relationships.merge': r('stores steward / member relationship WIRES on the person\'s record — each is verified on chain where it is spent, but storing a wire is an authority act by this table\'s own rule (review F4)'),
+  'steward.entitlement.issue': r('a steward issues an entitlement to another agent — a grant of read on the organization\'s records (review F3; prefix-dispatched)'),
+  'steward.entitlement.revoke': r('a steward revokes an entitlement (review F3)'),
+  'steward.entitlement.group': r('a steward changes an entitlement group\'s membership — widens or narrows who may read (review F3)'),
 });
 
 /** Interactions ops that WRITE but are telemetry — best effort, kept as they were. */
@@ -77,7 +83,6 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
   'internal.messaging.send': r('the runtime sends as the person under her stored wire — the act is recorded by the run that asked'),
   'channels.post': r('a person\'s own topic post'),
   'channels.react': r('a reaction'),
-  'channels.create': r('a person creates a topic in her own organization'),
   'internal.channels.create': r('the runtime creates a topic for a run that already recorded its act'),
   'internal.channels.post': r('a task rail\'s post — recorded by the rail\'s own gate (task-rail.*, harness.act.begin)'),
   'internal.inbox.post': r('the inbox rail\'s reply — recorded by the rail\'s own gate'),
@@ -90,7 +95,6 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
   'content.put': r('a content write — the vault records delegated writes in its own required sink'),
   'record.put': r('the person\'s own vault record write — vault-recorded'),
   'steward.record.put': r('a steward\'s delegated record write — vault-recorded'),
-  'relationships.merge': r('the person\'s own relationship records — vault-recorded'),
   'member.profile.put': r('a member\'s own profile'),
   'membership.put': r('the person\'s own membership note (self only)'),
   'internal.profile.merge': r('profile merge — vault-recorded'),
@@ -136,7 +140,7 @@ export const READ_INTERACTIONS_OPS: ReadonlySet<string> = new Set([
   'internal.readgrant.wire', 'internal.resolution.status', 'internal.search.query', 'internal.session.leaf', 'internal.signing.wire',
   'internal.studygrant.wire', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
   'org.membership.mine', 'readgrant.list', 'record.get', 'record.list', 'relationships.get', 'runtime.host.get', 'runtime.pairing.list',
-  'runtime.standing.list', 'runtime.wake.get', 'search.query', 'signing.wireStatus', 'status', 'steward.entitled.get',
+  'runtime.standing.list', 'runtime.wake.get', 'search.query', 'signing.wireStatus', 'status', 'steward.entitled.get', 'steward.entitlement.list',
   'steward.record.get', 'steward.record.getMany', 'steward.record.list', 'studygrant.list',
 ]);
 

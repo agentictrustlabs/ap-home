@@ -36,12 +36,12 @@ export interface PostureObservation {
   custodyEpoch?: bigint | string | null;
 }
 
-interface Collector { obs: PostureObservation[] }
+interface Collector { obs: PostureObservation[]; lastFull?: string }
 const als = new AsyncLocalStorage<Collector>();
 
 /** Run `fn` with a fresh collector (the request scope). */
 export function withPostureScope<T>(fn: () => Promise<T>): Promise<T> {
-  return als.run({ obs: [] }, fn);
+  return als.run({ obs: [] } as Collector, fn);
 }
 
 /** Record one observation in the current request's collector. Outside a request: nothing (said in the posture). */
@@ -84,12 +84,31 @@ export function currentPosture(): Posture {
   return out;
 }
 
-/** Stamp the current posture on every event written through `inner` (an event that already carries one keeps it). */
+/** The first 32 hex of sha256 over the posture's canonical JSON — what a compact row cites (review F2). */
+export async function postureDigest(p: Posture): Promise<string> {
+  const keys = Object.keys(p).sort();
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(keys.map((k) => [k, p[k]]))));
+  return [...new Uint8Array(d)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Stamp the current posture on every event written through `inner` (an event that already carries one keeps it).
+ *  REVIEW F2 (2026-12-04) — the FULL posture is written once per request per observation set: on the first row written
+ *  after those reads, which is the row of the decision they were made for. Every later row of the same request whose
+ *  reads have not changed carries `{scope, basis, observations, postureRef, full: false}` only — `postureRef` names the full posture on
+ *  that earlier row (faithnet's vault D1 is at its cap; a call writes 3–4 rows that would repeat it). A new read in the
+ *  same request makes the next row full again. Outside a request, and with no reads, the posture is already compact. */
 export function withPosture<S extends AuditSink>(inner: S): S {
   return {
     ...inner,
     async write(event: AuditEvent) {
-      return inner.write(event.posture ? event : { ...event, posture: currentPosture() });
+      if (event.posture) return inner.write(event);
+      const p = currentPosture();
+      const c = als.getStore();
+      if (!c || !(Number(p.observations) > 0)) return inner.write({ ...event, posture: p });
+      const digest = await postureDigest(p);
+      if (c.lastFull === digest) return inner.write({ ...event, posture: { scope: p.scope!, basis: p.basis!, observations: p.observations!, postureRef: digest, full: false } });
+      c.lastFull = digest;
+      return inner.write({ ...event, posture: { ...p, postureRef: digest } });
     },
   } as S;
 }
@@ -107,7 +126,7 @@ let postureHealthCache: { at: number; value: Record<string, unknown> } | null = 
 export const resetPostureHealthCache = (): void => { postureHealthCache = null; };
 
 /** Over the newest POSTURE_HEALTH_ROWS audit rows: how many carry a posture, how many rested on a chain read, the newest
- *  row's time, and the posture KEY NAMES seen (`o<i>.` folded to `o*.`). One indexed read, at most once a minute per
+ *  row's time ROUNDED TO THE HOUR (review F8: the exact time told the public when the estate was last used), and the posture KEY NAMES seen (`o<i>.` folded to `o*.`). One indexed read, at most once a minute per
  *  isolate (the route is public). A live gate reads M16 here without any credential. */
 export async function postureHealth(db: D1Database | undefined, nowMs: number = Date.now()): Promise<Record<string, unknown>> {
   if (postureHealthCache && nowMs - postureHealthCache.at < POSTURE_HEALTH_CACHE_MS) return postureHealthCache.value;
@@ -128,7 +147,7 @@ export async function postureHealth(db: D1Database | undefined, nowMs: number = 
         if (p.scope === 'no-request') outsideRequest++;
         for (const k of Object.keys(p)) keys.add(k.replace(/^o\d+\./, 'o*.'));
       }
-      value = { rows: rows.length, withPosture: withPostureN, withObservations, outsideRequest, newestAt: rows[0]?.timestamp ?? null, keys: [...keys].sort() };
+      value = { rows: rows.length, withPosture: withPostureN, withObservations, outsideRequest, newestHour: rows[0]?.timestamp ? `${String(rows[0].timestamp).slice(0, 13)}:00Z` : null, keys: [...keys].sort() };
     } catch (e) {
       value = { rows: 0, error: (e instanceof Error ? e.message : String(e)).slice(0, 120) };
     }

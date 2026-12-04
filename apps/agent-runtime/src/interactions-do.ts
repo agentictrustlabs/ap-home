@@ -88,7 +88,7 @@ import { generateMessageId, messageBodyResource, type MessageEnvelopeV2 } from '
 import { mentionsIn, resolveMentions, topicThreadId, topicContextRef } from './mentions.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchDocV1, type SearchIndexV1 } from './work-search.js';
 // spec 341 §5.1b — outbound delivery, performed here because this is where the signing key is.
-import { deliverOutbound, wireTargets } from './outbound-delivery.js';
+import { deliverOutbound, OutboundDeliveryFailed, wireTargets } from './outbound-delivery.js';
 import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-scope.js';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
@@ -2793,7 +2793,9 @@ export class InteractionsDO {
   /** B6 / spec 450 M14 — an AUTHORITY op (`audit-classes.ts`) is recorded in the REQUIRED chained store before it runs,
    *  and its outcome after. Not recorded ⇒ refused in words, nothing done (503 `audit-unrecorded`). Recorded but the
    *  outcome of a SUCCESSFUL op is not ⇒ the op stands, the answer carries `auditUnrecorded` (effect-uncertain) and the
-   *  console says so. Telemetry and reads pass straight through: a message never waits on the audit store. The row holds
+   *  console says so. Telemetry and reads pass straight through: the SENDER's `messaging.send` does not wait on its own audit store —
+   *  but the RECIPIENT's A2A door records the admission (`a2a.ingress.*`, B6), so a send to a recipient whose store refuses
+   *  answers 503 and records nothing as sent (review B1, `outbound-delivery.ts`). The row holds
    *  the op, the principal, who called (internal / external) and the request body's DIGEST — never the body. */
   private async recordedOp(request: Request): Promise<Response> {
     const parts = new URL(request.url).pathname.split('/').filter(Boolean);
@@ -6568,6 +6570,8 @@ export class InteractionsDO {
             return json({ ok: true, taskId: out.taskId, messageId: out.taskId });
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
+            // B1: the organization's audit store refusing for now is a 503 the Home may retry — never "sent".
+            if (e instanceof OutboundDeliveryFailed && e.retryable) return json({ error: `the organization could not record the application just now — it was not delivered; try again shortly (${reason})`, code: 'recipient-audit-unrecorded', retryable: true }, 503);
             return json({ error: `application rejected by the organization: ${reason}` }, 409);
           }
         }
@@ -6623,6 +6627,8 @@ export class InteractionsDO {
           await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.messaging.send', outcome: 'denied', actor: { type: 'user', id: sessionSa }, subject: { type: 'message', id: envelope.id }, reason }).catch(() => undefined);
           // NOT caught into a weaker path. The in-Worker `internal.deliver` marker would land this
           // message without any of the above being true, which is the authority this replaces.
+          // B1: a recipient whose audit store refused for now FAILED the task — not delivered, not sent, retryable.
+          if (e instanceof OutboundDeliveryFailed && e.retryable) return json({ error: `the recipient could not record the message just now — it was not delivered; try again shortly (${reason})`, code: 'recipient-audit-unrecorded', retryable: true }, 503);
           return json({ error: `delivery rejected by the recipient: ${reason}` }, 409);
         }
 

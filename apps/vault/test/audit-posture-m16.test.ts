@@ -88,8 +88,13 @@ describe.skipIf(!d1Available)('M16 — vault audit events carry the posture of t
     const rows = stored();
     expect(rows.length).toBeGreaterThan(0);
     for (const r of rows) expect(r.posture, r.action).toMatchObject({ scope: 'request' });
-    const release = rows.find((r) => r.action === 'key_release.approved')!;
+    // Review F2: the FULL posture is on the decision row (the delegation verified on those reads); the later rows of the
+    // same call cite it by `postureRef` and carry counts only.
+    const release = rows.find((r) => r.action === 'delegation.verify.accept')!;
     expect(release.posture).toMatchObject({ basis: 'chain-reads', chainId: 34348 });
+    const later = rows.find((r) => r.action === 'key_release.approved')!;
+    expect(later.posture).toEqual({ scope: 'request', basis: 'chain-reads', observations: release.posture!.observations, postureRef: release.posture!.postureRef, full: false });
+    expect(String(release.posture!.postureRef)).toMatch(/^[0-9a-f]{32}$/);
     expect(Number(release.posture!.observations)).toBeGreaterThan(0);
     const kinds = Object.entries(release.posture!).filter(([k]) => /^o\d+\.kind$/.test(k)).map(([, v]) => v);
     expect(kinds).toEqual(expect.arrayContaining(['signature']));
@@ -163,5 +168,35 @@ describe.skipIf(!d1Available)('M16 on /health — what a live gate reads without
     sqlite.prepare(`INSERT INTO audit_events (id, timestamp, action, outcome, context_json) VALUES (?, ?, 'legacy.event', 'success', '{"resource":"x"}')`).run('legacy-1', new Date().toISOString());
     const h = await health();
     expect(h.auditPosture).toMatchObject({ rows: 1, withPosture: 0, withObservations: 0 });
+  });
+});
+
+describe('review F2 / F8 (2026-12-04)', () => {
+  it('F2: full posture once per observation set; later rows cite it; a NEW read makes the next row full again', async () => {
+    const { withPostureScope, withPosture, noteObservation } = await import('../src/audit-posture.js');
+    const got: Array<Record<string, unknown>> = [];
+    const sink = withPosture({ async write(e: { posture?: Record<string, unknown> }) { got.push(e.posture!); } } as never) as { write(e: unknown): Promise<void> };
+    const ev = (n: string) => ({ id: n, timestamp: '', action: n, outcome: 'success' });
+    await withPostureScope(async () => {
+      noteObservation({ kind: 'revocation', chainId: 34348, block: 1n, source: 'rpc', at: 1, answer: false });
+      await sink.write(ev('decision')); await sink.write(ev('after-1')); await sink.write(ev('after-2'));
+      noteObservation({ kind: 'signature', chainId: 34348, block: 2n, source: 'rpc', at: 2, answer: true });
+      await sink.write(ev('after-new-read'));
+    });
+    expect(got[0]).toMatchObject({ 'o0.kind': 'revocation' });
+    expect(got[1]).toEqual({ scope: 'request', basis: 'chain-reads', observations: 1, postureRef: got[0]!.postureRef, full: false });
+    expect(got[2]!.full).toBe(false);
+    expect(got[3]).toMatchObject({ 'o1.kind': 'signature' });
+    expect(got[3]!.postureRef).not.toBe(got[0]!.postureRef);
+    // bytes: the compact row is a fraction of the full one
+    expect(JSON.stringify(got[1]).length).toBeLessThan(JSON.stringify(got[0]).length);
+  });
+  it('F8: /health.auditPosture rounds the newest row\'s time to the hour and has no exact timestamp', async () => {
+    const { postureHealth, resetPostureHealthCache } = await import('../src/audit-posture.js');
+    resetPostureHealthCache();
+    const db = { prepare: () => ({ all: async () => ({ results: [{ timestamp: '2026-12-04T13:47:22.123Z', context_json: JSON.stringify({ posture: { scope: 'request', basis: 'none', observations: 0 } }) }] }) }) } as never;
+    const h = await postureHealth(db, 0);
+    expect(h.newestHour).toBe('2026-12-04T13:00Z');
+    expect(JSON.stringify(h)).not.toContain('47:22');
   });
 });

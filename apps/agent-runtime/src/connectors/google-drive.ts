@@ -27,7 +27,7 @@ export async function searchFiles(env: TokenEnv, sa: Address, opts: { query?: st
   const words = (opts.query ?? '').trim();
   const q = [`trashed = false`, ...(words ? [`(name contains '${esc(words)}' or fullText contains '${esc(words)}')`] : []), ...(opts.folderId ? [`'${esc(opts.folderId)}' in parents`] : [])].join(' and ');
   const params = new URLSearchParams({ q, pageSize: String(Math.min(Math.max(opts.max ?? 10, 1), 50)), orderBy: 'modifiedTime desc', fields: 'files(id,name,mimeType,modifiedTime,owners(emailAddress),webViewLink,size)' });
-  const body = await googleApi(got.access, `${API}/files?${params.toString()}`, { method: 'GET' }, f, 'Google Drive');
+  const body = await googleApi(got, `${API}/files?${params.toString()}`, { method: 'GET' }, f, 'Google Drive');
   const files = Array.isArray(body.files) ? (body.files as Record<string, unknown>[]).map(fileOf) : [];
   return { files, query: words || '(recent)' };
 }
@@ -36,13 +36,13 @@ export async function searchFiles(env: TokenEnv, sa: Address, opts: { query?: st
 export async function readFile(env: TokenEnv, sa: Address, id: string, f: typeof fetch = fetch, capChars = 12000): Promise<{ file: DriveFile; text: string | null; truncated: boolean; note?: string } | null> {
   const got = await accessFor(env, sa, f);
   if (!got) return null;
-  const meta = fileOf(await googleApi(got.access, `${API}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,modifiedTime,owners(emailAddress),webViewLink,size`, { method: 'GET' }, f, 'Google Drive'));
+  const meta = fileOf(await googleApi(got, `${API}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,modifiedTime,owners(emailAddress),webViewLink,size`, { method: 'GET' }, f, 'Google Drive'));
   const exportAs = EXPORT[meta.mimeType];
   const textLike = meta.mimeType.startsWith('text/') || meta.mimeType === 'application/json';
   if (!exportAs && !textLike) return { file: meta, text: null, truncated: false, note: `a ${meta.kind} is not read as text here — open it in Drive` };
   const url = exportAs ? `${API}/files/${encodeURIComponent(id)}/export?mimeType=${encodeURIComponent(exportAs)}` : `${API}/files/${encodeURIComponent(id)}?alt=media`;
   const res = await f(url, { headers: { authorization: `Bearer ${got.access}` } });
-  if (!res.ok) throw new Error(`Google Drive ${res.status}: ${scrubCredential(await res.text(), got.access).slice(0, 120)}`);
-  const full = scrubCredential(await res.text(), got.access); // AIMS M5
+  if (!res.ok) throw new Error(`Google Drive ${res.status}: ${scrubCredential(await res.text(), got.access, got.refresh).slice(0, 120)}`);
+  const full = scrubCredential(await res.text(), got.access, got.refresh); // AIMS M5
   return { file: meta, text: full.slice(0, capChars), truncated: full.length > capChars };
 }

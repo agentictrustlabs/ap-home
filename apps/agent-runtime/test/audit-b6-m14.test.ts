@@ -14,6 +14,9 @@ import { auditedIngress, interactionsOpClass, REQUIRED_INTERACTIONS_OPS, TELEMET
 import { recordedEffect } from '../src/required-audit.js';
 import { harnessAuditGate } from '../src/harness-audit.js';
 import { realChainEnv } from './helpers/audit-store.js';
+import { InteractionsDO } from '../src/interactions-do.js';
+
+const P = '0x2222222222222222222222222222222222222222';
 
 const PERSON = '0x2222222222222222222222222222222222222222';
 const BODY = 'PRIVATE-WORDS-7f3a: my reset code is 481516';
@@ -86,10 +89,12 @@ describe('the five task rails record their post before it is made', () => {
   });
 });
 
-describe('the interactions object: authority ops record before they run; telemetry and reads never wait on the store', () => {
+describe('the interactions object: authority ops record before they run; telemetry and reads never wait on THIS object\'s store', () => {
   it('the tables are total over every op the object serves, and do not overlap', () => {
     const src = readFileSync(new URL('../src/interactions-do.ts', import.meta.url), 'utf8');
-    const ops = new Set([...src.matchAll(/op === '([a-zA-Z.]+)'/g)].map((m) => m[1]!));
+    // `op === '…'` comparisons, plus the prefix-dispatched ops that appear only as map keys (`'steward.entitlement.issue': …`).
+    const ops = new Set([...src.matchAll(/op === '([a-zA-Z.]+)'/g), ...src.matchAll(/'(steward\.entitlement\.[a-zA-Z]+)'\s*:/g)].map((m) => m[1]!));
+    expect(ops.has('steward.entitlement.issue')).toBe(true);
     const unclassified = [...ops].filter((o) => !(o in REQUIRED_INTERACTIONS_OPS) && !(o in TELEMETRY_INTERACTIONS_OPS) && !READ_INTERACTIONS_OPS.has(o));
     expect(unclassified).toEqual([]);
     for (const o of Object.keys(REQUIRED_INTERACTIONS_OPS)) { expect(o in TELEMETRY_INTERACTIONS_OPS).toBe(false); expect(READ_INTERACTIONS_OPS.has(o)).toBe(false); }
@@ -106,6 +111,43 @@ describe('the interactions object: authority ops record before they run; telemet
   it('grant revocations, wires, roles, memberships and pairings are authority; a message is not', () => {
     for (const o of ['readgrant.revoke', 'signing.wireClear', 'org.setMemberRole', 'org.endMembership', 'runtime.pairing.complete', 'runtime.standing.put']) expect(interactionsOpClass(o)).toBe('authority');
     for (const o of ['messaging.send', 'channels.post', 'dm.body.put']) expect(interactionsOpClass(o)).toBe('telemetry');
+  });
+
+  it('review B2/F3/F4: creating a topic (it can admit readers), entitlement issue/revoke/group and storing relationship wires are authority; listing entitlements is a read', () => {
+    for (const o of ['channels.create', 'steward.entitlement.issue', 'steward.entitlement.revoke', 'steward.entitlement.group', 'relationships.merge']) expect(interactionsOpClass(o)).toBe('authority');
+    expect(interactionsOpClass('steward.entitlement.list')).toBe('read');
+  });
+});
+
+describe('review F7 — the checkpoint is IN InteractionsDO.fetch (a bypass goes red here)', () => {
+  const make = async (down: boolean) => {
+    const c = await realChainEnv(); c.d.down = down;
+    const storage = { async get() { return undefined; }, async put() {}, async delete() {}, async list() { return new Map(); } };
+    const dobj = new InteractionsDO({ id: { name: P }, storage, waitUntil() {} } as unknown as DurableObjectState,
+      { ...c.env, RPC_URL: 'https://rpc.example.test', CHAIN_ID: '84532' } as unknown as ConstructorParameters<typeof InteractionsDO>[1],
+      { async erc1271() { return false; }, async isRevoked() { return false; }, async isCustodian() { return false; } });
+    const call = (op: string) => dobj.fetch(new Request(`https://do.test/interactions/${P}/${op}`, { method: 'POST', body: JSON.stringify({ members: ['0x' + '5'.repeat(40)], title: 't' }) }));
+    return { c, call };
+  };
+  for (const op of ['grant', 'channels.create', 'steward.entitlement.issue']) {
+    it(`${op}: store down ⇒ 503 audit-unrecorded before the op is even judged`, async () => {
+      const { call } = await make(true);
+      const r = await call(op);
+      expect(r.status).toBe(503);
+      expect(((await r.json()) as { code?: string }).code).toBe('audit-unrecorded');
+    });
+    it(`${op}: store up ⇒ interactions.op.begin is written first, whatever the op then answers`, async () => {
+      const { c, call } = await make(false);
+      const r = await call(op);
+      expect(((await r.json()) as { code?: string }).code).not.toBe('audit-unrecorded');
+      expect(c.actions()[0]).toBe('interactions.op.begin');
+      expect(c.actions()).toHaveLength(2);
+    });
+  }
+  it('a telemetry op (messaging.send) and a read (status) never touch the store', async () => {
+    const { c, call } = await make(true);
+    for (const op of ['messaging.send', 'status']) expect(((await (await call(op)).json()) as { code?: string }).code).not.toBe('audit-unrecorded');
+    expect(c.actions()).toEqual([]);
   });
 });
 

@@ -125,3 +125,27 @@ export function scrubDeep<T>(value: T, secrets: readonly string[], depth = 0): T
   }
   return value;
 }
+
+/** Only the ERROR WORDS of a value: Error instances and string fields named error / reason / message / detail / refused,
+ *  at any depth. For needles that may legitimately appear in a result (a presented mandate's signature: a grants listing
+ *  returns that wire) but must never be echoed back in an error (review F5). */
+export function scrubErrorWords<T>(value: T, secrets: readonly string[], depth = 0): T {
+  if (!secrets.length || depth > 24) return value;
+  if (value instanceof Error) return scrubDeep(value, secrets);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((x) => { const y = scrubErrorWords(x, secrets, depth + 1); if (y !== x) changed = true; return y; });
+    return (changed ? out : value) as T;
+  }
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const y = typeof v === 'string' ? (ERROR_FIELD.test(k) ? scrubText(v, secrets) : v) : scrubErrorWords(v, secrets, depth + 1);
+      if (y !== v) changed = true; out[k] = y;
+    }
+    return (changed ? out : value) as T;
+  }
+  return value;
+}
+const ERROR_FIELD = /^(error|reason|message|detail|refused|why)$/i;

@@ -4,7 +4,7 @@
 // (spec 402 W5 — a separately-mandated capability: sending as her is acting as her, so it needs her signature, fresh
 // each time; a draft she reviewed goes as it is, or a message goes whole). The token never leaves the Worker.
 import type { Address } from 'viem';
-import { accessFor as accessForProvider, googleApi, hasScope, type TokenEnv } from './google-token.js';
+import { accessFor as accessForProvider, googleApi, hasScope, type GoogleCredential, type TokenEnv } from './google-token.js';
 
 export const GMAIL_SCOPE_READ = 'https://www.googleapis.com/auth/gmail.readonly';
 export const GMAIL_SCOPE_COMPOSE = 'https://www.googleapis.com/auth/gmail.compose';
@@ -12,7 +12,7 @@ export const GMAIL_SCOPE_COMPOSE = 'https://www.googleapis.com/auth/gmail.compos
 export const GMAIL_SCOPE_SEND = 'https://www.googleapis.com/auth/gmail.send';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const accessFor = (env: TokenEnv, sa: Address, f: typeof fetch) => accessForProvider(env, sa, 'google-gmail', f);
-const api = (access: string, path: string, init: RequestInit, f: typeof fetch) => googleApi(access, `${API}${path}`, init, f, 'Gmail');
+const api = (access: GoogleCredential, path: string, init: RequestInit, f: typeof fetch) => googleApi(access, `${API}${path}`, init, f, 'Gmail');
 
 export interface MailThreadSummary { id: string; subject: string; from: string; to?: string; date: string; snippet: string; messages: number; unread: boolean; link: string }
 export interface MailMessage { id: string; from: string; to: string; date: string; subject: string; text: string }
@@ -39,11 +39,11 @@ export async function searchThreads(env: TokenEnv, sa: Address, opts: { query?: 
   if (!got) return null;
   const max = Math.min(Math.max(opts.max ?? 10, 1), 25);
   const query = (opts.query ?? '').trim() || 'newer_than:7d';
-  const list = await api(got.access, `/threads?${new URLSearchParams({ q: query, maxResults: String(max) }).toString()}`, { method: 'GET' }, f);
+  const list = await api(got, `/threads?${new URLSearchParams({ q: query, maxResults: String(max) }).toString()}`, { method: 'GET' }, f);
   const ids = Array.isArray(list.threads) ? (list.threads as Array<{ id: string }>).map((t) => t.id) : [];
   const threads: MailThreadSummary[] = [];
   for (const id of ids) {
-    const t = await api(got.access, `/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`, { method: 'GET' }, f);
+    const t = await api(got, `/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`, { method: 'GET' }, f);
     const msgs = Array.isArray(t.messages) ? (t.messages as Array<Record<string, unknown>>) : [];
     const last = msgs[msgs.length - 1] ?? {};
     const headers = ((last.payload as { headers?: Array<{ name?: string; value?: string }> } | undefined)?.headers) ?? [];
@@ -56,7 +56,7 @@ export async function searchThreads(env: TokenEnv, sa: Address, opts: { query?: 
 export async function readThread(env: TokenEnv, sa: Address, id: string, f: typeof fetch = fetch, capChars = 4000): Promise<{ id: string; subject: string; messages: MailMessage[]; link: string } | null> {
   const got = await accessFor(env, sa, f);
   if (!got) return null;
-  const t = await api(got.access, `/threads/${encodeURIComponent(id)}?format=full`, { method: 'GET' }, f);
+  const t = await api(got, `/threads/${encodeURIComponent(id)}?format=full`, { method: 'GET' }, f);
   const msgs = Array.isArray(t.messages) ? (t.messages as Array<Record<string, unknown>>) : [];
   const messages: MailMessage[] = msgs.map((m) => {
     const payload = m.payload as Record<string, unknown> | undefined;
@@ -83,7 +83,7 @@ export async function createDraft(env: TokenEnv, sa: Address, input: { to: strin
   if (!hasScope(got.scope, GMAIL_SCOPE_COMPOSE)) throw new Error('mail was connected read-only — reconnect it with permission to write drafts');
   const lines = [...mimeHeaderLines(input), '', input.body];
   const payload = { message: { raw: utf8ToB64url(lines.join('\r\n')), ...(input.threadId ? { threadId: input.threadId } : {}) } };
-  const d = await api(got.access, '/drafts', { method: 'POST', body: JSON.stringify(payload) }, f);
+  const d = await api(got, '/drafts', { method: 'POST', body: JSON.stringify(payload) }, f);
   const message = d.message as { id?: string } | undefined;
   return { draftId: String(d.id ?? ''), messageId: String(message?.id ?? ''), link: 'https://mail.google.com/mail/u/0/#drafts' };
 }
@@ -98,12 +98,12 @@ export async function sendMessage(env: TokenEnv, sa: Address, input: SendInput, 
   if (!hasScope(got.scope, GMAIL_SCOPE_COMPOSE) && !hasScope(got.scope, GMAIL_SCOPE_SEND)) throw new Error('mail was connected read-only — reconnect it with permission to write and send');
   if ('draftId' in input) {
     if (!input.draftId.trim()) throw new Error('which draft? — its id, from the draft receipt');
-    const d = await api(got.access, '/drafts/send', { method: 'POST', body: JSON.stringify({ id: input.draftId }) }, f);
+    const d = await api(got, '/drafts/send', { method: 'POST', body: JSON.stringify({ id: input.draftId }) }, f);
     return { messageId: String(d.id ?? ''), threadId: String(d.threadId ?? ''), link: `https://mail.google.com/mail/u/0/#sent/${String(d.threadId ?? d.id ?? '')}`, sentAs: 'draft' };
   }
   if (!input.to.trim() || !input.subject.trim() || !input.body.trim()) throw new Error('a message needs to, subject and body');
   const lines = [...mimeHeaderLines(input), '', input.body];
-  const m = await api(got.access, '/messages/send', { method: 'POST', body: JSON.stringify({ raw: utf8ToB64url(lines.join('\r\n')), ...(input.threadId ? { threadId: input.threadId } : {}) }) }, f);
+  const m = await api(got, '/messages/send', { method: 'POST', body: JSON.stringify({ raw: utf8ToB64url(lines.join('\r\n')), ...(input.threadId ? { threadId: input.threadId } : {}) }) }, f);
   return { messageId: String(m.id ?? ''), threadId: String(m.threadId ?? ''), link: `https://mail.google.com/mail/u/0/#sent/${String(m.threadId ?? m.id ?? '')}`, sentAs: 'message' };
 }
 
@@ -113,6 +113,6 @@ export async function deleteDraft(env: TokenEnv, sa: Address, draftId: string, f
   if (!got) return null;
   if (!hasScope(got.scope, GMAIL_SCOPE_COMPOSE)) throw new Error('mail was connected read-only — reconnect it with permission to write drafts');
   if (!draftId.trim()) throw new Error('which draft? — its id, from the draft receipt');
-  await api(got.access, `/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' }, f);
+  await api(got, `/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' }, f);
   return { deleted: true, draftId };
 }
