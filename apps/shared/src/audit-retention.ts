@@ -325,8 +325,14 @@ async function archiveParts(t: RetentionTable, db: RetentionDb, bucket: Retentio
   while (true) {
     // The rows this run already archived are not deleted yet, so the next part starts past them, by rowid.
     const from = parts.length ? parts[parts.length - 1]!.lastRowid + 1 : 0;
-    const next = await db.prepare(`SELECT rowid AS r FROM audit_events WHERE rowid >= ? AND timestamp < ?${extra} ORDER BY rowid LIMIT 1`).bind(from, cutoff).first<{ r: number }>();
-    if (!next) break;
+    // The probe reads the TIMESTAMP index (covering, forced), never the rowid key. The earlier form
+    // (`rowid >= ? AND timestamp < ? ORDER BY rowid LIMIT 1`) was planned as a scan of the rowid primary key with a filter:
+    // when no old row remained it read EVERY row after `from`, whole (2.3M rows, ~1 GB on faithnet's vault), and D1 answered
+    // "DB is overloaded" (2026-12-04, first run; nothing was deleted). Through the index the probe touches only entries older
+    // than the cutoff, which are this run's own not-yet-deleted parts (at most MAX_PARTS_PER_RUN x PART_MAX_ROWS) plus any
+    // backlog it is about to archive; it ends at the first entry >= the cutoff. The answer is still the smallest rowid.
+    const next = await db.prepare(`SELECT min(rowid) AS r FROM audit_events INDEXED BY idx_audit_events_timestamp WHERE timestamp < ? AND rowid >= ?${extra}`).bind(cutoff, from).first<{ r: number | null }>();
+    if (!next || next.r === null || next.r === undefined) break;
     if (parts.length >= maxParts) { more = true; break; }
     const res = await db.prepare(`SELECT ${selectList} FROM audit_events WHERE rowid >= ? AND rowid < ? AND timestamp < ?${extra} ORDER BY rowid LIMIT ?`).bind(next.r, next.r + PART_MAX_ROWID_SPAN, cutoff, partRows).all<Record<string, unknown>>();
     const rows = res.results ?? [];

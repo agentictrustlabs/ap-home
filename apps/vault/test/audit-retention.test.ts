@@ -19,6 +19,7 @@ let sizeAfter: number | undefined;
 let failDeletes = false;
 let beforeDelete: (() => void) | null = null;
 let dbQueries = 0;
+let seen: { sql: string; args: unknown[] }[] = [];
 let r2: FakeR2;
 
 /** D1 over the fake: reports `size_after` on every run() and can refuse DELETEs. */
@@ -28,7 +29,7 @@ function wrapDb(db: D1Database): D1Database {
       dbQueries++;
       const inner = (db as any).prepare(sql);
       const w: any = {
-        bind(...a: unknown[]) { inner.bind(...a); return w; },
+        bind(...a: unknown[]) { inner.bind(...a); seen.push({ sql, args: a }); return w; },
         async run() {
           if (failDeletes && /^\s*DELETE/i.test(sql)) throw new Error('D1 DB is overloaded (simulated)');
           if (beforeDelete && /^\s*DELETE/i.test(sql)) { const f = beforeDelete; beforeDelete = null; f(); }
@@ -62,12 +63,36 @@ const parseManifest = (key: string) => JSON.parse(new TextDecoder().decode(r2.ob
 
 beforeEach(() => {
   const d = migratedD1(); sqlite = d.sqlite; rawDb = d.db; tag = 0;
-  sizeAfter = 1_000_000; failDeletes = false; beforeDelete = null; dbQueries = 0; resetHealthCache(); r2 = new FakeR2();
+  sizeAfter = 1_000_000; failDeletes = false; beforeDelete = null; dbQueries = 0; seen = []; resetHealthCache(); r2 = new FakeR2();
   vi.restoreAllMocks();
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
 
 describe.skipIf(!d1Available)('audit retention', () => {
+
+  // 2026-12-04, faithnet first run: the probe for "is any old row left?" was planned as a scan of the rowid primary key with a
+  // timestamp filter, so with 2.3M newer rows it read them all and D1 answered "DB is overloaded". The shape: a few old rows,
+  // many newer rows after them, run to the end. Every statement of the run that filters by the cutoff must be bounded: by the
+  // timestamp index, or by a rowid window with an upper bound — never an open-ended rowid scan.
+  it('no statement of a run is an open-ended rowid scan filtered by timestamp (the 2.3M-row overload)', async () => {
+    seed(30, 4000);
+    await run();
+    const filtered = seen.filter((q) => /FROM audit_events/i.test(q.sql) && /timestamp\s*<\s*\?/i.test(q.sql));
+    expect(filtered.length).toBeGreaterThan(2);
+    for (const q of filtered) {
+      const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...(q.args as never[])) as { detail: string }[]).map((r) => r.detail).join(' | ');
+      expect(plan, q.sql).not.toMatch(/INTEGER PRIMARY KEY \(rowid>\?\)/);
+    }
+    // the probe in particular: it uses the timestamp index
+    const probe = filtered.find((q) => /min\(rowid\)/.test(q.sql))!;
+    const plan = (sqlite.prepare(`EXPLAIN QUERY PLAN ${probe.sql}`).all(...(probe.args as never[])) as { detail: string }[]).map((r) => r.detail).join(' | ');
+    expect(plan).toMatch(/idx_audit_events_timestamp/);
+  });
+  it('NEGATIVE TWIN: the old probe form IS an open-ended rowid scan on the same table (what the test catches)', () => {
+    seed(30, 4000);
+    const plan = (sqlite.prepare("EXPLAIN QUERY PLAN SELECT rowid AS r FROM audit_events WHERE rowid >= ? AND timestamp < ? ORDER BY rowid LIMIT 1").all(0, CUTOFF) as { detail: string }[]).map((r) => r.detail).join(' | ');
+    expect(plan).toMatch(/INTEGER PRIMARY KEY \(rowid>\?\)/);
+  });
   it('archives and prunes exactly the old rows; the first manifest says it is the first', async () => {
     seed(10);
     const st = await run();
