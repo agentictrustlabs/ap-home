@@ -107,6 +107,9 @@ importers:
       '@agenticprimitives/a2a':
         specifier: 0.0.0-alpha.52
         version: 0.0.0-alpha.52(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+      '@agenticprimitives/admission':
+        specifier: 0.0.0-alpha.24
+        version: 0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50)
       '@agenticprimitives/agent-account':
         specifier: 1.0.0-alpha.50
         version: 1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))

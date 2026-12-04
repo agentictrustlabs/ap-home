@@ -4,6 +4,7 @@
   "homeHost": "www.faithnet.me",
   "homeProject": "faithnet-home",
   "zone": "faithnet.io",
+  "publishWorkloadIdentities": true,
   "town": "faithchain",
   "kmsTenant": "faithnet",
   "_stage": "spec 448 §D — a DEVELOPMENT estate: its Home carries demo people (DEMO_PERSONAS_ENABLED) and their keys sign system ceremonies (DEMO_PERSONA_SYSTEM_SIGNING). The builder writes homeSettings to the Home. A production estate declares stage \"production\" and both settings \"false\"; `pnpm check:estate-shape` fails it otherwise.",
