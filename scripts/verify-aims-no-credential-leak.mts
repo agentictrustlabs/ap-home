@@ -43,9 +43,9 @@ for (const a of answers) {
   // the twin, against this live answer: the same text with the marker spliced in must be refused
   const first = Object.values(a.markers)[0]!;
   const twin = credentialEchoes(`${a.text}${first}`, a.markers);
-  const refusedLive = a.status >= 400;
+  const refusedLive = a.status === 401 || a.status === 403;
   console.log(`  ${v.ok ? '✓' : '✗'} ${a.name}: HTTP ${a.status}${v.ok ? ', no planted credential in the answer' : `\n      ${v.failures.join('\n      ')}`}`);
-  if (!refusedLive) console.log(`    ✗ expected a refusal (4xx/5xx) for a planted credential, got ${a.status}`);
+  if (!refusedLive) console.log(`    ✗ expected a refusal (401/403) for a planted credential, got ${a.status}`);
   if (twin.ok) console.log('    ✗ twin PASSED — the judge does not bite');
   if (!v.ok || twin.ok || !refusedLive) failed = true;
 }

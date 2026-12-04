@@ -25,7 +25,7 @@ const subOf = (jwt: string): string => JSON.parse(Buffer.from(jwt.split('.')[1]!
 export function judgeSubject(sub: unknown, expectChain: number): { ok: boolean; why?: string; address?: string } {
   const m = /^eip155:(\d+):(0x[0-9a-fA-F]{40})$/.exec(String(sub ?? ''));
   if (!m) return { ok: false, why: `not a chain-qualified CAIP-10 account id: ${String(sub).slice(0, 60)}` };
-  if (Number.isFinite(expectChain) && Number(m[1]) !== expectChain) return { ok: false, why: `names chain ${m[1]}, the estate is ${expectChain}` };
+  if (Number.isFinite(expectChain) && m[1] !== String(expectChain)) return { ok: false, why: `names chain ${m[1]}, the estate is ${expectChain}` };
   return { ok: true, address: m[2]!.toLowerCase() };
 }
 const ledger = (addr: string, session: string | null) => fetch(`${A2A}/interactions/${addr}/grants.list`, {
@@ -46,10 +46,10 @@ else {
   if (own.status !== 200) fail.push(`her own account refused her own session (${own.status})`);
   const other = await ledger(o.address!, alice);
   console.log(`  twin: same session at ${fixture.people.outsider}'s account → ${other.status}`);
-  if (other.status < 400) fail.push(`another person's account admitted her session (${other.status})`);
+  if (other.status !== 403) fail.push(`expected other-account authorization refusal (${other.status})`);
   const none = await ledger(a.address!, null);
   console.log(`  twin: no session → ${none.status}`);
-  if (none.status < 400) fail.push(`admitted with no session (${none.status})`);
+  if (none.status !== 401) fail.push(`expected authentication refusal (${none.status})`);
   // judge twins: the same subject unqualified, and on another chain
   if (judgeSubject(a.address, chainId).ok) fail.push('the judge accepted a bare address');
   if (judgeSubject(`eip155:${chainId + 1}:${a.address}`, chainId).ok) fail.push('the judge accepted another chain');

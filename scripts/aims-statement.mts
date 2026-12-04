@@ -20,7 +20,7 @@
 // P-256 key (signAimsConformanceStatementEs256), which is a custodian ceremony this script does not perform.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   generateAimsConformanceStatement, notAvailableFact, aimsChainReadResultDigest, AIMS_FACT_MAX_AGE_MS, verifyGateReport,
   type GateReportV1, type AimsDeclaredSignerV1,
@@ -28,6 +28,8 @@ import {
   type AimsConformanceStatementV1, type AimsRequirementId,
 } from '@agenticprimitives/registry-kit/conformance';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
+
+import { readRunnerKey, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
 export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
@@ -79,10 +81,17 @@ export interface GatherOptions {
 async function readGateReports(root: string, file: string, subject: AimsFactSubjectV1) {
   const lock = JSON.parse(readFileSync(join(root, 'agentic.lock.json'), 'utf8'));
   const keys: AimsDeclaredSignerV1[] = lock.doctor?.aimsConformance?.signers ?? [];
+  const scopedKey = readRunnerKey(root);
   const bundle = JSON.parse(readFileSync(join(root, file), 'utf8'));
   if (!Array.isArray(bundle.reports) || !bundle.reports.length) throw new Error('expected signed AIMS gate reports');
   const reports = new Map<string, GateReportV1>();
   for (const entry of bundle.reports) {
+    if (entry.signer === scopedKey.id) {
+      const report = await verifyScopedOutput(entry.jws, scopedKey, subject, dirname(join(root, file)));
+      if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
+      reports.set(report.gateId, report);
+      continue;
+    }
     const declared = keys.filter(key => key.id === entry.signer && key.kinds.includes('gate'));
     if (declared.length !== 1) throw new Error('gate runner needs one declared public key');
     const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);

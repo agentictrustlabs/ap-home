@@ -138,3 +138,27 @@ test('every declared estate passes the AIMS shape; the two with registry agents 
   const withRegistry = readDeclarations().filter((d) => d.agents?.registry).map((d) => d.id);
   assert.deepEqual(withRegistry, ['faithnet', 'impact-agent']);
 });
+
+test('a Faithnet runner report is bound to its subject, gate and retained output bytes', async () => {
+  const { gateResult, verifyScopedOutput, outputFile } = await import('./lib/faithnet-gate-reports.mts');
+  const { gateOutputDigest } = await import('@agenticprimitives/registry-kit/conformance');
+  const { subject } = await gatherAimsInputs({ ...base, declarationFile: 'estates/faithnet.estate.json' });
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+  const gate = 'verify-aims-admission';
+  const marker = '✓ ' + gate;
+  const key = { id: 'scoped', jwk: await crypto.subtle.exportKey('jwk', pair.publicKey), kinds: ['gate'] as ['gate'], scopes: [{ subject, gates: [gate] }] };
+  const report: GateReportV1 = { gateId: gate, runId: 'fixture', requirements: ['M1'], subject,
+    startedAt: NOW, finishedAt: NOW, ...gateResult(0, marker, marker), outputDigest: gateOutputDigest(Buffer.from(marker)) };
+  const jws = await signGateReport(report, webCryptoJwsSigner(key.id, pair.privateKey));
+  const dir = mkdtempSync(join(tmp, 'outputs-'));
+  const raw = join(dir, outputFile(report));
+  writeFileSync(raw, marker);
+  assert.deepEqual(await verifyScopedOutput(jws, key, subject, dir), report);
+  await assert.rejects(verifyScopedOutput(jws, key, { ...subject, chainId: 1 }, dir), /scope/);
+  await assert.rejects(verifyScopedOutput(jws, { ...key, scopes: [{ subject, gates: [] }] }, subject, dir), /scope/);
+  writeFileSync(raw, 'different');
+  await assert.rejects(verifyScopedOutput(jws, key, subject, dir), /output digest/);
+  for (const status of [null, 1]) assert.equal(gateResult(status, marker, marker).result, 'red');
+  assert.equal(gateResult(0, 'no verdict', marker).result, 'red');
+  assert.equal(gateResult(0, '⊘ skipped: missing input\n' + marker, marker).checks.skipped, 1);
+});
