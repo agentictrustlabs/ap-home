@@ -317,7 +317,7 @@ async function personOf(env: Env, sub: string, token?: { client_id: string; scop
   // Spec 397 §11 — the act grant is opened only for a bearer whose scope includes `act`; an ask-only client of the same
   // person never sees it, and it is never on the bearer. The client id is what the receipt names.
   const act = token && requestsAct(token.scope) && row.act_enc && row.act_iv ? (await openWire(kek, row.act_enc, row.act_iv)) as unknown as ActGrantV1 : undefined;
-  return { sub, identity: { agent: row.agent, privateKey: env.HOME_MCP_PRIVATE_KEY as Hex, wire }, ...(row.agent_name ? { agentName: row.agent_name } : {}), ...(token ? { client: token.client_id } : {}), ...(act && act.v === 1 ? { act } : {}) };
+  return { sub, identity: { agent: row.agent, privateKey: env.HOME_MCP_PRIVATE_KEY as Hex, wire }, ...(row.agent_name ? { agentName: row.agent_name } : {}), ...(token ? { client: token.client_id } : {}), ...(act && act.v === 1 && act.client_id === token?.client_id ? { act } : {}) };
 }
 
 /** Her agent refused the wire this connection holds: the connection is over. Thrown from a tool call; the transport
