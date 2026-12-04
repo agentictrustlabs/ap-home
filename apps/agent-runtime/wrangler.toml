@@ -353,6 +353,8 @@ AKCS_RELAY_KEY_ID = "01a05f87-868f-7520-ab03-783fbc36aae4"
 # relay key would make the relayer a delegate of every principal's interactions grant.
 AKCS_INTERACTIONS_KEY_ID = "01a05fed-cc40-7e12-8558-0e8a0fa001df"
 # AKCS_TOKEN is a SECRET (wrangler secret put), never a var — it is a bearer credential for the tenant.
+# AKCS_MCP_ENVELOPE_TOKEN may select a separate Faithnet caller for external MCP bearers.
+# Its operator policy needs data-key-generate and data-key-unwrap for fed-token only.
 PAYMASTER = "0x79347E0FB5958Adc70C59F46808D32216e90d4e1"
 PAYMASTER_VERIFYING_SIGNER = "0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0"
 UNIVERSAL_SIGNATURE_VALIDATOR = "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"

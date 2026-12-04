@@ -34,16 +34,18 @@ interface FedEnv { FED_TOKENS?: KVNamespace }
 
 /** The envelope-encryption provider, selected by env exactly like `sessionManagerFor` — GCP KMS in
  *  production, local-aes in dev (which fail-closes under NODE_ENV=production per its own guard). */
-type EnvelopeEnv = AkcsEnv & { GCP_KMS_ENCRYPT_KEY_NAME?: string; GCP_SERVICE_ACCOUNT_JSON?: string };
+type EnvelopeEnv = AkcsEnv & { AKCS_MCP_ENVELOPE_TOKEN?: string; GCP_KMS_ENCRYPT_KEY_NAME?: string; GCP_SERVICE_ACCOUNT_JSON?: string };
 
 /** AKCS ENVELOPE key purpose for federated tokens (an ACTIVE envelope key with this purpose must exist). */
 export const FED_TOKEN_ENVELOPE_PURPOSE = 'fed-token';
 
-function envelopeProvider(env: EnvelopeEnv): A2AKeyProvider {
+function envelopeProvider(env: EnvelopeEnv, provider: FederatedProvider): A2AKeyProvider {
   const backend = (env.A2A_KMS_BACKEND as KmsBackend | undefined) || ((process.env.A2A_KMS_BACKEND as KmsBackend | undefined) || 'local-aes');
   if (backend === 'agentic-kms') {
     // Envelope data keys wrapped inside AKCS; no fallback if it is unreachable (ADR-0013).
-    return buildKeyProvider({ backend: 'agentic-kms', agenticKms: agenticKmsConfig(env, { envelopePurpose: FED_TOKEN_ENVELOPE_PURPOSE }) });
+    const dedicated = provider.startsWith('mcp:') ? env.AKCS_MCP_ENVELOPE_TOKEN : undefined;
+    const credentials = dedicated === undefined ? env : { ...env, AKCS_TOKEN: dedicated.trim() };
+    return buildKeyProvider({ backend: 'agentic-kms', agenticKms: agenticKmsConfig(credentials, { envelopePurpose: FED_TOKEN_ENVELOPE_PURPOSE }) });
   }
   return backend === 'gcp-kms' && env.GCP_KMS_ENCRYPT_KEY_NAME && env.GCP_SERVICE_ACCOUNT_JSON
     ? buildKeyProvider({ backend: 'gcp-kms', config: { cryptoKeyName: env.GCP_KMS_ENCRYPT_KEY_NAME, serviceAccountJson: env.GCP_SERVICE_ACCOUNT_JSON } })
@@ -71,7 +73,7 @@ export async function storeFederatedToken(
   provider: FederatedProvider = 'youversion',
 ): Promise<void> {
   if (!env.FED_TOKENS) throw new Error('FED_TOKENS not configured');
-  const envelope = envelopeProvider(env);
+  const envelope = envelopeProvider(env, provider);
   const aadContext = aad(sa, provider);
   const { plaintextDataKey, encryptedDataKey, keyId, keyVersion } = await envelope.generateSessionDataKey({ aadContext });
   const cryptoKey = await crypto.subtle.importKey('raw', fresh(plaintextDataKey), { name: 'AES-GCM' }, false, ['encrypt']);
@@ -93,7 +95,7 @@ export async function loadFederatedToken(
   const raw = await env.FED_TOKENS.get(key(sa, provider));
   if (!raw) return null;
   const rec = JSON.parse(raw) as StoredFedToken;
-  const envelope = envelopeProvider(env);
+  const envelope = envelopeProvider(env, provider);
   const plaintextDataKey = await envelope.decryptSessionDataKey({
     encryptedDataKey: unb64(rec.edk), aadContext: aad(sa, provider), keyId: rec.keyId, keyVersion: rec.keyVersion,
   });

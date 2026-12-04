@@ -25,6 +25,28 @@ function fakeServer(opts: { sse?: boolean } = {}) {
 const env = { FED_TOKENS: undefined } as never;
 
 describe('external MCP servers as connectors (spec 404)', () => {
+  it('uses the configured MCP envelope caller on create and unwrap, including when the key service refuses it', async () => {
+    const { loadFederatedToken, storeFederatedToken } = await import('../../src/fed-token.js');
+    const holder = HOLDER as `0x${string}`;
+    const denied = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ error: { code: 'OPERATION_NOT_ALLOWED', message: 'fixture denial' } }, { status: 403 }));
+    vi.stubGlobal('fetch', denied);
+    try {
+      const record = { edk: 'AA==', keyId: 'fixture-key', keyVersion: 1, iv: 'AA==', ct: 'AA==' };
+      const store = { A2A_KMS_BACKEND: 'agentic-kms', AKCS_BASE_URL: 'https://custody.example', AKCS_TENANT_ID: 'fixture',
+        AKCS_TOKEN: 'fixture-runtime', AKCS_MCP_ENVELOPE_TOKEN: 'fixture-envelope',
+        FED_TOKENS: { get: async () => JSON.stringify(record), put: vi.fn() } };
+      const env = store as unknown as Parameters<typeof storeFederatedToken>[0];
+      await expect(keepMcpToken(env, holder, 'test', 'fixture-bearer')).rejects.toThrow();
+      await expect(loadFederatedToken(env, holder, 'mcp:test')).rejects.toThrow();
+      await expect(storeFederatedToken(env, holder, { access: 'other', refresh: null }, 300, null, '', 'google-calendar')).rejects.toThrow();
+      const requests = denied.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, new Headers(init?.headers).get('authorization')]);
+      expect(requests).toEqual([['/v1/data-keys/generate', 'Bearer fixture-envelope'], ['/v1/data-keys/unwrap', 'Bearer fixture-envelope'],
+        ['/v1/data-keys/generate', 'Bearer fixture-runtime']]);
+      expect(store.FED_TOKENS.put).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('bounds each outbound bearer by holder consent and any earlier provider cutoff', async () => {
     const start = Date.UTC(2026, 0, 1) / 1000;
     const ninetyDays = 90 * 86400;

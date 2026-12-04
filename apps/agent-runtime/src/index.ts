@@ -339,6 +339,8 @@ import { brokerGrantVerdict } from './broker-grant-gate.js';
 export interface Env {
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
+  /** Optional separate AKCS caller for encrypting and opening external MCP bearers. */
+  AKCS_MCP_ENVELOPE_TOKEN?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
    *  limit: { issuer, treasury, priceUnits, days, demoFund, audience }. `demoFund` only on a demo chain: the purse mints its
    *  own mock USDC, so no transfer from a named account funds it. `audience` is the verifier a pass is presented to. */
