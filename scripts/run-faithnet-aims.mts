@@ -77,7 +77,8 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
           created_on: string; versions: { version_id: string; percentage: number }[];
         }[];
         const latest = deployments.sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on))[0];
-        if (latest?.versions.length !== 1 || latest.versions[0].percentage !== 100)
+        const version = latest?.versions[0];
+        if (!latest || !version || latest.versions.length !== 1 || version.percentage !== 100)
           throw new Error('cannot carry federation evidence across a split deployment');
         const since = Date.parse(latest.created_on);
         const prior = JSON.parse(readFileSync(join(previous, 'estate.json'), 'utf8')) as { reports: { signer: string; jws: string }[] };
@@ -85,14 +86,14 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
           report: await verifyScopedOutput(entry.jws, key, target, previous) })));
         const matches = verified.filter(({ report }) => report.gateId === id);
         if (matches.length !== 1) throw new Error('expected one signed federation report');
-        const { entry, report } = matches[0];
+        const { entry, report } = matches[0]!;
         const start = Date.parse(report.startedAt), end = Date.parse(report.finishedAt), age = Date.now() - end;
         if (entry.signer !== key.id || !(since <= start && start <= end && age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate) ||
             !strictProfileReport(report, previous)) throw new Error('federation evidence is stale or predates the current deployment');
         copyFileSync(join(previous, outputFile(report)), join(out, outputFile(report)));
         await verifyScopedOutput(entry.jws, key, target, out);
         reports.push(entry);
-        console.log(name, id, report.result, report.outputDigest, 'original observation', report.finishedAt, 'Worker', latest.versions[0].version_id);
+        console.log(name, id, report.result, report.outputDigest, 'original observation', report.finishedAt, 'Worker', version.version_id);
         continue;
       }
     }
