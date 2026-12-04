@@ -1,0 +1,84 @@
+{
+  "checkedAt": "2026-12-04T21:58:45.856Z",
+  "results": [
+    {
+      "service": "home",
+      "url": "https://www.faithnet.me",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8"
+    },
+    {
+      "service": "town",
+      "url": "https://town.faithnet.io/.well-known/agent-card.json",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "service": "estate",
+      "url": "https://a2a.faithnet.io/health",
+      "status": 200,
+      "contentType": "application/json"
+    },
+    {
+      "service": "vault",
+      "url": "https://mcp.faithnet.io/health",
+      "status": 200,
+      "contentType": "application/json"
+    },
+    {
+      "service": "workspace",
+      "url": "https://ws-pilot-a2a-faithnet.richardpedersen3.workers.dev/.well-known/agent-card.json",
+      "status": 200,
+      "contentType": "application/json"
+    }
+  ],
+  "door": {
+    "url": "https://door-faithnet.ap-federation.faithnet.io/federation/credentials",
+    "status": 200,
+    "receivingEstate": "faithnet",
+    "accepts": false,
+    "policy": null,
+    "acceptedIssuers": [],
+    "predicateDigest": null,
+    "verifier": {
+      "configured": false,
+      "error": "this door has no credential policy"
+    }
+  },
+  "runtimeDeployment": {
+    "worker": "Faithnet Estate agent-runtime",
+    "version": "92ae4c0f-bd39-41f3-89b6-7cbc5666d76d",
+    "trafficPercent": 100,
+    "createdAt": "2026-12-04T21:51:54.660Z",
+    "source": "d2bfeb2a2392b118c2b0d87dd1018aa1aad834ba"
+  },
+  "adapterInputs": {
+    "censusSource": "db6cf56e24696e7e9eabc28152a621478dcd9b52",
+    "deployedSource": "d2bfeb2a2392b118c2b0d87dd1018aa1aad834ba",
+    "identicalGitBlobs": {
+      "agentic.lock.json": "b2dcf99d897516f8d0ce546d5af0b80bb2228482",
+      ".agentic/definitions/agentic-trust/coordinator.json": "77d3219bb54c36b7fbf1000f7965c1fe3d8af75a",
+      ".agentic/definitions/agentic-trust/household-steward.json": "6d8d461a4b836d5f309773423d8152cc2d36dcc8",
+      ".agentic/definitions/agentic-trust/org-steward.json": "0d9e39559a43bd1b9160872cb4d1e9b91a7124b3",
+      ".agentic/definitions/agentic-trust/person-steward.json": "63a20f09979c81154f0b194fce3eabb118533760",
+      ".agentic/definitions/agentic-trust/treasury-steward.json": "d12f331ffa6b9d9b03f07b190f89768fe09ff1c5",
+      ".agentic/definitions/wanderwell/wanderwell-household.json": "ba8b4fb85794815242edd7b0f5c0375ea290a59e"
+    }
+  },
+  "outboundMcpDiagnostic": {
+    "observedAt": "2026-12-04T21:58:37.022657+00:00",
+    "via": "authenticated demo holder /harness/connectors/mcp",
+    "operation": "attach",
+    "result": 502,
+    "custodyResult": "operation not allowed for caller",
+    "callSite": "POST /v1/data-keys/generate",
+    "purpose": "fed-token",
+    "liveExpiryAndRenewal": "blocked before storage",
+    "checkedNamespace": "Faithnet FED_TOKENS",
+    "prefix": "connector:mcp:",
+    "remoteKeyCountAfterFirstAttempt": 0,
+    "remoteKeyCountCheckedAt": "2026-12-04T21:56:47.677659+00:00",
+    "remoteKeyCountAfterDiagnostics": 0,
+    "finalKeyCountCheckedAt": "2026-12-04T22:03:21.517596+00:00"
+  }
+}

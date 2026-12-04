@@ -115,6 +115,9 @@ async function verifyConnectorConsent(person: typeof dave, token: string) {
   async function attach(deadline: number) {
     const r = await connector({ op: 'attach', ...input, tokenExpiresAt: deadline });
     const result = await r.json();
+    if (!r.ok && /OPERATION_NOT_ALLOWED|operation data-key-generate not allowed for caller/i.test(String(result.error))) {
+      throw new Error('The Faithnet custody caller lacks data-key-generate for the outbound connector envelope.');
+    }
     assert.ok(r.ok && result.connector?.id === id && result.connector.tools.some((t: { capability: string; kind: string }) =>
       t.capability === toolId && t.kind === 'read'), 'fixture attachment returned ' + r.status + (result.error === 'record_scope_denied' ? ' record_scope_denied' : ''));
   }
