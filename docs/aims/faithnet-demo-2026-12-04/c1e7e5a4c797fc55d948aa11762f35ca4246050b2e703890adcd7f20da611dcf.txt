@@ -1,0 +1,5 @@
+faithnet: runtime https://a2a.faithnet.io · vault https://mcp.faithnet.io
+  M14/M15 runtime: ✓ required + chained, head seq 1602
+  M15 vault:       ✗ vault: last retention run failed at 2026-12-04T19:17:17.581Z: D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.
+  twin (anchor error planted in the live shape): ✓ refused
+✗ verify-aims-audit-store

@@ -1,0 +1,1 @@
+✓ verify-faithnet-authority-paths · native vault discovery and credential refusal, optional OAuth challenge, registered estate identifier, pilot card and guest refusal
