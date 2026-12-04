@@ -1,0 +1,5 @@
+faithnet: runtime https://a2a.faithnet.io · chain 34348
+  own account (alice) → 200
+  twin: same session at dave's account → 403
+  twin: no session → 401
+✓ verify-aims-admission

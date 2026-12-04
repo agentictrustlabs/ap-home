@@ -1,0 +1,651 @@
+{
+  "homeRevision": "24a3db9480c544ad1ca771d598a7c1538d860ee3",
+  "corpusRevision": "5a30263c5cf29d7aa7f6d556f3dfa5a26a9538d7",
+  "pinnedDefinitions": 6,
+  "declaredCapabilities": 60,
+  "unresolvedCapabilities": [],
+  "rows": [
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "messaging.direct.send",
+      "skill": "skill:agentic-trust/person-message-send",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.endeavor.request",
+      "skill": "skill:agentic-trust/org-endeavor-request",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.contribution.propose",
+      "skill": "skill:agentic-trust/org-contribution-propose",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.contribution.allocate",
+      "skill": "skill:agentic-trust/org-contribution-allocate",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.endeavor.satisfy",
+      "skill": "skill:agentic-trust/org-endeavor-satisfy",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.milestone.achieve",
+      "skill": "skill:agentic-trust/org-endeavor-milestone",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.decision.request",
+      "skill": "skill:agentic-trust/org-endeavor-decision-request",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.decision.record",
+      "skill": "skill:agentic-trust/org-endeavor-decide",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "context.instruction.declare",
+      "skill": "skill:agentic-trust/person-standing-instruction",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.commitment.withdraw",
+      "skill": "skill:agentic-trust/org-commitment-withdraw",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.commitment.reallocate",
+      "skill": "skill:agentic-trust/org-commitment-reallocate",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "coordination.step.satisfy",
+      "skill": "skill:agentic-trust/org-step-satisfy",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "messaging.topic.post",
+      "skill": "skill:agentic-trust/member-topic-post",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "build.run",
+      "skill": "skill:agentic-trust/build-run",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "build.promote",
+      "skill": "skill:agentic-trust/build-promote",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "library.file.save",
+      "skill": "skill:agentic-trust/library-file-save",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "library.file.visibility",
+      "skill": "skill:agentic-trust/library-file-visibility",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/coordinator",
+      "capability": "library.file.publish",
+      "skill": "skill:agentic-trust/library-file-publish",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "treasury.fund",
+      "skill": "skill:agentic-trust/person-treasury-fund",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "treasury.payment.execute",
+      "skill": "skill:agentic-trust/treasury-payment-execute",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "messaging.direct.send",
+      "skill": "skill:agentic-trust/person-message-send",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "treasury.create",
+      "skill": "skill:agentic-trust/person-treasury-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "organization.membership.invite",
+      "skill": "skill:agentic-trust/person-membership-invite",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "treasury.primary.declare",
+      "skill": "skill:agentic-trust/person-primary-payee",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/household-steward",
+      "capability": "access.grant.revoke",
+      "skill": "skill:agentic-trust/person-access-revoke",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "treasury.fund",
+      "skill": "skill:agentic-trust/person-treasury-fund",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "treasury.payment.execute",
+      "skill": "skill:agentic-trust/treasury-payment-execute",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "messaging.direct.send",
+      "skill": "skill:agentic-trust/person-message-send",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "treasury.create",
+      "skill": "skill:agentic-trust/person-treasury-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "organization.membership.invite",
+      "skill": "skill:agentic-trust/person-membership-invite",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "organization.team.create",
+      "skill": "skill:agentic-trust/team-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "treasury.primary.declare",
+      "skill": "skill:agentic-trust/person-primary-payee",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "access.grant.revoke",
+      "skill": "skill:agentic-trust/person-access-revoke",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.contribution.propose",
+      "skill": "skill:agentic-trust/org-contribution-propose",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.contribution.allocate",
+      "skill": "skill:agentic-trust/org-contribution-allocate",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "service.create",
+      "skill": "skill:agentic-trust/person-service-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.milestone.achieve",
+      "skill": "skill:agentic-trust/org-endeavor-milestone",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.decision.request",
+      "skill": "skill:agentic-trust/org-endeavor-decision-request",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.decision.record",
+      "skill": "skill:agentic-trust/org-endeavor-decide",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "context.instruction.declare",
+      "skill": "skill:agentic-trust/person-standing-instruction",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.commitment.withdraw",
+      "skill": "skill:agentic-trust/org-commitment-withdraw",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.commitment.reallocate",
+      "skill": "skill:agentic-trust/org-commitment-reallocate",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "coordination.step.satisfy",
+      "skill": "skill:agentic-trust/org-step-satisfy",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "github.pr.open",
+      "skill": "skill:agentic-trust/github-pr-open",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "github.pr.comment",
+      "skill": "skill:agentic-trust/github-pr-comment",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "github.pr.merge",
+      "skill": "skill:agentic-trust/github-pr-merge",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "build.run",
+      "skill": "skill:agentic-trust/build-run",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "build.promote",
+      "skill": "skill:agentic-trust/build-promote",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "library.file.save",
+      "skill": "skill:agentic-trust/library-file-save",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "library.file.visibility",
+      "skill": "skill:agentic-trust/library-file-visibility",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "library.file.publish",
+      "skill": "skill:agentic-trust/library-file-publish",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/org-steward",
+      "capability": "organization.member.role.set",
+      "skill": "skill:agentic-trust/org-member-role-set",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "treasury.fund",
+      "skill": "skill:agentic-trust/person-treasury-fund",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "treasury.payment.execute",
+      "skill": "skill:agentic-trust/treasury-payment-execute",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "messaging.direct.send",
+      "skill": "skill:agentic-trust/person-message-send",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "resolution.invitation.request",
+      "skill": "skill:agentic-trust/person-resolution-request",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "organization.create",
+      "skill": "skill:agentic-trust/person-org-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "treasury.create",
+      "skill": "skill:agentic-trust/person-treasury-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "organization.membership.invite",
+      "skill": "skill:agentic-trust/person-membership-invite",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "organization.team.create",
+      "skill": "skill:agentic-trust/team-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "treasury.primary.declare",
+      "skill": "skill:agentic-trust/person-primary-payee",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "access.grant.revoke",
+      "skill": "skill:agentic-trust/person-access-revoke",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "profile.contact.update",
+      "skill": "skill:agentic-trust/person-profile-edit",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "household.member.record",
+      "skill": "skill:agentic-trust/person-household",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "household.create",
+      "skill": "skill:agentic-trust/person-household-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "service.create",
+      "skill": "skill:agentic-trust/person-service-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "context.instruction.declare",
+      "skill": "skill:agentic-trust/person-standing-instruction",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.contact.invite",
+      "skill": "skill:agentic-trust/person-contact-invite",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.contact.remove",
+      "skill": "skill:agentic-trust/person-contact-remove",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "calendar.event.create",
+      "skill": "skill:agentic-trust/calendar-event-create",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.memory.remember",
+      "skill": "skill:agentic-trust/person-memory-remember",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.memory.forget",
+      "skill": "skill:agentic-trust/person-memory-forget",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "gmail.draft.create",
+      "skill": "skill:agentic-trust/gmail-draft-create",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.routine.declare",
+      "skill": "skill:agentic-trust/person-routine-declare",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.routine.remove",
+      "skill": "skill:agentic-trust/person-routine-remove",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "gmail.message.send",
+      "skill": "skill:agentic-trust/gmail-message-send",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.preferences.set",
+      "skill": "skill:agentic-trust/person-preferences-set",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "calendar.event.delete",
+      "skill": "skill:agentic-trust/calendar-event-delete",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "gmail.draft.delete",
+      "skill": "skill:agentic-trust/gmail-draft-delete",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.create",
+      "skill": "skill:agentic-trust/person-person-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "library.file.save",
+      "skill": "skill:agentic-trust/library-file-save",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "library.file.visibility",
+      "skill": "skill:agentic-trust/library-file-visibility",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "library.file.publish",
+      "skill": "skill:agentic-trust/library-file-publish",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "organization.membership.accept",
+      "skill": "skill:agentic-trust/person-invitation-accept",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.credential.add",
+      "skill": "skill:agentic-trust/person-credential-add",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.credential.label",
+      "skill": "skill:agentic-trust/person-credential-label",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.channel.link",
+      "skill": "skill:agentic-trust/person-channel-link",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.channel.unlink",
+      "skill": "skill:agentic-trust/person-channel-unlink",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "organization.member.role.set",
+      "skill": "skill:agentic-trust/org-member-role-set",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.faith.journey.record",
+      "skill": "skill:faith/person-faith-journey-record",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.faith.prayer.save",
+      "skill": "skill:faith/person-prayer-record",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.faith.care.request",
+      "skill": "skill:faith/person-care-request",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "library.grant.issue",
+      "skill": "skill:agentic-trust/library-grant-issue",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/person-steward",
+      "capability": "person.church.home.save",
+      "skill": "skill:faith/person-church-home-record",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/treasury-steward",
+      "capability": "treasury.fund",
+      "skill": "skill:agentic-trust/person-treasury-fund",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/treasury-steward",
+      "capability": "treasury.payment.execute",
+      "skill": "skill:agentic-trust/treasury-payment-execute",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "agentic-trust/treasury-steward",
+      "capability": "treasury.primary.declare",
+      "skill": "skill:agentic-trust/person-primary-payee",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "wanderwell.save.household.plan.record",
+      "skill": "skill:wanderwell/save-household-plan-record",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "wanderwell.keep.household.planning.limits",
+      "skill": "skill:wanderwell/keep-household-planning-limits",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "treasury.payment.execute",
+      "skill": "skill:agentic-trust/treasury-payment-execute",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "messaging.direct.send",
+      "skill": "skill:agentic-trust/person-message-send",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "treasury.fund",
+      "skill": "skill:agentic-trust/person-treasury-fund",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "organization.membership.invite",
+      "skill": "skill:agentic-trust/person-membership-invite",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "treasury.create",
+      "skill": "skill:agentic-trust/person-treasury-charter",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "treasury.primary.declare",
+      "skill": "skill:agentic-trust/person-primary-payee",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "access.grant.revoke",
+      "skill": "skill:agentic-trust/person-access-revoke",
+      "status": "covered-in-source"
+    },
+    {
+      "definition": "wanderwell/wanderwell-household",
+      "capability": "library.file.save",
+      "skill": "skill:agentic-trust/library-file-save",
+      "status": "covered-in-source"
+    }
+  ]
+}
