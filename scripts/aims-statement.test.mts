@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { aimsDeclarationFindings, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
-import { generateEstateStatement, gatherAimsInputs, attestationVerifier, type ChainReader } from './aims-statement.mts';
+import { generateEstateStatement, gatherAimsInputs, attestationVerifier, requirementsFor, type ChainReader } from './aims-statement.mts';
 import { generateAimsConformanceStatement, signGateReport, webCryptoJwsSigner, type GateReportV1 } from '@agenticprimitives/registry-kit/conformance';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
@@ -197,4 +197,14 @@ test('the Faithnet release census checks every pinned playbook and names the mis
   assert.ok(definitions.every(d => /^0x[0-9a-f]{64}$/.test(d.digest)));
   assert.deepEqual(capabilities, [...new Set(definitions.flatMap(d => d.missing))].sort());
   assert.ok(capabilities.includes('treasury.fund'));
+});
+
+test('live demo gates belong only to the released Faithnet Estate subject', () => {
+  const subject = JSON.parse(readFileSync(join(ROOT, 'scripts/faithnet-gate-runner.json'), 'utf8')).scopes[0].subject;
+  assert.equal(requirementsFor(ROOT, subject).M7.gate, 'verify-faithnet-resource-subject');
+  assert.equal(requirementsFor(ROOT, subject).M12.gate, 'verify-faithnet-native-revocation');
+  for (const other of [{ ...subject, deployment: 'other' }, { ...subject, estate: 'another-registry' }, { ...subject, chainId: 34349 }]) {
+    assert.equal(requirementsFor(ROOT, other).M7.gate, 'verify-home-mcp-authority');
+    assert.equal(requirementsFor(ROOT, other).M12.gate, null);
+  }
 });

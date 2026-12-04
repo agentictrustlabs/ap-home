@@ -1,5 +1,21 @@
 {
   "_comment": "spec 450 \u00a73 \u2014 for each AIMS requirement, the mechanism this estate meets it by and the live gate (scripts/live-gates.json id) whose green run demonstrates it. `gate: null` = no gate demonstrates it yet, so its row can never read demonstrated (blocker undemonstrated-requirement). The spec 446 facts (described / implemented / enforcedAtBoundary) are this repository's claim about its own code; independentlyVerified is always false here (a gate runner is not an outside assessor). Read by scripts/aims-statement.mts; ledger: docs/audits/2026-12-02-production-readiness-audit/aims-compliance-ledger-2026-12-04.md (Ring 0).",
+  "gateProfiles": [
+    {
+      "subject": {
+        "estate": "eip155:34348:0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e",
+        "chainId": 34348,
+        "deployment": "faithchain-generation-4"
+      },
+      "gates": {
+        "M6": "verify-faithnet-bound-approval",
+        "M7": "verify-faithnet-resource-subject",
+        "M8": "verify-faithnet-bound-approval",
+        "M9": "verify-faithnet-bound-approval",
+        "M12": "verify-faithnet-native-revocation"
+      }
+    }
+  ],
   "requirements": {
     "M1": {
       "mechanism": "one Smart Agent address per agent; admission requires exact chain-qualified CAIP-10 ids (@agenticprimitives/admission)",

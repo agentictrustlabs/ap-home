@@ -26,7 +26,10 @@
         "verify-faithnet-authority-paths",
         "verify-faithnet-adapter-census",
         "verify-faithnet-workspace-archive",
-        "verify-faithnet-native-expiry"
+        "verify-faithnet-native-expiry",
+        "verify-faithnet-resource-subject",
+        "verify-faithnet-native-revocation",
+        "verify-faithnet-bound-approval"
       ]
     },
     {

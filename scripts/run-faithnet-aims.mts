@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
-import { gatherAimsInputs, generateEstateStatement, rpcChainReader } from './aims-statement.mts';
+import { gatherAimsInputs, generateEstateStatement, requirementsFor, rpcChainReader } from './aims-statement.mts';
 import { estateForRuntime, runtimeOf } from './lib/estate-hosts.mts';
 import { federationSignatureGate as federationGate, gateResult, outputFile, readRunnerKey, sameSubject, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
@@ -42,7 +42,7 @@ const { subject } = await gatherAimsInputs({ root, declarationFile, chain, now: 
 const releaseFile = join(town, 'apps/town-agent/released/faithchain-card.json');
 const release = JSON.parse(readFileSync(releaseFile, 'utf8'));
 const townSubject = { ...subject, estate: release.smartAgentBinding.binding.canonicalAgentId, chainId: release.smartAgentBinding.chainId };
-const requirements = JSON.parse(readFileSync(join(root, 'scripts/aims-requirements.json'), 'utf8')).requirements;
+const requirements = requirementsFor(root, subject);
 const ledger = JSON.parse(readFileSync(join(root, 'scripts/live-gates.json'), 'utf8'));
 const health = await fetch(runtime + '/health');
 if (!health.ok || Number((await health.json()).chainId) !== subject.chainId) throw new Error('runtime health disagrees with declared chain');
@@ -55,7 +55,8 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   for (const id of scope.gates) {
     const isTown = name === 'town';
     const isFederation = id === federationGate.id;
-    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive', 'verify-faithnet-native-expiry'].includes(id);
+    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive', 'verify-faithnet-native-expiry',
+      'verify-faithnet-resource-subject', 'verify-faithnet-native-revocation', 'verify-faithnet-bound-approval'].includes(id);
     const script = localDiagnostic ? `scripts/${id}.mts` : isFederation ? 'scripts/gate-door-signature.mts' : isTown ? 'scripts/gate-card-signature.mts' : ledger.gates.find((g: {id: string}) => g.id === id)?.script;
     if (!script || (isTown && id !== 'gate:card-signature')) throw new Error('unknown gate ' + id);
     const cwd = isFederation ? federation : isTown ? join(town, 'apps/town-agent') : root;

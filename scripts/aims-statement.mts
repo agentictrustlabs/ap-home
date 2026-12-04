@@ -30,10 +30,26 @@ import {
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
 import { censusGate, releasedAdapterCensus } from './lib/faithnet-adapter-census.mts';
-import { federationSignatureGate, strictProfileReport, readRunnerKey, verifyScopedOutput, outputFile } from './lib/faithnet-gate-reports.mts';
+import { federationSignatureGate, strictProfileReport, readRunnerKey, sameSubject, verifyScopedOutput, outputFile } from './lib/faithnet-gate-reports.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
 export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
+interface Requirement {
+  mechanism: string; gate: string | null; described: boolean; implemented: boolean; enforcedAtBoundary: boolean;
+}
+
+/** Preserve each other estate's gate assignments, including deployments on the same chain. */
+export function requirementsFor(root: string, subject: AimsFactSubjectV1): Record<string, Requirement> {
+  const file: { requirements: Record<string, Requirement>; gateProfiles?: { subject: AimsFactSubjectV1; gates: Record<string, string> }[] }
+    = JSON.parse(readFileSync(join(root, REQUIREMENTS_FILE), 'utf8'));
+  const profiles = file.gateProfiles?.filter(p => sameSubject(p.subject, subject)) ?? [];
+  if (profiles.length > 1) throw new Error('ambiguous requirement gate profile');
+  for (const [id, gate] of Object.entries(profiles[0]?.gates ?? {})) {
+    if (!file.requirements[id] || !gate) throw new Error('invalid requirement gate override ' + id);
+    file.requirements[id].gate = gate;
+  }
+  return file.requirements;
+}
 export const DEFAULT_RETENTION_DAYS = 30;
 /** `getMinDelay()` on an OpenZeppelin TimelockController. */
 export const GET_MIN_DELAY = '0xf27a0c92';
@@ -186,7 +202,7 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   });
 
   // ── requirement rows ───────────────────────────────────────────────────────────────────────────────────────────
-  const map = JSON.parse(readFileSync(join(o.root, REQUIREMENTS_FILE), 'utf8')) as { requirements: Record<string, { mechanism: string; gate: string | null; described: boolean; implemented: boolean; enforcedAtBoundary: boolean }> };
+  const mechanisms = requirementsFor(o.root, subject);
   const reports = o.gatesReport ? await readGateReports(o.root, o.gatesReport, subject) : new Map<string, GateReportV1>();
   const doorReport = reports.get(federationSignatureGate.id);
   const age = doorReport ? Date.parse(o.now) - Date.parse(doorReport.finishedAt) : Infinity;
@@ -196,7 +212,7 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   const censusAge = census ? Date.parse(o.now) - Date.parse(census.finishedAt) : Infinity;
   const gaps = o.gatesReport && censusAge >= 0 && censusAge <= AIMS_FACT_MAX_AGE_MS.gate
     ? confirmedAdapterGaps(o.root, o.gatesReport, census) : null;
-  const requirements = Object.entries(map.requirements).map(([id, r]) => {
+  const requirements = Object.entries(mechanisms).map(([id, r]) => {
     const report = r.gate ? reports.get(r.gate) : undefined;
     const age = report ? Date.parse(o.now) - Date.parse(report.finishedAt) : Infinity;
     const fresh = age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate;
@@ -265,7 +281,8 @@ export function attestationVerifier(root: string, chain: ChainReader | null) {
         }
         const row = f.value as AimsStatementInputsV1['requirements'][number]['value'];
         if (!row || f.name !== `requirements.${row.id}`) return false;
-        const mechanism = JSON.parse(readFileSync(join(root, REQUIREMENTS_FILE), 'utf8')).requirements[row.id];
+        if (!f.subject) return false;
+        const mechanism = requirementsFor(root, f.subject)[row.id];
         if (!mechanism || row.gate !== (mechanism.gate ?? 'none') || row.mechanism !== mechanism.mechanism ||
             row.described !== mechanism.described || row.implemented !== mechanism.implemented ||
             row.enforcedAtBoundary !== mechanism.enforcedAtBoundary || row.independentlyVerified !== false) return false;

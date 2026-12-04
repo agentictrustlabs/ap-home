@@ -1,0 +1,123 @@
+// M7. Exercise both Estate resource paths. OAuth uses the ordinary PKCE callback and only the test client's tokens.
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { askGrant, fixtureAccount, home, post } from './lib/faithnet-demo-grant.mts';
+import { FAITHNET_FIXTURE } from './fixture.mts';
+
+const mcp = 'https://home-mcp.faithnet.io';
+const resource = mcp + '/mcp';
+const redirect = 'https://client.example/aims-callback'; // read the redirect locally without following it
+const alice = await fixtureAccount('alice');
+const dave = await fixtureAccount('dave');
+const david = await fixtureAccount('david');
+assert.equal(new Set([alice.actor, dave.actor, david.actor]).size, 3);
+const workspace = FAITHNET_FIXTURE.workspace.agent!;
+async function workspaceRead(token: string) {
+  return post(home + '/connect/channels', { action: 'archetypeAssignmentGet', communityId: workspace }, { authorization: 'Bearer ' + token });
+}
+const ours = await workspaceRead(alice.token);
+assert.equal(ours.status, 200);
+const assignment = await ours.json();
+assert.ok(assignment.ok === true && Object.hasOwn(assignment, 'record'));
+const visitor = await workspaceRead(dave.token);
+assert.equal(visitor.status, 403);
+assert.match((await visitor.json()).error, /member or the custodian/i);
+console.log('native workspace ' + workspace.toLowerCase() + ' · Alice authorized 200 · Dave outside 403 · assignment present ' + Boolean(assignment.record));
+
+const registered = await post(mcp + '/oauth/register', { client_name: 'Faithnet AIMS subject check', redirect_uris: [redirect], token_endpoint_auth_method: 'none' });
+assert.ok(registered.ok, 'OAuth client registration ' + registered.status);
+const clientId = (await registered.json()).client_id;
+assert.ok(typeof clientId === 'string' && clientId.length > 0);
+const form = (path: string, fields: Record<string,string>) => fetch(mcp + path, { method: 'POST', redirect: 'error',
+  body: new URLSearchParams(fields), signal: AbortSignal.timeout(30_000) });
+
+async function connect(person: typeof dave) {
+  const verifier = randomBytes(48).toString('base64url');
+  const state = randomUUID();
+  const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: 'code', resource, scope: 'ask', state,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
+  const start = await fetch(mcp + '/oauth/authorize?' + q, { redirect: 'manual' });
+  assert.equal(start.status, 302);
+  const dest = new URL(start.headers.get('location')!);
+  assert.equal(dest.origin, home);
+  const fields = dest.searchParams;
+  assert.equal(fields.get('client_id'), 'home-mcp');
+  assert.equal(fields.get('redirect_uri'), mcp + '/oauth/callback');
+  assert.equal(fields.get('delegation_template'), 'ask-as-me');
+  assert.ok(fields.get('state') && fields.get('nonce') && fields.get('code_challenge'));
+  const headers = { origin: home };
+  const response = await post(home + '/oidc/authorize-grant', { client_id: 'home-mcp', redirect_uri: mcp + '/oauth/callback',
+    agent_name: person.name, delegation_template: 'ask-as-me', code_challenge: fields.get('code_challenge'), code_challenge_method: 'S256',
+    nonce: fields.get('nonce'), via_host: true }, headers);
+  const consent = await response.json();
+  assert.ok(response.ok && consent.grant_id && /^0x[a-f0-9]{40}$/i.test(consent.delegate), 'Home registration ' + response.status);
+  const prior = await fetch(home + '/connect/app-grants', { headers: { authorization: 'Bearer ' + person.token }, redirect: 'error' });
+  assert.equal(prior.status, 200);
+  const { grants } = await prior.json();
+  assert.ok(Array.isArray(grants));
+  const existing = grants.find((g: {clientId?: string}) => g.clientId === 'home-mcp');
+  const row = existing && Number.isFinite(existing.validUntil) && existing.validUntil <= Date.now() ? undefined : existing;
+  if (row) assert.ok(row.template === 'ask-as-me' && row.validUntil > Date.now() + 60_000 &&
+    row.delegation?.delegator.toLowerCase() === person.actor && row.delegation?.delegate.toLowerCase() === consent.delegate.toLowerCase(),
+    'existing demo connection needs renewal at Home');
+  // Preserve existing shared grants. For a new demo connection use a short-lived grant scoped to its own agent.
+  const wire = row?.delegation ?? (await askGrant(person, consent.delegate, Math.floor(Date.now() / 1000) + 3600)).wire;
+  const gr = await post(home + '/oidc/grant', { grant_id: consent.grant_id, delegation: wire }, headers);
+  const code = (await gr.json()).code;
+  assert.ok(gr.ok && typeof code === 'string', 'Home consent ' + gr.status);
+  const cb = await fetch(mcp + '/oauth/callback?' + new URLSearchParams({ code, state: fields.get('state')! }), { redirect: 'manual' });
+  assert.equal(cb.status, 302, 'MCP callback status');
+  const back = new URL(cb.headers.get('location')!);
+  assert.equal(back.origin + back.pathname, redirect);
+  assert.equal(back.searchParams.get('state'), state);
+  assert.ok(back.searchParams.get('code'));
+  const exchange = await form('/oauth/token', { grant_type: 'authorization_code', code: back.searchParams.get('code')!,
+    client_id: clientId, redirect_uri: redirect, code_verifier: verifier, resource });
+  const token = (await exchange.json()).access_token;
+  assert.ok(exchange.ok && typeof token === 'string', 'OAuth token exchange ' + exchange.status);
+  return token as string;
+}
+const obtained = new Set<string>();
+async function revoke(token: string) {
+  const result = await form('/oauth/revoke', { client_id: clientId, token });
+  assert.ok(result.ok, 'test-token revocation ' + result.status);
+  obtained.delete(token);
+}
+const rpc = (method: string, params: object, token: string) => post(resource, { jsonrpc: '2.0', id: 1, method, params },
+  { authorization: 'Bearer ' + token, 'mcp-protocol-version': '2025-06-18' });
+async function subjectRead(person: typeof dave, token: string) {
+  const uri = 'ap://home-mcp/doctrine';
+  const r = await rpc('resources/read', { uri }, token);
+  assert.equal(r.status, 200);
+  const contents = (await r.json()).result?.contents;
+  assert.ok(contents?.length === 1 && contents[0].uri === uri);
+  const connected = /^Connected as: .*\((0x[a-f0-9]{40})\)$/im.exec(contents[0].text);
+  assert.equal(connected?.[1].toLowerCase(), person.actor);
+  const records = await rpc('tools/call', { name: 'my_runs', arguments: { limit: 1 } }, token);
+  assert.equal(records.status, 200);
+  const result = (await records.json()).result;
+  assert.ok(result && !result.isError && Array.isArray(result.structuredContent?.runs), 'expected a protected native read through OAuth');
+  const label = String(result.structuredContent.asked_as ?? '').toLowerCase();
+  if (label !== person.actor) {
+    assert.equal(label, person.handle + '.me');
+    const named = await fetch(home + '/connect/name-info?name=' + encodeURIComponent(label), { redirect: 'error' });
+    assert.equal(named.status, 200);
+    assert.equal((await named.json()).agent?.toLowerCase(), person.actor);
+  }
+}
+try {
+  const first = await connect(dave);
+  obtained.add(first);
+  const second = await connect(david);
+  obtained.add(second);
+  assert.ok(first !== second);
+  await subjectRead(dave, first);
+  await subjectRead(david, second);
+  await revoke(first);
+  assert.equal((await rpc('resources/list', {}, first)).status, 401);
+  await subjectRead(david, second);
+  console.log('OAuth resource ' + resource + ' · two distinct Home subjects · two protected run-list reads · revoked token 401 · other subject still served');
+} finally {
+  for (const token of obtained) await revoke(token);
+}
+console.log('✓ verify-faithnet-resource-subject · account-bound reads on the native and optional OAuth paths');
