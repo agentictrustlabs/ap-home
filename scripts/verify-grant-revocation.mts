@@ -43,7 +43,11 @@ console.log(`── ${fx.people.steward} grants, then withdraws, a way to reach 
   let r = await ask({ message: `ask ${fx.people.steward}.me for a way to reach a treasury of theirs (revocation gate ${Date.now().toString(36)})`, plan: { steps: [{ toolId: 'resolution.invitation.request', args: { owner: `${fx.people.steward}.me`, wants: 'treasury', purpose: 'the revocation gate' } }] } });
   let rep = r.reply;
   if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
-    const caveats: Caveat[] = [...capabilityHandler.toCaveats(rep.requirement, ENF as never), buildDigestBindingCaveat(ENF.digestBinding as Address, 'intent', rep.requirement.intentDigest as Hex)];
+    // Spec 448 rule 4 (audit H-4): a mandate for a step nobody counts on chain binds the PLAN the run checked, not only the
+    // sentence — an intent-only mandate is refused `plan-unbound`. Same caveats the Home's `mandateCaveats` builds.
+    const req = rep.requirement as MandateRequirementV1;
+    const bind = (kind: 'intent' | 'projection' | 'offer' | 'plan', d: unknown): Caveat[] => (typeof d === 'string' && /^0x[0-9a-fA-F]{64}$/.test(d) ? [buildDigestBindingCaveat(ENF.digestBinding as Address, kind, d as Hex, req.maxRedemptions)] : []);
+    const caveats: Caveat[] = [...capabilityHandler.toCaveats(req, ENF as never), ...bind('intent', req.intentDigest), ...bind('projection', req.projectionDigest), ...bind('offer', req.offerDigest), ...bind('plan', req.planDigest)];
     let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
     const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
     const authorize = async (body: Record<string, unknown>) => j(await fetch(`${HOME}/a2a/harness/authorize`, { method: 'POST', headers: H, body: JSON.stringify({ session: nathan.homeSession, delegator: rep!.delegator, ...body }) }));
