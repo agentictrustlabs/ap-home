@@ -219,6 +219,20 @@ describe.skipIf(!d1Available)('audit retention', () => {
     });
   });
 
+  it('waits past the D1 overload window before retrying the archived IDs', async () => {
+    seed(10, 2, 0);
+    failDeletes = true;
+    const waits: number[] = [];
+    const result = await run(env(), { sleep: async (ms: number) => {
+      waits.push(ms);
+      if (ms > 10_000) failDeletes = false;
+    } });
+    expect(waits).toEqual([11_000]);
+    expect(result).toMatchObject({ outcome: 'archived_and_pruned', rowsArchived: 10, rowsDeleted: 10 });
+    expect(count()).toBe(2);
+    expect(r2.keys(MANIFEST_PREFIX)).toHaveLength(1);
+  });
+
   it('a crashed-then-repeated run produces ONE archive and deletes once', async () => {
     seed(10, 0, 0);
     failDeletes = true;                                          // parts + manifest land, the delete dies
@@ -262,14 +276,14 @@ describe.skipIf(!d1Available)('audit retention', () => {
     expect(parseManifest(keys[1]).previousManifest.key).toBe(keys[0]);
   });
 
-  it('deletes in statements of at most 2,500 rows', async () => {
-    expect(DELETE_BATCH).toBe(2500);
-    seed(6);
+  it('deletes in statements of at most 1,250 archived IDs', async () => {
+    expect(DELETE_BATCH).toBe(1250);
+    seed(DELETE_BATCH + 1);
     const stmts: string[] = [];
     const base = wrapDb(rawDb);
     const spy = { prepare: (sql: string) => { if (/^\s*DELETE/i.test(sql)) stmts.push(sql); return (base as any).prepare(sql); } } as unknown as D1Database;
     await run(env({ DB: spy }));
-    expect(stmts.length).toBeGreaterThan(0);
+    expect(stmts).toHaveLength(2);
     expect(stmts.every((s) => /id IN \(SELECT value FROM json_each\(\?\)\)/.test(s) && !/rowid/.test(s))).toBe(true);
   });
 

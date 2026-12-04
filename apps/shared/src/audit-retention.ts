@@ -26,10 +26,10 @@ export const AUDIT_RETENTION_MIN_DAYS = 7;
  *  128 MB, so a part is at most one 25,000-row page (~14 MB) AND at most 100,000 rowids wide. Same key layout and fields. */
 export const PART_MAX_ROWS = 25_000;
 export const PART_MAX_ROWID_SPAN = 100_000;
-/** Rows per DELETE statement: 5,000 and 10,000 got "D1 DB is overloaded" on the full 10 GB database. */
-export const DELETE_BATCH = 2_500;
+/** Bound each indexed delete. Faithnet hit the ten-second D1 workload limit at 2,500 rows. */
+export const DELETE_BATCH = 1_250;
 /** Parts per invocation (and so ~200,000 rows): Workers CPU and subrequest limits. The job is resumable; the next
- *  scheduled run continues. A part costs ~1 select + put + get + 10 deletes of subrequests. */
+ *  scheduled run continues. A part costs ~1 select + put + get + 20 counted deletes. */
 export const MAX_PARTS_PER_RUN = 8;
 /** D1's per-database ceiling (paid plan maximum). */
 export const D1_CAP_BYTES = 10_000_000_000;
@@ -124,7 +124,7 @@ export interface RetentionOptions {
   maxParts?: number;
   /** Test seam: rows per part (default PART_MAX_ROWS). */
   partRows?: number;
-  /** Test seam: a wait between retries of the SAME delete statement. */
+  /** Test seam: a wait between retries of a D1 statement during pruning. */
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -236,8 +236,22 @@ async function verifyPartInR2(bucket: RetentionBucket, p: PartRecord): Promise<{
 const MAX_RESUME_PART_BYTES = 40_000_000; // a Worker has 128 MB: a larger part (the 100k-rowid manual ones) is finished by an operator
 const ID_MATCH = 'id IN (SELECT value FROM json_each(?))';
 
-async function countIds(db: RetentionDb, ids: string[]): Promise<number> {
-  return Number((await db.prepare(`SELECT count(*) AS n FROM audit_events WHERE ${ID_MATCH}`).bind(JSON.stringify(ids)).first<{ n: number }>())?.n ?? 0);
+// D1 rejects requests when the database has exhausted its rolling ten-second work window.
+async function retryPruneQuery<T>(readOrWrite: () => Promise<T>, sleep: (ms: number) => Promise<void>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readOrWrite();
+    } catch (e) {
+      if (attempt >= 3 || !/D1(?:_ERROR: D1)? DB is overloaded/i.test(String(e))) throw e;
+      await sleep(11_000 * attempt);
+    }
+  }
+}
+
+async function countIds(db: RetentionDb, ids: string[], sleep: (ms: number) => Promise<void>): Promise<number> {
+  const json = JSON.stringify(ids);
+  const row = await retryPruneQuery(() => db.prepare(`SELECT count(*) AS n FROM audit_events WHERE ${ID_MATCH}`).bind(json).first<{ n: number }>(), sleep);
+  return Number(row?.n ?? 0);
 }
 
 /** Delete one part's archived rows, DELETE_BATCH ids per statement. Before each statement the rows it will delete are
@@ -248,19 +262,11 @@ async function deleteArchivedIds(db: RetentionDb, p: PartRecord, ids: string[], 
   for (let i = 0; i < ids.length; i += DELETE_BATCH) {
     const chunk = ids.slice(i, i + DELETE_BATCH);
     const json = JSON.stringify(chunk);
-    const matches = await countIds(db, chunk);
+    const matches = await countIds(db, chunk, sleep);
     if (matches > chunk.length) throw new Error(`part ${p.key}: ${matches} rows match ${chunk.length} archived ids`);
     if (expectAll && matches !== chunk.length) throw new Error(`part ${p.key}: ${matches} of ${chunk.length} archived rows are in the table (expected all) — refusing to delete`);
-    let n = -1;
-    for (let attempt = 1; attempt <= 3 && n < 0; attempt++) {
-      try {
-        const r = await db.prepare(`DELETE FROM audit_events WHERE ${ID_MATCH}`).bind(json).run();
-        n = Number(r.meta?.changes ?? 0);
-      } catch (e) {
-        if (attempt === 3) throw e;
-        await sleep(500 * attempt); // the SAME statement again; never a different mechanism
-      }
-    }
+    const r = await retryPruneQuery(() => db.prepare(`DELETE FROM audit_events WHERE ${ID_MATCH}`).bind(json).run(), sleep);
+    const n = Number(r.meta?.changes ?? 0);
     if (n !== matches) throw new Error(`part ${p.key}: the statement deleted ${n} rows but ${matches} were counted — stopping`);
     deleted += n; matchedTotal += matches;
   }
@@ -280,15 +286,15 @@ async function deleteManifestRows(db: RetentionDb, m: Manifest, idsByKey: Map<st
 /** A run that died between write and delete: which of the head manifest's parts still have archived rows in the table?
  *  Cheap pre-filter by rowid range (no rows in the range ⇒ nothing of it remains); a part with rows in its range is read
  *  back from R2, verified, and its archived IDS are counted. Only parts with archived rows still present are returned. */
-async function loadPendingParts(bucket: RetentionBucket, db: RetentionDb, m: Manifest): Promise<Map<string, string[]>> {
+async function loadPendingParts(bucket: RetentionBucket, db: RetentionDb, m: Manifest, sleep: (ms: number) => Promise<void>): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
   for (const p of m.parts) {
-    const inRange = Number((await db.prepare('SELECT count(*) AS n FROM audit_events WHERE rowid BETWEEN ? AND ?').bind(p.firstRowid, p.lastRowid).first<{ n: number }>())?.n ?? 0);
+    const inRange = await retryPruneQuery(() => db.prepare('SELECT 1 FROM audit_events WHERE rowid BETWEEN ? AND ? LIMIT 1').bind(p.firstRowid, p.lastRowid).first(), sleep);
     if (!inRange) continue;
     if (p.uncompressedBytes > MAX_RESUME_PART_BYTES) throw new Error(`part ${p.key}: ${p.uncompressedBytes} bytes is too large to verify inside a Worker; finish its delete by hand`);
     const { ids } = await verifyPartInR2(bucket, p);
     let present = 0;
-    for (let i = 0; i < ids.length; i += DELETE_BATCH) present += await countIds(db, ids.slice(i, i + DELETE_BATCH));
+    for (let i = 0; i < ids.length; i += DELETE_BATCH) present += await countIds(db, ids.slice(i, i + DELETE_BATCH), sleep);
     if (present > 0) out.set(p.key, ids);
   }
   return out;
@@ -430,7 +436,7 @@ export async function runAuditRetentionFor(t: RetentionTable, input: RetentionIn
     if (headKey) { st.stage = 'read-head-manifest'; const { manifest, sha256 } = await loadManifest(bucket, headKey, t.format); prev = { key: headKey, sha256, manifest }; }
     if (prev) {
       st.stage = 'resume-verify';
-      const pending = await loadPendingParts(bucket, db, prev.manifest);
+      const pending = await loadPendingParts(bucket, db, prev.manifest, sleep);
       if (pending.size > 0) {
         st.stage = 'resume-delete';
         st.rowsDeleted += await deleteManifestRows(db, prev.manifest, pending, false, sleep);
