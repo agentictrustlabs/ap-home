@@ -302,8 +302,20 @@ async function claimChainSlot(bucket: RetentionBucket, prevSha: string | null, m
   for (let n = 1; n <= 20; n++) {
     const key = n === 1 ? `${base}.json` : `${base}.${n}.json`;
     const body = JSON.stringify({ at: now.toISOString(), manifestKey: mKey, previousSha256: prevSha });
-    const put = await bucket.put(key, body, { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
-    if (put) return { ok: true, claimKey: key };
+    // Look first: on a bucket with the lock rule, a put over an existing key under audit_events/ is refused with error 10069
+    // before the create-only precondition is read (it does NOT answer null; the first faithnet run left a claim and every
+    // later run died here). So an existing slot is read, never put over; a put that races and loses is read the same way.
+    let taken = !!(await bucket.head(key));
+    if (!taken) {
+      try {
+        const put = await bucket.put(key, body, { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
+        if (put) return { ok: true, claimKey: key };
+        taken = true;
+      } catch (e) {
+        if (!/locked by the bucket policy|\(10069\)/.test(String(e instanceof Error ? e.message : e))) throw e;
+        taken = true;
+      }
+    }
     // The slot is taken. Done (its manifest landed) or in flight (fresh) ⇒ defer; stale and never landed ⇒ the next slot.
     let held: { at?: string; manifestKey?: string } | null = null;
     try { const o = await bucket.get(key); held = o ? (JSON.parse(await o.text()) as { at?: string; manifestKey?: string }) : null; } catch { held = null; }
@@ -325,8 +337,14 @@ async function archiveParts(t: RetentionTable, db: RetentionDb, bucket: Retentio
   while (true) {
     // The rows this run already archived are not deleted yet, so the next part starts past them, by rowid.
     const from = parts.length ? parts[parts.length - 1]!.lastRowid + 1 : 0;
-    const next = await db.prepare(`SELECT rowid AS r FROM audit_events WHERE rowid >= ? AND timestamp < ?${extra} ORDER BY rowid LIMIT 1`).bind(from, cutoff).first<{ r: number }>();
-    if (!next) break;
+    // The probe reads the TIMESTAMP index (covering, forced), never the rowid key. The earlier form
+    // (`rowid >= ? AND timestamp < ? ORDER BY rowid LIMIT 1`) was planned as a scan of the rowid primary key with a filter:
+    // when no old row remained it read EVERY row after `from`, whole (2.3M rows, ~1 GB on faithnet's vault), and D1 answered
+    // "DB is overloaded" (2026-12-04, first run; nothing was deleted). Through the index the probe touches only entries older
+    // than the cutoff, which are this run's own not-yet-deleted parts (at most MAX_PARTS_PER_RUN x PART_MAX_ROWS) plus any
+    // backlog it is about to archive; it ends at the first entry >= the cutoff. The answer is still the smallest rowid.
+    const next = await db.prepare(`SELECT min(rowid) AS r FROM audit_events INDEXED BY idx_audit_events_timestamp WHERE timestamp < ? AND rowid >= ?${extra}`).bind(cutoff, from).first<{ r: number | null }>();
+    if (!next || next.r === null || next.r === undefined) break;
     if (parts.length >= maxParts) { more = true; break; }
     const res = await db.prepare(`SELECT ${selectList} FROM audit_events WHERE rowid >= ? AND rowid < ? AND timestamp < ?${extra} ORDER BY rowid LIMIT ?`).bind(next.r, next.r + PART_MAX_ROWID_SPAN, cutoff, partRows).all<Record<string, unknown>>();
     const rows = res.results ?? [];
