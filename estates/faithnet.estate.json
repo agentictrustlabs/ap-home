@@ -91,7 +91,7 @@
       "contracts": "no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)",
       "durableResume": "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
       "missingAdapters": "no adapter-census gate is a producer yet; the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are recompiled by the corpus service and re-pinned (aims-w2 H14)",
-      "httpSignatureProfile": "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)"
+      "httpSignatureProfile": "a current Faithnet-scoped signed report for the federation door is required to establish the strict RFC 9421 profile"
     }
   }
 }

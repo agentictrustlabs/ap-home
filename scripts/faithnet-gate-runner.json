@@ -21,7 +21,8 @@
         "verify-aims-audit-store",
         "verify-aims-audit-posture",
         "verify-intent-trace",
-        "verify-aims-oauth-discovery"
+        "verify-aims-oauth-discovery",
+        "faithnet-federation-door-signature"
       ]
     },
     {

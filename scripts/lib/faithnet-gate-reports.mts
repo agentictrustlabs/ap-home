@@ -36,3 +36,21 @@ export function gateResult(status: number | null, output: string, marker: string
   return { result: passed ? 'green' as const : 'red' as const,
     checks: { total: 1, passed: Number(passed), skipped: Number(skipped), failed: Number(!passed && !skipped) } };
 }
+
+// Spec 450 §5.3, federation W2. Only this released verifier and this receiving boundary
+// can supply Faithnet's HTTP signature profile fact.
+export const federationSignatureGate = {
+  id: 'faithnet-federation-door-signature',
+  revision: '43b621731918c93e30b7e13e306c9dfec14f7392',
+  origin: 'https://door-faithnet.ap-federation.faithnet.io',
+  boundary: 'ap-federation-door:faithnet',
+  marker: 'DOOR SIGNATURE GATE GREEN · 10 checks across 1 door(s), incl. 7 refusals',
+} as const;
+
+export function strictProfileReport(report: GateReportV1 | undefined, outDir: string): boolean {
+  if (!report || report.gateId !== federationSignatureGate.id || report.result !== 'green' ||
+      report.checks.skipped || !report.runId.startsWith(federationSignatureGate.revision + '/')) return false;
+  const lines = readFileSync(join(outDir, outputFile(report)), 'utf8').split('\n');
+  return lines.includes(`boundary ${federationSignatureGate.boundary} ${report.subject.chainId} ${federationSignatureGate.origin}`) &&
+    lines.includes(federationSignatureGate.marker);
+}

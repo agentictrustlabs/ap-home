@@ -29,7 +29,7 @@ import {
 } from '@agenticprimitives/registry-kit/conformance';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
-import { readRunnerKey, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
+import { federationSignatureGate, strictProfileReport, readRunnerKey, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
 export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
@@ -97,6 +97,7 @@ async function readGateReports(root: string, file: string, subject: AimsFactSubj
     const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);
     if (!checked.ok || checked.value.kid !== entry.signer) throw new Error('invalid gate report signature');
     const report = checked.value.report;
+    if (report.gateId === federationSignatureGate.id) throw new Error('strict-profile evidence requires the scoped runner');
     if (report.subject.estate !== subject.estate || report.subject.chainId !== subject.chainId ||
         report.subject.deployment !== subject.deployment) throw new Error('gate report belongs to another estate or deployment');
     if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
@@ -176,6 +177,10 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   // ── requirement rows ───────────────────────────────────────────────────────────────────────────────────────────
   const map = JSON.parse(readFileSync(join(o.root, REQUIREMENTS_FILE), 'utf8')) as { requirements: Record<string, { mechanism: string; gate: string | null; described: boolean; implemented: boolean; enforcedAtBoundary: boolean }> };
   const reports = o.gatesReport ? await readGateReports(o.root, o.gatesReport, subject) : new Map<string, GateReportV1>();
+  const doorReport = reports.get(federationSignatureGate.id);
+  const age = doorReport ? Date.parse(o.now) - Date.parse(doorReport.finishedAt) : Infinity;
+  const currentStrict = doorReport && o.gatesReport && age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate &&
+    strictProfileReport(doorReport, dirname(join(o.root, o.gatesReport)));
   const requirements = Object.entries(map.requirements).map(([id, r]) => {
     const report = r.gate ? reports.get(r.gate) : undefined;
     const age = report ? Date.parse(o.now) - Date.parse(report.finishedAt) : Infinity;
@@ -212,7 +217,9 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     contracts: absence('contracts'),
     durableResume: absence('durableResume'),
     missingAdapters: absence('missingAdapters'),
-    httpSignatureProfile: absence('httpSignatureProfile'),
+    httpSignatureProfile: currentStrict
+      ? fact({ profile: 'strict' as const }, { ...fileSource('gate', `${o.gatesReport}#httpSignatureProfile`, federationSignatureGate.id), at: doorReport.finishedAt })
+      : absence('httpSignatureProfile'),
     requirements,
   };
   return { inputs, subject };
@@ -226,6 +233,12 @@ export function attestationVerifier(root: string, chain: ChainReader | null) {
       try {
         if (fileDigest(root, f.source.ref) !== a.outputDigest) return false;
         if (f.source.kind !== 'gate') return true;
+        if (f.name === 'httpSignatureProfile') {
+          const [file, id] = f.source.ref.split('#');
+          if (!file || id !== f.name || !f.subject || (f.value as { profile?: string })?.profile !== 'strict') return false;
+          const report = (await readGateReports(root, file, f.subject)).get(federationSignatureGate.id);
+          return report?.finishedAt === f.source.at && strictProfileReport(report, dirname(join(root, file)));
+        }
         const row = f.value as AimsStatementInputsV1['requirements'][number]['value'];
         if (!row || f.name !== `requirements.${row.id}`) return false;
         const mechanism = JSON.parse(readFileSync(join(root, REQUIREMENTS_FILE), 'utf8')).requirements[row.id];

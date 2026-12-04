@@ -8,11 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
 import { gatherAimsInputs, generateEstateStatement, rpcChainReader } from './aims-statement.mts';
 import { estateForRuntime, runtimeOf } from './lib/estate-hosts.mts';
-import { gateResult, outputFile, readRunnerKey, sameSubject, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
+import { federationSignatureGate as federationGate, gateResult, outputFile, readRunnerKey, sameSubject, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const [directory, checkout] = process.argv.slice(2);
-if (!directory || !checkout) throw new Error('expected a new output directory and the ap-town checkout');
+const [directory, checkout, federationCheckout] = process.argv.slice(2);
+if (!directory || !checkout || !federationCheckout) throw new Error('expected a new output directory, ap-town checkout and ap-federation checkout');
+const federation = resolve(federationCheckout);
 const out = resolve(directory);
 const town = resolve(checkout);
 const townRevision = '26a7415ad83b297a4e612f358b289be516ffd4ae';
@@ -21,6 +22,8 @@ if (revision(town) !== townRevision || execFileSync('git', ['status', '--porcela
   throw new Error('ap-town checkout must be clean and at ' + townRevision);
 if (execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root }).length)
   throw new Error('ap-home checkout must be clean before attesting gate results');
+if (revision(federation) !== federationGate.revision || execFileSync('git', ['status', '--porcelain'], { cwd: federation }).length)
+  throw new Error('expected a clean ap-federation checkout at ' + federationGate.revision);
 const key = readRunnerKey(root);
 const keyFile = join(homedir(), '.local/state/faithnet-aims/gate-reports.pem');
 const metadata = statSync(keyFile);
@@ -51,16 +54,26 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   const reports = [];
   for (const id of scope.gates) {
     const isTown = name === 'town';
-    const script = isTown ? 'scripts/gate-card-signature.mts' : ledger.gates.find((g: {id: string}) => g.id === id)?.script;
+    const isFederation = id === federationGate.id;
+    const script = isFederation ? 'scripts/gate-door-signature.mts' : isTown ? 'scripts/gate-card-signature.mts' : ledger.gates.find((g: {id: string}) => g.id === id)?.script;
     if (!script || (isTown && id !== 'gate:card-signature')) throw new Error('unknown gate ' + id);
-    const cwd = isTown ? join(town, 'apps/town-agent') : root;
+    const cwd = isFederation ? federation : isTown ? join(town, 'apps/town-agent') : root;
     const args = [script, ...(isTown ? ['--origin', release.origin, '--release', releaseFile] : [])];
+    let boundary = '';
+    if (isFederation) {
+      const res = await fetch(federationGate.origin + '/health', { redirect: 'error' });
+      if (!res.ok) throw new Error('unhealthy federation door');
+      const door = await res.json();
+      if (door.boundaryId !== federationGate.boundary || door.receivingEstate !== estate.id || Number(door.chainId) !== subject.chainId)
+        throw new Error('federation door does not identify the target estate and chain');
+      boundary = `boundary ${door.boundaryId} ${subject.chainId} ${federationGate.origin}\n`;
+    }
     const startedAt = new Date().toISOString();
     const run = spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: 300_000, maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME_URL: home, A2A_URL: runtime, HOME_MCP_URL: d.hosts?.homeMcp ?? `https://home-mcp.${d.zone}`, RPC_URL: rpc } });
-    const output = Buffer.concat([run.stdout ?? Buffer.alloc(0), run.stderr ?? Buffer.alloc(0)]);
-    const marker = isTown ? 'CARD SIGNATURE GATE GREEN' : id === 'verify-intent-trace' ? '✓ spec 414 A1:' : '✓ ' + id;
-    const report: GateReportV1 = { gateId: id, runId: revision(isTown ? town : root) + '/' + randomUUID(), subject: target,
+      env: { PATH: process.env.PATH, FEDERATION_DOOR_URL: federationGate.origin, HOME_URL: home, A2A_URL: runtime, HOME_MCP_URL: d.hosts?.homeMcp ?? `https://home-mcp.${d.zone}`, RPC_URL: rpc } });
+    const output = Buffer.concat([Buffer.from(boundary), run.stdout ?? Buffer.alloc(0), run.stderr ?? Buffer.alloc(0)]);
+    const marker = isFederation ? federationGate.marker : isTown ? 'CARD SIGNATURE GATE GREEN' : id === 'verify-intent-trace' ? '✓ spec 414 A1:' : '✓ ' + id;
+    const report: GateReportV1 = { gateId: id, runId: revision(cwd) + '/' + randomUUID(), subject: target,
       startedAt, finishedAt: new Date().toISOString(), ...gateResult(run.error ? null : run.status, output.toString(), marker),
       requirements: isTown ? [] : Object.keys(requirements).filter(r => requirements[r].gate === id) as AimsRequirementId[],
       outputDigest: gateOutputDigest(output) };
