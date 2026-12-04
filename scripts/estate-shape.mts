@@ -30,6 +30,8 @@ export type EstateDeclaration = {
    *  the Home's settings take the project from here (`homeProjectOf`), never from a guess. */
   homeProject?: string;
   zone: string;
+  /** Publish only the three named infrastructure accounts under this estate's canonical zone (spec 450 §5.1). */
+  publishWorkloadIdentities?: boolean;
   town: string;
   /** The chain's deployment record in the pinned `@agenticprimitives/contracts` (`deployments-<deployment>.json`) when it is
    *  not named like the town (hopenet's chain is `hopechain`). The record is where CHAIN_ID, CONTRACTS_GENERATION and every
@@ -426,6 +428,10 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
     A2A_PUBLIC_BASE_DOMAIN: zones.join(','),
     ALLOWED_ORIGINS: [...new Set(origins)].join(','),
   };
+  if (d.publishWorkloadIdentities) {
+    vars.WIMSE_TRUST_DOMAIN = d.zone;
+    if (d.agents?.registry) vars.WIMSE_REGISTRY_SA = d.agents.registry;
+  }
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
   for (const k of RUNTIME_DECLARED_SETTINGS) {

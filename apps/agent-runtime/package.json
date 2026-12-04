@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
+    "@agenticprimitives/admission": "0.0.0-alpha.24",
     "@agenticprimitives/agent-account": "1.0.0-alpha.50",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
     "@agenticprimitives/agent-profile": "1.0.0-alpha.50",

@@ -1,3 +1,4 @@
+import { workloadIdentifierFor } from '@agenticprimitives/admission';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
@@ -371,6 +372,8 @@ export interface Env {
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
   ESTATE_ID?: string;
+  WIMSE_TRUST_DOMAIN?: string;
+  WIMSE_REGISTRY_SA?: string;
   INTERACTIONS: DurableObjectNamespace;
   /** Spec 378 — one huddle room per scope key. */
   HUDDLES?: DurableObjectNamespace;
@@ -1321,6 +1324,28 @@ app.get('/ops/heartbeat', async (c) => {
   const hb = await estateHeartbeat(c.env as never);
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
+});
+// Spec 450 §5.1. The deployment opts its public infrastructure accounts into discovery.
+// The trust domain and accounts come from its declaration. A request cannot assign an identity.
+app.get('/workload-identities', (c) => {
+  const domain = c.env.WIMSE_TRUST_DOMAIN;
+  if (!domain) return c.json({ error: 'workload identities are not published here' }, 404);
+  const identities = new Map<string, { agentId: string; identifier: string; roles: string[] }>();
+  const roles = { harness: c.env.HARNESS_AGENT_SA, interactions: c.env.INTERACTIONS_SERVICE_SA, registry: c.env.WIMSE_REGISTRY_SA };
+  try {
+    for (const [role, address] of Object.entries(roles)) {
+      if (!address || /^0x0{40}$/i.test(address)) throw new Error('missing service account');
+      const agentId = `eip155:${c.env.CHAIN_ID}:${address.toLowerCase()}`;
+      const identifier = workloadIdentifierFor(agentId, domain).value;
+      const row = identities.get(identifier) ?? { agentId, identifier, roles: [] };
+      row.roles.push(role);
+      identities.set(identifier, row);
+    }
+  } catch { return c.json({ error: 'public workload identity configuration is incomplete or invalid' }, 503); }
+  const requested = c.req.query('identifier');
+  if (requested === undefined) return c.json({ trustDomain: domain, identities: [...identities.values()] });
+  const row = identities.get(requested);
+  return row ? c.json(row) : c.json({ error: 'unknown public workload identifier' }, 404);
 });
 app.get('/health', async (c) => {
   // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
