@@ -14,7 +14,7 @@ import { createAuthorityObservationCache, createChainAuthorityReader, delegation
   type ObservationStorePort, type ReadClass } from '@agenticprimitives/chain-state';
 import { createViemChainProvider, type ViemPublicClientLike } from '@agenticprimitives/chain-state-viem';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
-import { createEpochlessLedger, epochlessAccountsAllowed, epochlessAwareCache, epochlessAwareClient, type EpochlessEnv,
+import { createEpochlessLedger, epochlessAccountsAllowed, epochlessAwareCache, epochlessAwareProvider, type EpochlessEnv,
   type EpochlessLedger } from './epochless-accounts';
 
 export interface AuthorityEnv extends EpochlessEnv {
@@ -65,19 +65,17 @@ export function estateAuthority(env: AuthorityEnv, opts: { client?: ViemPublicCl
   const injected = !!(opts.client || opts.store || opts.now);
   const hit = injected ? undefined : memo.get(key);
   if (hit) return hit;
-  // The provider reads through THIS client (the same `http(RPC_URL)` public client the provider would build itself), with
-  // `custodyEpoch()` classified: a proven epoch-less account is answered or refused by the estate's declaration, and a
-  // read that failed is still a failure (defect 1; ./epochless-accounts).
+  // Only a confirmed epoch-less reading may use the development estate allowance.
   const epochless = createEpochlessLedger(opts.now);
   const base: ViemPublicClientLike = opts.client ?? (createPublicClient({ transport: http(env.RPC_URL) }) as unknown as ViemPublicClientLike);
   const reader = createChainAuthorityReader({
     chainId,
-    providers: [createViemChainProvider({
+    providers: [epochlessAwareProvider(createViemChainProvider({
       source: providerIdOf(env),
       delegationManager: env.DELEGATION_MANAGER as Address,
       universalSignatureValidator: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address,
-      client: epochlessAwareClient(base, { allow: epochlessAllowed, ledger: epochless }),
-    })],
+      client: base,
+    }), { allow: epochlessAllowed, ledger: epochless })],
   });
   const cache = epochlessAwareCache(
     createAuthorityObservationCache({ reader, deployment, ...(opts.store ? { store: opts.store } : {}), ...(opts.now ? { now: opts.now } : {}) }),
@@ -158,7 +156,7 @@ export function privateReadsOf(env: AuthorityEnv, opts: Parameters<typeof estate
   return a ? readClassReads(a.cache, 'private-read') : failClosedActReads('authority-not-configured', Number(env.CHAIN_ID) || 0);
 }
 
-export { epochlessAccountsAllowed, EPOCHLESS_REFUSAL_SOURCE, classifyCustodyEpochFailure } from './epochless-accounts';
+export { epochlessAccountsAllowed, EPOCHLESS_REFUSAL_SOURCE } from './epochless-accounts';
 
 /** Re-exported so a product surface asks the one rule ("a real block, a real hash, a confirming provider"). */
 export { isConfirmedEvidence } from '@agenticprimitives/chain-state';

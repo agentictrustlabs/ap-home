@@ -1,11 +1,11 @@
 {
   "lockVersion": 1,
   "packages": {
-    "@agenticprimitives/devkit": "0.0.0-alpha.38",
+    "@agenticprimitives/devkit": "0.0.0-alpha.39",
     "@agenticprimitives/evaluation": "0.0.0-alpha.13",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
-    "@agenticprimitives/service-host": "0.0.0-alpha.31",
+    "@agenticprimitives/service-host": "0.0.0-alpha.32",
     "@agenticprimitives/admission": "0.0.0-alpha.24",
     "@agenticprimitives/agent-account": "1.0.0-alpha.50",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
@@ -15,14 +15,14 @@
     "@agenticprimitives/agentic-authorization": "0.0.0-alpha.4",
     "@agenticprimitives/audit": "1.0.0-alpha.50",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.5",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7",
+    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
     "@agenticprimitives/collaboration": "0.0.0-alpha.29",
     "@agenticprimitives/connect": "1.0.0-alpha.50",
     "@agenticprimitives/connect-auth": "1.0.0-alpha.50",
     "@agenticprimitives/content-primitives": "1.0.0-alpha.44",
     "@agenticprimitives/content-storage": "1.0.0-alpha.23",
-    "@agenticprimitives/context": "0.0.0-alpha.32",
+    "@agenticprimitives/context": "0.0.0-alpha.33",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/coordination": "0.0.0-alpha.33",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
@@ -30,10 +30,10 @@
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
     "@agenticprimitives/entitlements": "0.0.0-alpha.6",
     "@agenticprimitives/estate-projection": "0.0.0-alpha.25",
-    "@agenticprimitives/fabric": "0.0.0-alpha.43",
+    "@agenticprimitives/fabric": "0.0.0-alpha.44",
     "@agenticprimitives/fedcm-idp": "1.0.0-alpha.9",
-    "@agenticprimitives/harness": "0.0.0-alpha.34",
-    "@agenticprimitives/home": "0.0.0-alpha.43",
+    "@agenticprimitives/harness": "0.0.0-alpha.35",
+    "@agenticprimitives/home": "0.0.0-alpha.44",
     "@agenticprimitives/identity-directory": "1.0.0-alpha.50",
     "@agenticprimitives/identity-directory-adapters": "1.0.0-alpha.50",
     "@agenticprimitives/intent-engagement": "0.0.0-alpha.29",
@@ -42,7 +42,7 @@
     "@agenticprimitives/mcp-oauth": "0.0.0-alpha.25",
     "@agenticprimitives/mcp-runtime": "1.0.0-alpha.50",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
-    "@agenticprimitives/orchestration": "0.0.0-alpha.31",
+    "@agenticprimitives/orchestration": "0.0.0-alpha.32",
     "@agenticprimitives/orchestration-anthropic": "0.0.0-alpha.16",
     "@agenticprimitives/orchestration-openai-compat": "0.0.0-alpha.17",
     "@agenticprimitives/organization": "0.0.0-alpha.34",
@@ -62,8 +62,8 @@
     "@agenticprimitives/vault": "0.0.0-alpha.6",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
-    "@agenticprimitives/model-client": "0.0.0-alpha.23",
-    "@agenticprimitives/model-gateway": "0.0.0-alpha.23",
+    "@agenticprimitives/model-client": "0.0.0-alpha.24",
+    "@agenticprimitives/model-gateway": "0.0.0-alpha.24",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24",
     "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.13"
   },
@@ -81,7 +81,7 @@
     "vault-is-the-record-apps-hold-references": "sha256:e6a6e859a16071dff5c30a7b7dc2d4cb0b8307e19dc416387cf181084236e685",
     "vault-records-are-ontology-shaped": "sha256:6a739d1a10d5b62e4ab5ed910fdccc67b9c024dd519c9c3e1fea916b3899a90b"
   },
-  "devkit": "0.0.0-alpha.37",
+  "devkit": "0.0.0-alpha.39",
   "template": {
     "name": "product-repo",
     "revision": "2026-09-16.1"
@@ -94,27 +94,12 @@
       ],
       "allowedWrappers": [
         "classifiedSignatureVerifier",
-        "verifySignatureClassified",
-        "receiptVerifierSa",
-        "receiptVerifierId",
-        "pkceCodeVerifier"
+        "verifySignatureClassified"
       ],
       "allowedIdentityFields": [
-        {
-          "file": "apps/agent-runtime/src/receipts.ts",
-          "symbol": "receiptVerifierSa",
-          "why": "The receipt's verifier IDENTITY field (the serving agent's SA address). Not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        },
-        {
-          "file": "apps/vault/src/receipts.ts",
-          "symbol": "receiptVerifierId",
-          "why": "The receipt's verifier identity (KMS signer address or audience URN). Not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        },
-        {
-          "file": "apps/estate/assets/app.js",
-          "symbol": "pkceCodeVerifier",
-          "why": "The PKCE code_verifier of a login, stored in sessionStorage under the field name verifier. A login code, not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        }
+        "apps/agent-runtime/src/receipts.ts:verifier",
+        "apps/vault/src/receipts.ts:verifier",
+        "apps/estate/assets/app.js:verifier"
       ]
     },
     "webNoDirectMcp": {
@@ -140,7 +125,7 @@
         },
         {
           "file": "apps/home-mcp/src/act.ts",
-          "why": "home-mcp-raw-act-key (findings.yaml, accepted-risk): the act-as-me key is the delegate of the person's capped, per-wire-revocable standing wires (spec 397 §11); KMS signer + re-issued wires scheduled with the ask key"
+          "why": "home-mcp-raw-act-key (findings.yaml, accepted-risk): the act-as-me key is the delegate of the person's capped, per-wire-revocable standing wires (spec 397 \u00a711); KMS signer + re-issued wires scheduled with the ask key"
         },
         {
           "file": "apps/home-mcp/src/index.ts",
@@ -184,7 +169,7 @@
         },
         {
           "file": "apps/home/server/connect/naming-ticket.ts",
-          "why": "ap-town spec 431 — the naming gate signs claim tickets (EIP-712) with NAMING_GATE_PRIVATE_KEY after the domain rule; a ticket moves no value and confers no authority (the chain checks it; the treasury pays). Posture item: move the gate signer to KMS and rotate via PricedSubregistry.setGate."
+          "why": "ap-town spec 431 \u2014 the naming gate signs claim tickets (EIP-712) with NAMING_GATE_PRIVATE_KEY after the domain rule; a ticket moves no value and confers no authority (the chain checks it; the treasury pays). Posture item: move the gate signer to KMS and rotate via PricedSubregistry.setGate."
         }
       ],
       "toleratedEnvNames": [
@@ -198,7 +183,7 @@
         },
         {
           "name": "NAMING_GATE_PRIVATE_KEY",
-          "why": "ap-town spec 431 — the Home's naming gate signs claim tickets (EIP-712) with this key; it vouches for the domain rule, moves no value and holds no identity; rotatable by the subregistry governor (setGate). Posture item: move to KMS."
+          "why": "ap-town spec 431 \u2014 the Home's naming gate signs claim tickets (EIP-712) with this key; it vouches for the domain rule, moves no value and holds no identity; rotatable by the subregistry governor (setGate). Posture item: move to KMS."
         }
       ]
     },
@@ -210,7 +195,7 @@
         "hmac": 0,
         "total": 53
       },
-      "note": "2026-10-04 (owner): raised 47 → 53 to the count inherited at the faithnet cut-over; it only goes down from here — each Work/membership/channel bridge converted to the Ask (spec 341) lowers it."
+      "note": "2026-10-04 (owner): raised 47 \u2192 53 to the count inherited at the faithnet cut-over; it only goes down from here \u2014 each Work/membership/channel bridge converted to the Ask (spec 341) lowers it."
     },
     "noCrossSubjectVaultReads": {
       "roots": [
@@ -297,7 +282,7 @@
         "apps/demo-gs",
         "apps/demo-jp"
       ],
-      "skip": "the relying-app half names demo-web — enable when examples/ lands (split-status item 6)"
+      "skip": "the relying-app half names demo-web \u2014 enable when examples/ lands (split-status item 6)"
     },
     "archetypeCatalog": {
       "module": "apps/home/src/lib/archetype-catalog.ts",
