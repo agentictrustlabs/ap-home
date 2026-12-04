@@ -1,8 +1,8 @@
-// Run from this checkout: pnpm exec tsx scripts/run-faithnet-aims.mts <new-output-directory> <ap-town-checkout>
+// Run from this checkout: pnpm exec tsx scripts/run-faithnet-aims.mts <new-output-directory> <ap-town-checkout> [ap-federation-checkout]
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { basename, join, resolve, relative } from 'node:path';
+import { basename, dirname, join, resolve, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
@@ -12,8 +12,8 @@ import { federationSignatureGate as federationGate, gateResult, outputFile, read
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [directory, checkout, federationCheckout] = process.argv.slice(2);
-if (!directory || !checkout || !federationCheckout) throw new Error('expected a new output directory, ap-town checkout and ap-federation checkout');
-const federation = resolve(federationCheckout);
+if (!directory || !checkout) throw new Error('expected a new output directory and ap-town checkout');
+const federation = resolve(federationCheckout ?? process.env.AP_FEDERATION_CHECKOUT ?? join(dirname(resolve(checkout)), 'ap-federation'));
 const out = resolve(directory);
 const town = resolve(checkout);
 const townRevision = '26a7415ad83b297a4e612f358b289be516ffd4ae';

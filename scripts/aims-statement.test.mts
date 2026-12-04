@@ -162,3 +162,23 @@ test('a Faithnet runner report is bound to its subject, gate and retained output
   assert.equal(gateResult(0, 'no verdict', marker).result, 'red');
   assert.equal(gateResult(0, '⊘ skipped: missing input\n' + marker, marker).checks.skipped, 1);
 });
+
+test('the strict signature fact needs the named receiving door, chain, gate source and completed checks', async () => {
+  const { strictProfileReport, outputFile, federationSignatureGate: gate, gateResult } = await import('./lib/faithnet-gate-reports.mts');
+  const { gateOutputDigest } = await import('@agenticprimitives/registry-kit/conformance');
+  const { subject } = await gatherAimsInputs({ ...base, declarationFile: 'estates/faithnet.estate.json' });
+  const dir = mkdtempSync(join(tmp, 'signature-profile-'));
+  const boundary = `boundary ${gate.boundary} ${subject.chainId} ${gate.origin}`;
+  const make = (line: string, marker: string) => {
+    const output = line + '\n' + marker;
+    const r: GateReportV1 = { gateId: gate.id, runId: gate.revision + '/fixture', subject, requirements: [], startedAt: NOW, finishedAt: NOW,
+      ...gateResult(0, output, gate.marker), outputDigest: gateOutputDigest(Buffer.from(output)) };
+    writeFileSync(join(dir, outputFile(r)), output);
+    return r;
+  };
+  const good = make(boundary, gate.marker);
+  assert.ok(strictProfileReport(good, dir));
+  assert.equal(strictProfileReport({ ...good, runId: 'other/fixture' }, dir), false);
+  assert.equal(strictProfileReport(make(boundary.replace(gate.boundary, 'another-door'), gate.marker), dir), false);
+  assert.equal(strictProfileReport(make(boundary, 'skipped'), dir), false);
+});
