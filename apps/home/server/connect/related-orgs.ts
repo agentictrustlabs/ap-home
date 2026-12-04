@@ -115,6 +115,9 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     person = forRaw;
   }
 
+  const requestedOrg = url.searchParams.get('org')?.toLowerCase();
+  if (requestedOrg !== undefined && !/^0x[0-9a-f]{40}$/.test(requestedOrg))
+    return jsonCors({ error: 'org must be an agent address' }, request, 400);
   const idx = JSON.parse((await env.AUTH_CODES.get(`related-idx:${person}`)) ?? '[]') as string[];
 
   // spec 323 W1 — the vault doc (`relationships.data`, via the person's DO) is AUTHORITATIVE; this
@@ -122,12 +125,14 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // projection from the source: any org present in the vault doc but missing here gets a KV link
   // synthesized (self-heal — a second app's writes surface everywhere). Reconciling a projection
   // from its source is not a fallback mechanism (ADR-0013).
-  if (!clientId && !forRaw) {
+  if (!clientId && !forRaw && (!requestedOrg || !idx.some(id => id.toLowerCase() === requestedOrg))) {
     // Reconcile from the authoritative vault doc when the token can read it. Best-effort:
     // a relying token may lack the vault-read scope — the KV projection below still serves.
     const { readRelationshipsDoc } = await import('../lib/relationships-doc');
     const doc = await readRelationshipsDoc(env, person, token).catch(() => null);
+    const originalSize = idx.length;
     for (const [org, entry] of Object.entries(doc?.orgs ?? {})) {
+      if (requestedOrg && org.toLowerCase() !== requestedOrg) continue;
       if (idx.some((a) => a.toLowerCase() === org.toLowerCase())) continue;
       const wire = Array.isArray(entry.delegations) ? entry.delegations[0] ?? null : null;
       // The doc is the person's own, so its word cannot promote anybody: a person the server saw join this agent as a
@@ -152,7 +157,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       }));
       idx.push(org);
     }
-    if (Object.keys(doc?.orgs ?? {}).length > 0) {
+    if (idx.length !== originalSize) {
       await env.AUTH_CODES.put(`related-idx:${person}`, JSON.stringify(idx));
     }
   }
@@ -162,10 +167,11 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // worse, an on-chain reverseResolve ran inside the loop and serialized — a handful of un-healed names made this
   // endpoint take 7–19s live. Prefetch every KV row at once, and move the on-chain name heal to a BOUNDED, parallel
   // pass after the loop (cap NAME_HEAL_PER_REQUEST) so a pathological account can no longer serialize the hot read.
-  const rawById = new Map(await Promise.all(idx.map(async (o) => [o, await env.AUTH_CODES.get(`related:${person}:${o}`)] as const)));
+  const selectedIds = requestedOrg ? idx.filter(id => id.toLowerCase() === requestedOrg) : idx;
+  const rawById = new Map(await Promise.all(selectedIds.map(async (o) => [o, await env.AUTH_CODES.get(`related:${person}:${o}`)] as const)));
   const NAME_HEAL_PER_REQUEST = 4;
   const toHeal: Array<{ org: string; agent: string; idx: number }> = [];
-  for (const org of idx) {
+  for (const org of selectedIds) {
     const raw = rawById.get(org);
     if (!raw) continue;
     const link = JSON.parse(raw) as {
@@ -284,6 +290,8 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       }));
     }
   }
+  // A single existing relationship needs neither a repair of the whole directory nor discovery of governed agents.
+  if (requestedOrg) return jsonCors({ orgs: orgs.filter(row => String(row.orgAgent).toLowerCase() === requestedOrg) }, request);
   // ── THE RECONCILE THIS FILE ALREADY PROMISED ──────────────────────────────────────────────────
   // The POST above writes new links through to the person's AUTHORITATIVE vault doc, and says links
   // minted without a person session "surface in the doc at the person's next reconcile-capable

@@ -1,4 +1,6 @@
-import { studioClient, studioProfileAsk, studioProfileReply, studioProfileHistory } from './studio-library.js';
+import { requestsTeamShifts, staffRequest, type StaffOperation, shiftError } from './studio-team.js';
+import {studioPublicOperations,studioOwnerOperations,ownerOperationAnswer} from './studio-operations.js';
+import { studioClient, studioProfileAsk, studioProfileReply, studioClosureReceipt, studioProfileHistory } from './studio-library.js';
 // THE STANDARD A2A 1.0 SURFACE, MOUNTED — spec 372 S2 (session-bearer mode).
 //
 // `POST /api/a2a` serves ONE wire — A2A 1.0 — and two things behind it (spec 372 S4, the fold):
@@ -54,7 +56,7 @@ import {
   type AgentCardV1, type ExecutionContext, type MessageV1, type Principal, type StandardServer, type SessionWirePrincipalDeps, type StandardTaskStore, type DelegatedRpc,
 } from '@agenticprimitives/a2a/standard';
 import { internalHeaders, markInWorker, isInWorkerRequest, type InternalMarkerEnv } from './internal-marker.js';
-import { subjectAskOf, subjectAnswerOf, handoffOf, routedRunRefFor, subjectAnswerArtifact, type HandoffV1, type SubjectAnswerV1 } from '@agenticprimitives/a2a';
+import { subjectAskOf, subjectAnswerOf, handoffOf, routedRunRefFor, subjectAnswerArtifact, type HandoffV1, type SubjectAnswerV1, type SubjectAskV1 } from '@agenticprimitives/a2a';
 import { a2aDoor } from './run-trace.js';
 import { PULSE_PUBLIC_ASK } from './pulse-public';
 import { PUBLISHER_READ_SKILLS } from './publisher-contract.js';
@@ -81,6 +83,9 @@ export interface StandardMountDeps {
   /** The Worker's own app, so the ask runs in-process (a Worker cannot fetch its own hostname). Called with
    *  THIS request's execution context — Hono refuses `c.executionCtx` without one, and the ask route uses it. */
   appFetch: (request: Request, env: unknown) => Promise<Response>;
+  studioTeam?: (agent:Address,person:Address,input:StaffOperation)=>Promise<Record<string,unknown>>;
+  studioClosureSummary?: (agent:Address,person:Address)=>Promise<Record<string,unknown>>;
+  studioOperation?: (agent:Address,person:Address,ask:SubjectAskV1)=>Promise<Record<string,unknown>>;
   /** Verifies a Home session token → the person's SA. */
   verifySession: (token: string) => Promise<{ ok: true; sa: Address; clientId?: string } | { ok: false; status: number; error: string }>;
   /**
@@ -144,7 +149,7 @@ export const RECORD_PUBLIC_ASK = 'record.public.ask';
 // The publisher contract's reads (publisher-contract.ts) — what the owner marked public, in the envelope every publisher
 // answers with, so a reader merges a person's public shelf with the scripture publisher and the content publishers.
 // Spec 203 §2 — `church.describe`: a church's own public description (answered only by an agent that is a church).
-export const PUBLIC_LANE_SKILLS: ReadonlySet<string> = new Set(['library.public.list', 'library.public.read', PULSE_PUBLIC_ASK, RECORD_PUBLIC_ASK, CHURCH_DESCRIBE, ...PUBLISHER_READ_SKILLS]);
+export const PUBLIC_LANE_SKILLS: ReadonlySet<string> = new Set([...studioPublicOperations, 'library.public.list', 'library.public.read', PULSE_PUBLIC_ASK, RECORD_PUBLIC_ASK, CHURCH_DESCRIBE, ...PUBLISHER_READ_SKILLS]);
 export function publicLaneSkillOf(message: { parts: MessageV1['parts'] }): { skill: string; args: Record<string, unknown> } | null {
   const data = partsData(message.parts);
   const skill = data && typeof data.skill === 'string' ? data.skill : null;
@@ -188,6 +193,7 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
       put: task => {
         // Studio profile results belong in the business vault. SendMessage returns the
         // in-flight result to the checked steward without retaining it for later task reads.
+        if (task.history?.some(requestsTeamShifts)) return Promise.resolve();
         if (task.history?.some(message => studioProfileHistory(message) !== message)) {
           task.history = task.history.map(studioProfileHistory);
           task.metadata = {...task.metadata, studioProfile: true};
@@ -249,9 +255,33 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
       execute: async (ctx: ExecutionContext) => {
         const session = String(ctx.principal?.session ?? '');
         const studio = ctx.principal?.clientId === studioClient;
+        if (requestsTeamShifts(ctx.message)) {
+          ctx.task.metadata = {...ctx.task.metadata,studioProfile:true};
+          if (!studio || !session || !ctx.principal?.agent) {
+            await ctx.reject([{text:'A connected Studio person is required to read assigned shifts.'}]); return;
+          }
+          const input=staffRequest(ctx.message);
+          const skill=String(partsData(ctx.message.parts)?.skill);
+          const row = !input ? shiftError(agent,'invalid_provider','Use the required fields for this staff operation.',400)
+            : !deps.studioTeam ? shiftError(agent,'team_shifts_unavailable','The business could not confirm the assigned shifts.',503)
+            : await deps.studioTeam(agent,ctx.principal.agent as Address,input)
+              .catch(()=>shiftError(agent,'team_shifts_unavailable','The business could not confirm the assigned shifts.',503));
+          await ctx.artifact({name:'assigned-shifts',parts:[{data:{skill,...row}}]});
+          await ctx.complete([{text:'Staff shift request completed.'}]); return;
+        }
         if (studio) {
           ctx.task.metadata = {...ctx.task.metadata,studioProfile:true};
           const profile = subjectAskOf(ctx.message);
+          if (profile && !('errors' in profile) && studioOwnerOperations.has(profile.ask.request.capability) && deps.studioOperation) {
+            const ask=profile.ask;
+            if(ask.asker.credential.kind!=='home-session' || ask.asker.credential.token!==session || ask.asker.agent.toLowerCase()!==String(ctx.principal?.agent).toLowerCase() || ask.route || ask.continue){
+              await ctx.reject([{text:'Studio requires the connected person and their stewardship grant.'}]); return;
+            }
+            const row=await deps.studioOperation(agent,ctx.principal!.agent as Address,ask);
+            const answered=ownerOperationAnswer(agent,ask,row);
+            await ctx.artifact(subjectAnswerArtifact(answered));
+            await ctx.complete([{text:'Studio operation completed.'}]);return;
+          }
           if (!profile || 'errors' in profile || !studioProfileAsk(profile.ask, String(ctx.principal?.agent), agent)) {
             await ctx.reject([{text:'This Studio connection covers only the private business profile.'}]); return;
           }
@@ -409,7 +439,20 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
           await ctx.working();
           const res = await deps.appFetch(markInWorker(new Request(`https://${host}/harness/ask`, { method: 'POST', headers: internalHeaders(deps.env, { 'content-type': 'application/json', accept: 'application/json', ...traceHeadersOf(ctx.headers) }), body })), deps.env);
           const rawEnvelope = await res.json().catch(() => null);
-          const envelope = (studio ? studioProfileReply(rawEnvelope, ask, agent) : rawEnvelope) as (AskEnvelope & { subjectAnswer?: { outcome?: string; said?: string } }) | null;
+          const scoped=studio ? studioProfileReply(rawEnvelope,ask,agent) : undefined;
+          // Only the accepted first page of the privately authorized document receives the
+          // cancellation projection. Generic Library reads, denials and later slices keep their normal shape.
+          if(scoped?.ok && 'reply' in scoped && deps.studioClosureSummary && ask.request.capability==='library.file.read' && !ask.request.args.offset){
+            const row=scoped.reply?.results[0]?.result;
+            if(row && 'read' in row && row.read===true && 'file' in row) {
+              const meta=studioClosureReceipt(agent,await deps.studioClosureSummary(agent,ctx.principal!.agent as Address));
+              if(!meta) {
+                await ctx.fail([{text:'The business could not verify the current schedule closures.'}]);return;
+              }
+              Object.assign(row,{studioOperations:meta});
+            }
+          }
+          const envelope = (studio ? scoped : rawEnvelope) as (AskEnvelope & { subjectAnswer?: { outcome?: string; said?: string } }) | null;
           if (!envelope) { await ctx.fail([{ text: `the ask answered ${res.status} with no envelope` }]); return; }
           await ctx.artifact(subjectAnswerArtifact(envelope as Record<string, unknown>));
           const outcome = envelope.subjectAnswer?.outcome ?? (envelope.reply?.kind === 'answer' ? 'answer' : envelope.ok === false ? 'error' : 'refused');

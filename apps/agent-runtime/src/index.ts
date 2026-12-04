@@ -1,4 +1,6 @@
 import { workloadIdentifierFor } from '@agenticprimitives/admission';
+import {assignedTeamOperation} from './studio-team.js';
+import {studioPublicOperations,studioSkillsFor,type StudioBinding} from './studio-operations.js';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
@@ -337,6 +339,7 @@ export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env {
+  WANDERWELL_STUDIO?:StudioBinding;
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
   /** Optional separate AKCS caller for encrypting and opening external MCP bearers. */
@@ -1559,9 +1562,11 @@ async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<stri
   if (ctx.agent) skills = withMountedSkills(skills);
   // Spec 203 §2 — `church.describe` is answered only by a church, so only a church's card names it. Best-effort, like
   // the label read: a type that cannot be read leaves it off (a silent card, never an over-claiming one).
-  if (ctx.agent && !skills.some((s) => s.id === CHURCH_DESCRIBE)) {
+  if (ctx.agent && (env.WANDERWELL_STUDIO || !skills.some((s) => s.id === CHURCH_DESCRIBE))) {
     const type = await harnessDeps(env, buildAuditSink(env)).agentTypeOf?.(ctx.agent).catch(() => null);
-    if (type?.toLowerCase() === 'church') skills = [...skills, CHURCH_DESCRIBE_SKILL];
+    if (type?.toLowerCase() === 'church' && !skills.some(s=>s.id===CHURCH_DESCRIBE)) skills = [...skills, CHURCH_DESCRIBE_SKILL];
+    const have=new Set(skills.map(s=>s.id));
+    skills.push(...studioSkillsFor(type,!!env.WANDERWELL_STUDIO).filter(s=>!have.has(s.id)));
   }
   // …AND THE ONES MOUNTED FROM THE AGENT'S OWN RECORDS. A catalog profile is mounted only when the
   // agent's `atl:mcpEndpoint` names an endpoint that serves it, so those tools do not exist until a
@@ -1724,6 +1729,20 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
      * refused at the door, which reads as the person being unknown when they are merely holding the other
      * one of this Home's two tokens.
      */
+    studioTeam: (address,person,input) => assignedTeamOperation(address,person,input,ctx.name,
+      who => deps.agentTypeOf?.(who) ?? Promise.resolve(null),
+      () => callInteractionsInternal(c.env,address,'internal.studio.operations',{role:'team',person,capability:input.skill,args:input.args})),
+    // The Studio Library path calls this only after a verified private profile read.
+    studioClosureSummary:(agent,person)=>callInteractionsInternal(c.env,agent,'internal.studio.operations',{
+      role:'steward',person,capability:'wanderwell.get.studio.closures',args:{business:agent.toLowerCase()}}),
+    studioOperation: async (agent,person,ask) => {
+      const d=harnessDeps(c.env,buildAuditSink(c.env));
+      const presented=ask.asker.presented;
+      if(ask.request.args.business!==agent.toLowerCase() || !presented || presented.length!==1 || await d.agentTypeOf?.(agent)!=='org' ||
+         !await d.verifyStewardship?.({org:agent,person,wire:presented[0]}).catch(()=>false))
+        return {owner:agent,error:{code:'business_not_yours',message:'The organization requires a verified steward.',status:403}};
+      return callInteractionsInternal(c.env,agent,'internal.studio.operations',{role:'steward',person,capability:ask.request.capability,args:ask.request.args});
+    },
     verifySession: async (token) => {
       const home = await verifyHomeSession(token, c.env);
       if (home.ok || home.status === 403) return home;
@@ -1826,6 +1845,11 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
     ...(deps.readSubjectRecord ? {
       publicRead: async ({ agent: who, skill, args }) => {
         // Spec 438 §13 — its record, as it reports it. Counts and signed judgments; nothing of any run.
+        if (studioPublicOperations.has(skill)) {
+          if(args.provider!==ctx.name) return {owner:who,error:{code:'invalid_provider',message:'Choose the registered name of this business.',status:400}};
+          if(await deps.agentTypeOf?.(who)!=='org') return {owner:who,error:{code:'provider_unpublished',message:'This agent has no Studio page.',status:404}};
+          return callInteractionsInternal(c.env,who,'internal.studio.operations',{role:'guest',capability:skill,args});
+        }
         if (skill === RECORD_PUBLIC_ASK) return publicRecordAsk(c.env, who);
         // Spec 203 §2 — a church's own description: its name records and the public profile in its own vault.
         if (skill === CHURCH_DESCRIBE) return publicChurchDescribe(c.env, who, deps.readSubjectRecord!);

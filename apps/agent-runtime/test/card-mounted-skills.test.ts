@@ -17,6 +17,7 @@ import { PUBLIC_LANE_SKILLS, publicLaneSkillOf } from '../src/standard-a2a.js';
 import { makeLibraryGrantedReadSkill } from '../src/library-tools.js';
 import { CHURCH_DESCRIBE, CHURCH_DESCRIBE_SKILL } from '../src/church-describe.js';
 
+import {studioPublicOperations,studioSkillsFor} from '../src/studio-operations.js';
 const RECIPIENT = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 // EVERY factory the runtime mounts peer-callable skills from, not just one. The first version listed
 // `makeMessagingSkills` alone, so it passed happily when `org.apply` was mounted from a DIFFERENT
@@ -31,7 +32,7 @@ const mountedIds = [
   makeLibraryGrantedReadSkill(RECIPIENT, () => ({ readSubjectRecord: async () => null })).skill,
   // Spec 203 §2 — `church.describe` rides the public lane for every agent but is ANSWERED only by a church, so it is
   // advertised on a church's card alone (liveCardFor), never among the unconditional ones.
-  ...[...PUBLIC_LANE_SKILLS].filter((id) => id !== CHURCH_DESCRIBE),
+  ...[...PUBLIC_LANE_SKILLS].filter((id) => id !== CHURCH_DESCRIBE && !studioPublicOperations.has(id)),
 ].sort();
 
 describe('the Card and the runtime cannot drift', () => {
@@ -112,4 +113,9 @@ describe('the card carries them through', () => {
     expect(publicLaneSkillOf({ parts: [{ text: 'library.public.list' }] })).toBeNull();
     expect(publicLaneSkillOf({ parts: [{ data: { skill: 'library.file.read', id: 'w1' } }] })).toBeNull();
   });
+});
+
+it('advertises all public Studio skills only on organizations with a Studio runtime',()=>{
+  expect(studioSkillsFor("org",true).map(s=>s.id).sort()).toEqual([...PUBLIC_LANE_SKILLS].filter(id=>id.startsWith("wanderwell.")).sort());
+  expect(studioSkillsFor("person",true)).toEqual([]);expect(studioSkillsFor(null,true)).toEqual([]);expect(studioSkillsFor("org",false)).toEqual([]);
 });
