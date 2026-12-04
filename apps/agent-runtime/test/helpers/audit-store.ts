@@ -10,18 +10,21 @@ export interface SqliteD1 {
   down: boolean;
   /** INSERTs throw, everything else works */
   failInserts: boolean;
+  /** the next N INSERTs throw a TRANSIENT D1 error ("overloaded") */
+  transientInserts: number;
   sizeAfter: number | undefined;
 }
 
 export function sqliteD1(): SqliteD1 {
   const sqlite = new DatabaseSync(':memory:');
-  const h: SqliteD1 = { db: undefined as unknown as D1Database, sqlite, down: false, failInserts: false, sizeAfter: undefined };
+  const h: SqliteD1 = { db: undefined as unknown as D1Database, sqlite, down: false, failInserts: false, transientInserts: 0, sizeAfter: undefined };
   h.db = {
     prepare(sql: string) {
       let params: unknown[] = [];
       const guard = () => {
         if (h.down) throw new Error('D1_ERROR: database unavailable (simulated)');
         if (h.failInserts && /^\s*INSERT/i.test(sql)) throw new Error('D1_ERROR: insert failed (simulated)');
+        if (h.transientInserts > 0 && /^\s*INSERT/i.test(sql)) { h.transientInserts--; throw new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long. (simulated)'); }
       };
       const stmt = {
         bind(...args: unknown[]) { params = args; return stmt; },
@@ -38,5 +41,15 @@ export function sqliteD1(): SqliteD1 {
 /** A head store (the Durable Object's storage), in memory. */
 export function memoryHeadStore() {
   let head: { seq: number; entryHash: string; timestamp: string } | undefined;
-  return { get: async () => head, put: async (x: typeof head) => { head = x; }, peek: () => head, set: (x: typeof head) => { head = x; } };
+  let flag: { at: string; error: string } | null = null;
+  return {
+    get: async () => head, put: async (x: typeof head) => { head = x; }, peek: () => head, set: (x: typeof head) => { head = x; },
+    getAnchorError: async () => flag, putAnchorError: async (f: typeof flag) => { flag = f; }, flag: () => flag,
+  };
+}
+
+/** A Durable Object's storage, in memory (get / put / delete), for driving `AuditChainDO` itself. */
+export function memoryDoState() {
+  const m = new Map<string, unknown>();
+  return { storage: { get: async (k: string) => m.get(k), put: async (k: string, v: unknown) => { m.set(k, v); }, delete: async (k: string) => m.delete(k) } } as never;
 }

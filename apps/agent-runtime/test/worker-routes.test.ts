@@ -41,9 +41,12 @@ const req = (path: string, init: RequestInit = {}) =>
 const call = (path: string, init: RequestInit = {}, e = env()) => app.fetch(req(path, init), e);
 
 describe('liveness and the public surface', () => {
-  it('answers /health without any configuration', async () => {
+  it('answers /health without any configuration — and says it is NOT ok, because it has no audit store (aims-w2 H10, review F3)', async () => {
     const r = await app.fetch(req('/health'), {} as Parameters<typeof app.fetch>[1]);
-    expect(r.status).toBe(200);
+    expect(r.status).toBe(503);
+    const body = await r.json() as { ok: boolean; error?: string; auditStore?: { red?: string } };
+    expect(body.ok).toBe(false);
+    expect(body.auditStore?.red).toMatch(/no audit store bound/);
   });
 
   it('serves an unknown path as 404 rather than falling through to a handler', async () => {

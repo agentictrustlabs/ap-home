@@ -331,7 +331,7 @@ export { HuddleRoomDO } from './huddle-room-do.js';
 export { PresenceDO } from './presence-do.js';
 export { ProviderMeterDO } from './provider-meter-do.js';
 export { AuditChainDO } from './audit-chain.js';
-import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON } from './audit-chain.js';
+import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
@@ -1321,18 +1321,21 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
-app.get('/health', async (c) =>
-  c.json({
-    ok: true,
+app.get('/health', async (c) => {
+  // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
+  // its size as the last retention run read it (alarm at 70 % / 90 % of D1's 10 GB), and that run's outcome.
+  const auditStore = await runtimeAuditHealth(c.env).catch((e: unknown) => ({ red: `audit store state unreadable: ${String(e).slice(0, 120)}` }) as Record<string, unknown>);
+  const red = typeof auditStore.red === 'string' ? auditStore.red : null;
+  return c.json({
+    ok: !red,
+    ...(red ? { error: red } : {}),
     service: 'demo-a2a',
     chainId: Number(c.env.CHAIN_ID),
     factory: c.env.AGENT_ACCOUNT_FACTORY,
     runtime: 'cloudflare-workers',
-    // aims-w2 H10 — the audit store: bound or not, its size as the last retention run read it (alarm at 70 % / 90 %
-    // of D1's 10 GB), and that run's outcome. No D1 read here; R2 at most once per 5 minutes per isolate.
-    auditStore: await runtimeAuditHealth(c.env).catch((e: unknown) => ({ error: `unreadable: ${String(e).slice(0, 120)}` })),
-  }),
-);
+    auditStore,
+  }, red ? 503 : 200);
+});
 
 // ─── A2A by personal subdomain (spec 231) ─────────────────────────────
 // `<handle>.impact-agent.io` is one agent's unified endpoint. demo-sso (Pages)
@@ -11814,6 +11817,26 @@ const TOPUP_ENTRY_POINT_ABI = [
 const TOPUP_PAYMASTER_ABI = [
   { type: 'function', name: 'deposit', stateMutability: 'payable', inputs: [], outputs: [] },
 ] as const;
+
+// aims-w2 H10, review F1 — OPERATOR REPAIR of the runtime's audit chain after its newest rows were removed (a D1 Time
+// Travel restore of OPS, an operator's delete). Same credential as the top-up (AP_OPERATOR_TOKEN; unset ⇒ no route).
+// The re-anchor is itself the first event of the continued chain (old head, new head, who, why). Runbook: the H10 report.
+app.post('/admin/audit-chain/reanchor', async (c) => {
+  const operatorToken = (c.env as unknown as { AP_OPERATOR_TOKEN?: string }).AP_OPERATOR_TOKEN;
+  if (!operatorToken) return c.json({ ok: false, error: 'not_enabled' }, 404);
+  const presented = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!presented || !timingSafeEqual(presented, operatorToken)) return c.json({ ok: false, error: 'operator credential required' }, 401);
+  if (!c.env.OPS || !c.env.AUDIT_CHAIN) return c.json({ ok: false, error: 'no audit store bound' }, 503);
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown; operator?: unknown };
+  if (typeof body.reason !== 'string' || body.reason.trim().length < 8) return c.json({ ok: false, error: 'a reason (at least 8 characters) is required' }, 400);
+  const operator = typeof body.operator === 'string' && body.operator.trim() ? body.operator.trim() : 'operator';
+  try {
+    const { status, out } = await callAuditChain(c.env, { op: 'reanchor', reason: body.reason, operator: `operator:${operator}` });
+    return c.json(out, status === 200 ? 200 : 502);
+  } catch (e) {
+    return c.json({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) }, 502);
+  }
+});
 
 app.post('/admin/topup-paymaster', async (c) => {
   // AN OPERATOR'S ROUTE (audit H-16): it moves the top-up account's ETH, so it answers only a caller holding the

@@ -5,11 +5,15 @@
 //     before approvals and again after them — an `allow` that could not be recorded becomes a deny (`audit-unrecorded`);
 //   - every APPROVAL VERDICT the approval verifier gives (`harness.approval.accept` / `.reject`) — an approval whose
 //     acceptance could not be recorded does not count, so the step is not discharged;
-//   - every ACT, immediately before its effect (`harness.act.begin`): self-acting, mandated, routed, a hand-off, a
-//     compensation — any step whose tool exercises a capability, unless it is a dry run. Not stored ⇒ nothing is invoked;
+//   - every HARNESS act (a step `runUnderMandate` invokes), immediately before its effect (`harness.act.begin`): self-
+//     acting, mandated, routed, a hand-off, a compensation — any step whose tool exercises a capability, unless it is a
+//     dry run or a replay. Not stored ⇒ nothing is invoked. The A2A task-rail skills that post through their own
+//     invokers (inbox reply, topic message, consult answer, archetype deliverable, endeavor work/answer) are OUTSIDE
+//     this store (best effort, as before) — a follow-up, not covered by this claim;
 //   - every act's RECEIPT (`harness.step.<status>`). If the receipt of an act that RAN cannot be stored, the effect has
 //     already left: the run does not become "denied" and is not retried — it ends `effect-uncertain` on its record
-//     (`auditUnrecorded`), the reply says so in words, the console says so loudly, and no further act of the run runs.
+//     (`auditUnrecorded`), the reply says so in words, the console says so loudly, and no further act of THIS
+//     INVOCATION runs (a parked run that resumes later starts a fresh gate — review F6).
 //   - grants issued under delegation (access/vault grants) are ACTS of this runtime and are covered by the rule above.
 //     Vault READS under a delegation are recorded where they are enforced — the vault's own required sink (H-6, vault
 //     half): the runtime's read is denied when the vault cannot record it, so they are not written twice.
@@ -27,6 +31,8 @@ import { NotPerformed, type ApprovalVerifier, type MandateDecision, type Mandate
 export const AUDIT_UNRECORDED_WORDS = 'audit-unrecorded: this act was refused because its record could not be written to the audit store — nothing was done. Try again shortly.';
 /** …and when the store is not bound at all on this deployment. */
 export const AUDIT_UNBOUND_WORDS = 'audit-unrecorded: this deployment has no audit store bound, so it refuses every act — nothing was done.';
+/** …and when the chain lost its newest rows (review F1): retrying does not help; an operator must re-anchor it. */
+export const AUDIT_ANCHOR_WORDS = 'audit-unrecorded: this deployment\'s audit record needs repair by its operator, so it is refusing every act until then — nothing was done. Trying again will not help until it is repaired.';
 /** What a reply adds when an act ran and its receipt could not be recorded. */
 export const AUDIT_OUTCOME_UNRECORDED_WORDS = 'it took effect, but its record could not be written to the audit store — it will not be repeated; the operator has been alerted';
 
@@ -80,15 +86,20 @@ const isAct = (tool: ToolSpec | undefined): boolean => !!tool?.capability;
 export function harnessAuditGate(o: HarnessAuditGateOptions): HarnessAuditGate {
   const log = o.log ?? ((l: string) => console.error(l));
   let refusedWhy: string | null = null;
+  let anchorBroken = false;
   const outcomeUnrecorded: AuditUnrecordedV1['steps'] = [];
-  const refusedWords = (): string => (o.sink ? AUDIT_UNRECORDED_WORDS : AUDIT_UNBOUND_WORDS);
+  const refusedWords = (): string => (!o.sink ? AUDIT_UNBOUND_WORDS : anchorBroken ? AUDIT_ANCHOR_WORDS : AUDIT_UNRECORDED_WORDS);
   const via = o.via ?? null;
 
   /** Write one REQUIRED event. Resolves true only when it was stored. */
   async function required(e: Omit<AuditEvent, 'id' | 'timestamp'>): Promise<{ ok: true } | { ok: false; error: string }> {
     if (!o.sink) return { ok: false, error: 'no audit store bound (OPS + AUDIT_CHAIN)' };
     try { await o.sink.write(buildEvent(e as Parameters<typeof buildEvent>[0])); return { ok: true }; }
-    catch (err) { return { ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) }; }
+    catch (err) {
+      const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      if (/chain-anchor/.test(error)) anchorBroken = true;
+      return { ok: false, error };
+    }
   }
   const loud = (event: string, fields: Record<string, unknown>) => log(JSON.stringify({ level: 'error', event: `harness.audit.${event}`, runRef: o.runRef ?? null, ...fields }));
   const refuse = (why: string, fields: Record<string, unknown>) => { refusedWhy ??= why; loud('act-refused', { why, ...fields }); };

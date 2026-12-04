@@ -124,14 +124,25 @@ export function normalizeForChain(e: AuditEvent, unit: string): AuditEvent {
 
 // ── the head anchor ─────────────────────────────────────────────────────────────────────────────────────────────────
 export interface ChainHead { seq: number; entryHash: string; timestamp: string }
-export interface HeadStore { get(): Promise<ChainHead | null | undefined>; put(head: ChainHead): Promise<void> }
+/** The anchor-error flag (review F1): set when the table disagrees with the anchored head, cleared only by `reanchor`.
+ *  `/health` reads it; while it is set every act is refused, with words that say an operator must repair it. */
+export interface AnchorErrorV1 { at: string; error: string }
+export interface HeadStore {
+  get(): Promise<ChainHead | null | undefined>;
+  put(head: ChainHead): Promise<void>;
+  getAnchorError(): Promise<AnchorErrorV1 | null | undefined>;
+  putAnchorError(flag: AnchorErrorV1 | null): Promise<void>;
+}
+/** A D1 failure worth ONE more try of the same insert (review F2): overloaded, busy, reset, a network blip. */
+export const TRANSIENT_STORE_ERROR = /overloaded|busy|locked|reset|timed? ?out|network|temporarily|try again|internal error/i;
 const GENESIS_HEAD: ChainHead = { seq: -1, entryHash: GENESIS_HASH, timestamp: '' };
 
 /** The chain cannot continue: its stored rows disagree with the head the object anchored. Acts stay denied until an
  *  operator looks — continuing would write rows that verify while hiding what was removed. */
 export class ChainAnchorError extends Error {
-  constructor(message: string) { super(message); this.name = 'ChainAnchorError'; }
+  constructor(message: string) { super(message.startsWith('chain-anchor:') ? message : `chain-anchor: ${message}`); this.name = 'ChainAnchorError'; }
 }
+export interface ReanchorResult { previous: ChainHead | null; head: ChainHead; event: AppendResult }
 
 export interface AppendResult { stored: true; seq: number; entryHash: string; timestamp: string }
 
@@ -159,6 +170,44 @@ export class AuditChainWriter {
     return run;
   }
 
+  /** For `/health`: the head, or the anchor error that stops every act. Never throws. */
+  async state(): Promise<{ head: ChainHead | null; anchorError: AnchorErrorV1 | null }> {
+    try { return { head: await this.currentHead(), anchorError: null }; }
+    catch (e) {
+      const flag = (await this.store.getAnchorError().catch(() => null)) ?? null;
+      return { head: null, anchorError: flag ?? { at: new Date(this.clock()).toISOString(), error: (e instanceof Error ? e.message : String(e)).slice(0, 300) } };
+    }
+  }
+
+  /**
+   * OPERATOR REPAIR (review F1). After the table lost its newest rows (a D1 Time Travel restore, an operator's delete),
+   * the chain cannot continue from the anchor. The operator — never a request of a person — moves the anchor to the
+   * table's newest row (the genesis if it is empty), clears the flag, and the FIRST event of the continued chain says
+   * so: `harness.audit.reanchor`, with the old head, the new one, who and why. The gap stays visible to any verifier:
+   * the rows between the two heads are gone, and the chain records that they were.
+   */
+  reanchor(input: { reason: string; operator: string }): Promise<ReanchorResult> {
+    const run = this.tail.then(async () => {
+      if (!input.reason.trim()) throw new Error('a re-anchor needs a reason');
+      await this.ensure();
+      const previous = (await this.store.get()) ?? null;
+      const row = await this.db.prepare('SELECT chain_seq AS seq, chain_entry_hash AS entryHash, timestamp FROM audit_events WHERE chain_unit = ? ORDER BY chain_seq DESC LIMIT 1').bind(this.unit).first<{ seq: number; entryHash: string; timestamp: string }>();
+      const head: ChainHead = row ? { seq: Number(row.seq), entryHash: String(row.entryHash), timestamp: String(row.timestamp) } : GENESIS_HEAD;
+      await this.store.put(head);
+      await this.store.putAnchorError(null);
+      this.head = head;
+      const event = await this.appendNow({
+        id: crypto.randomUUID(), timestamp: '', action: 'harness.audit.reanchor', outcome: 'success',
+        actor: { type: 'service', id: input.operator.slice(0, 120) }, reason: input.reason.slice(0, 500),
+        context: { previousSeq: previous?.seq ?? null, previousEntryHash: previous?.entryHash ?? null, resumedFromSeq: head.seq, resumedFromEntryHash: head.entryHash },
+      });
+      console.error(JSON.stringify({ level: 'error', event: 'runtime.audit-chain.reanchored', unit: this.unit, previousSeq: previous?.seq ?? null, resumedFromSeq: head.seq, operator: input.operator, reason: input.reason.slice(0, 200) }));
+      return { previous, head, event };
+    });
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+
   private async ensure(): Promise<void> {
     if (this.ensured) return;
     await ensureAuditTable(this.db);
@@ -169,16 +218,24 @@ export class AuditChainWriter {
     const row = await this.db.prepare('SELECT chain_seq AS seq, chain_entry_hash AS entryHash, timestamp FROM audit_events WHERE chain_unit = ? ORDER BY chain_seq DESC LIMIT 1').bind(this.unit).first<{ seq: number; entryHash: string; timestamp: string }>();
     const stored = (await this.store.get()) ?? null;
     const inTable: ChainHead | null = row ? { seq: Number(row.seq), entryHash: String(row.entryHash), timestamp: String(row.timestamp) } : null;
-    if (!stored) return inTable ?? GENESIS_HEAD;
-    if (!inTable) throw new ChainAnchorError(`chain ${this.unit}: the table holds none of its rows, but its anchored head is seq ${stored.seq} — rows were removed; refusing to continue the chain`);
-    if (inTable.seq < stored.seq) throw new ChainAnchorError(`chain ${this.unit}: the table's newest row is seq ${inTable.seq}, the anchored head is seq ${stored.seq} — the newest rows were removed; refusing to continue the chain`);
-    if (inTable.seq === stored.seq && inTable.entryHash !== stored.entryHash) throw new ChainAnchorError(`chain ${this.unit}: the row at the anchored head (seq ${stored.seq}) has another hash — it was rewritten; refusing to continue the chain`);
+    let refusal: string | null = null;
+    if (!stored || stored.seq < 0) return inTable ?? GENESIS_HEAD;
+    if (!inTable) refusal = `chain ${this.unit}: the table holds none of its rows, but its anchored head is seq ${stored.seq} — rows were removed; refusing to continue the chain`;
+    else if (inTable.seq < stored.seq) refusal = `chain ${this.unit}: the table's newest row is seq ${inTable.seq}, the anchored head is seq ${stored.seq} — the newest rows were removed; refusing to continue the chain`;
+    else if (inTable.seq === stored.seq && inTable.entryHash !== stored.entryHash) refusal = `chain ${this.unit}: the row at the anchored head (seq ${stored.seq}) has another hash — it was rewritten; refusing to continue the chain`;
+    if (refusal) {
+      const err = new ChainAnchorError(refusal);
+      // Persisted, so `/health` is red and stays red until an operator re-anchors (never silently healed).
+      await this.store.putAnchorError({ at: new Date(this.clock()).toISOString(), error: err.message.slice(0, 300) }).catch(() => undefined);
+      throw err;
+    }
     // A row past the anchor is one this writer stored and could not anchor (it stopped between the two): adopt it.
-    return inTable;
+    return inTable!;
   }
 
   private async appendNow(event: AuditEvent): Promise<AppendResult> {
     await this.ensure();
+    let transientRetries = 0;
     for (let attempt = 1; ; attempt++) {
       const head = (this.head ??= await this.load());
       const nowIso = new Date(this.clock()).toISOString();
@@ -213,6 +270,8 @@ export class AuditChainWriter {
         if (landed) return { stored: true, seq: Number(landed.seq), entryHash: String(landed.entryHash), timestamp: String(landed.timestamp) };
         // A seq taken by another writer (UNIQUE): the same append again, from the head the table now has. Bounded.
         if (/UNIQUE|constraint/i.test(String(e)) && attempt < 3) continue;
+        // Review F2 — a transient store failure (D1 overloaded, busy, reset): the SAME insert once more. Bounded; no other path.
+        if (!(e instanceof ChainAnchorError) && TRANSIENT_STORE_ERROR.test(String(e)) && transientRetries < 1) { transientRetries++; continue; }
         throw e;
       }
     }
@@ -236,6 +295,8 @@ export class AuditChainDO {
     return (this.writer ??= new AuditChainWriter(this.env.OPS as unknown as RetentionDb, {
       get: () => this.state.storage.get<ChainHead>('head'),
       put: (h) => this.state.storage.put('head', h),
+      getAnchorError: () => this.state.storage.get<AnchorErrorV1>('anchorError'),
+      putAnchorError: async (f) => { if (f) await this.state.storage.put('anchorError', f); else await this.state.storage.delete('anchorError'); },
     }, chainUnitFor(this.env.ESTATE_ID)));
   }
 
@@ -243,18 +304,22 @@ export class AuditChainDO {
     if (!isInternalCall(request, this.env)) return Response.json({ ok: false, error: 'internal only' }, { status: 403 });
     const w = this.writerFor();
     if (!w) return Response.json({ ok: false, error: 'this runtime has no audit database bound (OPS)' }, { status: 503 });
-    const body = (await request.json().catch(() => null)) as { op?: string; event?: AuditEvent } | null;
+    const body = (await request.json().catch(() => null)) as { op?: string; event?: AuditEvent; reason?: string; operator?: string } | null;
     try {
       if (body?.op === 'append' && body.event && typeof body.event.id === 'string') {
         const r = await w.append(body.event);
         return Response.json({ ok: true, ...r });
       }
       if (body?.op === 'head') return Response.json({ ok: true, unit: w.unit, head: await w.currentHead() });
-      return Response.json({ ok: false, error: 'op must be append (with an event) or head' }, { status: 400 });
+      if (body?.op === 'state') return Response.json({ ok: true, unit: w.unit, ...(await w.state()) });
+      // Operator repair (review F1). Reached only through the Worker's operator route (AP_OPERATOR_TOKEN) — the marker
+      // above already refuses anything from outside the Worker.
+      if (body?.op === 'reanchor' && typeof body.reason === 'string' && typeof body.operator === 'string') return Response.json({ ok: true, unit: w.unit, ...(await w.reanchor({ reason: body.reason, operator: body.operator })) });
+      return Response.json({ ok: false, error: 'op must be append (with an event), head, state or reanchor (with a reason and an operator)' }, { status: 400 });
     } catch (e) {
       const error = (e instanceof Error ? e.message : String(e)).slice(0, 300);
       console.error(JSON.stringify({ level: 'error', event: 'runtime.audit-chain.append-failed', unit: w.unit, anchor: e instanceof ChainAnchorError, error }));
-      return Response.json({ ok: false, error }, { status: 500 });
+      return Response.json({ ok: false, error, ...(e instanceof ChainAnchorError ? { code: 'chain-anchor' } : {}) }, { status: 500 });
     }
   }
 }
@@ -268,21 +333,41 @@ export interface ChainedSinkEnv extends InternalMarkerEnv {
 /** The required, chained sink of this Worker, or `null` when its store is not bound (no `OPS` or no `AUDIT_CHAIN`) — the
  *  harness then DENIES every act and says why (`harness-audit.ts`); it never falls back to a best-effort sink. The PII
  *  guardrail redacts before the event leaves for the object, so the redacted form is the one hashed and stored. */
+/** Public digests a receipt links its evidence by (review F7): kept as they are, never redacted as if they were keys. */
+export const AUDIT_PUBLIC_HEX32_KEYS = ['outputDigest', 'operationId'];
+/** `idempotencyKey` is the loop's own digest of the step (public), but its NAME ends in `Key`, which the guardrail's
+ *  secret-by-name rule refuses even when allow-listed for 32-byte hex — so it is skipped by key, the narrowest option. */
+export const AUDIT_PUBLIC_KEYS = ['idempotencyKey'];
+const guard = (inner: RequiredAuditSink): RequiredAuditSink => createPiiGuardrailSink(inner, { mode: 'redact', allowHex32Keys: AUDIT_PUBLIC_HEX32_KEYS, allowKeys: AUDIT_PUBLIC_KEYS });
+
+/** One call to the chain object. A thrown error the platform marks `retryable` (the object was reset by a deploy, or
+ *  overloaded) is tried ONCE more — the same call, never another path (review F2). An append is idempotent by event id. */
+export async function callAuditChain(env: ChainedSinkEnv, body: Record<string, unknown>): Promise<{ status: number; out: Record<string, unknown> }> {
+  const ns = env.AUDIT_CHAIN!;
+  const headers = internalHeaders(env); // throws when the marker is unprovisioned: refused, loudly
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await ns.get(ns.idFromName(AUDIT_CHAIN_OBJECT)).fetch('https://audit-chain/op', { method: 'POST', headers, body: JSON.stringify(body) });
+      return { status: res.status, out: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+    } catch (e) {
+      if (attempt < 2 && (e as { retryable?: unknown })?.retryable === true) continue;
+      throw e;
+    }
+  }
+}
+
 export function chainedAuditSinkFor(env: ChainedSinkEnv): RequiredAuditSink | null {
   if (!env.OPS || !env.AUDIT_CHAIN) return null;
-  const ns = env.AUDIT_CHAIN;
-  return createPiiGuardrailSink(createRequiredAuditSink(async (event: AuditEvent) => {
-    const stub = ns.get(ns.idFromName(AUDIT_CHAIN_OBJECT));
-    const res = await stub.fetch('https://audit-chain/append', { method: 'POST', headers: internalHeaders(env), body: JSON.stringify({ op: 'append', event }) });
-    const out = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-    if (!res.ok || out.ok !== true) throw new Error(`audit event ${event.id} was not stored: ${out.error ?? `status ${res.status}`}`);
+  return guard(createRequiredAuditSink(async (event: AuditEvent) => {
+    const { status, out } = await callAuditChain(env, { op: 'append', event });
+    if (status !== 200 || out.ok !== true) throw new Error(`audit event ${event.id} was not stored: ${out.code === 'chain-anchor' && !String(out.error ?? '').startsWith('chain-anchor') ? 'chain-anchor: ' : ''}${String(out.error ?? `status ${status}`)}`);
     return { stored: true } as const;
-  }), { mode: 'redact' });
+  }));
 }
 
 /** The same sink over a writer in this process (tests, and any host that owns the writer itself). */
 export function chainedAuditSinkOver(writer: AuditChainWriter): RequiredAuditSink {
-  return createPiiGuardrailSink(createRequiredAuditSink(async (event: AuditEvent) => { await writer.append(event); return { stored: true } as const; }), { mode: 'redact' });
+  return guard(createRequiredAuditSink(async (event: AuditEvent) => { await writer.append(event); return { stored: true } as const; }));
 }
 
 // ── retention of this table ─────────────────────────────────────────────────────────────────────────────────────────
@@ -357,12 +442,41 @@ export async function runRuntimeAuditRetention(env: RuntimeRetentionEnv & Chaine
 }
 
 /** For `/health`: no D1 read; the archive's last-run summary (size, outcome) at most once per 5 minutes per isolate. */
+/** The chain object's state for `/health`, at most once a minute per isolate (the route is unauthenticated). */
+const STATE_CACHE_MS = 60_000;
+let stateCache: { at: number; value: Record<string, unknown> } | null = null;
+export const resetAuditStateCache = (): void => { stateCache = null; };
+
+async function chainState(env: ChainedSinkEnv, nowMs: number): Promise<Record<string, unknown>> {
+  if (stateCache && nowMs - stateCache.at < STATE_CACHE_MS) return stateCache.value;
+  let value: Record<string, unknown>;
+  try {
+    const { status, out } = await callAuditChain(env, { op: 'state' });
+    value = status === 200 && out.ok === true ? { reachable: true, head: out.head ?? null, anchorError: out.anchorError ?? null } : { reachable: false, error: String(out.error ?? `status ${status}`) };
+  } catch (e) {
+    value = { reachable: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) };
+  }
+  stateCache = { at: nowMs, value };
+  return value;
+}
+
+/** For `/health`: no D1 read from the Worker; the chain object's state once a minute; the archive's last-run summary at
+ *  most once per 5 minutes. `red` (review F3) is set when acts would be refused: no store bound, the object refusing
+ *  (e.g. `A2A_INTERNAL_MARKER` missing), or the anchor error (review F1) — the route then answers not-ok. */
 export async function runtimeAuditHealth(env: RuntimeRetentionEnv & ChainedSinkEnv, nowMs: number = Date.now()): Promise<Record<string, unknown>> {
   const retention = await retentionHealthFor({ format: RUNTIME_ARCHIVE_FORMAT }, { ...(env.AUDIT_ARCHIVE ? { bucket: env.AUDIT_ARCHIVE as unknown as RetentionBucket } : {}) }, nowMs);
   const size = retention.size as { level?: string } | null;
+  const bound = !!(env.OPS && env.AUDIT_CHAIN);
+  const chain = bound ? await chainState(env, nowMs) : null;
+  const red = !bound ? 'no audit store bound (OPS + AUDIT_CHAIN): every act is refused'
+    : chain && chain.reachable !== true ? `the audit chain object refuses: ${String(chain.error)} — every act is refused`
+    : chain?.anchorError ? 'the audit chain lost its newest rows: every act is refused until an operator re-anchors it (POST /admin/audit-chain/reanchor)'
+    : null;
   return {
+    red,
     alarm: size?.level === 'error' ? 'over 90% of the D1 cap' : size?.level === 'warn' ? 'over 70% of the D1 cap' : size?.level === 'unreadable' ? 'size unreadable' : null,
-    store: { bound: !!(env.OPS && env.AUDIT_CHAIN), database: 'OPS', unit: chainUnitFor(env.ESTATE_ID), chained: true, required: 'acts, mandate decisions, approval verdicts' },
+    store: { bound, database: 'OPS', unit: chainUnitFor(env.ESTATE_ID), chained: true, required: 'harness acts, mandate decisions, approval verdicts' },
+    chain,
     ...retention,
   };
 }
