@@ -57,7 +57,7 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
     const args = [script, ...(isTown ? ['--origin', release.origin, '--release', releaseFile] : [])];
     const startedAt = new Date().toISOString();
     const run = spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: 300_000, maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME_URL: home, A2A_URL: runtime, RPC_URL: rpc } });
+      env: { PATH: process.env.PATH, HOME_URL: home, A2A_URL: runtime, HOME_MCP_URL: d.hosts?.homeMcp ?? `https://home-mcp.${d.zone}`, RPC_URL: rpc } });
     const output = Buffer.concat([run.stdout ?? Buffer.alloc(0), run.stderr ?? Buffer.alloc(0)]);
     const marker = isTown ? 'CARD SIGNATURE GATE GREEN' : id === 'verify-intent-trace' ? '✓ spec 414 A1:' : '✓ ' + id;
     const report: GateReportV1 = { gateId: id, runId: revision(isTown ? town : root) + '/' + randomUUID(), subject: target,

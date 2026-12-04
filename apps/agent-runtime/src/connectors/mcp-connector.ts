@@ -189,7 +189,8 @@ export async function dropMcpToken(env: McpEnv, holder: Address, connectorId: st
 }
 async function tokenFor(env: McpEnv, holder: Address, connectorId: string): Promise<string | null> {
   const loaded = await loadFederatedToken(env, holder, `mcp:${connectorId}`).catch(() => null);
-  return loaded?.tokens.access ?? null;
+  if (!loaded || !Number.isSafeInteger(loaded.exp) || loaded.exp <= Math.floor(Date.now() / 1000)) return null;
+  return loaded.tokens.access;
 }
 
 export const isMcpConnectorRecord = (v: unknown): v is McpConnectorRecordV1 => !!v && typeof v === 'object' && (v as { type?: unknown }).type === 'ap.mcp-connector.v1' && Array.isArray((v as { tools?: unknown }).tools);
@@ -275,7 +276,7 @@ export function mcpConnectorInvoker(deps: McpToolDeps, presented: { wire?: { del
     // A mandate is evidence only for an act; a read under someone's presented mandate is still the asker's read.
     if (effectiveKind === 'read' && actFirst) await assertReadableBy(holder, standing, 'connector');
     const token = rec.hasToken ? await tokenFor(deps.env, holder, rec.id) : null;
-    if (rec.hasToken && !token) return { refused: `the ${rec.name} connector's credential is not on this deployment — attach it again here`, holder, connector: rec.name };
+    if (rec.hasToken && !token) return { refused: `the ${rec.name} connector needs a current credential. Attach it again here`, holder, connector: rec.name };
     const { holder: _h, ...toolArgs } = args;
     const client = mcpClient(rec.url, token, deps.fetch);
     // An ACT carries a stable Idempotency-Key — the step's logical operation identity (the idempotency key, else

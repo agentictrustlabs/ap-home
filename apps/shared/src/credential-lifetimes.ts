@@ -71,7 +71,7 @@ export const CREDENTIAL_LIFETIMES: readonly CredentialLifetimeClassV1[] = [
   { id: 'home-mcp-access', mintedAt: 'home-mcp (mcp-oauth AS_DEFAULTS.accessTtlSeconds)', usedBy: 'MCP clients (Claude.ai)', maxSeconds: H, profileMaxSeconds: H, renewal: 'refresh token' },
   { id: 'home-mcp-refresh', mintedAt: 'home-mcp (mcp-oauth AS_DEFAULTS.refreshTtlSeconds)', usedBy: 'MCP clients', maxSeconds: 30 * D, profileMaxSeconds: 30 * D, renewal: 'rotating refresh' },
   { id: 'home-mcp-connection-key', mintedAt: 'home-mcp operator.ts KEY_ACCESS_TTL_SECONDS', usedBy: 'an operator-registered connection key client', maxSeconds: 30 * D, profileMaxSeconds: H, renewal: 'run /connect/key again', overProfile: 'a pasted key has no refresh path (owner decision)' },
-  { id: 'mcp-connector-bearer', mintedAt: 'agent-runtime connectors/mcp-connector.ts keepMcpToken (a recorded 10 y exp; the KV row has no TTL and tokenFor does not read exp)', usedBy: 'the runtime calling a person\'s attached MCP server', maxSeconds: 10 * 365 * D, profileMaxSeconds: 90 * D, renewal: null, overProfile: 'a static bearer the person pasted; no re-consent UI exists, so a 90 d record would silently break connectors (owner decision)' },
+  { id: 'mcp-connector-bearer', mintedAt: 'agent-runtime connectors/mcp-connector.ts keepMcpToken (10 y expiry checked before each use by tokenFor)', usedBy: 'the runtime calling a person\'s attached MCP server', maxSeconds: 10 * 365 * D, profileMaxSeconds: 90 * D, renewal: null, overProfile: 'a static bearer the person pasted; no re-consent UI exists, so a 90 d record would silently break connectors (owner decision)' },
 ];
 
 export const credentialLifetime = (id: string): CredentialLifetimeClassV1 | undefined => CREDENTIAL_LIFETIMES.find((c) => c.id === id);

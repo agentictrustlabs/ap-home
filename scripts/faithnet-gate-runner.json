@@ -20,7 +20,8 @@
         "verify-aims-no-credential-leak",
         "verify-aims-audit-store",
         "verify-aims-audit-posture",
-        "verify-intent-trace"
+        "verify-intent-trace",
+        "verify-aims-oauth-discovery"
       ]
     },
     {
