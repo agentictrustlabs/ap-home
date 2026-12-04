@@ -61,6 +61,19 @@ const seedLink = (extra: Record<string, unknown> = {}) => {
 describe('related-orgs — the organization common name', () => {
   beforeEach(() => { store = new Map(); });
 
+  it('opens a known organization without reading or repairing other organization links', async () => {
+    const other = '0x' + 'b'.repeat(40);
+    seedLink();
+    store.set(`related-idx:${PERSON}`, JSON.stringify([ORG, other]));
+    const gets = vi.spyOn(store, 'get');
+    const response = await onRequestGet(ctx(new Request(`https://home.test/connect/related-orgs?org=${ORG}`, {headers:{authorization:'Bearer t'}})));
+    expect(response.status).toBe(200);
+    const {orgs} = await response.json() as {orgs:{orgAgent:string}[]};
+    expect(orgs.map(row=>row.orgAgent)).toEqual([ORG]);
+    expect(gets).not.toHaveBeenCalledWith(`related:${PERSON}:${other}`);
+    expect(gets).not.toHaveBeenCalledWith(`org-workspace:${ORG}`);
+  });
+
   it('keeps a photo-only projection and clears it when the steward removes the image', async () => {
     seedLink();
     const photo = 'data:image/png;base64,iVBORw0KGgo=';

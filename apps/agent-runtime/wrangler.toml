@@ -1763,3 +1763,9 @@ command = "npx tsx scripts/deploy.mts --preflight-only --env coach-assist"
 
 [[env.coach-assist.send_email]]
 name = "SEND_EMAIL"
+
+# Private RPC from the addressed business agent; its vault stores and serializes every booking.
+[[env.faithnet.services]]
+binding = "WANDERWELL_STUDIO"
+service = "ap-family"
+entrypoint = "StudioProviderOperations"

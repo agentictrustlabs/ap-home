@@ -33,6 +33,7 @@ export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Objec
   'signing.wireClear': r('clears the wire the agent signs with'),
   'messaging.wireEnable': r('stores the messaging wire'),
   'messaging.wireDisable': r('clears the messaging wire'),
+  'internal.studio.operations': r('the business agent authorizes bookings, attendance, team access and private register changes'),
   'archetype.grantPut': r('stores an archetype dispatch grant'),
   'archetype.grantRevoke': r('revokes an archetype dispatch grant'),
   'consult.grantPut': r('stores a consultability grant'),
