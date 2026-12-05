@@ -18,6 +18,7 @@ import { createEpochlessLedger, epochlessAccountsAllowed, epochlessAwareCache, e
   type EpochlessLedger } from './epochless-accounts';
 
 export interface AuthorityEnv extends EpochlessEnv {
+  AUTHORITY_RECHECK_EACH_USE?: string;
   CHAIN_ID?: string;
   RPC_URL?: string;
   DELEGATION_MANAGER?: string;
@@ -61,13 +62,14 @@ export function estateAuthority(env: AuthorityEnv, opts: { client?: ViemPublicCl
   if (!opts.client && !env.RPC_URL) return null;
   const deployment = deploymentOf(env);
   const epochlessAllowed = epochlessAccountsAllowed(env);
-  const key = `${deployment}|${providerIdOf(env)}|${env.RPC_URL ?? ''}|epochless:${epochlessAllowed ? 'served' : 'refused'}`;
+  const recheckEachUse = env.AUTHORITY_RECHECK_EACH_USE === 'true';
+  const key = `${recheckEachUse}|${deployment}|${providerIdOf(env)}|${env.RPC_URL ?? ''}|epochless:${epochlessAllowed ? 'served' : 'refused'}`;
   const injected = !!(opts.client || opts.store || opts.now);
   const hit = injected ? undefined : memo.get(key);
   if (hit) return hit;
   // Only a confirmed epoch-less reading may use the development estate allowance.
   const epochless = createEpochlessLedger(opts.now);
-  const base: ViemPublicClientLike = opts.client ?? (createPublicClient({ transport: http(env.RPC_URL) }) as unknown as ViemPublicClientLike);
+  const base: ViemPublicClientLike = opts.client ?? (createPublicClient({ transport: http(env.RPC_URL), ...(recheckEachUse ? { cacheTime: 0 } : {}) }) as unknown as ViemPublicClientLike);
   const reader = createChainAuthorityReader({
     chainId,
     providers: [epochlessAwareProvider(createViemChainProvider({
