@@ -129,6 +129,31 @@ describe('the requirement is read from the canonical grant, not written beside i
   });
 });
 
+describe('M4 grant admission at the runtime Durable Object', () => {
+  it.each([
+    { id: 'interactions-grant', route: 'grant', mint: H.issueInteractionsDelegation },
+    { id: 'inbox-delivery-grant', route: 'grant.delivery.put', mint: H.issueInboxDeliveryDelegation },
+  ])('$id expires and renews at the grant consumer', async ({route, mint}) => {
+    const issued = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(issued);
+    try {
+      const receiver = object(ORG);
+      const token = await session(PERSON);
+      const issue = () => mint(ORG, SVC, MCP_SERVER_ID, async digest => KEY.sign({hash: digest}), 10);
+      const present = (grant: Delegation) => receiver.post(route, {delegation: wireOf(grant), session: token});
+      const original = await issue();
+      clock.mockReturnValue(issued + 10_000);
+      expect((await present(original)).status).toBe(200);
+      clock.mockReturnValue(issued + 11_000);
+      const refused = await present(original);
+      expect(refused.ok).toBe(false);
+      expect(await refused.text()).toMatch(/expired/i);
+      expect((await present(await issue())).status).toBe(200);
+      expect((await present(original)).ok).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+});
+
 describe('a grant the Home builds is stored (audit P3-6, real builders)', () => {
   it("the Home's enable ceremony (`issueInteractionsDelegation`), signed by the organization's custodian, is stored on the steward's session", async () => {
     const o = object(ORG);
