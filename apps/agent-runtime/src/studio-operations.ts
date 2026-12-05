@@ -55,6 +55,16 @@ export interface StudioBinding {
   }): Promise<StudioDecision>;
   execute(input: StudioOperation & { profileText: string; record: unknown }): Promise<StudioDecision>;
 }
+/** Both current checks are required before the addressed agent reads any custodian data. */
+export async function verifiedStudioOwner(
+  agent:string, ask:SubjectAskV1, kind:()=>Promise<string|null>|undefined,
+  verify:(wire:unknown)=>Promise<boolean>|undefined,
+):Promise<boolean> {
+  const presented=ask.asker.presented;
+  if (ask.request.args.business !== agent.toLowerCase() || presented?.length !== 1) return false;
+  const [type,steward]=await Promise.all([kind(),verify(presented[0])?.catch(()=>false)]);
+  return type === 'org' && steward === true;
+}
 export function ownerOperationAnswer(agent: string, ask: SubjectAskV1, row: Record<string, unknown>) {
   return {
     ok: true,

@@ -216,3 +216,22 @@ it("restricts example import to a confirmed custodian of the addressed org befor
   }
   expect(read).not.toHaveBeenCalled();expect(write).not.toHaveBeenCalled();
 });
+
+it('awaits both independent live owner checks, never consults the vault on a denial, and rechecks each request',async()=>{
+  const {verifiedStudioOwner}=await import('../src/studio-operations');
+  const ask={request:{args:{business:org}},asker:{presented:[{delegator:org,delegate:person}]}} as never;
+  const kind=Promise.withResolvers<string|null>(), grant=Promise.withResolvers<boolean>();
+  const readType=vi.fn(()=>kind.promise),check=vi.fn(()=>grant.promise),open=vi.fn();
+  const result=verifiedStudioOwner(org,ask,readType,check).then(ok=>{if(ok)open();return ok});
+  expect(readType).toHaveBeenCalledTimes(1);expect(check).toHaveBeenCalledExactlyOnceWith({delegator:org,delegate:person});
+  grant.resolve(true);await Promise.resolve();expect(open).not.toHaveBeenCalled();
+  kind.resolve('org');expect(await result).toBe(true);expect(open).toHaveBeenCalledTimes(1);
+  for(const type of ['person',null])expect(await verifiedStudioOwner(org,ask,async()=>type,async()=>true)).toBe(false);
+  expect(await verifiedStudioOwner(org,ask,async()=>'org',async()=>{throw Error('revocation lookup failed')})).toBe(false);
+  await expect(verifiedStudioOwner(org,ask,async()=>{throw Error('type unavailable')},async()=>true)).rejects.toThrow('type unavailable');
+  expect(await verifiedStudioOwner(org,ask,async()=>'org',async()=>false)).toBe(false);
+  for(const invalid of [{request:{args:{business:person}},asker:{presented:[{}]}},{request:{args:{business:org}},asker:{presented:[]}}]) {
+    expect(await verifiedStudioOwner(org,invalid as never,readType,check)).toBe(false);
+  }
+  expect(readType).toHaveBeenCalledTimes(1);expect(check).toHaveBeenCalledTimes(1);
+});
