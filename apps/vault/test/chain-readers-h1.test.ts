@@ -13,7 +13,7 @@ const SIGNER = '0x00000000000000000000000000000000000000a1' as Address;
 const DIGEST = `0x${'ab'.repeat(32)}` as Hex;
 const env = { CHAIN_ID: '34348', DELEGATION_MANAGER: DM, UNIVERSAL_SIGNATURE_VALIDATOR: USV, ESTATE_ID: 'test' };
 
-function chain() {
+function chain(recheckEachUse = false) {
   const state = { epoch: 1n, valid: true, revoked: false, block: 1000n, sigReads: 0, now: Date.now() };
   const client = {
     async getBlock() { return { number: state.block, hash: `0x${state.block.toString(16).padStart(64, 'b')}` as Hex }; },
@@ -27,7 +27,7 @@ function chain() {
       throw new Error(functionName);
     },
   };
-  return { state, readers: vaultChainReaders(estateAuthority(env, { client, now: () => state.now })!) };
+  return { state, readers: vaultChainReaders(estateAuthority(env, { client, now: () => state.now })!, recheckEachUse) };
 }
 
 describe('H1 — the vault reads through the estate observation cache', () => {
@@ -71,4 +71,15 @@ describe('H1 — the vault reads through the estate observation cache', () => {
     state.revoked = true;
     expect((await readers.chainRevocationReader.isDelegationRevoked(DIGEST)).revoked).toBe(true);
   });
+  it('rechecks a warm Faithnet grant against the next block before serving another read', async () => {
+    const { state, readers } = chain(true);
+    const before = await readers.chainRevocationReader.isDelegationRevoked(DIGEST);
+    expect(before.revoked).toBe(false);
+    state.block += 1n;
+    state.revoked = true;
+    const after = await readers.chainRevocationReader.isDelegationRevoked(DIGEST);
+    expect(after.revoked).toBe(true);
+    expect(after.evidence.blockNumber).toBeGreaterThan(before.evidence.blockNumber);
+  });
+
 });
