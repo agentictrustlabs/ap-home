@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateOutputDigest, verifyGateReport, type AimsFactSubjectV1, type GateReportV1 } from '@agenticprimitives/registry-kit/conformance';
 
+import { isRemainingGate, verifyRemainingOutput } from './faithnet-remaining-gates.mts';
+
 export interface RunnerKey {
   id: string;
   jwk: JsonWebKey;
@@ -24,8 +26,10 @@ export async function verifyScopedOutput(jws: string, key: RunnerKey, subject: A
   const report = checked.value.report;
   if (!sameSubject(subject, report.subject) || !key.scopes.some(scope =>
     sameSubject(scope.subject, subject) && scope.gates.includes(report.gateId))) throw new Error('gate outside runner scope');
-  if (gateOutputDigest(readFileSync(join(directory, outputFile(report)))) !== report.outputDigest)
+  const bytes = readFileSync(join(directory, outputFile(report)));
+  if (gateOutputDigest(bytes) !== report.outputDigest)
     throw new Error('gate output digest mismatch');
+  if (isRemainingGate(report.gateId)) verifyRemainingOutput(report, bytes);
   return report;
 }
 

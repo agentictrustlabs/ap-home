@@ -29,6 +29,7 @@ import {
 } from '@agenticprimitives/registry-kit/conformance';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
+import { isRemainingGate, adapterGate } from './lib/faithnet-remaining-gates.mts';
 import { censusGate, releasedAdapterCensus } from './lib/faithnet-adapter-census.mts';
 import { federationSignatureGate, strictProfileReport, readRunnerKey, sameSubject, verifyScopedOutput, outputFile } from './lib/faithnet-gate-reports.mts';
 
@@ -127,7 +128,7 @@ async function readGateReports(root: string, file: string, subject: AimsFactSubj
     const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);
     if (!checked.ok || checked.value.kid !== entry.signer) throw new Error('invalid gate report signature');
     const report = checked.value.report;
-    if ([federationSignatureGate.id, censusGate, 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment', 'verify-faithnet-revocation-and-risk'].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
+    if (isRemainingGate(report.gateId) || [federationSignatureGate.id, censusGate, 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment', 'verify-faithnet-revocation-and-risk'].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
     if (report.subject.estate !== subject.estate || report.subject.chainId !== subject.chainId ||
         report.subject.deployment !== subject.deployment) throw new Error('gate report belongs to another estate or deployment');
     if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
@@ -233,8 +234,9 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
       report.requirements.includes(id as AimsRequirementId) && fresh;
     return fact({
       id: id as AimsRequirementId, mechanism: r.mechanism, gate: r.gate ?? 'none',
-      lastGreen: green ? report.finishedAt : null, described: r.described, implemented: r.implemented,
-      enforcedAtBoundary: r.enforcedAtBoundary, independentlyVerified: false,
+      lastGreen: green ? report.finishedAt : null, described: r.described,
+      implemented: r.implemented || (green && r.gate === adapterGate),
+      enforcedAtBoundary: r.enforcedAtBoundary || (green && r.gate === adapterGate), independentlyVerified: false,
     }, green
       ? { ...fileSource('gate', `${o.gatesReport}#${id}`, 'signed gate report'), at: report.finishedAt }
       : fileSource('gate', `${REQUIREMENTS_FILE}#${id}`, 'no current signed pass for this requirement'));
@@ -297,8 +299,10 @@ export function attestationVerifier(root: string, chain: ChainReader | null) {
         if (!f.subject) return false;
         const mechanism = requirementsFor(root, f.subject)[row.id];
         if (!mechanism || row.gate !== (mechanism.gate ?? 'none') || row.mechanism !== mechanism.mechanism ||
-            row.described !== mechanism.described || row.implemented !== mechanism.implemented ||
-            row.enforcedAtBoundary !== mechanism.enforcedAtBoundary || row.independentlyVerified !== false) return false;
+            row.described !== mechanism.described || row.independentlyVerified !== false) return false;
+        const measuredAdapter = mechanism.gate === adapterGate && row.lastGreen !== null;
+        if (row.implemented !== (mechanism.implemented || measuredAdapter) ||
+            row.enforcedAtBoundary !== (mechanism.enforcedAtBoundary || measuredAdapter)) return false;
         if (row.lastGreen === null) return f.source.ref === `${REQUIREMENTS_FILE}#${row.id}`;
         const [file, id] = f.source.ref.split('#');
         if (!file || id !== row.id || !f.subject) return false;

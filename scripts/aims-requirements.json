@@ -22,7 +22,9 @@
         "M12": "verify-faithnet-native-revocation",
         "M3": "verify-faithnet-workload-enrollment",
         "M10": "verify-faithnet-resource-subject",
-        "M13": "verify-faithnet-revocation-and-risk"
+        "M13": "verify-faithnet-revocation-and-risk",
+        "M4": "verify-faithnet-credential-expiration",
+        "M17": "verify-faithnet-adapter-security"
       },
       "releasedImplementations": {
         "M3": "https://github.com/agentictrustlabs/ap-federation/commit/e88ce9d460db1eb7521dc639bff2c619b9ee985b"

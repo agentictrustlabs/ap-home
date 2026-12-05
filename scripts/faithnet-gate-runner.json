@@ -31,7 +31,9 @@
         "verify-faithnet-native-revocation",
         "verify-faithnet-bound-approval",
         "verify-faithnet-workload-enrollment",
-        "verify-faithnet-revocation-and-risk"
+        "verify-faithnet-revocation-and-risk",
+        "verify-faithnet-credential-expiration",
+        "verify-faithnet-adapter-security"
       ]
     },
     {

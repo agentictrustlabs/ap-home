@@ -129,8 +129,10 @@ test('only a current signed run for this gate, estate and deployment demonstrate
   ]) { await save(other); assert.deepEqual(await demonstrated(), []); }
   await save({ ...report, subject: { ...subject, deployment: 'other' } });
   await assert.rejects(demonstrated(), /another estate or deployment/);
-  await save({ ...report, gateId: 'verify-faithnet-adapter-census' });
-  await assert.rejects(demonstrated(), /scoped runner/);
+  for (const gateId of ['verify-faithnet-adapter-census', 'verify-faithnet-credential-expiration', 'verify-faithnet-adapter-security']) {
+    await save({ ...report, gateId });
+    await assert.rejects(demonstrated(), /scoped runner/);
+  }
   await save(report);
   writeFileSync(join(root, 'agentic.lock.json'), '{}');
   await assert.rejects(demonstrated(), /declared public key/);
@@ -215,5 +217,27 @@ test('live demo gates belong only to the released Faithnet Estate subject', () =
     assert.equal(requirementsFor(ROOT, other).M2.gate, null);
     assert.equal(requirementsFor(ROOT, other).M7.gate, 'verify-home-mcp-authority');
     assert.equal(requirementsFor(ROOT, other).M12.gate, null);
+  }
+});
+
+
+test('Faithnet remaining gates require the whole measured checklist and match the signed row and counts', async () => {
+  const { expiryGate, adapterGate, remainingVerdict, verifyRemainingOutput } = await import('./lib/faithnet-remaining-gates.mts');
+  for (const [gate, requirement, checks] of [
+    [expiryGate, 'M4', ['serving-release','credential-inventory','native-resources','outbound-connector','consumer-coverage','release-still-serving']],
+    [adapterGate, 'M17', ['serving-release','published-and-approved','released-standards','town-a2a','estate-mcp','native-transport-security','protocol-security','release-still-serving']],
+  ] as const) {
+    const observations = checks.map(name => ({name, passed:true, detail:'fixture reading'}));
+    const evidence = () => Buffer.from(JSON.stringify({gate, observations}));
+    const report = () => ({gateId:gate, requirements:[requirement], ...remainingVerdict(gate, observations)}) as GateReportV1;
+    const green = report();
+    assert.equal(green.result, 'green');
+    verifyRemainingOutput(green, evidence());
+    observations[2].passed = false;
+    assert.equal(report().result, 'red');
+    verifyRemainingOutput(report(), evidence());
+    assert.throws(() => verifyRemainingOutput(green, evidence()), /totals/);
+    assert.throws(() => verifyRemainingOutput({...report(), requirements:['M1']}, evidence()), /wrong Faithnet/);
+    assert.throws(() => remainingVerdict(gate, observations.slice(1)), /incomplete/);
   }
 });

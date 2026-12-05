@@ -7,14 +7,17 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { AIMS_FACT_MAX_AGE_MS, gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
 import { gatherAimsInputs, generateEstateStatement, requirementsFor, rpcChainReader } from './aims-statement.mts';
+import { isRemainingGate, remainingVerdict } from './lib/faithnet-remaining-gates.mts';
+import { measureRemaining } from './lib/faithnet-closure-observations.mts';
 import { estateForRuntime, runtimeOf } from './lib/estate-hosts.mts';
 import { federationSignatureGate as federationGate, gateResult, outputFile, withdrawalEvidence, readRunnerKey, sameSubject, strictProfileReport, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [directory, checkout, federationCheckout, previous, option] = process.argv.slice(2);
 const update = option === '--update-boundaries';
-if (option && !update) throw new Error('unknown assessment option');
-if (update && !previous) throw new Error('a boundary update requires an earlier signed bundle');
+const remainingOnly = option === '--remaining';
+if (option && !update && !remainingOnly) throw new Error('unknown assessment option');
+if ((update || remainingOnly) && !previous) throw new Error('a boundary update requires an earlier signed bundle');
 if (!directory || !checkout) throw new Error('expected a new output directory and ap-town checkout');
 const federation = resolve(federationCheckout ?? process.env.AP_FEDERATION_CHECKOUT ?? join(dirname(resolve(checkout)), 'ap-federation'));
 const out = resolve(directory);
@@ -55,7 +58,49 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   const scope = key.scopes.find(s => sameSubject(s.subject, target));
   if (!scope) throw new Error('no gate authority for ' + name);
   const reports = [];
+  const previousEntries: {signer: string; jws: string}[] = remainingOnly
+    ? JSON.parse(readFileSync(join(previous!, name + '.json'), 'utf8')).reports : [];
+  const retained = await Promise.all(previousEntries.map(async entry => {
+    if (entry.signer !== key.id) throw new Error('previous report has an unexpected signer');
+    return { entry, report: await verifyScopedOutput(entry.jws, key, target, previous!) };
+  }));
   for (const id of scope.gates) {
+    if (isRemainingGate(id)) {
+      const startedAt = new Date().toISOString();
+      let transport = { passed: false, detail: 'A release-matched signed federation transport report is required.' };
+      if (id === 'verify-faithnet-adapter-security') {
+        for (const entry of reports) {
+          const prior = await verifyScopedOutput(entry.jws, key, target, out);
+          if (prior.gateId === federationGate.id) transport = { passed: strictProfileReport(prior, out), detail: prior.outputDigest };
+        }
+      }
+      const evidence = measureRemaining(id, root, town, federation, transport);
+      const bytes = Buffer.from(JSON.stringify(evidence, null, 2) + '\n');
+      const report: GateReportV1 = { subject: target, gateId: id, requirements: Object.keys(requirements).filter(r => requirements[r].gate === id) as AimsRequirementId[],
+        runId: revision(root) + '/' + randomUUID(), startedAt, finishedAt: new Date().toISOString(),
+        ...remainingVerdict(id, evidence.observations), outputDigest: gateOutputDigest(bytes) };
+      writeFileSync(join(out, outputFile(report)), bytes, { mode: 0o600 });
+      const jws = await signGateReport(report, signer);
+      await verifyScopedOutput(jws, key, target, out);
+      reports.push({ signer: key.id, jws });
+      if (report.result !== 'green') failed = true;
+      console.log(name, id, report.result, report.checks, outputFile(report));
+      continue;
+    }
+    if (remainingOnly) {
+      const matches = retained.filter(({ report }) => report.gateId === id);
+      if (matches.length !== 1) throw new Error('expected one prior report for ' + id);
+      const { entry, report } = matches[0]!;
+      const age = Date.now() - Date.parse(report.finishedAt);
+      if (!(age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate)) throw new Error('previous observation needs a new measurement: ' + id);
+      // A passed strict transport result has a serving-version check further below.
+      if (id !== federationGate.id || report.result !== 'green') {
+        copyFileSync(join(previous!, outputFile(report)), join(out, outputFile(report)));
+        reports.push(entry);
+        if (report.result !== 'green') failed = true;
+        continue;
+      }
+    }
     if (id === 'verify-faithnet-revocation-and-risk') {
       const now = new Date().toISOString();
       let passed = true;
@@ -133,7 +178,7 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
         const start = Date.parse(report.startedAt), end = Date.parse(report.finishedAt), age = Date.now() - end;
         if (entry.signer !== key.id || !(since <= start && start <= end && age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate) ||
             !strictProfileReport(report, previous)) {
-          if (!update) throw new Error('federation evidence is stale or predates the current deployment');
+          if (!update && !remainingOnly) throw new Error('federation evidence is stale or predates the current deployment');
           omitted = 'Prior full strict-signature observation does not cover the current Worker ' + version.version_id;
         } else {
         copyFileSync(join(previous, outputFile(report)), join(out, outputFile(report)));
