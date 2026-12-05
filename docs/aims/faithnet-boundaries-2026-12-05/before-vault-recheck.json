@@ -1,0 +1,7 @@
+{
+  "vault": "https://edge.faithnet.io/mcp/vault/get",
+  "transaction": "0x0e442a818b6f6eb87ec91f3e1ed0a8b7148069724170e91fd0e68de5cb3bcb84",
+  "before": 200,
+  "firstReadAfterReceipt": 200,
+  "reason": null
+}

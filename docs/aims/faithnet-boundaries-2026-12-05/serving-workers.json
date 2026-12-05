@@ -1,0 +1,42 @@
+[
+  {
+    "worker": "home-mcp-faithnet",
+    "deployedAt": "2026-12-04T23:54:00.732475Z",
+    "versions": [
+      {
+        "version_id": "026bdcc2-ea21-49af-9560-793e820458b1",
+        "percentage": 100
+      }
+    ]
+  },
+  {
+    "worker": "demo-a2a-faithnet",
+    "deployedAt": "2026-12-05T00:09:28.213655Z",
+    "versions": [
+      {
+        "version_id": "91e180ee-1e58-4a85-b4a9-632b79b22809",
+        "percentage": 100
+      }
+    ]
+  },
+  {
+    "worker": "demo-mcp-faithnet",
+    "deployedAt": "2026-12-05T00:08:00.080506Z",
+    "versions": [
+      {
+        "version_id": "30033107-fe54-4096-9978-3fcc23a8ce83",
+        "percentage": 100
+      }
+    ]
+  },
+  {
+    "worker": "ap-federation-door-faithnet",
+    "deployedAt": "2026-12-04T23:46:27.893062Z",
+    "versions": [
+      {
+        "version_id": "139b09f7-e35d-4944-84ff-96fd6885dca2",
+        "percentage": 100
+      }
+    ]
+  }
+]

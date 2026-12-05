@@ -1,0 +1,87 @@
+{
+  "checkedAt": "2026-12-04T23:55:40.128Z",
+  "homeRevision": "db09863a39328bbe71f8ca7f61276711114c4f93",
+  "corpusRevision": "89eb9e19638a43fe23974b2ea571da16dcff7476",
+  "definitions": 6,
+  "sourceVersions": 124,
+  "counts": {
+    "adds-adapter": 60,
+    "unchanged": 64
+  },
+  "reviewPackSha256": "b3025592a1a8a401066e243b48b8240884afe81aeb4e22e219633510d4f0a9d5",
+  "assignmentFixtureHarness": "0.0.0-alpha.35",
+  "expectedPins": [
+    {
+      "name": "agentic-trust/coordinator",
+      "releasedDigest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+      "expectedAdapterOnlyDigest": "0xd250ece68478240aba7630782c49a81182250a0325c550ed1df06e84f93e3212",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 30
+      }
+    },
+    {
+      "name": "agentic-trust/household-steward",
+      "releasedDigest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+      "expectedAdapterOnlyDigest": "0x8875758a57e77e6e82f039efa07ae813f17ec7138ecc7275e6220f258fb66d15",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 10
+      }
+    },
+    {
+      "name": "agentic-trust/org-steward",
+      "releasedDigest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+      "expectedAdapterOnlyDigest": "0xead5247858f8a21d6019497d340108f27bbb9eaaba478648cad4e2db0e3197d9",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 49
+      }
+    },
+    {
+      "name": "agentic-trust/person-steward",
+      "releasedDigest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+      "expectedAdapterOnlyDigest": "0x7200ccec7aa1354241d4933d741d83a225e4a819e57d39c6860918845e106f14",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 91
+      }
+    },
+    {
+      "name": "agentic-trust/treasury-steward",
+      "releasedDigest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+      "expectedAdapterOnlyDigest": "0x8420bce2b8f2e9abae9583a03ea9da61e46d0434f0136394126f7ea61a1ab95e",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 5
+      }
+    },
+    {
+      "name": "wanderwell/wanderwell-household",
+      "releasedDigest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+      "expectedAdapterOnlyDigest": "0x3166e79c04b83dd4219f9b0932b24208fcbef60b9524037cae793d59bfc87e0f",
+      "assignmentChecks": {
+        "previousTransitional": "loaded",
+        "previousStrict": "adapter-missing",
+        "proposedUnderPreviousApproval": "not-approved",
+        "proposedStrictAfterApproval": "loaded",
+        "offeredCapabilities": 19
+      }
+    }
+  ]
+}
