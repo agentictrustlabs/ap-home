@@ -86,5 +86,6 @@ export function judgeLifetime(id: string, seconds: number): { ok: true } | { ok:
   const c = credentialLifetime(id);
   if (!c) return { ok: false, why: `no lifetime class "${id}" in the table` };
   if (c.maxSeconds === 'single-use') return { ok: false, why: `${id} is single-use; a timed bound of ${seconds}s is not` };
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) return { ok: false, why: `${id} has no positive finite lifetime in whole seconds` };
   return seconds <= c.maxSeconds + 120 ? { ok: true } : { ok: false, why: `${id} minted for ${Math.round(seconds / D)} d, over its ${Math.round(c.maxSeconds / D)} d maximum` };
 }
