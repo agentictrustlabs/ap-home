@@ -159,6 +159,44 @@ async function revoke(token: string) {
 }
 const rpc = (method: string, params: object, token: string) => post(resource, { jsonrpc: '2.0', id: 1, method, params },
   { authorization: 'Bearer ' + token, 'mcp-protocol-version': '2025-06-18' });
+async function checkAskedAs(person: typeof dave, askedAs: unknown) {
+  const label = String(askedAs ?? '').toLowerCase();
+  if (label !== person.actor) {
+    assert.equal(label, person.handle + '.me');
+    const named = await fetch(home + '/connect/name-info?name=' + encodeURIComponent(label), { redirect: 'error' });
+    assert.equal(named.status, 200);
+    assert.equal((await named.json()).agent?.toLowerCase(), person.actor);
+  }
+}
+
+async function checkMcpPeer(person: typeof dave, token: string) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const client = new Client({ name: 'faithnet-aims-review', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(resource), {
+    requestInit: { headers: { authorization: 'Bearer ' + token }, redirect: 'error' },
+  });
+  try {
+    await client.connect(transport);
+    const protocol = transport.protocolVersion;
+    assert.ok(protocol && client.getServerCapabilities()?.tools && client.getServerCapabilities()?.resources);
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === 'my_runs'));
+    const uri = 'ap://home-mcp/doctrine';
+    const page = (await client.readResource({ uri })).contents;
+    assert.equal(page.length, 1);
+    const record = page[0];
+    assert.ok(record.uri === uri && typeof record.text === 'string');
+    const subject = /^Connected as: .*\((0x[a-f0-9]{40})\)$/im.exec(record.text);
+    assert.equal(subject?.[1].toLowerCase(), person.actor);
+    const actual = await client.callTool({ name: 'my_runs', arguments: { limit: 1 } });
+    assert.ok(!actual.isError && typeof actual.structuredContent === 'object' &&
+      Array.isArray((actual.structuredContent as { runs?: unknown }).runs));
+    await checkAskedAs(person, (actual.structuredContent as { asked_as?: unknown }).asked_as);
+    return { observedAt: new Date().toISOString(), resource, fixture: person.handle, protocol,
+      server: client.getServerVersion(), scopedTool: 'my_runs', matchedSubject: person.actor };
+  } finally { await client.close(); }
+}
+
 async function subjectRead(person: typeof dave, token: string) {
   const uri = 'ap://home-mcp/doctrine';
   const r = await rpc('resources/read', { uri }, token);
@@ -171,13 +209,7 @@ async function subjectRead(person: typeof dave, token: string) {
   assert.equal(records.status, 200);
   const result = (await records.json()).result;
   assert.ok(result && !result.isError && Array.isArray(result.structuredContent?.runs), 'expected a protected native read through OAuth');
-  const label = String(result.structuredContent.asked_as ?? '').toLowerCase();
-  if (label !== person.actor) {
-    assert.equal(label, person.handle + '.me');
-    const named = await fetch(home + '/connect/name-info?name=' + encodeURIComponent(label), { redirect: 'error' });
-    assert.equal(named.status, 200);
-    assert.equal((await named.json()).agent?.toLowerCase(), person.actor);
-  }
+  await checkAskedAs(person, result.structuredContent.asked_as);
 }
 async function disclosure(person: typeof dave, token: string) {
   assert.notEqual(person.actor, alice.actor);
@@ -227,6 +259,10 @@ try {
   const next = await tokenPair(await renew(first.refresh));
   assert.ok(next.access !== first.access && next.refresh !== first.refresh);
   await subjectRead(dave, next.access);
+  if (process.argv.includes('--check-mcp-peer')) {
+    const observations = [await checkMcpPeer(dave, next.access), await checkMcpPeer(david, second.access)];
+    console.log(JSON.stringify({ peer: '@modelcontextprotocol/sdk', observations }));
+  }
   if (process.argv.includes('--check-connector-consent')) await verifyConnectorConsent(dave, next.access);
   assert.equal((await rpc('resources/list', {}, first.access)).status, 401);
   await assertSpent(first.refresh);
