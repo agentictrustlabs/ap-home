@@ -1,0 +1,1266 @@
+{
+  "type": "faithnet-aims-supplement",
+  "assembledAt": "2026-12-05T01:18:14.228988+00:00",
+  "signedAssessment": "../faithnet-boundaries-2026-12-05/statement.json",
+  "runtimeRevision": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+  "homeRouteTestRevision": "1f99ff2382e0f751957b3b0fef7cdd4f35bcea83",
+  "custodyToolRevision": "d2c9fd47b2c6e75f48b484967f374f564ab4d9b2",
+  "diagnosticRevision": "cba8a3ff0ee3f43b4268740465f48fe3fbc4f801",
+  "workers": [
+    {
+      "service": "agent-runtime",
+      "createdOn": "2026-12-05T01:07:34.579668Z",
+      "percentage": 100,
+      "id": "207424c4-2ab9-4d4a-b00b-56b7fad44bed",
+      "annotations": {
+        "workers/message": "Faithnet AIMS M4, source 12e6d04c9bbe3c680192a6bd892b19161561f575",
+        "workers/tag": "aims-12e6d04c",
+        "workers/triggered_by": "upload"
+      }
+    },
+    {
+      "service": "home-mcp",
+      "createdOn": "2026-12-05T01:08:02.865981Z",
+      "percentage": 100,
+      "id": "62b33c7e-943e-4db0-b309-d352048dc5a3",
+      "annotations": {
+        "workers/message": "Faithnet AIMS M4, source 12e6d04c9bbe3c680192a6bd892b19161561f575",
+        "workers/tag": "aims-12e6d04c",
+        "workers/triggered_by": "version_upload"
+      }
+    }
+  ],
+  "m4": {
+    "inventory": {
+      "checkedAt": "2026-12-05T01:17:24.544Z",
+      "runtimeSource": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+      "classCount": 38,
+      "exceedsRecommendedDuration": 18,
+      "homeSessions": {
+        "subjects": 8,
+        "minimumIssuedSeconds": 43200,
+        "maximumIssuedSeconds": 43200,
+        "acceptedAtResource": 8
+      },
+      "classes": [
+        {
+          "id": "mandate",
+          "maxSeconds": "single-use",
+          "profileMaxSeconds": "single-use",
+          "renewal": null,
+          "usedBy": "the runtime verifier, one plan",
+          "mintedAt": "harness / Home (per ask)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "person-session-leaf",
+          "maxSeconds": 43200,
+          "profileMaxSeconds": 86400,
+          "renewal": "Home load re-issues an expired leaf (activateInteractionsIfNeeded, leafLive=false); relying app re-signs at connect",
+          "usedBy": "InteractionsDO session key, relying-app session key (DEL-001)",
+          "mintedAt": "home lib/delegation.ts issueSessionDelegation / buildApprovedSessionDelegation (PERSON_INTERACTIONS_SESSION_LEAF_TTL_SECONDS)",
+          "exercisedHomeBuilders": [
+            "issueSessionDelegation",
+            "buildApprovedSessionDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "org-session-leaf-ladder",
+          "maxSeconds": 94608000,
+          "profileMaxSeconds": 86400,
+          "renewal": "only the steward re-enabling",
+          "usedBy": "an org / service / workspace InteractionsDO",
+          "mintedAt": "home home/onboarding.ts activateInteractionsIfNeeded (ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS × LADDER_RUNGS)",
+          "overProfile": "365 d per rung × 3 rungs: the steward signs once and does not return; shortening needs a steward-side renewal (owner decision)",
+          "exercisedHomeBuilders": [
+            "buildInteractionsGrantForScript (org session leaf)"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "ask-as-me-wire",
+          "maxSeconds": 2592000,
+          "profileMaxSeconds": 2592000,
+          "renewal": "the person re-connects the client",
+          "usedBy": "Home MCP / publishing gateway key (spec 397)",
+          "mintedAt": "home lib/delegation.ts issueAskAsMeDelegation",
+          "exercisedHomeBuilders": [
+            "issueAskAsMeDelegation"
+          ],
+          "expiryConsumerInThisSupplement": "live-Faithnet-native-resource"
+        },
+        {
+          "id": "standing-wire",
+          "maxSeconds": 2592000,
+          "profileMaxSeconds": 2592000,
+          "renewal": "the person renews",
+          "usedBy": "Home MCP act key",
+          "mintedAt": "@agenticprimitives/delegation buildStandingWire (act-as-me, 397 §11)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "person-site-grant",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "every connect mints one; the browser reuses it only while ≥ 30 d remain (lib/grant-cache.ts)",
+          "usedBy": "a relying app for its session",
+          "mintedAt": "home home/onboarding.ts givePermission → buildApprovedSiteDelegation(…, PERSON_SITE_GRANT_VALIDITY_SECONDS)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "self-vault-grant",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "every connect mints one (reused only while ≥ 30 d remain); the Studio re-mints when /connect/self-grant answers null for an expired one",
+          "usedBy": "a relying app (self_vault_grant) · the person's Agent Card Studio",
+          "mintedAt": "home lib/delegation.ts buildApprovedSelfVaultGrant / issueSelfVaultGrant (SELF_VAULT_GRANT_VALIDITY_SECONDS)",
+          "exercisedHomeBuilders": [
+            "buildApprovedSelfVaultGrant",
+            "issueSelfVaultGrant"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "site-grant-structural",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "stewardship recogniser, relying apps, broker",
+          "mintedAt": "home lib/delegation.ts issueSiteDelegation / buildApprovedSiteDelegation default (org → relying app, org → person stewardship, org → broker; member enroll)",
+          "overProfile": "stewardship and org-connect grants are minted once; no re-issue at expiry exists (owner decision)",
+          "exercisedHomeBuilders": [
+            "issueSiteDelegation",
+            "buildApprovedSiteDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "vault-record-scope-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "vault-subject role ceremonies",
+          "mintedAt": "home lib/delegation.ts issueVaultRecordScopeDelegation",
+          "overProfile": "no renewal path (owner decision)",
+          "exercisedHomeBuilders": [
+            "issueVaultRecordScopeDelegation"
+          ],
+          "expiryConsumerInThisSupplement": "live-Faithnet-native-resource"
+        },
+        {
+          "id": "vault-key-authorization",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the person re-binds (bind-vault-key)",
+          "usedBy": "the vault's key binding (vault-key.ts, ≤ 400 d accepted)",
+          "mintedAt": "home lib/delegation.ts buildVaultKeyAuthorization",
+          "exercisedHomeBuilders": [
+            "buildVaultKeyAuthorization"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "inbox-delivery-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "Home re-issues at the next delivery activation when the Durable Object reports an expired or unreadable wire",
+          "usedBy": "the delivery service agent (write-only inbox)",
+          "mintedAt": "home lib/delegation.ts issueInboxDeliveryDelegation / buildApprovedInboxDeliveryDelegation",
+          "overProfile": "365 d pending a continuity policy for recipients who do not reopen Home",
+          "exercisedHomeBuilders": [
+            "issueInboxDeliveryDelegation",
+            "buildApprovedInboxDeliveryDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "interactions-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "Home re-issues on activation when the Durable Object reports an expired or unreadable grant",
+          "usedBy": "InteractionsDO (plane B)",
+          "mintedAt": "home lib/delegation.ts issueInteractionsDelegation / buildApprovedInteractionsDelegation",
+          "overProfile": "365 d pending a continuity policy for organizations whose steward may not return",
+          "exercisedHomeBuilders": [
+            "issueInteractionsDelegation",
+            "buildApprovedInteractionsDelegation",
+            "buildInteractionsGrantForScript"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "org-resource-access-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "members, workspaces, library readers",
+          "mintedAt": "home lib/delegation.ts issueOrganizationResourceAccessDelegation / issueOrganizationLibraryMemberAccessDelegation / issueWorkspaceMembershipAccessDelegation / issueLibraryAccessDelegation / issueMemberProfileAccessDelegation",
+          "overProfile": "minted once at enroll / share; no re-issue (owner decision)",
+          "exercisedHomeBuilders": [
+            "issueOrganizationResourceAccessDelegation",
+            "issueOrganizationLibraryMemberAccessDelegation",
+            "issueWorkspaceMembershipAccessDelegation",
+            "issueLibraryAccessDelegation",
+            "issueMemberProfileAccessDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "consult-grant",
+          "maxSeconds": 15552000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "org consult routing, service library read",
+          "mintedAt": "home lib/delegation.ts issueConsultabilityDelegation / issueOrgConsultRoutingDelegation / issueServiceLibraryReadWire (CONSULT_GRANT_VALIDITY_SECONDS)",
+          "overProfile": "no renewal path (owner decision)",
+          "exercisedHomeBuilders": [
+            "issueConsultabilityDelegation",
+            "issueOrgConsultRoutingDelegation",
+            "issueServiceLibraryReadWire"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "archetype-dispatch-grant",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the steward re-grants",
+          "usedBy": "archetype relay",
+          "mintedAt": "home lib/delegation.ts issueArchetypeDispatchDelegation",
+          "exercisedHomeBuilders": [
+            "issueArchetypeDispatchDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "service-agent-wire",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the steward re-signs",
+          "usedBy": "service agents' delegate keys",
+          "mintedAt": "home lib/delegation.ts issueServiceAgentWireDelegation / issueServicePeerSessionDelegation / issueAgentSigningWire",
+          "exercisedHomeBuilders": [
+            "issueServiceAgentWireDelegation",
+            "issueServicePeerSessionDelegation",
+            "issueAgentSigningWire"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "operational-intent-grant",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the steward re-grants",
+          "usedBy": "org → agent operational intents",
+          "mintedAt": "home lib/delegation.ts issueOperationalIntentDelegation / buildApprovedOperationalIntentDelegation",
+          "exercisedHomeBuilders": [
+            "issueOperationalIntentDelegation",
+            "buildApprovedOperationalIntentDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "org-read-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "an app workspace agent reading an org's record in place; a governor reading a workspace",
+          "mintedAt": "home lib/delegation.ts buildApprovedOrgReadDelegation / issueOrgReadDelegation (ORG_READ_GRANT_VALIDITY_SECONDS)",
+          "overProfile": "minted once at org-connect / workspace creation; no re-issue exists — spec 450 §8.1's \"silent re-issue (8f4b1e4a)\" is the interactions-grant scope re-issue, not this (owner decision)",
+          "exercisedHomeBuilders": [
+            "buildApprovedOrgReadDelegation",
+            "issueOrgReadDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "workspace-operating-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "the governed workspace agent",
+          "mintedAt": "home lib/delegation.ts buildApprovedWorkspaceOperatingDelegation / issueWorkspaceOperatingDelegation",
+          "overProfile": "minted once at workspace creation; no re-issue (owner decision)",
+          "exercisedHomeBuilders": [
+            "buildApprovedWorkspaceOperatingDelegation",
+            "issueWorkspaceOperatingDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "payment-mandate",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": null,
+          "renewal": "re-connect with a payment config (bounded by per-charge, aggregate and window caps; spec 450 §8.1 names no row — a subscription needs its periods)",
+          "usedBy": "a relying app or payee",
+          "mintedAt": "home lib/delegation.ts issuePaymentDelegation (x402 push / subscription pull)",
+          "exercisedHomeBuilders": [
+            "issuePaymentDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "scoped-host-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "a treasury host",
+          "mintedAt": "home lib/delegation.ts issueScopedDelegation (caller-supplied caveats; connect-treasury: 1 y, ConnectTreasuryModal YEAR)",
+          "overProfile": "the caller supplies the bound (owner decision)",
+          "exercisedHomeBuilders": [
+            "issueScopedDelegation"
+          ],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "content-signer-leaf",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the custodian re-runs the ceremony",
+          "usedBy": "content signing identities' KMS keys",
+          "mintedAt": "home home/onboarding.ts authorizeContentSigningForOwner (one year)",
+          "overProfile": "manual ceremony (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "friendship-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "the friend's agent",
+          "mintedAt": "agent-runtime friend-offers.ts friendGrantFor · friend-invitations.ts FRIENDSHIP_SECONDS",
+          "overProfile": "no renewal is built (\"before it is renewed\" names none) (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "invite-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 2592000,
+          "renewal": null,
+          "usedBy": "the invitee",
+          "mintedAt": "agent-runtime harness-run.ts inviteGrantForRequirement",
+          "overProfile": "profile wants single use + 30 d to accept (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "chartered-stewardship-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "the steward of a chartered agent",
+          "mintedAt": "agent-runtime harness-run.ts (team/org create via the Ask: validAfter + 365 d)",
+          "overProfile": "minted once at charter (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "study-grant",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 7776000,
+          "renewal": null,
+          "usedBy": "a coach",
+          "mintedAt": "home lib/coaches.ts STUDY_GRANT_DAYS",
+          "overProfile": "no renewal path (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "directory-listing",
+          "maxSeconds": 15552000,
+          "profileMaxSeconds": null,
+          "renewal": "re-publish",
+          "usedBy": "directory readers",
+          "mintedAt": "home home/directory.ts (validityDays ?? 180)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "read-grant",
+          "maxSeconds": 2592000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the person re-grants",
+          "usedBy": "an app reading a person's record",
+          "mintedAt": "home lib/read-grant-build.ts READ_GRANT_VALIDITY_SECONDS",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "community-messaging-grant",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "re-approve",
+          "usedBy": "org members messaging",
+          "mintedAt": "home lib/messaging-ceremony.ts COMMUNITY_MESSAGING_VALIDITY_SECONDS",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "runtime-pairing-session-wire",
+          "maxSeconds": 31536000,
+          "profileMaxSeconds": 86400,
+          "renewal": "pair again",
+          "usedBy": "a self-hosted runtime member",
+          "mintedAt": "agent-runtime runtime-pairing.ts (default 30 d, accepted ≤ 365 d)",
+          "overProfile": "the pairing option accepts up to 365 d (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "demo-steward-grant",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "re-run scripts/demo-steward-grant.mts",
+          "usedBy": "the dev-only demo steward (A4)",
+          "mintedAt": "agent-runtime demo-steward grant script (1–90 d, used 30 d)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "home-session",
+          "maxSeconds": 43200,
+          "profileMaxSeconds": 43200,
+          "renewal": "sign in",
+          "usedBy": "the Home",
+          "mintedAt": "home server/connect/demo-accounts.ts HOME_SESSION_TTL · recognition MAX_TTL_SECONDS",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": "local-Home-related-orgs-handler"
+        },
+        {
+          "id": "relying-app-id-token",
+          "maxSeconds": 2592000,
+          "profileMaxSeconds": 86400,
+          "renewal": "sign in",
+          "usedBy": "relying apps (bearer)",
+          "mintedAt": "home server/_lib/session-ttl.ts (default 7 d, ceiling 30 d)",
+          "overProfile": "default 7 d, per-client up to 30 d (the Seed Bible reader) — owner decision",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": "local-Home-related-orgs-handler"
+        },
+        {
+          "id": "runtime-a2a-session",
+          "maxSeconds": 86400,
+          "profileMaxSeconds": 86400,
+          "renewal": "sign in",
+          "usedBy": "the runtime's cookie session",
+          "mintedAt": "@agenticprimitives/connect-auth SESSION_TTL_SECONDS",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": null
+        },
+        {
+          "id": "home-mcp-access",
+          "maxSeconds": 3600,
+          "profileMaxSeconds": 3600,
+          "renewal": "refresh token",
+          "usedBy": "MCP clients (Claude.ai)",
+          "mintedAt": "home-mcp (mcp-oauth AS_DEFAULTS.accessTtlSeconds)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": "local-Home-MCP-worker-and-SQLite"
+        },
+        {
+          "id": "home-mcp-refresh",
+          "maxSeconds": 2592000,
+          "profileMaxSeconds": 2592000,
+          "renewal": "rotating refresh",
+          "usedBy": "MCP clients",
+          "mintedAt": "home-mcp (mcp-oauth AS_DEFAULTS.refreshTtlSeconds)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": "local-Home-MCP-worker-and-SQLite"
+        },
+        {
+          "id": "home-mcp-connection-key",
+          "maxSeconds": 2592000,
+          "profileMaxSeconds": 3600,
+          "renewal": "run /connect/key again",
+          "usedBy": "an operator-registered connection key client",
+          "mintedAt": "home-mcp operator.ts KEY_ACCESS_TTL_SECONDS",
+          "overProfile": "a pasted key has no refresh path (owner decision)",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": "local-Home-MCP-worker-and-SQLite"
+        },
+        {
+          "id": "mcp-connector-bearer",
+          "maxSeconds": 7776000,
+          "profileMaxSeconds": 7776000,
+          "renewal": "the holder reattaches the connector with a current token",
+          "usedBy": "the runtime calling the holder’s attached MCP server",
+          "mintedAt": "runtime bounds the holder-provided token at attach, enforced on each outgoing MCP call",
+          "exercisedHomeBuilders": [],
+          "expiryConsumerInThisSupplement": "local-connector-and-AKCS"
+        }
+      ]
+    },
+    "liveNativeManager": {
+      "chainId": 34348,
+      "manager": "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490",
+      "grantDigest": "0x6aaca9772711e15761259d0a5c3f285ec1d5b80e7e3fe87898bca33eca8e5296",
+      "expiry": 1796432928,
+      "method": "balanceOf",
+      "value": 0,
+      "accepted": {
+        "block": 188058,
+        "hash": "0xe3d8cd246b4f31db980ec949e22f740893d8c78038268bf2e39a7458d88f10ff",
+        "time": 1796432925
+      },
+      "refused": {
+        "block": 188059,
+        "hash": "0xe9c208dc09ea3a571d44792e202dc845f272ce036df0829f6e3e31e51978e1cc",
+        "time": 1796432985
+      },
+      "publicTransactions": 0
+    },
+    "liveNativeResources": [
+      {
+        "resource": "https://a2a.faithnet.io/harness/records",
+        "credentialClass": "ask-as-me-wire",
+        "fixture": "alice",
+        "originalDigest": "0xd00f22b812f99f44d3ab088bc4535ad603fd10731ae4320ea7c7551a9c87caa9",
+        "renewedDigest": "0x695b1055fb3d10c32e40819dcb15ebbe06864dd6c32976876783af71c94e304a",
+        "expiry": 1796433013,
+        "observedBlock": 188060,
+        "originalRead": 200,
+        "expiredRead": 401,
+        "renewedRead": 200,
+        "originalAfterRenewal": 401
+      },
+      {
+        "resource": "https://edge.faithnet.io/mcp/vault/get",
+        "credentialClass": "vault-record-scope-grant",
+        "fixture": "alice",
+        "originalDigest": "0x01e1922f84002d0256e4a21de9550f874967aee7066feb78f5f962dd15aad4ed",
+        "renewedDigest": "0xbb8c9e66509b6c4139139b167467cdad0b48abc3a125c798d75f613c70a7c18b",
+        "expiry": 1796433013,
+        "observedBlock": 188060,
+        "observedBlockHash": "0x2ab3cc65548b2b41f22da35483a43ba26128b1124c675f4dbfd1e68cf6d06341",
+        "originalRead": 200,
+        "expiredRead": 401,
+        "renewedRead": 200,
+        "originalAfterRenewal": 401,
+        "recordWasEmpty": true,
+        "publicTransactions": 0
+      }
+    ],
+    "liveHomeMcpRotation": {
+      "resource": "https://home-mcp.faithnet.io/mcp",
+      "protectedSubjects": 2,
+      "originalAccessSeconds": 3600,
+      "renewedAccessSeconds": 3600,
+      "renewedRead": 200,
+      "previousAccess": 401,
+      "previousRefresh": "invalid_grant",
+      "revokedAccess": 401,
+      "revokedRefresh": "invalid_grant",
+      "otherSubjectRead": 200
+    },
+    "localHomeGrantCheck": {
+      "registeredBuilders": 34,
+      "classes": 17,
+      "additionalClass": "org-session-leaf-ladder",
+      "timestampCaveat": "accepted at validUntil, refused one second later"
+    },
+    "localHomeResource": {
+      "path": "/connect/related-orgs",
+      "classes": {
+        "home-session": 43200,
+        "relying-app-id-token": 3600
+      },
+      "unit": "seconds",
+      "relyingAppMint": "/connect/session-token",
+      "acceptedOneMillisecondBefore": 200,
+      "atExpiry": 401,
+      "afterNewIssue": 200,
+      "previousAfterNewIssue": 401
+    },
+    "localHomeMcpResource": {
+      "accessAndConnectionKey": "/mcp",
+      "refresh": "/oauth/token",
+      "classesAndExpirySeconds": {
+        "home-mcp-access": 3600,
+        "home-mcp-connection-key": 2592000,
+        "home-mcp-refresh": 2592000
+      },
+      "clock": "simulated",
+      "issuerAndConsumer": "Home MCP handlers and SQLite Durable Object store",
+      "acceptedOneMillisecondBefore": true,
+      "refusedAtExpiry": true,
+      "regranted": true
+    },
+    "localOutboundCustody": {
+      "observedAt": "2026-12-05T01:11:56.045Z",
+      "custody": "loopback AKCS",
+      "protection": "DEV_LOCAL",
+      "purpose": "fed-token",
+      "beforeExpiry": "called",
+      "afterExpiry": "refused before network",
+      "afterReattach": "called",
+      "recordsAfterCleanup": 0,
+      "peer": "in-process MCP fixture",
+      "store": "in-memory connector KV",
+      "tenantAuditChainVerified": true,
+      "operatorReadOnlyCheckPassed": true
+    },
+    "liveOutboundCustody": {
+      "environment": "faithnet",
+      "bindingName": "AKCS_MCP_ENVELOPE_TOKEN",
+      "bindingPresent": false,
+      "normalAttach": "data-key-generate denied",
+      "expiryAndReattachObserved": false
+    }
+  },
+  "m17": {
+    "liveTown": {
+      "observedAt": "2026-12-05T01:16:11.873043+00:00",
+      "sdk": "a2a-sdk",
+      "sdkVersion": "1.4.0",
+      "protocol": "1.0",
+      "binding": "JSONRPC",
+      "endpoint": "https://town.faithnet.io/a2a",
+      "cardRelease": "rel-20261111105306",
+      "town": "eip155:34348:0xcfd3119574a5fb2da234b9c16eb2146f9f68d406",
+      "skill": "town.estate",
+      "estate": "faithnet",
+      "declaredMcpServers": 2,
+      "requestMessageId": "ddc6366f-bb25-47fa-8e84-549bc3877550"
+    },
+    "townReleaseRevision": "26a7415ad83b297a4e612f358b289be516ffd4ae",
+    "liveEstateMcp": {
+      "peer": "@modelcontextprotocol/sdk",
+      "observations": [
+        {
+          "observedAt": "2026-12-05T01:10:23.140Z",
+          "resource": "https://home-mcp.faithnet.io/mcp",
+          "fixture": "dave",
+          "protocol": "2025-11-25",
+          "server": {
+            "name": "Home MCP",
+            "version": "0.1.0"
+          },
+          "scopedTool": "my_runs",
+          "matchedSubject": "0xded050982ff3a75cf804641c90915725e5d9053a"
+        },
+        {
+          "observedAt": "2026-12-05T01:10:25.863Z",
+          "resource": "https://home-mcp.faithnet.io/mcp",
+          "fixture": "david",
+          "protocol": "2025-11-25",
+          "server": {
+            "name": "Home MCP",
+            "version": "0.1.0"
+          },
+          "scopedTool": "my_runs",
+          "matchedSubject": "0x83b1161ee8e45b4e5e2a96d329c9d1c54e7eb20a"
+        }
+      ],
+      "sdkVersion": "1.32.2"
+    },
+    "registryPreflight": {
+      "adapter": "success",
+      "conclusion": "failure",
+      "finishedAt": "2026-12-05T01:09:47Z",
+      "preflight": "failure",
+      "typecheck": "success",
+      "url": "https://github.com/agentictrustlabs/skills/actions/runs/47450508911/job/145450761541",
+      "ontologyPreflightFindings": 53
+    },
+    "registryPublication": {
+      "checkedAt": "2026-12-05T01:09:49.492Z",
+      "runtimeSource": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+      "adapterDeclarationsComplete": false,
+      "published": [
+        {
+          "name": "agentic-trust/org-steward",
+          "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/org-steward/definition",
+          "releasedDigest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+          "publishedDigest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+          "missing": [
+            "treasury.fund",
+            "treasury.payment.execute",
+            "messaging.direct.send",
+            "treasury.create",
+            "organization.membership.invite",
+            "organization.team.create",
+            "treasury.primary.declare",
+            "access.grant.revoke",
+            "coordination.contribution.propose",
+            "coordination.contribution.allocate",
+            "service.create",
+            "coordination.milestone.achieve",
+            "coordination.decision.request",
+            "coordination.decision.record",
+            "context.instruction.declare",
+            "coordination.commitment.withdraw",
+            "coordination.commitment.reallocate",
+            "coordination.step.satisfy",
+            "github.pr.open",
+            "github.pr.comment",
+            "github.pr.merge",
+            "build.run",
+            "build.promote",
+            "library.file.save",
+            "library.file.visibility",
+            "library.file.publish",
+            "organization.member.role.set"
+          ],
+          "expectedAdapterOnlyDigest": "0xead5247858f8a21d6019497d340108f27bbb9eaaba478648cad4e2db0e3197d9",
+          "matchesExpected": false,
+          "approvedMatchesExpected": false
+        },
+        {
+          "name": "agentic-trust/person-steward",
+          "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/person-steward/definition",
+          "releasedDigest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+          "publishedDigest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+          "missing": [
+            "treasury.fund",
+            "treasury.payment.execute",
+            "messaging.direct.send",
+            "resolution.invitation.request",
+            "organization.create",
+            "treasury.create",
+            "organization.membership.invite",
+            "organization.team.create",
+            "treasury.primary.declare",
+            "access.grant.revoke",
+            "profile.contact.update",
+            "household.member.record",
+            "household.create",
+            "service.create",
+            "context.instruction.declare",
+            "person.contact.invite",
+            "person.contact.remove",
+            "calendar.event.create",
+            "person.memory.remember",
+            "person.memory.forget",
+            "gmail.draft.create",
+            "person.routine.declare",
+            "person.routine.remove",
+            "gmail.message.send",
+            "person.preferences.set",
+            "calendar.event.delete",
+            "gmail.draft.delete",
+            "person.create",
+            "library.file.save",
+            "library.file.visibility",
+            "library.file.publish",
+            "organization.membership.accept",
+            "person.credential.add",
+            "person.credential.label",
+            "person.channel.link",
+            "person.channel.unlink",
+            "organization.member.role.set",
+            "person.faith.journey.record",
+            "person.faith.prayer.save",
+            "person.faith.care.request",
+            "library.grant.issue",
+            "person.church.home.save"
+          ],
+          "expectedAdapterOnlyDigest": "0x7200ccec7aa1354241d4933d741d83a225e4a819e57d39c6860918845e106f14",
+          "matchesExpected": false,
+          "approvedMatchesExpected": false
+        },
+        {
+          "name": "agentic-trust/coordinator",
+          "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/coordinator/definition",
+          "releasedDigest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+          "publishedDigest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+          "missing": [
+            "messaging.direct.send",
+            "coordination.endeavor.request",
+            "coordination.contribution.propose",
+            "coordination.contribution.allocate",
+            "coordination.endeavor.satisfy",
+            "coordination.milestone.achieve",
+            "coordination.decision.request",
+            "coordination.decision.record",
+            "context.instruction.declare",
+            "coordination.commitment.withdraw",
+            "coordination.commitment.reallocate",
+            "coordination.step.satisfy",
+            "messaging.topic.post",
+            "build.run",
+            "build.promote",
+            "library.file.save",
+            "library.file.visibility",
+            "library.file.publish"
+          ],
+          "expectedAdapterOnlyDigest": "0xd250ece68478240aba7630782c49a81182250a0325c550ed1df06e84f93e3212",
+          "matchesExpected": false,
+          "approvedMatchesExpected": false
+        },
+        {
+          "name": "agentic-trust/treasury-steward",
+          "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/treasury-steward/definition",
+          "releasedDigest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+          "publishedDigest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+          "missing": [
+            "treasury.fund",
+            "treasury.payment.execute",
+            "treasury.primary.declare"
+          ],
+          "expectedAdapterOnlyDigest": "0x8420bce2b8f2e9abae9583a03ea9da61e46d0434f0136394126f7ea61a1ab95e",
+          "matchesExpected": false,
+          "approvedMatchesExpected": false
+        },
+        {
+          "name": "agentic-trust/household-steward",
+          "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/household-steward/definition",
+          "releasedDigest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+          "publishedDigest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+          "missing": [
+            "treasury.fund",
+            "treasury.payment.execute",
+            "messaging.direct.send",
+            "treasury.create",
+            "organization.membership.invite",
+            "treasury.primary.declare",
+            "access.grant.revoke"
+          ],
+          "expectedAdapterOnlyDigest": "0x8875758a57e77e6e82f039efa07ae813f17ec7138ecc7275e6220f258fb66d15",
+          "matchesExpected": false,
+          "approvedMatchesExpected": false
+        },
+        {
+          "name": "wanderwell/wanderwell-household",
+          "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/wanderwell/archetypes/wanderwell-household/definition",
+          "releasedDigest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+          "publishedDigest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+          "missing": [
+            "wanderwell.save.household.plan.record",
+            "wanderwell.keep.household.planning.limits",
+            "treasury.payment.execute",
+            "messaging.direct.send",
+            "treasury.fund",
+            "organization.membership.invite",
+            "treasury.create",
+            "treasury.primary.declare",
+            "access.grant.revoke",
+            "library.file.save"
+          ],
+          "expectedAdapterOnlyDigest": "0x3166e79c04b83dd4219f9b0932b24208fcbef60b9524037cae793d59bfc87e0f",
+          "matchesExpected": false,
+          "approvedMatchesExpected": false
+        }
+      ]
+    },
+    "standards": {
+      "checkedAt": "2026-12-05T01:16:11.930Z",
+      "registryKitVersion": "0.0.0-alpha.31",
+      "coreRevision": "350e825426bba67292bab22473023f3cf5ba5d35",
+      "releasedComplete": 0,
+      "candidateComplete": 13,
+      "releasedMatchesReviewed": 0,
+      "targets": [
+        {
+          "id": "aims",
+          "family": "identity",
+          "released": {
+            "present": true,
+            "sourceUri": "https://www.ietf.org/archive/id/draft-ietf-wimse-aims-01.txt",
+            "sourceDigest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7",
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.ietf.org/archive/id/draft-ietf-wimse-aims-01.txt",
+            "sourceDigest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "wimse-identifier",
+          "family": "identity",
+          "released": {
+            "present": true,
+            "sourceUri": "https://www.ietf.org/archive/id/draft-ietf-wimse-identifier-04.txt",
+            "sourceDigest": "sha256:6dab3bce02dc085f40e0f84fb0575b1acc7f6b4cc87221ec3518eff6a7b1bceb",
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.ietf.org/archive/id/draft-ietf-wimse-identifier-04.txt",
+            "sourceDigest": "sha256:6dab3bce02dc085f40e0f84fb0575b1acc7f6b4cc87221ec3518eff6a7b1bceb",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "wimse-http-sig",
+          "family": "identity",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.ietf.org/archive/id/draft-ietf-wimse-http-signature-09.txt",
+            "sourceDigest": "sha256:80af70b9b6f34b799ab9c2889d189ac22693339fbc96aa0799cf4a185b0eda68",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "wimse-credentials",
+          "family": "identity",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.ietf.org/archive/id/draft-ietf-wimse-workload-creds-03.txt",
+            "sourceDigest": "sha256:a329bbd4a969813914ec9f78b4643d6af24fca831f5272622d0fb864c9bf5538",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "rfc9421",
+          "family": "identity",
+          "released": {
+            "present": true,
+            "sourceUri": "https://www.rfc-editor.org/rfc/rfc9421.txt",
+            "sourceDigest": "sha256:612655786bf4293bfc486e4177571467fbb3de6e6f0eea90cb74c346a34fdf3c",
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.rfc-editor.org/rfc/rfc9421.txt",
+            "sourceDigest": "sha256:612655786bf4293bfc486e4177571467fbb3de6e6f0eea90cb74c346a34fdf3c",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "authzen-1",
+          "family": "authorization",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://openid.net/specs/authorization-api-1_0.html",
+            "sourceDigest": "sha256:f0ee89cc4a688f9f409dc323c8342579d74c45dc776a6b04a622ba9738de82bc",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "authzen-coaz",
+          "family": "authorization",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://openid.github.io/authzen/authzen-coaz-framework-1_0.html",
+            "sourceDigest": "sha256:328a885dffd80a81808f94a166f198fcb2c00d6c2a0cac866b64971cceb9ee72",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "authzen-coaz-mcp",
+          "family": "authorization",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://openid.github.io/authzen/authzen-coaz-mcp-binding-1_0.html",
+            "sourceDigest": "sha256:ca2da20dff27becaf6d66082b7120cfdb25b46b56dc7f879621b1c93e00a8a1c",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "authzen-aarp",
+          "family": "authorization",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://openid.github.io/authzen/authzen-access-request-approval-profile-1_0.html",
+            "sourceDigest": "sha256:7bef3b72320a1d660b69294fc9b160e87e2b7e46e499286f1900ede0768042f9",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "rfc8693",
+          "family": "tokenExchange",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.rfc-editor.org/rfc/rfc8693.txt",
+            "sourceDigest": "sha256:358d658014738bf4dc56c8aae2094ce716ede23b6d5a80488a7dc8e8d72da609",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "rfc9449",
+          "family": "tokenExchange",
+          "released": {
+            "present": true,
+            "sourceUri": "https://www.rfc-editor.org/rfc/rfc9449.txt",
+            "sourceDigest": "sha256:3842c58e1f6043389416023b9bb8d765048266024982fbbd90640e05943f4e13",
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://www.rfc-editor.org/rfc/rfc9449.txt",
+            "sourceDigest": "sha256:3842c58e1f6043389416023b9bb8d765048266024982fbbd90640e05943f4e13",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc9700",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "ssf-1",
+          "family": "signals",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://openid.net/specs/openid-sharedsignals-framework-1_0-final.html",
+            "sourceDigest": "sha256:240e1567017d628d835fa61f0c1cc75f566605f3decaa26a6742c33f7ecd4f16",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        },
+        {
+          "id": "caep-1",
+          "family": "signals",
+          "released": {
+            "present": false,
+            "sourceUri": null,
+            "sourceDigest": null,
+            "securityReferences": [],
+            "complete": false
+          },
+          "candidate": {
+            "present": true,
+            "sourceUri": "https://openid.net/specs/openid-caep-1_0-final.html",
+            "sourceDigest": "sha256:46337de47b7433b09008395896310cb0ed356e66abb4f99b33d2a31045a75931",
+            "securityReferences": [
+              "https://www.rfc-editor.org/rfc/rfc9325",
+              "https://www.rfc-editor.org/rfc/rfc8725"
+            ],
+            "complete": true
+          },
+          "releasedMatchesReviewed": false
+        }
+      ],
+      "observations": [
+        {
+          "uri": "https://openid.github.io/authzen/authzen-access-request-approval-profile-1_0.html",
+          "bytes": 376449,
+          "digest": "sha256:7bef3b72320a1d660b69294fc9b160e87e2b7e46e499286f1900ede0768042f9"
+        },
+        {
+          "uri": "https://openid.github.io/authzen/authzen-coaz-framework-1_0.html",
+          "bytes": 118274,
+          "digest": "sha256:328a885dffd80a81808f94a166f198fcb2c00d6c2a0cac866b64971cceb9ee72"
+        },
+        {
+          "uri": "https://openid.github.io/authzen/authzen-coaz-mcp-binding-1_0.html",
+          "bytes": 132295,
+          "digest": "sha256:ca2da20dff27becaf6d66082b7120cfdb25b46b56dc7f879621b1c93e00a8a1c"
+        },
+        {
+          "uri": "https://openid.net/specs/authorization-api-1_0.html",
+          "bytes": 244580,
+          "digest": "sha256:f0ee89cc4a688f9f409dc323c8342579d74c45dc776a6b04a622ba9738de82bc"
+        },
+        {
+          "uri": "https://openid.net/specs/openid-caep-1_0-final.html",
+          "bytes": 109519,
+          "digest": "sha256:46337de47b7433b09008395896310cb0ed356e66abb4f99b33d2a31045a75931"
+        },
+        {
+          "uri": "https://openid.net/specs/openid-sharedsignals-framework-1_0-final.html",
+          "bytes": 247079,
+          "digest": "sha256:240e1567017d628d835fa61f0c1cc75f566605f3decaa26a6742c33f7ecd4f16"
+        },
+        {
+          "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-aims-01.txt",
+          "bytes": 79706,
+          "digest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7"
+        },
+        {
+          "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-http-signature-09.txt",
+          "bytes": 64013,
+          "digest": "sha256:80af70b9b6f34b799ab9c2889d189ac22693339fbc96aa0799cf4a185b0eda68"
+        },
+        {
+          "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-identifier-04.txt",
+          "bytes": 33182,
+          "digest": "sha256:6dab3bce02dc085f40e0f84fb0575b1acc7f6b4cc87221ec3518eff6a7b1bceb"
+        },
+        {
+          "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-workload-creds-03.txt",
+          "bytes": 65841,
+          "digest": "sha256:a329bbd4a969813914ec9f78b4643d6af24fca831f5272622d0fb864c9bf5538"
+        },
+        {
+          "uri": "https://www.rfc-editor.org/rfc/rfc8693.txt",
+          "bytes": 63031,
+          "digest": "sha256:358d658014738bf4dc56c8aae2094ce716ede23b6d5a80488a7dc8e8d72da609"
+        },
+        {
+          "uri": "https://www.rfc-editor.org/rfc/rfc8725.txt",
+          "bytes": 30793,
+          "digest": "sha256:737b7013a2495dcfd5481cf4c57c87e2455d537c4cec1140c9096a71fcef0812"
+        },
+        {
+          "uri": "https://www.rfc-editor.org/rfc/rfc9325.txt",
+          "bytes": 96608,
+          "digest": "sha256:e3475381d056bde1eed65252954cce68250168454387f6799b38660806f215bc"
+        },
+        {
+          "uri": "https://www.rfc-editor.org/rfc/rfc9421.txt",
+          "bytes": 241160,
+          "digest": "sha256:612655786bf4293bfc486e4177571467fbb3de6e6f0eea90cb74c346a34fdf3c"
+        },
+        {
+          "uri": "https://www.rfc-editor.org/rfc/rfc9449.txt",
+          "bytes": 92478,
+          "digest": "sha256:3842c58e1f6043389416023b9bb8d765048266024982fbbd90640e05943f4e13"
+        },
+        {
+          "uri": "https://www.rfc-editor.org/rfc/rfc9700.txt",
+          "bytes": 124673,
+          "digest": "sha256:9919d061d40a97886ca866b51c69389b6c81c65cd4b979056c14fdbebfcf622a"
+        }
+      ]
+    }
+  },
+  "additionalLiveEvidence": {
+    "minimumDisclosure": {
+      "observedAt": "2026-12-05T01:10:36.741Z",
+      "consumer": "https://home-mcp.faithnet.io",
+      "downstream": "https://edge.faithnet.io/api/a2a/alice.me",
+      "holder": "dave",
+      "selector": "library.public.list",
+      "independentlyReconstructedBodyMatched": true,
+      "lane": "anonymous-public-read",
+      "receiver": "0x3d5d90c8f34cdb2af7fbf056b9a131e201421bd3",
+      "messageId": "2737d1ba-1aab-4f45-9bc6-b3605238b1c4",
+      "bodyDigest": "0x0b66f419bd8d8c2d703e8e1661187f17ec9e8022a525cca73007bf18196d0962",
+      "applicationCredentialHeaders": 0
+    },
+    "withdrawal": {
+      "observedAt": "2026-12-05T01:10:44.755Z",
+      "notice": "13f95147-b44c-429c-9ccc-baffcf85b8da",
+      "effectiveAt": 1796433039085,
+      "issuer": "https://a2a.faithnet.io",
+      "consumer": "https://home-mcp.faithnet.io",
+      "warmRead": 200,
+      "firstReadAfterNotice": 401,
+      "refreshAfterNotice": "invalid_grant",
+      "newConsentRead": 200,
+      "duplicateNoticePreservedNewConsent": true
+    }
+  },
+  "testsPassed": {
+    "homeCredentialLifetimes": 43,
+    "homeResourceExpiryCases": 2,
+    "homeMcp": 31,
+    "runtimeFocused": 32,
+    "custodyCli": 4,
+    "estateScripts": 62
+  }
+}
