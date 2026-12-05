@@ -1,6 +1,6 @@
 import { requestsTeamShifts, staffRequest, type StaffOperation, shiftError } from './studio-team.js';
 import {studioPublicOperations,studioOwnerOperations,ownerOperationAnswer} from './studio-operations.js';
-import { studioClient, studioProfileAsk, studioProfileReply, studioClosureReceipt, studioProfileHistory } from './studio-library.js';
+import { studioClient, studioProfileAsk, studioProfileCapture, studioReadCapture, type StudioReadRequest, studioProfileReply, studioClosureReceipt, studioProfileHistory } from './studio-library.js';
 // THE STANDARD A2A 1.0 SURFACE, MOUNTED — spec 372 S2 (session-bearer mode).
 //
 // `POST /api/a2a` serves ONE wire — A2A 1.0 — and two things behind it (spec 372 S4, the fold):
@@ -437,9 +437,24 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
           const wholeAsk = ask.request.capability === 'harness.ask';
           const body = JSON.stringify({ door: a2aDoor(ctx.message, ctx.task), ...(session ? { session } : {}), addressee: agent, message: ask.request.goal, ...(wholeAsk ? {} : { plan: { steps: [{ toolId: ask.request.capability, args: ask.request.args }] } }), subjectAsk: ask, ...(ask.continue ? {} : { runRef: routedRunRefFor(ask.correlation) }) });
           await ctx.working();
-          const res = await deps.appFetch(markInWorker(new Request(`https://${host}/harness/ask`, { method: 'POST', headers: internalHeaders(deps.env, { 'content-type': 'application/json', accept: 'application/json', ...traceHeadersOf(ctx.headers) }), body })), deps.env);
+          const inner:StudioReadRequest = markInWorker(new Request(`https://${host}/harness/ask`, { method: 'POST', headers: internalHeaders(deps.env, { 'content-type': 'application/json', accept: 'application/json', ...traceHeadersOf(ctx.headers) }), body }));
+          const capture = studio && ctx.message.metadata?.studioProfileDelivery === 'complete-v1' &&
+            ask.request.capability === 'library.file.read' && !ask.request.args.offset ? studioProfileCapture(agent) : undefined;
+          if (capture) inner[studioReadCapture] = capture;
+          const res = await deps.appFetch(inner, deps.env);
           const rawEnvelope = await res.json().catch(() => null);
           const scoped=studio ? studioProfileReply(rawEnvelope,ask,agent) : undefined;
+          if (capture && scoped?.ok && 'reply' in scoped) {
+            const row = scoped.reply?.results[0]?.result;
+            if (row) {
+              try {
+                const remainder = capture.remainder(row);
+                if (remainder !== undefined) Object.assign(row,{studioRemainder:remainder});
+              } catch {
+                await ctx.fail([{text:'The private Studio profile artifact differed from its Library receipt. Reload it.'}]); return;
+              }
+            }
+          }
           // Only the accepted first page of the privately authorized document receives the
           // cancellation projection. Generic Library reads, denials and later slices keep their normal shape.
           if(scoped?.ok && 'reply' in scoped && deps.studioClosureSummary && ask.request.capability==='library.file.read' && !ask.request.args.offset){

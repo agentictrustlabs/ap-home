@@ -38,6 +38,17 @@ describe("the addressed institution stores its own Studio register", () => {
     ).toMatchObject({ error: { code: "unexpected_write" } });
     expect(write).not.toHaveBeenCalled();
   });
+  it("reads the profile and booking register in one round and waits for both before answering", async () => {
+    let finish!: (value:unknown)=>void;
+    const pending = new Promise(resolve=>{finish=resolve});
+    const read = vi.fn(async (key:string)=>key===studioLedgerKey ? pending : profile);
+    const binding = {execute:vi.fn(async()=>({ok:true,result:{}}))};
+    const result=businessOperation({...operation,capability:"wanderwell.get.studio.provider"},binding,read,vi.fn());
+    expect(read.mock.calls).toEqual([[studioLedgerKey],[studioProfileKey]]);
+    expect(binding.execute).not.toHaveBeenCalled();
+    finish(null);
+    expect(await result).toMatchObject({owner:org,result:{}});
+  });
   it("pins the record to the addressed business and verifies its committed revision before issuing the receipt", async () => {
     const store = new Map<string, unknown>([[studioProfileKey, profile]]);
     const read = async (key: string) => store.get(key),

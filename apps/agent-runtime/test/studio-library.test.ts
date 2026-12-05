@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { subjectAsk } from '@agenticprimitives/a2a';
-import { studioProfileAsk, studioProfileReply, studioClosureReceipt } from '../src/studio-library';
+import { studioProfileAsk, studioProfileReply, studioClosureReceipt, studioProfileCapture, studioReadCapture, type StudioReadRequest } from '../src/studio-library';
 const person = '0x1111111111111111111111111111111111111111',
   org = '0x2222222222222222222222222222222222222222';
 const id = 'wanderwell-studio-provider-profile-v1';
@@ -170,4 +170,71 @@ it('admits bounded offsets for this document and preserves only the verified sli
   const save=(text:string)=>({...ask,request:{...ask.request,capability:'library.file.save',args:{id,name:'Business profile.jsonld',folder:'Wanderwell Studio',kind:'json-ld',contentType:'application/ld+json',accessPolicy:'private',text}}});
   expect(studioProfileAsk(save(JSON.stringify(profile)),person,org)).not.toBeNull();
   expect(studioProfileAsk(save(JSON.stringify({...profile,words:'x'.repeat(96000)})),person,org)).toBeNull();
+});
+
+it('returns the rest of a verified private revision only to a Studio reader requesting complete delivery', async()=>{
+  const { standardServerFor } = await import('../src/standard-a2a');
+  const { subjectAskMessage, subjectEnvelopeOf } = await import('@agenticprimitives/a2a');
+  const text='x'.repeat(11999)+'🌿'+'the private remainder'.repeat(2000);
+  const bytesB64=Buffer.from(text).toString('base64');
+  const {libraryInvoker} = await import('../src/library-tools');
+  const reads:string[]=[];
+  let artifactVersion=2;
+  const head={owner:org,read:true,file:{id,accessPolicy:'private',version:2},text:text.slice(0,12000),chars:text.length,truncated:true};
+  const server=standardServerFor(org,{name:'Studio test business',skills:[],capabilities:{}} as never,'test-org.example',{
+    env:{A2A_INTERNAL_MARKER:'test-only-runtime'},
+    verifySession:async()=>({ok:true,sa:person,clientId:'wanderwell-studio'}),
+    appFetch:async(req)=>{
+      const capture=(req as StudioReadRequest)[studioReadCapture];
+      const read=async(_org:string,key:string)=>{
+        expect(_org).toBe(org);
+        reads.push(key);
+        if(key==='content.catalog')return [{...head.file,name:'Business profile.jsonld',kind:'json-ld'}];
+        if(key==='content.artifact.'+id)return {id,version:artifactVersion,accessPolicy:'private',bytesB64};
+        throw Error('Unexpected record');
+      };
+      const result=await libraryInvoker({readSubjectRecord:capture?capture.observe(read):read,
+        stewardOf:async(who,business)=>({steward:who===person&&business===org,because:'verified test wire'})},
+        org,person)('library.file.read',{id},{} as never);
+      expect(JSON.stringify(result)).not.toContain('the private remainder');
+      return Response.json({subjectAnswer:answer,reply:{results:[{toolId:'library.file.read',result}]}});
+
+    }
+  });
+  const invoke=async(complete:boolean)=>{
+    const message=subjectAskMessage(ask);
+    if(complete)message.metadata={...message.metadata,studioProfileDelivery:'complete-v1'};
+    const response=await server.handle(new Request('https://test-org.example/api/a2a',{method:'POST',
+      headers:{authorization:'Bearer scoped-test','content-type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0',id:'read',method:'SendMessage',params:{message}})}));
+    return (await response.json() as any).result.task;
+  };
+  const legacy=await invoke(false);
+  expect(JSON.stringify(legacy)).not.toContain('private remainder');
+  const full=await invoke(true);
+  expect(subjectEnvelopeOf(full)).toMatchObject({reply:{results:[{result:{...head,studioRemainder:text.slice(12000)}}]}});
+  expect(reads.sort()).toEqual(['content.artifact.'+id,'content.artifact.'+id,'content.catalog','content.catalog']);
+  artifactVersion=1;
+  const invalid=await invoke(true);
+  expect(invalid.status.state).toBe('TASK_STATE_FAILED');
+  expect(JSON.stringify(invalid)).not.toContain('private remainder');
+});
+
+it('binds the complete receipt to the exact artifact, private catalog revision, verified owner, prefix and size', async()=>{
+  const text='x'.repeat(12000)+'end', bytesB64=btoa(text);
+  const row={owner:org,read:true,truncated:true,chars:text.length,text:text.slice(0,12000),file:{id,version:1,accessPolicy:'private'}};
+  const good={id,version:1,bytesB64,accessPolicy:'private'};
+  for(const change of [{id:'neighbor'},{version:2},{accessPolicy:'public'},{bytesB64:btoa('q'+text.slice(1))},{bytesB64:btoa(text+'x')}]) {
+    const capture=studioProfileCapture(org);
+    await capture.observe(async()=>({...good,...change}))(org,'content.artifact.'+id);
+    expect(()=>capture.remainder(row)).toThrow();
+  }
+  const capture=studioProfileCapture(org);
+  await capture.observe(async()=>good)(person,'content.artifact.'+id);
+  expect(capture.remainder(row)).toBeUndefined();
+  await capture.observe(async()=>good)(org,'content.artifact.'+id);
+  for(const change of [{owner:person},{file:{...row.file,id:'other'}},{file:{...row.file,accessPolicy:'public'}},{offset:12000},{chars:96001}])
+    expect(()=>capture.remainder({...row,...change})).toThrow();
+  expect(capture.remainder({...row,read:false})).toBeUndefined();
+  expect(capture.remainder(row)).toBe('end');
 });

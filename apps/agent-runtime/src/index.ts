@@ -170,7 +170,7 @@ import { parkableCommittedSteps } from './endeavor-committed-steps.js';
 import { publicLibraryRead } from './library-tools.js';
 import { isPublisherSkill, publisherRead } from './publisher-contract.js';
 import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public';
-import { studioClient, studioProfileAsk } from './studio-library.js';
+import { studioClient, studioProfileAsk, studioReadCapture, type StudioReadRequest } from './studio-library.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
@@ -5397,6 +5397,7 @@ app.post('/harness/ask', async (c) => {
   if ((!body?.session && !viaApp) || !body?.addressee || !(body.message?.trim() || body.runRef)) {
     return c.json({ ok: false, error: 'session (or an A2A-Session app delegation), addressee and either a message or the runRef of a run to resume are required' }, 400);
   }
+  let profileCapture:StudioReadRequest[typeof studioReadCapture];
   let who: {ok:true;sa:Address;caip:string} | {ok:false;status:number;error:string} = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
   if (!who.ok && who.status === 401 && isInWorkerRequest(c.req.raw) && body.subjectAsk && body.session && body.addressee &&
       Object.keys(body).every(k => ['session','addressee','door','message','plan','subjectAsk','runRef'].includes(k))) {
@@ -5412,6 +5413,8 @@ app.post('/harness/ask', async (c) => {
       if (await d.agentTypeOf?.(org) !== 'org' || !d.verifyStewardship ||
           !await d.verifyStewardship({org,person:identity.sa,wire:ask.asker.presented![0]}).catch(() => false))
         return c.json({ok:false,error:'An active stewardship grant from this organization is required.'},403);
+      if (ask.request.capability === 'library.file.read' && !ask.request.args.offset)
+        profileCapture = (c.req.raw as StudioReadRequest)[studioReadCapture];
       who = identity;
       body.rowsOnly = true;
       body.message = ask.request.capability === 'library.file.save' ? 'Save the private Studio profile.' : 'Read the private Studio profile.';
@@ -5664,6 +5667,7 @@ app.post('/harness/ask', async (c) => {
   if (evalMarker !== undefined) (intent as { evaluation?: unknown }).evaluation = evalMarker;
   const audit = buildAuditSink(c.env);
   const askDeps = harnessDeps(c.env, audit, { executionCtx: c.executionCtx });
+  if (profileCapture && askDeps.readSubjectRecord) askDeps.readSubjectRecord = profileCapture.observe(askDeps.readSubjectRecord);
   askDeps.faithReceivers = [...(viaApp?.ok ? [viaApp.delegate] : []), ...(inResponseTo?.agent ? [inResponseTo.agent] : []), ...(faithCollaboration?.recipients ?? [])];
   // Spec 415 A4 — a PLAYBOOK PIN: the comparison names the definition digest it means to run under; an agent whose
   // playbook has moved is refused with both digests named, never run under the wrong one and reported as the right one.

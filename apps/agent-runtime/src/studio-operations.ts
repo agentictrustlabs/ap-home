@@ -101,10 +101,10 @@ export async function businessOperation(
     return deny("forbidden", "Confirm this import as the addressed business's custodian.", 403);
   // An empty register is authoritative and needs no cross-worker call. The full register is
   // decoded by the business runtime before returning any closure projection from a nonempty register.
-  const record = await read(studioLedgerKey);
   if (input.capability === "wanderwell.get.studio.closures") {
     if (input.args.business !== owner || Object.keys(input.args).length !== 1)
       return deny("invalid_input", "Choose this organization to read its schedule.", 400);
+    const record = await read(studioLedgerKey);
     if (record == null) return { owner, result: { version: 0, closures: [], ...(binding ? {overview:{pending:0,events:{}}} : {bookingService:false}) } };
     if (!binding?.readClosures)
       return deny("studio_runtime_unavailable", "The business runtime cannot verify schedule closures.", 503);
@@ -120,7 +120,13 @@ export async function businessOperation(
   }
   if (!binding)
     return deny("studio_runtime_unavailable", "The business runtime has no Studio operations binding.", 503);
-  const profile = (await read(studioProfileKey)) as { bytesB64?: string } | null;
+  // Both documents belong to the same organization under its existing writer lock.
+  // Wait for both reads, including on failure, before releasing that lock.
+  const [ledgerRead, profileRead] = await Promise.allSettled([read(studioLedgerKey), read(studioProfileKey)]);
+  if (ledgerRead.status === "rejected") throw ledgerRead.reason;
+  if (profileRead.status === "rejected") throw profileRead.reason;
+  const record = ledgerRead.value;
+  const profile = profileRead.value as { bytesB64?: string } | null;
   if (!profile?.bytesB64) return deny("provider_unpublished", "This business has no Studio page.", 404);
   const profileText = new TextDecoder().decode(
     Uint8Array.from(atob(profile.bytesB64), (ch) => ch.charCodeAt(0)),
