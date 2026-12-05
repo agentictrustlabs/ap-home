@@ -101,6 +101,7 @@ it("serializes simultaneous class reservations through the same addressed vault 
   w.records.set(studioProfileKey,{bytesB64:btoa("profile verified by the product binding")});
   const requests=Array.from({length:12},(_,n)=>w.op("internal.studio.operations",{role:"guest",capability:"wanderwell.reserve.studio.spots",args:{attempt:String(n)}}));
   const results=await Promise.all(requests);
+  expect(results.every(row=>!Object.hasOwn(row,"calendarTiming"))).toBe(true);
   expect(peak).toBe(1);expect(results.filter(r=>r.result)).toHaveLength(2);
   expect(results.filter(r=>(r.error as {code?:string})?.code==="class_full")).toHaveLength(10);
   expect(w.records.get(studioLedgerKey)).toMatchObject({version:2});
@@ -122,7 +123,11 @@ it("loads the private Calendar from the business MCP in one scoped batch with a 
   const input={capability:calendarCapability,role:'steward',person,args:{business:PERSON}};
   const first=await w.op('internal.studio.operations',input);
   expect(first).toMatchObject({ok:true,owner:PERSON,result:{version:4,profileCharacterLimit:96000,profileText:text,desk:{version:2,bookings:[{id:'booking'}]}}});
+  expect(first.calendarTiming).toEqual({vaultBatchMs:expect.any(Number),projectionMs:expect.any(Number)});
   expect(JSON.stringify(first)).not.toMatch(/raw-ledger-data|adjacent-private|bytesB64/);
+  const refused=await w.op('internal.studio.operations',{...input,args:{business:person},calendarTiming:{bogus:'do-not-return'}});
+  expect(refused.error).toMatchObject({status:403});
+  expect(refused).not.toHaveProperty('calendarTiming');
   w.records.set(studioLedgerKey,{version:3,private:'updated'});
   expect(await w.op('internal.studio.operations',input)).toMatchObject({result:{desk:{version:3}}});
   expect(w.batches).toEqual([[...calendarRecordKeys],[...calendarRecordKeys]]);

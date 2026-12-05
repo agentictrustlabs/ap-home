@@ -2,6 +2,8 @@ import { subjectAskOf } from '@agenticprimitives/a2a';
 import { CATALOG_RECORD } from './catalog-codec.js';
 import type { StudioBinding, StudioOperation } from './studio-operations.js';
 
+import { calendarTime, type CalendarTiming } from './studio-calendar-timing.js';
+
 export const calendarCapability = 'wanderwell.get.studio.calendarworkspace';
 export const studioProfileId = 'wanderwell-studio-provider-profile-v1';
 export const studioProfileKey = 'content.artifact.' + studioProfileId;
@@ -90,6 +92,7 @@ export async function calendarWorkspace(
   input: StudioOperation,
   binding: StudioBinding | undefined,
   readBatch: (() => Promise<Response>) | undefined,
+  timing?: CalendarTiming,
 ) {
   const owner = input.org;
   const deny = (code: string, message: string, status: number) => ({ owner, error: { code, message, status } });
@@ -108,8 +111,10 @@ export async function calendarWorkspace(
   // record. Distinguish those cases before interpreting the Library or building a booking desk.
   let records: Record<string, unknown>;
   try {
-    const res = await readBatch();
-    const batch = (await res.json()) as unknown;
+    const { res, batch } = await calendarTime(timing, 'vaultBatchMs', async () => {
+      const res = await readBatch();
+      return { res, batch: await res.json() as unknown };
+    });
     if (
       !res.ok ||
       !object(batch) ||
@@ -143,12 +148,12 @@ export async function calendarWorkspace(
   }
   // The same reducer and projection as the existing private booking desk. Receipt digests,
   // internal attempt data, adjacent catalog entries and raw ledger documents stay in the business.
-  const decision = await binding.execute({
+  const decision = await calendarTime(timing, 'projectionMs', () => binding.execute({
     ...input,
     capability: 'wanderwell.get.studio.desk',
     profileText: profile.profileText,
     record,
-  });
+  }));
   if (!decision.ok)
     return {
       owner,

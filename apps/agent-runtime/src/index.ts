@@ -171,7 +171,8 @@ import { publicLibraryRead } from './library-tools.js';
 import { isPublisherSkill, publisherRead } from './publisher-contract.js';
 import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public';
 import { studioClient, studioProfileAsk, studioReadCapture, type StudioReadRequest } from './studio-library.js';
-import { isCalendarWorkspaceMessage } from './studio-calendar.js';
+import { CalendarTiming, calendarTime } from './studio-calendar-timing.js';
+import { calendarCapability, isCalendarWorkspaceMessage } from './studio-calendar.js';
 import { readLiveCardSkills } from './live-card-skills.js';
 import { addressingOf, releasedAddressing } from './card-addressing.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
@@ -1686,7 +1687,7 @@ async function principalFromForwardedAppDelegation(c: Context<{ Bindings: Env }>
 
 /** Spec 372 S2 — a 1.0 method on `/api/a2a` is served by the standard surface mounted for this agent: the
  *  bearer is the Home session, the executor is the ask, in-process. The profile's methods pass through. */
-async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostContext, raw: string): Promise<Response> {
+async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostContext, raw: string, routeMs: number, startedAt: number): Promise<Response> {
   // The agent was resolved by the ROUTE (subdomain Host or the edge's `/api/a2a/<handle>` path) — never
   // re-derived from the Host here, which on the edge path is the edge's own hostname (a 500 on 2026-09-08).
   const agent = ctx.agent as Address;
@@ -1694,7 +1695,8 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   // A named private Calendar SendMessage only consumes the transport modes and endpoint.
   // Discovery and card requests still resolve every public skill. Grant and session checks
   // below use the addressed organization and verified chain, independently of this description.
-  const card = standardCardFor(isCalendarWorkspaceMessage(raw) ? addressCardFor(c.env,ctx) : await liveCardFor(c.env,ctx)) as unknown as AgentCardV1;
+  const timing = isCalendarWorkspaceMessage(raw) ? new CalendarTiming() : undefined;
+  const card = standardCardFor(timing ? addressCardFor(c.env,ctx) : await liveCardFor(c.env,ctx)) as unknown as AgentCardV1;
   // The chain checks behind an AGENT's session wire (spec 372 S3c): the wire must ERC-1271-verify against
   // the agent that issued it and be UNREVOKED — a custodian's revoke kills the caller at its next request.
   // Fail-closed by construction: a read that throws denies (ADR-0013), and no validator configured means
@@ -1729,19 +1731,26 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
     studioClosureSummary:(agent,person)=>callInteractionsInternal(c.env,agent,'internal.studio.operations',{
       role:'steward',person,capability:'wanderwell.get.studio.closures',args:{business:agent.toLowerCase()}}),
     studioOperation: async (agent,person,ask) => {
-      if (!await verifiedStudioOwner(agent, ask,
-        () => deps.agentTypeOf?.(agent),
-        wire => deps.verifyStewardship?.({org:agent,person,wire}),
-      ))
+      const measured = ask.request.capability === calendarCapability ? timing : undefined;
+      if (!await calendarTime(measured, 'standingMs', () => verifiedStudioOwner(agent, ask,
+        () => calendarTime(measured, 'organizationMs', async () => await deps.agentTypeOf?.(agent) ?? null),
+        wire => calendarTime(measured, 'custodyMs', async () => await deps.verifyStewardship?.({org:agent,person,wire}) ?? false),
+      )))
         return {owner:agent,error:{code:'business_not_yours',message:'The organization requires a verified steward.',status:403}};
-      return callInteractionsInternal(c.env,agent,'internal.studio.operations',{role:'steward',person,capability:ask.request.capability,args:ask.request.args});
+      const row = await calendarTime(measured, 'objectMs', () => callInteractionsInternal(c.env,agent,'internal.studio.operations',{
+        role:'steward',person,capability:ask.request.capability,args:ask.request.args}));
+      if (measured && row.owner === agent.toLowerCase() && row.result && !row.error) {
+        const nested = typeof row.calendarTiming === 'object' && row.calendarTiming !== null ? row.calendarTiming : {};
+        row.calendarTiming = measured.receipt({...nested, routeMs, businessMs:performance.now()-startedAt});
+      }
+      return row;
     },
-    verifySession: async (token) => {
+    verifySession: (token) => calendarTime(timing, 'sessionMs', async () => {
       const home = await verifyHomeSession(token, c.env);
       if (home.ok || home.status === 403) return home;
       const relying = await verifyRelyingIdToken(token, c.env);
       return relying.ok ? { ok: true, sa: relying.sa, caip: relying.caip, clientId: relying.clientId } : home;
-    },
+    }),
     // Spec 439 F3 — the door's receipt, checked at the door the allow-list names. The boundary id comes from the
     // request's header; the URL never does. A receipt that does not name THIS caller as admitted is no evidence.
     ...(c.env.FEDERATION_DOORS ? {
@@ -6516,9 +6525,11 @@ app.post('/agent-cards/:op', async (c) => {
  * agent resolution, then the runtime (whose delegation+signature authority is unchanged).
  */
 app.post('/api/a2a', async (c) => {
+  const startedAt = performance.now();
   const raw = await c.req.text();
   const ga = await checkGatewayAssertion(c, raw, { path: '/api/a2a', operationId: 'a2a.task' });
   if (ga) return ga;
+  const routeStarted = performance.now();
   const ctx = await resolveAgentHost(c.req.raw, c.env, new URL(c.req.url).origin);
   if (!ctx.label) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'A2A requests must target a personal subdomain (<handle>.impact-agent.io) or POST /api/a2a/<handle> via the edge' } }, 400);
@@ -6526,20 +6537,22 @@ app.post('/api/a2a', async (c) => {
   if (!ctx.agent) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32004, message: ctx.ambiguous ? `the host "${ctx.label}" is held by more than one agent and is refused until that is settled` : `no Smart Agent for ${ctx.name ?? ctx.label}` } }, 404);
   }
-  return serveStandardA2a(c, ctx, raw);
+  return serveStandardA2a(c, ctx, raw, performance.now()-routeStarted, startedAt);
 });
 
 app.post('/api/a2a/:handle', async (c) => {
+  const startedAt = performance.now();
   const raw = await c.req.text();
   // Admission FIRST — the assertion's signed `path` (=/api/a2a/<handle>) binds the target agent, so a
   // verified assertion proves the edge admitted THIS request for THIS agent.
   const ga = await checkGatewayAssertion(c, raw, { path: c.req.path, operationId: 'a2a.task' });
   if (ga) return ga;
+  const routeStarted = performance.now();
   const ctx = await resolveAgentByLabel(c.req.param('handle'), c.env, new URL(c.req.url).origin);
   if (!ctx.agent) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32004, message: `no Smart Agent for ${ctx.name ?? c.req.param('handle')}` } }, 404);
   }
-  return serveStandardA2a(c, ctx, raw);
+  return serveStandardA2a(c, ctx, raw, performance.now()-routeStarted, startedAt);
 });
 
 /**
@@ -11271,6 +11284,7 @@ async function verifyDelegation(
  * The service-MAC is what authenticates demo-a2a → demo-mcp; the delegation token authorizes the action.
  */
 async function forwardMcpToken(args: {
+  timing?: CalendarTiming;
   env: Env;
   toolName: 'get_profile' | 'get_pii' | 'get_org_sensitive' | 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit' | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'get_entitled_record' | 'manage_entitlement_group';
   token: string;
@@ -11297,7 +11311,7 @@ async function forwardMcpToken(args: {
   const macProvider = isAgenticKms(args.env)
     ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(args.env), auditSink: args.auditSink })
     : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: args.env.A2A_MAC_SECRET ?? '' }, auditSink: args.auditSink });
-  const macHeaders = await generateServiceMac({
+  const macHeaders = await calendarTime(args.timing, 'macMs', () => generateServiceMac({
     ctx: {
       audience: MCP_AUDIENCE,
       service: 'a2a-to-mcp',
@@ -11305,7 +11319,7 @@ async function forwardMcpToken(args: {
       bodyDigest: bodyDigestHex(requestBody),
     },
     provider: macProvider,
-  });
+  }));
   const reqInit: RequestInit = {
     method: 'POST',
     headers: {
@@ -11318,10 +11332,12 @@ async function forwardMcpToken(args: {
     },
     body: requestBody,
   };
-  const mcpRes = args.env.MCP
-    ? await args.env.MCP.fetch(new Request(`https://internal/tools/${args.toolName}`, reqInit))
-    : await fetch(`${args.env.MCP_URL}/tools/${args.toolName}`, reqInit);
-  const mcpBody = await mcpRes.text();
+  const { mcpRes, mcpBody } = await calendarTime(args.timing, 'mcpMs', async () => {
+    const mcpRes = args.env.MCP
+      ? await args.env.MCP.fetch(new Request(`https://internal/tools/${args.toolName}`, reqInit))
+      : await fetch(`${args.env.MCP_URL}/tools/${args.toolName}`, reqInit);
+    return { mcpRes, mcpBody: await mcpRes.text() };
+  });
   if (!mcpRes.ok) {
     let detail = mcpBody;
     let error = `mcp_${mcpRes.status}`;
@@ -11440,6 +11456,7 @@ function toDelegationStruct(w: IncomingDelegation): Delegation {
  *  sessionDelegation leaf) and forward it to demo-mcp with enforceBinding. The bound alternative to
  *  callMcpToolViaDelegation — no server-mint, no DEMO_ALLOW_SERVER_MINT. */
 export async function callMcpToolBound(args: {
+  timing?: CalendarTiming;
   env: Env;
   toolName: 'get_profile' | 'get_pii' | 'get_org_sensitive' | 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit' | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'get_entitled_record' | 'manage_entitlement_group';
   grant: IncomingDelegation;        // principal SA → INTERACTIONS_SERVICE_SA (the custodied st.grant)
@@ -11448,24 +11465,25 @@ export async function callMcpToolBound(args: {
 }): Promise<Response> {
   const auditSink = buildAuditSink(args.env);
   const correlationId = crypto.randomUUID();
-  const signer = await interactionsSessionAccount(args.env);
+  const signer = await calendarTime(args.timing, 'tokenMs', () => interactionsSessionAccount(args.env));
   // The bound token is BUDGETED like the proof-path one (300 s, 10 uses) and was likewise being minted
   // afresh for every vault hop — an InteractionsDO `channels.read` is seven hops, so seven KMS signatures
   // in series (~0.6 s each on AKCS) before a single byte of the topic came back. Reused within its
   // budget; the leaf is part of the key, so a token never serves another principal's leaf.
-  const mint = () => budgetedDelegationToken({
+  const mint = () => calendarTime(args.timing, 'tokenMs', () => budgetedDelegationToken({
     delegation: args.grant,
     sessionDelegation: args.sessionLeaf,
     signerAddress: signer.address as Address,
     signMessage: (msg) => signer.signMessage({ message: msg }),
     auditSink,
     correlationId,
-  });
+  }));
   const forward = (token: string) => forwardMcpToken({
     env: args.env,
     toolName: args.toolName,
     token,
     enforceBinding: true,
+    timing: args.timing,
     toolArgs: args.toolArgs,
     auditSink,
     correlationId,
