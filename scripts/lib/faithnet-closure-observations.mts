@@ -1,6 +1,6 @@
 // Read the released Worker identities, then exercise the existing consumer and publication checks.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { adapterGate, expiryGate, type Observation } from './faithnet-remaining-gates.mts';
 
@@ -36,6 +36,9 @@ function handlerClasses(checkout: string) {
   const tests = [
     { app: 'agent-runtime', file: 'test/grant-store-real-builder.test.ts', pattern: 'expires and renews at the grant consumer',
       classes: ['interactions-grant', 'inbox-delivery-grant'] },
+    { app: 'agent-runtime', file: 'test/grant-store-real-builder.test.ts', pattern: 'expires and renews at the signing resource',
+      classes: ['person-session-leaf', 'org-session-leaf-ladder'] },
+    { app: 'agent-runtime', file: 'test/mandate-real-builder.test.ts', pattern: 'expires and renews at the runtime verifier', classes: ['mandate'] },
     { app: 'home', file: 'server/_lib/app-bearer-routes.test.ts', pattern: 'expires and renews at the protected Home resource',
       classes: ['home-session', 'relying-app-id-token'] },
     { app: 'home-mcp', file: 'test/credential-expiry.test.ts', pattern: 'accepts before expiry, refuses at expiry and accepts a new grant',
@@ -74,7 +77,7 @@ export function measureRemaining(gate: string, root: string, town: string, feder
     if (!start[0]) throw new Error('missing serving revision');
     return start[0].source;
   }
-  const testRevision = '00672afd57b666a36df28363a022e18f79ac96f3';
+  const testRevision = '79bc63577b3fbd70943500f32f383624a85d43b3';
   const currentTests = () => {
     if (git(checkout, 'rev-parse', 'HEAD') !== testRevision) throw new Error('expected the reviewed consumer tests at ' + testRevision);
     for (const [worker, paths] of [[start[0], ['apps/agent-runtime/src', 'apps/shared', 'apps/home/server', 'apps/home/src']],
@@ -159,19 +162,15 @@ export function measureRemaining(gate: string, root: string, town: string, feder
     });
     check('native-transport-security', () => transport);
     check('protocol-security', () => {
-      // Each reviewed probe checks its release's configuration and its applicable peer controls.
-      // A disabled family needs an observation of that release's disabled boundary.
+      const r = script('faithnet-protocols/assess', ['--release', runtimeSource(), federation]);
       const profiles = ['wimse-credential', 'authzen-pdp', 'oauth-outbound', 'shared-signals'];
-      const evidence = profiles.map(profile => {
-        const path = 'scripts/faithnet-protocols/' + profile + '.mts';
-        if (!existsSync(join(root, path))) return { profile, passed: false, detail: 'no reviewed peer or applicability probe' };
-        const r = run(root, tsx, [path, '--release', runtimeSource(), federation]);
-        const v = rows(r.stdout).at(-1);
-        return { profile, passed: r.ok && v?.profile === profile && v.release === runtimeSource() &&
-          ['verified', 'disabled'].includes(v.disposition) && typeof v.boundary === 'string' && v.boundary.length > 0,
-          detail: v ?? 'probe did not complete' };
+      const evidence = rows(r.stdout);
+      const complete = r.ok && evidence.length === profiles.length && profiles.every((name, index) => {
+        const v = evidence[index];
+        return v.profile === name && v.release === runtimeSource() && typeof v.boundary === 'string' &&
+          ['verified', 'disabled'].includes(v.disposition);
       });
-      return ok(evidence.every(v => v.passed), evidence);
+      return ok(complete, evidence.length ? evidence : 'protocol inventory unavailable');
     });
   }
   check('release-still-serving', () => {

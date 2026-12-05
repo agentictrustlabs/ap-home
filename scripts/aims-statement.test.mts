@@ -227,12 +227,33 @@ test('Faithnet remaining gates require the whole measured checklist and match th
     [expiryGate, 'M4', ['serving-release','credential-inventory','native-resources','outbound-connector','consumer-coverage','release-still-serving']],
     [adapterGate, 'M17', ['serving-release','published-and-approved','released-standards','town-a2a','estate-mcp','native-transport-security','protocol-security','release-still-serving']],
   ] as const) {
-    const observations = checks.map(name => ({name, passed:true, detail:'fixture reading'}));
+    const source = 'a'.repeat(40), digest = 'a'.repeat(64);
+    const serving = ['agent-runtime','home-mcp'].map(app => ({app, source, version:'33f6919b-72f0-460b-8028-da626b42c312', deployedAt:NOW}));
+    const classes = ['ask-as-me-wire', 'vault-record-scope-grant', 'mcp-connector-bearer'];
+    const details: Record<string, unknown> = {
+      'serving-release': serving, 'release-still-serving': serving,
+      'credential-inventory': {classes, homeSessions:{subjects:8, acceptedAtResource:8}},
+      'consumer-coverage': {missing:[], liveAndLocalClasses:classes, testRevision:source},
+      'native-resources': classes.slice(0, 2).map(credentialClass => ({credentialClass, originalRead:200, expiredRead:401, renewedRead:200, originalAfterRenewal:401})),
+      'outbound-connector': {beforeExpiry:'called', afterExpiry:'credential required', afterRenewal:'called', sameProviderCredentialAfterConsentExpired:'accepted at provider', fixtureRemoved:true},
+      'published-and-approved': {release:source, definitions:Array.from({length:6}, (_, i) => ({name:String(i), missing:[],
+        expectedAdapterOnlyDigest:'0x'+digest, publishedDigest:'0x'+digest, releasedDigest:'0x'+digest}))},
+      'released-standards': {installed:'test', releasePin:'test', matched:13, reviewed:13, sources:Array.from({length:13}, () => ({digest:'sha256:'+digest}))},
+      'town-a2a': {skill:'town.estate', estate:'faithnet', endpoint:'https://town.faithnet.io/a2a'},
+      'estate-mcp': {peer:'@modelcontextprotocol/sdk', observations:['a','b'].map(matchedSubject => ({matchedSubject, resource:'https://home-mcp.faithnet.io/mcp'}))},
+      'native-transport-security': 'sha256:'+digest,
+      'protocol-security': ['wimse-credential','authzen-pdp','oauth-outbound','shared-signals'].map(profile => ({profile, release:source, boundary:'https://example.test', disposition:'verified'})),
+    };
+    const observations = checks.map(name => ({name, passed:true, detail:details[name]}));
     const evidence = () => Buffer.from(JSON.stringify({gate, observations}));
     const report = () => ({gateId:gate, requirements:[requirement], ...remainingVerdict(gate, observations)}) as GateReportV1;
     const green = report();
     assert.equal(green.result, 'green');
     verifyRemainingOutput(green, evidence());
+    const original = observations[0].detail;
+    observations[0].detail = 'fixture claim without a release';
+    assert.throws(() => verifyRemainingOutput(green, evidence()), /incomplete passing Faithnet evidence/);
+    observations[0].detail = original;
     observations[2].passed = false;
     assert.equal(report().result, 'red');
     verifyRemainingOutput(report(), evidence());
