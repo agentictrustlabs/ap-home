@@ -1,3 +1,4 @@
+import type { CalendarTiming } from './studio-calendar-timing.js';
 import { calendarCapability, calendarWorkspace, studioLedgerKey, studioProfileKey } from './studio-calendar.js';
 export { studioLedgerKey, studioProfileKey };
 import { staffOperations, attendanceCapability, scopedAttendanceWrite } from "./studio-team.js";
@@ -93,6 +94,7 @@ export async function businessOperation(
   read: (key: string) => Promise<unknown>,
   write: (key: string, record: unknown) => Promise<void>,
   readCalendarRecords?: () => Promise<Response>,
+  timing?: CalendarTiming,
 ) {
   const owner = input.org;
   const deny = (code: string, message: string, status: number) => ({
@@ -108,7 +110,7 @@ export async function businessOperation(
         : !studioPublicOperations.has(input.capability)
   )
     return deny("forbidden", "This agent cannot perform that operation for this caller.", 403);
-  if (input.capability === calendarCapability) return calendarWorkspace(input, binding, readCalendarRecords);
+  if (input.capability === calendarCapability) return calendarWorkspace(input, binding, readCalendarRecords, timing);
   if (input.capability === "wanderwell.apply.studio.examplebookings" &&
       (input.args.business !== owner || input.args.confirmed !== true || !/^0x[0-9a-f]{40}$/i.test(input.person ?? "")))
     return deny("forbidden", "Confirm this import as the addressed business's custodian.", 403);

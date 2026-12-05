@@ -1,4 +1,5 @@
-import { calendarRecordKeys } from './studio-calendar.js';
+import { CalendarTiming } from './studio-calendar-timing.js';
+import { calendarCapability, calendarRecordKeys } from './studio-calendar.js';
 import {businessOperation,studioProfileKey,checkBookedProfile,type StudioRole} from './studio-operations.js';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
@@ -1079,6 +1080,7 @@ export class InteractionsDO {
     grant: IncomingDelegation,
     toolName: VaultToolName,
     toolArgs: Record<string, unknown>,
+    timing?: CalendarTiming,
   ): Promise<Response> {
     if (this.deps?.vaultTool) return this.deps.vaultTool(grant, toolName, toolArgs);
     const env = this.env;
@@ -1102,7 +1104,7 @@ export class InteractionsDO {
         let last: Response | null = null;
         for (let attempt = 0; attempt < 4; attempt++) {
           countVaultCall(toolName, { throttled: attempt > 0 });
-          const resp = await callMcpToolBound({ env, toolName, grant, sessionLeaf: leaf, toolArgs });
+          const resp = await callMcpToolBound({ env, toolName, grant, sessionLeaf: leaf, toolArgs, timing });
           if (resp.status !== 401 && resp.status !== 429) return resp;
           const peek = resp.clone();
           const out = (await peek.json().catch(() => ({}))) as { code?: string; retryAfterMs?: number };
@@ -3432,10 +3434,11 @@ export class InteractionsDO {
           const grant=g;
           const input={org:principal.toLowerCase(),role:body.role as StudioRole,person:typeof body.person==='string'?body.person:undefined,
             capability:String(body.capability??''), args:(body.args??{}) as Record<string,unknown>};
+          const timing=input.role==='steward' && input.capability===calendarCapability ? new CalendarTiming() : undefined;
           const answer=await this.serialize(()=>businessOperation(input,this.env.WANDERWELL_STUDIO,
             key=>this.readDoc(grant,key,null), (key,record)=>this.writeDoc(grant,key,record),
-            ()=>this.vaultRaw(grant).callTool('get_vault_records',{recordTypes:[...calendarRecordKeys]})));
-          return json({ok:true,...answer});
+            ()=>this.mcpVaultTool(grant,'get_vault_records',{recordTypes:[...calendarRecordKeys]},timing),timing));
+          return json({ok:true,...answer,...(timing && 'result' in answer ? {calendarTiming:timing.receipt()} : {})});
         }
         if (op === 'internal.library.catalogEdit') {
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });

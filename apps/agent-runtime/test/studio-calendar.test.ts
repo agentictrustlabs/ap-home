@@ -149,3 +149,21 @@ describe('the custodian calendar projection', () => {
       });
   });
 });
+
+
+it('records only bounded stage durations, accumulates retries and leaves payloads and failures untouched', async () => {
+  const { CalendarTiming, calendarTime } = await import('../src/studio-calendar-timing');
+  let now = 100;
+  const timing = new CalendarTiming(() => now);
+  const result = await timing.time('vaultBatchMs', async () => {
+    await timing.time('mcpMs', async () => { now += 7; });
+    await timing.time('mcpMs', async () => { now += 11; });
+    now += 3;
+    return 'private-calendar';
+  });
+  expect(result).toBe('private-calendar');
+  await expect(timing.time('macMs', async () => { now++; throw Error('private-error'); })).rejects.toThrow('private-error');
+  expect(timing.receipt({ businessMs: 999999, routeMs: -1, tokenMs: Infinity, custodyMs:'3', actor:'private' }))
+    .toEqual({ businessMs:120000, vaultBatchMs:21, mcpMs:18, macMs:1 });
+  expect(await calendarTime(undefined, 'mcpMs', async () => 'untimed')).toBe('untimed');
+});
