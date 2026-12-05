@@ -2,10 +2,10 @@
 import assert from 'node:assert/strict';
 import { createPublicClient, defineChain, encodeFunctionData, http, parseAbi, toEventSelector, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { buildVaultRecordScopeCaveat, mintDelegationToken, hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { callAsPerson } from '../apps/home-mcp/src/a2a.ts';
-import { askGrant, chainId, fixtureAccount, homeHeaders, home, manager, post, runtime } from './lib/faithnet-demo-grant.mts';
+import { askGrant, chainId, fixtureAccount, homeHeaders, home, manager, post, readDemoVaultRecord, runtime, vaultEndpoint, vaultReadGrant } from './lib/faithnet-demo-grant.mts';
 
 const rpc = runtime + '/rpc';
 const chain = defineChain({ id: chainId, name: 'Faithchain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } });
@@ -65,24 +65,9 @@ async function cancelFixture() {
 }
 // Each resource has its own grant shape. Revoke both disposable grants in the same account transaction.
 const vaultResource = 'aims-revocation-' + crypto.randomUUID();
-const vaultGrant: Delegation = { ...grant, caveats: [grant.caveats[0], buildVaultRecordScopeCaveat([
-  {server: 'demo-mcp', resources: ['vault:' + vaultResource], ops: ['read']}])], signature: '0x' };
-const vaultDigest = hashDelegation(vaultGrant, chainId, manager);
-const controlGrant = { ...vaultGrant, salt: vaultGrant.salt + 1n };
-const controlDigest = hashDelegation(controlGrant, chainId, manager);
-for (const issued of [vaultGrant, controlGrant]) {
-  const response = await post(home + '/connect/persona-sign', { digest: hashDelegation(issued, chainId, manager) }, { authorization: ownerHeaders.authorization });
-  assert.ok(response.ok);
-  issued.signature = (await response.json()).signature;
-}
-const vaultEndpoint = 'https://edge.faithnet.io/mcp/vault/get';
-const { authorization: _homeBearer, ...vaultHeaders } = ownerHeaders;
-async function vaultRead(issued = vaultGrant) {
-  const { token } = await mintDelegationToken({ iss: 'faithnet-aims-observer', aud: 'urn:mcp:server:person', sub: person.actor,
-    delegation: issued, sessionKeyAddress: delegate.address, ttlSeconds: 60, usageLimit: 1 }, message => delegate.signMessage({ message }));
-  const res = await post(vaultEndpoint, { token, recordType: vaultResource }, vaultHeaders);
-  return { status: res.status, body: await res.json() };
-}
+const { grant: vaultGrant, digest: vaultDigest } = await vaultReadGrant(person, delegate.address, expires, vaultResource);
+const { grant: controlGrant, digest: controlDigest } = await vaultReadGrant(person, delegate.address, expires, vaultResource);
+const vaultRead = (issued = vaultGrant) => readDemoVaultRecord(issued, delegate, vaultResource, ownerHeaders);
 try {
   // Generation 4 lets the delegator revoke its own struct without publishing the usable grant signature.
   const callData = buildExecuteBatchCallData([grant, vaultGrant].map(issued => ({ to: manager as Hex, value: 0n,

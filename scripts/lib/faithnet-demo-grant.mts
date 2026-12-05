@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { type Address, type Hex } from 'viem';
-import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, hashDelegation, methodSelector, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
+import type { PrivateKeyAccount } from 'viem/accounts';
+import { buildCaveat, buildVaultRecordScopeCaveat, mintDelegationToken, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, hashDelegation, methodSelector, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 
 export const home = 'https://www.faithnet.me';
 export const runtime = 'https://a2a.faithnet.io';
@@ -33,11 +34,34 @@ export async function fixtureAccount(handle: typeof declaredDemoHandles[number])
   return { actor, handle, token: login.homeSession as string, name: login.agent_name ?? handle + '.me' };
 }
 
-export async function askGrant(person: Awaited<ReturnType<typeof fixtureAccount>>, delegate: Address, expires: number) {
+type DemoPerson = Awaited<ReturnType<typeof fixtureAccount>>;
+
+export async function askGrant(person: DemoPerson, delegate: Address, expires: number) {
+  return signScopedGrant(person, delegate, expires, [buildCaveat(methods, encodeAllowedMethodsTerms([methodSelector('harness.ask')])),
+    buildCaveat(targets, encodeAllowedTargetsTerms([person.actor]))]);
+}
+
+export const vaultEndpoint = 'https://edge.faithnet.io/mcp/vault/get';
+
+export function vaultReadGrant(person: DemoPerson, delegate: Address, expires: number, recordType: string) {
+  return signScopedGrant(person, delegate, expires, [buildVaultRecordScopeCaveat([
+    { server: 'demo-mcp', resources: ['vault:' + recordType], ops: ['read'] },
+  ])]);
+}
+
+export async function readDemoVaultRecord(grant: Delegation, delegate: PrivateKeyAccount, recordType: string,
+    headers: Awaited<ReturnType<typeof homeHeaders>>) {
+  const { token } = await mintDelegationToken({ iss: 'faithnet-aims-observer', aud: 'urn:mcp:server:person', sub: grant.delegator,
+    delegation: grant, sessionKeyAddress: delegate.address, ttlSeconds: 60, usageLimit: 1 }, message => delegate.signMessage({ message }));
+  const { authorization: _homeCredential, ...edgeHeaders } = headers;
+  const response = await post(vaultEndpoint, { token, recordType }, edgeHeaders);
+  return { status: response.status, body: await response.json() };
+}
+
+async function signScopedGrant(person: DemoPerson, delegate: Address, expires: number, scope: Delegation['caveats']) {
   const now = Math.floor(Date.now() / 1000);
   const grant: Delegation = { delegator: person.actor, delegate, authority: ROOT_AUTHORITY, salt: BigInt('0x' + randomBytes(16).toString('hex')),
-    caveats: [buildCaveat(clock, encodeTimestampTerms(now - 30, expires)), buildCaveat(methods, encodeAllowedMethodsTerms([methodSelector('harness.ask')])),
-      buildCaveat(targets, encodeAllowedTargetsTerms([person.actor]))], signature: '0x' };
+    caveats: [buildCaveat(clock, encodeTimestampTerms(now - 30, expires)), ...scope], signature: '0x' };
   const digest = hashDelegation(grant, chainId, manager);
   const response = await post(home + '/connect/persona-sign', { digest }, { authorization: 'Bearer ' + person.token });
   assert.equal(response.status, 200);

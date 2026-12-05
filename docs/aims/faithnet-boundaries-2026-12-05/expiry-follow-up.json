@@ -1,0 +1,54 @@
+{
+  "completedAt": "2026-12-05T00:24:19.511Z",
+  "transcriptSha256": "23000e2afc5c58e38f775002502ff91492caa9c0992b3af95bd9a010e5a83a06",
+  "chain": {
+    "chainId": 34348,
+    "manager": "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490",
+    "grantDigest": "0x047c3a076410868361a0030c75af1577c8f16b91a8d3e44d69914e7f30126d12",
+    "expiry": 1796430138,
+    "method": "balanceOf",
+    "value": 0,
+    "accepted": {
+      "block": 188007,
+      "hash": "0x3d2a4f652910e69403252f7c263015ed2ed5cd9d4a832ff9eff07e1311d8f537",
+      "time": 1796430135
+    },
+    "refused": {
+      "block": 188008,
+      "hash": "0x3e4c7458341eb7365e3ee0ebd7f1a89098b26c83f26230e21f9ea22567878ad0",
+      "time": 1796430195
+    },
+    "publicTransactions": 0
+  },
+  "resources": [
+    {
+      "resource": "https://a2a.faithnet.io/harness/records",
+      "credentialClass": "ask-as-me-wire",
+      "fixture": "alice",
+      "originalDigest": "0x01ca42aa8636fc919ece2e143100a375b819093f8d8ce5e2666dd1f7f0768c08",
+      "renewedDigest": "0xca288b67e80222d940717dc3f9d4ca692993ef1ea7fabb2ea9700d3acd129c30",
+      "expiry": 1796430223,
+      "observedBlock": 188009,
+      "originalRead": 200,
+      "expiredRead": 401,
+      "renewedRead": 200,
+      "originalAfterRenewal": 401
+    },
+    {
+      "resource": "https://edge.faithnet.io/mcp/vault/get",
+      "credentialClass": "vault-record-scope-grant",
+      "fixture": "alice",
+      "originalDigest": "0xb1b25924d62b5f3b3ea5ab427a027de80e2f578280c84fbab1c33111a7db6d2b",
+      "renewedDigest": "0xbf373db7dae8394afe636787461e2a8f4f7a29e6be30fb22224a999a0b36d919",
+      "expiry": 1796430223,
+      "observedBlock": 188009,
+      "observedBlockHash": "0x3cf5e4fd6ab94dd7b00fa35c9c29b992598083eaa81fb43742ceb44a63329d81",
+      "originalRead": 200,
+      "expiredRead": 401,
+      "renewedRead": 200,
+      "originalAfterRenewal": 401,
+      "recordWasEmpty": true,
+      "publicTransactions": 0
+    }
+  ]
+}

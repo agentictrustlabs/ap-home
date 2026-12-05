@@ -85,7 +85,8 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
     const args = [script, ...(isTown ? ['--origin', release.origin, '--release', releaseFile] : [])];
     // A targeted reassessment retains prior signed observations and their dates for the untouched controls.
     const refresh = new Set(['verify-faithnet-authority-paths', 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment',
-      'verify-faithnet-native-revocation', 'verify-faithnet-adapter-census', 'verify-aims-audit-store', 'verify-aims-audit-posture', 'gate:card-signature']);
+      'verify-faithnet-native-expiry', 'verify-faithnet-native-revocation', 'verify-faithnet-adapter-census', 'verify-aims-audit-store',
+      'verify-aims-audit-posture', 'gate:card-signature']);
     if (update && !refresh.has(id) && !isFederation) {
       const bundle = JSON.parse(readFileSync(join(previous, name + '.json'), 'utf8'));
       const verified = await Promise.all(bundle.reports.map(async (entry: {signer: string; jws: string}) =>
