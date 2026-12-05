@@ -1,12 +1,13 @@
 // WHICH HOME ROUTES TAKE AN APP'S OWN id_token AS THE PERSON (ported from global-church/gcid adcc4cb7, with ap-home's
 // route list). An app's token is refused on every route its CURATED entry does not list in `home_api_bearer`; a
 // member-registered app never qualifies; the person's Home session is accepted everywhere it was. Real keys, real verifiers.
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { generateBrokerKeypair, mintAgentSession, mintIdToken } from '@agenticprimitives/connect';
 import { resolveOrigin } from './origin';
 import { getServer } from './server-broker';
 import { appMayBear, personFromBearer } from './person-bearer';
 import * as relatedOrgs from '../connect/related-orgs';
+import * as sessionToken from '../connect/session-token';
 import * as findable from '../connect/findable';
 import * as friendInvite from '../connect/friend-invite';
 import * as profileProposal from '../connect/profile-proposal';
@@ -36,8 +37,8 @@ let iss: string;
 const SUB = `eip155:34348:${PERSON}` as Parameters<typeof mintIdToken>[0]['sub'];
 const idToken = async (aud: string, nonce?: string) =>
   mintIdToken({ iss, sub: SUB, aud, ttlSeconds: 600, ...(nonce ? { nonce } : {}) }, (await getServer(env)).signer);
-const homeSession = async () =>
-  mintAgentSession({ sub: SUB, principal: { kind: 'email', id: 'h', assurance: 'asserted', role: 'login-grade' }, assurance: 'asserted', aud: 'demo-sso', iss, ttlSeconds: 600 }, (await getServer(env)).signer);
+const homeSession = async (ttlSeconds = 600) =>
+  mintAgentSession({ sub: SUB, principal: { kind: 'email', id: 'h', assurance: 'asserted', role: 'login-grade' }, assurance: 'asserted', aud: 'demo-sso', iss, ttlSeconds }, (await getServer(env)).signer);
 const req = (path: string, bearer: string, init: RequestInit = {}) =>
   new Request(`${BASE}${path}`, { ...init, headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` } });
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -88,6 +89,36 @@ describe('personFromBearer — an app token only where the route says so', () =>
 });
 
 describe('/connect/related-orgs — listed apps keep the person view; others are refused', () => {
+  it.each(['home-session', 'relying-app-id-token'])('%s expires and renews at the protected Home resource', async (kind) => {
+    const issuedAt = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(issuedAt);
+    const sessionLifetime = 12 * 60 * 60;
+    async function issue() {
+      const session = await homeSession(sessionLifetime);
+      if (kind === 'home-session') return { bearer: session, seconds: sessionLifetime };
+      const response = await call(sessionToken.onRequestPost, req('/connect/session-token', session, {
+        method: 'POST', body: JSON.stringify({ client_id: 'gather-app' }),
+      }));
+      expect(response.status).toBe(200);
+      const grant = await response.json() as { id_token: string; expires_in: number };
+      expect(grant.expires_in).toBe(3600);
+      return { bearer: grant.id_token, seconds: grant.expires_in };
+    }
+    const read = (bearer: string) => call(relatedOrgs.onRequestGet, req('/connect/related-orgs', bearer));
+    try {
+      const original = await issue();
+      const expiresAt = issuedAt + original.seconds * 1000;
+      clock.mockReturnValue(expiresAt - 1);
+      expect((await read(original.bearer)).status).toBe(200);
+      clock.mockReturnValue(expiresAt);
+      expect((await read(original.bearer)).status).toBe(401);
+      const renewed = await issue();
+      expect((await read(renewed.bearer)).status).toBe(200);
+      expect((await read(original.bearer)).status).toBe(401);
+    } finally {
+      clock.mockRestore();
+    }
+  });
   const rows = async (r: Response) => ((await r.json()) as { orgs?: Array<Record<string, unknown>> }).orgs ?? [];
   it("a listed app's id_token (Gather, with its sign-in nonce) reads the person's view", async () => {
     const r = await call(relatedOrgs.onRequestGet, req('/connect/related-orgs', await idToken('gather-app', 'n-1')));
