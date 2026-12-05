@@ -61,6 +61,73 @@ const seedLink = (extra: Record<string, unknown> = {}) => {
 describe('related-orgs — the organization common name', () => {
   beforeEach(() => { store = new Map(); });
 
+  it('opens a known organization without reading or repairing other organization links', async () => {
+    const other = '0x' + 'b'.repeat(40);
+    seedLink();
+    store.set(`related-idx:${PERSON}`, JSON.stringify([ORG, other]));
+    const gets = vi.spyOn(store, 'get');
+    const response = await onRequestGet(ctx(new Request(`https://home.test/connect/related-orgs?org=${ORG}`, {headers:{authorization:'Bearer t'}})));
+    expect(response.status).toBe(200);
+    const {orgs} = await response.json() as {orgs:{orgAgent:string}[]};
+    expect(orgs.map(row=>row.orgAgent)).toEqual([ORG]);
+    expect(gets).not.toHaveBeenCalledWith(`related:${PERSON}:${other}`);
+    expect(gets).not.toHaveBeenCalledWith(`org-workspace:${ORG}`);
+  });
+
+  it('keeps the signed-session, relying-client and server-side membership checks on a single link', async () => {
+    const { memberMarkKey } = await import('../_lib/steward-record');
+    seedLink({ stewardshipDelegation: { delegator: ORG, delegate: PERSON } });
+    store.set(memberMarkKey(PERSON, ORG), '1');
+    const base = 'https://home.test/connect/related-orgs?org=' + ORG;
+    const read = (url: string) => onRequestGet(ctx(new Request(url, { headers: { authorization: 'Bearer t' } })));
+    const missingBearer = await onRequestGet(ctx(new Request(base)));
+    expect(missingBearer.status).toBe(400);
+    const own = await read(base);
+    expect((await own.json()).orgs).toMatchObject([{ orgAgent: ORG, relationship: 'member', stewardshipDelegation: null }]);
+    expect((await (await read(base + '&client_id=another-app')).json()).orgs).toEqual([]);
+    expect((await (await read(base.replace(ORG, '0x'+'b'.repeat(40)))).json()).orgs).toEqual([]);
+    expect((await read(base.replace(ORG, 'invalid'))).status).toBe(400);
+  });
+  it('opens one steward link with fixed work on a 32-organization account', async () => {
+    const peers = Array.from({ length: 31 }, (_, i) => '0x' + String(i + 1).padStart(40, '0'));
+    const ids = [ORG, ...peers];
+    for (const org of ids) {
+      store.set('related:' + PERSON + ':' + org, JSON.stringify({
+        orgAgent: org, orgName: 'registered.org', requestedBy: CLIENT, relationship: 'steward',
+        stewardshipDelegation: { delegator: org, delegate: PERSON },
+      }));
+    }
+    store.set('related-idx:' + PERSON, JSON.stringify(ids));
+    const doc = {orgs:Object.fromEntries(ids.map(id => [id, { relationship:'steward' }]))};
+    const get = vi.spyOn(store, 'get');
+    const put = vi.spyOn(store, 'set');
+    const runtime = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ok:true, relationships:doc}));
+    async function measured(query: string) {
+      const request = new Request('https://home.test/connect/related-orgs' + query, { headers:{authorization:'Bearer t'} });
+      const routeContext = ctx(request) as { request:Request; env:Record<string,unknown> };
+      routeContext.env.A2A_CUSTODY_URL = 'https://runtime.test';
+      get.mockClear(); put.mockClear(); runtime.mockClear();
+      const response = await onRequestGet(routeContext as never);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      return { rows:JSON.parse(text).orgs, reads:get.mock.calls.length, writes:put.mock.calls.length,
+        runtimeReads:runtime.mock.calls.length, bytes:Buffer.byteLength(text) };
+    }
+    try {
+      const full = await measured('');
+      const target = await measured('?org='+ORG);
+      expect(full.rows).toHaveLength(32);
+      expect(target.rows).toEqual(full.rows.filter((row:{orgAgent:string})=>row.orgAgent===ORG));
+      expect(target.reads).toBe(3); // direct index, scoped row, server's member mark
+      expect(target.runtimeReads).toBe(0);
+      expect(target.writes).toBe(0);
+      expect(full.reads).toBeGreaterThan(32 * 3);
+      expect(full.runtimeReads).toBe(2);
+      expect(full.writes).toBe(1);
+      expect(target.bytes).toBeLessThan(full.bytes / 25);
+    } finally {runtime.mockRestore();}
+  });
+
   it('keeps a photo-only projection and clears it when the steward removes the image', async () => {
     seedLink();
     const photo = 'data:image/png;base64,iVBORw0KGgo=';
