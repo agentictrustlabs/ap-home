@@ -1,0 +1,1 @@
+✓ verify-aims-oauth-discovery · 401 challenge, resource, issuer, HTTPS endpoints, S256 and scopes

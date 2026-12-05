@@ -1,0 +1,195 @@
+{
+  "gate": "verify-faithnet-credential-expiration",
+  "observations": [
+    {
+      "name": "serving-release",
+      "passed": true,
+      "detail": [
+        {
+          "app": "agent-runtime",
+          "version": "207424c4-2ab9-4d4a-b00b-56b7fad44bed",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:07:34.579668Z"
+        },
+        {
+          "app": "home-mcp",
+          "version": "62b33c7e-943e-4db0-b309-d352048dc5a3",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:08:02.865981Z"
+        }
+      ]
+    },
+    {
+      "name": "credential-inventory",
+      "passed": true,
+      "detail": {
+        "classes": [
+          "mandate",
+          "person-session-leaf",
+          "org-session-leaf-ladder",
+          "ask-as-me-wire",
+          "standing-wire",
+          "person-site-grant",
+          "self-vault-grant",
+          "site-grant-structural",
+          "vault-record-scope-grant",
+          "vault-key-authorization",
+          "inbox-delivery-grant",
+          "interactions-grant",
+          "org-resource-access-grant",
+          "consult-grant",
+          "archetype-dispatch-grant",
+          "service-agent-wire",
+          "operational-intent-grant",
+          "org-read-grant",
+          "workspace-operating-grant",
+          "payment-mandate",
+          "scoped-host-grant",
+          "content-signer-leaf",
+          "friendship-grant",
+          "invite-grant",
+          "chartered-stewardship-grant",
+          "study-grant",
+          "directory-listing",
+          "read-grant",
+          "community-messaging-grant",
+          "runtime-pairing-session-wire",
+          "demo-steward-grant",
+          "home-session",
+          "relying-app-id-token",
+          "runtime-a2a-session",
+          "home-mcp-access",
+          "home-mcp-refresh",
+          "home-mcp-connection-key",
+          "mcp-connector-bearer"
+        ],
+        "homeSessions": {
+          "subjects": 8,
+          "minimumIssuedSeconds": 43200,
+          "maximumIssuedSeconds": 43200,
+          "acceptedAtResource": 8
+        },
+        "aboveRecommendation": 18
+      }
+    },
+    {
+      "name": "native-resources",
+      "passed": true,
+      "detail": [
+        {
+          "resource": "https://a2a.faithnet.io/harness/records",
+          "credentialClass": "ask-as-me-wire",
+          "fixture": "alice",
+          "originalDigest": "0x16afcb0026c1cb08fa782517bc46610587598e3a9070ec6409c81be145f7d889",
+          "renewedDigest": "0x22bac80b4fbb16d2c8fb998a07026c69dad82625ac3c25833840ca7b4b9477cf",
+          "expiry": 1796467423,
+          "observedBlock": 188734,
+          "originalRead": 200,
+          "expiredRead": 401,
+          "renewedRead": 200,
+          "originalAfterRenewal": 401
+        },
+        {
+          "resource": "https://edge.faithnet.io/mcp/vault/get",
+          "credentialClass": "vault-record-scope-grant",
+          "fixture": "alice",
+          "originalDigest": "0x8339fbd84b8eb643d46b68c732d6b7434d504837996679fcd40f72b333d6f6e2",
+          "renewedDigest": "0x94a34985cff70c1d1d261096e43c9caea4b74ba54fed1cec9ff2f7b682519c62",
+          "expiry": 1796467423,
+          "observedBlock": 188734,
+          "observedBlockHash": "0x13153e1586b2b71cdcd213ee878f49e4eb296defd3f3e1a26bdd48315dd47a4e",
+          "originalRead": 200,
+          "expiredRead": 401,
+          "renewedRead": 200,
+          "originalAfterRenewal": 401,
+          "recordWasEmpty": true,
+          "publicTransactions": 0
+        }
+      ]
+    },
+    {
+      "name": "outbound-connector",
+      "passed": false,
+      "detail": "Faithnet runtime lacks AKCS_MCP_ENVELOPE_TOKEN"
+    },
+    {
+      "name": "consumer-coverage",
+      "passed": false,
+      "detail": {
+        "testRevision": "79bc63577b3fbd70943500f32f383624a85d43b3",
+        "liveAndLocalClasses": [
+          "ask-as-me-wire",
+          "home-mcp-access",
+          "home-mcp-connection-key",
+          "home-mcp-refresh",
+          "home-session",
+          "inbox-delivery-grant",
+          "interactions-grant",
+          "mandate",
+          "org-session-leaf-ladder",
+          "person-session-leaf",
+          "relying-app-id-token",
+          "vault-record-scope-grant"
+        ],
+        "localHandlerClasses": [
+          "interactions-grant",
+          "inbox-delivery-grant",
+          "person-session-leaf",
+          "org-session-leaf-ladder",
+          "mandate",
+          "home-session",
+          "relying-app-id-token",
+          "home-mcp-access",
+          "home-mcp-refresh",
+          "home-mcp-connection-key"
+        ],
+        "missing": [
+          "standing-wire",
+          "person-site-grant",
+          "self-vault-grant",
+          "site-grant-structural",
+          "vault-key-authorization",
+          "org-resource-access-grant",
+          "consult-grant",
+          "archetype-dispatch-grant",
+          "service-agent-wire",
+          "operational-intent-grant",
+          "org-read-grant",
+          "workspace-operating-grant",
+          "payment-mandate",
+          "scoped-host-grant",
+          "content-signer-leaf",
+          "friendship-grant",
+          "invite-grant",
+          "chartered-stewardship-grant",
+          "study-grant",
+          "directory-listing",
+          "read-grant",
+          "community-messaging-grant",
+          "runtime-pairing-session-wire",
+          "demo-steward-grant",
+          "runtime-a2a-session",
+          "mcp-connector-bearer"
+        ]
+      }
+    },
+    {
+      "name": "release-still-serving",
+      "passed": true,
+      "detail": [
+        {
+          "app": "agent-runtime",
+          "version": "207424c4-2ab9-4d4a-b00b-56b7fad44bed",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:07:34.579668Z"
+        },
+        {
+          "app": "home-mcp",
+          "version": "62b33c7e-943e-4db0-b309-d352048dc5a3",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:08:02.865981Z"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+boundary ap-federation-door:faithnet 34348 https://door-faithnet.ap-federation.faithnet.io
+⊘ skipped: Prior full strict-signature observation does not cover the current Worker 139b09f7-e35d-4944-84ff-96fd6885dca2

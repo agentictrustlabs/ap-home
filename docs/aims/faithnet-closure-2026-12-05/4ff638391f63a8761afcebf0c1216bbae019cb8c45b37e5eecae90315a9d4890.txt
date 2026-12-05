@@ -1,0 +1,460 @@
+{
+  "gate": "verify-faithnet-adapter-security",
+  "observations": [
+    {
+      "name": "serving-release",
+      "passed": true,
+      "detail": [
+        {
+          "app": "agent-runtime",
+          "version": "207424c4-2ab9-4d4a-b00b-56b7fad44bed",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:07:34.579668Z"
+        },
+        {
+          "app": "home-mcp",
+          "version": "62b33c7e-943e-4db0-b309-d352048dc5a3",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:08:02.865981Z"
+        }
+      ]
+    },
+    {
+      "name": "published-and-approved",
+      "passed": false,
+      "detail": {
+        "release": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+        "definitions": [
+          {
+            "name": "agentic-trust/org-steward",
+            "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/org-steward/definition",
+            "releasedDigest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+            "publishedDigest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+            "missing": [
+              "treasury.fund",
+              "treasury.payment.execute",
+              "messaging.direct.send",
+              "treasury.create",
+              "organization.membership.invite",
+              "organization.team.create",
+              "treasury.primary.declare",
+              "access.grant.revoke",
+              "coordination.contribution.propose",
+              "coordination.contribution.allocate",
+              "service.create",
+              "coordination.milestone.achieve",
+              "coordination.decision.request",
+              "coordination.decision.record",
+              "context.instruction.declare",
+              "coordination.commitment.withdraw",
+              "coordination.commitment.reallocate",
+              "coordination.step.satisfy",
+              "github.pr.open",
+              "github.pr.comment",
+              "github.pr.merge",
+              "build.run",
+              "build.promote",
+              "library.file.save",
+              "library.file.visibility",
+              "library.file.publish",
+              "organization.member.role.set"
+            ],
+            "expectedAdapterOnlyDigest": "0xead5247858f8a21d6019497d340108f27bbb9eaaba478648cad4e2db0e3197d9",
+            "matchesExpected": false,
+            "approvedMatchesExpected": false
+          },
+          {
+            "name": "agentic-trust/person-steward",
+            "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/person-steward/definition",
+            "releasedDigest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+            "publishedDigest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+            "missing": [
+              "treasury.fund",
+              "treasury.payment.execute",
+              "messaging.direct.send",
+              "resolution.invitation.request",
+              "organization.create",
+              "treasury.create",
+              "organization.membership.invite",
+              "organization.team.create",
+              "treasury.primary.declare",
+              "access.grant.revoke",
+              "profile.contact.update",
+              "household.member.record",
+              "household.create",
+              "service.create",
+              "context.instruction.declare",
+              "person.contact.invite",
+              "person.contact.remove",
+              "calendar.event.create",
+              "person.memory.remember",
+              "person.memory.forget",
+              "gmail.draft.create",
+              "person.routine.declare",
+              "person.routine.remove",
+              "gmail.message.send",
+              "person.preferences.set",
+              "calendar.event.delete",
+              "gmail.draft.delete",
+              "person.create",
+              "library.file.save",
+              "library.file.visibility",
+              "library.file.publish",
+              "organization.membership.accept",
+              "person.credential.add",
+              "person.credential.label",
+              "person.channel.link",
+              "person.channel.unlink",
+              "organization.member.role.set",
+              "person.faith.journey.record",
+              "person.faith.prayer.save",
+              "person.faith.care.request",
+              "library.grant.issue",
+              "person.church.home.save"
+            ],
+            "expectedAdapterOnlyDigest": "0x7200ccec7aa1354241d4933d741d83a225e4a819e57d39c6860918845e106f14",
+            "matchesExpected": false,
+            "approvedMatchesExpected": false
+          },
+          {
+            "name": "agentic-trust/coordinator",
+            "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/coordinator/definition",
+            "releasedDigest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+            "publishedDigest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+            "missing": [
+              "messaging.direct.send",
+              "coordination.endeavor.request",
+              "coordination.contribution.propose",
+              "coordination.contribution.allocate",
+              "coordination.endeavor.satisfy",
+              "coordination.milestone.achieve",
+              "coordination.decision.request",
+              "coordination.decision.record",
+              "context.instruction.declare",
+              "coordination.commitment.withdraw",
+              "coordination.commitment.reallocate",
+              "coordination.step.satisfy",
+              "messaging.topic.post",
+              "build.run",
+              "build.promote",
+              "library.file.save",
+              "library.file.visibility",
+              "library.file.publish"
+            ],
+            "expectedAdapterOnlyDigest": "0xd250ece68478240aba7630782c49a81182250a0325c550ed1df06e84f93e3212",
+            "matchesExpected": false,
+            "approvedMatchesExpected": false
+          },
+          {
+            "name": "agentic-trust/treasury-steward",
+            "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/treasury-steward/definition",
+            "releasedDigest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+            "publishedDigest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+            "missing": [
+              "treasury.fund",
+              "treasury.payment.execute",
+              "treasury.primary.declare"
+            ],
+            "expectedAdapterOnlyDigest": "0x8420bce2b8f2e9abae9583a03ea9da61e46d0434f0136394126f7ea61a1ab95e",
+            "matchesExpected": false,
+            "approvedMatchesExpected": false
+          },
+          {
+            "name": "agentic-trust/household-steward",
+            "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/agentic-trust/archetypes/household-steward/definition",
+            "releasedDigest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+            "publishedDigest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+            "missing": [
+              "treasury.fund",
+              "treasury.payment.execute",
+              "messaging.direct.send",
+              "treasury.create",
+              "organization.membership.invite",
+              "treasury.primary.declare",
+              "access.grant.revoke"
+            ],
+            "expectedAdapterOnlyDigest": "0x8875758a57e77e6e82f039efa07ae813f17ec7138ecc7275e6220f258fb66d15",
+            "matchesExpected": false,
+            "approvedMatchesExpected": false
+          },
+          {
+            "name": "wanderwell/wanderwell-household",
+            "source": "https://skills-a2a-production.richardpedersen3.workers.dev/context/contexts/wanderwell/archetypes/wanderwell-household/definition",
+            "releasedDigest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+            "publishedDigest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+            "missing": [
+              "wanderwell.save.household.plan.record",
+              "wanderwell.keep.household.planning.limits",
+              "treasury.payment.execute",
+              "messaging.direct.send",
+              "treasury.fund",
+              "organization.membership.invite",
+              "treasury.create",
+              "treasury.primary.declare",
+              "access.grant.revoke",
+              "library.file.save"
+            ],
+            "expectedAdapterOnlyDigest": "0x3166e79c04b83dd4219f9b0932b24208fcbef60b9524037cae793d59bfc87e0f",
+            "matchesExpected": false,
+            "approvedMatchesExpected": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "released-standards",
+      "passed": false,
+      "detail": {
+        "installed": "0.0.0-alpha.31",
+        "releasePin": "0.0.0-alpha.31",
+        "matched": 0,
+        "reviewed": 13,
+        "sources": [
+          {
+            "uri": "https://openid.github.io/authzen/authzen-access-request-approval-profile-1_0.html",
+            "bytes": 376449,
+            "digest": "sha256:7bef3b72320a1d660b69294fc9b160e87e2b7e46e499286f1900ede0768042f9"
+          },
+          {
+            "uri": "https://openid.github.io/authzen/authzen-coaz-framework-1_0.html",
+            "bytes": 118274,
+            "digest": "sha256:328a885dffd80a81808f94a166f198fcb2c00d6c2a0cac866b64971cceb9ee72"
+          },
+          {
+            "uri": "https://openid.github.io/authzen/authzen-coaz-mcp-binding-1_0.html",
+            "bytes": 132295,
+            "digest": "sha256:ca2da20dff27becaf6d66082b7120cfdb25b46b56dc7f879621b1c93e00a8a1c"
+          },
+          {
+            "uri": "https://openid.net/specs/authorization-api-1_0.html",
+            "bytes": 244580,
+            "digest": "sha256:f0ee89cc4a688f9f409dc323c8342579d74c45dc776a6b04a622ba9738de82bc"
+          },
+          {
+            "uri": "https://openid.net/specs/openid-caep-1_0-final.html",
+            "bytes": 109519,
+            "digest": "sha256:46337de47b7433b09008395896310cb0ed356e66abb4f99b33d2a31045a75931"
+          },
+          {
+            "uri": "https://openid.net/specs/openid-sharedsignals-framework-1_0-final.html",
+            "bytes": 247079,
+            "digest": "sha256:240e1567017d628d835fa61f0c1cc75f566605f3decaa26a6742c33f7ecd4f16"
+          },
+          {
+            "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-aims-01.txt",
+            "bytes": 79706,
+            "digest": "sha256:e841af4c870fc83770e65d9c2c3affe3f879099f5135f13fbc13bb0b750578b7"
+          },
+          {
+            "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-http-signature-09.txt",
+            "bytes": 64013,
+            "digest": "sha256:80af70b9b6f34b799ab9c2889d189ac22693339fbc96aa0799cf4a185b0eda68"
+          },
+          {
+            "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-identifier-04.txt",
+            "bytes": 33182,
+            "digest": "sha256:6dab3bce02dc085f40e0f84fb0575b1acc7f6b4cc87221ec3518eff6a7b1bceb"
+          },
+          {
+            "uri": "https://www.ietf.org/archive/id/draft-ietf-wimse-workload-creds-03.txt",
+            "bytes": 65841,
+            "digest": "sha256:a329bbd4a969813914ec9f78b4643d6af24fca831f5272622d0fb864c9bf5538"
+          },
+          {
+            "uri": "https://www.rfc-editor.org/rfc/rfc8693.txt",
+            "bytes": 63031,
+            "digest": "sha256:358d658014738bf4dc56c8aae2094ce716ede23b6d5a80488a7dc8e8d72da609"
+          },
+          {
+            "uri": "https://www.rfc-editor.org/rfc/rfc8725.txt",
+            "bytes": 30793,
+            "digest": "sha256:737b7013a2495dcfd5481cf4c57c87e2455d537c4cec1140c9096a71fcef0812"
+          },
+          {
+            "uri": "https://www.rfc-editor.org/rfc/rfc9325.txt",
+            "bytes": 96608,
+            "digest": "sha256:e3475381d056bde1eed65252954cce68250168454387f6799b38660806f215bc"
+          },
+          {
+            "uri": "https://www.rfc-editor.org/rfc/rfc9421.txt",
+            "bytes": 241160,
+            "digest": "sha256:612655786bf4293bfc486e4177571467fbb3de6e6f0eea90cb74c346a34fdf3c"
+          },
+          {
+            "uri": "https://www.rfc-editor.org/rfc/rfc9449.txt",
+            "bytes": 92478,
+            "digest": "sha256:3842c58e1f6043389416023b9bb8d765048266024982fbbd90640e05943f4e13"
+          },
+          {
+            "uri": "https://www.rfc-editor.org/rfc/rfc9700.txt",
+            "bytes": 124673,
+            "digest": "sha256:9919d061d40a97886ca866b51c69389b6c81c65cd4b979056c14fdbebfcf622a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "town-a2a",
+      "passed": true,
+      "detail": {
+        "observedAt": "2026-12-05T10:45:01.210392+00:00",
+        "sdk": "a2a-sdk",
+        "sdkVersion": "1.4.0",
+        "protocol": "1.0",
+        "binding": "JSONRPC",
+        "endpoint": "https://town.faithnet.io/a2a",
+        "cardRelease": "rel-20261111105306",
+        "town": "eip155:34348:0xcfd3119574a5fb2da234b9c16eb2146f9f68d406",
+        "skill": "town.estate",
+        "estate": "faithnet",
+        "declaredMcpServers": 2,
+        "requestMessageId": "999ff47a-5db2-40a7-a48b-80661d81483a"
+      }
+    },
+    {
+      "name": "estate-mcp",
+      "passed": true,
+      "detail": {
+        "peer": "@modelcontextprotocol/sdk",
+        "observations": [
+          {
+            "observedAt": "2026-12-05T10:45:34.703Z",
+            "resource": "https://home-mcp.faithnet.io/mcp",
+            "fixture": "dave",
+            "protocol": "2025-11-25",
+            "server": {
+              "name": "Home MCP",
+              "version": "0.1.0"
+            },
+            "scopedTool": "my_runs",
+            "matchedSubject": "0xded050982ff3a75cf804641c90915725e5d9053a"
+          },
+          {
+            "observedAt": "2026-12-05T10:45:36.540Z",
+            "resource": "https://home-mcp.faithnet.io/mcp",
+            "fixture": "david",
+            "protocol": "2025-11-25",
+            "server": {
+              "name": "Home MCP",
+              "version": "0.1.0"
+            },
+            "scopedTool": "my_runs",
+            "matchedSubject": "0x83b1161ee8e45b4e5e2a96d329c9d1c54e7eb20a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "native-transport-security",
+      "passed": false,
+      "detail": "sha256:359ca01aa37c9ea4fa7a52484b2ad1337161f559431121ad62c70b124aec97b0"
+    },
+    {
+      "name": "protocol-security",
+      "passed": false,
+      "detail": [
+        {
+          "worker": "139b09f7-e35d-4944-84ff-96fd6885dca2",
+          "doorSource": "e88ce9d460db1eb7521dc639bff2c619b9ee985b",
+          "doorTree": "66bdcdeb22e96fc77d6b985998ee56e1c700e231",
+          "release": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "profile": "wimse-credential",
+          "boundary": "https://door-faithnet.ap-federation.faithnet.io",
+          "disposition": "disabled",
+          "missingIssuerBindings": [
+            "WORKLOAD_ISSUER_URI",
+            "WORKLOAD_ISSUER_JWK"
+          ]
+        },
+        {
+          "worker": "139b09f7-e35d-4944-84ff-96fd6885dca2",
+          "doorSource": "e88ce9d460db1eb7521dc639bff2c619b9ee985b",
+          "doorTree": "66bdcdeb22e96fc77d6b985998ee56e1c700e231",
+          "release": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "profile": "authzen-pdp",
+          "boundary": "https://door-faithnet.ap-federation.faithnet.io",
+          "disposition": "needs-applicability-or-peer",
+          "reviewedDoorRoutes": [
+            "/",
+            "/a2a",
+            "/api/a2a",
+            "/federation/challenge",
+            "/federation/credentials",
+            "/federation/knock",
+            "/federation/pay-ticket",
+            "/federation/pay-ticket/settled",
+            "/federation/present",
+            "/federation/receipts",
+            "/federation/workload/verify",
+            "/health"
+          ],
+          "evidenceNeeded": "Confirm whether an external policy decision point handles Faithnet requests. The reviewed door does not expose an AuthZEN decision handler."
+        },
+        {
+          "worker": "139b09f7-e35d-4944-84ff-96fd6885dca2",
+          "doorSource": "e88ce9d460db1eb7521dc639bff2c619b9ee985b",
+          "doorTree": "66bdcdeb22e96fc77d6b985998ee56e1c700e231",
+          "release": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "profile": "oauth-outbound",
+          "boundary": "https://a2a.faithnet.io",
+          "disposition": "needs-outbound-peer",
+          "reviewedConnector": {
+            "path": "apps/agent-runtime/src/connectors/mcp-connector.ts",
+            "gitObject": "428c5d1ee8733afa453085606dddc1d007f12802"
+          },
+          "secondaryInboundIssuer": "https://home-mcp.faithnet.io",
+          "advertisedInboundGrants": [
+            "authorization_code",
+            "refresh_token"
+          ],
+          "pkce": [
+            "S256"
+          ],
+          "evidenceNeeded": "Observe the protected outbound call with the configured Faithnet connector and document the security controls for its credential type."
+        },
+        {
+          "worker": "139b09f7-e35d-4944-84ff-96fd6885dca2",
+          "doorSource": "e88ce9d460db1eb7521dc639bff2c619b9ee985b",
+          "doorTree": "66bdcdeb22e96fc77d6b985998ee56e1c700e231",
+          "release": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "profile": "shared-signals",
+          "boundary": "https://door-faithnet.ap-federation.faithnet.io",
+          "disposition": "needs-applicability-or-peer",
+          "reviewedDoorRoutes": [
+            "/",
+            "/a2a",
+            "/api/a2a",
+            "/federation/challenge",
+            "/federation/credentials",
+            "/federation/knock",
+            "/federation/pay-ticket",
+            "/federation/pay-ticket/settled",
+            "/federation/present",
+            "/federation/receipts",
+            "/federation/workload/verify",
+            "/health"
+          ],
+          "evidenceNeeded": "Verify a configured SSF receiver or record its absence across the Estate. The reviewed door has no SSF receipt handler."
+        }
+      ]
+    },
+    {
+      "name": "release-still-serving",
+      "passed": true,
+      "detail": [
+        {
+          "app": "agent-runtime",
+          "version": "207424c4-2ab9-4d4a-b00b-56b7fad44bed",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:07:34.579668Z"
+        },
+        {
+          "app": "home-mcp",
+          "version": "62b33c7e-943e-4db0-b309-d352048dc5a3",
+          "source": "12e6d04c9bbe3c680192a6bd892b19161561f575",
+          "deployedAt": "2026-12-05T01:08:02.865981Z"
+        }
+      ]
+    }
+  ]
+}
