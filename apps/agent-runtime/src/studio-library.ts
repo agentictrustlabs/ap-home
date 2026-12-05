@@ -1,3 +1,4 @@
+import {decodeLibraryText} from './library-tools.js';
 import {studioOwnerOperations} from './studio-operations.js';
 import type {MessageV1} from '@agenticprimitives/a2a/standard';
 import { AP_SUBJECT_ASK_EXTENSION_URI, subjectAnswer, validateSubjectAsk, type SubjectAskV1 } from '@agenticprimitives/a2a';
@@ -6,6 +7,41 @@ const documentId = 'wanderwell-studio-provider-profile-v1';
 export const studioClient = 'wanderwell-studio';
 export const studioProfilePageSize = 12_000;
 export const studioProfileLimit = 8 * studioProfilePageSize;
+
+// Only the two ends of the same in-isolate, authenticated harness request share this receiver.
+// The extra bytes never enter a generic tool result, run trace, task store, or another request.
+export const studioReadCapture = Symbol('studio-private-profile-read');
+type RecordReader = (owner:string, key:string)=>Promise<unknown>;
+export function studioProfileCapture(org:string) {
+  const owner = org.toLowerCase();
+  let artifact: {id?:unknown;version?:unknown;accessPolicy?:unknown;bytesB64?:unknown}|undefined;
+  return {
+    observe(read:RecordReader):RecordReader {
+      return async (subject,key) => {
+        const record = await read(subject,key);
+        if (subject.toLowerCase() === owner && key === 'content.artifact.' + documentId && record && typeof record === 'object')
+          artifact = record;
+        return record;
+      };
+    },
+    remainder(row:LibraryRow):string|undefined {
+      // Older, catalog-only documents can still be paged through the ordinary Library receipt.
+      if (row.read !== true || row.truncated !== true || !artifact || artifact.bytesB64 === undefined) return;
+      if (String(row.owner).toLowerCase() !== owner || row.file?.id !== documentId || row.file.accessPolicy !== 'private' ||
+          (row.offset ?? 0) !== 0 || typeof row.text !== 'string' || row.text.length !== studioProfilePageSize ||
+          typeof row.chars !== 'number' || !Number.isSafeInteger(row.chars) || row.chars <= studioProfilePageSize ||
+          row.chars > studioProfileLimit || !Number.isSafeInteger(row.file.version) || Number(row.file.version) < 1 ||
+          artifact.id !== documentId || artifact.version !== row.file.version || artifact.accessPolicy !== 'private' ||
+          typeof artifact.bytesB64 !== 'string' || artifact.bytesB64.length > 4 * studioProfileLimit)
+        throw new Error('The private Studio profile artifact did not match its Library receipt.');
+      const text = decodeLibraryText(artifact.bytesB64);
+      if (text.length !== row.chars || !text.startsWith(row.text))
+        throw new Error('The private Studio profile revision changed while reading. Reload it.');
+      return text.slice(row.text.length);
+    }
+  };
+}
+export type StudioReadRequest = Request & { [studioReadCapture]?: ReturnType<typeof studioProfileCapture> };
 
 /** The only plan this relying client can submit under a person's Studio login.
  * The receiver separately verifies the organization kind and the org → person stewardship on chain. */
