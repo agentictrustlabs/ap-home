@@ -1,6 +1,6 @@
 import { workloadIdentifierFor } from '@agenticprimitives/admission';
 import {assignedTeamOperation} from './studio-team.js';
-import {studioPublicOperations,type StudioBinding} from './studio-operations.js';
+import {studioPublicOperations, verifiedStudioOwner, type StudioBinding} from './studio-operations.js';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
@@ -173,6 +173,7 @@ import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public'
 import { studioClient, studioProfileAsk, studioReadCapture, type StudioReadRequest } from './studio-library.js';
 import { isCalendarWorkspaceMessage } from './studio-calendar.js';
 import { readLiveCardSkills } from './live-card-skills.js';
+import { addressingOf, releasedAddressing } from './card-addressing.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
@@ -1728,10 +1729,10 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
     studioClosureSummary:(agent,person)=>callInteractionsInternal(c.env,agent,'internal.studio.operations',{
       role:'steward',person,capability:'wanderwell.get.studio.closures',args:{business:agent.toLowerCase()}}),
     studioOperation: async (agent,person,ask) => {
-      const d=harnessDeps(c.env,buildAuditSink(c.env));
-      const presented=ask.asker.presented;
-      if(ask.request.args.business!==agent.toLowerCase() || !presented || presented.length!==1 || await d.agentTypeOf?.(agent)!=='org' ||
-         !await d.verifyStewardship?.({org:agent,person,wire:presented[0]}).catch(()=>false))
+      if (!await verifiedStudioOwner(agent, ask,
+        () => deps.agentTypeOf?.(agent),
+        wire => deps.verifyStewardship?.({org:agent,person,wire}),
+      ))
         return {owner:agent,error:{code:'business_not_yours',message:'The organization requires a verified steward.',status:403}};
       return callInteractionsInternal(c.env,agent,'internal.studio.operations',{role:'steward',person,capability:ask.request.capability,args:ask.request.args});
     },
@@ -1930,16 +1931,30 @@ async function serveAgentCard(c: Context<{ Bindings: Env }>): Promise<Response> 
   if (ctx.label && !ctx.agent) {
     return c.json({ error: 'agent_not_found', detail: ctx.ambiguous ? `the host "${ctx.label}" is held by more than one agent and is refused until that is settled` : `no Smart Agent for ${ctx.name ?? ctx.label}` }, 404);
   }
+  const addressing = c.req.path === '/.well-known/agent-card.json' && c.req.query('view') === 'addressing';
+  if (addressing && (!ctx.label || !ctx.agent || !ctx.name))
+    return c.json({error:'agent_not_found',detail:'This addressing view requires a registered agent host.'},404);
   // spec 347 §8.1 — a RELEASED card, when one is published for this agent, is served byte-for-byte: the
   // well-known publisher re-fetches and compares digests, and `atl:cardDigest` on the name points at it.
   // ONE mechanism (ADR-0013): a present-but-unparseable cache entry is a 500, never a quiet fall-through.
   if (ctx.agent && c.env.RELEASED_CARDS) {
     const raw = await c.env.RELEASED_CARDS.get(releasedCardKey(ctx.agent));
+    if (addressing && raw === '') return c.json({error:'released card cache entry malformed'},500);
     if (raw) {
       const entry = JSON.parse(raw) as { digest: string; releaseId: string; bytes: string };
       if (!/^sha256:[0-9a-f]{64}$/.test(entry.digest) || typeof entry.bytes !== 'string') return c.json({ error: 'released card cache entry malformed' }, 500);
+      if (addressing) {
+        const view = releasedAddressing(entry.bytes, entry.digest);
+        if (!view) return c.json({error:'released card cache entry malformed'},500);
+        return c.json(view,200,{'x-ap-card-source':'released'});
+      }
       return new Response(entry.bytes, { headers: { 'content-type': 'application/json; charset=utf-8', etag: `"${entry.digest}"`, 'x-ap-card-digest': entry.digest, 'x-ap-card-release': entry.releaseId, 'x-ap-card-source': 'released' } });
     }
+  }
+  if (addressing) {
+    const view = addressingOf(standardCardFor(addressCardFor(c.env,ctx)));
+    if (!view) return c.json({error:'agent addressing unavailable'},500);
+    return c.json(view,200,{'x-ap-card-source':'live'});
   }
   const live = standardCardFor(await liveCardFor(c.env, ctx));
   // Live-truth card (ADR-0059): digest over the RFC 8785 canonical bytes (signatures stripped), so a
