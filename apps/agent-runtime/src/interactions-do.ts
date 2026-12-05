@@ -1,3 +1,4 @@
+import { calendarRecordKeys } from './studio-calendar.js';
 import {businessOperation,studioProfileKey,checkBookedProfile,type StudioRole} from './studio-operations.js';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
@@ -3432,7 +3433,8 @@ export class InteractionsDO {
           const input={org:principal.toLowerCase(),role:body.role as StudioRole,person:typeof body.person==='string'?body.person:undefined,
             capability:String(body.capability??''), args:(body.args??{}) as Record<string,unknown>};
           const answer=await this.serialize(()=>businessOperation(input,this.env.WANDERWELL_STUDIO,
-            key=>this.readDoc(grant,key,null), (key,record)=>this.writeDoc(grant,key,record)));
+            key=>this.readDoc(grant,key,null), (key,record)=>this.writeDoc(grant,key,record),
+            ()=>this.vaultRaw(grant).callTool('get_vault_records',{recordTypes:[...calendarRecordKeys]})));
           return json({ok:true,...answer});
         }
         if (op === 'internal.library.catalogEdit') {

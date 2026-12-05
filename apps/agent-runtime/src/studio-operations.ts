@@ -1,3 +1,5 @@
+import { calendarCapability, calendarWorkspace, studioLedgerKey, studioProfileKey } from './studio-calendar.js';
+export { studioLedgerKey, studioProfileKey };
 import { staffOperations, attendanceCapability, scopedAttendanceWrite } from "./studio-team.js";
 import { subjectAnswer, type SubjectAskV1 } from "@agenticprimitives/a2a";
 
@@ -16,6 +18,7 @@ export function studioSkillsFor(type:string|null|undefined,available:boolean) {
   return type==="org" && available?Object.entries(studioPublicSkills).map(([id,name])=>({id,name,description:name+". The business agent verifies each request.",tags:["studio"]})): [];
 }
 export const studioOwnerOperations = new Set([
+  calendarCapability,
   "wanderwell.get.studio.desk",
   "wanderwell.apply.studio.examplebookings",
   "wanderwell.get.studio.closures",
@@ -52,8 +55,6 @@ export interface StudioBinding {
   }): Promise<StudioDecision>;
   execute(input: StudioOperation & { profileText: string; record: unknown }): Promise<StudioDecision>;
 }
-export const studioLedgerKey = "content.artifact.wanderwell-studio-operations-v1";
-export const studioProfileKey = "content.artifact.wanderwell-studio-provider-profile-v1";
 export function ownerOperationAnswer(agent: string, ask: SubjectAskV1, row: Record<string, unknown>) {
   return {
     ok: true,
@@ -81,6 +82,7 @@ export async function businessOperation(
   binding: StudioBinding | undefined,
   read: (key: string) => Promise<unknown>,
   write: (key: string, record: unknown) => Promise<void>,
+  readCalendarRecords?: () => Promise<Response>,
 ) {
   const owner = input.org;
   const deny = (code: string, message: string, status: number) => ({
@@ -96,6 +98,7 @@ export async function businessOperation(
         : !studioPublicOperations.has(input.capability)
   )
     return deny("forbidden", "This agent cannot perform that operation for this caller.", 403);
+  if (input.capability === calendarCapability) return calendarWorkspace(input, binding, readCalendarRecords);
   if (input.capability === "wanderwell.apply.studio.examplebookings" &&
       (input.args.business !== owner || input.args.confirmed !== true || !/^0x[0-9a-f]{40}$/i.test(input.person ?? "")))
     return deny("forbidden", "Confirm this import as the addressed business's custodian.", 403);

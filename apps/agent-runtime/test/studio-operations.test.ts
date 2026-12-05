@@ -123,11 +123,10 @@ describe("the addressed institution stores its own Studio register", () => {
   });
 });
 
-it("addresses an owner operation with a Studio subject ask and returns its correlated business receipt", async () => {
+it.each(["wanderwell.get.studio.desk","wanderwell.get.studio.calendarworkspace"])("addresses %s with a Studio subject ask and returns its correlated business receipt without a harness run", async (capability) => {
   const { standardServerFor } = await import("../src/standard-a2a");
   const { subjectAsk, subjectAskMessage, subjectEnvelopeOf } = await import("@agenticprimitives/a2a");
   const token = "test-only-studio-session";
-  const capability = "wanderwell.get.studio.desk";
   const ask = subjectAsk({
     request: { capability, goal: "Open bookings", args: { business: org } },
     asker: {
@@ -151,6 +150,11 @@ it("addresses an owner operation with a Studio subject ask and returns its corre
       },
     },
   );
+  const {isCalendarWorkspaceMessage}=await import('../src/studio-calendar');
+  const rpc={jsonrpc:'2.0',method:'SendMessage',params:{message:subjectAskMessage(ask)}};
+  expect(isCalendarWorkspaceMessage(JSON.stringify(rpc))).toBe(capability==='wanderwell.get.studio.calendarworkspace');
+  expect(isCalendarWorkspaceMessage(JSON.stringify({...rpc,method:'GetExtendedAgentCard'}))).toBe(false);
+  expect(isCalendarWorkspaceMessage(JSON.stringify({...rpc,params:{message:{parts:[{text:capability}]}}}))).toBe(false);
   const response = await server.handle(
     new Request("https://example.runtime.test/a2a", {
       method: "POST",
