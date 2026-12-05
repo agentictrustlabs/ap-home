@@ -5,7 +5,7 @@
 // verifier (`delegationMandateVerifier` over `harnessEnforcers` of faithnet's DEPLOYED vars) judges it against the plan
 // the loop is executing (`planDigest`). Faked: only the chain (the signature recovers to the organization's key; nothing is
 // revoked).
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { recoverAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { hashDelegation, createMemoryMandateUseLedger, type Delegation } from '@agenticprimitives/delegation';
@@ -59,6 +59,30 @@ describe("the Home's plan-bound mandate passes the runtime's verifier for the pl
     const wire = await mintMandate(reply, async (h) => KEY.sign({ hash: h }));
     const d = await verifier().verify(request(asDelegation(wire), await planDigest(plan as never)));
     expect(d.decision, JSON.stringify(d.reasons)).toBe('allow');
+  });
+  it('mandate expires and renews at the runtime verifier', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    try {
+      const issue = async () => {
+        const reply = await requirementReply();
+        expect(reply.requirement.validUntil).toBeGreaterThan(Math.floor(Date.now() / 1000));
+        const wire = await mintMandate(reply, hash => KEY.sign({ hash }));
+        return { wire, until: reply.requirement.validUntil! };
+      };
+      const first = await issue();
+      const consumer = verifier();
+      const digest = await planDigest(plan as never);
+      const judge = (wire: typeof first.wire) => consumer.verify(request(asDelegation(wire), digest));
+      clock.mockReturnValue(first.until * 1000);
+      expect((await judge(first.wire)).decision).toBe('allow');
+      clock.mockReturnValue((first.until + 1) * 1000);
+      const expired = await judge(first.wire);
+      expect(expired.decision).toBe('deny');
+      expect(JSON.stringify(expired.reasons)).toMatch(/validUntil|expir|window/i);
+      expect((await judge((await issue()).wire)).decision).toBe('allow');
+      expect((await judge(first.wire)).decision).toBe('deny');
+    } finally { clock.mockRestore(); }
   });
   it('denied for any other plan, and a reply without a plan digest is never minted', async () => {
     const reply = await requirementReply();

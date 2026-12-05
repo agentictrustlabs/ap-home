@@ -45,6 +45,7 @@ const PERSON = '0x1111111111111111111111111111111111111111' as Address;
 const ORG = '0x3333333333333333333333333333333333333333' as Address;
 const SVC = INTERACTIONS_SERVICE_SA as Address;
 const SESSION_KEY = '0x7777777777777777777777777777777777777777' as Address;
+const INTERNAL_MARKER = 'fixture-internal-marker-used-only-by-this-test';
 const ISS = 'https://home.example.test'; const KID = 'k1';
 
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -80,7 +81,7 @@ function object(principal: Address, approved = new Set<string>()) {
     withRealAudit({
       RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN_ID), DELEGATION_MANAGER: CONTRACTS.delegationManager,
       TIMESTAMP_ENFORCER: CONTRACTS.timestampEnforcer, VALUE_ENFORCER: CONTRACTS.valueEnforcer,
-      INTERACTIONS_SERVICE_SA: SVC, VAULT_SERVER_ID: MCP_SERVER_ID,
+      INTERACTIONS_SERVICE_SA: SVC, VAULT_SERVER_ID: MCP_SERVER_ID, A2A_INTERNAL_MARKER: INTERNAL_MARKER,
       BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso',
     }) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
@@ -130,6 +131,45 @@ describe('the requirement is read from the canonical grant, not written beside i
 });
 
 describe('M4 grant admission at the runtime Durable Object', () => {
+  it.each([
+    { id: 'person-session-leaf', principal: PERSON, rungs: 1 },
+    { id: 'org-session-leaf-ladder', principal: ORG, rungs: H.ORG_INTERACTIONS_SESSION_LEAF_LADDER_RUNGS },
+  ])('$id expires and renews at the signing resource', async ({ principal, rungs }) => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const receiver = object(principal);
+      const token = await session(PERSON);
+      const sign = (hash: Hex) => KEY.sign({ hash });
+      const grant = wireOf(await H.issueInteractionsDelegation(principal, SVC, MCP_SERVER_ID, sign));
+      const issue = () => Promise.all(Array.from({ length: rungs }, async (_, i) =>
+        wireOf(await H.issueSessionDelegation(principal, SESSION_KEY, sign, [SVC], (i + 1) * 10))));
+      const enable = async (leaves: Awaited<ReturnType<typeof issue>>) => {
+        const res = await receiver.post('grant', { delegation: grant, session: token,
+          ...(rungs === 1 ? { sessionLeaf: leaves[0] } : { sessionLeaves: leaves }) });
+        expect(res.status).toBe(200);
+      };
+      const signingLeaf = async () => {
+        const res = await receiver.dobj.fetch(new Request('https://do.test/interactions/' + principal + '/internal.session.leaf',
+          { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': INTERNAL_MARKER }, body: '{}' }));
+        expect(res.status).toBe(200);
+        return await res.json() as { leaf: { signature: string } | null; leafLive: boolean };
+      };
+      const first = await issue();
+      await enable(first);
+      for (let i = 0; i < rungs; i++) {
+        clock.mockReturnValue(start + (i + 1) * 10_000 - 1000);
+        expect((await signingLeaf()).leaf?.signature).toBe(first[i]!.signature);
+      }
+      clock.mockReturnValue(start + rungs * 10_000);
+      expect(await signingLeaf()).toMatchObject({ leafLive: false, leaf: null });
+      const fresh = await issue();
+      await enable(fresh);
+      expect((await signingLeaf()).leaf?.signature).toBe(fresh[0]!.signature);
+      await enable(first);
+      expect(await signingLeaf()).toMatchObject({ leafLive: false, leaf: null });
+    } finally { clock.mockRestore(); }
+  });
   it.each([
     { id: 'interactions-grant', route: 'grant', mint: H.issueInteractionsDelegation },
     { id: 'inbox-delivery-grant', route: 'grant.delivery.put', mint: H.issueInboxDeliveryDelegation },
