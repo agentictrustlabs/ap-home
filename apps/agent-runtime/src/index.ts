@@ -1,3 +1,6 @@
+import { workloadIdentifierFor } from '@agenticprimitives/admission';
+import {assignedTeamOperation} from './studio-team.js';
+import {studioPublicOperations, verifiedStudioOwner, type StudioBinding} from './studio-operations.js';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
@@ -40,7 +43,7 @@ const TERM_REGISTRY_READ_ABI = [
 ] as const;
 import { rebuildOpsIndex } from './run-records.js';
 import { BUDGET_RECORD, budgetOf, overBudget, budgetCounters, countAsk } from './agent-budget.js';
-import { probeMcpServer, keepMcpToken, dropMcpToken, toolsDiff, MCP_CONNECTOR_PREFIX, isMcpConnectorRecord, mcpToolId, type McpConnectorRecordV1 } from './connectors/mcp-connector.js';
+import { probeMcpServer, consentDeadline, keepMcpToken, dropMcpToken, toolsDiff, MCP_CONNECTOR_PREFIX, isMcpConnectorRecord, mcpToolId, type McpConnectorRecordV1 } from './connectors/mcp-connector.js';
 import { searchThreads } from './connectors/google-gmail.js';
 import { listEvents } from './connectors/google-calendar.js';
 import type { ProgressLineV1 } from './harness-progress.js';
@@ -111,7 +114,7 @@ import {
 } from './custody-oidc';
 import { mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { originAllowed, hostnameAllowed } from './origins';
-import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
+import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
 import { ardHostManifest, ARD_WELL_KNOWN_PATH } from './ard';
 import { cardContentDigest, jcsDigest as cardJcsDigest, readPlaybookBinding } from '@agenticprimitives/agent-profile/a2a';
 import { AgentIdentityClient } from '@agenticprimitives/agent-profile';
@@ -167,12 +170,16 @@ import { parkableCommittedSteps } from './endeavor-committed-steps.js';
 import { publicLibraryRead } from './library-tools.js';
 import { isPublisherSkill, publisherRead } from './publisher-contract.js';
 import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public';
-import { studioClient, studioProfileAsk } from './studio-library.js';
+import { studioClient, studioProfileAsk, studioReadCapture, type StudioReadRequest } from './studio-library.js';
+import { CalendarTiming, calendarTime } from './studio-calendar-timing.js';
+import { calendarCapability, isCalendarWorkspaceMessage } from './studio-calendar.js';
+import { readLiveCardSkills } from './live-card-skills.js';
+import { addressingOf, releasedAddressing } from './card-addressing.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
 import { RECORD_PUBLIC_ASK, standardServerFor } from './standard-a2a.js';
-import { CHURCH_DESCRIBE, CHURCH_DESCRIBE_SKILL, churchDescription } from './church-describe.js';
+import { CHURCH_DESCRIBE, churchDescription } from './church-describe.js';
 import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
 import type { AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { chainStewardshipCheck, deriveStanding, governingSubjectOf, governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
@@ -336,8 +343,11 @@ export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env {
+  WANDERWELL_STUDIO?:StudioBinding;
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
+  /** Optional separate AKCS caller for encrypting and opening external MCP bearers. */
+  AKCS_MCP_ENVELOPE_TOKEN?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
    *  limit: { issuer, treasury, priceUnits, days, demoFund, audience }. `demoFund` only on a demo chain: the purse mints its
    *  own mock USDC, so no transfer from a named account funds it. `audience` is the verifier a pass is presented to. */
@@ -371,6 +381,10 @@ export interface Env {
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
   ESTATE_ID?: string;
+  WIMSE_TRUST_DOMAIN?: string;
+  WIMSE_REGISTRY_SA?: string;
+  WIMSE_TOWN?: Fetcher;
+  HOME_MCP_CONSENT?: { withdraw(sub: string, client: string, notice: string): Promise<{ accepted: boolean; effectiveAt?: number; notice?: string }> };
   INTERACTIONS: DurableObjectNamespace;
   /** Spec 378 — one huddle room per scope key. */
   HUDDLES?: DurableObjectNamespace;
@@ -1322,6 +1336,92 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
+// Spec 450 §5.1. The deployment opts its public infrastructure accounts into discovery.
+// The trust domain and accounts come from its declaration. A request cannot assign an identity.
+app.get('/workload-identities', (c) => {
+  const domain = c.env.WIMSE_TRUST_DOMAIN;
+  if (!domain) return c.json({ error: 'workload identities are not published here' }, 404);
+  const identities = new Map<string, { agentId: string; identifier: string; roles: string[] }>();
+  const roles = { harness: c.env.HARNESS_AGENT_SA, interactions: c.env.INTERACTIONS_SERVICE_SA, registry: c.env.WIMSE_REGISTRY_SA };
+  try {
+    for (const [role, address] of Object.entries(roles)) {
+      if (!address || /^0x0{40}$/i.test(address)) throw new Error('missing service account');
+      const agentId = `eip155:${c.env.CHAIN_ID}:${address.toLowerCase()}`;
+      const identifier = workloadIdentifierFor(agentId, domain).value;
+      const row = identities.get(identifier) ?? { agentId, identifier, roles: [] };
+      row.roles.push(role);
+      identities.set(identifier, row);
+    }
+  } catch { return c.json({ error: 'public workload identity configuration is incomplete or invalid' }, 503); }
+  const requested = c.req.query('identifier');
+  if (requested === undefined) return c.json({ trustDomain: domain, identities: [...identities.values()] });
+  const row = identities.get(requested);
+  return row ? c.json(row) : c.json({ error: 'unknown public workload identifier' }, 404);
+});
+// Project the town's complete PUBLIC placement view, through the configured service binding.
+// Placement describes the published endpoints. It confers no authority at an agent or a door.
+app.get('/workload-identities/published', async (c) => {
+  const { WIMSE_TOWN: town, WIMSE_TRUST_DOMAIN: domain, ESTATE_ID: estate, CHAIN_ID: chainId } = c.env;
+  if (!town || !domain || !estate) return c.json({ error: 'public workload directory is not configured here' }, 404);
+  try {
+    const res = await town.fetch('https://town/api/town', { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('town unavailable');
+    type Row = { estate: string; how: string; smartAgent: string };
+    const snapshot = await res.json<{ chain: { id: number }; residents: Record<string, { estate: string; agents: Row[]; truncated: boolean; read: number }> }>();
+    const roster = snapshot.residents[estate];
+    if (snapshot.chain.id !== Number(chainId) || !roster || roster.estate !== estate || roster.truncated !== false ||
+        !Array.isArray(roster.agents) || !Number.isSafeInteger(roster.read) || roster.read < roster.agents.length) throw new Error('incomplete roster');
+    const published = new Map<string, { agentId: string; identifier: string }>();
+    for (const row of roster.agents) {
+      if (row.estate !== estate || !['agent-zone', 'estate-edge'].includes(row.how) || !/^0x[0-9a-f]{40}$/i.test(row.smartAgent) ||
+          /^0x0{40}$/i.test(row.smartAgent)) throw new Error('invalid roster row');
+      const agentId = `eip155:${chainId}:${row.smartAgent.toLowerCase()}`;
+      const identifier = workloadIdentifierFor(agentId, domain).value;
+      published.set(identifier, { agentId, identifier });
+    }
+    const requested = c.req.query('identifier');
+    if (requested !== undefined) {
+      const row = published.get(requested);
+      return row ? c.json(row) : c.json({ error: 'unknown published workload identifier' }, 404);
+    }
+    return c.json({ trustDomain: domain, estate, source: 'town-published-endpoints', identities: [...published.values()].sort((a, b) => a.agentId.localeCompare(b.agentId)) });
+  } catch { return c.json({ error: 'complete town workload inventory unavailable' }, 503); }
+});
+// A private agent can resolve its own canonical identifier with a verified Home session.
+// The public workload catalog and its role list contain only the declared infrastructure accounts.
+app.get('/workload-identities/me', async (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const domain = c.env.WIMSE_TRUST_DOMAIN;
+  if (!domain) return c.json({ error: 'workload discovery is not configured here' }, 404);
+  const session = /^Bearer ([^\s]+)$/i.exec(c.req.header('authorization') ?? '');
+  if (!session) return c.json({ error: 'a Home session is required' }, 401);
+  const who = await ownRecordsSession(session[1], c.env);
+  if (!who.ok) return c.json({ error: who.error }, who.status as 401 | 403 | 503);
+  const agentId = `eip155:${c.env.CHAIN_ID}:${who.sa.toLowerCase()}`;
+  if (who.caip.toLowerCase() !== agentId) return c.json({ error: 'session subject is outside this chain' }, 403);
+  try { return c.json({ agentId, identifier: workloadIdentifierFor(agentId, domain).value }); }
+  catch { return c.json({ error: 'workload identity configuration is invalid' }, 503); }
+});
+// The holder withdraws one MCP client's consent. The Estate derives the subject from the verified
+// Home session and waits for the MCP authorization store to commit before acknowledging the notice.
+app.post('/connections/mcp/withdraw', async c => {
+  c.header('Cache-Control', 'private, no-store');
+  if (!c.env.HOME_MCP_CONSENT) return c.json({ error: 'MCP consent notifications are unavailable' }, 503);
+  const bearer = /^Bearer ([^\s]+)$/i.exec(c.req.header('authorization') ?? '');
+  if (!bearer) return c.json({ error: 'a Home session is required' }, 401);
+  const who = await ownRecordsSession(bearer[1], c.env);
+  if (!who.ok) return c.json({ error: who.error }, who.status as 401 | 403 | 503);
+  const sub = `eip155:${c.env.CHAIN_ID}:${who.sa.toLowerCase()}`;
+  if (who.caip.toLowerCase() !== sub) return c.json({ error: 'invalid session subject' }, 403);
+  const body = await c.req.json<{ clientId?: string; notice?: string }>().catch(() => null);
+  if (!body || typeof body.clientId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(body.clientId) ||
+      typeof body.notice !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(body.notice))
+    return c.json({ error: 'expected a clientId and a UUID notice' }, 400);
+  try {
+    const result = await c.env.HOME_MCP_CONSENT.withdraw(sub, body.clientId, body.notice);
+    return result.accepted ? c.json(result) : c.json({ error: 'unknown MCP client' }, 404);
+  } catch { return c.json({ error: 'MCP consent notification could not be confirmed' }, 503); }
+});
 app.get('/health', async (c) => {
   // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
   // its size as the last retention run read it (alarm at 70 % / 90 % of D1's 10 GB), and that run's outcome.
@@ -1458,31 +1558,20 @@ const readSkillLabels = readAdvertisedCapabilityIds;
 /** The LIVE card for a host context (ADR-0059 — the live-truth surface the Studio inherits from and the
  *  well-known publisher verifies against). One builder, used by the route AND the Studio. */
 async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<string, unknown>> {
-  let skills: A2aSkill[] = ctx.agent ? skillsFromLabels(await readSkillLabels(env, ctx.agent)) : [];
-  // spec 341 §2.3 — advertise what this runtime MOUNTS, not only what the agent claims. Bound agents
-  // only: an unbound host (no `ctx.agent`) serves no per-agent skills, because there is no agent whose
-  // task runtime mounts them. Merged AFTER the label read, so a best-effort chain failure loses the
-  // self-asserted labels and never the mounted ones.
-  if (ctx.agent) skills = withMountedSkills(skills);
-  // Spec 203 §2 — `church.describe` is answered only by a church, so only a church's card names it. Best-effort, like
-  // the label read: a type that cannot be read leaves it off (a silent card, never an over-claiming one).
-  if (ctx.agent && !skills.some((s) => s.id === CHURCH_DESCRIBE)) {
-    const type = await harnessDeps(env, buildAuditSink(env)).agentTypeOf?.(ctx.agent).catch(() => null);
-    if (type?.toLowerCase() === 'church') skills = [...skills, CHURCH_DESCRIBE_SKILL];
-  }
-  // …AND THE ONES MOUNTED FROM THE AGENT'S OWN RECORDS. A catalog profile is mounted only when the
-  // agent's `atl:mcpEndpoint` names an endpoint that serves it, so those tools do not exist until a
-  // `tools/list` at plan time — and this builder resolves no binding and does no such read. The result
-  // was a card that named none of them: `people-groups.svc` could answer twenty-four questions and
-  // advertised seven generic ones. The assigned playbook is the stable, verified statement of what the
-  // agent is equipped to do, so the card is built from that (`withRecordMountedSkills`).
-  //
-  // BEST-EFFORT, like the label read above: a playbook that cannot be read or does not verify leaves the
-  // card exactly as it was. A disclosure surface must not fail because an assignment is unreadable.
-  if (ctx.agent) {
-    const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(playbookOrBare('agent card skills'));
-    skills = withRecordMountedSkills(skills, playbook);
-  }
+  if (!ctx.agent) return addressCardFor(env,ctx);
+  const agent = ctx.agent;
+  const deps = harnessDeps(env,buildAuditSink(env));
+  // Self-asserted labels and type come from the chain. The agent's installed capabilities
+  // come from its verified playbook. Read independent sources together on cold discovery.
+  const skills = await readLiveCardSkills(!!env.WANDERWELL_STUDIO, {
+    labels: () => readSkillLabels(env,agent),
+    kind: () => deps.agentTypeOf?.(agent).catch(()=>null) ?? Promise.resolve(null),
+    playbook: () => loadPlaybook(deps.readSubjectRecord,agent,console.log).catch(playbookOrBare('agent card skills')),
+  });
+  return addressCardFor(env,ctx,skills);
+}
+
+function addressCardFor(env:Env,ctx:AgentHostContext,skills:A2aSkill[] = []) {
   return buildA2aAgentCard(ctx, Number(env.CHAIN_ID), skills, env.DEMO_EDGE_URL?.trim() || undefined, !!env.SKILLS_CORPUS_URL?.trim());
 }
 
@@ -1598,12 +1687,16 @@ async function principalFromForwardedAppDelegation(c: Context<{ Bindings: Env }>
 
 /** Spec 372 S2 — a 1.0 method on `/api/a2a` is served by the standard surface mounted for this agent: the
  *  bearer is the Home session, the executor is the ask, in-process. The profile's methods pass through. */
-async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostContext, raw: string): Promise<Response> {
+async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostContext, raw: string, routeMs: number, startedAt: number): Promise<Response> {
   // The agent was resolved by the ROUTE (subdomain Host or the edge's `/api/a2a/<handle>` path) — never
   // re-derived from the Host here, which on the edge path is the edge's own hostname (a 500 on 2026-09-08).
   const agent = ctx.agent as Address;
   const host = new URL(ctx.publicOrigin).host;
-  const card = standardCardFor(await liveCardFor(c.env, ctx)) as unknown as AgentCardV1;
+  // A named private Calendar SendMessage only consumes the transport modes and endpoint.
+  // Discovery and card requests still resolve every public skill. Grant and session checks
+  // below use the addressed organization and verified chain, independently of this description.
+  const timing = isCalendarWorkspaceMessage(raw) ? new CalendarTiming() : undefined;
+  const card = standardCardFor(timing ? addressCardFor(c.env,ctx) : await liveCardFor(c.env,ctx)) as unknown as AgentCardV1;
   // The chain checks behind an AGENT's session wire (spec 372 S3c): the wire must ERC-1271-verify against
   // the agent that issued it and be UNREVOKED — a custodian's revoke kills the caller at its next request.
   // Fail-closed by construction: a read that throws denies (ADR-0013), and no validator configured means
@@ -1613,6 +1706,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   const dm = c.env.DELEGATION_MANAGER as Address;
   const validator = c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   const server = standardServerFor(agent, card, host, {
+    publicRequestDigest: () => keccak256(toHex(raw)),
     env: c.env as never,
     appFetch: async (req, env) => app.fetch(req, env as Env, c.executionCtx),
     /**
@@ -1630,12 +1724,33 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
      * refused at the door, which reads as the person being unknown when they are merely holding the other
      * one of this Home's two tokens.
      */
-    verifySession: async (token) => {
+    studioTeam: (address,person,input) => assignedTeamOperation(address,person,input,ctx.name,
+      who => deps.agentTypeOf?.(who) ?? Promise.resolve(null),
+      () => callInteractionsInternal(c.env,address,'internal.studio.operations',{role:'team',person,capability:input.skill,args:input.args})),
+    // The Studio Library path calls this only after a verified private profile read.
+    studioClosureSummary:(agent,person)=>callInteractionsInternal(c.env,agent,'internal.studio.operations',{
+      role:'steward',person,capability:'wanderwell.get.studio.closures',args:{business:agent.toLowerCase()}}),
+    studioOperation: async (agent,person,ask) => {
+      const measured = ask.request.capability === calendarCapability ? timing : undefined;
+      if (!await calendarTime(measured, 'standingMs', () => verifiedStudioOwner(agent, ask,
+        () => calendarTime(measured, 'organizationMs', async () => await deps.agentTypeOf?.(agent) ?? null),
+        wire => calendarTime(measured, 'custodyMs', async () => await deps.verifyStewardship?.({org:agent,person,wire}) ?? false),
+      )))
+        return {owner:agent,error:{code:'business_not_yours',message:'The organization requires a verified steward.',status:403}};
+      const row = await calendarTime(measured, 'objectMs', () => callInteractionsInternal(c.env,agent,'internal.studio.operations',{
+        role:'steward',person,capability:ask.request.capability,args:ask.request.args}));
+      if (measured && row.owner === agent.toLowerCase() && row.result && !row.error) {
+        const nested = typeof row.calendarTiming === 'object' && row.calendarTiming !== null ? row.calendarTiming : {};
+        row.calendarTiming = measured.receipt({...nested, routeMs, businessMs:performance.now()-startedAt});
+      }
+      return row;
+    },
+    verifySession: (token) => calendarTime(timing, 'sessionMs', async () => {
       const home = await verifyHomeSession(token, c.env);
       if (home.ok || home.status === 403) return home;
       const relying = await verifyRelyingIdToken(token, c.env);
       return relying.ok ? { ok: true, sa: relying.sa, caip: relying.caip, clientId: relying.clientId } : home;
-    },
+    }),
     // Spec 439 F3 — the door's receipt, checked at the door the allow-list names. The boundary id comes from the
     // request's header; the URL never does. A receipt that does not name THIS caller as admitted is no evidence.
     ...(c.env.FEDERATION_DOORS ? {
@@ -1732,6 +1847,11 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
     ...(deps.readSubjectRecord ? {
       publicRead: async ({ agent: who, skill, args }) => {
         // Spec 438 §13 — its record, as it reports it. Counts and signed judgments; nothing of any run.
+        if (studioPublicOperations.has(skill)) {
+          if(args.provider!==ctx.name) return {owner:who,error:{code:'invalid_provider',message:'Choose the registered name of this business.',status:400}};
+          if(await deps.agentTypeOf?.(who)!=='org') return {owner:who,error:{code:'provider_unpublished',message:'This agent has no Studio page.',status:404}};
+          return callInteractionsInternal(c.env,who,'internal.studio.operations',{role:'guest',capability:skill,args});
+        }
         if (skill === RECORD_PUBLIC_ASK) return publicRecordAsk(c.env, who);
         // Spec 203 §2 — a church's own description: its name records and the public profile in its own vault.
         if (skill === CHURCH_DESCRIBE) return publicChurchDescribe(c.env, who, deps.readSubjectRecord!);
@@ -1820,16 +1940,30 @@ async function serveAgentCard(c: Context<{ Bindings: Env }>): Promise<Response> 
   if (ctx.label && !ctx.agent) {
     return c.json({ error: 'agent_not_found', detail: ctx.ambiguous ? `the host "${ctx.label}" is held by more than one agent and is refused until that is settled` : `no Smart Agent for ${ctx.name ?? ctx.label}` }, 404);
   }
+  const addressing = c.req.path === '/.well-known/agent-card.json' && c.req.query('view') === 'addressing';
+  if (addressing && (!ctx.label || !ctx.agent || !ctx.name))
+    return c.json({error:'agent_not_found',detail:'This addressing view requires a registered agent host.'},404);
   // spec 347 §8.1 — a RELEASED card, when one is published for this agent, is served byte-for-byte: the
   // well-known publisher re-fetches and compares digests, and `atl:cardDigest` on the name points at it.
   // ONE mechanism (ADR-0013): a present-but-unparseable cache entry is a 500, never a quiet fall-through.
   if (ctx.agent && c.env.RELEASED_CARDS) {
     const raw = await c.env.RELEASED_CARDS.get(releasedCardKey(ctx.agent));
+    if (addressing && raw === '') return c.json({error:'released card cache entry malformed'},500);
     if (raw) {
       const entry = JSON.parse(raw) as { digest: string; releaseId: string; bytes: string };
       if (!/^sha256:[0-9a-f]{64}$/.test(entry.digest) || typeof entry.bytes !== 'string') return c.json({ error: 'released card cache entry malformed' }, 500);
+      if (addressing) {
+        const view = releasedAddressing(entry.bytes, entry.digest);
+        if (!view) return c.json({error:'released card cache entry malformed'},500);
+        return c.json(view,200,{'x-ap-card-source':'released'});
+      }
       return new Response(entry.bytes, { headers: { 'content-type': 'application/json; charset=utf-8', etag: `"${entry.digest}"`, 'x-ap-card-digest': entry.digest, 'x-ap-card-release': entry.releaseId, 'x-ap-card-source': 'released' } });
     }
+  }
+  if (addressing) {
+    const view = addressingOf(standardCardFor(addressCardFor(c.env,ctx)));
+    if (!view) return c.json({error:'agent addressing unavailable'},500);
+    return c.json(view,200,{'x-ap-card-source':'live'});
   }
   const live = standardCardFor(await liveCardFor(c.env, ctx));
   // Live-truth card (ADR-0059): digest over the RFC 8785 canonical bytes (signatures stripped), so a
@@ -2248,7 +2382,7 @@ app.post('/harness/preferences', async (c) => {
 // runtime probes it, compiles its tools (every one an act unless the server or the holder says read), keeps the record in
 // the holder's vault and the credential beside the Google tokens — returned to no one. The Home reads and removes here.
 app.post('/harness/connectors/mcp', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { session?: string; op?: 'attach' | 'list' | 'remove'; holder?: string; name?: string; url?: string; token?: string | null; reads?: string[]; id?: string; replace?: boolean } | null;
+  const body = (await c.req.json().catch(() => null)) as { session?: string; op?: 'attach' | 'list' | 'remove'; holder?: string; name?: string; url?: string; token?: string | null; tokenExpiresAt?: number; reads?: string[]; id?: string; replace?: boolean } | null;
   if (!body?.session || !body.op) return c.json({ ok: false, error: 'session and op are required' }, 400);
   const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
@@ -2268,7 +2402,13 @@ app.post('/harness/connectors/mcp', async (c) => {
     if (body.op === 'attach') {
       if (!body.name || !body.url) return c.json({ ok: false, error: 'name and url are required' }, 400);
       if (body.token && !c.env.FED_TOKENS) return c.json({ ok: false, error: 'this deployment keeps no connector credentials (FED_TOKENS)' }, 503);
-      const record = await probeMcpServer({ name: body.name, url: body.url, token: body.token ?? null, ...(Array.isArray(body.reads) ? { reads: body.reads.map(String) } : {}) });
+      let expiresAt: number | undefined;
+      if (body.tokenExpiresAt !== undefined && !body.token?.trim()) return c.json({ ok: false, error: 'A token is required with its expiry.' }, 400);
+      if (body.token) {
+        try { expiresAt = consentDeadline(body.tokenExpiresAt, Math.floor(Date.now() / 1000)); }
+        catch { return c.json({ ok: false, error: 'Token expiry must be a future Unix timestamp in seconds.' }, 400); }
+      }
+      const record = await probeMcpServer({ name: body.name, url: body.url, token: body.token ?? null, tokenExpiresAt: expiresAt, ...(Array.isArray(body.reads) ? { reads: body.reads.map(String) } : {}) });
       // R917-E-3 (spec 409 §3): a server already attached whose TOOLS changed is a changed server — its descriptions
       // reach the planner and its acts run under the holder's mandate. The holder reads the diff and says `replace`;
       // a re-list is never the holder's second act.
@@ -2276,7 +2416,7 @@ app.post('/harness/connectors/mcp', async (c) => {
       if (prior && prior.toolsDigest && prior.toolsDigest !== record.toolsDigest && body.replace !== true) {
         return c.json({ ok: false, error: 'the server\'s tools changed since it was attached — review the change and attach again with replace: true', changed: toolsDiff(prior.tools, record.tools), connector: view(prior) }, 409);
       }
-      if (body.token) await keepMcpToken(c.env as never, holder, record.id, body.token.trim());
+      if (body.token) await keepMcpToken(c.env as never, holder, record.id, body.token.trim(), expiresAt);
       else await dropMcpToken(c.env as never, holder, record.id).catch(() => undefined);
       const wrote = await deps.writeSubjectRecord(holder, `${MCP_CONNECTOR_PREFIX}${record.id}`, record);
       if (!wrote.ok) return c.json({ ok: false, error: /record_scope_denied|scope/i.test(wrote.error ?? '') ? 'record_scope_denied' : (wrote.error ?? 'the connector could not be kept') }, 502);
@@ -5273,6 +5413,7 @@ app.post('/harness/ask', async (c) => {
   if ((!body?.session && !viaApp) || !body?.addressee || !(body.message?.trim() || body.runRef)) {
     return c.json({ ok: false, error: 'session (or an A2A-Session app delegation), addressee and either a message or the runRef of a run to resume are required' }, 400);
   }
+  let profileCapture:StudioReadRequest[typeof studioReadCapture];
   let who: {ok:true;sa:Address;caip:string} | {ok:false;status:number;error:string} = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
   if (!who.ok && who.status === 401 && isInWorkerRequest(c.req.raw) && body.subjectAsk && body.session && body.addressee &&
       Object.keys(body).every(k => ['session','addressee','door','message','plan','subjectAsk','runRef'].includes(k))) {
@@ -5288,6 +5429,8 @@ app.post('/harness/ask', async (c) => {
       if (await d.agentTypeOf?.(org) !== 'org' || !d.verifyStewardship ||
           !await d.verifyStewardship({org,person:identity.sa,wire:ask.asker.presented![0]}).catch(() => false))
         return c.json({ok:false,error:'An active stewardship grant from this organization is required.'},403);
+      if (ask.request.capability === 'library.file.read' && !ask.request.args.offset)
+        profileCapture = (c.req.raw as StudioReadRequest)[studioReadCapture];
       who = identity;
       body.rowsOnly = true;
       body.message = ask.request.capability === 'library.file.save' ? 'Save the private Studio profile.' : 'Read the private Studio profile.';
@@ -5540,6 +5683,7 @@ app.post('/harness/ask', async (c) => {
   if (evalMarker !== undefined) (intent as { evaluation?: unknown }).evaluation = evalMarker;
   const audit = buildAuditSink(c.env);
   const askDeps = harnessDeps(c.env, audit, { executionCtx: c.executionCtx });
+  if (profileCapture && askDeps.readSubjectRecord) askDeps.readSubjectRecord = profileCapture.observe(askDeps.readSubjectRecord);
   askDeps.faithReceivers = [...(viaApp?.ok ? [viaApp.delegate] : []), ...(inResponseTo?.agent ? [inResponseTo.agent] : []), ...(faithCollaboration?.recipients ?? [])];
   // Spec 415 A4 — a PLAYBOOK PIN: the comparison names the definition digest it means to run under; an agent whose
   // playbook has moved is refused with both digests named, never run under the wrong one and reported as the right one.
@@ -6381,9 +6525,11 @@ app.post('/agent-cards/:op', async (c) => {
  * agent resolution, then the runtime (whose delegation+signature authority is unchanged).
  */
 app.post('/api/a2a', async (c) => {
+  const startedAt = performance.now();
   const raw = await c.req.text();
   const ga = await checkGatewayAssertion(c, raw, { path: '/api/a2a', operationId: 'a2a.task' });
   if (ga) return ga;
+  const routeStarted = performance.now();
   const ctx = await resolveAgentHost(c.req.raw, c.env, new URL(c.req.url).origin);
   if (!ctx.label) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'A2A requests must target a personal subdomain (<handle>.impact-agent.io) or POST /api/a2a/<handle> via the edge' } }, 400);
@@ -6391,20 +6537,22 @@ app.post('/api/a2a', async (c) => {
   if (!ctx.agent) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32004, message: ctx.ambiguous ? `the host "${ctx.label}" is held by more than one agent and is refused until that is settled` : `no Smart Agent for ${ctx.name ?? ctx.label}` } }, 404);
   }
-  return serveStandardA2a(c, ctx, raw);
+  return serveStandardA2a(c, ctx, raw, performance.now()-routeStarted, startedAt);
 });
 
 app.post('/api/a2a/:handle', async (c) => {
+  const startedAt = performance.now();
   const raw = await c.req.text();
   // Admission FIRST — the assertion's signed `path` (=/api/a2a/<handle>) binds the target agent, so a
   // verified assertion proves the edge admitted THIS request for THIS agent.
   const ga = await checkGatewayAssertion(c, raw, { path: c.req.path, operationId: 'a2a.task' });
   if (ga) return ga;
+  const routeStarted = performance.now();
   const ctx = await resolveAgentByLabel(c.req.param('handle'), c.env, new URL(c.req.url).origin);
   if (!ctx.agent) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32004, message: `no Smart Agent for ${ctx.name ?? c.req.param('handle')}` } }, 404);
   }
-  return serveStandardA2a(c, ctx, raw);
+  return serveStandardA2a(c, ctx, raw, performance.now()-routeStarted, startedAt);
 });
 
 /**
@@ -11136,6 +11284,7 @@ async function verifyDelegation(
  * The service-MAC is what authenticates demo-a2a → demo-mcp; the delegation token authorizes the action.
  */
 async function forwardMcpToken(args: {
+  timing?: CalendarTiming;
   env: Env;
   toolName: 'get_profile' | 'get_pii' | 'get_org_sensitive' | 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit' | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'get_entitled_record' | 'manage_entitlement_group';
   token: string;
@@ -11162,7 +11311,7 @@ async function forwardMcpToken(args: {
   const macProvider = isAgenticKms(args.env)
     ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(args.env), auditSink: args.auditSink })
     : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: args.env.A2A_MAC_SECRET ?? '' }, auditSink: args.auditSink });
-  const macHeaders = await generateServiceMac({
+  const macHeaders = await calendarTime(args.timing, 'macMs', () => generateServiceMac({
     ctx: {
       audience: MCP_AUDIENCE,
       service: 'a2a-to-mcp',
@@ -11170,7 +11319,7 @@ async function forwardMcpToken(args: {
       bodyDigest: bodyDigestHex(requestBody),
     },
     provider: macProvider,
-  });
+  }));
   const reqInit: RequestInit = {
     method: 'POST',
     headers: {
@@ -11183,10 +11332,12 @@ async function forwardMcpToken(args: {
     },
     body: requestBody,
   };
-  const mcpRes = args.env.MCP
-    ? await args.env.MCP.fetch(new Request(`https://internal/tools/${args.toolName}`, reqInit))
-    : await fetch(`${args.env.MCP_URL}/tools/${args.toolName}`, reqInit);
-  const mcpBody = await mcpRes.text();
+  const { mcpRes, mcpBody } = await calendarTime(args.timing, 'mcpMs', async () => {
+    const mcpRes = args.env.MCP
+      ? await args.env.MCP.fetch(new Request(`https://internal/tools/${args.toolName}`, reqInit))
+      : await fetch(`${args.env.MCP_URL}/tools/${args.toolName}`, reqInit);
+    return { mcpRes, mcpBody: await mcpRes.text() };
+  });
   if (!mcpRes.ok) {
     let detail = mcpBody;
     let error = `mcp_${mcpRes.status}`;
@@ -11305,6 +11456,7 @@ function toDelegationStruct(w: IncomingDelegation): Delegation {
  *  sessionDelegation leaf) and forward it to demo-mcp with enforceBinding. The bound alternative to
  *  callMcpToolViaDelegation — no server-mint, no DEMO_ALLOW_SERVER_MINT. */
 export async function callMcpToolBound(args: {
+  timing?: CalendarTiming;
   env: Env;
   toolName: 'get_profile' | 'get_pii' | 'get_org_sensitive' | 'get_vault_record' | 'get_vault_records' | 'set_vault_record' | 'list_vault_record' | 'get_catalog_records' | 'catalog_commit' | 'issue_org_entitlement' | 'revoke_org_entitlement' | 'list_org_entitlements' | 'get_entitled_record' | 'manage_entitlement_group';
   grant: IncomingDelegation;        // principal SA → INTERACTIONS_SERVICE_SA (the custodied st.grant)
@@ -11313,24 +11465,25 @@ export async function callMcpToolBound(args: {
 }): Promise<Response> {
   const auditSink = buildAuditSink(args.env);
   const correlationId = crypto.randomUUID();
-  const signer = await interactionsSessionAccount(args.env);
+  const signer = await calendarTime(args.timing, 'tokenMs', () => interactionsSessionAccount(args.env));
   // The bound token is BUDGETED like the proof-path one (300 s, 10 uses) and was likewise being minted
   // afresh for every vault hop — an InteractionsDO `channels.read` is seven hops, so seven KMS signatures
   // in series (~0.6 s each on AKCS) before a single byte of the topic came back. Reused within its
   // budget; the leaf is part of the key, so a token never serves another principal's leaf.
-  const mint = () => budgetedDelegationToken({
+  const mint = () => calendarTime(args.timing, 'tokenMs', () => budgetedDelegationToken({
     delegation: args.grant,
     sessionDelegation: args.sessionLeaf,
     signerAddress: signer.address as Address,
     signMessage: (msg) => signer.signMessage({ message: msg }),
     auditSink,
     correlationId,
-  });
+  }));
   const forward = (token: string) => forwardMcpToken({
     env: args.env,
     toolName: args.toolName,
     token,
     enforceBinding: true,
+    timing: args.timing,
     toolArgs: args.toolArgs,
     auditSink,
     correlationId,

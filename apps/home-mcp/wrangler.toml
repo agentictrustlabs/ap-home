@@ -3,7 +3,7 @@
 # app of the Home toward the person. It holds the person's `ask-as-me` delegation to ITS OWN KEY (a secret), never
 # a bearer of theirs, and speaks to exactly one thing: the person's agent, as them, under that wire.
 name = "home-mcp"
-main = "src/index.ts"
+main = "src/worker.ts"
 compatibility_date = "2026-05-19"
 compatibility_flags = ["nodejs_compat"]
 

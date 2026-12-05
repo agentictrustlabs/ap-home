@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { probeMcpServer, mcpConnectorTools, mcpConnectorInvoker, mcpClient, parseMcpToolId, mcpToolId, publicHostname, untrustedText, toolsDiff, MCP_CONNECTORS_LIST, type McpConnectorRecordV1 } from '../../src/connectors/mcp-connector.js';
+import { describe, it, expect, vi } from 'vitest';
+import { consentDeadline, keepMcpToken, probeMcpServer, mcpConnectorTools, mcpConnectorInvoker, mcpClient, parseMcpToolId, mcpToolId, publicHostname, untrustedText, toolsDiff, MCP_CONNECTORS_LIST, type McpConnectorRecordV1 } from '../../src/connectors/mcp-connector.js';
 
 const HOLDER = '0x' + '1'.repeat(40);
 const TOOLS = [
@@ -25,6 +25,88 @@ function fakeServer(opts: { sse?: boolean } = {}) {
 const env = { FED_TOKENS: undefined } as never;
 
 describe('external MCP servers as connectors (spec 404)', () => {
+  it('uses the configured MCP envelope caller on create and unwrap, including when the key service refuses it', async () => {
+    const { loadFederatedToken, storeFederatedToken } = await import('../../src/fed-token.js');
+    const holder = HOLDER as `0x${string}`;
+    const denied = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ error: { code: 'OPERATION_NOT_ALLOWED', message: 'fixture denial' } }, { status: 403 }));
+    vi.stubGlobal('fetch', denied);
+    try {
+      const record = { edk: 'AA==', keyId: 'fixture-key', keyVersion: 1, iv: 'AA==', ct: 'AA==' };
+      const store = { A2A_KMS_BACKEND: 'agentic-kms', AKCS_BASE_URL: 'https://custody.example', AKCS_TENANT_ID: 'fixture',
+        AKCS_TOKEN: 'fixture-runtime', AKCS_MCP_ENVELOPE_TOKEN: 'fixture-envelope',
+        FED_TOKENS: { get: async () => JSON.stringify(record), put: vi.fn() } };
+      const env = store as unknown as Parameters<typeof storeFederatedToken>[0];
+      await expect(keepMcpToken(env, holder, 'test', 'fixture-bearer')).rejects.toThrow();
+      await expect(loadFederatedToken(env, holder, 'mcp:test')).rejects.toThrow();
+      await expect(storeFederatedToken(env, holder, { access: 'other', refresh: null }, 300, null, '', 'google-calendar')).rejects.toThrow();
+      const requests = denied.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, new Headers(init?.headers).get('authorization')]);
+      expect(requests).toEqual([['/v1/data-keys/generate', 'Bearer fixture-envelope'], ['/v1/data-keys/unwrap', 'Bearer fixture-envelope'],
+        ['/v1/data-keys/generate', 'Bearer fixture-runtime']]);
+      expect(store.FED_TOKENS.put).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('rechecks the credential deadline on each dispatch, including multi-request discovery', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(start);
+      const { f, seen } = fakeServer();
+      const deadline = start / 1000 + 60;
+      const probe = async (...request: Parameters<typeof fetch>) => {
+        const response = await f(...request);
+        vi.setSystemTime(deadline * 1000);
+        return response;
+      };
+      await expect(probeMcpServer({ name: 'Calendar', url: 'https://calendar.example/mcp',
+        token: 'fixture', tokenExpiresAt: deadline }, probe)).rejects.toThrow(/expired/i);
+      expect(seen.map(call => call.method)).toEqual(['initialize']);
+      vi.setSystemTime(start);
+      const withConsent = mcpClient('https://calendar.example/mcp', 'fixture', f);
+      vi.setSystemTime(start + 90 * 86_400_000);
+      await expect(withConsent.call('tools/list')).rejects.toThrow(/expired/i);
+      expect(seen).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('bounds each outbound bearer by holder consent and any earlier provider cutoff', async () => {
+    const start = Date.UTC(2026, 0, 1) / 1000;
+    const ninetyDays = 90 * 86400;
+    expect(consentDeadline(undefined, start)).toBe(start + ninetyDays);
+    expect(consentDeadline(start + ninetyDays * 2, start)).toBe(start + ninetyDays);
+    for (const expired of [0, start, null, 'tomorrow', NaN]) expect(() => consentDeadline(expired, start)).toThrow();
+    vi.useFakeTimers();
+    vi.stubEnv('A2A_SESSION_SECRET', 'ab'.repeat(32));
+    try {
+      const { storeFederatedToken } = await import('../../src/fed-token.js');
+      const entries = new Map<string,string>();
+      const store = { FED_TOKENS: { get: async (k: string) => entries.get(k) ?? null,
+        put: async (k: string, v: string) => { entries.set(k,v); } } } as never;
+      vi.setSystemTime(start * 1000);
+      const { f, seen } = fakeServer();
+      const rec = await probeMcpServer({ url: 'https://catalog.example/mcp', name: 'Catalog', token: 'old', reads: ['search_items'] }, f);
+      const caller = mcpConnectorInvoker({ env: store, readConnectors: async () => [rec], fetch: f }, null, HOLDER, HOLDER);
+      const call = () => caller(mcpToolId(rec.id, 'search_items'), {}, {} as never) as Promise<{ refused?: string }>;
+      const holder = HOLDER as `0x${string}`;
+      // Legacy rows have a ten-year storage expiry and no sealed consent field.
+      await storeFederatedToken(store, holder, { access: 'old', refresh: null }, 10 * 365 * 86400, null, '', `mcp:${rec.id}`);
+      expect((await call()).refused).toBeUndefined();
+      vi.setSystemTime((start + ninetyDays) * 1000);
+      const callsBeforeExpiry = seen.length;
+      expect((await call()).refused).toMatch(/current credential/);
+      expect(seen.length).toBe(callsBeforeExpiry);
+      rec.attachedAt = new Date().toISOString();
+      const providerExpiry = start + ninetyDays + 60;
+      await keepMcpToken(store, holder, rec.id, 'renewed', providerExpiry);
+      expect((await call()).refused).toBeUndefined();
+      expect(seen.at(-1)?.auth).toBe('Bearer renewed');
+      vi.setSystemTime(providerExpiry * 1000);
+      const callsBeforeRenewalExpiry = seen.length;
+      expect((await call()).refused).toMatch(/current credential/);
+      expect(seen.length).toBe(callsBeforeRenewalExpiry);
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
+  });
   it('probes the server and compiles its tools: declared by the HOLDER ⇒ read, otherwise an ACT (risk high, the holder\'s mandate); the server\'s readOnlyHint is a hint, never a kind (R917-H-2)', async () => {
     const { f, seen } = fakeServer();
     const rec = await probeMcpServer({ name: 'Catalog', url: 'https://mcp.example/mcp', token: 'secret-token', reads: ['search_items'] }, f);

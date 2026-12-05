@@ -54,7 +54,7 @@ async function latestBlockEvidence(rpcUrl: string): Promise<{ blockNumber: strin
 export function buildA2aReceiptsConfig(env: ReceiptsEnv, agentSA: `0x${string}`): A2aReceiptsConfig {
   const secret = env.VERIFICATION_RECEIPT_SECRET?.trim();
   // The receipt's verifying IDENTITY (the serving agent's SA), not a signature-check port. Listed in
-  // agentic.lock.json doctor.classifiedHashVerifier.allowedIdentityFields / allowedWrappers.
+  // agentic.lock.json doctor.classifiedHashVerifier.allowedIdentityFields.
   const receiptVerifierSa = agentSA;
   return {
     verifier: receiptVerifierSa,

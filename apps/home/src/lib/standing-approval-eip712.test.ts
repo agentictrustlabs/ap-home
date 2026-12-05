@@ -1,11 +1,8 @@
-// aims-w2 H12 — the browser's standing approval is the harness's, byte for byte. The harness is the one definition (the
-// runtime verifies with it); this module exists only because the harness entry cannot load in a client bundle. Every
-// shape is held equal: a payment wire, a non-value wire with argument bounds (unsorted, mixed case), and an expiry
-// tighter than the wire's. NEGATIVE TWIN: a body that differs in one field gives a different digest in both.
+// Check browser approval digests against the runtime verifier for the same inputs.
 import { describe, it, expect } from 'vitest';
 import { buildStandingWire, type StandingWireV1 } from '@agenticprimitives/delegation';
 import * as ring0 from '@agenticprimitives/harness';
-import * as here from './standing-approval-eip712';
+import * as here from '@agenticprimitives/harness/standing-approval';
 
 const E = { delegationManager: '0x0000000000000000000000000000000000000010', timestamp: '0x0000000000000000000000000000000000000011', value: '0x0000000000000000000000000000000000000012', allowedTargets: '0x0000000000000000000000000000000000000022', allowedMethods: '0x0000000000000000000000000000000000000033', payment: '0x0000000000000000000000000000000000000044', digestBinding: '0x00000000000000000000000000000000000000d9' };
 const PERSON = '0x00000000000000000000000000000000000000A1';

@@ -6,25 +6,30 @@
 //   governance.{executor, timelockSeats, guardianVeto, privilegedRoles}    ← the pinned deployment record (output digest)
 //   governance.timelock                                                    ← the chain (getMinDelay, re-readable at a block)
 //   operationalKeys                                                        ← the pinned deployment record (output digest)
-//   requirements.M1…M17                                                    ← a live-gates report (output digest), or
+//   requirements.M1…M17                                                    ← a runner-signed gate report for this estate, or
 //                                                                            lastGreen null for every row when none is given
 // The generator is Ring 0's; this file only gathers facts and checks attestations. It never supplies a clearing value
 // the producer did not state, and it has ONE mechanism per input: no RPC ⇒ it refuses (the timelock delay is not in the
 // record and is never assumed).
 //
-//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates live-gates-report.json] [--out f.json]
+//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates signed-gate-reports.json] [--out f.json]
 //
+// --gates takes {"reports":[{"signer":"<key id>","jws":"<signGateReport output>"}]}. Declare the
+// public runner key under agentic.lock.json doctor.aimsConformance.signers with the gate producer kind.
 // The output is UNSIGNED: signing needs the registry agent's `statement`-scope ClientKeyBindingV1 and its key-service
 // P-256 key (signAimsConformanceStatementEs256), which is a custodian ceremony this script does not perform.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
-  generateAimsConformanceStatement, notAvailableFact, aimsChainReadResultDigest, AIMS_FACT_MAX_AGE_MS,
+  generateAimsConformanceStatement, notAvailableFact, aimsChainReadResultDigest, AIMS_FACT_MAX_AGE_MS, verifyGateReport,
+  type GateReportV1, type AimsDeclaredSignerV1,
   type AimsStatementInputsV1, type AimsFactSubjectV1, type AimsFactSourceV1, type AimsFactSourceKind, type SourcedFactV1,
   type AimsConformanceStatementV1, type AimsRequirementId,
 } from '@agenticprimitives/registry-kit/conformance';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
+
+import { readRunnerKey, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
 export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
@@ -66,10 +71,38 @@ export interface GatherOptions {
   declarationFile: string;
   now: string;
   chain: ChainReader | null;
-  /** A live-gates report (`live-gates-report.json`), relative to root. */
+  /** A JSON file with reports: [{ signer, jws }], one signed GateReportV1 per gate. */
   gatesReport?: string;
   /** For tests: the deployment record to read instead of the pinned one (a path relative to root). */
   deploymentFile?: string;
+}
+
+/** The runner keys come from the operator's checked-in doctor configuration, never from the report. */
+async function readGateReports(root: string, file: string, subject: AimsFactSubjectV1) {
+  const lock = JSON.parse(readFileSync(join(root, 'agentic.lock.json'), 'utf8'));
+  const keys: AimsDeclaredSignerV1[] = lock.doctor?.aimsConformance?.signers ?? [];
+  const scopedKey = readRunnerKey(root);
+  const bundle = JSON.parse(readFileSync(join(root, file), 'utf8'));
+  if (!Array.isArray(bundle.reports) || !bundle.reports.length) throw new Error('expected signed AIMS gate reports');
+  const reports = new Map<string, GateReportV1>();
+  for (const entry of bundle.reports) {
+    if (entry.signer === scopedKey.id) {
+      const report = await verifyScopedOutput(entry.jws, scopedKey, subject, dirname(join(root, file)));
+      if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
+      reports.set(report.gateId, report);
+      continue;
+    }
+    const declared = keys.filter(key => key.id === entry.signer && key.kinds.includes('gate'));
+    if (declared.length !== 1) throw new Error('gate runner needs one declared public key');
+    const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);
+    if (!checked.ok || checked.value.kid !== entry.signer) throw new Error('invalid gate report signature');
+    const report = checked.value.report;
+    if (report.subject.estate !== subject.estate || report.subject.chainId !== subject.chainId ||
+        report.subject.deployment !== subject.deployment) throw new Error('gate report belongs to another estate or deployment');
+    if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
+    reports.set(report.gateId, report);
+  }
+  return reports;
 }
 
 /** Gather every input as a sourced, attested fact. Throws (never guesses) when a producer is missing. */
@@ -142,19 +175,20 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
 
   // ── requirement rows ───────────────────────────────────────────────────────────────────────────────────────────
   const map = JSON.parse(readFileSync(join(o.root, REQUIREMENTS_FILE), 'utf8')) as { requirements: Record<string, { mechanism: string; gate: string | null; described: boolean; implemented: boolean; enforcedAtBoundary: boolean }> };
-  const report = o.gatesReport ? (JSON.parse(readFileSync(join(o.root, o.gatesReport), 'utf8')) as { at: string; home: string; results: Array<{ id: string; ok: boolean }> }) : null;
-  const reportAge = report ? Date.parse(o.now) - Date.parse(report.at) : Infinity;
-  const reportFresh = report !== null && reportAge >= 0 && reportAge <= AIMS_FACT_MAX_AGE_MS.gate;
+  const reports = o.gatesReport ? await readGateReports(o.root, o.gatesReport, subject) : new Map<string, GateReportV1>();
   const requirements = Object.entries(map.requirements).map(([id, r]) => {
-    const green = reportFresh && r.gate !== null && report!.results.some((x) => x.id === r.gate && x.ok);
-    const ref = report ? `${o.gatesReport}#${r.gate ?? 'no-gate'}` : `${REQUIREMENTS_FILE}#${id}`;
+    const report = r.gate ? reports.get(r.gate) : undefined;
+    const age = report ? Date.parse(o.now) - Date.parse(report.finishedAt) : Infinity;
+    const fresh = age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate;
+    const green = report?.result === 'green' && report.checks.skipped === 0 &&
+      report.requirements.includes(id as AimsRequirementId) && fresh;
     return fact({
-      id: id as AimsRequirementId, mechanism: r.mechanism, gate: r.gate ?? 'none', lastGreen: green ? report!.at : null,
-      described: r.described, implemented: r.implemented, enforcedAtBoundary: r.enforcedAtBoundary, independentlyVerified: false,
-    }, {
-      kind: 'gate', ref, at: report && reportFresh ? report.at : o.now, attestation: { kind: 'output-digest', outputDigest: fileDigest(o.root, ref) },
-      producedBy: report ? (reportFresh ? 'live-gates runner report' : `live-gates runner report older than ${AIMS_FACT_MAX_AGE_MS.gate / 86_400_000} days: no green counts`) : 'no gate report supplied: lastGreen is null',
-    });
+      id: id as AimsRequirementId, mechanism: r.mechanism, gate: r.gate ?? 'none',
+      lastGreen: green ? report.finishedAt : null, described: r.described, implemented: r.implemented,
+      enforcedAtBoundary: r.enforcedAtBoundary, independentlyVerified: false,
+    }, green
+      ? { ...fileSource('gate', `${o.gatesReport}#${id}`, 'signed gate report'), at: report.finishedAt }
+      : fileSource('gate', `${REQUIREMENTS_FILE}#${id}`, 'no current signed pass for this requirement'));
   });
 
   const inputs: AimsStatementInputsV1 = {
@@ -186,9 +220,26 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
 
 /** Check a fact's attestation the way a verifier with the repository and an RPC would. */
 export function attestationVerifier(root: string, chain: ChainReader | null) {
-  return async (f: { source: AimsFactSourceV1 }): Promise<boolean> => {
+  return async (f: { name?: string; value?: unknown; subject?: AimsFactSubjectV1; source: AimsFactSourceV1 }): Promise<boolean> => {
     const a = f.source.attestation;
-    if (a.kind === 'output-digest') { try { return fileDigest(root, f.source.ref) === a.outputDigest; } catch { return false; } }
+    if (a.kind === 'output-digest') {
+      try {
+        if (fileDigest(root, f.source.ref) !== a.outputDigest) return false;
+        if (f.source.kind !== 'gate') return true;
+        const row = f.value as AimsStatementInputsV1['requirements'][number]['value'];
+        if (!row || f.name !== `requirements.${row.id}`) return false;
+        const mechanism = JSON.parse(readFileSync(join(root, REQUIREMENTS_FILE), 'utf8')).requirements[row.id];
+        if (!mechanism || row.gate !== (mechanism.gate ?? 'none') || row.mechanism !== mechanism.mechanism ||
+            row.described !== mechanism.described || row.implemented !== mechanism.implemented ||
+            row.enforcedAtBoundary !== mechanism.enforcedAtBoundary || row.independentlyVerified !== false) return false;
+        if (row.lastGreen === null) return f.source.ref === `${REQUIREMENTS_FILE}#${row.id}`;
+        const [file, id] = f.source.ref.split('#');
+        if (!file || id !== row.id || !f.subject) return false;
+        const report = (await readGateReports(root, file, f.subject)).get(row.gate);
+        return report?.result === 'green' && report.checks.skipped === 0 && report.requirements.includes(row.id)
+          && row.lastGreen === report.finishedAt && f.source.at === report.finishedAt;
+      } catch { return false; }
+    }
     if (a.kind === 'chain-read') {
       if (!chain) return false;
       if ((await chain.blockHash(a.blockNumber)) !== a.blockHash) return false;
@@ -208,7 +259,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
   const estate = flag('estate');
-  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
+  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates signed-gate-reports.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
   const rpc = process.env.AIMS_RPC_URL;
   const root = resolve(new URL('..', import.meta.url).pathname);
   try {

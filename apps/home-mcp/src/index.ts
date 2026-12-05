@@ -13,7 +13,7 @@ import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import type { DelegationWireV1 } from '@agenticprimitives/a2a';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Hex } from 'viem';
-import { HomeMcpStoreDO, Store, kekFrom, openWire, sealWire, randomToken, sha256b64, type PersonRow, type ElicitAnswer } from './store.js';
+import { HomeMcpStoreDO, Store, ConsentWithdrawn, kekFrom, openWire, sealWire, randomToken, sha256b64, type PersonRow, type ElicitAnswer, type TokenRow } from './store.js';
 import { sseFrame, progressNotification, elicitationFor, isJsonRpcResponse } from './stream.js';
 import { progressAsPerson, refreshWire } from './a2a.js';
 import { ACT_TEMPLATE, ACT_SCOPE, requestsAct, clientMayAct, actKeyAddress, acceptStandingWires, type ActGrantV1 } from './act.js';
@@ -65,6 +65,11 @@ function tokenSecret(env: Pick<Env, 'TOKEN_SECRET'>): string {
 }
 
 const app = new Hono<{ Bindings: Env }>();
+app.onError((error, c) => {
+  if (error instanceof ConsentWithdrawn) return c.json({ error: 'invalid_grant', error_description: error.message }, 400, { 'cache-control': 'no-store' });
+  console.error('[home-mcp] request failed', error.name);
+  return c.json({ error: 'server_error' }, 500);
+});
 const SERVER_INFO = { name: SERVER.name, version: SERVER.version };
 const CAPABILITIES = { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } };
 const store = (env: Env) => new Store(env.STORE.get(env.STORE.idFromName('home-mcp')));
@@ -217,7 +222,7 @@ app.get('/oauth/callback', async (c) => {
   const connected = await connectFromHome(c.env, exchange, pending.client_id, act ? ACT_TEMPLATE : 'ask-as-me', pending.home_nonce);
   if (!connected.ok) return json({ error: 'access_denied', error_description: connected.error }, 400);
   const ours = randomToken(32);
-  await store(c.env).putCode({ code: ours, client_id: pending.client_id, redirect_uri: pending.redirect_uri, code_challenge: pending.code_challenge, scope: pending.scope, resource: pending.resource, sub: connected.sub, created_at: Date.now() });
+  await store(c.env).putCode({ code: ours, client_id: pending.client_id, redirect_uri: pending.redirect_uri, code_challenge: pending.code_challenge, scope: pending.scope, resource: pending.resource, sub: connected.sub, consentStartedAt: pending.created_at, created_at: Date.now() });
   const back = new URL(pending.redirect_uri);
   back.searchParams.set('code', ours);
   if (pending.state) back.searchParams.set('state', pending.state);
@@ -227,6 +232,7 @@ app.get('/oauth/callback', async (c) => {
 // ── /oauth/demo-connect — the demo personas connect with no browser (the live gates; spec 392's rule). Off unless
 //    DEMO_CONNECT_ENABLED. The same Home path (`demo-signin`, template ask-as-me), the same code for the client. ──
 app.post('/oauth/demo-connect', async (c) => {
+  const consentStartedAt = Date.now();
   if (c.env.DEMO_CONNECT_ENABLED !== 'true') return json({ error: 'not_found' }, 404);
   if (await tooMany(c.env, 'demo-connect', callerOf(c), 60, 600)) return tooManyResponse();
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -249,7 +255,7 @@ app.post('/oauth/demo-connect', async (c) => {
   const connected = await connectFromHome(c.env, signin, parsed.req.client_id, act ? ACT_TEMPLATE : 'ask-as-me');
   if (!connected.ok) return json({ error: 'access_denied', error_description: connected.error }, 400);
   const ours = randomToken(32);
-  await store(c.env).putCode({ code: ours, ...parsed.req, sub: connected.sub, created_at: Date.now() });
+  await store(c.env).putCode({ code: ours, ...parsed.req, sub: connected.sub, consentStartedAt, created_at: Date.now() });
   return json({ ok: true, code: ours, agent: connected.agent });
 });
 
@@ -311,24 +317,43 @@ async function personOf(env: Env, sub: string, token?: { client_id: string; scop
   // Spec 397 §11 — the act grant is opened only for a bearer whose scope includes `act`; an ask-only client of the same
   // person never sees it, and it is never on the bearer. The client id is what the receipt names.
   const act = token && requestsAct(token.scope) && row.act_enc && row.act_iv ? (await openWire(kek, row.act_enc, row.act_iv)) as unknown as ActGrantV1 : undefined;
-  return { sub, identity: { agent: row.agent, privateKey: env.HOME_MCP_PRIVATE_KEY as Hex, wire }, ...(row.agent_name ? { agentName: row.agent_name } : {}), ...(token ? { client: token.client_id } : {}), ...(act && act.v === 1 ? { act } : {}) };
+  return { sub, identity: { agent: row.agent, privateKey: env.HOME_MCP_PRIVATE_KEY as Hex, wire }, ...(row.agent_name ? { agentName: row.agent_name } : {}), ...(token ? { client: token.client_id } : {}), ...(act && act.v === 1 && act.client_id === token?.client_id ? { act } : {}) };
 }
 
 /** Her agent refused the wire this connection holds: the connection is over. Thrown from a tool call; the transport
  *  answers 401 with the resource metadata (a conformant host re-authorizes by itself) after the tokens are revoked. */
 class ConnectionRefused extends Error { constructor(readonly words: string) { super(words); this.name = 'ConnectionRefused'; } }
 
+class AccessWithdrawn extends Error {
+  constructor() { super('This access token expired or was withdrawn. Authorize again.'); }
+}
+
+function connectionAccess(env: Env, token: TokenRow) {
+  const check = async () => {
+    const current = await store(env).getToken(token.token_hash);
+    if (!current || current.exp <= Date.now() || current.kind !== 'access' ||
+        current.sub !== token.sub || current.client_id !== token.client_id || current.resource !== token.resource ||
+        !token.scope.every(scope => current.scope.includes(scope))) throw new AccessWithdrawn();
+  };
+  const fetchWhileAuthorized: typeof fetch = async (input, init) => {
+    await check();
+    return fetch(input, init);
+  };
+  return { check, fetch: fetchWhileAuthorized };
+}
+type ConnectionAccess = ReturnType<typeof connectionAccess>;
+
 /** ONE tool call, whichever transport carries it. */
-async function callTool(env: Env, person: Person, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function callTool(env: Env, person: Person, name: string, args: Record<string, unknown>, access: ConnectionAccess): Promise<Record<string, unknown>> {
   console.log(`[home-mcp] tools/call ${name} as ${person.agentName ?? person.identity.agent}`);
   const run = async (p: Person): Promise<Record<string, unknown>> => {
-    if (name === 'ask') return askTool(env, p, args);
-    if (name === 'discover_agents') return discoverTool(env, p, args);
-    if (name === 'inspect_agent') return inspectTool(env, p, args);
-    if (name === 'public_shelf') return publicShelfTool(env, p, args);
-    if (name === 'engage') return engageTool(env, p, args);
-    if (name === 'my_runs') return myRunsTool(env, p, args);
-    if (name === 'run') return runTool(env, p, args);
+    if (name === 'ask') return askTool(env, p, args, access.fetch);
+    if (name === 'discover_agents') return discoverTool(env, p, args, access.fetch);
+    if (name === 'inspect_agent') return inspectTool(env, p, args, access.fetch);
+    if (name === 'public_shelf') return publicShelfTool(env, p, args, access.fetch);
+    if (name === 'engage') return engageTool(env, p, args, access.fetch);
+    if (name === 'my_runs') return myRunsTool(env, p, args, access.fetch);
+    if (name === 'run') return runTool(env, p, args, access.fetch);
     if (name === 'grant_link') return grantLinkTool(env, p, args);
     throw new RpcError(RPC_ERROR.METHOD_NOT_FOUND, `unknown tool ${name}`);
   };
@@ -337,7 +362,7 @@ async function callTool(env: Env, person: Person, name: string, args: Record<str
   // rotation at her Home re-issued it: `superseded` → hold the new object and retry this one call; anything else
   // → the refusal stands and the host re-authorizes.
   if (needsReauthorization(out) && env.CHAIN_ID && env.DELEGATION_MANAGER) {
-    const fresh = await refreshWire(person.identity, env.A2A_ORIGIN, { chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Hex }).catch((e: unknown) => ({ status: 'unavailable' as const, error: e instanceof Error ? e.message : String(e) }));
+    const fresh = await refreshWire(person.identity, env.A2A_ORIGIN, { chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Hex }, access.fetch).catch((e: unknown) => ({ status: 'unavailable' as const, error: e instanceof Error ? e.message : String(e) }));
     if (fresh.status === 'superseded') {
       const row = await store(env).getPerson(person.sub);
       if (row) {
@@ -350,19 +375,15 @@ async function callTool(env: Env, person: Person, name: string, args: Record<str
       console.log(`[home-mcp] wire refresh for ${person.agentName ?? person.identity.agent}: ${fresh.status}${fresh.status === 'unavailable' ? ` (${fresh.error})` : ''}`);
     }
   }
+  await access.check();
   if (needsReauthorization(out)) throw new ConnectionRefused(String(out.error));
   return toolResult(out, 'error' in out);
 }
 
-/** The connection is over: every token of this person for this client dies, the person row goes; the next request meets the challenge. */
+/** Retire just this client's existing grants, including a token exchange in flight. */
 async function endConnection(env: Env, sub: string, clientId: string): Promise<void> {
-  await store(env).deleteTokensFor(sub, clientId).catch(() => undefined);
-  // Spec 397 §11 — the act grant was that client's: it goes with the client. The ask wire (and the person row) goes
-  // when no client of hers is live any more, as before.
-  const row = await store(env).getPerson(sub).catch(() => null);
-  const live = row ? await store(env).liveClientsFor(sub).catch(() => []) : [];
-  if (row && live.length > 0) { if (row.act_enc) { const { act_enc: _a, act_iv: _b, ...rest } = row; await store(env).putPerson(rest as PersonRow).catch(() => undefined); } return; }
-  await store(env).deletePerson(sub).catch(() => undefined);
+  if (!clientId) throw new Error('A client id is required to end a connection.');
+  await store(env).withdraw(sub, clientId, crypto.randomUUID());
 }
 
 const RESOURCES = (person: Person) => [
@@ -374,7 +395,7 @@ const RESOURCES = (person: Person) => [
 async function readResource(env: Env, person: Person, uri: string, sid: string): Promise<Record<string, unknown>> {
   if (uri === 'ap://home-mcp/host') {
     const sess = sid ? await store(env).getSession(sid) : null;
-    const body = sess && sess.sub === person.sub
+    const body = sess && sess.sub === person.sub && sess.client_id === person.client
       ? { session: sid.slice(0, 8), protocolVersion: sess.protocolVersion, clientInfo: sess.clientInfo ?? null, declared: { elicitation: !!sess.caps?.elicitation, roots: !!sess.caps?.roots, sampling: !!sess.caps?.sampling, capabilities: Object.keys(sess.caps ?? {}) }, calls: sess.calls ?? 0, lastCall: sess.lastCall ?? null, note: 'What the host declared at initialize and how its last tools/call arrived. A host that accepts no event stream gets progress and elicitation as plain results (fields to relay); this is the record of which it is.' }
       : { note: 'no session: the host sent no Mcp-Session-Id (or one from another connection); initialize first' };
     return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(body, null, 2) }] };
@@ -395,7 +416,7 @@ async function readResource(env: Env, person: Person, uri: string, sid: string):
   throw new RpcError(RPC_ERROR.INVALID_PARAMS, `unknown resource ${uri}`);
 }
 
-function registryFor(env: Env, person: Person, sid: string): MethodRegistry {
+function registryFor(env: Env, person: Person, sid: string, access: ConnectionAccess): MethodRegistry {
   return new MethodRegistry({ onError: (info) => console.error('[home-mcp]', info.method, info.error instanceof Error ? `${info.error.name}: ${info.error.message}` : String(info.error)) })
     .register('server/discover', () => buildServerDiscover({ serverInfo: SERVER_INFO, capabilities: CAPABILITIES }) as unknown as Record<string, unknown>)
     .register('tools/list', () => ({ tools: TOOLS }))
@@ -404,16 +425,16 @@ function registryFor(env: Env, person: Person, sid: string): MethodRegistry {
     // A refused wire cannot be thrown through the registry (it would become "internal error"): it comes back as a
     // sentinel result the transport turns into the 401 challenge after ending the connection.
     .register('tools/call', async (params) => {
-      try { return await callTool(env, person, typeof params?.name === 'string' ? params.name : '', (params?.arguments ?? {}) as Record<string, unknown>); }
-      catch (e) { if (e instanceof ConnectionRefused) return { __connectionRefused: e.words }; throw e; }
+      try { return await callTool(env, person, typeof params?.name === 'string' ? params.name : '', (params?.arguments ?? {}) as Record<string, unknown>, access); }
+      catch (e) { if (e instanceof AccessWithdrawn) return { __accessWithdrawn: true }; if (e instanceof ConnectionRefused) return { __connectionRefused: e.words }; throw e; }
     });
 }
 
 /** Spec 397 W3 — THE STREAMING CALL. Progress as the person's agent says what it is doing; a DATA question put to the
  *  person through the host when the client can (elicitation); then the result. A signature is never elicited. */
-async function streamToolCall(env: Env, person: Person, req: { id: unknown; params?: Record<string, unknown> }, caps: Record<string, unknown> | null, writer: WritableStreamDefaultWriter<Uint8Array>, sid = ''): Promise<void> {
+async function streamToolCall(env: Env, person: Person, token: TokenRow, access: ConnectionAccess, req: { id: unknown; params?: Record<string, unknown> }, caps: Record<string, unknown> | null, writer: WritableStreamDefaultWriter<Uint8Array>, sid = ''): Promise<void> {
   const enc = new TextEncoder();
-  const send = (m: unknown) => writer.write(enc.encode(sseFrame(m)));
+  const send = async (m: unknown) => { await access.check(); await writer.write(enc.encode(sseFrame(m))); };
   const name = typeof req.params?.name === 'string' ? req.params.name : '';
   const args = { ...((req.params?.arguments ?? {}) as Record<string, unknown>) };
   const meta = (req.params?._meta ?? {}) as { progressToken?: string | number };
@@ -423,44 +444,58 @@ async function streamToolCall(env: Env, person: Person, req: { id: unknown; para
   const runRef = longRunning ? (typeof args.run === 'string' && args.run ? args.run : `ask-${randomToken(9)}`) : '';
   if (longRunning && !args.run) args._runRef = runRef;
   let stop = false; let n = 0;
+  let tailFailure: unknown;
   const tail = longRunning && progressToken !== undefined ? (async () => {
     let after = 0; let known = false;
     while (!stop) {
-      const got = await progressAsPerson(person.identity, env.A2A_ORIGIN, runRef, after).catch(() => ({ lines: [], terminal: false, known: false }));
+      await access.check();
+      const got = await progressAsPerson(person.identity, env.A2A_ORIGIN, runRef, after, access.fetch).catch(() => ({ lines: [], terminal: false, known: false }));
       known = known || got.known;
       for (const l of got.lines) { after = Math.max(after, l.seq); if (!l.terminal) { n += 1; await send(progressNotification(progressToken, n, l.said)); } }
       if (got.terminal || stop) break;
       if (!got.lines.length) await new Promise((r) => setTimeout(r, known ? 400 : 900));
     }
-  })() : Promise.resolve();
-  let result: Record<string, unknown>;
-  try { result = await callTool(env, person, name, args); } catch (e) {
-    stop = true; await tail.catch(() => undefined);
-    // A refused wire on a stream: the stream cannot become a 401, so it says so and ends the connection — the host's
-    // next request meets the challenge.
-    if (e instanceof ConnectionRefused) await endConnection(env, person.sub, '').catch(() => undefined);
-    await send({ jsonrpc: '2.0', id: req.id, error: { code: e instanceof RpcError ? e.code : e instanceof ConnectionRefused ? -32001 : RPC_ERROR.INTERNAL_ERROR, message: e instanceof Error ? e.message : String(e) } });
-    return;
+  })().catch(error => { tailFailure = error; }) : Promise.resolve();
+  try {
+    let result = await callTool(env, person, name, args, access);
+    stop = true;
+    await tail;
+    if (tailFailure) throw tailFailure;
+    // ELICITATION — a data prompt, when the client said it can ask the person (bounded: three questions per call).
+    for (let round = 0; round < 3; round++) {
+      const sc = result.structuredContent as { kind?: string; prompt?: { kind?: string; prompt?: string; stepRef?: string; fields?: Array<{ name: string; label?: string; type?: string; required?: boolean; hint?: string }> }; resumeToken?: string; runRef?: string } | undefined;
+      if (!caps?.elicitation || sc?.kind !== 'prompt' || sc.prompt?.kind !== 'data') break;
+      const shaped = elicitationFor(sc.prompt);
+      if (!shaped) break;
+      const elicitId = `elicit-${randomToken(12)}`;
+      const stepRef = sc.resumeToken ?? sc.prompt.stepRef ?? 's0';
+      await store(env).putElicit(elicitId, { sub: person.sub, client_id: token.client_id, runRef: sc.runRef ?? runRef, stepRef });
+      let answer: ElicitAnswer | undefined;
+      try {
+        await send({ jsonrpc: '2.0', id: elicitId, method: 'elicitation/create', params: shaped });
+        for (let i = 0; i < 240 && !answer; i++) {
+          await new Promise(r => setTimeout(r, 500));
+          await access.check();
+          answer = (await store(env).getElicit(elicitId))?.answer;
+        }
+      } finally {
+        await store(env).deleteElicit(elicitId);
+      }
+      if (sid) await store(env).updateSession(sid, { lastCall: { at: Date.now(), name, acceptedStream: true, progressToken: progressToken !== undefined, streamed: true, elicitation: answer?.action ?? 'timeout' } }).catch(() => undefined);
+      if (!answer || answer.action !== 'accept' || !answer.content) { result = toolResult({ ...(sc as Record<string, unknown>), elicitation: answer?.action ?? 'timeout', note: 'The person did not answer through the host; the run still waits — ask again with `supplied` when they do.' }); break; }
+      result = await callTool(env, person, 'ask', { run: sc.runRef ?? runRef, supplied: [{ stepRef, data: answer.content }] }, access);
+    }
+    await send({ jsonrpc: '2.0', id: req.id, result });
+  } catch (error) {
+    if (error instanceof ConnectionRefused) await endConnection(env, token.sub, token.client_id);
+    const code = error instanceof AccessWithdrawn || error instanceof ConnectionRefused ? -32001 :
+      error instanceof RpcError ? error.code : RPC_ERROR.INTERNAL_ERROR;
+    const message = error instanceof Error ? error.message : 'The call could not be completed.';
+    await writer.write(enc.encode(sseFrame({ jsonrpc: '2.0', id: req.id, error: { code, message } })));
+  } finally {
+    stop = true;
+    await tail;
   }
-  stop = true; await tail.catch(() => undefined);
-  // ELICITATION — a data prompt, when the client said it can ask the person (bounded: three questions per call).
-  for (let round = 0; round < 3; round++) {
-    const sc = result.structuredContent as { kind?: string; prompt?: { kind?: string; prompt?: string; stepRef?: string; fields?: Array<{ name: string; label?: string; type?: string; required?: boolean; hint?: string }> }; resumeToken?: string; runRef?: string } | undefined;
-    if (!caps?.elicitation || sc?.kind !== 'prompt' || sc.prompt?.kind !== 'data') break;
-    const shaped = elicitationFor(sc.prompt);
-    if (!shaped) break;
-    const elicitId = `elicit-${randomToken(12)}`;
-    const stepRef = sc.resumeToken ?? sc.prompt.stepRef ?? 's0';
-    await store(env).putElicit(elicitId, { sub: person.sub, runRef: sc.runRef ?? runRef, stepRef });
-    await send({ jsonrpc: '2.0', id: elicitId, method: 'elicitation/create', params: shaped });
-    let answer: ElicitAnswer | undefined;
-    for (let i = 0; i < 240 && !answer; i++) { await new Promise((r) => setTimeout(r, 500)); answer = (await store(env).getElicit(elicitId))?.answer; }
-    await store(env).deleteElicit(elicitId);
-    if (sid) await store(env).updateSession(sid, { lastCall: { at: Date.now(), name, acceptedStream: true, progressToken: progressToken !== undefined, streamed: true, elicitation: answer?.action ?? 'timeout' } }).catch(() => undefined);
-    if (!answer || answer.action !== 'accept' || !answer.content) { result = toolResult({ ...(sc as Record<string, unknown>), elicitation: answer?.action ?? 'timeout', note: 'The person did not answer through the host; the run still waits — ask again with `supplied` when they do.' }); break; }
-    result = await callTool(env, person, 'ask', { run: sc.runRef ?? runRef, supplied: [{ stepRef, data: answer.content }] }).catch((e) => toolResult({ error: e instanceof Error ? e.message : String(e) }, true));
-  }
-  await send({ jsonrpc: '2.0', id: req.id, result });
 }
 
 app.get('/mcp', (c) => c.json({ error: 'POST JSON-RPC to /mcp; no SSE stream is offered' }, 405));
@@ -475,7 +510,7 @@ app.post('/mcp', async (c) => {
     const eid = String(asResponse.id);
     if (eid.startsWith('elicit-')) {
       const row = await store(c.env).getElicit(eid);
-      if (!row || row.sub !== token.sub) return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_ERROR.INVALID_PARAMS, message: 'no elicitation waits under that id for this connection' } }, 404);
+      if (!row || row.sub !== token.sub || row.client_id !== token.client_id) return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_ERROR.INVALID_PARAMS, message: 'no elicitation waits under that id for this connection' } }, 404);
       const r = (asResponse.result ?? {}) as { action?: string; content?: Record<string, unknown> };
       const action = r.action === 'accept' || r.action === 'decline' || r.action === 'cancel' ? r.action : asResponse.error ? 'cancel' : 'decline';
       await store(c.env).answerElicit(eid, { action, ...(action === 'accept' && r.content && typeof r.content === 'object' ? { content: r.content } : {}) });
@@ -492,7 +527,7 @@ app.post('/mcp', async (c) => {
   if (req.method === 'initialize') {
     // The client's declared capabilities (elicitation above all) are kept under a session id it echoes on every request.
     const sid = randomToken(18);
-    await store(c.env).putSession(sid, { sub: token.sub, caps: (req.params?.capabilities as Record<string, unknown> | undefined) ?? {}, protocolVersion: version, ...(req.params?.clientInfo && typeof req.params.clientInfo === 'object' ? { clientInfo: req.params.clientInfo as Record<string, unknown> } : {}), calls: 0 });
+    await store(c.env).putSession(sid, { sub: token.sub, client_id: token.client_id, caps: (req.params?.capabilities as Record<string, unknown> | undefined) ?? {}, protocolVersion: version, ...(req.params?.clientInfo && typeof req.params.clientInfo === 'object' ? { clientInfo: req.params.clientInfo as Record<string, unknown> } : {}), calls: 0 });
     return c.json({ jsonrpc: '2.0', id, result: { protocolVersion: version, capabilities: CAPABILITIES, serverInfo: SERVER_INFO, instructions: SERVER.instructions } }, 200, { 'mcp-session-id': sid });
   }
   if (req.method === 'notifications/initialized') return c.body(null, 202);
@@ -504,7 +539,8 @@ app.post('/mcp', async (c) => {
   const wantsStream = /text\/event-stream/i.test(c.req.header('accept') ?? '');
   const sid = c.req.header('mcp-session-id') ?? '';
   const sess = sid ? await store(c.env).getSession(sid) : null;
-  const mine = !!sess && sess.sub === token.sub;
+  const mine = !!sess && sess.sub === token.sub && sess.client_id === token.client_id;
+  const access = connectionAccess(c.env, token);
   // THE HOST'S RECORD: how this call arrived (diagnostics a person can read at ap://home-mcp/host).
   if (req.method === 'tools/call' && mine) {
     const name = String((req.params as { name?: unknown } | undefined)?.name ?? '');
@@ -515,11 +551,17 @@ app.post('/mcp', async (c) => {
     const caps = mine ? sess!.caps : null;
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const writer = writable.getWriter();
-    const work = streamToolCall(c.env, person, req as { id: unknown; params?: Record<string, unknown> }, caps, writer, mine ? sid : '').catch((e) => console.error('[home-mcp] stream', e instanceof Error ? e.message : String(e))).finally(() => writer.close().catch(() => undefined));
+    const work = streamToolCall(c.env, person, token, access, req as { id: unknown; params?: Record<string, unknown> }, caps, writer, mine ? sid : '').catch((e) => console.error('[home-mcp] stream', e instanceof Error ? e.message : String(e))).finally(() => writer.close().catch(() => undefined));
     c.executionCtx.waitUntil(work);
     return new Response(readable, { status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'access-control-allow-origin': '*' } });
   }
-  const res = await registryFor(c.env, person, mine ? sid : '').dispatch(req, { meta, protocolVersion: version, raw });
+  const res = await registryFor(c.env, person, mine ? sid : '', access).dispatch(req, { meta, protocolVersion: version, raw });
+  try { await access.check(); } catch (e) {
+    if (e instanceof AccessWithdrawn) return buildUnauthorizedResponse({ resourceMetadataUrl, errorDescription: e.message });
+    throw e;
+  }
+  if ((res as { result?: { __accessWithdrawn?: boolean } } | null)?.result?.__accessWithdrawn)
+    return buildUnauthorizedResponse({ resourceMetadataUrl, errorDescription: new AccessWithdrawn().message });
   const refused = (res as { result?: { __connectionRefused?: string } } | null)?.result?.__connectionRefused;
   if (typeof refused === 'string') {
     // Spec 397 W4 — her agent refused the wire: this connection is over. The tokens die and the answer is the

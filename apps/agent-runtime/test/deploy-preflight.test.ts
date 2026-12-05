@@ -4,6 +4,33 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { CATALOG_DOOR, absentContainerInputs, containerImagesOf, containerRolloutPlan, deploymentArgs, envOf, mcpUrlOf, missingDockerInputs, vaultPreflight } from '../scripts/deploy.mjs';
 import { CATALOG_PAGED_FORMAT } from '../src/catalog-pages.js';
+import { studioBindingPresent, verifyFaithnetStudio } from '../scripts/studio-deploy-check.mjs';
+import { studioPublicOperations } from '../src/studio-operations.js';
+
+describe('the released Faithnet Studio service', () => {
+  it('requires the declared named RPC, including its target', () => {
+    const binding = {binding:'WANDERWELL_STUDIO', service:'ap-family', entrypoint:'StudioProviderOperations'};
+    expect(studioBindingPresent([binding])).toBe(true);
+    expect(studioBindingPresent([])).toBe(false);
+    expect(studioBindingPresent([{...binding, service:'other-worker'}])).toBe(false);
+    expect(studioBindingPresent([{...binding, entrypoint:undefined}])).toBe(false);
+  });
+  it('checks the typed business reply even when the customer page is unpublished', async () => {
+    const owner = '0xafe7989c4d94fbbbdbaf9eca2fe46daa271eb7e9', provider = 'fairy-shimmers.org';
+    let receiptOwner = owner;
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (!init?.body) return Response.json({agentAddress:owner, agentName:provider,
+        supportedInterfaces:[{url:'https://edge.faithnet.io/api/a2a/'+provider, protocolBinding:'JSONRPC'}],
+        skills:[...studioPublicOperations].map(id => ({id}))});
+      const rpc = JSON.parse(String(init.body));
+      return Response.json({id:rpc.id, result:{parts:[{data:{owner:receiptOwner, skill:rpc.params.message.parts[0].data.skill,
+        error:{code:'provider_unpublished'}}}]}});
+    };
+    await expect(verifyFaithnetStudio(fetcher)).resolves.toBeUndefined();
+    receiptOwner = '0x' + '0'.repeat(40);
+    await expect(verifyFaithnetStudio(fetcher)).rejects.toThrow('verified Studio provider receipt');
+  });
+});
 
 const health = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
 

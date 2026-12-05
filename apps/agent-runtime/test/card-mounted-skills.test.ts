@@ -17,6 +17,7 @@ import { PUBLIC_LANE_SKILLS, publicLaneSkillOf } from '../src/standard-a2a.js';
 import { makeLibraryGrantedReadSkill } from '../src/library-tools.js';
 import { CHURCH_DESCRIBE, CHURCH_DESCRIBE_SKILL } from '../src/church-describe.js';
 
+import {studioPublicOperations,studioSkillsFor} from '../src/studio-operations.js';
 const RECIPIENT = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 // EVERY factory the runtime mounts peer-callable skills from, not just one. The first version listed
 // `makeMessagingSkills` alone, so it passed happily when `org.apply` was mounted from a DIFFERENT
@@ -31,7 +32,7 @@ const mountedIds = [
   makeLibraryGrantedReadSkill(RECIPIENT, () => ({ readSubjectRecord: async () => null })).skill,
   // Spec 203 §2 — `church.describe` rides the public lane for every agent but is ANSWERED only by a church, so it is
   // advertised on a church's card alone (liveCardFor), never among the unconditional ones.
-  ...[...PUBLIC_LANE_SKILLS].filter((id) => id !== CHURCH_DESCRIBE),
+  ...[...PUBLIC_LANE_SKILLS].filter((id) => id !== CHURCH_DESCRIBE && !studioPublicOperations.has(id)),
 ].sort();
 
 describe('the Card and the runtime cannot drift', () => {
@@ -112,4 +113,45 @@ describe('the card carries them through', () => {
     expect(publicLaneSkillOf({ parts: [{ text: 'library.public.list' }] })).toBeNull();
     expect(publicLaneSkillOf({ parts: [{ data: { skill: 'library.file.read', id: 'w1' } }] })).toBeNull();
   });
+});
+
+it('advertises all public Studio skills only on organizations with a Studio runtime',()=>{
+  expect(studioSkillsFor("org",true).map(s=>s.id).sort()).toEqual([...PUBLIC_LANE_SKILLS].filter(id=>id.startsWith("wanderwell.")).sort());
+  expect(studioSkillsFor("person",true)).toEqual([]);expect(studioSkillsFor(null,true)).toEqual([]);expect(studioSkillsFor("org",false)).toEqual([]);
+});
+
+it('starts independent cold discovery reads together and preserves exactly the serial card bytes',async()=>{
+  const {readLiveCardSkills}=await import('../src/live-card-skills');
+  const {skillsFromLabels,withRecordMountedSkills}=await import('../src/host-context');
+  const {promise:labels,resolve:finishLabels}=Promise.withResolvers<string>();
+  const {promise:kind,resolve:finishType}=Promise.withResolvers<string|null>();
+  const {promise:playbook,resolve:finishPlaybook}=Promise.withResolvers<{capabilityIds:Set<string>}>();
+  const reads:string[]=[];
+  const result=readLiveCardSkills(true,{
+    labels:()=>{reads.push('labels');return labels;},
+    kind:()=>{reads.push('kind');return kind;},
+    playbook:()=>{reads.push('playbook');return playbook;},
+  });
+  expect(reads).toEqual(['labels','kind','playbook']);
+  const assigned={capabilityIds:new Set(['peoplegroup.details','peoplegroup.alphabetical'])};
+  const own='messaging.deliver,wanderwell.get.studio.provider';
+  finishPlaybook(assigned);finishType('org');finishLabels(own);
+  const serial=withMountedSkills(skillsFromLabels(own));
+  serial.push(...studioSkillsFor('org',true).filter(skill=>!serial.some(prior=>prior.id===skill.id)));
+  expect(JSON.stringify(await result)).toBe(JSON.stringify(withRecordMountedSkills(serial,assigned)));
+});
+
+it('keeps unaffirmed types off the public card, preserves church descriptions, and propagates playbook errors',async()=>{
+  const {readLiveCardSkills}=await import('../src/live-card-skills');
+  const read=(labels:string,kind:string|null,studio:boolean)=>{
+    let kindReads=0;
+    const result=readLiveCardSkills(studio,{labels:async()=>labels,kind:async()=>{kindReads++;return kind},playbook:async()=>null});
+    return {result,kindReads:()=>kindReads};
+  };
+  const legacy=read('church.describe','church',false);
+  expect((await legacy.result).filter(s=>s.id===CHURCH_DESCRIBE)).toHaveLength(1);
+  expect(legacy.kindReads()).toBe(0);
+  expect(await read('',null,true).result).toEqual(withMountedSkills([]));
+  expect(await read('','church',true).result).toEqual([...withMountedSkills([]),CHURCH_DESCRIBE_SKILL]);
+  await expect(readLiveCardSkills(true,{labels:async()=>'',kind:async()=>null,playbook:async()=>{throw Error('invalid verified playbook')}})).rejects.toThrow('invalid verified playbook');
 });

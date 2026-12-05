@@ -33,9 +33,9 @@ async function session(sub: string) {
 }
 
 type Group = { server?: string; resources: string[]; ops: string[] };
-const wire = (groups: Group[], salt = '7', window?: [number, number]) => {
+const wire = (groups: Group[], salt = '7', window: [number, number] = [0, Math.floor(Date.now() / 1000) + 3600]) => {
   const scope = buildVaultRecordScopeCaveat(groups.map((g) => ({ server: g.server ?? 'demo-mcp', resources: g.resources, ops: g.ops })) as Parameters<typeof buildVaultRecordScopeCaveat>[0]);
-  const caveats = [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }, ...(window ? [{ ...buildCaveat(TS as `0x${string}`, encodeTimestampTerms(window[0], window[1])), args: '0x' }] : [])];
+  const caveats = [{ enforcer: scope.enforcer, terms: scope.terms, args: '0x' }, { ...buildCaveat(TS as `0x${string}`, encodeTimestampTerms(window[0], window[1])), args: '0x' }];
   return { delegator: ALICE, delegate: SVC, authority: `0x${'0'.repeat(64)}`, caveats, salt, signature: `0x${'ab'.repeat(65)}` };
 };
 const full = (salt = '7', window?: [number, number]) => wire([{ resources: [...REQUIRED_SCOPES], ops: ['read', 'write'] }], salt, window);

@@ -1,0 +1,38 @@
+{
+  "id": "faithnet-gate-runner-20261204",
+  "jwk": {
+    "crv": "Ed25519",
+    "x": "Xlam50THT3CXwinjzkGNdIgStACTYZ1SVdm9SbwVOzU",
+    "kty": "OKP"
+  },
+  "kinds": [
+    "gate"
+  ],
+  "scopes": [
+    {
+      "subject": {
+        "estate": "eip155:34348:0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e",
+        "chainId": 34348,
+        "deployment": "faithchain-generation-4"
+      },
+      "gates": [
+        "verify-aims-admission",
+        "verify-aims-no-credential-leak",
+        "verify-aims-audit-store",
+        "verify-aims-audit-posture",
+        "verify-intent-trace",
+        "verify-aims-oauth-discovery"
+      ]
+    },
+    {
+      "subject": {
+        "estate": "eip155:34348:0xcfd3119574a5fb2da234b9c16eb2146f9f68d406",
+        "chainId": 34348,
+        "deployment": "faithchain-generation-4"
+      },
+      "gates": [
+        "gate:card-signature"
+      ]
+    }
+  ]
+}

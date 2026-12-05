@@ -1,9 +1,7 @@
-// H12 point 7 — the Home's restatement of the step-approval binding is byte-equal to Ring 0's (`approvalsToSignWithMandate`,
-// harness alpha.34, over orchestration's `approvalBindingFor` / `approvalDigest`), for every shape of arguments a step
-// carries; and an offer that is not the delegator's to give is refused before anything is computed.
+// Check browser approval digests against the runtime verifier for the same inputs.
 import { describe, expect, it } from 'vitest';
 import { approvalsToSignWithMandate } from '@agenticprimitives/harness';
-import { stepApprovalDigests, stepApprovalOf, canonicalJson } from './step-approval';
+import { stepApprovalDigests, stepApprovalOf } from './step-approval';
 
 const ME = '0x00000000000000000000000000000000000a11ce';
 const MANDATE = `0x${'4d'.repeat(32)}` as const;
@@ -36,9 +34,11 @@ describe('H12 point 7 — the browser binding is the harness binding', () => {
     expect(await stepApprovalDigests({ ...base, stepRef: 's1' }, MANDATE, PLAN)).not.toEqual(d);
     expect(await stepApprovalDigests({ ...base, args: { a: 2 } }, MANDATE, PLAN)).not.toEqual(d);
   });
-  it('canonical JSON refuses what is not JSON (never a silently different digest)', () => {
-    expect(() => canonicalJson({ a: Number.NaN })).toThrow();
-    expect(() => canonicalJson({ a: '\ud800' })).toThrow();
+  it('refuses arguments that cannot be signed as canonical JSON', async () => {
+    for (const value of [Number.NaN, '\ud800']) {
+      const offer = { approver: ME, stepRef: 's0', toolId: 't', capabilityId: 't', args: { value }, obligations: [{ kind: 'second-party-approval' }] };
+      await expect(stepApprovalDigests(offer, MANDATE, PLAN)).rejects.toThrow();
+    }
   });
 });
 

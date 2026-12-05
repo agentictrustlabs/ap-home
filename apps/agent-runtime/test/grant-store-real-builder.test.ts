@@ -23,6 +23,10 @@ import { withRealAudit } from './helpers/audit-store.js';
 const KEY = privateKeyToAccount(`0x${'4c'.repeat(32)}`);
 const PASSKEY = `0x${'5a'.repeat(32)}` as Hex;
 
+vi.mock('../../home/src/lib/inbox-delivery', async (original) => {
+  const config = await original<typeof import('../../home/src/lib/inbox-delivery')>();
+  return { ...config, DELIVERY_SERVICE_SA: config.INTERACTIONS_SERVICE_SA };
+});
 vi.mock('../../home/src/csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}), invalidateCsrfCache: () => {}, resetCsrf: () => {} }));
 vi.mock('../../home/src/connect-client', async (orig) => ({
   ...(await orig<object>()),
@@ -34,13 +38,14 @@ const H = await import('../../home/src/lib/delegation');
 const { CHAIN_ID, CONTRACTS } = await import('../../home/src/lib/chain');
 const { INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } = await import('../../home/src/lib/inbox-delivery');
 const { acceptScopeReissue } = await import('../../home/src/home/grant-scope-offer');
-const { refreshStewardedGrantCoverage } = await import('../../home/src/home/onboarding');
+const { activateInboxDeliveryIfNeeded, refreshStewardedGrantCoverage } = await import('../../home/src/home/onboarding');
 const { interactionsGrantResources } = await import('../../home/src/lib/grant-coverage');
 
 const PERSON = '0x1111111111111111111111111111111111111111' as Address;
 const ORG = '0x3333333333333333333333333333333333333333' as Address;
 const SVC = INTERACTIONS_SERVICE_SA as Address;
 const SESSION_KEY = '0x7777777777777777777777777777777777777777' as Address;
+const INTERNAL_MARKER = 'fixture-internal-marker-used-only-by-this-test';
 const ISS = 'https://home.example.test'; const KID = 'k1';
 
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -76,12 +81,12 @@ function object(principal: Address, approved = new Set<string>()) {
     withRealAudit({
       RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN_ID), DELEGATION_MANAGER: CONTRACTS.delegationManager,
       TIMESTAMP_ENFORCER: CONTRACTS.timestampEnforcer, VALUE_ENFORCER: CONTRACTS.valueEnforcer,
-      INTERACTIONS_SERVICE_SA: SVC, VAULT_SERVER_ID: MCP_SERVER_ID,
+      INTERACTIONS_SERVICE_SA: SVC, VAULT_SERVER_ID: MCP_SERVER_ID, A2A_INTERNAL_MARKER: INTERNAL_MARKER,
       BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso',
     }) as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
   const post = async (op: string, body: Record<string, unknown>) => dobj.fetch(new Request(`https://do.test/interactions/${principal.toLowerCase()}/${op}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }));
-  const status = async () => (await (await dobj.fetch(new Request(`https://do.test/interactions/${principal.toLowerCase()}/status`, { method: 'POST', body: '{}' }))).json()) as { granted?: boolean; recordScopes?: string[] };
+  const status = async () => (await (await dobj.fetch(new Request(`https://do.test/interactions/${principal.toLowerCase()}/status`, { method: 'POST', body: '{}' }))).json()) as { granted?: boolean; current?: boolean; deliveryGranted?: boolean; recordScopes?: string[] };
   return { store, post, status, dobj };
 }
 
@@ -122,6 +127,70 @@ describe('the requirement is read from the canonical grant, not written beside i
     expect(interactionsGrantScopes('demo-mcp', INTERACTIONS_APP_SCOPES).map(({ resources, ops }) => ({ resources, ops })))
       .toEqual(INTERACTIONS_GRANT_SCOPES.map((g) => ({ resources: [...g.resources], ops: [...g.ops] })));
     expect(INTERACTIONS_GRANT_SCOPES.slice(0, INTERACTIONS_GRANT_CORE_SCOPES.length)).toEqual([...INTERACTIONS_GRANT_CORE_SCOPES]);
+  });
+});
+
+describe('M4 grant admission at the runtime Durable Object', () => {
+  it.each([
+    { id: 'person-session-leaf', principal: PERSON, rungs: 1 },
+    { id: 'org-session-leaf-ladder', principal: ORG, rungs: H.ORG_INTERACTIONS_SESSION_LEAF_LADDER_RUNGS },
+  ])('$id expires and renews at the signing resource', async ({ principal, rungs }) => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const receiver = object(principal);
+      const token = await session(PERSON);
+      const sign = (hash: Hex) => KEY.sign({ hash });
+      const grant = wireOf(await H.issueInteractionsDelegation(principal, SVC, MCP_SERVER_ID, sign));
+      const issue = () => Promise.all(Array.from({ length: rungs }, async (_, i) =>
+        wireOf(await H.issueSessionDelegation(principal, SESSION_KEY, sign, [SVC], (i + 1) * 10))));
+      const enable = async (leaves: Awaited<ReturnType<typeof issue>>) => {
+        const res = await receiver.post('grant', { delegation: grant, session: token,
+          ...(rungs === 1 ? { sessionLeaf: leaves[0] } : { sessionLeaves: leaves }) });
+        expect(res.status).toBe(200);
+      };
+      const signingLeaf = async () => {
+        const res = await receiver.dobj.fetch(new Request('https://do.test/interactions/' + principal + '/internal.session.leaf',
+          { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': INTERNAL_MARKER }, body: '{}' }));
+        expect(res.status).toBe(200);
+        return await res.json() as { leaf: { signature: string } | null; leafLive: boolean };
+      };
+      const first = await issue();
+      await enable(first);
+      for (let i = 0; i < rungs; i++) {
+        clock.mockReturnValue(start + (i + 1) * 10_000 - 1000);
+        expect((await signingLeaf()).leaf?.signature).toBe(first[i]!.signature);
+      }
+      clock.mockReturnValue(start + rungs * 10_000);
+      expect(await signingLeaf()).toMatchObject({ leafLive: false, leaf: null });
+      const fresh = await issue();
+      await enable(fresh);
+      expect((await signingLeaf()).leaf?.signature).toBe(fresh[0]!.signature);
+      await enable(first);
+      expect(await signingLeaf()).toMatchObject({ leafLive: false, leaf: null });
+    } finally { clock.mockRestore(); }
+  });
+  it.each([
+    { id: 'interactions-grant', route: 'grant', mint: H.issueInteractionsDelegation },
+    { id: 'inbox-delivery-grant', route: 'grant.delivery.put', mint: H.issueInboxDeliveryDelegation },
+  ])('$id expires and renews at the grant consumer', async ({route, mint}) => {
+    const issued = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(issued);
+    try {
+      const receiver = object(ORG);
+      const token = await session(PERSON);
+      const issue = () => mint(ORG, SVC, MCP_SERVER_ID, async digest => KEY.sign({hash: digest}), 10);
+      const present = (grant: Delegation) => receiver.post(route, {delegation: wireOf(grant), session: token});
+      const original = await issue();
+      clock.mockReturnValue(issued + 10_000);
+      expect((await present(original)).status).toBe(200);
+      clock.mockReturnValue(issued + 11_000);
+      const refused = await present(original);
+      expect(refused.ok).toBe(false);
+      expect(await refused.text()).toMatch(/expired/i);
+      expect((await present(await issue())).status).toBe(200);
+      expect((await present(original)).ok).toBe(false);
+    } finally { clock.mockRestore(); }
   });
 });
 
@@ -207,6 +276,24 @@ describe('a pre-existing organization whose grant lacks org.profile gets it (B1 
     expect((await o.status()).recordScopes).toContain('vault:org.profile');
   });
 
+  it('Home renews both expired plane grants through its usual steward ceremonies', async () => {
+    const o = object(ORG);
+    const expired = H.buildApprovedInteractionsDelegation(ORG, SVC, MCP_SERVER_ID, -60).delegation;
+    const delivery = H.buildApprovedInboxDeliveryDelegation(ORG, SVC, MCP_SERVER_ID, -60).delegation;
+    o.store.set('state', { grant: wireOf(expired), deliveryGrant: wireOf(delivery) });
+    expect(await o.status()).toMatchObject({ granted: true, current: false, deliveryGranted: false, grantWindowLive: false, deliveryWindowLive: false });
+    const calls: string[] = [];
+    route = routeTo(o, calls);
+    const token = await session(PERSON);
+    const result = await refreshStewardedGrantCoverage({ token, via: 'passkey', promptless: true, list: async () => [{ agent: ORG, kind: 'org', relationship: 'steward' }] });
+    expect(result.failed).toEqual([]);
+    expect(await activateInboxDeliveryIfNeeded(ORG, 'passkey', { token })).toMatchObject({ ok: true });
+    expect(calls).toContain('grant.delivery.put');
+    expect(calls).toContain('grant');
+    expect(await o.status()).toMatchObject({ granted: true, current: true, deliveryGranted: true, grantWindowLive: true, deliveryWindowLive: true });
+    expect(await activateInboxDeliveryIfNeeded(ORG, 'passkey', { token })).toMatchObject({ ok: true, skipped: true });
+  });
+
   it('the silent re-issue for a promptless steward (`refreshStewardedGrantCoverage`) stores the widened grant', async () => {
     const o = object(ORG);
     seedOlder(o);
@@ -256,6 +343,24 @@ describe('what P3-6 refuses still refuses, judged against the real grant', () =>
     const tok = `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
     expect((await o.post('grant', { delegation: await real(ORG), session: tok })).status).toBe(403);
     expect(o.store.get('state')).toBeUndefined();
+  });
+  it('requires a finite expiry on both new and legacy plane grants', async () => {
+    const o = object(ORG);
+    const token = await session(PERSON);
+    for (const [field, op, grant] of [
+      ['grant', 'grant', H.buildApprovedInteractionsDelegation(ORG, SVC, MCP_SERVER_ID).delegation],
+      ['deliveryGrant', 'grant.delivery.put', H.buildApprovedInboxDeliveryDelegation(ORG, SVC, MCP_SERVER_ID).delegation],
+    ] as const) {
+      const base = grant.caveats.filter(c => c.enforcer.toLowerCase() !== CONTRACTS.timestampEnforcer.toLowerCase());
+      for (const timestamps of [[], [`0x${'00'.repeat(64)}` as Hex], ['0x' as Hex], [encodeTimestampTerms(0, Math.floor(Date.now() / 1000) + 3600), encodeTimestampTerms(0, 1)]]) {
+        const wire = await resign({ ...grant, caveats: [...base, ...timestamps.map(terms => buildCaveat(CONTRACTS.timestampEnforcer, terms))] });
+        const before = o.store.get('state');
+        expect((await o.post(op, { delegation: wire, session: token })).status).toBe(409);
+        expect(o.store.get('state')).toEqual(before);
+        o.store.set('state', { [field]: wire });
+        expect(await o.status()).toMatchObject({ current: false, deliveryGranted: false });
+      }
+    }
   });
   it('an expired real grant is refused', async () => {
     const o = object(ORG);

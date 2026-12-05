@@ -16,6 +16,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { studioBindingPresent, verifyFaithnetStudio } from './studio-deploy-check.mjs';
 
 export const deploymentArgs = (args: string[]) => args.filter(arg => arg !== '--');
 
@@ -128,6 +129,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const only = args.includes('--preflight-only');
   const skip = args.includes('--skip-vault-preflight') || process.env.VAULT_PREFLIGHT_ACK === 'deploy-without-catalog-door';
   const wranglerArgs = args.filter((a) => a !== '--skip-vault-preflight' && a !== '--preflight-only');
+  const faithnet = envOf(wranglerArgs) === 'faithnet';
+  if (faithnet) {
+    const { experimental_readRawConfig } = await import('wrangler');
+    const { rawConfig } = experimental_readRawConfig({ config: fileURLToPath(new URL('../wrangler.toml', import.meta.url)) });
+    if (!studioBindingPresent(rawConfig.env?.faithnet?.services)) {
+      console.error('Faithnet deployment requires the WANDERWELL_STUDIO service binding to ap-family / StudioProviderOperations.');
+      process.exit(1);
+    }
+  }
   if (args.includes('--skip-vault-preflight') && process.env.VAULT_PREFLIGHT_ACK !== 'deploy-without-catalog-door') {
     console.error('--skip-vault-preflight needs VAULT_PREFLIGHT_ACK=deploy-without-catalog-door');
     process.exit(1);
@@ -147,5 +157,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (plan.warning) console.error(`\n${'!'.repeat(100)}\n${plan.warning}\n${'!'.repeat(100)}\n`);
   // wrangler runs the per-environment build command (the same preflight) again; it is cheap and passes.
   const r = spawnSync('npx', ['wrangler', 'deploy', ...plan.args], { stdio: 'inherit' });
+  if (r.status === 0 && faithnet && !wranglerArgs.includes('--dry-run')) {
+    for (let attempt = 1; ; attempt++) {
+      try { await verifyFaithnetStudio(); console.log('Studio verified on the deployed Fairy Shimmers agent.'); break; }
+      catch (e) {
+        if (attempt === 3) { console.error('Worker published. Studio verification failed:', (e as Error).message); process.exit(1); }
+        await new Promise(resolve => setTimeout(resolve, 5000));
+      }
+    }
+  }
   process.exit(r.status ?? 1);
 }

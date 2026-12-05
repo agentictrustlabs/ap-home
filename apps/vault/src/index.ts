@@ -404,6 +404,7 @@ async function authorizePersonVaultOp(
 }
 
 export interface Env extends AkcsEnv {
+  AUTHORITY_RECHECK_EACH_USE?: string;
   DB: D1Database;
   /** Audit retention (2026-12-03): this estate's R2 archive bucket, declared in `estates/<id>.estate.json` as
    *  `auditArchive.bucket`. Absent ⇒ `audit_events` is never pruned (src/audit-retention.ts). Not a text binding. */
@@ -590,26 +591,26 @@ export interface VaultChainReaders {
   chainAcceptanceReader: NonNullable<McpResourceVerifyConfig['chainAcceptanceReader']>;
   chainSignatureReader: NonNullable<McpResourceVerifyConfig['chainSignatureReader']>;
 }
-export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders {
+export function vaultChainReaders(authority: EstateAuthority, recheckEachUse = false): VaultChainReaders {
   return {
     // AIMS M16 — each answer is also noted for the request's audit posture (src/audit-posture.ts); no extra read.
     chainRevocationReader: {
       async isDelegationRevoked(hash) {
-        const r = await authority.reader.isDelegationRevoked(hash);
+        const r = await authority.reader.isDelegationRevoked(hash, recheckEachUse ? 'critical' : undefined);
         noteObservation(fromEvidence('revocation', r.revoked, r.evidence));
         return r;
       },
     },
     chainAcceptanceReader: {
       async isSessionDelegationAccepted(principal, hash) {
-        const r = await authority.reader.isSessionDelegationAccepted(principal, hash);
+        const r = await authority.reader.isSessionDelegationAccepted(principal, hash, recheckEachUse ? 'critical' : undefined);
         noteObservation(fromEvidence('acceptance', r.accepted, r.evidence));
         return r;
       },
     },
     chainSignatureReader: {
       async verifySmartAgentSignature(input) {
-        const r = await authority.cache.verifySignature(input, 'private-read');
+        const r = recheckEachUse ? await authority.cache.act.verifySignature(input) : await authority.cache.verifySignature(input, 'private-read');
         noteObservation(fromEvidence('signature', r.valid, r.observation));
         return { valid: r.valid, deployed: r.deployed, evidence: r.observation };
       },
@@ -618,7 +619,7 @@ export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders
 }
 function chainAuthorityReaders(env: Env): VaultChainReaders | undefined {
   const a = estateAuthority(env as unknown as AuthorityEnv);
-  return a ? vaultChainReaders(a) : undefined;
+  return a ? vaultChainReaders(a, env.AUTHORITY_RECHECK_EACH_USE === 'true') : undefined;
 }
 
 function baseConfig(env: Env): McpResourceVerifyConfig {

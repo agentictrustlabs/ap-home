@@ -1,3 +1,4 @@
+import { classifyReadFailure, createViemChainProvider } from '@agenticprimitives/chain-state-viem';
 // Review follow-ups 1 and 2 (w2): the guards of the epoch-less rule that no other suite pinned.
 //   - an address with NO CODE is never "epoch-less" (code-presence guard in the readContract wrapper);
 //   - a revert that CARRIES DATA is "unavailable" (a function that exists and refused);
@@ -5,7 +6,7 @@
 // Each goes red when its guard is removed (mutations are listed in the fix report).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPublicClient, http, parseAbi, type Address } from 'viem';
-import { classifyCustodyEpochFailure, createEpochlessLedger, epochlessAwareClient } from '@ap-home/shared/epochless-accounts';
+import { createEpochlessLedger, epochlessAwareProvider } from '@ap-home/shared/epochless-accounts';
 
 const ACCOUNT = '0x9ee4ef0e0000000000000000000000000000a1a5' as Address;
 const ABI = parseAbi(['function custodyEpoch() view returns (uint256)']);
@@ -17,6 +18,7 @@ function rpcWith(opts: { code: string; call: Answer }) {
     const req = JSON.parse(init.body);
     const one = (r: { id: number; method: string }) => {
       if (r.method === 'eth_getCode') return { jsonrpc: '2.0', id: r.id, result: opts.code };
+      if (r.method === 'eth_getBlockByNumber') return { jsonrpc: '2.0', id: r.id, result: { number: '0x10', hash: '0x' + 'ab'.repeat(32) } };
       if (r.method === 'eth_blockNumber') return { jsonrpc: '2.0', id: r.id, result: '0x10' };
       if (r.method === 'eth_call') return { jsonrpc: '2.0', id: r.id, ...opts.call };
       return { jsonrpc: '2.0', id: r.id, error: { code: -32601, message: 'unexpected ' + r.method } };
@@ -32,16 +34,16 @@ afterEach(() => { vi.unstubAllGlobals(); });
 async function readEpoch(call: Answer, code = PROXY_CODE, allow = true) {
   const raw = rpcWith({ code, call });
   const ledger = createEpochlessLedger();
-  const client = epochlessAwareClient(raw as never, { allow, ledger, log: () => {} });
-  const blockNumber = 16n;
-  await client.getCode({ address: ACCOUNT, blockNumber });
-  const outcome = await client.readContract({ address: ACCOUNT, abi: ABI, functionName: 'custodyEpoch', blockNumber } as never)
-    .then((v) => ({ v }), (error) => ({ error }));
+  const provider = epochlessAwareProvider(createViemChainProvider({
+    source: 'test', client: raw as never, delegationManager: ACCOUNT, universalSignatureValidator: ACCOUNT,
+  }), { allow, ledger, log: () => {} });
+  const outcome = await provider.readCustodyEpoch(ACCOUNT)
+    .then(({ value }) => ({ v: value.custodyEpoch }), (error) => ({ error }));
   return { outcome, ledger };
 }
 const classify = async (call: Answer) => {
   const raw = rpcWith({ code: PROXY_CODE, call });
-  try { await raw.readContract({ address: ACCOUNT, abi: ABI, functionName: 'custodyEpoch' }); } catch (e) { return classifyCustodyEpochFailure(e); }
+  try { await raw.readContract({ address: ACCOUNT, abi: ABI, functionName: 'custodyEpoch' }); } catch (e) { const kind = classifyReadFailure(e); return kind === 'empty-revert' || kind === 'zero-data' ? 'no-epoch' : 'unavailable'; }
   throw new Error('no failure');
 };
 
@@ -52,15 +54,15 @@ describe('code-presence guard: an address with no code is never epoch-less', () 
     expect(outcome).toEqual({ v: 0n });
     expect(ledger.isServedEpochless(ACCOUNT)).toBe(true);
   });
-  it('an address with NO CODE that answers the same way is NOT epoch-less: the failure throws and nothing is noted', async () => {
+  it('an address with NO CODE that answers the same way is NOT epoch-less: the account has no epoch and nothing is noted', async () => {
     const { outcome, ledger } = await readEpoch(EMPTY_REVERT, '0x');
-    expect(outcome).toHaveProperty('error');
+    expect(outcome).toEqual({ v: null });
     expect(ledger.isServedEpochless(ACCOUNT)).toBe(false);
     expect(ledger.isRefusedEpochless(ACCOUNT)).toBe(false);
   });
   it('an EIP-7702 delegated EOA (designator code) is not epoch-less either', async () => {
     const { outcome, ledger } = await readEpoch(EMPTY_REVERT, '0xef01008691bfe5cd0bf532050e27d4ff0cd1f82d1ae9a7');
-    expect(outcome).toHaveProperty('error');
+    expect(outcome).toEqual({ v: null });
     expect(ledger.isServedEpochless(ACCOUNT)).toBe(false);
   });
 });

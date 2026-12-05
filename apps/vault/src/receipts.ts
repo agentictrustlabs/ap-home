@@ -199,7 +199,7 @@ export async function buildReceiptsConfig(
     // stays the verifier only where nothing can be checked against it (demo-hmac / unsigned: host-verifiable
     // or inspect-only).
     // The receipt body's `verifier` is the verifying service's IDENTITY (an address / URN), not a signature-check port.
-    // Listed in agentic.lock.json doctor.classifiedHashVerifier.allowedIdentityFields / allowedWrappers.
+    // Listed in agentic.lock.json doctor.classifiedHashVerifier.allowedIdentityFields.
     verifier: receiptVerifierId,
     policyVersion: 'demo-mcp/mcp-v2/1',
     ...(sign ? { sign } : {}),

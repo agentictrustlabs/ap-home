@@ -1,3 +1,6 @@
+import { CalendarTiming } from './studio-calendar-timing.js';
+import { calendarCapability, calendarRecordKeys } from './studio-calendar.js';
+import {businessOperation,studioProfileKey,checkBookedProfile,type StudioRole} from './studio-operations.js';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
 // (idFromName = lowercase org/person SA): every board/directory mutation for that principal flows
@@ -1077,6 +1080,7 @@ export class InteractionsDO {
     grant: IncomingDelegation,
     toolName: VaultToolName,
     toolArgs: Record<string, unknown>,
+    timing?: CalendarTiming,
   ): Promise<Response> {
     if (this.deps?.vaultTool) return this.deps.vaultTool(grant, toolName, toolArgs);
     const env = this.env;
@@ -1100,7 +1104,7 @@ export class InteractionsDO {
         let last: Response | null = null;
         for (let attempt = 0; attempt < 4; attempt++) {
           countVaultCall(toolName, { throttled: attempt > 0 });
-          const resp = await callMcpToolBound({ env, toolName, grant, sessionLeaf: leaf, toolArgs });
+          const resp = await callMcpToolBound({ env, toolName, grant, sessionLeaf: leaf, toolArgs, timing });
           if (resp.status !== 401 && resp.status !== 429) return resp;
           const peek = resp.clone();
           const out = (await peek.json().catch(() => ({}))) as { code?: string; retryAfterMs?: number };
@@ -2875,19 +2879,29 @@ export class InteractionsDO {
     return may.ok ? { ok: true } : { ok: false, status: 403, reason: 'only this agent, its custodian or its steward stores its grant' };
   }
 
+  /** Both plane grants need a finite timestamp window. Evaluate all timestamp caveats like the manager,
+   * including the final second. Installation allows a short clock skew. Status describes usability now. */
+  private planeGrantWindowError(grant: IncomingDelegation, startSkewSeconds = 0): string | null {
+    const enforcer = this.env.TIMESTAMP_ENFORCER?.toLowerCase();
+    const windows = (grant.caveats ?? []).filter(c => enforcer && c.enforcer?.toLowerCase() === enforcer);
+    if (!windows.length) return 'this grant needs a timestamp caveat with an explicit expiry';
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    try {
+      for (const caveat of windows) {
+        const { validAfter, validUntil } = decodeTimestampTerms(caveat.terms as Hex);
+        if (validUntil === 0n || validUntil < validAfter) return 'this grant needs a finite, ordered validity window';
+        if (now > validUntil) return 'this grant has expired';
+        if (validAfter > now + BigInt(startSkewSeconds)) return 'this grant is not valid yet';
+      }
+    } catch { return "this grant's timestamp caveat cannot be read"; }
+    return null;
+  }
+
   /** A wire to be stored is live NOW (its timestamp caveat's window holds) and is not one this object already replaced
    *  (its digest in the ledger, other than the one stored) — a stale or rolled-back wire is refused (audit P3-6). */
   private async wireFreshForStore(wire: IncomingDelegation, digest: Hex, stored: IncomingDelegation | undefined, ledger: Array<{ hash: string }> | undefined): Promise<string | null> {
-    const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
-    const cav = wire.caveats.find((c) => (c.enforcer ?? '').toLowerCase() === ts);
-    if (cav?.terms) {
-      try {
-        const { validAfter, validUntil } = decodeTimestampTerms(cav.terms as Hex);
-        const now = Math.floor(Date.now() / 1000);
-        if (Number(validUntil) !== 0 && Number(validUntil) < now) return 'this wire has expired — not stored';
-        if (Number(validAfter) > now + 300) return 'this wire is not valid yet — not stored';
-      } catch { return 'this wire\'s validity window cannot be read — not stored'; }
-    }
+    const windowError = this.planeGrantWindowError(wire, 300);
+    if (windowError) return windowError + ' — not stored';
     const storedDigest = stored ? hashDelegation({ ...stored, salt: BigInt(stored.salt), caveats: stored.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address).toLowerCase() : null;
     if ((ledger ?? []).some((r) => r.hash.toLowerCase() === digest.toLowerCase()) && digest.toLowerCase() !== storedDigest) return 'this wire was already replaced here — a superseded grant is not stored again';
     return null;
@@ -3072,8 +3086,10 @@ export class InteractionsDO {
     }
     if (op === 'status') {
       const st = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      const grantWindowLive = st.grant ? !this.planeGrantWindowError(st.grant) : null;
+      const deliveryWindowLive = st.deliveryGrant ? !this.planeGrantWindowError(st.deliveryGrant) : null;
       return json({
-        ok: true, granted: !!st.grant,
+        ok: true, granted: !!st.grant, grantWindowLive, deliveryWindowLive,
         // `current` must mean "this principal can actually transact", not merely "a grant exists with
         // the right scopes". The stored DEL-001 session leaf names the DO's interactions-session key as
         // its delegate BY ADDRESS, so rotating that key strands every principal: the leaf still points at
@@ -3081,7 +3097,7 @@ export class InteractionsDO {
         // cheerfully reported `current: true` — so the Home's activateInteractionsIfNeeded skipped and
         // nothing ever re-issued. Seen live on the 2026-09-02 AKCS cutover. Including the leaf's delegate
         // here makes a key rotation self-heal on the principal's next sign-in.
-        current: !!st.grant && this.grantIsCurrent(st.grant) && await this.sessionLeafMatchesSigner(st) && this.sessionLeafLive(st) !== false && this.sessionLeafAudienceOk(st),
+        current: !!st.grant && grantWindowLive === true && this.grantIsCurrent(st.grant) && await this.sessionLeafMatchesSigner(st) && this.sessionLeafLive(st) !== false && this.sessionLeafAudienceOk(st),
         // The leaf's own window, so a Home can say "your agent's session leaf expired on …" rather than "stale".
         leafLive: this.sessionLeafLive(st),
         // Spec 408 §2.1 — does the leaf carry an audience? A pre-408 leaf reports live+matched but mcp rejects it;
@@ -3097,7 +3113,8 @@ export class InteractionsDO {
             return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].sort() : [];
           } catch { return []; }
         })(),
-        deliveryGranted: !!st.deliveryGrant,
+        // Existing Homes renew delivery when this flag is false. A stored, expired wire cannot receive an inbox write.
+        deliveryGranted: deliveryWindowLive === true,
         // The migration, visible from outside. A ladder whose rungs can only be read by grepping the
         // source is one nobody checks before promoting — and promotion is exactly the decision that
         // needs the evidence in front of it. `divergences` carries outcomes, INCLUDING `equal`: a report
@@ -3131,7 +3148,7 @@ export class InteractionsDO {
     // envelope as the custody bridge); the a2a messaging skills merge deliveries here in-Worker
     // (`internal.deliver` — the public route refuses `internal.*`, so only Worker code reaches it).
     // The standing DELIVERY grant is write-only: it can no longer read anyone's mail.
-    if (op === 'inbox.get' || op === 'gateway.inbox.get' || op === 'inbox.put' || op === 'inbox.body.get' || op === 'inbox.body.getMany' || op === 'internal.deliver' || op === 'internal.dm.body.put' || op === 'internal.channels.read' || op === 'internal.channels.post' || op === 'internal.channels.create' || op === 'internal.assistantSkill.get' || op === 'internal.invite.decline' || op === 'internal.library.skillMd' || op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.lease' || op === 'internal.library.catalogEdit' || op === 'internal.library.paged' || op === 'internal.readgrant.list' || op === 'internal.readgrant.wire' || op === 'internal.studygrant.wire' || op === 'internal.profile.merge' || op === 'internal.household.record' || op === 'internal.friend.request' || op === 'internal.email.admit' || op === 'internal.coordination.vaultSurvey' || op === 'internal.coordination.vaultQuery' || op === 'internal.inbox.read' || op === 'internal.inbox.post' || op === 'internal.consult.context' || op === 'internal.consult.eligible' || op === 'internal.consult.orgWire' || op === 'internal.session.leaf' || op === 'internal.consult.grant' || op === 'internal.member.current' || op === 'internal.member.recorded' || op === 'internal.member.role' || op === 'internal.member.setRole' || op === 'internal.archetype.grant' || op === 'internal.archetype.hosts' || op === 'internal.library.packages' || op === 'internal.endeavor.request' || op === 'internal.endeavor.proposePlan' || op === 'internal.endeavor.state' || op === 'internal.endeavor.create' || op === 'internal.endeavor.adoptPlan' || op === 'internal.endeavor.satisfyStep' || op === 'internal.endeavor.satisfy' || op === 'internal.endeavor.post' || op === 'internal.applications.append' || op === 'internal.resolution.request' || op === 'internal.resolution.settle' || op === 'internal.resolution.grant' || op === 'internal.resolution.approve' || op === 'internal.resolution.revoke' || op === 'internal.resolution.status' || op === 'internal.resolution.project' || op === 'internal.runtime.wake.put' || op === 'internal.runtime.pairing.claim' || op === 'internal.runtime.pairing.take' || op === 'internal.search.query' || op === 'internal.grants.audit' || op === 'internal.grant.byDigest' || op === 'internal.wire.current' || op === 'internal.op.lookup' || op === 'controlevents.append' || op === 'dm.body.put' || op === 'invite.get' || op === 'invite.put' || op === 'applications.get' || op === 'applications.put' || op === 'content.get' || op === 'content.getMany' || op === 'content.put' || op === 'issuer.facet.put') {
+    if (op === 'inbox.get' || op === 'gateway.inbox.get' || op === 'inbox.put' || op === 'inbox.body.get' || op === 'inbox.body.getMany' || op === 'internal.deliver' || op === 'internal.dm.body.put' || op === 'internal.channels.read' || op === 'internal.channels.post' || op === 'internal.channels.create' || op === 'internal.assistantSkill.get' || op === 'internal.invite.decline' || op === 'internal.library.skillMd' || op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.lease' || op === 'internal.studio.operations' || op === 'internal.library.catalogEdit' || op === 'internal.library.paged' || op === 'internal.readgrant.list' || op === 'internal.readgrant.wire' || op === 'internal.studygrant.wire' || op === 'internal.profile.merge' || op === 'internal.household.record' || op === 'internal.friend.request' || op === 'internal.email.admit' || op === 'internal.coordination.vaultSurvey' || op === 'internal.coordination.vaultQuery' || op === 'internal.inbox.read' || op === 'internal.inbox.post' || op === 'internal.consult.context' || op === 'internal.consult.eligible' || op === 'internal.consult.orgWire' || op === 'internal.session.leaf' || op === 'internal.consult.grant' || op === 'internal.member.current' || op === 'internal.member.recorded' || op === 'internal.member.role' || op === 'internal.member.setRole' || op === 'internal.archetype.grant' || op === 'internal.archetype.hosts' || op === 'internal.library.packages' || op === 'internal.endeavor.request' || op === 'internal.endeavor.proposePlan' || op === 'internal.endeavor.state' || op === 'internal.endeavor.create' || op === 'internal.endeavor.adoptPlan' || op === 'internal.endeavor.satisfyStep' || op === 'internal.endeavor.satisfy' || op === 'internal.endeavor.post' || op === 'internal.applications.append' || op === 'internal.resolution.request' || op === 'internal.resolution.settle' || op === 'internal.resolution.grant' || op === 'internal.resolution.approve' || op === 'internal.resolution.revoke' || op === 'internal.resolution.status' || op === 'internal.resolution.project' || op === 'internal.runtime.wake.put' || op === 'internal.runtime.pairing.claim' || op === 'internal.runtime.pairing.take' || op === 'internal.search.query' || op === 'internal.grants.audit' || op === 'internal.grant.byDigest' || op === 'internal.wire.current' || op === 'internal.op.lookup' || op === 'controlevents.append' || op === 'dm.body.put' || op === 'invite.get' || op === 'invite.put' || op === 'applications.get' || op === 'applications.put' || op === 'content.get' || op === 'content.getMany' || op === 'content.put' || op === 'issuer.facet.put') {
       // Owner-facing residency ops accept the OWNER's session OR the bridge (spec 323 W4 — a portable
       // Home needs no secret). invite.* are substrate steward/redeem flows → bridge only. internal.*
       // are in-Worker (a2a deliver skill / spec 327 assistant pipeline) → no external gate.
@@ -3412,6 +3429,17 @@ export class InteractionsDO {
         // save names the rows it changed; this object reads the root and those rows' pages FRESH, replaces each row by id
         // (or appends a new one), writes the changed pages and then the root — one at a time with every other catalog
         // write here, so a save and a whole-list write from the Home can never interleave inside a page.
+        if (op === 'internal.studio.operations') {
+          if (!g) return json({error:'Enable interactions for this organization.'},403);
+          const grant=g;
+          const input={org:principal.toLowerCase(),role:body.role as StudioRole,person:typeof body.person==='string'?body.person:undefined,
+            capability:String(body.capability??''), args:(body.args??{}) as Record<string,unknown>};
+          const timing=input.role==='steward' && input.capability===calendarCapability ? new CalendarTiming() : undefined;
+          const answer=await this.serialize(()=>businessOperation(input,this.env.WANDERWELL_STUDIO,
+            key=>this.readDoc(grant,key,null), (key,record)=>this.writeDoc(grant,key,record),
+            ()=>this.mcpVaultTool(grant,'get_vault_records',{recordTypes:[...calendarRecordKeys]},timing),timing));
+          return json({ok:true,...answer,...(timing && 'result' in answer ? {calendarTiming:timing.receipt()} : {})});
+        }
         if (op === 'internal.library.catalogEdit') {
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
           const upserts = Array.isArray(body.upserts) ? body.upserts : [];
@@ -3472,7 +3500,13 @@ export class InteractionsDO {
             return json({ ok: false, error: `a service keeps no "${recordType}" of its own — a client's study records live in the client's vault, under the client's grant` }, 403);
           }
           try {
-            await this.writeDoc(g, recordType, body.record);
+            if(recordType===studioProfileKey) {
+              const grant=g;
+              await this.serialize(async()=>{
+                await checkBookedProfile(principal.toLowerCase(),this.env.WANDERWELL_STUDIO,body.record,key=>this.readDoc(grant,key,null));
+                await this.writeDoc(grant,recordType,body.record);
+              });
+            } else await this.writeDoc(g, recordType, body.record);
             await this.recordOperation(body, 'write', recordType); // spec 410 §3 — so a retry finds this write before writing again
             return json({ ok: true, recordType });
           } catch (e) {

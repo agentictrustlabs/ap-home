@@ -1732,8 +1732,8 @@ export async function activateInboxDeliveryIfNeeded(
 ): Promise<Result<{ skipped?: boolean }>> {
   if (!DELIVERY_SERVICE_SA) return { ok: true, skipped: true }; // not provisioned ⇒ inert (deploy-safe)
   // spec 323 W3.2 — the delivery wire is custodied ONLY in the recipient's InteractionsDO now; the
-  // Home stores no wire. Skip when the DO already holds it (`status.deliveryGranted` — an open read).
-  // `force` re-issues even when present: /status reports only PRESENCE, not scope-currency, so a grant
+  // Home stores no wire. The DO reports a delivery grant only while its timestamp window is live.
+  // `force` re-issues even when present: /status checks the window but not scope coverage, so a grant
   // minted before a resource-scope change (e.g. the dm-body write scope) stays stale and causes
   // `record_scope_denied` on send. A forced re-issue upserts the wire with the CURRENT scope. Idempotent.
   if (!force) {

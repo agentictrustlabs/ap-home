@@ -49,6 +49,20 @@ const env = { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_
 const isCustodian = async (account: string, credential: string) => account.toLowerCase() === PERSONA && credential.toLowerCase() === PERSONA_EOA;
 
 describe('the own-records routes refuse a session whose credential does not custody its subject (audit CR-5)', () => {
+  it('returns a private workload identifier only for the verified Home subject', async () => {
+    const { default: worker } = await import('../src/index.js');
+    const deployed = { ...env, WIMSE_TRUST_DOMAIN: 'estate.example' } as never;
+    const origin = 'https://estate.example/workload-identities/me';
+    const anonymous = await worker.fetch(new Request(origin), deployed);
+    expect(anonymous.status).toBe(401);
+    for (const subject of [PERSONA, VICTIM]) {
+      const token = await homeSession(subject, 'passkey', 'credential', null);
+      const own = await worker.fetch(new Request(origin, { headers: { authorization: 'Bearer ' + token } }), deployed);
+      expect(own.status).toBe(200);
+      expect(own.headers.get('cache-control')).toContain('no-store');
+      expect(await own.json()).toEqual({ agentId: caip(subject), identifier: `wimse://estate.example/agent/eip155/${CHAIN}/${subject}` });
+    }
+  });
   it('the forged `as=` session for a non-roster person is refused; the persona\'s own session passes', async () => {
     const forged = await verifyOwnRecordsSession(await homeSession(VICTIM), env, isCustodian);
     expect(forged.ok).toBe(false);

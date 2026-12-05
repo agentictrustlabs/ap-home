@@ -353,6 +353,8 @@ AKCS_RELAY_KEY_ID = "01a05f87-868f-7520-ab03-783fbc36aae4"
 # relay key would make the relayer a delegate of every principal's interactions grant.
 AKCS_INTERACTIONS_KEY_ID = "01a05fed-cc40-7e12-8558-0e8a0fa001df"
 # AKCS_TOKEN is a SECRET (wrangler secret put), never a var — it is a bearer credential for the tenant.
+# AKCS_MCP_ENVELOPE_TOKEN may select a separate Faithnet caller for external MCP bearers.
+# Its operator policy needs data-key-generate and data-key-unwrap for fed-token only.
 PAYMASTER = "0x79347E0FB5958Adc70C59F46808D32216e90d4e1"
 PAYMASTER_VERIFYING_SIGNER = "0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0"
 UNIVERSAL_SIGNATURE_VALIDATOR = "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"
@@ -412,6 +414,8 @@ SESSION_PROVENANCE_CUTOVER = "1796243167"
 ESTATE_STAGE = "development"
 DEMO_APPROVAL_STEWARD = "0x83b2f1c9a5e8ba2507ac22eda30694d12620672b"
 LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
+WIMSE_TRUST_DOMAIN = "faithnet.io"
+WIMSE_REGISTRY_SA = "0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e"
 
 [env.faithnet.durable_objects]
 bindings = [
@@ -499,6 +503,15 @@ id = "7aeeedfa2a7043208193bd57bfb6f63d"
 [[env.faithnet.kv_namespaces]]
 binding = "RELEASED_CARDS"
 id = "7212055cf68d460aac90ac54b0bee5c8"
+
+[[env.faithnet.services]]
+binding = "HOME_MCP_CONSENT"
+service = "home-mcp-faithnet"
+entrypoint = "ConsentSignals"
+
+[[env.faithnet.services]]
+binding = "WIMSE_TOWN"
+service = "faithchain-town-agent"
 
 [[env.faithnet.services]]
 binding = "MCP"
@@ -1755,3 +1768,9 @@ command = "npx tsx scripts/deploy.mts --preflight-only --env coach-assist"
 
 [[env.coach-assist.send_email]]
 name = "SEND_EMAIL"
+
+# Private RPC from the addressed business agent; its vault stores and serializes every booking.
+[[env.faithnet.services]]
+binding = "WANDERWELL_STUDIO"
+service = "ap-family"
+entrypoint = "StudioProviderOperations"

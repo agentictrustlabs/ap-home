@@ -5,12 +5,12 @@
 // 2026-12-04, getMinDelay = 86400, at a fixed block).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { aimsDeclarationFindings, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
 import { generateEstateStatement, gatherAimsInputs, attestationVerifier, type ChainReader } from './aims-statement.mts';
-import { generateAimsConformanceStatement } from '@agenticprimitives/registry-kit/conformance';
+import { generateAimsConformanceStatement, signGateReport, webCryptoJwsSigner, type GateReportV1 } from '@agenticprimitives/registry-kit/conformance';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
 const NOW = '2026-12-04T12:00:00.000Z';
@@ -99,25 +99,66 @@ test('no RPC ⇒ no statement (the delay is never assumed)', async () => {
   await assert.rejects(generateEstateStatement({ ...base, chain: null, declarationFile: 'estates/faithnet.estate.json' }), /AIMS_RPC_URL/);
 });
 
-test('a fresh green gate report demonstrates its rows; a stale one demonstrates none', async () => {
-  const report = (at: string) => {
-    const f = join(tmp, `report-${at.slice(0, 10)}.json`);
-    writeFileSync(f, JSON.stringify({ at, home: 'https://www.faithnet.me', passed: 2, failed: 1, results: [
-      { id: 'verify-aims-audit-store', spec: '450', ok: true, required: true, ms: 1, status: 'passed', tail: [] },
-      { id: 'verify-grant-revocation', spec: '370', ok: false, required: true, ms: 1, status: 'failed', tail: [] },
-      { id: 'verify-intent-trace', spec: '414', ok: true, required: true, ms: 1, status: 'passed', tail: [] },
-    ], ledger: [] }));
-    return relative(ROOT, f);
+test('only a current signed run for this gate, estate and deployment demonstrates a requirement', async () => {
+  const root = mkdtempSync(join(tmp, 'signed-'));
+  for (const path of ['estates', 'scripts', 'node_modules']) symlinkSync(join(ROOT, path), join(root, path));
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+  const key = { id: 'test-runner', kinds: ['gate'], jwk: await crypto.subtle.exportKey('jwk', pair.publicKey) };
+  writeFileSync(join(root, 'agentic.lock.json'), JSON.stringify({ doctor: { aimsConformance: { signers: [key] } } }));
+  const options = { ...base, root, declarationFile: 'estates/faithnet.estate.json', gatesReport: 'reports.json' };
+  const signer = webCryptoJwsSigner(key.id, pair.privateKey);
+  const { subject } = await gatherAimsInputs({ ...base, declarationFile: options.declarationFile });
+  const report: GateReportV1 = {
+    gateId: 'verify-aims-audit-store', runId: 'test', requirements: ['M14', 'M15'], subject,
+    startedAt: NOW, finishedAt: NOW, result: 'green', checks: { passed: 2, total: 2, failed: 0, skipped: 0 },
+    outputDigest: `sha256:${'ab'.repeat(32)}`,
   };
-  const fresh = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', gatesReport: report('2026-12-04T06:00:00.000Z') });
-  assert.deepEqual(fresh.rows.filter((r) => r.assurance === 'demonstrated').map((r) => r.id), ['M11', 'M14', 'M15']);
-  assert.ok(fresh.blockedDetail['undemonstrated-requirement']?.includes('M12'));
-  const stale = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', gatesReport: report('2026-11-20T06:00:00.000Z') });
-  assert.deepEqual(stale.rows.filter((r) => r.assurance === 'demonstrated'), []);
+  const save = async (r: GateReportV1) => writeFileSync(join(root, 'reports.json'), JSON.stringify({
+    reports: [{ signer: key.id, jws: await signGateReport(r, signer) }],
+  }));
+  const demonstrated = async () => (await generateEstateStatement(options)).rows.filter(r => r.assurance === 'demonstrated').map(r => r.id);
+  await save(report);
+  assert.deepEqual(await demonstrated(), ['M14', 'M15']);
+  for (const other of [
+    { ...report, startedAt: '2026-11-01T00:00:00Z', finishedAt: '2026-11-01T00:00:00Z' },
+    { ...report, checks: { passed: 1, skipped: 1, failed: 0, total: 2 } },
+    { ...report, gateId: 'unrelated' },
+  ]) { await save(other); assert.deepEqual(await demonstrated(), []); }
+  await save({ ...report, subject: { ...subject, deployment: 'other' } });
+  await assert.rejects(demonstrated(), /another estate or deployment/);
+  await save(report);
+  writeFileSync(join(root, 'agentic.lock.json'), '{}');
+  await assert.rejects(demonstrated(), /declared public key/);
+  writeFileSync(join(root, 'reports.json'), JSON.stringify({ at: NOW, results: [{ id: report.gateId, ok: true }] }));
+  await assert.rejects(demonstrated(), /expected signed/);
 });
 
 test('every declared estate passes the AIMS shape; the two with registry agents generate', async () => {
   for (const d of readDeclarations()) assert.deepEqual(aimsDeclarationFindings(d), [], d.id);
   const withRegistry = readDeclarations().filter((d) => d.agents?.registry).map((d) => d.id);
   assert.deepEqual(withRegistry, ['faithnet', 'impact-agent']);
+});
+
+test('a Faithnet runner report is bound to its subject, gate and retained output bytes', async () => {
+  const { gateResult, verifyScopedOutput, outputFile } = await import('./lib/faithnet-gate-reports.mts');
+  const { gateOutputDigest } = await import('@agenticprimitives/registry-kit/conformance');
+  const { subject } = await gatherAimsInputs({ ...base, declarationFile: 'estates/faithnet.estate.json' });
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+  const gate = 'verify-aims-admission';
+  const marker = '✓ ' + gate;
+  const key = { id: 'scoped', jwk: await crypto.subtle.exportKey('jwk', pair.publicKey), kinds: ['gate'] as ['gate'], scopes: [{ subject, gates: [gate] }] };
+  const report: GateReportV1 = { gateId: gate, runId: 'fixture', requirements: ['M1'], subject,
+    startedAt: NOW, finishedAt: NOW, ...gateResult(0, marker, marker), outputDigest: gateOutputDigest(Buffer.from(marker)) };
+  const jws = await signGateReport(report, webCryptoJwsSigner(key.id, pair.privateKey));
+  const dir = mkdtempSync(join(tmp, 'outputs-'));
+  const raw = join(dir, outputFile(report));
+  writeFileSync(raw, marker);
+  assert.deepEqual(await verifyScopedOutput(jws, key, subject, dir), report);
+  await assert.rejects(verifyScopedOutput(jws, key, { ...subject, chainId: 1 }, dir), /scope/);
+  await assert.rejects(verifyScopedOutput(jws, { ...key, scopes: [{ subject, gates: [] }] }, subject, dir), /scope/);
+  writeFileSync(raw, 'different');
+  await assert.rejects(verifyScopedOutput(jws, key, subject, dir), /output digest/);
+  for (const status of [null, 1]) assert.equal(gateResult(status, marker, marker).result, 'red');
+  assert.equal(gateResult(0, 'no verdict', marker).result, 'red');
+  assert.equal(gateResult(0, '⊘ skipped: missing input\n' + marker, marker).checks.skipped, 1);
 });
