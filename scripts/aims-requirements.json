@@ -8,7 +8,9 @@
         "deployment": "faithchain-generation-4"
       },
       "boundaryEvidence": {
-        "M2": "The Estate runtime derives one canonical WIMSE URI for each published Town account, declared service role and signed-in Home subject. The federation receiver and workspace pilot expose the same projection for their own accounts."
+        "M2": "The Estate runtime derives one canonical WIMSE URI for each published Town account, declared service role and signed-in Home subject. The federation receiver and workspace pilot expose the same projection for their own accounts.",
+        "M3": "Faithnet verifies an enrolled workload key by ERC-1271, its current resolver row and custody epoch, an RFC 9421 request, and the published Estate assignment.",
+        "M10": "For an authenticated client reading another resident\u2019s public shelf, the receiving agent confirms the anonymous lane and the digest of the exact disclosure. The protected sender checks the receiver against its registry name."
       },
       "gates": {
         "M2": "verify-faithnet-authority-paths",
@@ -16,7 +18,12 @@
         "M7": "verify-faithnet-resource-subject",
         "M8": "verify-faithnet-bound-approval",
         "M9": "verify-faithnet-bound-approval",
-        "M12": "verify-faithnet-native-revocation"
+        "M12": "verify-faithnet-native-revocation",
+        "M3": "verify-faithnet-workload-enrollment",
+        "M10": "verify-faithnet-resource-subject"
+      },
+      "releasedImplementations": {
+        "M3": "https://github.com/agentictrustlabs/ap-federation/commit/e88ce9d460db1eb7521dc639bff2c619b9ee985b"
       }
     }
   ],

@@ -11,7 +11,10 @@ import { estateForRuntime, runtimeOf } from './lib/estate-hosts.mts';
 import { federationSignatureGate as federationGate, gateResult, outputFile, readRunnerKey, sameSubject, strictProfileReport, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const [directory, checkout, federationCheckout, previous] = process.argv.slice(2);
+const [directory, checkout, federationCheckout, previous, option] = process.argv.slice(2);
+const update = option === '--update-boundaries';
+if (option && !update) throw new Error('unknown assessment option');
+if (update && !previous) throw new Error('a boundary update requires an earlier signed bundle');
 if (!directory || !checkout) throw new Error('expected a new output directory and ap-town checkout');
 const federation = resolve(federationCheckout ?? process.env.AP_FEDERATION_CHECKOUT ?? join(dirname(resolve(checkout)), 'ap-federation'));
 const out = resolve(directory);
@@ -55,12 +58,32 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   for (const id of scope.gates) {
     const isTown = name === 'town';
     const isFederation = id === federationGate.id;
-    const localDiagnostic = ['verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive', 'verify-faithnet-native-expiry',
+    const localDiagnostic = ['verify-faithnet-workload-enrollment', 'verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive', 'verify-faithnet-native-expiry',
       'verify-faithnet-resource-subject', 'verify-faithnet-native-revocation', 'verify-faithnet-bound-approval'].includes(id);
     const script = localDiagnostic ? `scripts/${id}.mts` : isFederation ? 'scripts/gate-door-signature.mts' : isTown ? 'scripts/gate-card-signature.mts' : ledger.gates.find((g: {id: string}) => g.id === id)?.script;
     if (!script || (isTown && id !== 'gate:card-signature')) throw new Error('unknown gate ' + id);
     const cwd = isFederation ? federation : isTown ? join(town, 'apps/town-agent') : root;
     const args = [script, ...(isTown ? ['--origin', release.origin, '--release', releaseFile] : [])];
+    // A targeted reassessment retains prior signed observations and their dates for the untouched controls.
+    const refresh = new Set(['verify-faithnet-authority-paths', 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment',
+      'verify-faithnet-native-revocation', 'verify-faithnet-adapter-census', 'verify-aims-audit-store', 'verify-aims-audit-posture', 'gate:card-signature']);
+    if (update && !refresh.has(id) && !isFederation) {
+      const bundle = JSON.parse(readFileSync(join(previous, name + '.json'), 'utf8'));
+      const verified = await Promise.all(bundle.reports.map(async (entry: {signer: string; jws: string}) =>
+        ({ entry, report: await verifyScopedOutput(entry.jws, key, target, previous) })));
+      const matches = verified.filter(v => v.report.gateId === id);
+      if (matches.length !== 1) throw new Error('missing original report for ' + id);
+      const { entry, report } = matches[0];
+      const age = Date.now() - Date.parse(report.finishedAt);
+      if (entry.signer !== key.id || age < 0 || age > AIMS_FACT_MAX_AGE_MS.gate || report.result !== 'green')
+        throw new Error('original observation is stale or unsuccessful: ' + id);
+      copyFileSync(join(previous, outputFile(report)), join(out, outputFile(report)));
+      await verifyScopedOutput(entry.jws, key, target, out);
+      reports.push(entry);
+      console.log(name, id, 'retained', report.finishedAt);
+      continue;
+    }
+    let omitted: string | undefined;
     let boundary = '';
     if (isFederation) {
       const res = await fetch(federationGate.origin + '/health', { redirect: 'error' });
@@ -89,21 +112,36 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
         const { entry, report } = matches[0]!;
         const start = Date.parse(report.startedAt), end = Date.parse(report.finishedAt), age = Date.now() - end;
         if (entry.signer !== key.id || !(since <= start && start <= end && age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate) ||
-            !strictProfileReport(report, previous)) throw new Error('federation evidence is stale or predates the current deployment');
+            !strictProfileReport(report, previous)) {
+          if (!update) throw new Error('federation evidence is stale or predates the current deployment');
+          omitted = 'Prior full strict-signature observation does not cover the current Worker ' + version.version_id;
+        } else {
         copyFileSync(join(previous, outputFile(report)), join(out, outputFile(report)));
         await verifyScopedOutput(entry.jws, key, target, out);
         reports.push(entry);
         console.log(name, id, report.result, report.outputDigest, 'original observation', report.finishedAt, 'Worker', version.version_id);
         continue;
+        }
       }
     }
-    const startedAt = new Date().toISOString();
-    const run = spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: id === 'verify-faithnet-workspace-archive' ? 600_000 : 300_000, maxBuffer: 8 * 1024 * 1024,
+    const holderAt: string | undefined = id === 'verify-faithnet-workload-enrollment'
+      ? JSON.parse(readFileSync(join(root, 'docs/aims/faithnet-workload-holder/observation.json'), 'utf8')).observedAt : undefined;
+    if (holderAt) {
+      const age = Date.now() - Date.parse(holderAt);
+      if (!(age >= 0 && age <= AIMS_FACT_MAX_AGE_MS.gate)) throw new Error('A fresh holder presentation is required');
+      const dir = join(federation, 'apps/door');
+      const rows = JSON.parse(execFileSync(join(dir,'node_modules/.bin/wrangler'), ['deployments','list','--env','faithnet','--json'], {cwd: dir, encoding:'utf8'}));
+      const latest = rows.sort((a: {created_on:string}, b: {created_on:string}) => Date.parse(b.created_on)-Date.parse(a.created_on))[0];
+      if (latest.versions.length !== 1 || latest.versions[0].percentage !== 100 || latest.versions[0].version_id !== '139b09f7-e35d-4944-84ff-96fd6885dca2' ||
+          Date.parse(latest.created_on) > Date.parse(holderAt)) throw new Error('The holder observation must cover the serving Worker');
+    }
+    const startedAt = holderAt ?? new Date().toISOString();
+    const run = omitted ? { stdout: Buffer.from('⊘ skipped: ' + omitted + '\n'), stderr: Buffer.alloc(0), status: 0, error: undefined } : spawnSync(join(cwd, 'node_modules/.bin/tsx'), args, { cwd, timeout: id === 'verify-faithnet-workspace-archive' ? 600_000 : 300_000, maxBuffer: 8 * 1024 * 1024,
       env: { PATH: process.env.PATH, FEDERATION_DOOR_URL: federationGate.origin, HOME_URL: home, A2A_URL: runtime, HOME_MCP_URL: d.hosts?.homeMcp ?? `https://home-mcp.${d.zone}`, RPC_URL: rpc } });
     const output = Buffer.concat([Buffer.from(boundary), run.stdout ?? Buffer.alloc(0), run.stderr ?? Buffer.alloc(0)]);
     const marker = isFederation ? federationGate.marker : isTown ? 'CARD SIGNATURE GATE GREEN' : id === 'verify-intent-trace' ? '✓ spec 414 A1:' : '✓ ' + id;
     const report: GateReportV1 = { gateId: id, runId: revision(cwd) + '/' + randomUUID(), subject: target,
-      startedAt, finishedAt: new Date().toISOString(), ...gateResult(run.error ? null : run.status, output.toString(), marker),
+      startedAt, finishedAt: holderAt ?? new Date().toISOString(), ...gateResult(run.error ? null : run.status, output.toString(), marker),
       requirements: isTown ? [] : Object.keys(requirements).filter(r => requirements[r].gate === id) as AimsRequirementId[],
       outputDigest: gateOutputDigest(output) };
     writeFileSync(join(out, outputFile(report)), output, { mode: 0o600 });

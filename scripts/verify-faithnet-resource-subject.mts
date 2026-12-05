@@ -1,5 +1,6 @@
 // M7. Exercise both Estate resource paths. OAuth uses the ordinary PKCE callback and only the test client's tokens.
 import assert from 'node:assert/strict';
+import { keccak256, stringToHex } from 'viem';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { askGrant, fixtureAccount, home, homeHeaders, post, runtime } from './lib/faithnet-demo-grant.mts';
 import { FAITHNET_FIXTURE } from './fixture.mts';
@@ -178,6 +179,45 @@ async function subjectRead(person: typeof dave, token: string) {
     assert.equal((await named.json()).agent?.toLowerCase(), person.actor);
   }
 }
+async function disclosure(person: typeof dave, token: string) {
+  assert.notEqual(person.actor, alice.actor);
+  const r = await rpc('tools/call', { name: 'public_shelf', arguments: { agent: 'alice.me', disclosureReceipt: true } }, token);
+  assert.equal(r.status, 200);
+  const tool = (await r.json()).result;
+  const out = tool?.structuredContent;
+  assert.ok(out && !tool.isError, 'anonymous shelf receipt: ' + String(out?.error ?? 'tool failed').slice(0,160));
+  assert.equal(out.endpoint, 'https://edge.faithnet.io/api/a2a/alice.me');
+  const receipt = out.disclosureReceipt;
+  assert.equal(receipt?.receiver, alice.actor);
+  assert.equal(receipt.lane, 'anonymous-public-read');
+  assert.equal(receipt.applicationCredentialHeaders, 0);
+  assert.match(receipt.messageId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  const expected = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: receipt.messageId,
+    role: 'ROLE_USER', parts: [{ data: { skill: 'library.public.list', max: 100 } }] } } });
+  assert.equal(receipt.bodyDigest, keccak256(stringToHex(expected)));
+  console.log(JSON.stringify({ observedAt: new Date().toISOString(), consumer: mcp, downstream: out.endpoint, holder: person.handle,
+    selector: 'library.public.list', independentlyReconstructedBodyMatched: true, ...receipt }));
+}
+
+async function withdraw(person: typeof dave, pair: { access: string; refresh: string }) {
+  const notice = randomUUID();
+  const headers = await homeHeaders(person);
+  const send = () => post(runtime + '/connections/mcp/withdraw', { clientId, notice }, headers);
+  const first = await send();
+  assert.equal(first.status, 200, 'Estate must acknowledge the committed notice');
+  const receipt = await first.json();
+  assert.ok(receipt.accepted && receipt.notice === notice && Number.isSafeInteger(receipt.effectiveAt));
+  const denied = await rpc('resources/read', { uri: 'ap://home-mcp/doctrine' }, pair.access);
+  assert.equal(denied.status, 401);
+  await assertSpent(pair.refresh);
+  const fresh = await connect(person);
+  const duplicate = await send();
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(await duplicate.json(), receipt);
+  await subjectRead(person, fresh.access);
+  console.log(JSON.stringify({ observedAt: new Date().toISOString(), notice, effectiveAt: receipt.effectiveAt, issuer: runtime, consumer: mcp,
+    warmRead: 200, firstReadAfterNotice: denied.status, refreshAfterNotice: 'invalid_grant', newConsentRead: 200, duplicateNoticePreservedNewConsent: true }));
+}
 try {
   const first = await connect(dave);
   const second = await connect(david);
@@ -190,6 +230,8 @@ try {
   if (process.argv.includes('--check-connector-consent')) await verifyConnectorConsent(dave, next.access);
   assert.equal((await rpc('resources/list', {}, first.access)).status, 401);
   await assertSpent(first.refresh);
+  if (!process.argv.includes('--check-connector-consent')) await disclosure(dave, next.access);
+  if (!process.argv.includes('--check-connector-consent')) await withdraw(dave, next);
   await revoke(next.access);
   assert.equal((await rpc('resources/list', {}, next.access)).status, 401);
   await assertSpent(next.refresh);
@@ -199,4 +241,6 @@ try {
 } finally {
   for (const token of obtained) await revoke(token);
 }
-console.log('✓ verify-faithnet-resource-subject · account-bound reads on the native and optional OAuth paths');
+if (!process.argv.includes('--check-connector-consent')) console.log('✓ verify-faithnet-resource-subject · account-bound reads, corroborated disclosure and holder withdrawal');
+if (process.argv.includes('--disclosure')) console.log('✓ verify-faithnet-disclosure · receiver digest matched the anonymous public read');
+if (process.argv.includes('--withdrawal')) console.log('✓ verify-faithnet-withdrawal · warm client denied after notification, fresh consent and other holder accepted');

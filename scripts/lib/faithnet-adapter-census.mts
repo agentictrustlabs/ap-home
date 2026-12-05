@@ -1,9 +1,9 @@
-// The production Faithnet runtime version 24cd1b98 uses this ap-home revision.
+// The production Faithnet runtime version 9226a710 uses this ap-home revision.
 import { execFileSync } from 'node:child_process';
 import { validateAgentHarnessDefinition, definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 
 export const censusGate = 'verify-faithnet-adapter-census';
-export const runtimeSource = '8eb3a68b0a6fd12667e40d4c4c4c3b192427ee56';
+export const runtimeSource = 'db09863a39328bbe71f8ca7f61276711114c4f93';
 
 export function releasedAdapterCensus(root: string) {
   const released = (path: string) => JSON.parse(execFileSync('git', ['show', runtimeSource + ':' + path], {

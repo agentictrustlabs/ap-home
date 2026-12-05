@@ -40,13 +40,19 @@ interface Requirement {
 
 /** Preserve each other estate's gate assignments, including deployments on the same chain. */
 export function requirementsFor(root: string, subject: AimsFactSubjectV1): Record<string, Requirement> {
-  const file: { requirements: Record<string, Requirement>; gateProfiles?: { subject: AimsFactSubjectV1; gates: Record<string, string>; boundaryEvidence?: Record<string, string> }[] }
+  const file: { requirements: Record<string, Requirement>; gateProfiles?: { subject: AimsFactSubjectV1; gates: Record<string, string>; boundaryEvidence?: Record<string, string>; releasedImplementations?: Record<string, string> }[] }
     = JSON.parse(readFileSync(join(root, REQUIREMENTS_FILE), 'utf8'));
   const profiles = file.gateProfiles?.filter(p => sameSubject(p.subject, subject)) ?? [];
   if (profiles.length > 1) throw new Error('ambiguous requirement gate profile');
   for (const [id, gate] of Object.entries(profiles[0]?.gates ?? {})) {
     if (!file.requirements[id] || !gate) throw new Error('invalid requirement gate override ' + id);
     file.requirements[id].gate = gate;
+  }
+  for (const [id, source] of Object.entries(profiles[0]?.releasedImplementations ?? {})) {
+    if (!profiles[0]?.gates[id] || !profiles[0].boundaryEvidence?.[id] || !file.requirements[id] ||
+        !/^https:\/\/github\.com\/agentictrustlabs\/[a-zA-Z0-9_-]+\/commit\/[0-9a-f]{40}$/.test(source))
+      throw new Error('missing scoped release evidence for ' + id);
+    file.requirements[id].implemented = true;
   }
   for (const [id, mechanism] of Object.entries(profiles[0]?.boundaryEvidence ?? {})) {
     const row = file.requirements[id];
@@ -121,7 +127,7 @@ async function readGateReports(root: string, file: string, subject: AimsFactSubj
     const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);
     if (!checked.ok || checked.value.kid !== entry.signer) throw new Error('invalid gate report signature');
     const report = checked.value.report;
-    if ([federationSignatureGate.id, censusGate].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
+    if ([federationSignatureGate.id, censusGate, 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment'].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
     if (report.subject.estate !== subject.estate || report.subject.chainId !== subject.chainId ||
         report.subject.deployment !== subject.deployment) throw new Error('gate report belongs to another estate or deployment');
     if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);

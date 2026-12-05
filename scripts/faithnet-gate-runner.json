@@ -29,7 +29,8 @@
         "verify-faithnet-native-expiry",
         "verify-faithnet-resource-subject",
         "verify-faithnet-native-revocation",
-        "verify-faithnet-bound-approval"
+        "verify-faithnet-bound-approval",
+        "verify-faithnet-workload-enrollment"
       ]
     },
     {
