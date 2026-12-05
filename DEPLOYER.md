@@ -32,6 +32,8 @@ Every value lives in `[env.faithnet.vars]` — no `--var` injection. Dry-run fir
 
 Deploy order (each needs the one before it reachable): vault → agent-runtime → edge → home-mcp → the Home.
 
+The Faithnet agent-runtime deploy checks the configured `WANDERWELL_STUDIO` binding before upload. After publication it checks the Fairy Shimmers Agent Card and makes a read-only Studio request to the registered business. An unpublished customer page is a valid result when the business agent confirms it.
+
 The chain RPC gateway (`faithchain-rpc-gateway`, `rpc.faithnet.io`) is a TOWN service: it serves every estate on
 faithchain, and it deploys from [`ap-town`](https://github.com/agentictrustlabs/ap-town) (`apps/chain-gateway`) since
 2026-10-05 (spec 429). The town's other services — the registry, the public graph, discovery — deploy from there too.
