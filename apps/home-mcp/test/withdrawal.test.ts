@@ -1,20 +1,9 @@
-import { DatabaseSync } from 'node:sqlite';
+import { database } from './fixtures/oauth-store.js';
 import { describe, expect, it, vi } from 'vitest';
-import { HomeMcpStoreDO, Store, ConsentWithdrawn, sealWire, kekFrom, sha256b64, type CodeRow, type TokenRow } from '../src/store.js';
+import { ConsentWithdrawn, sealWire, kekFrom, sha256b64, type CodeRow, type TokenRow } from '../src/store.js';
 
 import app from '../src/index.js';
 
-function database() {
-  const db = new DatabaseSync(':memory:');
-  const state = { storage: { sql: { exec(sql: string, ...args: string[]) { return db.prepare(sql).all(...args); } },
-    transactionSync<T>(run: () => T) {
-      db.exec('BEGIN');
-      try { const result = run(); db.exec('COMMIT'); return result; }
-      catch (error) { db.exec('ROLLBACK'); throw error; }
-    } } };
-  const object = new HomeMcpStoreDO(state as never);
-  return { open: () => new Store(object as never), db, object };
-}
 
 describe('holder withdrawal at the authorization store', () => {
   it('fences in-flight issuance, retains the other connection and accepts a subsequent consent', async () => {

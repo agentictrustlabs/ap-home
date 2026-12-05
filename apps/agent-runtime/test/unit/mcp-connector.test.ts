@@ -47,6 +47,29 @@ describe('external MCP servers as connectors (spec 404)', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it('rechecks the credential deadline on each dispatch, including multi-request discovery', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(start);
+      const { f, seen } = fakeServer();
+      const deadline = start / 1000 + 60;
+      const probe = async (...request: Parameters<typeof fetch>) => {
+        const response = await f(...request);
+        vi.setSystemTime(deadline * 1000);
+        return response;
+      };
+      await expect(probeMcpServer({ name: 'Calendar', url: 'https://calendar.example/mcp',
+        token: 'fixture', tokenExpiresAt: deadline }, probe)).rejects.toThrow(/expired/i);
+      expect(seen.map(call => call.method)).toEqual(['initialize']);
+      vi.setSystemTime(start);
+      const withConsent = mcpClient('https://calendar.example/mcp', 'fixture', f);
+      vi.setSystemTime(start + 90 * 86_400_000);
+      await expect(withConsent.call('tools/list')).rejects.toThrow(/expired/i);
+      expect(seen).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('bounds each outbound bearer by holder consent and any earlier provider cutoff', async () => {
     const start = Date.UTC(2026, 0, 1) / 1000;
     const ninetyDays = 90 * 86400;

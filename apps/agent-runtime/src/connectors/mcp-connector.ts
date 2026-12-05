@@ -51,10 +51,11 @@ export const mcpToolId = (connectorId: string, tool: string): string => `${MCP_T
 // ── The client: Streamable HTTP JSON-RPC, JSON or SSE answers, one request per call, no session kept ──
 export interface McpClient { call<T = unknown>(method: string, params?: unknown, opts?: { idempotencyKey?: string }): Promise<T> }
 export function mcpClient(url: string, token: string | null, f: typeof fetch = fetch, expiresAt?: number): McpClient {
+  const deadline = token ? consentDeadline(expiresAt, Math.floor(Date.now() / 1000)) : null;
   let id = 0;
   return {
     async call<T>(method: string, params?: unknown, opts?: { idempotencyKey?: string }): Promise<T> {
-      if (token && expiresAt !== undefined && Math.floor(Date.now() / 1000) >= expiresAt)
+      if (deadline !== null && Math.floor(Date.now() / 1000) >= deadline)
         throw new Error('Connector credential expired. Attach it again with a current token.');
       const req = { jsonrpc: '2.0', id: ++id, method, ...(params !== undefined ? { params } : {}) };
       const res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(opts?.idempotencyKey ? { 'idempotency-key': opts.idempotencyKey } : {}) }, body: JSON.stringify(req), redirect: 'manual' });
@@ -199,7 +200,7 @@ export async function keepMcpToken(env: McpEnv, holder: Address, connectorId: st
 export async function dropMcpToken(env: McpEnv, holder: Address, connectorId: string): Promise<void> {
   await deleteFederatedToken(env, holder, `mcp:${connectorId}`);
 }
-async function tokenFor(env: McpEnv, holder: Address, record: McpConnectorRecordV1): Promise<string | null> {
+async function tokenFor(env: McpEnv, holder: Address, record: McpConnectorRecordV1): Promise<{ access: string; expiresAt: number } | null> {
   const loaded = await loadFederatedToken(env, holder, `mcp:${record.id}`).catch(() => null);
   const now = Math.floor(Date.now() / 1000);
   const attached = Math.floor(Date.parse(record.attachedAt) / 1000);
@@ -209,7 +210,7 @@ async function tokenFor(env: McpEnv, holder: Address, record: McpConnectorRecord
   const sealed = loaded.tokens.consentExpiresAt;
   if (sealed !== undefined && !Number.isSafeInteger(sealed)) return null;
   const expiresAt = Math.min(loaded.exp, attachmentLimit, sealed === undefined ? attachmentLimit : sealed);
-  return now < expiresAt ? loaded.tokens.access : null;
+  return now < expiresAt && loaded.tokens.access ? { access: loaded.tokens.access, expiresAt } : null;
 }
 
 export const isMcpConnectorRecord = (v: unknown): v is McpConnectorRecordV1 => !!v && typeof v === 'object' && (v as { type?: unknown }).type === 'ap.mcp-connector.v1' && Array.isArray((v as { tools?: unknown }).tools);
@@ -294,10 +295,10 @@ export function mcpConnectorInvoker(deps: McpToolDeps, presented: { wire?: { del
     if (effectiveKind === 'act' && !presented?.wire?.delegator) throw new Error(`${toolId} is an act on the ${rec.name} connector and requires the holder's mandate — none was presented`);
     // A mandate is evidence only for an act; a read under someone's presented mandate is still the asker's read.
     if (effectiveKind === 'read' && actFirst) await assertReadableBy(holder, standing, 'connector');
-    const token = rec.hasToken ? await tokenFor(deps.env, holder, rec) : null;
-    if (rec.hasToken && !token) return { refused: `the ${rec.name} connector needs a current credential. Attach it again here`, holder, connector: rec.name };
+    const credential = rec.hasToken ? await tokenFor(deps.env, holder, rec) : null;
+    if (rec.hasToken && !credential) return { refused: `the ${rec.name} connector needs a current credential. Attach it again here`, holder, connector: rec.name };
     const { holder: _h, ...toolArgs } = args;
-    const client = mcpClient(rec.url, token, deps.fetch);
+    const client = mcpClient(rec.url, credential?.access ?? null, deps.fetch, credential?.expiresAt);
     // An ACT carries a stable Idempotency-Key — the step's logical operation identity (the idempotency key, else
     // `runRef:stepRef`) — so a retried or resumed act is not performed twice by the remote server.
     const idempotencyKey = effectiveKind === 'act' ? (ctx?.idempotencyKey ?? ctx?.operationId) : undefined;

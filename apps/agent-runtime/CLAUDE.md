@@ -41,7 +41,7 @@ A resident uses `GET /workload-identities/me` with their Home bearer session to 
 
 To renew a static outbound MCP credential, the holder or steward reattaches the same HTTPS server through Tool servers,
 supplying a current token and the desired read declarations. The runtime requires fresh consent within 90 days of attachment.
-The attach API accepts an optional `tokenExpiresAt` in Unix seconds for a shorter provider lifetime.
+The attach API accepts an optional `tokenExpiresAt` in Unix seconds for a shorter provider lifetime. Every outbound MCP request carrying that credential uses the earliest of its stored expiry, holder consent deadline and provider cutoff, including requests made after reading the envelope.
 
 ## What this app does not own
 Delegation semantics → `delegation`; MCP middleware → `mcp-runtime`; the vault tools → `apps/vault`; browser UX →

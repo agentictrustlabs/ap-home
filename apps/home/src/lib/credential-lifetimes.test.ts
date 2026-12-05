@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import { decodeTimestampTerms, evaluateCaveats } from '@agenticprimitives/delegation';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { CREDENTIAL_LIFETIMES, NOT_A_LIFETIME_BUILDER, judgeLifetime } from '@ap-home/shared/credential-lifetimes';
+import { buildTreasuryScope } from '@agenticprimitives/treasury-service-agent';
+import { scopeToHostCaveats } from './connect-treasury';
 import { CONTRACTS } from './chain';
 import * as del from './delegation';
 import { loadStandingGrantWithSelfVault, saveStandingGrantWithSelfVault } from './grant-cache';
@@ -27,33 +29,51 @@ const boundOf = (d: { caveats: ReadonlyArray<{ enforcer: string; terms: string }
 };
 const scope = [{ server: SERVER, resources: ['vault:x'], ops: ['read' as const] }];
 
-/** Each lifetime-bearing builder, at its DEFAULT lifetime, with its class. A builder whose lifetime is always supplied
- *  by its caller says so (`caller`): its class's bound is checked where it is called. */
-const RECIPES: Record<string, { cls: string; mint?: () => Promise<{ caveats: ReadonlyArray<{ enforcer: string; terms: string }> }> | { caveats: ReadonlyArray<{ enforcer: string; terms: string }> }; caller?: string }> = {
+type Minted = { caveats: ReadonlyArray<{ enforcer: string; terms: string }> };
+function checkBound(cls: string, minted: Minted) {
+  const verdict = judgeLifetime(cls, boundOf(minted));
+  expect(verdict, JSON.stringify(verdict)).toEqual({ ok: true });
+  const ts = minted.caveats.find(c => c.enforcer.toLowerCase() === CONTRACTS.timestampEnforcer.toLowerCase())!;
+  const { validUntil } = decodeTimestampTerms(ts.terms as Hex);
+  const judge = (timestamp: number) => evaluateCaveats([{ enforcer: ts.enforcer as Address, terms: ts.terms as Hex, args: '0x' }],
+    { timestamp }, { delegationManager: CONTRACTS.delegationManager, timestamp: CONTRACTS.timestampEnforcer,
+      value: CONTRACTS.valueEnforcer, allowedTargets: CONTRACTS.allowedTargetsEnforcer, allowedMethods: CONTRACTS.allowedMethodsEnforcer })[0];
+  expect(judge(Number(validUntil)).allowed).toBe(true);
+  expect(judge(Number(validUntil) + 1)).toMatchObject({ allowed: false, reason: 'after validUntil' });
+}
+
+/** Test every public lifetime-bearing builder at its default or with its ceremony's explicit window. */
+const RECIPES: Record<string, { cls: string; mint: () => Promise<Minted> | Minted }> = {
   issueAskAsMeDelegation: { cls: 'ask-as-me-wire', mint: () => del.issueAskAsMeDelegation(P, Q, sign) },
   issueSiteDelegation: { cls: 'site-grant-structural', mint: () => del.issueSiteDelegation(P, Q, sign) },
   buildApprovedSiteDelegation: { cls: 'site-grant-structural', mint: () => del.buildApprovedSiteDelegation(P, Q).delegation },
-  issueScopedDelegation: { cls: 'scoped-host-grant', caller: 'caveats are supplied by connect-treasury (scopeToHostCaveats)' },
+  issueScopedDelegation: { cls: 'scoped-host-grant', mint: () => {
+    const now = Math.floor(Date.now() / 1000);
+    const treasury = buildTreasuryScope({ allowedSkillIds: ['treasury.account.read'], allowedTargets: [Q], networks: ['eip155:34348'], notBefore: now, notAfter: now + 365 * D });
+    return del.issueScopedDelegation(P, Q, scopeToHostCaveats(treasury, CONTRACTS).caveats, sign);
+  } },
   issueVaultRecordScopeDelegation: { cls: 'vault-record-scope-grant', mint: () => del.issueVaultRecordScopeDelegation(P, Q, scope, sign) },
-  buildVaultKeyAuthorization: { cls: 'vault-key-authorization', caller: 'its term is checked by the vault (≤ 400 d) and by vault-key-bind-real-builder.test.ts' },
+  buildVaultKeyAuthorization: { cls: 'vault-key-authorization', mint: () => del.buildVaultKeyAuthorization(P, {
+    vaultId: 'demo', kmsKeyRef: 'fixture', serverKey: Q, allowedResources: ['vault:x'], classificationCeiling: 'private', ops: ['read'],
+  }).delegation },
   issueInboxDeliveryDelegation: { cls: 'inbox-delivery-grant', mint: () => del.issueInboxDeliveryDelegation(P, Q, SERVER, sign) },
   buildApprovedInboxDeliveryDelegation: { cls: 'inbox-delivery-grant', mint: () => del.buildApprovedInboxDeliveryDelegation(P, Q, SERVER).delegation },
   issueInteractionsDelegation: { cls: 'interactions-grant', mint: () => del.issueInteractionsDelegation(P, Q, SERVER, sign) },
   buildApprovedInteractionsDelegation: { cls: 'interactions-grant', mint: () => del.buildApprovedInteractionsDelegation(P, Q, SERVER).delegation },
-  buildInteractionsGrantForScript: { cls: 'interactions-grant', caller: 'operator scripts' },
+  buildInteractionsGrantForScript: { cls: 'interactions-grant', mint: async () => (await del.buildInteractionsGrantForScript(P, sign, async () => ({ ok: true, address: S }))).grant },
   issueOrganizationResourceAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueOrganizationResourceAccessDelegation(P, Q, SERVER, sign) },
   issueOrganizationLibraryMemberAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueOrganizationLibraryMemberAccessDelegation(P, Q, ['study'], SERVER, sign) },
   issueWorkspaceMembershipAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueWorkspaceMembershipAccessDelegation(P, Q, SERVER, sign) },
-  issueLibraryAccessDelegation: { cls: 'org-resource-access-grant', caller: 'library share' },
-  issueMemberProfileAccessDelegation: { cls: 'org-resource-access-grant', caller: 'enroll ceremony' },
-  issueConsultabilityDelegation: { cls: 'consult-grant', caller: 'consult enable' },
+  issueLibraryAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueLibraryAccessDelegation(P, Q, SERVER, { folderPath: 'audit' }, sign) },
+  issueMemberProfileAccessDelegation: { cls: 'org-resource-access-grant', mint: () => del.issueMemberProfileAccessDelegation(P, Q, SERVER, sign) },
+  issueConsultabilityDelegation: { cls: 'consult-grant', mint: () => del.issueConsultabilityDelegation(P, Q, sign) },
   issueOrgConsultRoutingDelegation: { cls: 'consult-grant', mint: () => del.issueOrgConsultRoutingDelegation(P, Q, sign, undefined, [], S) },
   issueServiceLibraryReadWire: { cls: 'consult-grant', mint: () => del.issueServiceLibraryReadWire(P, Q, S, sign) },
   issueArchetypeDispatchDelegation: { cls: 'archetype-dispatch-grant', mint: () => del.issueArchetypeDispatchDelegation(P, Q, ['reader'], sign) },
   issueServiceAgentWireDelegation: { cls: 'service-agent-wire', mint: () => del.issueServiceAgentWireDelegation(P, Q, ['library.public.read'], sign) },
   issueServicePeerSessionDelegation: { cls: 'service-agent-wire', mint: () => del.issueServicePeerSessionDelegation(P, Q, S, sign) },
-  issueAgentSigningWire: { cls: 'service-agent-wire', caller: 'validity is a required argument' },
-  issueOperationalIntentDelegation: { cls: 'operational-intent-grant', caller: 'org create' },
+  issueAgentSigningWire: { cls: 'service-agent-wire', mint: () => del.issueAgentSigningWire(P, Q, [del.a2aSkillSelector('library.public.read')], sign, 90 * D, [S]) },
+  issueOperationalIntentDelegation: { cls: 'operational-intent-grant', mint: () => del.issueOperationalIntentDelegation(P, Q, sign) },
   buildApprovedOperationalIntentDelegation: { cls: 'operational-intent-grant', mint: () => del.buildApprovedOperationalIntentDelegation(P, Q).delegation },
   buildApprovedOrgReadDelegation: { cls: 'org-read-grant', mint: () => del.buildApprovedOrgReadDelegation(P, Q, { server: SERVER, resources: ['vault:x'] }).delegation },
   issueOrgReadDelegation: { cls: 'org-read-grant', mint: () => del.issueOrgReadDelegation(P, Q, { server: SERVER, resources: ['vault:x'] }, sign) },
@@ -61,7 +81,9 @@ const RECIPES: Record<string, { cls: string; mint?: () => Promise<{ caveats: Rea
   issueWorkspaceOperatingDelegation: { cls: 'workspace-operating-grant', mint: () => del.issueWorkspaceOperatingDelegation(P, Q, scope, sign) },
   buildApprovedSelfVaultGrant: { cls: 'self-vault-grant', mint: () => del.buildApprovedSelfVaultGrant(P, STUDIO_VAULT_SCOPE).delegation },
   issueSelfVaultGrant: { cls: 'self-vault-grant', mint: () => del.issueSelfVaultGrant(P, STUDIO_VAULT_SCOPE, sign) },
-  issuePaymentDelegation: { cls: 'payment-mandate', caller: 'connect ceremony with a payment config' },
+  issuePaymentDelegation: { cls: 'payment-mandate', mint: () => del.issuePaymentDelegation(P, Q, S, sign, {
+    asset: A(0xac), maxAmountPerCharge: 1n, maxAggregate: 10n,
+  }) },
   issueSessionDelegation: { cls: 'person-session-leaf', mint: () => del.issueSessionDelegation(P, Q, sign, [S]) },
   buildApprovedSessionDelegation: { cls: 'person-session-leaf', mint: () => del.buildApprovedSessionDelegation(P, Q, [S]).delegation },
 };
@@ -86,19 +108,14 @@ describe('M4 — every Home credential class is in the lifetime table, and its r
     delete without.issueSelfVaultGrant;
     expect(exportedBuilders().filter((n) => !without[n])).toEqual(['issueSelfVaultGrant']);
   });
+  it('checks the org session ladder leaf from the real operator builder', async () => {
+    const { sessionLeaf } = await del.buildInteractionsGrantForScript(P, sign, async () => ({ ok: true, address: S }), 'org');
+    expect(sessionLeaf).toBeDefined();
+    checkBound('org-session-leaf-ladder', sessionLeaf!);
+  });
   for (const [name, r] of Object.entries(RECIPES)) {
-    if (!r.mint) continue;
     it(`${name} (${r.cls}) mints within its class's maximum`, async () => {
-      const minted = await r.mint!();
-      const v = judgeLifetime(r.cls, boundOf(minted));
-      expect(v, JSON.stringify(v)).toEqual({ ok: true });
-      const ts = minted.caveats.find(c => c.enforcer.toLowerCase() === CONTRACTS.timestampEnforcer.toLowerCase())!;
-      const { validUntil } = decodeTimestampTerms(ts.terms as Hex);
-      const judge = (timestamp: number) => evaluateCaveats([{ enforcer: ts.enforcer as Address, terms: ts.terms as Hex, args: '0x' }],
-        { timestamp }, { delegationManager: CONTRACTS.delegationManager, timestamp: CONTRACTS.timestampEnforcer,
-          value: CONTRACTS.valueEnforcer, allowedTargets: CONTRACTS.allowedTargetsEnforcer, allowedMethods: CONTRACTS.allowedMethodsEnforcer })[0];
-      expect(judge(Number(validUntil)).allowed).toBe(true);
-      expect(judge(Number(validUntil) + 1)).toMatchObject({ allowed: false, reason: 'after validUntil' });
+      checkBound(r.cls, await r.mint());
     });
   }
   it('the two shortened classes are 90 d, within spec 450\'s profile', () => {
