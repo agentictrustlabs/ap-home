@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { createPublicClient, defineChain, encodeFunctionData, http, parseAbi, toEventSelector, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { buildVaultRecordScopeCaveat, mintDelegationToken, hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { callAsPerson } from '../apps/home-mcp/src/a2a.ts';
 import { askGrant, chainId, fixtureAccount, homeHeaders, home, manager, post, runtime } from './lib/faithnet-demo-grant.mts';
 
@@ -62,11 +63,31 @@ async function cancelFixture() {
   stopped = true;
   return result.stoppedAfter as number;
 }
+// Each resource has its own grant shape. Revoke both disposable grants in the same account transaction.
+const vaultResource = 'aims-revocation-' + crypto.randomUUID();
+const vaultGrant: Delegation = { ...grant, caveats: [grant.caveats[0], buildVaultRecordScopeCaveat([
+  {server: 'demo-mcp', resources: ['vault:' + vaultResource], ops: ['read']}])], signature: '0x' };
+const vaultDigest = hashDelegation(vaultGrant, chainId, manager);
+const controlGrant = { ...vaultGrant, salt: vaultGrant.salt + 1n };
+const controlDigest = hashDelegation(controlGrant, chainId, manager);
+for (const issued of [vaultGrant, controlGrant]) {
+  const response = await post(home + '/connect/persona-sign', { digest: hashDelegation(issued, chainId, manager) }, { authorization: ownerHeaders.authorization });
+  assert.ok(response.ok);
+  issued.signature = (await response.json()).signature;
+}
+const vaultEndpoint = 'https://edge.faithnet.io/mcp/vault/get';
+const { authorization: _homeBearer, ...vaultHeaders } = ownerHeaders;
+async function vaultRead(issued = vaultGrant) {
+  const { token } = await mintDelegationToken({ iss: 'faithnet-aims-observer', aud: 'urn:mcp:server:person', sub: person.actor,
+    delegation: issued, sessionKeyAddress: delegate.address, ttlSeconds: 60, usageLimit: 1 }, message => delegate.signMessage({ message }));
+  const res = await post(vaultEndpoint, { token, recordType: vaultResource }, vaultHeaders);
+  return { status: res.status, body: await res.json() };
+}
 try {
   // Generation 4 lets the delegator revoke its own struct without publishing the usable grant signature.
-  const inner = encodeFunctionData({ abi, functionName: 'revokeDelegationByOwner', args: [{ ...grant, caveats: grant.caveats.map(c => ({ ...c, args: c.args ?? '0x' })), signature: '0x' }] });
-  const callData = encodeFunctionData({ abi: parseAbi(['function execute(address target,uint256 value,bytes data)']),
-    functionName: 'execute', args: [manager, 0n, inner] });
+  const callData = buildExecuteBatchCallData([grant, vaultGrant].map(issued => ({ to: manager as Hex, value: 0n,
+    data: encodeFunctionData({ abi, functionName: 'revokeDelegationByOwner', args: [{ ...issued,
+      caveats: issued.caveats.map(c => ({ ...c, args: c.args ?? '0x' })), signature: '0x' }] }) })));
   const headers = ownerHeaders;
   const build = await post(home + '/a2a/account/build-call-userop', { sender: person.actor, callData, session: person.token }, headers);
   const built = await build.json();
@@ -75,6 +96,9 @@ try {
   const signing = await post(home + '/connect/persona-sign', { digest: built.userOpHash }, { authorization: headers.authorization });
   const { signature } = await signing.json();
   assert.ok(signing.ok && typeof signature === 'string');
+  const [warmNative, warmVault] = await Promise.all([read(), vaultRead()]);
+  assert.ok(warmNative.ok && warmVault.status === 200 && warmVault.body.ok && warmVault.body.owner.toLowerCase() === person.actor &&
+    warmVault.body.recordType === vaultResource && warmVault.body.data === null, 'both deployed consumers must authorize only the disposable fixture');
   const submit = await post(home + '/a2a/account/submit-call-userop', { userOp: { ...built.userOp, signature }, session: person.token }, headers);
   const submitted = await submit.json();
   assert.ok(submit.ok && submitted.ok && /^0x[0-9a-f]{64}$/i.test(submitted.transactionHash), 'Home could not submit the test-grant revocation');
@@ -83,12 +107,23 @@ try {
   assert.equal(receipt.status, 'success');
   const event = receipt.logs.filter(e => e.address.toLowerCase() === manager.toLowerCase() &&
     e.topics[0] === toEventSelector('DelegationRevoked(bytes32)'));
-  assert.equal(event.length, 1);
-  assert.equal(event[0].topics[1], digest);
+  assert.deepEqual(event.map(log => log.topics[1]).sort(), [digest, vaultDigest].sort());
   assert.equal(await revoked(receipt.blockNumber), true);
   const observed = Date.now();
-  const after = await read();
+  const [after, vaultAfter] = await Promise.all([read(), vaultRead()]);
   const refusedAt = Date.now();
+  console.log(JSON.stringify({ vault: vaultEndpoint, transaction: hash, before: warmVault.status, firstReadAfterReceipt: vaultAfter.status,
+    reason: typeof vaultAfter.body.error === 'string' ? vaultAfter.body.error.slice(0,100) : vaultAfter.body.code ?? null }));
+  assert.equal(vaultAfter.status, 401);
+  assert.equal(vaultAfter.body.error, 'auth failed'); // The public resource returns an opaque authentication refusal.
+  assert.equal(await client.readContract({ address: manager, abi, functionName: 'isRevoked', args: [vaultDigest], blockNumber: receipt.blockNumber }), true);
+  assert.equal(await client.readContract({ address: manager, abi, functionName: 'isRevoked', args: [controlDigest], blockNumber: receipt.blockNumber }), false);
+  const controlAfter = await vaultRead(controlGrant);
+  assert.ok(controlAfter.status === 200 && controlAfter.body.ok && controlAfter.body.owner.toLowerCase() === person.actor &&
+    controlAfter.body.recordType === vaultResource && controlAfter.body.data === null,
+    'the matching unrevoked control must still read the same empty fixture');
+
+
   // The child has no revocation of its own. Its existing chain stops validating at the parent's receipt block.
   assert.equal(await client.readContract({ address: manager, abi, functionName: 'isRevoked', args: [childDigest], blockNumber: receipt.blockNumber }), false);
   assert.deepEqual(await chainStatus(receipt.blockNumber), [false, 'revoked']);
@@ -109,6 +144,7 @@ try {
     'expected the private ledger to contain no grant for the synthetic document and delegate');
   console.log(JSON.stringify({ chainId, resource: runtime + path, manager, grant: digest, fixture: person.handle, beforeBlock: Number(before.number),
     transaction: hash, revokedAtBlock: Number(receipt.blockNumber), blockHash: receipt.blockHash, firstRead: initial.status, firstReadAfterReceipt: after.status,
+    vaultGrant: vaultDigest, vaultWarmRead: warmVault.status, vaultControlAfterReceipt: controlAfter.status, vaultFirstReadAfterReceipt: vaultAfter.status, revokedGrantsInTransaction: 2,
     childGrant: childDigest, childSeparatelyRevoked: false, derivedChainBefore: 'valid', derivedChainAfter: 'revoked',
     parkedRun: runRef, resumeStatus: resumed.status, ownerCanceled: stopped, checkpointSteps, documentGrantsIssued: 0,
     refusalObservedMsAfterReceiptCheck: refusedAt - observed, unexpired: true, value: 0, gasPrice: 0 }));

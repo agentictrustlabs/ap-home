@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { AIMS_FACT_MAX_AGE_MS, gateOutputDigest, signGateReport, webCryptoJwsSigner, type GateReportV1, type AimsRequirementId } from '@agenticprimitives/registry-kit/conformance';
 import { gatherAimsInputs, generateEstateStatement, requirementsFor, rpcChainReader } from './aims-statement.mts';
 import { estateForRuntime, runtimeOf } from './lib/estate-hosts.mts';
-import { federationSignatureGate as federationGate, gateResult, outputFile, readRunnerKey, sameSubject, strictProfileReport, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
+import { federationSignatureGate as federationGate, gateResult, outputFile, withdrawalEvidence, readRunnerKey, sameSubject, strictProfileReport, verifyScopedOutput } from './lib/faithnet-gate-reports.mts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [directory, checkout, federationCheckout, previous, option] = process.argv.slice(2);
@@ -56,6 +56,25 @@ for (const [name, target] of [['estate', subject], ['town', townSubject]] as con
   if (!scope) throw new Error('no gate authority for ' + name);
   const reports = [];
   for (const id of scope.gates) {
+    if (id === 'verify-faithnet-revocation-and-risk') {
+      const now = new Date().toISOString();
+      let passed = true;
+      const evidence = await withdrawalEvidence(reports, key, target, out).catch(error => {
+        passed = false;
+        failed = true;
+        return { startedAt: now, finishedAt: now, output: String(error) + '\n' };
+      });
+      const output = Buffer.from(evidence.output);
+      const report: GateReportV1 = { gateId: id, runId: revision(root) + '/' + randomUUID(), subject: target,
+        startedAt: evidence.startedAt, finishedAt: evidence.finishedAt, result: passed ? 'green' : 'red', requirements: ['M13'],
+        checks: { total: 1, passed: Number(passed), skipped: 0, failed: Number(!passed) }, outputDigest: gateOutputDigest(output) };
+      writeFileSync(join(out, outputFile(report)), output, { mode: 0o600 });
+      const jws = await signGateReport(report, signer);
+      await verifyScopedOutput(jws, key, target, out);
+      reports.push({ signer: key.id, jws });
+      console.log(name, id, report.result, report.outputDigest);
+      continue;
+    }
     const isTown = name === 'town';
     const isFederation = id === federationGate.id;
     const localDiagnostic = ['verify-faithnet-workload-enrollment', 'verify-faithnet-authority-paths', 'verify-faithnet-adapter-census', 'verify-faithnet-workspace-archive', 'verify-faithnet-native-expiry',

@@ -203,9 +203,14 @@ test('live demo gates belong only to the released Faithnet Estate subject', () =
   const subject = JSON.parse(readFileSync(join(ROOT, 'scripts/faithnet-gate-runner.json'), 'utf8')).scopes[0].subject;
   assert.equal(requirementsFor(ROOT, subject).M2.gate, 'verify-faithnet-authority-paths');
   assert.equal(requirementsFor(ROOT, subject).M2.enforcedAtBoundary, true);
+  assert.equal(requirementsFor(ROOT, subject).M3.implemented, true);
+  assert.equal(requirementsFor(ROOT, subject).M10.gate, 'verify-faithnet-resource-subject');
+  assert.equal(requirementsFor(ROOT, subject).M13.gate, 'verify-faithnet-revocation-and-risk');
   assert.equal(requirementsFor(ROOT, subject).M7.gate, 'verify-faithnet-resource-subject');
   assert.equal(requirementsFor(ROOT, subject).M12.gate, 'verify-faithnet-native-revocation');
   for (const other of [{ ...subject, deployment: 'other' }, { ...subject, estate: 'another-registry' }, { ...subject, chainId: 34349 }]) {
+    assert.equal(requirementsFor(ROOT, other).M3.implemented, false);
+    assert.equal(requirementsFor(ROOT, other).M13.gate, null);
     assert.equal(requirementsFor(ROOT, other).M2.enforcedAtBoundary, false);
     assert.equal(requirementsFor(ROOT, other).M2.gate, null);
     assert.equal(requirementsFor(ROOT, other).M7.gate, 'verify-home-mcp-authority');

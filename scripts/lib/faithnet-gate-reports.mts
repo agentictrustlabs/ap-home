@@ -54,3 +54,36 @@ export function strictProfileReport(report: GateReportV1 | undefined, outDir: st
   return lines.includes(`boundary ${federationSignatureGate.boundary} ${report.subject.chainId} ${federationSignatureGate.origin}`) &&
     lines.includes(federationSignatureGate.marker);
 }
+
+/** M13 requires the native resources and the optional client to demonstrate their own post-notice decisions. */
+export async function withdrawalEvidence(entries: { signer: string; jws: string }[], key: RunnerKey, target: AimsFactSubjectV1, directory: string) {
+  const required = new Set(['verify-faithnet-native-revocation','verify-faithnet-resource-subject']);
+  const inputs: GateReportV1[] = [];
+  const evidence: Record<string, unknown> = {};
+  for (const entry of entries) {
+    const report = await verifyScopedOutput(entry.jws, key, target, directory);
+    if (!required.has(report.gateId)) continue;
+    if (entry.signer !== key.id || report.result !== 'green' || report.checks.skipped || report.checks.failed) throw new Error('missing passing revocation evidence');
+    required.delete(report.gateId);
+    const rows = readFileSync(join(directory, outputFile(report)), 'utf8').split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l));
+    if (report.gateId === 'verify-faithnet-native-revocation') {
+      const v = rows.find(r => r.revokedGrantsInTransaction === 2);
+      if (!v || v.firstRead !== 200 || v.firstReadAfterReceipt !== 401 || v.resumeStatus !== 401 || !v.unexpired ||
+          v.vaultWarmRead !== 200 || v.vaultControlAfterReceipt !== 200 || v.vaultFirstReadAfterReceipt !== 401 || v.derivedChainAfter !== 'revoked')
+        throw new Error('missing first post-receipt decision at the runtime and vault');
+      evidence.native = { transaction: v.transaction, blockHash: v.blockHash, runtime: v.firstReadAfterReceipt, vault: v.vaultFirstReadAfterReceipt };
+    } else {
+      const v = rows.find(r => r.notice);
+      if (!v || v.warmRead !== 200 || v.firstReadAfterNotice !== 401 || v.refreshAfterNotice !== 'invalid_grant' ||
+          v.newConsentRead !== 200 || !v.duplicateNoticePreservedNewConsent || !rows.some(r => r.otherSubjectRead === 200))
+        throw new Error('missing consumer withdrawal or recovery evidence');
+      evidence.client = { notice: v.notice, effectiveAt: v.effectiveAt, consumer: v.consumer, firstRead: v.firstReadAfterNotice };
+    }
+    inputs.push(report);
+  }
+  if (required.size) throw new Error('incomplete revocation and withdrawal bundle');
+  const startedAt = inputs.map(r => r.startedAt).sort()[0]!;
+  const finishedAt = inputs.map(r => r.finishedAt).sort().at(-1)!;
+  return { startedAt, finishedAt, output: JSON.stringify({ inputs: inputs.map(r => ({ gateId: r.gateId, outputDigest: r.outputDigest })), ...evidence }) +
+    '\n✓ verify-faithnet-revocation-and-risk · native and OAuth consumers checked independently\n' };
+}

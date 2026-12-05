@@ -30,7 +30,8 @@
         "verify-faithnet-resource-subject",
         "verify-faithnet-native-revocation",
         "verify-faithnet-bound-approval",
-        "verify-faithnet-workload-enrollment"
+        "verify-faithnet-workload-enrollment",
+        "verify-faithnet-revocation-and-risk"
       ]
     },
     {

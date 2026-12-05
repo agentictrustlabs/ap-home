@@ -127,7 +127,7 @@ async function readGateReports(root: string, file: string, subject: AimsFactSubj
     const checked = await verifyGateReport(entry.jws, declared[0]!.jwk);
     if (!checked.ok || checked.value.kid !== entry.signer) throw new Error('invalid gate report signature');
     const report = checked.value.report;
-    if ([federationSignatureGate.id, censusGate, 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment'].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
+    if ([federationSignatureGate.id, censusGate, 'verify-faithnet-resource-subject', 'verify-faithnet-workload-enrollment', 'verify-faithnet-revocation-and-risk'].includes(report.gateId)) throw new Error('boundary evidence requires the scoped runner');
     if (report.subject.estate !== subject.estate || report.subject.chainId !== subject.chainId ||
         report.subject.deployment !== subject.deployment) throw new Error('gate report belongs to another estate or deployment');
     if (reports.has(report.gateId)) throw new Error(`duplicate gate report: ${report.gateId}`);
