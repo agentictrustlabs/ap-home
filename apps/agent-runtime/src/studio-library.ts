@@ -3,10 +3,9 @@ import {studioOwnerOperations} from './studio-operations.js';
 import type {MessageV1} from '@agenticprimitives/a2a/standard';
 import { AP_SUBJECT_ASK_EXTENSION_URI, subjectAnswer, validateSubjectAsk, type SubjectAskV1 } from '@agenticprimitives/a2a';
 
-const documentId = 'wanderwell-studio-provider-profile-v1';
+import { studioProfileId as documentId, studioProfilePageSize, studioProfileLimit } from './studio-calendar.js';
+export { studioProfilePageSize, studioProfileLimit };
 export const studioClient = 'wanderwell-studio';
-export const studioProfilePageSize = 12_000;
-export const studioProfileLimit = 8 * studioProfilePageSize;
 
 // Only the two ends of the same in-isolate, authenticated harness request share this receiver.
 // The extra bytes never enter a generic tool result, run trace, task store, or another request.

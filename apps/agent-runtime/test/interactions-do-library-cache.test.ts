@@ -13,6 +13,7 @@ const MARKER = 'test-internal-marker';
 function world(studioBinding?:import('../src/studio-operations').StudioBinding) {
   const records = new Map<string, unknown>();
   const reads: string[] = [];
+  const batches:string[][]=[];
   const fail = { write: false };
   const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   const deps: InteractionsDeps = {
@@ -23,6 +24,11 @@ function world(studioBinding?:import('../src/studio-operations').StudioBinding) 
         if (fail.write) return new Response(JSON.stringify({ error: 'vault refused' }), { status: 500 });
         records.set(String(a.recordType), a.data);
         return ok({ ok: true });
+      }
+      if (tool === 'get_vault_records') {
+        const keys=(args as {recordTypes:string[]}).recordTypes;
+        batches.push(keys);
+        return ok({ok:true,owner:PERSON,records:Object.fromEntries(keys.map(k=>[k,records.get(k)??null]))});
       }
       if (tool === 'get_vault_record') { reads.push(String(a.recordType)); return ok({ ok: true, data: records.get(String(a.recordType)) ?? null }); }
       return ok({ ok: true, records: [] });
@@ -41,7 +47,7 @@ function world(studioBinding?:import('../src/studio-operations').StudioBinding) 
   );
   const op = async (name: string, body: Record<string, unknown>) =>
     (await (await obj.fetch(new Request(`https://do/interactions/${PERSON}/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': MARKER }, body: JSON.stringify(body) }))).json()) as Record<string, unknown>;
-  return { records, reads, fail, op };
+  return { records, reads, batches, fail, op };
 }
 
 describe("the person's Library records, served from their object", () => {
@@ -98,4 +104,27 @@ it("serializes simultaneous class reservations through the same addressed vault 
   expect(peak).toBe(1);expect(results.filter(r=>r.result)).toHaveLength(2);
   expect(results.filter(r=>(r.error as {code?:string})?.code==="class_full")).toHaveLength(10);
   expect(w.records.get(studioLedgerKey)).toMatchObject({version:2});
+});
+
+it("loads the private Calendar from the business MCP in one scoped batch with a fresh revision on each request",async()=>{
+  const {calendarCapability,calendarRecordKeys,studioProfileId,studioProfileKey,studioLedgerKey}=await import('../src/studio-calendar');
+  const text=JSON.stringify({'@id':'did:pkh:eip155:34348:'+PERSON+'#studio-profile','@type':'https://example.org/wanderwell/ontology#ActivityProviderProfile',name:'WanderWell'});
+  const person='0x'+'2'.repeat(40);
+  const binding={execute:async(input:import('../src/studio-operations').StudioOperation & {profileText:string;record:unknown})=>{
+    expect(input).toMatchObject({org:PERSON,person,role:'steward',capability:'wanderwell.get.studio.desk',args:{business:PERSON},profileText:text});
+    return {ok:true,result:{version:Number((input.record as {version:number}).version),bookings:[{id:'booking'}],signIns:[]}};
+  }};
+  const w=world(binding);
+  const head={id:studioProfileId,kind:'json-ld',accessPolicy:'private',version:4};
+  w.records.set('content.catalog',[head,{id:'unrelated',privateNotes:'adjacent-private'}]);
+  w.records.set(studioProfileKey,{...head,bytesB64:btoa(text)});
+  w.records.set(studioLedgerKey,{version:2,private:'raw-ledger-data'});
+  const input={capability:calendarCapability,role:'steward',person,args:{business:PERSON}};
+  const first=await w.op('internal.studio.operations',input);
+  expect(first).toMatchObject({ok:true,owner:PERSON,result:{version:4,profileCharacterLimit:96000,profileText:text,desk:{version:2,bookings:[{id:'booking'}]}}});
+  expect(JSON.stringify(first)).not.toMatch(/raw-ledger-data|adjacent-private|bytesB64/);
+  w.records.set(studioLedgerKey,{version:3,private:'updated'});
+  expect(await w.op('internal.studio.operations',input)).toMatchObject({result:{desk:{version:3}}});
+  expect(w.batches).toEqual([[...calendarRecordKeys],[...calendarRecordKeys]]);
+  expect(w.reads).toEqual([]);
 });

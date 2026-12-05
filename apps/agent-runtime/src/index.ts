@@ -1,6 +1,6 @@
 import { workloadIdentifierFor } from '@agenticprimitives/admission';
 import {assignedTeamOperation} from './studio-team.js';
-import {studioPublicOperations,studioSkillsFor,type StudioBinding} from './studio-operations.js';
+import {studioPublicOperations,type StudioBinding} from './studio-operations.js';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
@@ -114,7 +114,7 @@ import {
 } from './custody-oidc';
 import { mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { originAllowed, hostnameAllowed } from './origins';
-import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
+import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
 import { ardHostManifest, ARD_WELL_KNOWN_PATH } from './ard';
 import { cardContentDigest, jcsDigest as cardJcsDigest, readPlaybookBinding } from '@agenticprimitives/agent-profile/a2a';
 import { AgentIdentityClient } from '@agenticprimitives/agent-profile';
@@ -171,11 +171,13 @@ import { publicLibraryRead } from './library-tools.js';
 import { isPublisherSkill, publisherRead } from './publisher-contract.js';
 import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public';
 import { studioClient, studioProfileAsk, studioReadCapture, type StudioReadRequest } from './studio-library.js';
+import { isCalendarWorkspaceMessage } from './studio-calendar.js';
+import { readLiveCardSkills } from './live-card-skills.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
 import { RECORD_PUBLIC_ASK, standardServerFor } from './standard-a2a.js';
-import { CHURCH_DESCRIBE, CHURCH_DESCRIBE_SKILL, churchDescription } from './church-describe.js';
+import { CHURCH_DESCRIBE, churchDescription } from './church-describe.js';
 import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
 import type { AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { chainStewardshipCheck, deriveStanding, governingSubjectOf, governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
@@ -1554,33 +1556,20 @@ const readSkillLabels = readAdvertisedCapabilityIds;
 /** The LIVE card for a host context (ADR-0059 — the live-truth surface the Studio inherits from and the
  *  well-known publisher verifies against). One builder, used by the route AND the Studio. */
 async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<string, unknown>> {
-  let skills: A2aSkill[] = ctx.agent ? skillsFromLabels(await readSkillLabels(env, ctx.agent)) : [];
-  // spec 341 §2.3 — advertise what this runtime MOUNTS, not only what the agent claims. Bound agents
-  // only: an unbound host (no `ctx.agent`) serves no per-agent skills, because there is no agent whose
-  // task runtime mounts them. Merged AFTER the label read, so a best-effort chain failure loses the
-  // self-asserted labels and never the mounted ones.
-  if (ctx.agent) skills = withMountedSkills(skills);
-  // Spec 203 §2 — `church.describe` is answered only by a church, so only a church's card names it. Best-effort, like
-  // the label read: a type that cannot be read leaves it off (a silent card, never an over-claiming one).
-  if (ctx.agent && (env.WANDERWELL_STUDIO || !skills.some((s) => s.id === CHURCH_DESCRIBE))) {
-    const type = await harnessDeps(env, buildAuditSink(env)).agentTypeOf?.(ctx.agent).catch(() => null);
-    if (type?.toLowerCase() === 'church' && !skills.some(s=>s.id===CHURCH_DESCRIBE)) skills = [...skills, CHURCH_DESCRIBE_SKILL];
-    const have=new Set(skills.map(s=>s.id));
-    skills.push(...studioSkillsFor(type,!!env.WANDERWELL_STUDIO).filter(s=>!have.has(s.id)));
-  }
-  // …AND THE ONES MOUNTED FROM THE AGENT'S OWN RECORDS. A catalog profile is mounted only when the
-  // agent's `atl:mcpEndpoint` names an endpoint that serves it, so those tools do not exist until a
-  // `tools/list` at plan time — and this builder resolves no binding and does no such read. The result
-  // was a card that named none of them: `people-groups.svc` could answer twenty-four questions and
-  // advertised seven generic ones. The assigned playbook is the stable, verified statement of what the
-  // agent is equipped to do, so the card is built from that (`withRecordMountedSkills`).
-  //
-  // BEST-EFFORT, like the label read above: a playbook that cannot be read or does not verify leaves the
-  // card exactly as it was. A disclosure surface must not fail because an assignment is unreadable.
-  if (ctx.agent) {
-    const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(playbookOrBare('agent card skills'));
-    skills = withRecordMountedSkills(skills, playbook);
-  }
+  if (!ctx.agent) return addressCardFor(env,ctx);
+  const agent = ctx.agent;
+  const deps = harnessDeps(env,buildAuditSink(env));
+  // Self-asserted labels and type come from the chain. The agent's installed capabilities
+  // come from its verified playbook. Read independent sources together on cold discovery.
+  const skills = await readLiveCardSkills(!!env.WANDERWELL_STUDIO, {
+    labels: () => readSkillLabels(env,agent),
+    kind: () => deps.agentTypeOf?.(agent).catch(()=>null) ?? Promise.resolve(null),
+    playbook: () => loadPlaybook(deps.readSubjectRecord,agent,console.log).catch(playbookOrBare('agent card skills')),
+  });
+  return addressCardFor(env,ctx,skills);
+}
+
+function addressCardFor(env:Env,ctx:AgentHostContext,skills:A2aSkill[] = []) {
   return buildA2aAgentCard(ctx, Number(env.CHAIN_ID), skills, env.DEMO_EDGE_URL?.trim() || undefined, !!env.SKILLS_CORPUS_URL?.trim());
 }
 
@@ -1701,7 +1690,10 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   // re-derived from the Host here, which on the edge path is the edge's own hostname (a 500 on 2026-09-08).
   const agent = ctx.agent as Address;
   const host = new URL(ctx.publicOrigin).host;
-  const card = standardCardFor(await liveCardFor(c.env, ctx)) as unknown as AgentCardV1;
+  // A named private Calendar SendMessage only consumes the transport modes and endpoint.
+  // Discovery and card requests still resolve every public skill. Grant and session checks
+  // below use the addressed organization and verified chain, independently of this description.
+  const card = standardCardFor(isCalendarWorkspaceMessage(raw) ? addressCardFor(c.env,ctx) : await liveCardFor(c.env,ctx)) as unknown as AgentCardV1;
   // The chain checks behind an AGENT's session wire (spec 372 S3c): the wire must ERC-1271-verify against
   // the agent that issued it and be UNREVOKED — a custodian's revoke kills the caller at its next request.
   // Fail-closed by construction: a read that throws denies (ADR-0013), and no validator configured means
