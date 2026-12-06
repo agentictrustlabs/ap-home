@@ -15,7 +15,7 @@ import type { DelegationWire } from '../../../src/lib/delegation';
 import { whitelabel } from '../../../src/whitelabel/config';
 import { finishApprovalWindow } from '../../../src/lib/approval-window';
 import {
-  HOUSEHOLD_SETUP_MESSAGE, householdSetupRequestOf, householdSetupReturn, setUpHousehold,
+  HOUSEHOLD_SETUP_MESSAGE, householdFromSetupReceipt, householdSetupRequestOf, householdSetupReturn, setUpHousehold,
   type HouseholdSetupOutcome, type HouseholdSetupRequest,
 } from '../../../src/lib/household-setup';
 
@@ -47,6 +47,12 @@ export default function HouseholdSetupPage() {
     });
     if (!told) setStayed(true);
   };
+  const receiptHousehold = () => {
+    if (!session || !agentAddress || !request) return null;
+    try { return householdFromSetupReceipt(agentAddress, request, localStorage); } catch { return null; }
+  };
+  const resuming = !!receiptHousehold();
+  const finishing = resuming || !!request?.household;
   const approve = async () => {
     if (!request || !session || !agentAddress || wrongHome || busy) return;
     setBusy(true); setError('');
@@ -96,6 +102,9 @@ export default function HouseholdSetupPage() {
       notify(outcome);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      if (receiptHousehold()) {
+        window.opener?.postMessage({ type: 'ap-household-setup-incomplete', attempt: request.attempt }, new URL(request.returnTo).origin);
+      }
     } finally {
       setBusy(false); setProgress('');
     }
@@ -107,11 +116,12 @@ export default function HouseholdSetupPage() {
   };
   return <section style={{ maxWidth: 480, margin: '6vh auto', padding: 24 }}>
     <p>Approving as {personName ?? agentName ?? agentAddress ?? 'your Home'}</p>
-    <h1>{done ? 'Your household is ready' : request?.household ? 'Finish your household?' : 'Create your household?'}</h1>
+    <h1>{done ? 'Your household is ready' : finishing ? 'Finish your household?' : 'Create your household?'}</h1>
     {request && !done && <>
-      <p><strong>{request.appName}</strong> asks to {request.household ? 'finish setting up' : 'set up'} the household <strong>{request.name}</strong>.</p>
+      <p><strong>{request.appName}</strong> asks to {finishing ? 'finish setting up' : 'set up'} the household <strong>{request.name}</strong>.</p>
       <ul>
-        {!request.household && <li>A household agent is created. You are its steward.</li>}
+        {resuming && <li>This approval already created the household agent. Home will finish setting up that same agent.</li>}
+        {!finishing && <li>A household agent is created. You are its steward.</li>}
         <li>Its private storage is switched on, and its playbook is the one {request.appName} uses for a household.</li>
         <li>Its name is shown as “{request.name}”. You can change it at Home later.</li>
         <li>Your own storage session is renewed, so the household can confirm you as its steward.</li>
@@ -121,7 +131,7 @@ export default function HouseholdSetupPage() {
       {busy && <p role="status">{progress || 'Saving your approval…'}</p>}
       {busy && !slow && <p>This usually takes about two minutes. Keep this window open.</p>}
       {slow && busy && <p>This is taking longer than usual. Keep this window open; you do not need to approve again.</p>}
-      <button type="button" className="btn primary" disabled={busy || wrongHome || !session} onClick={() => void approve()}>{busy ? 'Setting up…' : request.household ? 'Approve and finish' : 'Approve and create'}</button>
+      <button type="button" className="btn primary" disabled={busy || wrongHome || !session} onClick={() => void approve()}>{busy ? 'Setting up…' : finishing ? 'Approve and finish' : 'Approve and create'}</button>
       <button type="button" className="btn" disabled={busy} onClick={() => window.close()}>Not now</button>
     </>}
     {error && <p role="alert">{error}</p>}

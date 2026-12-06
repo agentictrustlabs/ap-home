@@ -63,12 +63,21 @@ export interface HouseholdSetupDependencies {
 }
 export interface HouseholdSetupOutcome { household: string; created: boolean }
 
+const receiptKey = (person: string, attempt: string) => `ap-household-setup:${person.toLowerCase()}:${attempt}`;
+
+/** UI hint only. The approval rechecks the steward link before resuming this agent. */
+export function householdFromSetupReceipt(person: string, request: HouseholdSetupRequest, store: Pick<Storage, 'getItem'>): string | null {
+  if (!ADDRESS.test(person) || (request.member && request.member !== person.toLowerCase())) return null;
+  const value = store.getItem(receiptKey(person, request.attempt));
+  return value && ADDRESS.test(value) ? value.toLowerCase() : null;
+}
+
 const inFlight = new Map<string, Promise<HouseholdSetupOutcome>>();
 const stewarded = (links: Awaited<ReturnType<HouseholdSetupDependencies['list']>>, household: string) =>
   links.some((a) => a.kind === 'household' && a.agent.toLowerCase() === household.toLowerCase() && a.relationship === 'steward' && (a.status == null || a.status === 'active'));
 
 export function setUpHousehold(person: string, request: HouseholdSetupRequest, deps: HouseholdSetupDependencies): Promise<HouseholdSetupOutcome> {
-  const key = `ap-household-setup:${person.toLowerCase()}:${request.attempt}`;
+  const key = receiptKey(person, request.attempt);
   const existing = inFlight.get(key);
   if (existing) return existing;
   const work = async (): Promise<HouseholdSetupOutcome> => {

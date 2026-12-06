@@ -1,5 +1,5 @@
 import { it, expect, vi, describe } from 'vitest';
-import { householdSetupRequestOf, householdSetupReturn, setUpHousehold, type HouseholdSetupDependencies, type HouseholdSetupRequest } from './household-setup';
+import { householdFromSetupReceipt, householdSetupRequestOf, householdSetupReturn, setUpHousehold, type HouseholdSetupDependencies, type HouseholdSetupRequest } from './household-setup';
 
 const APPS = [{ client_id: 'family-field', name: 'Family Field', redirect_uris: ['https://ap-family.faithnet.io/'] }, { client_id: 'pokernight', redirect_uris: ['https://poker.faithnet.io/'] }];
 const FAMILY = (c: string) => c === 'family-field';
@@ -82,9 +82,13 @@ describe('setting up', () => {
     const { deps } = world();
     deps.ready = vi.fn().mockRejectedValueOnce(new Error('grant pending')).mockResolvedValue(undefined);
     await expect(setUpHousehold(PERSON, request(), deps)).rejects.toThrow('grant pending');
+    const created = householdFromSetupReceipt(PERSON, request(), deps.receipt);
+    expect(created).toBeTruthy();
+    expect(householdFromSetupReceipt(OTHER, request(), deps.receipt)).toBeNull();
+    expect(householdFromSetupReceipt(PERSON, request({ attempt: 'b'.repeat(32) }), deps.receipt)).toBeNull();
     const out = await setUpHousehold(PERSON, request(), deps);
     expect(deps.create).toHaveBeenCalledOnce();
-    expect(out.created).toBe(false);
+    expect(out).toEqual({ household: created, created: false });
   });
   it('an existing household the person stewards is named and made ready; nothing is created', async () => {
     const { deps, links } = world();
