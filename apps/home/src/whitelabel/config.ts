@@ -150,7 +150,7 @@ const faithImpact: WhiteLabelConfig = {
     ],
   },
   relyingApps: [
-    ...(BRAND_NAME === 'Faithnet' ? [{
+    ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
       client_id: 'ap-studio', name: 'Agentic Primitives Studio', remembered_consent: 'on',
       redirect_uris: ['http://127.0.0.1:8794/'],
       allowed_scopes: ['openid', 'agent'], allowed_delegation_templates: ['site-login'],

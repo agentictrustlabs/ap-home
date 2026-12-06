@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_CONNECT_DOMAIN', 'faithnet.me'));
 import { getClient } from '../../src/lib/oidc-clients';
 import { appMayBear } from '../_lib/person-bearer';
 import { governorPickerRows } from './related-orgs';
