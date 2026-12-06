@@ -23,6 +23,7 @@ export interface HouseholdSetupRequest {
   attempt: string;
   /** A registered redirect URI of the client: where "Done" goes, and the only origin told the outcome. */
   returnTo: string;
+  handoff?: "receipt" | "lookup";
   /** An EXISTING household to name and make ready (renew its storage, give it the app's playbook). Absent = create one. */
   household?: string;
   /** The person the app is signed in as, so a Home signed in as someone else is said before anything is signed. */
@@ -44,7 +45,7 @@ export function householdSetupRequestOf(search: string, apps: RelyingApp[], foun
   if ((household && !ADDRESS.test(household)) || (member && !ADDRESS.test(member))) return { ok: false, error: 'This household request is invalid. Return to the app and try again.' };
   return {
     ok: true,
-    request: { client, appName: app.name ?? client, name, attempt, returnTo, ...(household ? { household: household.toLowerCase() } : {}), ...(member ? { member: member.toLowerCase() } : {}) },
+    request: { client, appName: app.name ?? client, name, attempt, returnTo, ...(q.get('handoff') === 'receipt' ? { handoff: 'receipt' as const } : q.get('handoff') === 'lookup' ? { handoff: 'lookup' as const } : {}), ...(household ? { household: household.toLowerCase() } : {}), ...(member ? { member: member.toLowerCase() } : {}) },
   };
 }
 
@@ -119,8 +120,9 @@ export function setUpHousehold(person: string, request: HouseholdSetupRequest, d
 }
 
 /** Where "Done" goes. A navigation hint only: the app reads its own households to confirm. */
-export function householdSetupReturn(returnTo: string, attempt: string): string {
+export function householdSetupReturn(returnTo: string, attempt: string, household?: string): string {
   const url = new URL(returnTo);
   url.searchParams.set('household_setup', attempt);
+  if (household && ADDRESS.test(household)) url.hash = new URLSearchParams({ household: household.toLowerCase() }).toString();
   return url.href;
 }
