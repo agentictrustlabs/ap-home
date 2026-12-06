@@ -151,6 +151,13 @@ const faithImpact: WhiteLabelConfig = {
   },
   relyingApps: [
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
+      client_id: 'pacemesh',
+      name: 'PaceMesh',
+      redirect_uris: ['https://pacemesh.faithnet.io/auth/callback'],
+      allowed_scopes: ['openid', 'agent'],
+      allowed_delegation_templates: ['site-login'],
+      delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
+    }, {
       client_id: 'ap-studio', name: 'Agentic Primitives Studio', remembered_consent: 'on',
       redirect_uris: ['http://127.0.0.1:8794/'],
       allowed_scopes: ['openid', 'agent'], allowed_delegation_templates: ['site-login'],
