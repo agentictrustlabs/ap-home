@@ -25,6 +25,8 @@ describe('the request', () => {
     expect(r.ok && r.request.member).toBe(PERSON);
   });
   it('“Done” returns to the registered address with the attempt as a hint', () => {
+    expect(householdSetupReturn('https://ap-family.faithnet.io/', ATTEMPT, PERSON)).toBe(`https://ap-family.faithnet.io/?household_setup=${ATTEMPT}#household=${PERSON}`);
+    expect(householdSetupRequestOf(q({ ...ok, handoff: 'lookup' }), APPS, FAMILY)).toMatchObject({ ok: true, request: { handoff: 'lookup' } });
     expect(householdSetupReturn('https://ap-family.faithnet.io/', ATTEMPT)).toBe(`https://ap-family.faithnet.io/?household_setup=${ATTEMPT}`);
   });
 });
