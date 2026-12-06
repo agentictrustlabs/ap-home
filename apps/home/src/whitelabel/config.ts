@@ -151,6 +151,17 @@ const faithImpact: WhiteLabelConfig = {
   },
   relyingApps: [
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
+      client_id: 'saltexchange',
+      name: 'Salt Exchange',
+      remembered_consent: 'on',
+      redirect_uris: ['https://saltexchange.faithnet.town/', 'https://saltexchange.faithnet.estate/', 'https://saltexchange-web-faithnet.richardpedersen3.workers.dev/'],
+      allowed_scopes: ['openid', 'agent'],
+      allowed_delegation_templates: ['site-login', 'workspace-create', 'workspace-member-invite', 'workspace-join', 'service-agent-wire'],
+      home_api_bearer: ['related-orgs', 'channels'],
+      delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
+      serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
+    }] satisfies WhiteLabelConfig['relyingApps'] : []),
+    ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
       client_id: 'pacemesh',
       name: 'PaceMesh',
       redirect_uris: ['https://pacemesh.faithnet.io/auth/callback'],
