@@ -62,11 +62,24 @@ async function orgAdmitted(env: FnContext['env'], org: string, person: string, l
 export const onRequestOptions = async ({ request }: FnContext): Promise<Response> =>
   new Response(null, { status: 204, headers: cors(request) });
 
+// A registered builder needs the organization identities for a picker. Delegation wires and vault
+// reconciliation details must stay at Home. Keep this projection separate from the full roster permission.
+export function governorPickerRows(orgs: Array<Record<string, unknown>>) {
+  const kinds = new Set(['org', 'organization', 'team', 'circle', 'church', 'household']);
+  return orgs.filter((r) => kinds.has(String(r.kind)) && (r.status === undefined || r.status === 'active') &&
+    (r.relationship === 'member' || r.relationship === 'steward')).map((r) => ({
+      orgAgent: r.orgAgent, orgName: r.orgName, kind: r.kind, relationship: r.relationship,
+      ...(typeof r.displayName === 'string' ? { displayName: r.displayName } : {}),
+    }));
+}
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
   const url = new URL(request.url);
   // `client_id` present → a RELYING app's scoped view (orgs it requested; token aud = client_id).
   // `client_id` absent  → the PERSON's OWN home view (ALL their orgs; token aud = the home aud).
   const clientId = url.searchParams.get('client_id');
+  const picker = url.searchParams.get('view') === 'governing-organizations';
+  if (picker && (url.searchParams.has('for') || url.searchParams.has('client_id')))
+    return jsonCors({ error: 'The governor picker uses the connected person.' }, request, 400);
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('id_token') ?? '';
   if (!token) return jsonCors({ error: 'id_token required' }, request, 400);
@@ -87,7 +100,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       // what it is: our signature, our issuer, a registered client as audience.
       v = await verifySession(token, { keys, expectedAud: aud, expectedIss: ownIssuer(request, env) });
       // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`, person-bearer `appMayBear`).
-      const sa = v.ok || !appMayBear(aud, 'related-orgs') ? null : await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
+      const sa = v.ok || !appMayBear(aud, picker ? 'governing-organizations' : 'related-orgs') ? null : await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
       if (sa) v = { ok: true, session: { ...(v as { session?: object }).session, sub: sa } } as unknown as typeof v;
     }
   }
@@ -420,6 +433,11 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       }
     }
   } catch { /* best-effort discovery; a missing projection means no synthesized team rows */ }
+  if (picker) {
+    const response = jsonCors({ orgs: governorPickerRows(orgs) }, request);
+    response.headers.set('cache-control', 'private, no-store');
+    return response;
+  }
   return jsonCors({ orgs, ...(reconciled.written || reconciled.failed.length ? { vaultReconcile: reconciled } : {}) }, request);
 };
 

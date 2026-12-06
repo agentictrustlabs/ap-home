@@ -10,7 +10,7 @@
  *  Each names a route family: `org-invite` covers every steward route that reads its caller through
  *  `callerFromInviteAuth` (invite, predict, decide, remove, agent); `friend-invite` covers its email, lookup and claim. */
 export type HomeApiBearerRoute =
-  | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
+  | 'governing-organizations' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
   | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token';
 
 /** A relying app registered with this trust site (the OIDC client registry, configured). */
