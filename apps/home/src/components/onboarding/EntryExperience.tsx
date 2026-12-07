@@ -28,7 +28,7 @@ const walletEnabled = whitelabel.onboarding.credentialMethods.includes('wallet')
 const passkeyEnabled = whitelabel.onboarding.credentialMethods.includes('passkey');
 const emailEnabled = whitelabel.onboarding.credentialMethods.includes('email');
 const phoneEnabled = whitelabel.onboarding.credentialMethods.includes('phone');
-import { useEnrollReq, type EnrollApi, isCeremonyTemplate, isDeployTemplate } from './useEnrollReq';
+import { useEnrollReq, type EnrollApi, usesSessionCeremony, isDeployTemplate } from './useEnrollReq';
 import { OnboardingJourney } from './OnboardingJourney';
 import { DemoPeopleFold } from './DemoPeopleFold';
 import { RecognizedEnroll } from './RecognizedEnroll';
@@ -284,7 +284,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       // before the name resolution below: otherwise an owner-op carrying an agent_name would route to
       // enroll-existing → OnboardingJourney, which has no owner-op branch and would silently run a
       // site-login grant (one signature → "permission granted" → bare ?code, nothing stored).
-      if (isCeremonyTemplate(api.enroll!.template)) {
+      if (usesSessionCeremony(api.enroll!.template)) {
         setView({ k: readSsoCookie() ? 'enroll-recognized' : 'enroll-entry' });
         return;
       }
@@ -419,7 +419,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       // Step 3 — signing in for an OWNER-OP ceremony establishes the home session; re-enter the
       // recognized path to run the ceremony (not a grant) on it.
       const t2 = api.enroll?.template;
-      if (isCeremonyTemplate(t2)) setView({ k: 'enroll-recognized' });
+      if (usesSessionCeremony(t2)) setView({ k: 'enroll-recognized' });
     }} />;
   }
   // spec 257 W1 — credential-first front door (the self-serve default). Social/passkey resolve the
@@ -454,7 +454,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
           // session. The member just signed in, so ap_sso now exists: re-enter the recognized path and
           // run the ceremony on this genuine home session (no relying-app-token credential reconstruction).
           const t2 = api.enroll?.template;
-          if (isCeremonyTemplate(t2)) setView({ k: 'enroll-recognized' });
+          if (usesSessionCeremony(t2)) setView({ k: 'enroll-recognized' });
           // Spec 397 — a session opened ON the enroll screen (a demo person picked from the fold) continues as that
           // person on the recognized path: the app is authorized by them, prompt-free for a seeded demo person.
           else if (t2 === 'ask-as-me') setView({ k: 'enroll-recognized' });
@@ -494,7 +494,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
     return <NameStart enrollApi={api} reason={reason} onStart={async (name) => {
       // OWNER-ops never take the named grant path (no owner-op branch in OnboardingJourney). Sign in to
       // the named home, then resume the recognized ceremony on that session (Step 3 — SignInView onSession).
-      if (isCeremonyTemplate(api.enroll?.template)) {
+      if (usesSessionCeremony(api.enroll?.template)) {
         setView({ k: 'signin', name }); return;
       }
       // Resolve the name BEFORE deciding to hop: only a PASSKEY ceremony needs the person's own RP ID

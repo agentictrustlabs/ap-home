@@ -18,7 +18,12 @@ const WS = '0x' + '1'.repeat(40); const ATTACKER = '0x' + '2'.repeat(40); const 
 let m: Map<string, string>; let env: never;
 beforeEach(() => {
   m = new Map();
-  env = { AUTH_CODES: { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v), delete: async (k: string) => void m.delete(k) } } as never;
+  env = { AUTH_CODES: { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v), delete: async (k: string) => void m.delete(k),
+    compareAndSet: async (k: string, expected: string, value: string | null) => {
+      if (m.get(k) !== expected) return false;
+      if (value === null) m.delete(k); else m.set(k, value);
+      return true;
+    } } } as never;
 });
 const post = (who: string, body: unknown) => onRequestPost({ request: new Request('https://h/connect/workspace-invite', { method: 'POST', headers: { authorization: `Bearer tok:${who}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }), env } as never);
 
@@ -32,5 +37,60 @@ describe('an invitation into a workspace is the workspace\'s own (audit CR-4)', 
   it('the workspace\'s own signed grant to the member is stashed', async () => {
     const r = await post(OWNER, { workspace: WS, member: MEMBER, delegation: { delegator: WS, delegate: MEMBER, caveats: [], salt: '1', signature: '0xworkspace' } });
     expect(r.status).toBe(200);
+  });
+});
+
+
+describe('joining from an invitation', () => {
+  const offer = () => post(OWNER, { workspace: WS, member: MEMBER, delegation: { delegator: WS, delegate: MEMBER, signature: '0xworkspace' } });
+  const claim = (attempt?: string, who = MEMBER) => post(who, { workspace: WS, claim: true, member: MEMBER, attempt });
+  const finish = (receipt: string) => post(MEMBER, { workspace: WS, complete: receipt });
+
+  it('resumes the same interrupted join, and spends the offer only once', async () => {
+    await offer();
+    const attempt = crypto.randomUUID();
+    expect((await claim(attempt, ATTACKER)).status).toBe(403);
+    const first = await (await claim(attempt)).json();
+    expect(first.invite.member).toBe(MEMBER);
+    expect((await (await claim(attempt)).json()).receipt).toBe(first.receipt);
+    expect((await claim(crypto.randomUUID())).status).toBe(409);
+    expect((await claim()).status).toBe(409);
+    await post(ATTACKER, { workspace: WS, complete: first.receipt });
+    expect((await claim(attempt)).status).toBe(200);
+    expect((await finish(first.receipt)).status).toBe(200);
+    expect((await finish(first.receipt)).status).toBe(200);
+    expect((await claim(attempt)).status).toBe(404);
+  });
+
+  it('preserves a replacement offer across a late acknowledgement and bounds the retry window', async () => {
+    await offer();
+    const attempt = crypto.randomUUID();
+    const { receipt } = await (await claim(attempt)).json();
+    await offer();
+    await finish(receipt);
+    const next = await (await claim(attempt)).json();
+    expect(next.receipt).not.toBe(receipt);
+    await finish(receipt);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
+    try { expect((await claim(attempt)).status).toBe(404); } finally { clock.mockRestore(); }
+  });
+
+  it('keeps the invitation pending when Home cannot persist the member marker', async () => {
+    await offer();
+    const { AUTH_CODES } = env as { AUTH_CODES: { put: (k: string, v: string) => Promise<void> } };
+    const unavailable = vi.spyOn(AUTH_CODES, 'put').mockResolvedValue(undefined);
+    const attempt = crypto.randomUUID();
+    expect((await claim(attempt)).status).toBe(503);
+    unavailable.mockRestore();
+    expect((await claim(attempt)).status).toBe(200);
+  });
+
+  it('gives only one of two competing attempts the signed grant and still supports earlier invitation links', async () => {
+    await offer();
+    const results = await Promise.all([claim(crypto.randomUUID()), claim(crypto.randomUUID())]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    await offer();
+    expect((await claim()).status).toBe(200);
+    expect((await claim()).status).toBe(404);
   });
 });

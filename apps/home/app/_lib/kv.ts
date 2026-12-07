@@ -39,6 +39,15 @@ export const kv: KVNamespace = {
     const v = await redis.getdel<string>(key);
     return v ?? null;
   },
+  async compareAndSet(key, expected, replacement) {
+    const changed = await redis.eval(`
+      if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+      if #ARGV == 1 then redis.call('DEL', KEYS[1])
+      else redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') end
+      return 1
+    `, [key], replacement === null ? [expected] : [expected, replacement]);
+    return changed === 1;
+  },
   // Cloudflare KV's `list({prefix})` has no Upstash equivalent as one call, so back it with SCAN + MATCH.
   // SCAN is cursor-paged and a batch may be partial or empty (COUNT is a hint), which is exactly the
   // Cloudflare contract the callers already loop against. Cursor "0" starts; a returned "0" means complete.
