@@ -1,9 +1,15 @@
 // Negative twins for audit 2026-12-02 H-10 (P3b-1) and P4-5 — from the P3b-1 proof of concept, inverted.
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { deliverRuntimeWake, memberWakeSecret, parseRuntimeHost } from '../src/runtime-wake.js';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
 import { withRealAudit } from './helpers/audit-store.js';
+
+import { definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
+
+vi.mock('../src/workspace-playbook-readers.json', () => ({ default: [{
+  issuer: 'https://home.example.test', chain: '84532', clientId: 'pilot-app', workspace: '0x1111111111111111111111111111111111111111',
+}] }));
 
 const ALICE = '0x2222222222222222222222222222222222222222';
 const CHAIN = 84532;
@@ -143,6 +149,43 @@ describe('a relying app\'s id_token is not the person\'s own bearer (audit H-10)
       expect(r.status, op).toBe(401);
       expect(JSON.stringify(await r.json()), op).not.toContain('tax-return-2025.pdf');
     }
+  });
+});
+
+describe('the workspace app reads its pinned assignment through a member', () => {
+  it('binds the read to the app, workspace, admitted person and compiled digest', async () => {
+    const workspace = '0x1111111111111111111111111111111111111111';
+    const stateFor = (id: string) => {
+      const rows = new Map<string, unknown>([['state', { grant: { ...wire('0x4444444444444444444444444444444444444444'), delegator: id } }]]);
+      return { id: { name: id }, storage: { get: async (k: string) => rows.get(k), put: async (k: string, v: unknown) => rows.set(k, v) } } as unknown as DurableObjectState;
+    };
+    const env = withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: HOME_AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1];
+    const def = { archetypeId: 'pilot', archetypeVersion: '1', tools: [] } as unknown as AgentHarnessDefinitionV1;
+    const digest = definitionDigest(def);
+    const assignment = { type: 'ap.archetype-assignment.v1', definition: def, definitionDigest: digest, archetypeId: def.archetypeId, archetypeVersion: def.archetypeVersion };
+    records.set('archetype.assignment', { ...assignment, ownerNote: 'private' });
+
+    const read = async (app: string, subject: string, target: string, member: boolean, pins: string[]) => {
+      const obj = new InteractionsDO(stateFor(target), env, deps);
+      const presence = vi.spyOn(obj as unknown as { communityPresence: () => Promise<{ admitted: boolean }> }, 'communityPresence')
+        .mockResolvedValue({ admitted: member });
+      const session = await mint(signer, caip(subject), app);
+      const result = await obj.fetch(new Request(`https://do.test/interactions/${target}/channels.workspacePlaybook.read`, {
+        method: 'POST', body: JSON.stringify({ session, approvedDigests: pins }),
+      }));
+      return { status: result.status, body: await result.json(), checked: presence.mock.calls.length };
+    };
+
+    expect(await read('pilot-app', ALICE, workspace, true, [digest])).toEqual({ status: 200, body: { ok: true, record: assignment }, checked: 1 });
+    expect(await read('another-app', ALICE, workspace, true, [digest])).toMatchObject({ status: 403, checked: 0 });
+    expect(await read('pilot-app', ALICE, ALICE, true, [digest])).toMatchObject({ status: 403, checked: 0 });
+    expect(await read('pilot-app', workspace, workspace, true, [digest])).toMatchObject({ status: 403, checked: 0 });
+    expect(await read('pilot-app', ALICE, workspace, false, [digest])).toMatchObject({ status: 403, checked: 1 });
+    expect(await read('pilot-app', ALICE, workspace, true, ['0x' + '1'.repeat(64)])).toMatchObject({ status: 409 });
+    records.set('archetype.assignment', { ...assignment, definition: { ...def, tools: ['changed'] } });
+    expect(await read('pilot-app', ALICE, workspace, true, [digest])).toMatchObject({ status: 409 });
+    records.delete('archetype.assignment');
+    expect(await read('pilot-app', ALICE, workspace, true, [digest])).toMatchObject({ status: 200, body: { ok: true, record: null } });
   });
 });
 

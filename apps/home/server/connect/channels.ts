@@ -332,12 +332,14 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     });
     return jsonCors(r.body, request, r.status);
   }
-  // Archetype assignment (spec 354 K3) — a member or custodian READS it, only the custodian writes; the agent's compiled behaviour, written to its
-  // own vault through the same steward gate as the assistant playbook. Grants no authority.
-  if (body?.action === 'archetypeAssignmentGet' || body?.action === 'archetypeAssignmentPut') {
-    const r = await callInteractions(env, communityId, body.action === 'archetypeAssignmentGet' ? 'channels.archetypeAssignment.get' : 'channels.archetypeAssignment.put', {
+  // Spec 354 K3. Owner sessions manage the assignment. A registered app requests its
+  // deployed definition by digest. The DO verifies the client, target and workspace membership.
+  if (body?.action === 'archetypeAssignmentGet' || body?.action === 'archetypeAssignmentPut' || body?.action === 'workspacePlaybookRead') {
+    const op = { archetypeAssignmentGet: 'channels.archetypeAssignment.get', archetypeAssignmentPut: 'channels.archetypeAssignment.put', workspacePlaybookRead: 'channels.workspacePlaybook.read' }[body.action];
+    const r = await callInteractions(env, communityId, op, {
       session: who.token,
       ...(body.action === 'archetypeAssignmentPut' ? { record: (body as { record?: unknown }).record } : {}),
+      ...(body.action === 'workspacePlaybookRead' ? { approvedDigests: (body as { approvedDigests?: unknown }).approvedDigests } : {}),
       ...(stewardship ? { stewardship } : {}),
     });
     return jsonCors(r.body, request, r.status);

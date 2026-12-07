@@ -128,7 +128,7 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
 /** Ops that only READ (or answer a status) — neither required nor telemetry. Includes the in-Worker reads of a stored
  *  wire: handing a wire to the runtime is not an act; spending it is, and that is recorded where it is spent. */
 export const READ_INTERACTIONS_OPS: ReadonlySet<string> = new Set([
-  'applications.get', 'applications.mine', 'archetype.grantStatus', 'autowork.get', 'channels.archetypeAssignment.get',
+  'applications.get', 'applications.mine', 'archetype.grantStatus', 'autowork.get', 'channels.archetypeAssignment.get', 'channels.workspacePlaybook.read',
   'channels.assistantSkill.get', 'channels.list', 'channels.participants', 'channels.read', 'consult.grantStatus',
   'consult.routingStatus', 'content.get', 'content.getMany', 'content.shared', 'directory.list', 'gateway.inbox.get',
   'grants.list', 'inbox.assistantGet', 'inbox.body.get', 'inbox.body.getMany', 'inbox.get', 'internal.archetype.grant',
