@@ -43,6 +43,7 @@ interface GrantBody {
   grant_id?: string;
   delegation?: IncomingDelegation;
   org?: unknown;
+  workspaceInvitation?: { workspace?: string; member?: string };
   /** spec 270 v4 W2 — the DEL-001 leaf the home signed for the relying app's session key. */
   sessionDelegation?: unknown;
   /** spec 272/243 — the x402 `person-treasury → payee` payment delegation the member authorized at
@@ -368,12 +369,27 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     ? body.settlementHash ? 'charged' : body.treasury ? 'refused' : 'no-account'
     : null;
 
+  // Return the public recipient of a completed invitation. The custodian's signed workspace grant
+  // was verified when the Home stored it. Only its inviter gets a receipt through this PKCE exchange.
+  let workspaceInvitation: { workspace: string; member: string } | undefined;
+  if (grant.delegation_template === 'workspace-member-invite' && body.workspaceInvitation) {
+    const workspace = String(body.workspaceInvitation.workspace ?? '').toLowerCase();
+    const member = String(body.workspaceInvitation.member ?? '').toLowerCase();
+    if (/^0x[0-9a-f]{40}$/.test(workspace) && /^0x[0-9a-f]{40}$/.test(member)) {
+      const rawInvite = await env.AUTH_CODES.get(`wsinvite:${workspace}:${member}`);
+      const invite = rawInvite ? JSON.parse(rawInvite) : null;
+      if (invite?.invitedBy === body.delegation.delegator.toLowerCase() && invite.workspace === workspace && invite.member === member)
+        workspaceInvitation = { workspace, member };
+    }
+  }
+
   // Stash the grant under a single-use code, BOUND to the PKCE challenge + client + redirect.
   const code = newAuthCode();
   await env.AUTH_CODES.put(
     `oidc:${code}`,
     JSON.stringify({
       id_token: idToken,
+      workspaceInvitation,
       delegation: body.delegation,
       sessionDelegation: body.sessionDelegation ?? null,
       paymentDelegation: body.paymentDelegation ?? null,

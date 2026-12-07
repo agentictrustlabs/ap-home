@@ -142,6 +142,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!raw) return jsonCors({ error: 'invalid or already-used code' }, request, 400);
     const grant = JSON.parse(raw) as {
       id_token: string;
+      workspaceInvitation?: { workspace: string; member: string };
       delegation: unknown;
       sessionDelegation?: unknown;
       paymentDelegation?: unknown;
@@ -170,6 +171,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return jsonCors(
       {
         id_token: grant.id_token,
+        ...(grant.workspaceInvitation ? { workspaceInvitation: grant.workspaceInvitation } : {}),
         token_type: 'Bearer',
         expires_in: ttl,
         delegation: grant.delegation ?? undefined,
