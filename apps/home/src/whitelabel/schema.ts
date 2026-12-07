@@ -197,6 +197,9 @@ export interface RelyingApp {
   missionRegistryConfig?: {
     registryId: string;
   };
+  /** An invited member can approve a personally governed partner organization for this program.
+   * Its governor and workspace stewards can read the private index of completed ceremonies. */
+  partnerProgram?: { governor: string; workspace: string; purpose: string };
   /** What a member of THIS app is set up with the first time they connect — see {@link NewMemberOnboarding}.
    *
    *  ABSENT MEANS TODAY'S BEHAVIOUR, EXACTLY. Every app that does not carry this field runs the same

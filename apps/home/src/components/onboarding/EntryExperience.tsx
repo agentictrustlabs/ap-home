@@ -1251,9 +1251,12 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
   // with eligible orgs it offers them — never a silent duplicate of one the person stewards.
   // workspace-create is a named deploy of a service-class workspace agent — not an org picker.
   const isWorkspace = api.enroll?.template === 'workspace-create';
+  const orgClient = api.enroll
+    ? (whitelabel.relyingApps.find((a) => a.client_id === api.enroll!.aud) ?? knownRelyingClient(api.enroll.aud))
+    : undefined;
   const preselected = !!api.enroll?.existingOrg;
   const [phase, setPhase] = useState<'choose' | 'consent' | 'busy' | 'connected' | 'error'>(
-    preselected || isWorkspace || (api.enroll?.aud === 'wanderwell-studio' && api.enroll.orgBase) ? 'consent' : 'choose',
+    preselected || isWorkspace || ((api.enroll?.aud === 'wanderwell-studio' || orgClient?.partnerProgram) && api.enroll?.orgBase) ? 'consent' : 'choose',
   );
   const [choice, setChoice] = useState<OrgChoice | null>(null);
   const [err, setErr] = useState('');
@@ -1273,9 +1276,6 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
     ? whitelabel.delegationTemplates['workspace-create']
     : whitelabel.delegationTemplates['org-create'])
     ?? { canDo: [], cannotDo: ['Move funds', 'Add members', 'Act outside this permission'] };
-  const orgClient = api.enroll
-    ? (whitelabel.relyingApps.find((a) => a.client_id === api.enroll!.aud) ?? knownRelyingClient(api.enroll.aud))
-    : undefined;
   const orgAppName = displayAppName(orgClient?.name, api.host);
   const orgAppDomain = displayAppDomain(api.host);
   // The person's chooser pick wins over the URL's suggestion.
@@ -1333,13 +1333,16 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
           onProgress: setGrantProgress,
         });
       } else {
+        if (orgClient?.partnerProgram && api.enroll.member && api.enroll.member.toLowerCase() !== personAgent.toLowerCase())
+          throw new Error('Return to the program and approve with the account that started onboarding.');
         created = await createOrganization({ address: personAgent, name: api.enroll.name }, orgBase, delegate, via, auth, {
           purpose: api.enroll.purpose,
           requestedBy: api.enroll.aud,
           grantOrg: api.enroll.grantOrg,
           existingOrg,
           signAsOrg: choice?.asSteward,
-          displayName: choice?.displayName ?? defaultCommonName(api.enroll?.orgBase),
+          ...(orgClient?.partnerProgram && !existingOrg ? { nameLater: true } : {}),
+          displayName: choice?.displayName ?? (orgClient?.partnerProgram ? orgBase : defaultCommonName(api.enroll?.orgBase)),
           onProgress: setGrantProgress,
         });
       }
@@ -1385,8 +1388,8 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
     );
   }
   // Spec 255 W4.1 — the org-create "connected" receipt: what the single approval accomplished.
-  if (phase === 'connected') return <Shell><BrandShield size={56} /><h1 className="onboarding-h1">{orgBase} is ready</h1><ReceiptCard title={`${orgBase} is ready`} body={existingOrg ? `${orgAppName} can now read what it posts — the organization stays in your control.` : isWorkspace ? `The organization and its workspace are started, their names are claimed, and ${orgAppName} can act as this workspace — revocably.` : `Its home is started, its name is claimed, and ${orgAppName} can now read what it posts.`} /><p className="onboarding-sub">Returning you to {orgAppName}…</p><WorkingBar /></Shell>;
-  if (phase === 'error') return <Shell><h1 className="onboarding-h1">Couldn&apos;t finish</h1><p className="onboarding-hint taken">{err}</p><button className="btn-primary" onClick={() => setPhase(preselected ? 'consent' : 'choose')}>Try again</button></Shell>;
+  if (phase === 'connected') return <Shell><BrandShield size={56} /><h1 className="onboarding-h1">{orgBase} is ready</h1><ReceiptCard title={`${orgBase} is ready`} body={existingOrg ? `${orgAppName} can now read what it posts — the organization stays in your control.` : isWorkspace ? `The organization and its workspace are started, their names are claimed, and ${orgAppName} can act as this workspace — revocably.` : orgClient?.partnerProgram ? `You are the custodian. Your organization is on the private ${orgAppName} partner roster.` : `Its home is started, its name is claimed, and ${orgAppName} can now read what it posts.`} /><p className="onboarding-sub">Returning you to {orgAppName}…</p><WorkingBar /></Shell>;
+  if (phase === 'error') return <Shell><h1 className="onboarding-h1">Couldn&apos;t finish</h1><p className="onboarding-hint taken">{err}</p><button className="btn-primary" onClick={() => setPhase(preselected || (orgClient?.partnerProgram && api.enroll?.orgBase) ? 'consent' : 'choose')}>Try again</button></Shell>;
   return (
     <Shell>
       {/* Spec 255 W3.3 — pre-org-create explainer ABOVE the consent sheet. Consent-level copy (NOT
@@ -1394,6 +1397,7 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
           including Google. */}
       <div className="securing-explainer pre-prompt-explainer">
         <div className="securing-explainer-title">One tap — approve {existingOrg ? `connecting ${orgBase}` : `creating ${orgBase}`}</div>
+        {orgClient?.partnerProgram && !isWorkspace && <p>You will steward this organization. {orgAppName} will list its name and your account on its private partner roster.</p>}
         <p>
           {api.enroll?.purpose === 'wanderwell-studio-recovery' && existingOrg
             ? `Approve presenting the registered name for ${existingOrg} and preparing its business vault.`
@@ -1401,6 +1405,7 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
             ? `This single approval lets ${orgAppName} read what ${orgBase} posts. Nothing beyond that — no new organization is created.`
             : isWorkspace
               ? `This single approval starts an organization under your name and the workspace it governs, claims both names, and lets ${orgAppName} act as that workspace. Nothing beyond that.`
+              : orgClient?.partnerProgram ? 'This approval starts the organization under your personal agent. You can claim a public name later at Home.'
               : `This single approval starts the organization, claims its name, and lets ${orgAppName} read what it posts. Nothing beyond that.`}
         </p>
         <p className="securing-wait">You can disconnect {orgAppName} at any time from your Impact home.</p>
