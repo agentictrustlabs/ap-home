@@ -621,7 +621,7 @@ const libraryDocSize = (data: unknown): number => {
  * `status`, `messaging.send`; the skills registry: `record.get`) are inside it.
  */
 export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
-  'channels.workspacePlaybook.read', 'channels.list', 'channels.read', 'channels.post', 'channels.react', 'channels.participants', 'channels.create',
+  'org.membership.role', 'channels.workspacePlaybook.read', 'channels.list', 'channels.read', 'channels.post', 'channels.react', 'channels.participants', 'channels.create',
   'channels.invite', 'channels.revokeParticipant', 'channels.acceptInvite',
   'directory.list', 'directory.publish', 'directory.remove', 'directory.revoke', 'directory.setLocalName',
   'messaging.send', 'messaging.wireStatus',
@@ -1729,7 +1729,7 @@ export class InteractionsDO {
    * the first has no such argument and the second is called only with the run's verified asker.
    * A workspace holds no members; asked of one, the answer names the organization that does.
    */
-  private async membershipAnswer(grant: IncomingDelegation, principal: string, member: string): Promise<Record<string, unknown>> {
+  private async membershipAnswer(grant: IncomingDelegation, principal: string, member: string) {
     const me = member.toLowerCase();
     const rec = await this.readDoc<Record<string, unknown> | null>(grant, `org.membership:member:${me}`, null);
     if (!rec || String(rec.memberAgent ?? '').toLowerCase() !== me) {
@@ -5099,6 +5099,13 @@ export class InteractionsDO {
       return json({ error: 'this is the owner’s own operation — an app authenticated as them may not perform it', code: 'owner_only' }, 403);
     }
 
+    // Only the registered app may ask its governor for its signed-in member's navigation role.
+    if (op === 'org.membership.role' && (!skillsClientId || !workspaceReaders.some((r) =>
+      r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
+      && r.clientId === skillsClientId && r.governor === principal))) {
+      return json({ error: 'this app is not registered to read its member role here' }, 403);
+    }
+
     // A site-login token may request only the registered workspace's already-known definition.
     // Owner operations (including assignment get/put) stay on the Home-session rail.
     if (op === 'channels.workspacePlaybook.read' && (!skillsClientId || principal === sessionSa.toLowerCase()
@@ -5250,6 +5257,11 @@ export class InteractionsDO {
           fields = { ...roleFieldsFromOffer(parsed.offer, sessionSa, now), roleSetAt: now };
         }
         return this.setMemberRole(grant, principal, member, fields, sessionSa, audit);
+      }
+      if (op === 'org.membership.role') {
+        const answer = await this.membershipAnswer(grant, principal, sessionSa.toLowerCase());
+        const role = answer.membership?.roleAssignment.assignedRole;
+        return json({ role: !answer.ended && typeof role === 'string' ? role : null });
       }
       if (op === 'org.membership.mine') {
         // WHAT THIS ORGANIZATION RECORDS OF ME (spec 427 §5.3). A person cannot read an organization's vault and

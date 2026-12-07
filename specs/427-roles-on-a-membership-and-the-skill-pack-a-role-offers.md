@@ -223,6 +223,11 @@ member-self read on its own object — `org.membership.mine`, gated like `org.en
 must be the member; it returns that member's record and nothing else). A person cannot read an organization's vault,
 and does not need to. A pack whose membership ended is dropped; nothing is ever added without the person's press.
 
+A registered workspace app can choose a landing page by asking its governing organization for
+`org.membership.role`. The registration pins the app, estate and organization. The verified sign-in
+identifies the member. The response contains only the current assigned role or null. Opening private
+records or performing a role-specific action still requires the workspace's own authorization.
+
 ### 5.4 The card catches up; equip does not write it
 
 Equip writes the playbook. It does NOT write `atl:capabilities`: that is an on-chain profile write needing the
