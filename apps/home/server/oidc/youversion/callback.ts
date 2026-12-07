@@ -7,6 +7,7 @@
 // deliver it via the §4a single-use code. YouVersion is a PUBLIC PKCE client (no client_secret) and is
 // KMS-custodied exactly like Google — the demo-a2a bridge derives the custodian from (iss, sub), so the
 // only differences from the Google handler are the provider module, the env vars, and `via=youversion`.
+import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
 import { completeLogin, oidcFacetId, type OidcLoginAttemptStore, type OidcLoginAttemptV1 } from '@agenticprimitives/connect-auth/youversion';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
 import { verifySession } from '../../_lib/home-session';
@@ -235,13 +236,13 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       // it). No-op for the Personal-Home aud; admits `socialCustody` clients (spec 294). See google/callback.
       aud: custodyGrade ? custodyAud : stash.aud,
       iss,
-      ttlSeconds: 3600,
+      ttlSeconds: HOME_SIGN_IN_TTL,
       ...(custodyGrade ? { rotation } : {}),
     },
     signer,
   );
 
-  const proved = (res: Response): Promise<Response> => withRecognition(res, { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: 3600 });
+  const proved = (res: Response): Promise<Response> => withRecognition(res, { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
 
   // §4a / CN-9: stash under a single-use code; deliver the CODE, not the token. `via=youversion` tells
   // the client which credential opened the session (KMS-custodied, like Google).

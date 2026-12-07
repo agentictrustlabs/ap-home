@@ -8,6 +8,7 @@
 // exists (possibly created via another demo) → RECONNECT (issue a custody-grade
 // session + record the facet). If not → bootstrap. This is one mechanism (derive +
 // on-chain confirm), and it fixes the AA25 "re-deploy an existing SA" failure.
+import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { verify as verifySiwe, parseMessage } from '@agenticprimitives/connect-auth/siwe';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
@@ -74,12 +75,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   const eoa = v.address;
   // A demo persona's key is a wallet too; its session says it was a demo key (spec 448 rule 3).
-  const principal: CredentialPrincipal = withDemoMark(env, {
+  const principal = withDemoMark(env, {
     kind: 'siwe-eoa',
     id: eoa,
     assurance: 'onchain-confirmed',
     role: 'custody-grade',
-  });
+  } satisfies CredentialPrincipal);
 
   // Derive the deterministic SA for this EOA (mode 0, salt 0, custodian = eoa) and
   // confirm on-chain. Already deployed + custodian → reconnect; else → bootstrap.
@@ -108,7 +109,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       '0x0376aac07ad725e01357b1725b5cec61ae10473c', // Jill — demo-jp JP broker operator
       '0xe05fcc23807536bee418f142d19fa0d21bb0cff7', // Pete — demo-jp Global Church operator
     ]);
-    const ttlSeconds = DEMO_LONG_LIVED_EOAS.has(eoa.toLowerCase()) ? 60 * 60 * 24 * 365 * 10 : 3600;
+    const regularTtl = principal.madeBy ? 3600 : HOME_SIGN_IN_TTL;
+    const ttlSeconds = DEMO_LONG_LIVED_EOAS.has(eoa.toLowerCase()) ? 60 * 60 * 24 * 365 * 10 : regularTtl;
     const token = await mintAgentSession(
       { sub, principal, assurance: 'onchain-confirmed', aud: body.aud, iss, ttlSeconds },
       signer,

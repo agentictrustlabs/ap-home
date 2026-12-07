@@ -8,6 +8,7 @@
 //
 // NOTE: the OIDC subject is keyed on (iss, sub) — never email (CN-3). The agent
 // is RESOLVED via the directory; it is not derived from the email.
+import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
 import { completeLogin, oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
 import { verifySession } from '../../_lib/home-session';
@@ -67,18 +68,20 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
-  if (!code || !state) return json({ error: 'code + state required' }, 400);
+  const providerError = url.searchParams.get('error');
+  if (!state || (!code && !providerError)) return json({ error: 'code + state required' }, 400);
 
   // Retrieve + consume the stashed PKCE/state context (single-use).
   const stashKey = `oidc:${state}`;
   const stashRaw = await env.AUTH_CODES.get(stashKey);
-  await env.AUTH_CODES.delete(stashKey);
   if (!stashRaw) return json({ error: 'unknown or expired state' }, 400);
   const stash = JSON.parse(stashRaw) as {
     codeVerifier: string;
     nonce: string;
     aud: string;
     rpRedirect?: string;
+    reviewMember?: string;
+    reviewSearch?: string;
     linkToken?: string;
     /** Spec 400 W4 / 402 W2 — a CONNECTOR authorization for the signed-in person, not a sign-in. */
     purpose?: 'calendar' | 'connector';
@@ -94,6 +97,18 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // is bound to the person whose Home session started it.)
   if (!stash.purpose && !(await startedInThisBrowser(request, state))) return json({ error: 'sign_in_started_elsewhere', message: 'This sign-in was started in another browser. Please start again here.' }, 403);
 
+  // Spend the attempt only after the browser binding checked out. Production KV takes it atomically.
+  if (env.AUTH_CODES.take) {
+    if (await env.AUTH_CODES.take(stashKey) !== stashRaw) return json({ error: 'unknown or expired state' }, 400);
+  } else {
+    await env.AUTH_CODES.delete(stashKey);
+  }
+
+  const returnToReview = stash.reviewSearch?.startsWith('?') && stash.reviewMember
+    ? new URL('/' + stash.reviewSearch, resolveOrigin(request, env)).href : null;
+  const needsAccount = (location: string) => new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store' } });
+  if (!code || providerError) return returnToReview ? needsAccount(returnToReview) : json({ error: 'Google sign-in was not completed.' }, 400);
+
   // Token exchange (client_secret server-side) + id_token verification.
   const result = await completeLogin({
     code,
@@ -105,6 +120,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     clientId: env.GOOGLE_CLIENT_ID,
     clientSecret: env.GOOGLE_CLIENT_SECRET,
   });
+  if (!result.ok && returnToReview) return needsAccount(returnToReview);
   if (!result.ok) return json({ error: `OIDC verification failed: ${result.reason}` }, 401);
 
   // Spec 400 W4 — a connector: the person is the one whose Home session started it (never derived from (iss,sub));
@@ -161,6 +177,10 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // so it does NOT go through the directory's on-chain confirmCandidates.
   const oidcIss = result.principal.iss;
   const oidcSub = result.principal.sub;
+  if (returnToReview) {
+    const known = await readOidcFacet(env.AUTH_CODES, oidcIss, oidcSub);
+    if (known?.split(':').pop()?.toLowerCase() !== stash.reviewMember) return needsAccount(returnToReview);
+  }
   const custodyAud = env.DEMO_SSO_AUD ?? 'demo-sso';
   // Google × KMS custody is offered for the Personal-Home aud AND for clients explicitly flagged
   // `socialCustody` in the registry (spec 294 — self-contained demos like demo-web that bootstrap their own
@@ -190,6 +210,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     const rootChanged = /custody_root_changed/i.test(derived.reason);
     if (!rootChanged) derived = await resolveKmsAgent(env, oidcIss, oidcSub, rotation); // one retry
     if (!derived.ok) {
+      if (returnToReview) return needsAccount(returnToReview);
       const known = await readOidcFacet(env.AUTH_CODES, oidcIss, oidcSub);
       if (known) {
         console.error('[google/callback] refusing to demote a custody-grade subject', { reason: derived.reason, known });
@@ -203,6 +224,10 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       }
     }
   }
+
+  // A silent check can only restore the already-linked, currently derived custodian.
+  // Leave all credential links, sessions and org records alone on an account mismatch.
+  if (returnToReview && (!derived.ok || derived.agentId.split(':').pop()?.toLowerCase() !== stash.reviewMember)) return needsAccount(returnToReview);
 
   let agent: CanonicalAgentId | null = null;
   let custodyGrade = false;
@@ -254,14 +279,14 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       // sessions stay bound to the requesting relying-app aud.
       aud: custodyGrade ? custodyAud : stash.aud,
       iss,
-      ttlSeconds: 3600,
+      ttlSeconds: HOME_SIGN_IN_TTL,
       // Carry the rotation so demo-a2a's gate derives the matching per-subject key (spec 235 §5b).
       ...(custodyGrade ? { rotation } : {}),
     },
     signer,
   );
 
-  const proved = (res: Response): Promise<Response> => withRecognition(res, { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: 3600 });
+  const proved = (res: Response): Promise<Response> => withRecognition(res, { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
 
   // §4a / CN-9: stash under a single-use code; deliver the CODE, not the token. The code-exchange aud is
   // the REQUESTING client (stash.aud) — distinct from the session's internal (home) aud for custody clients.

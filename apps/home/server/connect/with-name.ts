@@ -5,6 +5,7 @@
 // client-supplied. The credential must control that agent on-chain (siwe →
 // isCustodian; passkey → isValidSignature). The agent NAME is the stable identity;
 // any custodian credential proves it. On success → custody-grade session for the agent.
+import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { verify as verifySiwe, parseMessage } from '@agenticprimitives/connect-auth/siwe';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
@@ -141,16 +142,17 @@ const onRequestPostImpl = async ({ request, env }: FnContext): Promise<Response>
       : { kind: 'siwe-eoa', id: signed.address, assurance: 'onchain-confirmed', role: 'custody-grade' };
   }
   // A demo persona's key authenticates like any wallet; the session says it was a demo key (spec 448 rule 3).
-  principal = withDemoMark(env, principal);
+  const marked = withDemoMark(env, principal);
+  const ttlSeconds = marked.madeBy ? 3600 : HOME_SIGN_IN_TTL;
 
   const sub = toCanonicalAgentId(CHAIN_ID, agent);
   const { signer } = await getServer(env);
   const token = await mintAgentSession(
-    { sub, principal, assurance: 'onchain-confirmed', aud: body.aud, iss, ttlSeconds: 3600 },
+    { sub, principal: marked, assurance: 'onchain-confirmed', aud: body.aud, iss, ttlSeconds },
     signer,
   );
-  await recordCredentialFacet(env.AUTH_CODES, principal, sub);
-  return withRecognition(json({ status: 'issued', token, name }), { request, env }, { sub, principal, assurance: 'onchain-confirmed', ttlSeconds: 3600 });
+  await recordCredentialFacet(env.AUTH_CODES, marked, sub);
+  return withRecognition(json({ status: 'issued', token, name }), { request, env }, { sub, principal: marked, assurance: 'onchain-confirmed', ttlSeconds });
 };
 
 export const onRequestPost = async (ctx: FnContext): Promise<Response> => {

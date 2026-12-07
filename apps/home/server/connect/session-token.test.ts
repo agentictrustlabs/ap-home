@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { generateBrokerKeypair, importJwks, mintAgentSession, mintIdToken, verifyAgentSession, verifyIdToken } from '@agenticprimitives/connect';
+import { CONNECT_DOMAIN } from '../../src/lib/domain';
 import { resolveOrigin } from '../_lib/origin';
 import { onRequestPost } from './session-token';
 import { verifyRelyingIdToken } from '../../../agent-runtime/src/custody-oidc';
@@ -86,7 +87,7 @@ describe('/connect/session-token — spec 426 §5 production seam', () => {
     const body = (await res.json()) as { id_token: string; sub: string; aud: string; expires_in: number };
     expect(body.aud).toBe('gc-engage');
     expect(body.sub.toLowerCase()).toBe(`eip155:84532:${SA}`);
-    expect(body.expires_in).toBe(3600);
+    expect(body.expires_in).toBe(CONNECT_DOMAIN === 'faithnet.me' ? 604800 : 3600);
     const { getServer } = await import('../_lib/server-broker');
     const { jwks } = await getServer(env);
     // An id_token is not an AgentSession (ING-4: typed apart) — it verifies as an id_token, with no nonce flow here (D5).

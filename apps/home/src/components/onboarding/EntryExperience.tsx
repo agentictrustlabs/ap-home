@@ -19,6 +19,7 @@ import { appRequestOf, rememberAppRequest } from '../../lib/app-request';
 import { EmailAuthCard } from '../portal/EmailAuthCard';
 import { PhoneAuthCard } from '../portal/PhoneAuthCard';
 import { readSsoCookie } from '../../lib/sso-cookie';
+import { resumePartnerReview, reviewProviderHint } from './resume-partner-review';
 import { askRemembered } from './remembered';
 import { CENTRAL_AUTH_DOMAIN, nameLabel, personalAuthOrigin, toAgentName, parseAgentSubdomain } from '../../lib/domain';
 
@@ -159,6 +160,8 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   const api = useEnrollReq();
   const { openSession, session, phase } = useSession();
   const triedReviewSession = useRef<typeof session>(null);
+  const [reviewHint] = useState(() => typeof window !== 'undefined' ? reviewProviderHint() : undefined);
+  const reviewProbe = useRef<Promise<boolean> | null>(null);
 
   const [view, setView] = useState<View>(() => {
     if (mode === 'enroll') return { k: 'checking' };
@@ -228,7 +231,11 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
         triedReviewSession.current = session;
         setView({ k: 'enroll-recognized' });
       } else if (view.k === 'checking') {
-        setView({ k: 'enroll-entry' });
+        let current = true;
+        if (!googleEnabled || session) { setView({ k: 'enroll-entry' }); return; }
+        reviewProbe.current ??= resumePartnerReview(reviewHint);
+        void reviewProbe.current.then(leaving => { if (current && !leaving) setView({ k: 'enroll-entry' }); });
+        return () => { current = false; };
       }
       return;
     }
@@ -264,7 +271,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       }
       setView({ k: 'enroll-recognized' });
     })();
-  }, [mode, api.enroll, api.allowed, api.resolvingClient, partnerReview, phase, requiresNamedAgent, session, view.k, clientCfg]);
+  }, [mode, api.enroll, api.allowed, api.resolvingClient, partnerReview, reviewHint, phase, requiresNamedAgent, session, view.k, clientCfg]);
 
   // Enroll mode: resolve the requested name → new vs existing vs org-create.
   useEffect(() => {
@@ -861,7 +868,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   return (
     <Shell compact={enroll || !!appRequest}>
       <BrandShield size={enroll || appRequest ? 40 : 56} />
-      <h1 className="onboarding-h1">{appRequest ? 'Confirm it’s you' : hintedEmail ? 'Confirm your email' : enroll && appName ? `Continue to ${appName}` : whitelabel.copy.arrivalTitle}</h1>
+      <h1 className="onboarding-h1">{appRequest ? 'Confirm it’s you' : reviewName ? `Review ${reviewName}` : hintedEmail ? 'Confirm your email' : enroll && appName ? `Continue to ${appName}` : whitelabel.copy.arrivalTitle}</h1>
       <p className="onboarding-sub">
         {appRequest
           ? appRequest.act === 'membership'
@@ -876,7 +883,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
             ? 'Sign in the way you usually do to approve your new household. You will see what it does before anything is created.'
             : `Sign in the way you usually do to ${appRequest.act} ${appRequest.name ?? 'your friend'}${appRequest.act === 'add' ? ' as a friend' : ''}. Then this window closes by itself.`
           : reviewName
-          ? `Sign in with the account you used at ${appName} to review ${reviewName}.`
+          ? `To approve this organization, confirm the account you used at ${appName}.`
           : enroll
           ? 'Sign in, then you’ll return.'
           : `Sign in or get started. Your ${whitelabel.brand.name} name is how others find your agent — not something you need to remember to get back in.`}

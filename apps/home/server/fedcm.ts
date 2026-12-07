@@ -10,6 +10,7 @@
 // spec-259 popup/redirect fallback. The assertion this IdP will mint is a THIN identity bootstrap (the
 // same AgentSession id_token the relying app already verifies); the substrate issues the
 // capability/delegation AFTER (ADR-0031).
+import { browserAppTtl } from './_lib/session-ttl';
 import {
   buildWebIdentity,
   buildProviderConfig,
@@ -45,7 +46,6 @@ import { mintIdTokenWithProvenance, principalIsDemo } from './_lib/demo-provenan
 
 /** The home's own audience (same-origin demo; mirrors server/me/handler.ts `AUD`). */
 const HOME_AUD = 'demo-sso';
-const ID_TOKEN_TTL = 3600;
 
 /** FedCM endpoint paths (relative to the IdP origin). Kept in one place so config + well-known agree. */
 const PATHS = {
@@ -299,7 +299,7 @@ export const onAssertion = async ({ request, env }: FnContext): Promise<Response
       iss,
       sub: hs.sub as Parameters<typeof mintIdToken>[0]['sub'],
       aud: parsed.clientId,
-      ttlSeconds: ID_TOKEN_TTL,
+      ttlSeconds: browserAppTtl(env, client.client_id, demo),
       nonce: parsed.nonce,
       agentName: nameClaimForIdToken(hs.name ?? undefined, profileName),
       ...(profileName ? { name: profileName } : {}),
@@ -449,12 +449,13 @@ export const onFedcmGrant = async ({ request, env }: FnContext): Promise<Respons
     audit('reject', { reason: 'id_token_missing_nonce', sub: hs.sub });
     return json({ error: 'id_token_missing_nonce' }, 401, cors);
   }
+  const tokenRemaining = Math.max(1, v.session.exp - Math.floor(Date.now() / 1000));
   const nonceKey = `fedcm-grant-nonce:${nonce}`;
   if (await env.AUTH_CODES.get(nonceKey)) {
     audit('reject', { reason: 'nonce_replayed', sub: hs.sub });
     return json({ error: 'nonce_replayed' }, 409, cors);
   }
-  await env.AUTH_CODES.put(nonceKey, '1', { expirationTtl: ID_TOKEN_TTL });
+  await env.AUTH_CODES.put(nonceKey, '1', { expirationTtl: tokenRemaining });
 
   // DEMO PERSONA fast path: this Home HOLDS the seeded custodian key (DEMO_PERSONA_KEYS), so a demo
   // person is server-custodied BY CONSTRUCTION — the same zero-prompt shape demo-signin gives them.
@@ -492,7 +493,7 @@ export const onFedcmGrant = async ({ request, env }: FnContext): Promise<Respons
     const stored = row as AppGrantRow;
     const wireFailed = await checkWires(
       [{ wire: stored.delegation, delegate: client.delegate, caveats: siteCaveats(1) }],
-      addr.toLowerCase(), ID_TOKEN_TTL, Date.now(), (d) => verifyDelegation(env, d),
+      addr.toLowerCase(), tokenRemaining, Date.now(), (d) => verifyDelegation(env, d),
     );
     if (wireFailed) return toPopup('consent_required', wireFailed);
     audit('granted_stored', { sub: hs.sub, delegate: client.delegate });

@@ -1,6 +1,8 @@
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-import { onRequestGet } from '../../../../server/oidc/google/start';
+import { onRequestGet, onRequestPost } from '../../../../server/oidc/google/start';
 import { makeEnv } from '../../../_lib/env';
 
 export const GET = (request: Request) => onRequestGet({ request, env: makeEnv() });
+
+export const POST = (request: Request) => onRequestPost({ request, env: makeEnv() });

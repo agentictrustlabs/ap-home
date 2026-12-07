@@ -53,6 +53,7 @@ interface SessionCtx {
 // person's OLD-factory SA after a full-reset redeploy; dropping it forces a re-onboard onto the
 // correct new-factory identity. `undefined` current epoch does NOT gate (only invalidate when knowable).
 import { DEPLOYMENT_EPOCH } from '../lib/chain';
+import { partnerReviewRequest } from '../lib/partner-review';
 import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
 import { activateInteractionsIfNeeded, flushPendingPlaneGrants, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
@@ -366,7 +367,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         // cookie (signed in once on another *.impact-agent.me origin).
         const local = readLocalHomeSession();
         const cookie = readSsoCookie();
-        const saved = await restoreSavedSession(local, cookie, DEPLOYMENT_EPOCH, fetchProfile);
+        const review = partnerReviewRequest(url.search);
+        const saved = await restoreSavedSession(local, cookie, DEPLOYMENT_EPOCH, fetchProfile,
+          review ? profile => profile.agent.split(':').pop()?.toLowerCase() === review.member : undefined);
         if (!saved) {
           if (local && readLocalHomeSession()?.token === local.token) {
             try { localStorage.removeItem(SESSION_KEY); } catch { /* storage blocked */ }
