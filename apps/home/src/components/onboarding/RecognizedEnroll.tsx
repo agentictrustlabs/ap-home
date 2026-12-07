@@ -891,6 +891,8 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         // spec 345 — a self-vault grant rides this SAME plain sign-in when the client declares one.
         const selfVaultScope = whitelabel.relyingApps.find((a) => a.client_id === enroll.aud)?.self_vault_grant;
         lapCeremony('template leg done');
+        const invitation = enroll.template === 'workspace-member-invite' && enroll.grantOrg && enroll.member
+          ? { workspace: enroll.grantOrg, member: enroll.member } : undefined;
         const reuse = { reuseWithSelfVault: reusesStandingGrantWithSelfVault(enroll.aud) };
         // Say what is happening. This branch used to run from Allow to done — a sponsored userOp, two
         // on-chain verifications with retry ladders, a vault bind — under one frozen 'Starting…', which
@@ -923,7 +925,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         }
         setGrantProgress({ step: 2, total: 3, label: 'Confirming it on the chain…' });
         try {
-          code = await submitEnrollGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant, undefined, askWire);
+          code = await submitEnrollGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant, undefined, askWire, invitation);
           lapCeremony('code minted');
         } catch (e) {
           // The REUSED standing grant was refused (revoked / no longer verifiable). Clear it and mint
@@ -933,7 +935,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
           clearStandingGrant(home.address, delegate);
           granted = await givePermission(home, delegate, viaLower, auth, enroll.sessionKey, payment, selfVaultScope, reuse);
           if (!granted.ok) return fail(granted.error);
-          code = await submitEnrollGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant, undefined, askWire);
+          code = await submitEnrollGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant, undefined, askWire, invitation);
         }
       }
       if (narratedSignIn) setGrantProgress({ step: 3, total: 3, label: 'Enabling your storage…' });

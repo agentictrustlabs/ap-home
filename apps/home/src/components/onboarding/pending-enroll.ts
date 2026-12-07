@@ -140,6 +140,10 @@ export function enrollReqToQuery(e: EnrollReq): string {
   if (e.purpose) p.set('org_purpose', e.purpose);
   if (e.existingOrg) p.set('existing_org', e.existingOrg);
   if (e.grantOrg) p.set('grant_org', e.grantOrg);
+  if (e.member) p.set('member', e.member);
+  if (e.memberEmail) p.set('member_email', e.memberEmail);
+  if (e.appLink) p.set('app_link', e.appLink);
+  if (e.loginHint) p.set('login_hint', e.loginHint);
   if (e.roleOfferRaw) p.set('role_offer', e.roleOfferRaw);
   if (e.collectToken) p.set('collect_token', e.collectToken);
   if (e.contentSignerTarget) p.set('content_signer_target', e.contentSignerTarget);

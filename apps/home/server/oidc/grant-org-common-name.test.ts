@@ -78,3 +78,22 @@ describe('/oidc/grant — the organization common name', () => {
     expect(JSON.parse(store.get(`related:${PERSON}:${ORG}`)!)).toMatchObject({ kind: 'org', purpose: 'club-governor' });
   });
 });
+
+describe('/oidc/grant workspace invitation receipt', () => {
+  it.each([
+    ['workspace-member-invite', PERSON, true],
+    ['workspace-member-invite', DELEGATE, false],
+    ['site-login', PERSON, false],
+  ] as const)('checks ceremony %s and the stored inviter %s', async (template, invitedBy, matches) => {
+    store = new Map();
+    const recipient = { workspace: ORG, member: DELEGATE };
+    store.set('oidc-grant:g1', JSON.stringify({ client_id: 'saltexchange', delegate: DELEGATE, code_challenge: 'c', redirect_uri: 'https://app.test/', delegation_template: template }));
+    store.set(`wsinvite:${ORG}:${DELEGATE}`, JSON.stringify({ ...recipient, invitedBy }));
+    const res = await onRequestPost(ctx(new Request(ISS + '/oidc/grant', {
+      method: 'POST', headers: { origin: ISS, 'content-type': 'application/json' },
+      body: JSON.stringify({ grant_id: 'g1', delegation: { delegator: PERSON, delegate: DELEGATE }, workspaceInvitation: recipient }),
+    })));
+    expect(res.status).toBe(200);
+    expect(JSON.parse(store.get('oidc:code-1')!).workspaceInvitation).toEqual(matches ? recipient : undefined);
+  });
+});
