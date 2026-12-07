@@ -27,6 +27,7 @@ import { listManagedAgentsFor } from '../../connect-client';
 import { fetchRoster } from '../../lib/recipient-directory';
 import { participantType } from '../../home/roster-contract';
 import { nameLabel } from '../../lib/domain';
+import { useRegisteredName } from '../../lib/reverse-name';
 import { agentClassOf, kindWordOf } from '../../lib/agent-class';
 import { workspaceGovernorOf } from '../../lib/recipient-directory';
 
@@ -143,6 +144,13 @@ export function GraphCard({ live, focusAgent, fill }: { live: LivePerson; focusA
 
 type NodeData = { refId: string; kind: GNodeKind; name: string; sub: string; focus?: boolean; dim?: boolean };
 
+function useNamedGraphNode(node: NodeData): NodeData {
+  const address = /^0x[0-9a-f]{40}$/i.test(node.refId) ? node.refId as `0x${string}` : null;
+  const { name } = useRegisteredName(address);
+  if (!name) return node;
+  return { ...node, name: node.name.endsWith(' (you)') ? `${name} (you)` : name };
+}
+
 // ── Tiny local UI atoms (impact's Glyph/Pill live in its own ui kit — not ported) ──
 const GLYPH_BG: Record<GNodeKind, string> = {
   custodian: 'var(--color-surface-sunken)',
@@ -165,7 +173,8 @@ function Pill({ children }: { children: React.ReactNode }) {
   return <span className="tg-pill">{children}</span>;
 }
 
-function TrustNode({ data, selected }: NodeProps<Node<NodeData>>) {
+function TrustNode({ data: node, selected }: NodeProps<Node<NodeData>>) {
+  const data = useNamedGraphNode(node);
   return (
     <div className={`tg-node kind-${data.kind} ${selected || data.focus ? 'sel' : ''} ${data.dim ? 'dim' : ''}`}>
       <Handle type="target" position={Position.Left} />
@@ -174,8 +183,8 @@ function TrustNode({ data, selected }: NodeProps<Node<NodeData>>) {
         <Glyph kind={data.kind} name={data.name} />
         <div style={{ minWidth: 0, flex: 1 }}>
           <div
-            style={{ fontWeight: 700, fontSize: '.82rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-            {...(typeof data.name === 'string' && data.name.endsWith(' *') ? { title: 'A private name you hold — this agent has no public name' } : {})}
+            style={{ fontWeight: 700, fontSize: '.82rem', overflowWrap: 'anywhere', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden' }}
+            title={data.name.endsWith(' *') ? 'A private name you hold' : data.name}
           >
             {data.name}
           </div>
@@ -489,19 +498,21 @@ export default function TrustGraph({ live, focusAgent }: { live: LivePerson; foc
         <div className="tg-pill" style={{ position: 'absolute', top: 10, left: 10, zIndex: 5 }} data-testid="trust-graph-status">{reading ? 'Reading its records…' : note}</div>
       )}
       {selected && (() => {
-        const meta = laid.nodes.find((n) => n.id === selected)?.data ?? null;
+        const meta = laid.nodes.find((n) => n.id === selected)?.data;
+        if (!meta) return null;
         const id = selected.toLowerCase();
-        const expandable = !!meta && selected !== center && (meta.kind === 'org' || meta.kind === 'service' || meta.kind === 'person');
+        const expandable = selected !== center && (meta.kind === 'org' || meta.kind === 'service' || meta.kind === 'person');
         return (
           <Inspector
             meta={meta}
             agentName={live.agentName}
-            centerHref={meta ? centerHref(meta) : null}
+            personSA={live.personSA}
+            centerHref={centerHref(meta)}
             expandable={expandable}
             isExpanded={!!expanded[id]}
             expanding={expanding === id}
             expandedCount={expanded[id]?.length}
-            onToggleExpand={() => meta && toggleExpand(selected, meta.kind)}
+            onToggleExpand={() => toggleExpand(selected, meta.kind)}
             onClose={() => setSelected(null)}
           />
         );
@@ -612,8 +623,8 @@ function FilterPanel({
 }
 
 // ── Inspector — LIVE nodes only (custodian / your person SA / an org you hold) ─
-function Inspector({ meta, agentName, centerHref, onClose, expandable, isExpanded, expanding, expandedCount, onToggleExpand }: { meta: NodeData | null; agentName: string; centerHref?: string | null; onClose: () => void; expandable?: boolean; isExpanded?: boolean; expanding?: boolean; expandedCount?: number; onToggleExpand?: () => void }) {
-  if (!meta) return null;
+function Inspector({ meta: node, agentName, personSA, centerHref, onClose, expandable, isExpanded, expanding, expandedCount, onToggleExpand }: { meta: NodeData; agentName: string; personSA: string; centerHref?: string | null; onClose: () => void; expandable?: boolean; isExpanded?: boolean; expanding?: boolean; expandedCount?: number; onToggleExpand?: () => void }) {
+  const meta = useNamedGraphNode(node);
   return (
     <div className="tg-inspector">
       <div style={{ padding: '.9rem 1rem', borderBottom: '1px solid var(--color-border)' }}>
@@ -621,7 +632,7 @@ function Inspector({ meta, agentName, centerHref, onClose, expandable, isExpande
           <div style={{ display: 'flex', alignItems: 'center', gap: '.6rem', minWidth: 0 }}>
             <Glyph kind={meta.kind} name={meta.name} />
             <div style={{ minWidth: 0 }}>
-              <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta.name}</strong>
+              <strong style={{ display: 'block', overflowWrap: 'anywhere' }}>{meta.name}</strong>
               <div style={{ fontSize: '.74rem', color: 'var(--color-text-faint)' }}>{meta.sub}</div>
             </div>
           </div>
@@ -635,13 +646,13 @@ function Inspector({ meta, agentName, centerHref, onClose, expandable, isExpande
           </button>
         )}
         {centerHref && <a className="btn-primary" href={centerHref} style={{ width: 'auto', display: 'inline-block', fontSize: '.82rem' }} data-testid="trust-graph-center-here">Centre the graph on {meta.name} →</a>}
-        <InspectorBody meta={meta} agentName={agentName} />
+        <InspectorBody meta={meta} agentName={agentName} personSA={personSA} />
       </div>
     </div>
   );
 }
 
-function InspectorBody({ meta, agentName }: { meta: NodeData; agentName: string }) {
+function InspectorBody({ meta, agentName, personSA }: { meta: NodeData; agentName: string; personSA: string }) {
   // The connected human custodian (synthetic node — not an on-chain agent).
   if (meta.refId === CUSTODIAN_ID) {
     return (
@@ -677,7 +688,15 @@ function InspectorBody({ meta, agentName }: { meta: NodeData; agentName: string 
       </>
     );
   }
-  // The person SA itself — the root of the member's agent tree.
+  if (meta.refId.toLowerCase() !== personSA.toLowerCase()) {
+    return (
+      <>
+        <Pill>{NODE_KIND_LABEL[meta.kind]}</Pill>
+        <code className="tg-mono">{meta.refId}</code>
+      </>
+    );
+  }
+  // The signed-in person's own agent.
   return (
     <>
       <Pill>your person agent</Pill>
