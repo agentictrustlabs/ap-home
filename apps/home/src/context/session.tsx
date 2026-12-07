@@ -53,19 +53,14 @@ interface SessionCtx {
 // person's OLD-factory SA after a full-reset redeploy; dropping it forces a re-onboard onto the
 // correct new-factory identity. `undefined` current epoch does NOT gate (only invalidate when knowable).
 import { DEPLOYMENT_EPOCH } from '../lib/chain';
-import { shouldRestoreFromUrl } from './session-restore';
+import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
 import { activateInteractionsIfNeeded, flushPendingPlaneGrants, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
 import { ESTATE_NAME, NEW_PERSON_TLD } from '../lib/domain';
-function epochStale(stored: string | undefined): boolean {
-  if (!DEPLOYMENT_EPOCH) return false; // unknowable → don't gate
-  return stored !== DEPLOYMENT_EPOCH; // stale (differs) OR unstamped (absent) → reconnect
-}
-
-import { SESSION_STORAGE_KEY } from '../lib/home-session';
+import { readLocalHomeSession, SESSION_STORAGE_KEY } from '../lib/home-session';
 export const SESSION_KEY = SESSION_STORAGE_KEY;
 /** Spec 425 — the session a person LEFT when they entered as another name of theirs (`AgentSwitcher.enterAs`).
  *  It belongs to that person's connection and to nothing after it: a disconnect drops it, and a fresh connect
@@ -92,7 +87,7 @@ function shouldRestore(): boolean {
   try {
     return shouldRestoreFromUrl(
       window.location.href,
-      !!localStorage.getItem(SESSION_KEY),
+      !!readLocalHomeSession(),
       !!readSsoCookie(),
     );
   } catch {
@@ -369,43 +364,18 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       try {
         // Prefer the per-origin localStorage session; else fall back to the parent-domain SSO
         // cookie (signed in once on another *.impact-agent.me origin).
-        const raw = localStorage.getItem(SESSION_KEY);
-        const stored = raw ? (JSON.parse(raw) as { token?: string; via?: string; deploymentEpoch?: string }) : null;
-        let token = stored?.token;
-        let via = stored?.via;
-        let restoredEpoch = stored?.deploymentEpoch;
-        let fromCookie = false;
-        if (!token) {
-          const c = readSsoCookie();
-          if (c) {
-            token = c.token;
-            via = c.via;
-            restoredEpoch = c.deploymentEpoch;
-            fromCookie = true;
+        const local = readLocalHomeSession();
+        const cookie = readSsoCookie();
+        const saved = await restoreSavedSession(local, cookie, DEPLOYMENT_EPOCH, fetchProfile);
+        if (!saved) {
+          if (local && readLocalHomeSession()?.token === local.token) {
+            try { localStorage.removeItem(SESSION_KEY); } catch { /* storage blocked */ }
           }
-        }
-        if (!token || !via) {
-          localStorage.removeItem(SESSION_KEY);
+          if (cookie && readSsoCookie()?.token === cookie.token) clearSsoCookie();
           setPhase('anon');
           return;
         }
-        // Spec 311 — a full-reset redeploy since this session/cookie was minted means its id_token
-        // references an old-factory SA (and any grant signed for it fails on the new DelegationManager).
-        // Drop BOTH the localStorage session AND the cross-subdomain SSO cookie (an unstamped, pre-guard
-        // cookie is treated as stale) so the user re-onboards onto the live identity.
-        if (epochStale(restoredEpoch)) {
-          localStorage.removeItem(SESSION_KEY);
-          clearSsoCookie();
-          setPhase('anon');
-          return;
-        }
-        const p = await fetchProfile(token);
-        if (!p) {
-          localStorage.removeItem(SESSION_KEY);
-          if (fromCookie) clearSsoCookie();
-          setPhase('anon');
-          return;
-        }
+        const { token, via, profile: p, fromCookie } = saved;
         // A cookie session landing on a DIFFERENT home's subdomain must NOT impersonate that home
         // here — let them sign in as THIS subdomain's home (keep the cookie for its own home).
         if (fromCookie) {
@@ -428,7 +398,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (p.agent) void cacheConnectionCustodian(p.agent.split(':').pop() as Address, via, token);
         if (fromCookie) {
           try {
-            localStorage.setItem(SESSION_KEY, JSON.stringify({ token, via })); // cache on this origin
+            localStorage.setItem(SESSION_KEY, JSON.stringify({ token, via, deploymentEpoch: DEPLOYMENT_EPOCH })); // cache on this origin
           } catch {
             /* ignore */
           }

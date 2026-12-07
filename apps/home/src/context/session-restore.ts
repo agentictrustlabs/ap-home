@@ -22,3 +22,25 @@ export function shouldRestoreFromUrl(
     return false;
   }
 }
+
+interface SavedSession {
+  token: string;
+  via: string;
+  deploymentEpoch?: string;
+}
+
+/** An old local copy can outlive a new sign-in on another Home subdomain. Validate each
+ * current-epoch credential with Home before using it. Only try a given token once. */
+export async function restoreSavedSession<T>(
+  local: SavedSession | null, cookie: SavedSession | null, epoch: string | undefined,
+  check: (token: string) => Promise<T | null>,
+) {
+  const checked = new Set<string>();
+  for (const saved of [local, cookie]) {
+    if (!saved?.token || !saved.via || (epoch && saved.deploymentEpoch !== epoch) || checked.has(saved.token)) continue;
+    checked.add(saved.token);
+    const profile = await check(saved.token);
+    if (profile) return { ...saved, profile, fromCookie: saved === cookie };
+  }
+  return null;
+}
