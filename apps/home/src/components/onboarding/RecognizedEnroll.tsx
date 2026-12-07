@@ -46,7 +46,7 @@ import { nameLabel, subdomainHandle, personalAuthOrigin } from '../../lib/domain
 import { recordConnectedApp } from '../../lib/connected-apps';
 import { provisionCommunityMessaging } from '../../lib/messaging-ceremony';
 import { provisionsCommunityMessaging, reusesStandingGrantWithSelfVault } from '../../whitelabel/provisioning';
-import { setFedcmLoginStatus } from '../../context/session';
+import { setFedcmLoginStatus, type Session } from '../../context/session';
 import { beginEnrollmentGrant, hostOf, submitEnrollGrant, deliverEnrollCode, deliverCollectResult, type EnrollApi, isCeremonyTemplate, isDeployTemplate, usesSessionCeremony } from './useEnrollReq';
 import { BrandShield } from '../shared/BrandShield';
 import { ReceiptCard } from '../shared/ReceiptCard';
@@ -93,7 +93,7 @@ function idTokenSub(jwt: string | undefined): string | undefined {
   }
 }
 
-export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUnrecognized: () => void }) {
+export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: EnrollApi; reviewSession?: Session | null; onUnrecognized: () => void }) {
   const c = whitelabel.copy;
   const ran = useRef(false);
   const [phase, setPhase] = useState<Phase>('resolving');
@@ -174,7 +174,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
           return onUnrecognized(); // → EntryExperience: wallet/SIWE · Google · YouVersion · passkey
         }
       }
-      const sso = readSsoCookie();
+      const sso = reviewSession ?? readSsoCookie();
       // OWNER ops (content-signer / subscription-collect, spec 266/272) MUST run on a genuine HOME SESSION:
       // it is the authoritative carrier of (a) the SA, (b) the real credential kind (principal.kind → how to
       // sign), and (c) a token that authorizes SERVER-SIDE (social/KMS) leaf signing — uniformly across
@@ -196,6 +196,10 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
       }
       const profile = await fetchProfile(sso.token).catch(() => null);
       const addr = addressOf(profile?.agent);
+      if (reviewSession && profile?.deployedError) {
+        return fail('Home could not check your account on the network. Return to the organization form and select Review again.');
+      }
+      if (reviewSession && addr?.toLowerCase() !== enroll.member?.toLowerCase()) return onUnrecognized();
       // A valid, DEPLOYED member is required to authorize a delegation; anything else → sign in fresh.
       if (!profile || !addr || profile.deployed === false) return onUnrecognized();
       // ENFORCE the pin: a PINNED connect (agent_name set) is exempt from the forced chooser precisely
@@ -279,7 +283,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
       // one the person already stewards. Everything else goes straight to consent.
       setPhase(enroll.template === 'org-create' && !enroll.existingOrg && !((enroll.aud === 'wanderwell-studio' || relyingApp?.partnerProgram) && enroll.orgBase) ? 'choose-org' : 'consent');
     })();
-  }, [enroll, onUnrecognized]);
+  }, [enroll, reviewSession, onUnrecognized]);
 
   async function onAuthorize() {
     if (!enroll || !home) return;
@@ -1129,11 +1133,12 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
   // Spec 445 §4 — what the sheet says is what is stored: for a sign-in that can be remembered, the lines come from the terms.
   const terms = relyingApp && isRememberedTemplate(enroll.template) ? termsFor(relyingApp, enroll.template) : null;
   const tpl = terms ? consentLinesFor(coinTpl, terms) : coinTpl;
+  const creatingPartner = enroll.template === 'org-create' && !!relyingApp?.partnerProgram && !!enroll.orgBase && !enroll.existingOrg;
   const newLines = askingMore && terms ? addedLines(coinTpl, askingMore, terms) : [];
   return (
     <div className="onboarding-screen">
       <div className="onboarding-card wide">
-        {enroll.template === 'org-create' && (enroll.orgBase ?? orgSel?.orgName) && (
+        {!creatingPartner && enroll.template === 'org-create' && (enroll.orgBase ?? orgSel?.orgName) && (
           <p className="onboarding-sub">
             Organization: <strong>{enroll.orgBase ?? orgSel?.orgName}</strong>
             {enroll.purpose === 'wanderwell-studio-recovery' && enroll.existingOrg ? ` · ${enroll.existingOrg}. Approve presenting the registered name and preparing its business vault.` : (enroll.existingOrg ?? orgSel?.existingOrg) ? ' — existing; no new org is created.' : ' — new.'}
@@ -1151,14 +1156,14 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
           <ActAsMeConsent token={token} agent={home.address} onChange={onActChoices} />
         )}
         <ConsentSheet
-          title={askingMore ? `${appName} is asking for more` : fmt(c.authorizeStepTitle, { app: appName })}
+          title={creatingPartner ? `Review ${enroll.orgBase}` : askingMore ? `${appName} is asking for more` : fmt(c.authorizeStepTitle, { app: appName })}
           newLines={newLines}
           signedInAs={signedInAs}
           appName={appName}
           appDomain={enroll.viaHost ? `through ${registeredName} · ${appDomain}` : appDomain}
           appLogo={relyingApp?.logo}
           template={tpl}
-          authorizeLabel={fmt(c.authorizeStepCta, { app: appName })}
+          authorizeLabel={creatingPartner ? 'Create organization' : fmt(c.authorizeStepCta, { app: appName })}
           onAuthorize={onAuthorize}
           onDecline={onDecline}
         />

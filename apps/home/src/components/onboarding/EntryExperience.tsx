@@ -157,7 +157,8 @@ type View =
 
 export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   const api = useEnrollReq();
-  const { openSession, session } = useSession();
+  const { openSession, session, phase } = useSession();
+  const triedReviewSession = useRef<typeof session>(null);
 
   const [view, setView] = useState<View>(() => {
     if (mode === 'enroll') return { k: 'checking' };
@@ -204,6 +205,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
     : '';
   const appName = api.enroll ? displayAppName(clientCfg?.name, appHost) : whitelabel.brand.name;
   const requiresNamedAgent = !!(api.enroll?.requireNamedAgent || clientCfg?.requireNamedAgent);
+  const partnerReview = api.enroll?.template === 'org-create' && !!api.enroll.member && !!clientCfg?.partnerProgram;
   // Which sign-in methods this relying app OFFERS. Absent = all of them, which is every client
   // that has not curated. Display only: nothing is disabled in the broker, and the returning-member
   // lane ignores this entirely so an existing home can always get back in the way it was made.
@@ -215,8 +217,22 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   // while we're on the enroll entry, re-enter the RECOGNIZED path — the one-tap authorize runs the
   // grant on the fresh home session and returns the code (same machinery the owner-op resume uses).
   useEffect(() => {
-    if (mode !== 'enroll' || !api.enroll || !session) return;
+    if (mode !== 'enroll' || !api.enroll) return;
     if (view.k !== 'enroll-entry' && view.k !== 'checking') return;
+    if (partnerReview) {
+      if (api.enroll.prompt === 'none' || api.resolvingClient || !api.allowed || phase === 'restoring') return;
+      if (phase === 'authed' && session && session !== triedReviewSession.current) {
+        // Try each restored or newly opened Home session once. A rejected account or a
+        // deliberate account switch must stay on the chooser until another sign-in.
+        if (view.k === 'enroll-entry') markEnrollChooserDone(api.enroll);
+        triedReviewSession.current = session;
+        setView({ k: 'enroll-recognized' });
+      } else if (view.k === 'checking') {
+        setView({ k: 'enroll-entry' });
+      }
+      return;
+    }
+    if (!session) return;
     void (async () => {
       markEnrollChooserDone(api.enroll);
       if (requiresNamedAgent) {
@@ -248,7 +264,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       }
       setView({ k: 'enroll-recognized' });
     })();
-  }, [mode, api.enroll, requiresNamedAgent, session, view.k, clientCfg]);
+  }, [mode, api.enroll, api.allowed, api.resolvingClient, partnerReview, phase, requiresNamedAgent, session, view.k, clientCfg]);
 
   // Enroll mode: resolve the requested name → new vs existing vs org-create.
   useEffect(() => {
@@ -276,6 +292,8 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       })();
       return;
     }
+    // The account-bound organization review above waits for the Home's session restore.
+    if (partnerReview) return;
     void (async () => {
       // OWNER-operation ceremonies (content-signer spec 266 / subscription-collect spec 272) run on the
       // owner's recognized HOME SESSION + the forwarded collectToken — they are NOT a named-home grant.
@@ -365,7 +383,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       }
       else setView({ k: 'journey', variant: 'enroll-new', name: api.enroll!.name });
     })();
-  }, [mode, api.enroll, api.allowed, api.resolvingClient]);
+  }, [mode, api.enroll, api.allowed, api.resolvingClient, partnerReview]);
 
   if (view.k === 'checking') {
     return <Shell><div className="onboarding-busy"><span className="spinner spinner-lg" /><p className="onboarding-busy-msg">One moment…</p><WorkingBar /></div></Shell>;
@@ -419,7 +437,8 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
       // Step 3 — signing in for an OWNER-OP ceremony establishes the home session; re-enter the
       // recognized path to run the ceremony (not a grant) on it.
       const t2 = api.enroll?.template;
-      if (usesSessionCeremony(t2)) setView({ k: 'enroll-recognized' });
+      if (partnerReview) setView({ k: 'checking' });
+      else if (usesSessionCeremony(t2)) setView({ k: 'enroll-recognized' });
     }} />;
   }
   // spec 257 W1 — credential-first front door (the self-serve default). Social/passkey resolve the
@@ -438,13 +457,14 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   // grant + delivers the code back to the relying app (and deploys a nameless SA).
   if (view.k === 'enroll-recognized') {
     // Recognized returning member → authorize in one tap. Stale/absent session falls back to the entry.
-    return <RecognizedEnroll api={api} onUnrecognized={() => setView({ k: 'enroll-entry' })} />;
+    return <RecognizedEnroll api={api} reviewSession={partnerReview ? session : null} onUnrecognized={() => setView({ k: 'enroll-entry' })} />;
   }
   if (view.k === 'enroll-entry') {
     return (
       <CredentialFirstStart
         enrollApi={api}
         appName={appName}
+        reviewName={partnerReview ? api.enroll?.orgBase : undefined}
         signInMethods={signInMethods}
         onUseName={(reason) => setView({ k: 'enroll-name', reason })}
         onSession={async (t, via) => {
@@ -494,7 +514,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
     return <NameStart enrollApi={api} reason={reason} onStart={async (name) => {
       // OWNER-ops never take the named grant path (no owner-op branch in OnboardingJourney). Sign in to
       // the named home, then resume the recognized ceremony on that session (Step 3 — SignInView onSession).
-      if (usesSessionCeremony(api.enroll?.template)) {
+      if (partnerReview || usesSessionCeremony(api.enroll?.template)) {
         setView({ k: 'signin', name }); return;
       }
       // Resolve the name BEFORE deciding to hop: only a PASSKEY ceremony needs the person's own RP ID
@@ -683,7 +703,7 @@ function SocialConnect({ onGoogle, onYouVersion, primary }: { onGoogle: () => vo
 // resolves the home server-side with NO name (spec 235); passkeys are subdomain-isolated (RP =
 // <label>.impact-agent.me) so a discoverable assertion here only succeeds for a home reachable
 // from this origin — otherwise we route to the name path (which hops to the right subdomain).
-function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, signInMethods }: {
+function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, reviewName, signInMethods }: {
   /** Absent = offer everything (the default for every client that has not curated). */
   signInMethods?: readonly ('social' | 'email' | 'phone' | 'passkey' | 'name')[];
   onUseName: (reason?: 'passkey' | 'wallet') => void;
@@ -693,6 +713,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, signIn
   // (a new passkey home is subdomain-bound, so it needs a name) rather than a discoverable login.
   enrollApi?: EnrollApi;
   appName?: string;
+  reviewName?: string;
 }) {
   const [busy, setBusy] = useState<'passkey' | 'wallet' | null>(null);
   const [err, setErr] = useState('');
@@ -854,6 +875,8 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, signIn
             : appRequest.act === 'household'
             ? 'Sign in the way you usually do to approve your new household. You will see what it does before anything is created.'
             : `Sign in the way you usually do to ${appRequest.act} ${appRequest.name ?? 'your friend'}${appRequest.act === 'add' ? ' as a friend' : ''}. Then this window closes by itself.`
+          : reviewName
+          ? `Sign in with the account you used at ${appName} to review ${reviewName}.`
           : enroll
           ? 'Sign in, then you’ll return.'
           : `Sign in or get started. Your ${whitelabel.brand.name} name is how others find your agent — not something you need to remember to get back in.`}

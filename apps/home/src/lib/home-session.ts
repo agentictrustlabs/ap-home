@@ -7,13 +7,16 @@ import { readSsoCookie } from './sso-cookie';
 
 export const SESSION_STORAGE_KEY = 'agenticprimitives:demo-sso:session';
 
-export function homeSessionToken(): string {
+export function readLocalHomeSession(): { token: string; via: string; deploymentEpoch?: string } | null {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-    const t = raw ? (JSON.parse(raw) as { token?: string }).token : undefined;
-    if (t) return t;
-  } catch { /* fall through */ }
-  try { return readSsoCookie()?.token ?? ''; } catch { return ''; }
+    const value = raw && JSON.parse(raw);
+    return typeof value?.token === 'string' ? value : null;
+  } catch { return null; }
+}
+
+export function homeSessionToken(): string {
+  return readLocalHomeSession()?.token || readSsoCookie()?.token || '';
 }
 
 /** `{ session }` to spread into a request body, or `{}` when no session exists. */
