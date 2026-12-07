@@ -8,7 +8,7 @@ import { withRealAudit } from './helpers/audit-store.js';
 import { definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 
 vi.mock('../src/workspace-playbook-readers.json', () => ({ default: [{
-  issuer: 'https://home.example.test', chain: '84532', clientId: 'pilot-app', workspace: '0x1111111111111111111111111111111111111111',
+  issuer: 'https://home.example.test', chain: '84532', clientId: 'pilot-app', governor: '0x2222222222222222222222222222222222222222', workspace: '0x1111111111111111111111111111111111111111',
 }] }));
 
 const ALICE = '0x2222222222222222222222222222222222222222';
@@ -149,6 +149,34 @@ describe('a relying app\'s id_token is not the person\'s own bearer (audit H-10)
       expect(r.status, op).toBe(401);
       expect(JSON.stringify(await r.json()), op).not.toContain('tax-return-2025.pdf');
     }
+  });
+});
+
+describe('the workspace app reads the connected person’s current role for navigation', () => {
+  const member = '0x6666666666666666666666666666666666666666';
+  const ask = async (app: string, subject: string, target = ALICE) => {
+    const session = await mint(signer, caip(subject), app);
+    return dobj.fetch(new Request(`https://do.test/interactions/${target}/org.membership.role`, {
+      method: 'POST', body: JSON.stringify({ session }),
+    }));
+  };
+  it('returns only the role from the active membership and reflects replacement and removal', async () => {
+    const key = 'org.membership:member:' + member;
+    const record = { memberAgent: member, displayName: 'private', roleAssignment: { assignedRole: 'funder' } };
+    records.set(key, record);
+    expect(await (await ask('pilot-app', member)).json()).toEqual({ role: 'funder' });
+    records.set(key, { ...record, roleAssignment: { assignedRole: 'vetter' } });
+    expect(await (await ask('pilot-app', member)).json()).toEqual({ role: 'vetter' });
+    records.set(key, { ...record, endedAt: new Date().toISOString() });
+    expect(await (await ask('pilot-app', member)).json()).toEqual({ role: null });
+    records.delete(key);
+    expect(await (await ask('pilot-app', member)).json()).toEqual({ role: null });
+  });
+  it('binds the role read to the registered app, governor and signed-in subject', async () => {
+    records.set('org.membership:member:' + member, { memberAgent: member, roleAssignment: { assignedRole: 'funder' } });
+    expect(await (await ask('pilot-app', '0x7777777777777777777777777777777777777777')).json()).toEqual({ role: null });
+    expect((await ask('another-app', member)).status).toBe(403);
+    expect((await ask('pilot-app', member, '0x1111111111111111111111111111111111111111')).status).toBe(403);
   });
 });
 

@@ -3,6 +3,7 @@
     "issuer": "https://www.faithnet.me",
     "chain": "34348",
     "clientId": "saltexchange",
+    "governor": "0x146295f679bc52b92ce26bfdcca23bbca8de68a8",
     "workspace": "0x5e2c7f46e93e5f7fc4fbce977b6fa16fc8be400d"
   }
 ]

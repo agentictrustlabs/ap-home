@@ -139,7 +139,7 @@ export const READ_INTERACTIONS_OPS: ReadonlySet<string> = new Set([
   'internal.member.current', 'internal.member.recorded', 'internal.member.role', 'internal.op.lookup', 'internal.readgrant.list',
   'internal.readgrant.wire', 'internal.resolution.status', 'internal.search.query', 'internal.session.leaf', 'internal.signing.wire',
   'internal.studygrant.wire', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
-  'org.membership.mine', 'readgrant.list', 'record.get', 'record.list', 'relationships.get', 'runtime.host.get', 'runtime.pairing.list',
+  'org.membership.mine', 'org.membership.role', 'readgrant.list', 'record.get', 'record.list', 'relationships.get', 'runtime.host.get', 'runtime.pairing.list',
   'runtime.standing.list', 'runtime.wake.get', 'search.query', 'signing.wireStatus', 'status', 'steward.entitled.get', 'steward.entitlement.list',
   'steward.record.get', 'steward.record.getMany', 'steward.record.list', 'studygrant.list',
 ]);
