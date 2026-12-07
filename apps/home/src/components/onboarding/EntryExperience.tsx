@@ -1405,6 +1405,7 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
             ? `This single approval lets ${orgAppName} read what ${orgBase} posts. Nothing beyond that — no new organization is created.`
             : isWorkspace
               ? `This single approval starts an organization under your name and the workspace it governs, claims both names, and lets ${orgAppName} act as that workspace. Nothing beyond that.`
+              : orgClient?.partnerProgram ? 'This approval starts the organization under your personal agent. You can claim a public name later at Home.'
               : `This single approval starts the organization, claims its name, and lets ${orgAppName} read what it posts. Nothing beyond that.`}
         </p>
         <p className="securing-wait">You can disconnect {orgAppName} at any time from your Impact home.</p>
