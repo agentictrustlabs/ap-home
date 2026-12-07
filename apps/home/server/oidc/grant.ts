@@ -308,7 +308,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (seeded?.displayName || seeded?.website) (link as Record<string, unknown>).orgProfile = seeded;
     await env.AUTH_CODES.put(`related:${person}:${org}`, JSON.stringify(link));
     orgCommonName = orgCommonNameFields(link.orgName, (link as Record<string, unknown>).orgProfile);
-    if (program && (link.kind !== 'org' || link.parent !== person || link.purpose !== program.purpose ||
+    if (program && (link.kind !== 'org' || String(link.parent).toLowerCase() !== person || link.purpose !== program.purpose ||
         !await recordPartner(env, program, person, org, orgCommonName.displayName || String(link.orgName || org), String(link.orgName || ''), grant.agent_name)))
       return json({ error: 'Home could not confirm personal stewardship for the partner roster. Review your organization at Home and retry.' }, 403);
     const idxKey = `related-idx:${person}`;

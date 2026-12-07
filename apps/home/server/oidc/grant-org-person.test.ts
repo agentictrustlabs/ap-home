@@ -13,9 +13,12 @@ vi.mock('../_lib/server-broker', () => ({
 vi.mock('../_lib/verify-delegation', () => ({ verifyDelegation: async () => ({ ok: true, digest: '0xdigest' }) }));
 vi.mock('../_lib/session-ttl', () => ({ idTokenTtl: () => 300 }));
 vi.mock('@agenticprimitives/connect', () => ({ mintIdToken: async () => 'id-token', newAuthCode: () => 'code-1' }));
-vi.mock('../../src/lib/oidc-clients', () => ({ getClient: () => null }));
+vi.mock('../../src/lib/oidc-clients', () => ({ getClient: (id: string) => id === 'partner-test' ? {
+  partnerProgram: { governor: 'governor', workspace: 'workspace', purpose: 'partner' },
+} : null }));
 
 import { onRequestPost } from './grant';
+import * as partnerRoster from '../_lib/partner-roster';
 import { stewardWireFor } from '../connect/channels';
 import { submitOrganizationGrant } from '../../src/home/studio-business';
 import { assignDefaultArchetype } from '../../src/home/default-archetype';
@@ -72,6 +75,26 @@ describe('/oidc/grant — the org link belongs to the person who signed', () => 
     store.set(`member-mark:${PERSON}:${ORG}`, JSON.stringify({ via: 'workspace-invite:claim' }));
     expect((await post({ orgAgent: ORG, person: PERSON, stewardshipDelegation: SITE })).status).toBe(200);
     expect(JSON.parse(store.get(`related:${PERSON}:${ORG}`)!).stewardshipDelegation).toBeNull();
+  });
+
+  it('records the personally stewarded organization under the program only after an invited person approves', async () => {
+    const membership = vi.spyOn(partnerRoster, 'programMember').mockResolvedValue(false);
+    const record = vi.spyOn(partnerRoster, 'recordPartner').mockResolvedValue(true);
+    try {
+      const org = { orgAgent: ORG, orgName: 'cedar.org', orgProfile: { displayName: 'Cedar Support' },
+        person: PERSON, parent: PERSON.toUpperCase(), purpose: 'partner' };
+      expect((await post(org, 'partner-test')).status).toBe(403);
+      expect(record).not.toHaveBeenCalled();
+      membership.mockResolvedValue(true);
+      expect((await post(org, 'partner-test')).status).toBe(200);
+      expect(record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ governor: 'governor' }),
+        PERSON, ORG, 'Cedar Support', 'cedar.org', '');
+      record.mockResolvedValue(false);
+      expect((await post(org, 'partner-test')).status).toBe(403);
+    } finally {
+      membership.mockRestore();
+      record.mockRestore();
+    }
   });
 
   it('stores a creator’s stewardship grant as before', async () => {

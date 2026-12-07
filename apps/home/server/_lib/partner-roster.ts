@@ -41,7 +41,7 @@ export async function partnerPage(env: Env, program: PartnerProgram, person: str
     const row = JSON.parse(raw);
     if (!all) {
       const link = JSON.parse(await kv.get('related:' + person + ':' + row.address) ?? '{}');
-      if ((link.status && link.status !== 'active') || link.parent !== person || !await verifiedStewardship(env, person, row.address)) return null;
+      if ((link.status && link.status !== 'active') || String(link.parent).toLowerCase() !== person || !await verifiedStewardship(env, person, row.address)) return null;
     }
     return row;
   }));
