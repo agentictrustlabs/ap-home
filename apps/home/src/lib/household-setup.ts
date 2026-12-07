@@ -23,6 +23,7 @@ export interface HouseholdSetupRequest {
   attempt: string;
   /** A registered redirect URI of the client: where "Done" goes, and the only origin told the outcome. */
   returnTo: string;
+  handoff?: "receipt" | "lookup";
   /** An EXISTING household to name and make ready (renew its storage, give it the app's playbook). Absent = create one. */
   household?: string;
   /** The person the app is signed in as, so a Home signed in as someone else is said before anything is signed. */
@@ -44,7 +45,7 @@ export function householdSetupRequestOf(search: string, apps: RelyingApp[], foun
   if ((household && !ADDRESS.test(household)) || (member && !ADDRESS.test(member))) return { ok: false, error: 'This household request is invalid. Return to the app and try again.' };
   return {
     ok: true,
-    request: { client, appName: app.name ?? client, name, attempt, returnTo, ...(household ? { household: household.toLowerCase() } : {}), ...(member ? { member: member.toLowerCase() } : {}) },
+    request: { client, appName: app.name ?? client, name, attempt, returnTo, ...(q.get('handoff') === 'receipt' ? { handoff: 'receipt' as const } : q.get('handoff') === 'lookup' ? { handoff: 'lookup' as const } : {}), ...(household ? { household: household.toLowerCase() } : {}), ...(member ? { member: member.toLowerCase() } : {}) },
   };
 }
 
@@ -63,12 +64,21 @@ export interface HouseholdSetupDependencies {
 }
 export interface HouseholdSetupOutcome { household: string; created: boolean }
 
+const receiptKey = (person: string, attempt: string) => `ap-household-setup:${person.toLowerCase()}:${attempt}`;
+
+/** UI hint only. The approval rechecks the steward link before resuming this agent. */
+export function householdFromSetupReceipt(person: string, request: HouseholdSetupRequest, store: Pick<Storage, 'getItem'>): string | null {
+  if (!ADDRESS.test(person) || (request.member && request.member !== person.toLowerCase())) return null;
+  const value = store.getItem(receiptKey(person, request.attempt));
+  return value && ADDRESS.test(value) ? value.toLowerCase() : null;
+}
+
 const inFlight = new Map<string, Promise<HouseholdSetupOutcome>>();
 const stewarded = (links: Awaited<ReturnType<HouseholdSetupDependencies['list']>>, household: string) =>
   links.some((a) => a.kind === 'household' && a.agent.toLowerCase() === household.toLowerCase() && a.relationship === 'steward' && (a.status == null || a.status === 'active'));
 
 export function setUpHousehold(person: string, request: HouseholdSetupRequest, deps: HouseholdSetupDependencies): Promise<HouseholdSetupOutcome> {
-  const key = `ap-household-setup:${person.toLowerCase()}:${request.attempt}`;
+  const key = receiptKey(person, request.attempt);
   const existing = inFlight.get(key);
   if (existing) return existing;
   const work = async (): Promise<HouseholdSetupOutcome> => {
@@ -110,8 +120,9 @@ export function setUpHousehold(person: string, request: HouseholdSetupRequest, d
 }
 
 /** Where "Done" goes. A navigation hint only: the app reads its own households to confirm. */
-export function householdSetupReturn(returnTo: string, attempt: string): string {
+export function householdSetupReturn(returnTo: string, attempt: string, household?: string): string {
   const url = new URL(returnTo);
   url.searchParams.set('household_setup', attempt);
+  if (household && ADDRESS.test(household)) url.hash = new URLSearchParams({ household: household.toLowerCase() }).toString();
   return url.href;
 }

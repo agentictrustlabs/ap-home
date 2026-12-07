@@ -7,7 +7,7 @@
 // "You can close this window" on every approval). These routes, and only with an app's `return` address in the query,
 // answer `unsafe-none` — the precedent is the remote-signer arrival in next.config.mjs. The page still talks to exactly
 // one origin: it validates `return` against the app's registered redirect URIs before it posts anything.
-export const APPROVAL_WINDOW_ROUTES = ['/household-setup', '/household-steward-invitation', '/organization-invitation', '/enable-messaging'];
+export const APPROVAL_WINDOW_ROUTES = ['/friend-invitation', '/household-setup', '/household-steward-invitation', '/organization-invitation', '/enable-messaging'];
 
 /** Next `headers()` entries; they come AFTER the baseline so their COOP is the one sent. */
 export const approvalWindowHeaders = APPROVAL_WINDOW_ROUTES.map((source) => ({

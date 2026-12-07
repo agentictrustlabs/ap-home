@@ -272,6 +272,7 @@ export async function createAgentWithBirthrights(
   input: { kind: AgentKind; label?: string; parent: string; person: string; via: string; displayName?: string; /** NAME LATER (2026-10-28): an organization chartered with no public name — neither claimed nor bought; its display name kept in its own `org.profile`, a public name claimed later from its Naming page. */ nameLater?: boolean; /** For a protected label (431 §3): the person's verified email at that domain. */ email?: string; /** A line about it, written with the name (430 N6a). */ about?: string },
   token: string,
   onStep: (s: string) => void,
+  completion?: 'household-setup',
 ): Promise<{ ok: true; result: CreateManagedAgentResult } | { ok: false; error: string }> {
   const { kind, parent, person, via } = input;
   const commonName = (input.displayName ?? '').trim();
@@ -302,7 +303,9 @@ export async function createAgentWithBirthrights(
   // had no interactions grant and no vault key and its first release was refused (2026-10-09); a workspace chartered
   // here had no vault and its Library read "auth failed" (Gather27, 2026-10-06) — the Ask-chartered path mints them
   // at genesis, this path did not. Same ceremony, same signer; the org-only seed below stays org-only.
-  if (KINDS_BORN_WITH_PLANES.has(kind)) {
+  // Household setup records the new address first, then requires both storage and its app-specific playbook.
+  const householdCeremony = kind === 'household' && completion === 'household-setup';
+  if (!householdCeremony && KINDS_BORN_WITH_PLANES.has(kind)) {
     try {
       const planes = await enableAgentPlanes(res.result.agent, via, token, onStep);
       if (!planes.ok) throw new Error(planes.error);
@@ -367,8 +370,10 @@ export async function createAgentWithBirthrights(
   // THE PLAYBOOK IT IS BORN WITH (spec 354 §3). A treasury with no assignment runs the bare harness —
   // which is a documented state, except that the spec-360 effect resolver reads the PAYER's playbook,
   // so an unassigned treasury moves money and tells nobody.
-  const born = await assignDefaultArchetype(res.result.agent, kind, token);
-  if (!born.ok) console.warn(`[agent-create] no default playbook for ${kind}:`, born.reason);
+  if (!householdCeremony) {
+    const born = await assignDefaultArchetype(res.result.agent, kind, token);
+    if (!born.ok) console.warn(`[agent-create] no default playbook for ${kind}:`, born.reason);
+  }
   // Control-plane timeline (spec 310 W4): a new agent joined the member's tree.
   void emitControlEvent(token, 'agent-added', []);
   notifyAgentsChanged(); // every dropdown/list instance (topbar switcher included) re-reads immediately

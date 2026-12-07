@@ -2,7 +2,7 @@
 // ONE APP REQUEST: SET UP A HOUSEHOLD (src/lib/household-setup.ts). A family app (Family Field) collects the household's
 // people and preferences itself and writes them to the household's own agent; this page is the one approval only Home
 // can give. It opens as a small window from the app and tells the app when it is done; the app confirms by reading.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../../src/context/session';
 import { activateInteractionsIfNeeded, resolveVia } from '../../../src/home/onboarding';
@@ -15,7 +15,7 @@ import type { DelegationWire } from '../../../src/lib/delegation';
 import { whitelabel } from '../../../src/whitelabel/config';
 import { finishApprovalWindow } from '../../../src/lib/approval-window';
 import {
-  HOUSEHOLD_SETUP_MESSAGE, householdSetupRequestOf, householdSetupReturn, setUpHousehold,
+  HOUSEHOLD_SETUP_MESSAGE, householdFromSetupReceipt, householdSetupRequestOf, householdSetupReturn, setUpHousehold,
   type HouseholdSetupOutcome, type HouseholdSetupRequest,
 } from '../../../src/lib/household-setup';
 
@@ -26,6 +26,8 @@ const SETUP_SLOW_AFTER_MS = 3 * 60_000;
 export default function HouseholdSetupPage() {
   const { session, agentAddress, agentName, personName, profile } = useSession();
   const [request, setRequest] = useState<HouseholdSetupRequest | null>(null);
+  const signing = useRef(false);
+  const [stage, setStage] = useState(0);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [progress, setProgress] = useState(''), [slow, setSlow] = useState(false);
   const [done, setDone] = useState<HouseholdSetupOutcome | null>(null);
   /** The approval is done and the window could not close itself (or was opened as a tab). */
@@ -40,6 +42,10 @@ export default function HouseholdSetupPage() {
   // the app with nothing left over it. A browser that refuses the close gets "You can close this window".
   const notify = (outcome: HouseholdSetupOutcome) => {
     if (!request) return;
+    if (request.handoff) {
+      location.replace(householdSetupReturn(request.returnTo, request.attempt, outcome.household));
+      return;
+    }
     const told = finishApprovalWindow(window, {
       targetOrigin: new URL(request.returnTo).origin,
       message: { type: HOUSEHOLD_SETUP_MESSAGE, attempt: request.attempt, household: outcome.household, action: outcome.created ? 'created' : 'ready' },
@@ -47,9 +53,22 @@ export default function HouseholdSetupPage() {
     });
     if (!told) setStayed(true);
   };
+  const receiptHousehold = () => {
+    if (!session || !agentAddress || !request) return null;
+    try { return householdFromSetupReceipt(agentAddress, request, localStorage); } catch { return null; }
+  };
+  const savedHousehold = receiptHousehold();
+  useEffect(() => {
+    // Recover an earlier setup by returning its exact address. Family Field checks the steward link and vault.
+    if (request?.handoff === 'lookup' && savedHousehold && !wrongHome && !signing.current)
+      location.replace(householdSetupReturn(request.returnTo, request.attempt, savedHousehold));
+  }, [request, savedHousehold, wrongHome]);
+  const resuming = !!savedHousehold;
+  const finishing = resuming || !!request?.household;
   const approve = async () => {
     if (!request || !session || !agentAddress || wrongHome || busy) return;
-    setBusy(true); setError('');
+    signing.current = true;
+    setBusy(true); setStage(0); setError('');
     const token = session.token, person = agentAddress as Address, via = resolveVia(profile?.credential, session.via);
     const links = () => listManagedAgentsStrict(token);
     const stewardship = async (household: string): Promise<DelegationWire | null> =>
@@ -59,11 +78,12 @@ export default function HouseholdSetupPage() {
         list: async () => (await links()).map((a) => ({ agent: a.agent, kind: a.kind, relationship: a.relationship })),
         create: async (name) => {
           setProgress('Creating your household…');
-          const made = await createAgentWithBirthrights({ kind: 'household', parent: person, person, via, displayName: name }, token, setProgress);
+          const made = await createAgentWithBirthrights({ kind: 'household', parent: person, person, via, displayName: name }, token, setProgress, 'household-setup');
           if (!made.ok) throw new Error(made.error);
           return made.result.agent;
         },
         ready: async (household) => {
+          setStage(1);
           const planes = await enableAgentPlanes(household, via, token, setProgress);
           if (!planes.ok) throw new Error(planes.error);
           setProgress('Setting up its playbook…');
@@ -73,6 +93,7 @@ export default function HouseholdSetupPage() {
           if (!playbook.ok) throw new Error(`household playbook: ${playbook.reason}`);
         },
         name: async (household, name) => {
+          setStage(2);
           setProgress('Naming your household…');
           const wire = await stewardship(household);
           if (!wire) throw new Error('Your stewardship of the household is not readable yet, so it could not be named. Try again in a moment.');
@@ -86,6 +107,7 @@ export default function HouseholdSetupPage() {
           if (!r.ok) throw new Error('The household was named in its own record, but Home could not show the name on your link yet.');
         },
         renewPerson: async () => {
+          setStage(3);
           setProgress('Renewing your storage session…');
           const renewed = await activateInteractionsIfNeeded(person, via, { token });
           if (!renewed.ok) throw new Error(`your storage session: ${renewed.error}`);
@@ -96,6 +118,9 @@ export default function HouseholdSetupPage() {
       notify(outcome);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      if (receiptHousehold()) {
+        window.opener?.postMessage({ type: 'ap-household-setup-incomplete', attempt: request.attempt }, new URL(request.returnTo).origin);
+      }
     } finally {
       setBusy(false); setProgress('');
     }
@@ -107,23 +132,27 @@ export default function HouseholdSetupPage() {
   };
   return <section style={{ maxWidth: 480, margin: '6vh auto', padding: 24 }}>
     <p>Approving as {personName ?? agentName ?? agentAddress ?? 'your Home'}</p>
-    <h1>{done ? 'Your household is ready' : request?.household ? 'Finish your household?' : 'Create your household?'}</h1>
-    {request && !done && <>
-      <p><strong>{request.appName}</strong> asks to {request.household ? 'finish setting up' : 'set up'} the household <strong>{request.name}</strong>.</p>
+    <h1>{busy ? 'Household approval in progress' : done ? 'Your household is ready' : finishing ? 'Finish your household?' : 'Create your household?'}</h1>
+    {request && !done && !busy && <>
+      <p><strong>{request.appName}</strong> asks to {finishing ? 'finish setting up' : 'set up'} the household <strong>{request.name}</strong>.</p>
       <ul>
-        {!request.household && <li>A household agent is created. You are its steward.</li>}
+        {resuming && <li>This approval already created the household agent. Home will finish setting up that same agent.</li>}
+        {!finishing && <li>A household agent is created. You are its steward.</li>}
         <li>Its private storage is switched on, and its playbook is the one {request.appName} uses for a household.</li>
         <li>Its name is shown as “{request.name}”. You can change it at Home later.</li>
         <li>Your own storage session is renewed, so the household can confirm you as its steward.</li>
       </ul>
       <p>{request.appName} then saves your household’s people and plans to the household’s own agent. Nothing about your children is sent here.</p>
       {wrongHome && <p role="alert">This Home is signed in as a different person from {request.appName}. Sign in to the same account in both windows, then try again.</p>}
-      {busy && <p role="status">{progress || 'Saving your approval…'}</p>}
-      {busy && !slow && <p>This usually takes about two minutes. Keep this window open.</p>}
-      {slow && busy && <p>This is taking longer than usual. Keep this window open; you do not need to approve again.</p>}
-      <button type="button" className="btn primary" disabled={busy || wrongHome || !session} onClick={() => void approve()}>{busy ? 'Setting up…' : request.household ? 'Approve and finish' : 'Approve and create'}</button>
+      <button type="button" className="btn primary" disabled={busy || wrongHome || !session} onClick={() => void approve()}>{busy ? 'Setting up…' : finishing ? 'Approve and finish' : 'Approve and create'}</button>
       <button type="button" className="btn" disabled={busy} onClick={() => window.close()}>Not now</button>
     </>}
+    {busy && request && <div aria-busy="true">
+      <h2>Setting up {request.name}</h2>
+      <p role="status" aria-live="polite">Step {stage + 1} of 4 · {progress || 'Creating your household…'}</p>
+      <progress aria-label="Household setup progress" value={stage} max={4} style={{ width: '100%' }} />
+      <p>{slow ? 'Home is still working. Keep this window open.' : 'This can take a few minutes. Keep this window open.'} {request.appName} will pick up your saved answers automatically.</p>
+    </div>}
     {error && <p role="alert">{error}</p>}
     {done && request && <>
       <p role="status">{done.created ? 'Created and ready.' : 'Ready.'} {stayed ? `You can close this window. ${request.appName} checks your household and saves what you told it.` : `Taking you back to ${request.appName}…`}</p>
