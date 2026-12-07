@@ -17,6 +17,8 @@
 //   replay    = monotonic publishedAt per subject + tombstones honored by the gate.
 // The VAULT enforces scopes only — never membership (stated so nobody optimizes this gate away).
 // Audit: D1 (spec 322 §7), before commit.
+import { definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
+import workspaceReaders from './workspace-playbook-readers.json';
 import { mergeRelationshipWires } from './relationship-wires.js';
 import { CATALOG_RECORD, compactCatalog, expandCatalog } from './catalog-codec.js';
 import { CATALOG_PAGE_COUNT, CATALOG_ROOT_RECORD, applyCatalogEdit, assembleCatalog, buildPagedCatalog, catalogDigest, compareCatalog, isPageMissing, isPagedCatalogRecord, newGeneration, pageHash, pageRecordOf, pageRows, pagesDigest, planPagedWrite, readCatalogPages, rootState, PAGE_READ_BATCH, type CatalogRoot, type PagedWrite, type StoredRecord } from './catalog-pages.js';
@@ -619,7 +621,7 @@ const libraryDocSize = (data: unknown): number => {
  * `status`, `messaging.send`; the skills registry: `record.get`) are inside it.
  */
 export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
-  'channels.list', 'channels.read', 'channels.post', 'channels.react', 'channels.participants', 'channels.create',
+  'channels.workspacePlaybook.read', 'channels.list', 'channels.read', 'channels.post', 'channels.react', 'channels.participants', 'channels.create',
   'channels.invite', 'channels.revokeParticipant', 'channels.acceptInvite',
   'directory.list', 'directory.publish', 'directory.remove', 'directory.revoke', 'directory.setLocalName',
   'messaging.send', 'messaging.wireStatus',
@@ -5097,6 +5099,14 @@ export class InteractionsDO {
       return json({ error: 'this is the owner’s own operation — an app authenticated as them may not perform it', code: 'owner_only' }, 403);
     }
 
+    // A site-login token may request only the registered workspace's already-known definition.
+    // Owner operations (including assignment get/put) stay on the Home-session rail.
+    if (op === 'channels.workspacePlaybook.read' && (!skillsClientId || principal === sessionSa.toLowerCase()
+        || !workspaceReaders.some((r) => r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
+          && r.clientId === skillsClientId && r.workspace === principal))) {
+      return json({ error: 'this app is not registered to read this workspace playbook' }, 403);
+    }
+
     if (op === 'signing.wireStatus' || op === 'signing.wireEnable' || op === 'signing.wireClear') {
       return this.serviceSigningWireOp(op, principal, sessionSa, body);
     }
@@ -5790,6 +5800,24 @@ export class InteractionsDO {
       //    (ADR-0041 / spec 354 §1): it changes what the agent knows how to do; the mandate still decides
       //    what it may do. The a2a harness re-derives the digest from the embedded definition at run
       //    admission (`src/playbook.ts`); a tampered or absent record leaves the bare harness. ──
+      if (op === 'channels.workspacePlaybook.read') {
+        const pins = body.approvedDigests;
+        if (!Array.isArray(pins) || !pins.length || !pins.every((d) => typeof d === 'string' && /^0x[0-9a-f]{64}$/.test(d))) {
+          return json({ error: 'approved playbook digests required' }, 400);
+        }
+        if (!(await this.communityPresence(grant, principal, sessionSa, sessionCaip, body)).admitted) {
+          return json({ error: 'workspace membership required' }, 403);
+        }
+        const record = await this.readDoc<{ type?: string; definitionDigest?: string; archetypeId?: string; archetypeVersion?: string; definition?: AgentHarnessDefinitionV1 } | null>(grant, 'archetype.assignment', null);
+        if (record === null) return json({ ok: true, record: null });
+        const def = record.definition;
+        if (record.type !== 'ap.archetype-assignment.v1' || !def || !pins.includes(record.definitionDigest)
+            || definitionDigest(def) !== record.definitionDigest || record.archetypeId !== def.archetypeId || record.archetypeVersion !== def.archetypeVersion) {
+          return json({ error: 'the workspace assignment does not match an approved definition' }, 409);
+        }
+        // Only canonical fields from the digest-matched definition. Extra owner metadata stays in the vault.
+        return json({ ok: true, record: { type: record.type, definitionDigest: record.definitionDigest, archetypeId: def.archetypeId, archetypeVersion: def.archetypeVersion, definition: def } });
+      }
       if (op === 'channels.archetypeAssignment.get' || op === 'channels.archetypeAssignment.put') {
         // SELF **OR** STEWARD. An org/workspace/treasury agent's playbook is authored by its custodian
         // through a stewardship wire — but a PERSON is the custodian of their own agent, and there is no
