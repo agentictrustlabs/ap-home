@@ -47,7 +47,7 @@ import { recordConnectedApp } from '../../lib/connected-apps';
 import { provisionCommunityMessaging } from '../../lib/messaging-ceremony';
 import { provisionsCommunityMessaging, reusesStandingGrantWithSelfVault } from '../../whitelabel/provisioning';
 import { setFedcmLoginStatus } from '../../context/session';
-import { beginEnrollmentGrant, hostOf, submitEnrollGrant, deliverEnrollCode, deliverCollectResult, type EnrollApi, isCeremonyTemplate, isDeployTemplate } from './useEnrollReq';
+import { beginEnrollmentGrant, hostOf, submitEnrollGrant, deliverEnrollCode, deliverCollectResult, type EnrollApi, isCeremonyTemplate, isDeployTemplate, usesSessionCeremony } from './useEnrollReq';
 import { BrandShield } from '../shared/BrandShield';
 import { ReceiptCard } from '../shared/ReceiptCard';
 import { ConsentSheet } from '../shared/ConsentSheet';
@@ -162,7 +162,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
       //     nameless connect shape uses) forces the chooser, drops out to `onUnrecognized`, and the request
       //     completes down the ordinary site-login pipeline — one signature, a bare `?code`, and the
       //     ceremony's own branch below never runs. That is what happened to service-agent-wire.
-      const ownerOp = isDeployTemplate(enroll.template) || isCeremonyTemplate(enroll.template);
+      const ownerOp = isDeployTemplate(enroll.template) || usesSessionCeremony(enroll.template);
       const forceChooser =
         enroll.prompt === 'select_account' || enroll.prompt === 'login' || (!enroll.name && !ownerOp);
       if (forceChooser) {
@@ -572,20 +572,26 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
           console.warn('[connect] workspace-member-invite: the invitation could not be sent as a message', e);
         }
       }
+      let completeJoin: (() => Promise<void>) | undefined;
       if (enroll.template === 'workspace-join') {
         if (!enroll.grantOrg) return fail('This join names no workspace.');
         if (!token) return fail('Your Home session is needed to join a workspace.');
+        const workspace = enroll.grantOrg;
+        const attemptKey = `ap_workspace_join:${workspace.toLowerCase()}:${home.address.toLowerCase()}`;
+        const attempt = sessionStorage.getItem(attemptKey) || crypto.randomUUID();
+        sessionStorage.setItem(attemptKey, attempt);
         const tJoin = Date.now();
         const lapJoin = (what: string) => console.info(`[workspace-join] ${what} +${Date.now() - tJoin}ms`);
         setGrantProgress({ step: 1, total: 2, label: 'Claiming your invitation…' });
         const res = await fetch('/connect/workspace-invite', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-          body: JSON.stringify({ workspace: enroll.grantOrg, claim: true }),
+          body: JSON.stringify({ workspace, claim: true, attempt, member: enroll.member }),
         });
         const out = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
           error?: string;
+          receipt?: string;
           invite?: {
             delegation?: unknown; membership?: unknown; workspaceName?: string;
             governor?: string; governorName?: string; governorAccess?: { delegate?: string } | null; relationshipOffer?: unknown;
@@ -595,6 +601,17 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         };
         if (!res.ok || !out.ok || !out.invite?.delegation) {
           return fail(out.error ?? 'No invitation was found for you at this workspace — ask its steward to invite you.');
+        }
+        if (out.receipt) {
+          const receipt = out.receipt;
+          completeJoin = async () => {
+            const done = await fetch('/connect/workspace-invite', {
+              method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+              body: JSON.stringify({ workspace, complete: receipt }),
+            });
+            if (!done.ok) throw new Error('Home could not finish the invitation. Retry in this tab.');
+            sessionStorage.removeItem(attemptKey);
+          };
         }
         lapJoin('invitation claimed');
         const invite = out.invite;
@@ -647,7 +664,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
           // (spec 410 §8) is countersigned INSIDE `recordOrgMembership` from the offer it is handed — the
           // organization signed its half at the invitation.
           setGrantProgress({ step: 2, total: 3, label: `Joining ${invite.governorName || 'the organization'}…` });
-          await recordOrgMembership(home.address, governor, signHash, token, invite.governorAccess ?? null, homeLabel(home.name), relationshipOfferOf(invite.relationshipOffer));
+          await recordOrgMembership(home.address, governor, signHash, token, invite.governorAccess ?? null, homeLabel(home.name), relationshipOfferOf(invite.relationshipOffer), true);
           lapJoin('organization recorded the membership');
           // AND THE TEAM'S OWN MEMBERSHIP, when the invitation was into a team and offered a role (spec 427): a team is
           // an organization and holds its own members. The team's object stamps the role from ITS invitation record.
@@ -656,7 +673,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
           // wire the member reads the team's vault with.
           if (invite.teamAccess && enroll.grantOrg.toLowerCase() !== governor) {
             setGrantProgress({ step: 2, total: 3, label: `Joining the team${invite.teamRoleName ? ` as ${invite.teamRoleName}` : ''}…` });
-            await recordOrgMembership(home.address, enroll.grantOrg, signHash, token, invite.teamAccess, homeLabel(home.name), relationshipOfferOf(invite.teamRelationshipOffer));
+            await recordOrgMembership(home.address, enroll.grantOrg, signHash, token, invite.teamAccess, homeLabel(home.name), relationshipOfferOf(invite.teamRelationshipOffer), true);
             lapJoin('team recorded the membership');
           }
           setGrantProgress({ step: 3, total: 3, label: 'Adding the workspace to where you can work…' });
@@ -993,6 +1010,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         grantedAt: Date.now(),
         expiresAt: tpl?.expiryDays ? Date.now() + tpl.expiryDays * 86_400_000 : undefined,
       });
+      if (completeJoin) await completeJoin();
       setPhase('connected');
       // Long enough for the "connected" receipt to paint; the popup lingering is dead time the
       // member reads as a hang, so keep it short.

@@ -22,6 +22,8 @@ export interface KVNamespace {
    *  Single-use records (an OIDC login attempt, spec 445) are spent through this, never through get + delete. The
    *  Vercel adapter implements it; a KV without it cannot hold a single-use record. */
   take?(key: string): Promise<string | null>;
+  /** Change or delete a record only if it still has the expected bytes. Replacements keep the original expiry. */
+  compareAndSet?(key: string, expected: string, replacement: string | null): Promise<boolean>;
   /** Cloudflare-KV-shaped prefix listing. The Vercel adapter backs it with Upstash SCAN (app/_lib/kv.ts).
    *  Used to enumerate a custodian's `related:<sa>:*` records (demo-selves). Cursor-paged; a batch may be
    *  partial or empty, so callers loop until `list_complete`. */

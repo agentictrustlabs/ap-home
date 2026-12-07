@@ -71,6 +71,18 @@ describe('pending enroll stash', () => {
     expect(href).toContain('code_challenge=challenge');
   });
 
+  it('keeps the invited account, workspace, portal link and email hint across provider sign-in', () => {
+    const member = '0x1111111111111111111111111111111111111111';
+    const workspace = '0x2222222222222222222222222222222222222222';
+    const appLink = 'https://example.test/join#portal=vetters';
+    const email = 'guest@example.test';
+    for (const template of ['workspace-join', 'workspace-member-invite']) {
+      const href = enrollResumeHref({ ...pending(), enroll: { ...pending().enroll, template, member, grantOrg: workspace, loginHint: email, memberEmail: email, appLink } });
+      const query = new URL(href, 'https://home.test').searchParams;
+      expect(Object.fromEntries(query)).toMatchObject({ delegation_template: template, member, grant_org: workspace, login_hint: email, member_email: email, app_link: appLink });
+    }
+  });
+
   it('carries org-create purpose and existing org across the hop', () => {
     const href = enrollResumeHref({
       ...pending(),

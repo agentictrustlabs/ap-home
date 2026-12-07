@@ -17,7 +17,7 @@ import { recordConnectedApp } from '../../lib/connected-apps';
 import { clearStandingGrant } from '../../lib/grant-cache';
 import { setSsoCookie } from '../../lib/sso-cookie';
 import { setFedcmLoginStatus } from '../../context/session';
-import { beginEnrollmentGrant, hostOf, submitEnrollGrant, deliverEnrollCode, isCeremonyTemplate } from './useEnrollReq';
+import { beginEnrollmentGrant, hostOf, submitEnrollGrant, deliverEnrollCode, usesSessionCeremony, isWorkspaceInvitation } from './useEnrollReq';
 import { signHashFor } from '../../home/onboarding';
 import { issueAskAsMeDelegation, toWire } from '../../lib/delegation';
 import { issueAppReadGrantIfDeclared } from '../../home/app-read-grant';
@@ -90,8 +90,8 @@ export function GoogleEnrollResume() {
       // deliver a code with NO org, so the relying app errored "no organization returned from your
       // home". The recognized ceremony owns org selection/creation (chooser, deploy, person grant).
       // A brand-new member's SA is deployed first so re-entry recognizes them.
-      if (enroll && (isCeremonyTemplate(enroll.template) || enroll.template === 'org-create')) {
-        if (enroll.template === 'org-create' && !(agentDeployed && agentAddress)) {
+      if (enroll && (usesSessionCeremony(enroll.template) || enroll.template === 'org-create')) {
+        if ((enroll.template === 'org-create' || isWorkspaceInvitation(enroll.template)) && !(agentDeployed && agentAddress)) {
           const res = await secureHomeNoName({ token });
           if (!res.ok) return fail(res.error);
         }

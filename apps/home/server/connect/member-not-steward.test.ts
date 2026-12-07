@@ -47,6 +47,11 @@ function kv() {
     get: async (k: string) => m.get(k) ?? null,
     put: async (k: string, v: string) => void m.set(k, v),
     delete: async (k: string) => void m.delete(k),
+    compareAndSet: async (k: string, expected: string, value: string | null) => {
+      if (m.get(k) !== expected) return false;
+      if (value === null) m.delete(k); else m.set(k, value);
+      return true;
+    },
     list: async ({ prefix }: { prefix: string }) => ({ keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
   };
 }

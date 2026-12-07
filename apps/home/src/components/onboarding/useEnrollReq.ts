@@ -46,7 +46,7 @@ export interface EnrollReq {
   purpose?: string; // org_create: app-level purpose tag (e.g. jp-adopter-org) — ADR-0025
   grantOrg?: Address; // org_create: a broker org SA to also grant scoped read (spec 246)
   peerTarget?: Address; // `peer-session`: the ONE agent the custodian lets the service call as the identity (allowedTargets = [this])
-  member?: Address; // workspace-member-invite: the person SA being granted into the workspace (P4)
+  member?: Address; // Recipient of a workspace invitation. On join, the session must match if supplied.
   /** workspace-member-invite BY EMAIL, for someone with no Home yet: the Home predicts the person agent that email's
    *  Home will deploy to (`/connect/org-invite/predict`, the derivation the email sign-in performs) and invites THAT. */
   memberEmail?: string;
@@ -533,4 +533,13 @@ export function isDeployTemplate(template: string | undefined | null): boolean {
 
 export function isCeremonyTemplate(template: string | undefined | null): boolean {
   return !!template && (CEREMONY_TEMPLATES as readonly string[]).includes(template);
+}
+
+/** A provider sign-in must resume these operations on the established Home session. */
+export function isWorkspaceInvitation(template: string | undefined | null): boolean {
+  return template === 'workspace-member-invite' || template === 'workspace-join';
+}
+
+export function usesSessionCeremony(template: string | undefined | null): boolean {
+  return isCeremonyTemplate(template) || isWorkspaceInvitation(template);
 }

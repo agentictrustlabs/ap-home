@@ -16,7 +16,7 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
-import { markMember } from '../_lib/steward-record';
+import { markMember, memberMarkKey } from '../_lib/steward-record';
 import { verifyDelegation } from '../_lib/verify-delegation';
 
 function cors(request: Request): Record<string, string> {
@@ -36,6 +36,9 @@ export const onRequestOptions = async ({ request }: FnContext): Promise<Response
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 /** Pending invitations are an offer, not a standing state — a week unclaimed, they expire. */
 const INVITE_TTL_SECONDS = 7 * 24 * 3600;
+const JOIN_WINDOW_MS = 30 * 60_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const missingInvite = 'Home has no pending invitation for this account. If you already joined, return to the app and open your portal. Otherwise ask the steward to invite your personal FaithNet agent name.';
 
 async function sessionPersonOf(request: Request, env: FnContext['env']): Promise<string | null> {
   const auth = request.headers.get('authorization') ?? '';
@@ -75,6 +78,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     teamRoleName?: string;
     /** Member leg: claim (and consume) the pending invitation addressed to the session's person. */
     claim?: boolean;
+    /** A single tab may resume its own claim until it finishes recording membership. */
+    attempt?: string;
+    /** Receipt issued with that claim. Completing an old claim must never remove a new offer. */
+    complete?: string;
   } | null;
   const workspace = (body?.workspace ?? '').toLowerCase();
   if (!ADDRESS.test(workspace)) return jsonCors({ error: 'workspace (0x…40) required' }, request, 400);
@@ -83,23 +90,35 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!person) return jsonCors({ error: 'a Home session is required' }, request, 401);
   const key = (member: string) => `wsinvite:${workspace}:${member}`;
 
-  if (body?.claim) {
-    // MEMBER leg — the session's person claims their own invitation. Single use: the stash is
-    // deleted on read, so a leaked claim response cannot be replayed into a second link.
-    const raw = await env.AUTH_CODES.get(key(person));
-    if (!raw) {
-      return jsonCors(
-        { error: 'Home holds no invitation for you at this workspace — it may have been used already, or sent before access signing. Ask the person who invited you to send it again.' },
-        request,
-        404,
-      );
+  if (body?.claim || body?.complete !== undefined) {
+    if (body.member !== undefined && (typeof body.member !== 'string' || body.member.toLowerCase() !== person))
+      return jsonCors({ error: 'You connected with a different FaithNet account. Choose the invited account, or ask the steward to invite your personal FaithNet agent name.' }, request, 403);
+    if ((body.attempt !== undefined && !UUID.test(body.attempt)) || (body.complete !== undefined && !UUID.test(body.complete)))
+      return jsonCors({ error: 'Invalid join attempt.' }, request, 400);
+    const kv = env.AUTH_CODES;
+    if (!kv.compareAndSet) return jsonCors({ error: 'Invitation storage is unavailable. Try again shortly.' }, request, 503);
+    const inviteKey = key(person);
+    const raw = await kv.get(inviteKey);
+    const { joinClaim, ...invite } = raw ? JSON.parse(raw) : {};
+    if (body.complete !== undefined) {
+      // An acknowledgement is idempotent. It can only spend the exact reservation it was issued for.
+      if (raw && joinClaim?.receipt === body.complete) await kv.compareAndSet(inviteKey, raw, null);
+      return jsonCors({ ok: true }, request);
     }
-    await env.AUTH_CODES.delete(key(person));
-    // The invitation's site grant has the stewardship caveat shape, and from here on the member holds it. Record, where
-    // no client writes, that they came in as a member — so no link of their own can later present it as stewardship
-    // (gcid #37, steward-record.ts). Written before the grant is handed over.
-    await markMember(env.AUTH_CODES, person, workspace, 'workspace-invite:claim');
-    return jsonCors({ ok: true, invite: JSON.parse(raw) }, request);
+    if (!raw || (joinClaim && joinClaim.until <= Date.now())) return jsonCors({ error: missingInvite }, request, 404);
+    if (joinClaim && joinClaim.attempt !== body.attempt)
+      return jsonCors({ error: 'This invitation was opened in another tab. Finish joining in that tab, or ask the steward to send a new invitation.' }, request, 409);
+    // Mark the person as a member before exposing a stewardship-shaped site grant. A failed marker write
+    // leaves the original invitation available; the marker itself never establishes membership or access.
+    await markMember(kv, person, workspace, 'workspace-invite:claim');
+    if (!await kv.get(memberMarkKey(person, workspace)).catch(() => null))
+      return jsonCors({ error: 'Home could not prepare this membership. Retry in this tab.' }, request, 503);
+    const claim = joinClaim ?? (body.attempt ? { attempt: body.attempt, receipt: crypto.randomUUID(), until: Date.now() + JOIN_WINDOW_MS } : null);
+    // Older clients consume immediately. Current clients reserve the offer until all membership writes succeed.
+    // CAS prevents concurrent claims, acknowledgements and replacement invitations from spending one another.
+    if (!await kv.compareAndSet(inviteKey, raw, claim ? JSON.stringify({ ...invite, joinClaim: claim }) : null))
+      return jsonCors({ error: 'This invitation changed during sign-in. Open the latest invitation and try again.' }, request, 409);
+    return jsonCors({ ok: true, invite, ...(claim ? { receipt: claim.receipt } : {}) }, request);
   }
 
   // CUSTODIAN leg — stash a signed grant for a named member. The signer must actually govern
