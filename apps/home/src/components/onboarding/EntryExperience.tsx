@@ -34,7 +34,7 @@ import { DemoPeopleFold } from './DemoPeopleFold';
 import { RecognizedEnroll } from './RecognizedEnroll';
 import { CeremonyProgress } from './CeremonyProgress';
 import { OrgChooser, type OrgChoice } from './OrgChooser';
-import { defaultCommonName, toOrgLabel } from './org-chooser-label';
+import { defaultCommonName } from './org-chooser-label';
 import { BrandShield } from '../shared/BrandShield';
 import { ConsentSheet } from '../shared/ConsentSheet';
 import { ReceiptCard } from '../shared/ReceiptCard';
@@ -1335,13 +1335,14 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
       } else {
         if (orgClient?.partnerProgram && api.enroll.member && api.enroll.member.toLowerCase() !== personAgent.toLowerCase())
           throw new Error('Return to the program and approve with the account that started onboarding.');
-        created = await createOrganization({ address: personAgent, name: api.enroll.name }, orgClient?.partnerProgram ? toOrgLabel(orgBase) : orgBase, delegate, via, auth, {
+        created = await createOrganization({ address: personAgent, name: api.enroll.name }, orgBase, delegate, via, auth, {
           purpose: api.enroll.purpose,
           requestedBy: api.enroll.aud,
           grantOrg: api.enroll.grantOrg,
           existingOrg,
           signAsOrg: choice?.asSteward,
-          displayName: choice?.displayName ?? defaultCommonName(api.enroll?.orgBase),
+          ...(orgClient?.partnerProgram && !existingOrg ? { nameLater: true } : {}),
+          displayName: choice?.displayName ?? (orgClient?.partnerProgram ? orgBase : defaultCommonName(api.enroll?.orgBase)),
           onProgress: setGrantProgress,
         });
       }
@@ -1387,8 +1388,8 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
     );
   }
   // Spec 255 W4.1 — the org-create "connected" receipt: what the single approval accomplished.
-  if (phase === 'connected') return <Shell><BrandShield size={56} /><h1 className="onboarding-h1">{orgBase} is ready</h1><ReceiptCard title={`${orgBase} is ready`} body={existingOrg ? `${orgAppName} can now read what it posts — the organization stays in your control.` : isWorkspace ? `The organization and its workspace are started, their names are claimed, and ${orgAppName} can act as this workspace — revocably.` : `Its home is started, its name is claimed, and ${orgAppName} can now read what it posts.`} /><p className="onboarding-sub">Returning you to {orgAppName}…</p><WorkingBar /></Shell>;
-  if (phase === 'error') return <Shell><h1 className="onboarding-h1">Couldn&apos;t finish</h1><p className="onboarding-hint taken">{err}</p><button className="btn-primary" onClick={() => setPhase(preselected ? 'consent' : 'choose')}>Try again</button></Shell>;
+  if (phase === 'connected') return <Shell><BrandShield size={56} /><h1 className="onboarding-h1">{orgBase} is ready</h1><ReceiptCard title={`${orgBase} is ready`} body={existingOrg ? `${orgAppName} can now read what it posts — the organization stays in your control.` : isWorkspace ? `The organization and its workspace are started, their names are claimed, and ${orgAppName} can act as this workspace — revocably.` : orgClient?.partnerProgram ? `You are the custodian. Your organization is on the private ${orgAppName} partner roster.` : `Its home is started, its name is claimed, and ${orgAppName} can now read what it posts.`} /><p className="onboarding-sub">Returning you to {orgAppName}…</p><WorkingBar /></Shell>;
+  if (phase === 'error') return <Shell><h1 className="onboarding-h1">Couldn&apos;t finish</h1><p className="onboarding-hint taken">{err}</p><button className="btn-primary" onClick={() => setPhase(preselected || (orgClient?.partnerProgram && api.enroll?.orgBase) ? 'consent' : 'choose')}>Try again</button></Shell>;
   return (
     <Shell>
       {/* Spec 255 W3.3 — pre-org-create explainer ABOVE the consent sheet. Consent-level copy (NOT

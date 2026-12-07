@@ -54,7 +54,7 @@ import { ConsentSheet } from '../shared/ConsentSheet';
 import { CeremonyProgress } from './CeremonyProgress';
 import { coinMandateLeg, grantsCoinAtConnect, withCurrencyConsent, withEmailClaimConsent, withProfileNameConsent } from '../../lib/new-member';
 import { OrgChooser, type OrgChoice } from './OrgChooser';
-import { defaultCommonName, toOrgLabel } from './org-chooser-label';
+import { defaultCommonName } from './org-chooser-label';
 import { displayAppDomain, displayAppName } from './org-chooser-label';
 import { knownRelyingClient } from '../../lib/relying-clients';
 import { agentClassOf } from '../../lib/agent-class';
@@ -789,7 +789,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         // a chooser-mode request carries no org_base — the choose-org step above resolved `orgSel`.
         // The person's chooser pick wins over the URL: choosing an EXISTING org while the app
         // suggested a new name must grant from that org, not deploy the suggestion anyway.
-        const orgBase = orgSel?.orgName ?? (relyingApp?.partnerProgram && enroll.orgBase ? toOrgLabel(enroll.orgBase) : enroll.orgBase);
+        const orgBase = orgSel?.orgName ?? enroll.orgBase;
         const existingOrg = orgSel?.existingOrg ?? enroll.existingOrg;
         // SELECT-EXISTING CARRIES NO NAME. `existing_org` names the organization by ADDRESS and
         // deploys nothing — there is no name to claim, which is the whole point — so requiring
@@ -809,7 +809,8 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
             grantOrg: enroll.grantOrg,
             existingOrg,
             signAsOrg: orgSel?.asSteward,
-            displayName: orgSel?.displayName ?? defaultCommonName(enroll.orgBase),
+            ...(relyingApp?.partnerProgram && !existingOrg ? { nameLater: true } : {}),
+            displayName: orgSel?.displayName ?? (relyingApp?.partnerProgram ? enroll.orgBase : defaultCommonName(enroll.orgBase)),
             onProgress: setGrantProgress,
           },
         );

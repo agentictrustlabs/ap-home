@@ -28,7 +28,7 @@ export async function recordPartner(env: Env, program: PartnerProgram, person: s
   if (!await verifiedStewardship(env, person, org)) return false;
   const key = prefix(program) + person + ':' + org;
   const prior = JSON.parse(await env.AUTH_CODES.get(key) ?? '{}');
-  await env.AUTH_CODES.put(key, JSON.stringify({ address: org, custodian: person, custodianLabel: custodianLabel || null, name, handle: handle || null, createdAt: prior.createdAt ?? Date.now() }));
+  await env.AUTH_CODES.put(key, JSON.stringify({ address: org, custodian: person, custodianLabel: custodianLabel || null, name, handle: handle && handle.toLowerCase() !== org ? handle : null, createdAt: prior.createdAt ?? Date.now() }));
   return true;
 }
 
