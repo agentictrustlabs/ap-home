@@ -16,7 +16,7 @@ it('registers all Salt Exchange callbacks and its workspace service on FaithNet'
       'https://saltexchange-web-faithnet.richardpedersen3.workers.dev/',
     ],
     allowed_scopes: ['openid', 'agent'],
-    allowed_delegation_templates: ['site-login', 'workspace-create', 'workspace-member-invite', 'workspace-join', 'service-agent-wire'],
+    allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'workspace-member-invite', 'workspace-join', 'service-agent-wire'],
     home_api_bearer: ['related-orgs', 'channels', 'app-invite'],
     delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
     serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
