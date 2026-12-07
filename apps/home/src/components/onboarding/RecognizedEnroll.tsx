@@ -54,7 +54,7 @@ import { ConsentSheet } from '../shared/ConsentSheet';
 import { CeremonyProgress } from './CeremonyProgress';
 import { coinMandateLeg, grantsCoinAtConnect, withCurrencyConsent, withEmailClaimConsent, withProfileNameConsent } from '../../lib/new-member';
 import { OrgChooser, type OrgChoice } from './OrgChooser';
-import { defaultCommonName } from './org-chooser-label';
+import { defaultCommonName, toOrgLabel } from './org-chooser-label';
 import { displayAppDomain, displayAppName } from './org-chooser-label';
 import { knownRelyingClient } from '../../lib/relying-clients';
 import { agentClassOf } from '../../lib/agent-class';
@@ -277,7 +277,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
       // no eligible existing org it auto-creates under that name (no screen); with eligible
       // orgs it offers them — the app naming a new org must not silently mint a duplicate of
       // one the person already stewards. Everything else goes straight to consent.
-      setPhase(enroll.template === 'org-create' && !enroll.existingOrg && !(enroll.aud === 'wanderwell-studio' && enroll.orgBase) ? 'choose-org' : 'consent');
+      setPhase(enroll.template === 'org-create' && !enroll.existingOrg && !((enroll.aud === 'wanderwell-studio' || relyingApp?.partnerProgram) && enroll.orgBase) ? 'choose-org' : 'consent');
     })();
   }, [enroll, onUnrecognized]);
 
@@ -777,6 +777,8 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         if (!proved.ok) return fail(proved.error);
         code = await submitEnrollGrant(grant_id, proved.grant, proved.org, proved.sessionDelegation);
       } else if (enroll.template === 'org-create') {
+        if (relyingApp?.partnerProgram && enroll.member && enroll.member.toLowerCase() !== home.address.toLowerCase())
+          return fail('Return to the program and approve with the account that started onboarding.');
         // ORG-CREATE for a RECOGNIZED member (e.g. a facilitator org for demo-jp). This component is
         // reached for a NAMELESS enroll (spec 257 §11) — including org-create — but previously ran ONLY
         // the site-login pipeline below, submitting `org=undefined`. The relying app's /token then
@@ -787,7 +789,7 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
         // a chooser-mode request carries no org_base — the choose-org step above resolved `orgSel`.
         // The person's chooser pick wins over the URL: choosing an EXISTING org while the app
         // suggested a new name must grant from that org, not deploy the suggestion anyway.
-        const orgBase = orgSel?.orgName ?? enroll.orgBase;
+        const orgBase = orgSel?.orgName ?? (relyingApp?.partnerProgram && enroll.orgBase ? toOrgLabel(enroll.orgBase) : enroll.orgBase);
         const existingOrg = orgSel?.existingOrg ?? enroll.existingOrg;
         // SELECT-EXISTING CARRIES NO NAME. `existing_org` names the organization by ADDRESS and
         // deploys nothing — there is no name to claim, which is the whole point — so requiring
@@ -1135,6 +1137,9 @@ export function RecognizedEnroll({ api, onUnrecognized }: { api: EnrollApi; onUn
             Organization: <strong>{enroll.orgBase ?? orgSel?.orgName}</strong>
             {enroll.purpose === 'wanderwell-studio-recovery' && enroll.existingOrg ? ` · ${enroll.existingOrg}. Approve presenting the registered name and preparing its business vault.` : (enroll.existingOrg ?? orgSel?.existingOrg) ? ' — existing; no new org is created.' : ' — new.'}
           </p>
+        )}
+        {enroll.template === 'org-create' && relyingApp?.partnerProgram && (
+          <p className="onboarding-sub">You will steward this organization. {appName} will list its name and your account on its private partner roster.</p>
         )}
         {enroll.template === 'org-create' && enroll.registryEntry && relyingApp?.missionRegistryConfig && (
           <p className="onboarding-sub">

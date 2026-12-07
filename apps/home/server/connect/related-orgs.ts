@@ -7,6 +7,8 @@
 // Connect-home vault (KV). person↔org never travels as public graph state.
 import { createPublicClient, http, keccak256, toBytes, type Hex, type Address } from 'viem';
 import { importJwks } from '@agenticprimitives/connect';
+import { partnerPage, programSteward } from '../_lib/partner-roster';
+import { getClient } from '../../src/lib/oidc-clients';
 import { verifySession } from '../_lib/home-session';
 import { buildCustodyDescriptor, relatedAgentWriteContentHash, hashRelatedAgentWriteChallenge, hashRelatedAgentWriteChallengeV3, checkRelatedAgentWriteChallengeVersion, type CustodyDescriptor } from '@agenticprimitives/related-agents';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
@@ -88,6 +90,18 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const homeAud = env.DEMO_SSO_AUD ?? 'demo-sso';
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
+  const view = url.searchParams.get('view');
+  if (view === 'partner-roster' || view === 'partner-organizations') {
+    const aud = unverifiedAud(token);
+    const program = aud && getClient(aud)?.partnerProgram;
+    if (!program || !appMayBear(aud!, 'related-orgs')) return jsonCors({ error: 'No partner program registered.' }, request, 403);
+    const subject = await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
+    const person = subject?.match(/0x[0-9a-f]{40}$/i)?.[0].toLowerCase();
+    if (!person) return jsonCors({ error: 'Sign in with your program account.' }, request, 401);
+    const all = view === 'partner-roster';
+    if (all && !await programSteward(env, program, person)) return jsonCors({ error: 'Only the program steward can read the partner roster.' }, request, 403);
+    return jsonCors(await partnerPage(env, program, person, all, url.searchParams.get('cursor') || undefined), request);
+  }
   let v = await verifySession(token, { keys, expectedAud: clientId ?? homeAud, expectedIss: ownIssuer(request, env) });
   // Person's-own-view (no client_id): also accept a REGISTERED relying-app token (e.g.
   // skills-app), so an app can list the connected person's own orgs — same person, their

@@ -34,7 +34,7 @@ import { DemoPeopleFold } from './DemoPeopleFold';
 import { RecognizedEnroll } from './RecognizedEnroll';
 import { CeremonyProgress } from './CeremonyProgress';
 import { OrgChooser, type OrgChoice } from './OrgChooser';
-import { defaultCommonName } from './org-chooser-label';
+import { defaultCommonName, toOrgLabel } from './org-chooser-label';
 import { BrandShield } from '../shared/BrandShield';
 import { ConsentSheet } from '../shared/ConsentSheet';
 import { ReceiptCard } from '../shared/ReceiptCard';
@@ -1251,9 +1251,12 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
   // with eligible orgs it offers them — never a silent duplicate of one the person stewards.
   // workspace-create is a named deploy of a service-class workspace agent — not an org picker.
   const isWorkspace = api.enroll?.template === 'workspace-create';
+  const orgClient = api.enroll
+    ? (whitelabel.relyingApps.find((a) => a.client_id === api.enroll!.aud) ?? knownRelyingClient(api.enroll.aud))
+    : undefined;
   const preselected = !!api.enroll?.existingOrg;
   const [phase, setPhase] = useState<'choose' | 'consent' | 'busy' | 'connected' | 'error'>(
-    preselected || isWorkspace || (api.enroll?.aud === 'wanderwell-studio' && api.enroll.orgBase) ? 'consent' : 'choose',
+    preselected || isWorkspace || ((api.enroll?.aud === 'wanderwell-studio' || orgClient?.partnerProgram) && api.enroll?.orgBase) ? 'consent' : 'choose',
   );
   const [choice, setChoice] = useState<OrgChoice | null>(null);
   const [err, setErr] = useState('');
@@ -1273,9 +1276,6 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
     ? whitelabel.delegationTemplates['workspace-create']
     : whitelabel.delegationTemplates['org-create'])
     ?? { canDo: [], cannotDo: ['Move funds', 'Add members', 'Act outside this permission'] };
-  const orgClient = api.enroll
-    ? (whitelabel.relyingApps.find((a) => a.client_id === api.enroll!.aud) ?? knownRelyingClient(api.enroll.aud))
-    : undefined;
   const orgAppName = displayAppName(orgClient?.name, api.host);
   const orgAppDomain = displayAppDomain(api.host);
   // The person's chooser pick wins over the URL's suggestion.
@@ -1333,7 +1333,9 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
           onProgress: setGrantProgress,
         });
       } else {
-        created = await createOrganization({ address: personAgent, name: api.enroll.name }, orgBase, delegate, via, auth, {
+        if (orgClient?.partnerProgram && api.enroll.member && api.enroll.member.toLowerCase() !== personAgent.toLowerCase())
+          throw new Error('Return to the program and approve with the account that started onboarding.');
+        created = await createOrganization({ address: personAgent, name: api.enroll.name }, orgClient?.partnerProgram ? toOrgLabel(orgBase) : orgBase, delegate, via, auth, {
           purpose: api.enroll.purpose,
           requestedBy: api.enroll.aud,
           grantOrg: api.enroll.grantOrg,
@@ -1394,6 +1396,7 @@ function OrgConsent({ personAgent, api }: { personAgent: Address; api: ReturnTyp
           including Google. */}
       <div className="securing-explainer pre-prompt-explainer">
         <div className="securing-explainer-title">One tap — approve {existingOrg ? `connecting ${orgBase}` : `creating ${orgBase}`}</div>
+        {orgClient?.partnerProgram && !isWorkspace && <p>You will steward this organization. {orgAppName} will list its name and your account on its private partner roster.</p>}
         <p>
           {api.enroll?.purpose === 'wanderwell-studio-recovery' && existingOrg
             ? `Approve presenting the registered name for ${existingOrg} and preparing its business vault.`

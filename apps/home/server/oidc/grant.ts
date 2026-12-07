@@ -30,6 +30,7 @@ import { idTokenTtl } from '../_lib/session-ttl';
 import { nameClaimForIdToken } from '../../src/lib/new-member';
 import { orgCommonNameFields, sanitizeOrgProfileProjection } from '../../src/lib/org-profile';
 import { isPaymentTemplate } from '../../src/whitelabel/config';
+import { programMember, recordPartner } from '../_lib/partner-roster';
 import { isMarkedMember, linkMaySteward } from '../_lib/steward-record';
 import { isRememberedTemplate, termsFor } from '../../src/lib/consent-terms';
 import { resolveClient } from '../_lib/oidc-registry';
@@ -255,6 +256,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       return json({ error: 'the organization link can be written only for the person who signed this grant' }, 403);
     }
     const org = orgPayload.orgAgent.toLowerCase();
+    const program = grant.delegation_template === 'org-create' ? getClient(grant.client_id)?.partnerProgram : undefined;
+    if (program && (!/^0x[0-9a-f]{40}$/.test(org) || org === person || orgPayload.purpose !== program.purpose ||
+        !await programMember(env, program, person)))
+      return json({ error: 'Accept your program invitation before onboarding a partner organization.' }, 403);
     const existing = JSON.parse((await env.AUTH_CODES.get(`related:${person}:${org}`)) ?? '{}') as Record<string, unknown>;
     // A MEMBER IS NOT MADE A STEWARD HERE (gcid #37). The org payload is the ceremony page's say-so; a member's
     // workspace site grant has the stewardship shape. On a member link, or for a person the server saw join as a
@@ -303,6 +308,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (seeded?.displayName || seeded?.website) (link as Record<string, unknown>).orgProfile = seeded;
     await env.AUTH_CODES.put(`related:${person}:${org}`, JSON.stringify(link));
     orgCommonName = orgCommonNameFields(link.orgName, (link as Record<string, unknown>).orgProfile);
+    if (program && (link.kind !== 'org' || link.parent !== person || link.purpose !== program.purpose ||
+        !await recordPartner(env, program, person, org, orgCommonName.displayName || String(link.orgName || org), String(link.orgName || ''), grant.agent_name)))
+      return json({ error: 'Home could not confirm personal stewardship for the partner roster. Review your organization at Home and retry.' }, 403);
     const idxKey = `related-idx:${person}`;
     const idx = JSON.parse((await env.AUTH_CODES.get(idxKey)) ?? '[]') as string[];
     if (!idx.includes(org)) { idx.push(org); await env.AUTH_CODES.put(idxKey, JSON.stringify(idx)); }
