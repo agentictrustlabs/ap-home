@@ -10,6 +10,7 @@
 // IT IS NEVER MINTED FROM A TOKEN. `withRecognition` is called only where a credential was just proved, and no endpoint
 // turns a session token into this cookie. If one did, a stolen token would buy the cookie and the cookie would prove
 // nothing. A session that exists when this ships gets its cookie at the person's next credential ceremony.
+import { HOME_SIGN_IN_TTL } from './session-ttl';
 import { CONNECT_DOMAIN } from '../../src/lib/domain';
 import { DEPLOYMENT_EPOCH } from '../../src/lib/chain';
 import { resolveOrigin, type Env, type KVNamespace } from './server-broker';
@@ -18,8 +19,8 @@ const SECURE_NAME = '__Secure-ap_sid';
 const PLAIN_NAME = 'ap_sid';
 const KEY = (hash: string): string => `recognition:${hash}`;
 
-/** Spec 445 §3.3, lifetime A: as long as the session minted beside it. Capped, so a demo account's ten-year session is
- *  not ten years of recognition. Lifetime B (30 days) is an owner decision and is not this. */
+/** Spec 445 §3.3, lifetime A: as long as the session minted beside it. FaithNet recognizes an ordinary credential for its seven-day session.
+ *  Demo and exceptional sessions retain the twelve-hour cap. */
 const MAX_TTL_SECONDS = 12 * 3600;
 
 export interface Recognition {
@@ -135,7 +136,8 @@ export async function withRecognition(res: Response, ctx: Ctx, proved: Proved): 
     if (origin && origin !== resolveOrigin(request, env as Env)) return res;
     if (!res.ok && res.status !== 302) return res;
     if (proved.assurance !== 'onchain-confirmed') return await clearRecognition(res, ctx);
-    const ttl = Math.min(proved.ttlSeconds, MAX_TTL_SECONDS);
+    const ttl = proved.principal.madeBy !== 'demo-persona' && proved.ttlSeconds === HOME_SIGN_IN_TTL
+      ? HOME_SIGN_IN_TTL : Math.min(proved.ttlSeconds, MAX_TTL_SECONDS);
     const sid = newSid();
     const rec: Recognition = { sub: proved.sub, cred: proved.principal.kind, auth_time: Math.floor(Date.now() / 1000), ...(DEPLOYMENT_EPOCH ? { epoch: DEPLOYMENT_EPOCH } : {}), ...(proved.principal.madeBy ? { made_by: proved.principal.madeBy } : {}) };
     await env.AUTH_CODES.put(KEY(await hashOf(sid)), JSON.stringify(rec), { expirationTtl: ttl });

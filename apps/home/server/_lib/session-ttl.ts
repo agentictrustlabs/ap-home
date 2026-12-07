@@ -9,10 +9,20 @@
 // session that outlives a working session, a production one wants the exposure window short. A
 // bearer token with no revocation path is valid for its whole life to whoever holds it.
 import type { Env } from './server-broker';
+import { CONNECT_DOMAIN } from '../../src/lib/domain';
 import { whitelabel } from '../../src/whitelabel/config';
 
 /** 7 days. Long enough that a working session is not interrupted; short enough to bound a leak. */
 export const SESSION_TTL_DEFAULT = 604_800;
+
+/** Human sign-ins at FaithNet last one week from credential verification. */
+const isFaithNet = CONNECT_DOMAIN === 'faithnet.me';
+export const HOME_SIGN_IN_TTL = isFaithNet ? SESSION_TTL_DEFAULT : 3600;
+
+/** FaithNet's browser and token exchange entry points use the registered app lifetime. */
+export function browserAppTtl(env: Pick<Env, 'ID_TOKEN_TTL_SECONDS'>, clientId: string, demo: boolean): number {
+  return isFaithNet && !demo ? idTokenTtl(env, clientId) : 3600;
+}
 
 /** Floor of 60s and a ceiling of 30 days: a typo of "60000" days is a mistake, not a policy, and a
  *  sub-minute token would expire between minting and first use. */

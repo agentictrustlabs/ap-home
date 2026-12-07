@@ -9,6 +9,7 @@
 // Verification is delegated to Twilio Verify when configured; otherwise a self-stored dev OTP (deploy-safe).
 // SMS is a CONTACT-CONTROL signal (SIM-swap-prone) — the intended durable path is: bootstrap here, then the
 // client prompts a passkey (see PhoneAuthCard). This route does not itself gate high-trust authority.
+import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
@@ -148,11 +149,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       assurance: custodyGrade ? 'onchain-confirmed' : 'asserted',
       aud: custodyGrade ? custodyAud : rec.aud,
       iss,
-      ttlSeconds: 3600,
+      ttlSeconds: HOME_SIGN_IN_TTL,
       ...(custodyGrade ? { rotation } : {}),
     },
     signer,
   );
   // `custody:true` → the client secures the home on-chain (secureHomeNoName) THEN prompts a passkey.
-  return withRecognition(json({ status: 'issued', token, via: 'phone', custody: custodyGrade }), { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: 3600 });
+  return withRecognition(json({ status: 'issued', token, via: 'phone', custody: custodyGrade }), { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
 };

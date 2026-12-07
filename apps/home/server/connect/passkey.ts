@@ -9,6 +9,7 @@
 // challenge), then RECONNECT (mint a custody-grade session + record the facet). If the
 // SA doesn't exist yet → bootstrap. No KV facet needed — so an SA created in any flow is
 // recognized, and a freshly-deployed one isn't re-deployed (no AA25).
+import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
@@ -102,9 +103,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const sub = toCanonicalAgentId(CHAIN_ID, sa);
   const { signer } = await getServer(env);
   const token = await mintAgentSession(
-    { sub, principal, assurance: 'onchain-confirmed', aud: body.aud, iss, ttlSeconds: 3600 },
+    { sub, principal, assurance: 'onchain-confirmed', aud: body.aud, iss, ttlSeconds: HOME_SIGN_IN_TTL },
     signer,
   );
   await recordCredentialFacet(env.AUTH_CODES, principal, sub);
-  return withRecognition(json({ status: 'issued', token, agent: sa }), { request, env }, { sub, principal, assurance: 'onchain-confirmed', ttlSeconds: 3600 });
+  return withRecognition(json({ status: 'issued', token, agent: sa }), { request, env }, { sub, principal, assurance: 'onchain-confirmed', ttlSeconds: HOME_SIGN_IN_TTL });
 };

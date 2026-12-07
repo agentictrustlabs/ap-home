@@ -4,6 +4,7 @@
 //   • email facet exists      → ISSUE a login-grade session (asserted; email is never custody-grade).
 //   • no facet                → BOOTSTRAP (a new person home needs to be created; client onboards).
 // The OTP record is keyed by SHA-256(email); the code is checked with bounded attempts (anti-brute-force).
+import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
@@ -165,12 +166,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       assurance: custodyGrade ? 'onchain-confirmed' : 'asserted',
       aud: custodyGrade ? custodyAud : rec.aud,
       iss,
-      ttlSeconds: 3600,
+      ttlSeconds: HOME_SIGN_IN_TTL,
       ...(custodyGrade ? { rotation } : {}),
     },
     signer,
   );
   // `custody:true` tells the client to secure the home on-chain (secureHomeNoName) before proceeding — a
   // fresh KMS home isn't deployed until then. For a linked device home it's already secured.
-  return withRecognition(json({ status: 'issued', token, via: 'email', custody: custodyGrade }), { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: 3600 });
+  return withRecognition(json({ status: 'issued', token, via: 'email', custody: custodyGrade }), { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
 };

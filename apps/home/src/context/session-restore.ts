@@ -33,14 +33,18 @@ interface SavedSession {
  * current-epoch credential with Home before using it. Only try a given token once. */
 export async function restoreSavedSession<T>(
   local: SavedSession | null, cookie: SavedSession | null, epoch: string | undefined,
-  check: (token: string) => Promise<T | null>,
+  check: (token: string) => Promise<T | null>, preferred?: (profile: T) => boolean,
 ) {
+  let first: (SavedSession & { profile: T; fromCookie: boolean }) | null = null;
   const checked = new Set<string>();
   for (const saved of [local, cookie]) {
     if (!saved?.token || !saved.via || (epoch && saved.deploymentEpoch !== epoch) || checked.has(saved.token)) continue;
     checked.add(saved.token);
     const profile = await check(saved.token);
-    if (profile) return { ...saved, profile, fromCookie: saved === cookie };
+    if (!profile) continue;
+    const verified = { ...saved, profile, fromCookie: saved === cookie };
+    if (!preferred || preferred(profile)) return verified;
+    first ??= verified;
   }
-  return null;
+  return first;
 }

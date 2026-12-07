@@ -16,6 +16,7 @@
 // (spec 426 §6/§8 — v1 is self-acting). The audience is a registered client, never a free string, so
 // the token cannot be replayed to an app the Home does not know. Nothing here is a grant: the executor
 // re-runs its own authority server-side (ADR-0041 — the bearer is an ingress envelope).
+import { browserAppTtl } from '../_lib/session-ttl';
 import { importJwks, mintIdToken } from '@agenticprimitives/connect';
 import { idTokenIsDemo, mintIdTokenWithProvenance, principalIsDemo } from '../_lib/demo-provenance';
 import { verifySession } from '../_lib/home-session';
@@ -23,7 +24,6 @@ import { appMayBear, verifyIdTokenForRelyingClient } from '../_lib/person-bearer
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { resolveClient } from '../_lib/oidc-registry';
 
-const ID_TOKEN_TTL = 3600;
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
   new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', ...cors } });
@@ -103,7 +103,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   } catch {
     agentName = undefined;
   }
-  const ttl = notAfter === null ? ID_TOKEN_TTL : Math.min(ID_TOKEN_TTL, notAfter - Math.floor(Date.now() / 1000));
+  const appTtl = browserAppTtl(env, clientId, demo);
+  const ttl = notAfter === null ? appTtl : Math.min(appTtl, notAfter - Math.floor(Date.now() / 1000));
   if (ttl <= 0) return json({ error: 'session not verified' }, 401);
   const idToken = await mintIdTokenWithProvenance(
     { iss: resolveOrigin(request, env), sub: sub as Parameters<typeof mintIdToken>[0]['sub'], aud: clientId, ttlSeconds: ttl, ...(agentName ? { agentName } : {}) },

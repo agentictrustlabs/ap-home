@@ -5,8 +5,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ORIGIN = { value: 'https://www.faithnet.me' };
 vi.mock('./server-broker', () => ({ resolveOrigin: () => ORIGIN.value }));
-vi.mock('../../src/lib/domain', () => ({ CONNECT_DOMAIN: 'faithnet.me' }));
-vi.mock('../../src/lib/chain', () => ({ DEPLOYMENT_EPOCH: 'epoch-1' }));
+vi.mock('../../src/lib/domain', async (original) => ({
+  ...await original<typeof import('../../src/lib/domain')>(), CONNECT_DOMAIN: 'faithnet.me',
+}));
+vi.mock('../../src/lib/chain', async (original) => ({
+  ...await original<typeof import('../../src/lib/chain')>(), DEPLOYMENT_EPOCH: 'epoch-1',
+}));
 
 import { clearRecognition, markLoginStart, readRecognition, startedInThisBrowser, withRecognition } from './recognition';
 

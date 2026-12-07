@@ -128,6 +128,9 @@ FedCM still reads `ap_sso` cross-site. Moving those is W7.
 
 ### 3.3 How long recognition lasts — an owner decision
 
+**FaithNet update, 2026-12-07.** The owner chose seven days from an ordinary human sign-in for the FaithNet Home session and its recognition cookie. The signed expiry is fixed at credential verification. Email and phone codes keep their existing short verification windows. The original estate decision is recorded below.
+
+
 | | Lifetime of the recognition cookie | What a returning person meets at the Home |
 | --- | --- | --- |
 | **A** | 1 hour, the same as the session it is minted beside | within the hour: nothing. After it: their credential, then nothing. |

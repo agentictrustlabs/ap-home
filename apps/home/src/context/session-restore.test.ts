@@ -55,3 +55,12 @@ describe('restoring Home credentials for organization review', () => {
     expect(check.mock.calls).toEqual([['local']]);
   });
 });
+
+it('finds the account named in the review even if the first valid browser session belongs to someone else', async () => {
+  const local = { token: 'first', via: 'Google' }, cookie = { token: 'second', via: 'email' };
+  const check = async (token: string) => ({ person: token });
+  const result = await restoreSavedSession(local, cookie, undefined, check, profile => profile.person === 'second');
+  expect(result).toMatchObject({ token: 'second', fromCookie: true });
+  const different = await restoreSavedSession(local, cookie, undefined, check, profile => profile.person === 'third');
+  expect(different?.token).toBe('first');
+});
