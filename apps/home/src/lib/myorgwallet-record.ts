@@ -35,7 +35,8 @@ const registryAbi = parseAbi([
   "function isValid(bytes32 uid) view returns (bool)",
 ]);
 export type WalletIntent = {
-  action: "issue" | "publish";
+  action: "issue" | "publish" | "browse" | "import";
+  document?: VerifiableCredential;
   state: string;
   person: Address;
   org: Address;
@@ -51,7 +52,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
   if (
     CHAIN_ID !== 34348 ||
     !p ||
-    !["issue", "publish"].includes(p.action) ||
+    !["issue", "publish", "browse", "import"].includes(p.action) ||
     !isAddress(p.person) ||
     !isAddress(p.org) ||
     p.person.toLowerCase() === p.org.toLowerCase() ||
@@ -64,6 +65,8 @@ export function parseWalletIntent(raw: string): WalletIntent {
         !/^[A-Z][a-zA-Z0-9]{0,48}Credential$/.test(p.type) ||
         !/^\d{4}-\d\d-\d\dT/.test(p.validFrom) ||
         !Number.isFinite(Date.parse(p.validFrom)))) ||
+    (p.action === "import" &&
+      (!p.document?.proof || !Array.isArray(p.document.type))) ||
     (p.action === "publish" && !/^0x[0-9a-f]{64}$/.test(p.hash))
   )
     throw Error("Invalid MyOrgWallet credential request.");
@@ -94,10 +97,11 @@ const rpc = () =>
 async function vault(
   token: string,
   org: Address,
-  name: string,
+  name?: string,
   artifact?: object,
 ) {
-  const q = new URLSearchParams({ org, folder, name });
+  const q = new URLSearchParams({ org, folder });
+  if (name) q.set("name", name);
   const r = await fetch("/connect/library?" + q, {
     cache: "no-store",
     method: artifact ? "POST" : "GET",
@@ -114,39 +118,91 @@ async function vault(
     throw Error(
       v.error || "The organization vault did not confirm this operation.",
     );
-  if (artifact) return v;
+  if (artifact) {
+    if (v.ok !== true)
+      throw Error("The organization vault did not confirm the save.");
+    return [];
+  }
   if (v.owner?.toLowerCase() !== org.toLowerCase() || v.ownerKind !== "org")
     throw Error("The vault belongs to a different organization.");
-  return v.artifacts.find(
-    (a: { folder: string; name: string; id: string }) =>
-      a.folder === folder && a.name === name && a.id === name.slice(2, 66),
+  const records: WalletArtifact[] = v.artifacts.filter(
+    (a: WalletArtifact) =>
+      a.folder === folder &&
+      /^[a-f0-9]{64}$/.test(a.id) &&
+      a.name === "0x" + a.id + ".json" &&
+      (!name || a.name === name),
   );
+  return records;
 }
-export async function readStoredCredential(
-  token: string,
-  p: WalletIntent,
-  hash: Hex,
-): Promise<VerifiableCredential> {
-  const a = await vault(token, p.org, hash + ".json");
+type WalletArtifact = {
+  folder: string;
+  name: string;
+  id: string;
+  accessPolicy: string;
+  bytesB64?: string;
+};
+function decodePrivate(a?: WalletArtifact): VerifiableCredential {
   if (!a || a.accessPolicy !== "private" || !a.bytesB64)
     throw Error(
       "The private credential was not found in this organization vault.",
     );
-  const vc = JSON.parse(
-    new TextDecoder().decode(
-      Uint8Array.from(atob(a.bytesB64), (c) => c.charCodeAt(0)),
-    ),
-  ) as VerifiableCredential;
+  const bytes = Uint8Array.from(atob(a.bytesB64), (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+async function verifiedDocument(
+  vc: VerifiableCredential,
+  p: WalletIntent,
+  hash: Hex,
+) {
   const { issuer, subject } = parties(p);
   if (
     credentialHash(vc) !== hash ||
     vc.issuer.toLowerCase() !== "eip155:34348:" + issuer.toLowerCase() ||
     String(vc.credentialSubject.id).toLowerCase() !==
       "did:pkh:eip155:34348:" + subject.toLowerCase() ||
-    !(await verifyCredential(vc, classifiedSignatureVerifier(rpc()), { chainId: CHAIN_ID })).valid
+    !(
+      await verifyCredential(vc, classifiedSignatureVerifier(rpc()), {
+        chainId: CHAIN_ID,
+      })
+    ).valid
   )
     throw Error("The stored credential failed FaithNet verification.");
   return vc;
+}
+export async function readStoredCredential(
+  token: string,
+  p: WalletIntent,
+  hash: Hex,
+) {
+  const [artifact] = await vault(token, p.org, hash + ".json");
+  return verifiedDocument(decodePrivate(artifact), p, hash);
+}
+export async function listWalletCredentials(token: string, p: WalletIntent) {
+  const artifacts: WalletArtifact[] = await vault(token, p.org);
+  const rows = [];
+  for (const a of artifacts) {
+    if (a.accessPolicy !== "private") continue;
+    const vc = decodePrivate(a);
+    const issuer = (["personal", "organization"] as const).find((role) => {
+      const pair = parties({ ...p, issuer: role });
+      return (
+        vc.issuer?.toLowerCase() ===
+          "eip155:34348:" + pair.issuer.toLowerCase() &&
+        String(vc.credentialSubject?.id).toLowerCase() ===
+          "did:pkh:eip155:34348:" + pair.subject.toLowerCase()
+      );
+    });
+    if (!issuer) continue;
+    const hash = ("0x" + a.id) as Hex;
+    await verifiedDocument(vc, { ...p, issuer }, hash);
+    rows.push({
+      hash,
+      issuer,
+      type: vc.type.at(-1),
+      statement: String(vc.credentialSubject.statement || ""),
+    });
+  }
+  return rows;
 }
 export async function issueWalletCredential(
   token: string,
@@ -154,30 +210,32 @@ export async function issueWalletCredential(
   p: WalletIntent,
 ) {
   const { issuer, subject } = parties(p);
-  const vc = await signCredential(
-    {
-      "@context": [VC_CONTEXT_V2],
-      type: ["VerifiableCredential", p.type],
-      issuer: "eip155:34348:" + issuer.toLowerCase(),
-      validFrom: p.validFrom,
-      credentialSubject: {
-        id: "did:pkh:eip155:34348:" + subject.toLowerCase(),
-        statement: p.statement,
-        ...(p.claims ? { claims: p.claims } : {}),
-      },
-    },
-    {
-      issuerAddress: issuer,
-      verifyingContract: issuer,
-      chainId: CHAIN_ID,
-      signDigest: await signHashFor(via, issuer, { token }),
-    },
-  );
-  if (!(await verifyCredential(vc, classifiedSignatureVerifier(rpc()), { chainId: CHAIN_ID })).valid)
-    throw Error("FaithNet could not verify the issuer signature.");
+  const vc =
+    p.action === "import" && p.document
+      ? p.document
+      : await signCredential(
+          {
+            "@context": [VC_CONTEXT_V2],
+            type: ["VerifiableCredential", p.type],
+            issuer: "eip155:34348:" + issuer.toLowerCase(),
+            validFrom: p.validFrom,
+            credentialSubject: {
+              id: "did:pkh:eip155:34348:" + subject.toLowerCase(),
+              statement: p.statement,
+              ...(p.claims ? { claims: p.claims } : {}),
+            },
+          },
+          {
+            issuerAddress: issuer,
+            verifyingContract: issuer,
+            chainId: CHAIN_ID,
+            signDigest: await signHashFor(via, issuer, { token }),
+          },
+        );
   const digest = credentialHash(vc);
+  await verifiedDocument(vc, p, digest);
   const name = digest + ".json";
-  const existing = await vault(token, p.org, name);
+  const [existing] = await vault(token, p.org, name);
   if (!existing) {
     const bytes = new TextEncoder().encode(JSON.stringify(vc));
     await vault(token, p.org, name, {
@@ -219,13 +277,23 @@ export async function publishWalletAttestation(
   const registry = CONTRACTS.attestationRegistry;
   const client = rpc();
   async function valid() {
-    const read = {address: registry, abi: registryAbi, args: [uid] as const};
-    if (!await client.readContract({...read,functionName:'isValid'})) return false;
-    const record = await client.readContract({...read,functionName:'getAttestation'});
-    if (record.uid !== uid || record.credentialHash !== hash || record.schemaId !== schemaId ||
-        record.credentialType !== credentialType || record.issuer.toLowerCase() !== issuer.toLowerCase() ||
-        record.subject.toLowerCase() !== subject.toLowerCase() || record.offchainCredentialStatusList !== zeroHash)
-      throw Error('The registry entry does not match this credential.');
+    const read = { address: registry, abi: registryAbi, args: [uid] as const };
+    if (!(await client.readContract({ ...read, functionName: "isValid" })))
+      return false;
+    const record = await client.readContract({
+      ...read,
+      functionName: "getAttestation",
+    });
+    if (
+      record.uid !== uid ||
+      record.credentialHash !== hash ||
+      record.schemaId !== schemaId ||
+      record.credentialType !== credentialType ||
+      record.issuer.toLowerCase() !== issuer.toLowerCase() ||
+      record.subject.toLowerCase() !== subject.toLowerCase() ||
+      record.offchainCredentialStatusList !== zeroHash
+    )
+      throw Error("The registry entry does not match this credential.");
     return true;
   }
   if (await valid()) return { hash, uid };
