@@ -56,6 +56,9 @@ export interface Env {
   // ─── Google OIDC (real). See OIDC-SETUP.md. ────────────────────────
   /** Google OAuth 2.0 Client ID (public-ish; set as a Pages env var/secret). */
   GOOGLE_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  LINKEDIN_REDIRECT_URI?: string;
   /** Google OAuth 2.0 Client SECRET — server-side only; `wrangler pages secret put`. */
   GOOGLE_CLIENT_SECRET?: string;
   /** Must EXACTLY match the redirect URI registered in Google Cloud Console,

@@ -1,0 +1,214 @@
+import { beforeAll, beforeEach, afterEach, it, expect, vi } from "vitest";
+import { SignJWT, generateKeyPair, exportJWK, compactVerify } from "jose";
+import { keccak256, toBytes, toHex } from "viem";
+import { canonicalize } from "@agenticprimitives/privacy-credentials";
+import type { Env } from "../_lib/server-broker";
+import { startOrReview, finishLinkedIn } from "./linkedin";
+
+const home = "https://www.faithnet.me",
+  issuer = "https://www.linkedin.com/oauth";
+const person = "0x" + "1".repeat(40),
+  org = "0x" + "2".repeat(40),
+  state = crypto.randomUUID();
+const session = vi.hoisted(() => vi.fn());
+vi.mock("../_lib/connector-session", () => ({ connectorSession: session }));
+vi.mock("./related-orgs", () => ({
+  onRequestGet: async () =>
+    Response.json({ orgs: [{ orgAgent: org, relationship: "steward" }] }),
+}));
+const records = new Map<string, string>();
+const env = {
+  LINKEDIN_CLIENT_ID: "client",
+  LINKEDIN_CLIENT_SECRET: "test-secret",
+  BROKER_KID: "home-test",
+  AUTH_CODES: {
+    get: async (k: string) => records.get(k) ?? null,
+    put: async (k: string, v: string) => {
+      records.set(k, v);
+    },
+    take: async (k: string) => {
+      const result = records.get(k);
+      records.delete(k);
+      return result ?? null;
+    },
+  },
+} as unknown as Env;
+let provider: Awaited<ReturnType<typeof generateKeyPair>>,
+  broker: typeof provider;
+beforeAll(async () => {
+  provider = await generateKeyPair("RS256");
+  broker = await generateKeyPair("ES256", { extractable: true });
+  env.BROKER_PRIVATE_JWK = JSON.stringify(await exportJWK(broker.privateKey));
+});
+beforeEach(() => {
+  records.clear();
+  session.mockResolvedValue({ person, token: "home-session" });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+function post(action: string, holderOrg?: string) {
+  return startOrReview({
+    env,
+    request: new Request(home + "/connect/linkedin", {
+      method: "POST",
+      headers: { origin: home },
+      body: JSON.stringify({ action, state, holderOrg }),
+    }),
+  });
+}
+function callback(
+  state: string,
+  cookie: string,
+  params: Record<string, string>,
+) {
+  return finishLinkedIn({
+    env,
+    request: new Request(
+      home +
+        "/oidc/linkedin/callback?" +
+        new URLSearchParams({ state, ...params }),
+      { headers: { cookie } },
+    ),
+  });
+}
+async function start(holderOrg?: string) {
+  const result = await post("start", holderOrg);
+  expect(result.status).toBe(200);
+  const q = new URL((await result.json()).url).searchParams;
+  expect(q.get("scope")).toBe("openid profile");
+  return {
+    flow: q.get("state")!,
+    nonce: q.get("nonce")!,
+    cookie: result.headers.get("set-cookie")!.split(";")[0]!,
+  };
+}
+function outcome(r: Response) {
+  const u = new URL(r.headers.get("location")!);
+  expect(u.origin + u.pathname).toBe(home + "/wallet-record");
+  return JSON.parse(new URLSearchParams(u.hash.slice(1)).get("request")!)
+    .outcome;
+}
+async function providerResponse(
+  nonce: string,
+  returnedSubject = "member-pairwise-id",
+) {
+  const token = await new SignJWT({ nonce })
+    .setSubject("member-pairwise-id")
+    .setProtectedHeader({ alg: "RS256", kid: "linkedin-test" })
+    .setIssuer(issuer)
+    .setAudience("client")
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(provider.privateKey);
+  const jwk = {
+    ...(await exportJWK(provider.publicKey)),
+    kid: "linkedin-test",
+    alg: "RS256",
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const u = String(input);
+      if (u.endsWith("/accessToken")) {
+        expect(
+          new URLSearchParams(init!.body as URLSearchParams).get(
+            "redirect_uri",
+          ),
+        ).toBe(env.LINKEDIN_REDIRECT_URI || home + "/oidc/linkedin/callback");
+        return Response.json({
+          id_token: token,
+          access_token: "provider-access-token",
+        });
+      }
+      if (u.endsWith("/jwks")) return Response.json({ keys: [jwk] });
+      if (u === "https://api.linkedin.com/v2/userinfo")
+        return Response.json({
+          sub: returnedSubject,
+          name: "Test Member",
+          email: "omitted@example.test",
+        });
+      throw Error("Unexpected provider call");
+    }),
+  );
+}
+it.each([undefined, org])(
+  "resumes the existing provider exchange and signs matching Social Account facts for %s",
+  async (holderOrg) => {
+    const { flow, nonce, cookie } = await start(holderOrg);
+    await providerResponse(nonce);
+    expect(
+      (await callback(flow, "wrong=cookie", { code: "provider-code" })).status,
+    ).toBe(400);
+    expect(
+      outcome(await callback(flow, cookie, { code: "provider-code" })),
+    ).toBe("ready");
+    expect(
+      (await callback(flow, cookie, { code: "provider-code" })).status,
+    ).toBe(400);
+    const { draft } = await (await post("review", holderOrg)).json();
+    expect(draft.type).toBe("SocialAccountCredential");
+    const { homeProof, ...claims } = draft.claims;
+    expect(claims).toMatchObject({
+      platform: "LinkedIn",
+      providerSubject: "member-pairwise-id",
+      requestId: state,
+      accountName: "Test Member",
+      connectedBy: person,
+    });
+    const proof = await compactVerify(homeProof, broker.publicKey, {
+      algorithms: ["ES256"],
+    });
+    expect(proof.protectedHeader.typ).toBe("linkedin-account+jws");
+    expect(toHex(proof.payload)).toBe(
+      keccak256(
+        toBytes(
+          canonicalize({
+            audience: "myorgwallet-app.workspace",
+            holder: holderOrg ?? person,
+            draft: { ...draft, claims },
+          }),
+        ),
+      ),
+    );
+    expect(JSON.stringify([...records.values()])).not.toMatch(
+      /omitted@example|provider-access-token|provider-code/,
+    );
+    session.mockResolvedValue({
+      person: "0x" + "3".repeat(40),
+      token: "other-session",
+    });
+    expect((await post("review", holderOrg)).status).toBe(410);
+  },
+);
+it("handles denial, a mismatched nonce, and a different userinfo subject without issuing evidence", async () => {
+  for (const cause of ["declined", "nonce", "subject"]) {
+    const { flow, nonce, cookie } = await start();
+    await providerResponse(
+      cause === "nonce" ? "wrong" : nonce,
+      cause === "subject" ? "another-member" : undefined,
+    );
+    expect(
+      outcome(
+        await callback(
+          flow,
+          cookie,
+          cause === "declined" ? { error: "access_denied" } : { code: "code" },
+        ),
+      ),
+    ).toBe(cause === "declined" ? "cancelled" : "failed");
+    expect((await post("review")).status).toBe(410);
+  }
+});
+
+it('uses the registered wallet callback for both authorization and token exchange', async () => {
+  env.LINKEDIN_REDIRECT_URI = 'http://localhost:4173/linkedincallback';
+  try {
+    const started = await post('start');
+    const url = new URL((await started.json()).url);
+    expect(url.searchParams.get('redirect_uri')).toBe(env.LINKEDIN_REDIRECT_URI);
+    await providerResponse(url.searchParams.get('nonce')!);
+    const cookie = started.headers.get('set-cookie')!.split(';')[0]!;
+    expect(outcome(await callback(url.searchParams.get('state')!, cookie, {code: 'provider-code'}))).toBe('ready');
+  } finally { delete env.LINKEDIN_REDIRECT_URI; }
+});

@@ -10,9 +10,8 @@
 // never keyed by (iss,sub). The callback (`/oidc/google/callback`, `purpose: 'connector'`) hands the tokens to the
 // agent runtime over the custody bridge, which envelope-encrypts them under her SA per provider; the Home keeps nothing.
 import { beginLogin } from '@agenticprimitives/connect-auth/google';
-import { importJwks } from '@agenticprimitives/connect';
-import { verifySession } from '../_lib/home-session';
-import { getServer, ownIssuer, json, type FnContext } from '../_lib/server-broker';
+import { connectorSession } from '../_lib/connector-session';
+import { json, type FnContext } from '../_lib/server-broker';
 import { signBridgeCall } from '../_lib/bridge-hmac';
 
 // No address-book connector (owner, 2026-10-26): friends are two-way, self-sovereign relationships — a Google Contacts
@@ -28,17 +27,6 @@ export const isConnectorName = (n: string): n is ConnectorName => n === 'calenda
 export const CALENDAR_SCOPE_READ = CONNECTORS.calendar.read[0]!;
 export const CALENDAR_SCOPE_EVENTS = CONNECTORS.calendar.write![0]!;
 
-async function personFromSession(env: FnContext['env'], request: Request): Promise<{ person: string; token: string } | null> {
-  const auth = request.headers.get('authorization') ?? '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  if (!token) return null;
-  const { jwks } = await getServer(env);
-  const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) });
-  if (!v.ok) return null;
-  const person = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() ?? null;
-  return person ? { person, token } : null;
-}
 
 export async function connectorBridge(env: FnContext['env'], audience: 'custody.connector.store' | 'custody.connector.status' | 'custody.connector.disconnect', payload: unknown): Promise<{ status: number; body: unknown }> {
   if (!env.A2A_CUSTODY_URL || !env.A2A_CUSTODY_BRIDGE_SECRET) return { status: 503, body: { ok: false, error: 'custody_bridge_not_configured' } };
@@ -49,7 +37,7 @@ export async function connectorBridge(env: FnContext['env'], audience: 'custody.
 }
 
 export const onRequestPost = async (name: ConnectorName, { request, env }: FnContext): Promise<Response> => {
-  const who = await personFromSession(env, request);
+  const who = await connectorSession(env, request);
   if (!who) return json({ ok: false, error: 'unauthorized' }, 401);
   const c = CONNECTORS[name];
   const body = (await request.json().catch(() => null)) as { action?: string; write?: boolean; returnTo?: string } | null;

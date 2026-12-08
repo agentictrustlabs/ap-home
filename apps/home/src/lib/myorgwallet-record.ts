@@ -50,6 +50,7 @@ const deliveryId = (hash: Hex) =>
 export type WalletIntent = {
   action:
     | "issue"
+    | "linkedin"
     | "publish"
     | "browse"
     | "import"
@@ -57,6 +58,7 @@ export type WalletIntent = {
     | "issuer-review"
     | "personal";
   holderOrg?: Address;
+  outcome?: "ready" | "cancelled" | "failed";
   publicationType?: string;
   ticket?: string;
   handle?: string;
@@ -79,6 +81,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     !p ||
     ![
       "issue",
+      "linkedin",
       "publish",
       "browse",
       "import",
@@ -88,7 +91,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     ].includes(p.action) ||
     !isAddress(p.person) ||
     (p.holderOrg !== undefined &&
-      (!["issue", "publish", "personal"].includes(p.action) ||
+      (!["issue", "linkedin", "publish", "personal"].includes(p.action) ||
         !isAddress(p.holderOrg) ||
         p.holderOrg.toLowerCase() === p.person.toLowerCase() ||
         /^0x0{40}$/i.test(p.holderOrg))) ||
@@ -139,6 +142,10 @@ export function parseWalletIntent(raw: string): WalletIntent {
     person: p.person,
     ...(p.holderOrg && { holderOrg: p.holderOrg.toLowerCase() as Address }),
     action: p.action,
+    ...(p.action === "linkedin" &&
+      ["ready", "cancelled", "failed"].includes(p.outcome) && {
+        outcome: p.outcome,
+      }),
     statement: drafting ? p.statement : "",
     type: drafting ? p.type : "",
     validFrom: drafting ? p.validFrom : "",
@@ -453,6 +460,9 @@ export async function listHolderCredentialReferences(
         refs.push({
           hash,
           type: result.document.type.at(-1)!,
+          ...(result.document.type.at(-1) === "SocialAccountCredential" &&
+            (result.document.credentialSubject.claims as Record<string, unknown> | undefined)?.platform === "LinkedIn" &&
+            { platform: "LinkedIn" }),
           issuer: "myorgwallet" as const,
         });
       continue;

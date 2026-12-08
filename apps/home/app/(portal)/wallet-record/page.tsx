@@ -31,6 +31,7 @@ const titles = {
     "Authorize the MyOrgWallet workspace to issue credentials",
   browse: "Find an earlier organization credential",
   personal: "Your personal credentials",
+  linkedin: "Connect LinkedIn for a Social Account credential",
   issue: "Create a private credential",
   import: "Save a signed credential",
   publish: "Publish a public attestation",
@@ -99,7 +100,7 @@ export default function WalletRecord() {
         (!request ||
           !session ||
           request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
-          !["issue", "publish"].includes(request.action)) && (
+          !["issue", "linkedin", "publish"].includes(request.action)) && (
           <p>
             <a href={new URL("/records", callback).href}>
               Return to MyOrgWallet
@@ -144,6 +145,59 @@ function Review({
       setReady(false);
       setError("");
       setNeedsDelivery(false);
+      if (p.action === "linkedin") {
+        if (!check && p.outcome === "cancelled")
+          throw Error("LinkedIn sign-in was cancelled.");
+        if (!check && p.outcome === "failed")
+          throw Error("Home could not verify the response from LinkedIn.");
+        const review = p.outcome === "ready" && !check;
+        const response = await fetch("/connect/linkedin", {
+          method: "POST",
+          cache: "no-store",
+          headers: {
+            authorization: "Bearer " + token,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            state: p.state,
+            holderOrg: p.holderOrg,
+            action: review ? "review" : "start",
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok)
+          throw Error(result.error || "Home could not connect LinkedIn.");
+        if (!active) return;
+        if (review) {
+          if (
+            result.draft?.type !== "SocialAccountCredential" ||
+            result.draft.claims?.requestId !== p.state ||
+            result.draft.claims?.connectedBy !== p.person.toLowerCase() ||
+            !result.draft.claims?.homeProof
+          )
+            throw Error("The LinkedIn result does not match this request.");
+          onReissue(
+            parseWalletIntent(
+              JSON.stringify({
+                ...result.draft,
+                action: "issue",
+                person: p.person,
+                holderOrg: p.holderOrg,
+                state: p.state,
+              }),
+            ),
+          );
+        } else {
+          const url = new URL(result.url);
+          if (
+            url.origin !== "https://www.linkedin.com" ||
+            url.pathname !== "/oauth/v2/authorization"
+          )
+            throw Error("Home returned an invalid LinkedIn destination.");
+          location.replace(url.href);
+        }
+        return;
+      }
       if (p.holderOrg || ["issuer-review", "browse"].includes(p.action)) {
         const response = await fetch(
           "/connect/related-orgs?view=governing-organizations",
@@ -221,7 +275,7 @@ function Review({
     return () => {
       active = false;
     };
-  }, [p, token, check, recordAction]);
+  }, [p, token, check, recordAction, onReissue]);
   useEffect(
     () => () => {
       if (download) URL.revokeObjectURL(download);
@@ -315,7 +369,7 @@ function Review({
       setBusy(false);
     }
   }
-  const claims = doc?.credentialSubject.claims || p.claims || {};
+  const claims = (doc?.credentialSubject.claims || p.claims || {}) as Record<string, unknown>;
   return (
     <>
       <p>Individual · {p.person}</p>
@@ -341,12 +395,25 @@ function Review({
         (!needsDelivery || recordAction) &&
         (error ? (
           <button className="btn" onClick={() => retryCheck((n) => n + 1)}>
-            Retry check
+            {p.action === "linkedin" ? "Connect LinkedIn again" : "Retry check"}
           </button>
         ) : (
           <p role="status">Checking with FaithNet…</p>
         ))}
-      {p.action === "authorize-workspace" ? (
+      {p.action === "linkedin" ? (
+        <button
+          className="btn ghost"
+          onClick={() => {
+            const back = new URL("/records", callback);
+            back.hash = new URLSearchParams({
+              walletCancelled: p.state,
+            }).toString();
+            location.replace(back.href);
+          }}
+        >
+          Cancel
+        </button>
+      ) : p.action === "authorize-workspace" ? (
         <>
           <p>
             myorgwallet-app.org authorizes the dedicated key held by
@@ -434,11 +501,16 @@ function Review({
           <p>Credential issuer · myorgwallet-app.org · {WALLET_ISSUER}</p>
           <p>{doc?.type.at(-1) || p.publicationType || p.type}</p>
           <p>{String(doc?.credentialSubject.statement || p.statement || "")}</p>
-          {Object.entries(claims).map(([k, v]) => (
-            <p key={k}>
-              {k} · {String(v)}
-            </p>
-          ))}
+          {Object.entries(claims)
+            .filter(
+              ([k]) =>
+                !(claims.homeProof && ["homeProof", "requestId"].includes(k)),
+            )
+            .map(([k, v]) => (
+              <p key={k}>
+                {k} · {String(v)}
+              </p>
+            ))}
           {p.action === "publish" ? (
             <>
               <p>
