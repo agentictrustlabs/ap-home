@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { CompactSign } from "jose";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import { keccak256, toBytes } from "viem";
+import { getClient, clientAllowsRedirect } from "../../src/lib/oidc-clients";
 import { personFromBearer } from "../_lib/person-bearer";
 import { connectorSession } from "../_lib/connector-session";
 import { getServer, type FnContext } from "../_lib/server-broker";
@@ -14,7 +15,77 @@ import {
 
 const home = "https://www.faithnet.me";
 const ttl = 600;
-type BadgeRequest = { state?: unknown; holderOrg?: unknown } | null;
+type BadgeRequest = {
+  state?: unknown;
+  holderOrg?: unknown;
+  connect?: unknown;
+  reuseVerified?: boolean;
+  action?: string;
+} | null;
+type VerifiedMember = { sub: string; name?: string; verifiedAt: string };
+
+function cookieValue(request: Request, name: string) {
+  return (request.headers.get("cookie") ?? "")
+    .split(";")
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(name + "="))
+    ?.slice(name.length + 1);
+}
+
+// Resume only the registered wallet's site-login, at Home's own authorize page.
+function connectReturn(query: unknown) {
+  if (typeof query !== "string" || query.length > 2400) return;
+  const q = new URLSearchParams(query);
+  const client = getClient("myorgwallet");
+  if (
+    !client ||
+    q.get("client_id") !== client.client_id ||
+    q.get("delegation_template") !== "site-login" ||
+    !clientAllowsRedirect(client, q.get("redirect_uri") ?? "") ||
+    q.get("delegate")?.toLowerCase() !== client.delegate.toLowerCase() ||
+    !/^[\w-]{43}$/.test(q.get("code_challenge") ?? "") ||
+    ![q.get("state"), q.get("nonce")].every(
+      (v) => v && /^[\w-]{16,128}$/.test(v),
+    )
+  )
+    return;
+  const back = new URL("/", home);
+  for (const key of [
+    "client_id",
+    "redirect_uri",
+    "delegation_template",
+    "delegate",
+    "agent_name",
+    "state",
+    "nonce",
+    "code_challenge",
+    "login_hint",
+    "prompt",
+  ]) {
+    const value = q.get(key);
+    if (value) back.searchParams.set(key, value);
+  }
+  if (q.get("mode") === "popup") back.searchParams.set("mode", "popup");
+  back.searchParams.set("response_type", "code");
+  back.searchParams.set("code_challenge_method", "S256");
+  back.searchParams.set("scope", "openid profile agent");
+  return back;
+}
+
+async function verifiedMember(
+  env: FnContext["env"],
+  sessionKey: string | undefined,
+  person: string,
+) {
+  if (!sessionKey) return;
+  const raw = await env.AUTH_CODES.get(sessionKey);
+  if (!raw) return;
+  const saved = JSON.parse(raw) as { person: string; member: VerifiedMember };
+  const age = Date.now() - Date.parse(saved.member.verifiedAt);
+  if (saved.person === person && age >= 0 && age < ttl * 1000)
+    return saved.member;
+}
+
 const response = (
   value: object,
   status = 200,
@@ -41,6 +112,8 @@ type Flow = {
   redirectUri: string;
   oauthState?: string;
   codeVerifier?: string;
+  connectReturn?: string;
+  sessionKey?: string;
 };
 const readyKey = (f: Pick<Flow, "state" | "person">) =>
   ["linkedin:review", f.person, "personal", f.state].join(":");
@@ -84,7 +157,7 @@ export async function startOrReview({
     );
     return response({ state, person: who.person });
   }
-  if (body?.action === "start") return startBadge({ request, env }, body); // Older Home tabs.
+  if (body?.action === "start") return startLinkedIn({ request, env }, body); // Older Home tabs.
   if (body?.action !== "review")
     return response({ error: "Invalid LinkedIn badge action." }, 400);
   const target = await personalBadge({ request, env }, body);
@@ -114,7 +187,9 @@ async function personalBadge({ request, env }: FnContext, body: BadgeRequest) {
   if (
     !body ||
     typeof body.state !== "string" ||
-    !/^[a-zA-Z0-9-]{32,64}$/.test(body.state) ||
+    !(
+      body.connect !== undefined ? /^[\w-]{16,128}$/ : /^[a-zA-Z0-9-]{32,64}$/
+    ).test(body.state) ||
     body.holderOrg !== undefined
   ) {
     return response(
@@ -125,24 +200,57 @@ async function personalBadge({ request, env }: FnContext, body: BadgeRequest) {
   return {
     state: body.state,
     person: who.person,
+    sessionKey: who.token ? "linkedin:member:" + digest(who.token) : undefined,
   };
 }
 
-export async function startBadge(ctx: FnContext, body: BadgeRequest) {
+export async function startLinkedIn(ctx: FnContext, body: BadgeRequest) {
   const target = await personalBadge(ctx, body);
   if (target instanceof Response) return target;
   const { env } = ctx;
-  const client = linkedInClient(env);
-  if (!client) return unavailable();
-  const walletApproved = target.state.startsWith("badge-");
+  const resume = connectReturn(body?.connect);
   if (
-    walletApproved &&
-    (await env.AUTH_CODES.get(readyKey(target))) !== pendingBadge
+    body?.connect !== undefined &&
+    (!resume || resume.searchParams.get("state") !== target.state)
   )
     return response(
-      { error: "Start a new LinkedIn badge in MyOrgWallet." },
-      410,
+      { error: "Open LinkedIn from your MyOrgWallet Connect request." },
+      400,
     );
+  const member =
+    resume || body?.reuseVerified
+      ? await verifiedMember(env, target.sessionKey, target.person)
+      : undefined;
+  if (body?.action === "status")
+    return resume
+      ? response({ connected: !!member })
+      : response({ error: "Invalid Connect request." }, 400);
+  const walletApproved = !resume && target.state.startsWith("badge-");
+  if (walletApproved) {
+    const saved = await env.AUTH_CODES.get(readyKey(target));
+    if (saved && saved !== pendingBadge && body?.reuseVerified)
+      return response(JSON.parse(saved));
+    if (saved !== pendingBadge)
+      return response(
+        { error: "Start a new LinkedIn badge in MyOrgWallet." },
+        410,
+      );
+  }
+  if (member && resume) return response({ connected: true });
+  if (member && body?.reuseVerified && walletApproved) {
+    const result = await badgeEvidence(
+      env,
+      { ...target, walletApproved },
+      member,
+    );
+    if (result) return response(result);
+    const saved = await env.AUTH_CODES.get(readyKey(target));
+    return saved && saved !== pendingBadge
+      ? response(JSON.parse(saved))
+      : response({ error: "Reopen your LinkedIn badge request." }, 410);
+  }
+  const client = linkedInClient(env);
+  if (!client) return unavailable();
   const login = beginLinkedIn(client, env.LINKEDIN_REDIRECT_URI);
   const cookie = random();
   await env.AUTH_CODES.put(
@@ -150,6 +258,7 @@ export async function startBadge(ctx: FnContext, body: BadgeRequest) {
     JSON.stringify({
       ...target,
       walletApproved,
+      ...(resume && { connectReturn: resume.href }),
       redirectUri: login.redirectUri,
       nonce: login.nonce,
       codeVerifier: login.codeVerifier,
@@ -179,11 +288,7 @@ export async function finishLinkedIn({
   )
     return response({ error: "Invalid LinkedIn return." }, 400);
   const name = cookieName(state);
-  const cookie = (request.headers.get("cookie") ?? "")
-    .split(";")
-    .map((s) => s.trim())
-    .find((s) => s.startsWith(name + "="))
-    ?.slice(name.length + 1);
+  const cookie = cookieValue(request, name);
   const key = "linkedin:flow:" + state,
     raw = await env.AUTH_CODES.get(key);
   if (!raw || !cookie || !env.AUTH_CODES.take)
@@ -201,25 +306,29 @@ export async function finishLinkedIn({
       403,
     );
   function back(outcome?: string) {
-    const url = new URL("/wallet-record?from=myorgwallet", home);
-    url.hash = new URLSearchParams({
-      request: JSON.stringify({
-        action: "linkedin",
-        state: flow.state,
-        person: flow.person,
-        outcome,
-      }),
-    }).toString();
-    return new Response(null, {
-      status: 303,
-      headers: {
-        location: url.href,
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-        "set-cookie":
-          name + "=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
-      },
+    const url = flow.connectReturn
+      ? new URL(flow.connectReturn)
+      : new URL("/wallet-record?from=myorgwallet", home);
+    if (flow.connectReturn) {
+      if (outcome) url.searchParams.set("linkedin_outcome", outcome);
+    } else {
+      url.hash = new URLSearchParams({
+        request: JSON.stringify({
+          action: "linkedin",
+          state: flow.state,
+          person: flow.person,
+          outcome,
+        }),
+      }).toString();
+    }
+    const headers = new Headers({
+      location: url.href,
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "set-cookie":
+        name + "=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
     });
+    return new Response(null, { status: 303, headers });
   }
   if (flow.holderOrg !== undefined) return back("failed");
   if (q.get("error") === "access_denied") return back("cancelled");
@@ -241,55 +350,79 @@ export async function finishLinkedIn({
       code,
     );
     if (!user) return back("failed");
-    const draft = {
-      type: "SocialAccountCredential",
-      statement: "I connected my LinkedIn member account.",
-      validFrom: new Date().toISOString(),
-      claims: {
-        platform: "LinkedIn",
-        providerSubject: user.sub,
-        ...(user.name && { accountName: user.name }),
-        connectedBy: flow.person,
-        requestId: flow.state,
-        verificationMethod: "OpenIDConnect",
-      },
-    };
-    const proofInput = keccak256(
-      toBytes(
-        canonicalize({
-          audience: "myorgwallet-app.workspace",
-          holder: flow.person,
-          draft,
-        }),
-      ),
-    );
-    const { signer } = await getServer(env);
-    const homeProof = await new CompactSign(toBytes(proofInput))
-      .setProtectedHeader({
-        alg: signer.alg,
-        kid: signer.kid,
-        typ: "linkedin-account+jws",
-      })
-      .sign(signer.privateKey);
-    const result = JSON.stringify({
-      draft: { ...draft, claims: { ...draft.claims, homeProof } },
-      walletApproved: flow.walletApproved === true,
-    });
-    if (flow.walletApproved) {
-      // Exactly one verified callback can fill the personal badge the wallet requested.
-      if (
-        !(await env.AUTH_CODES.compareAndSet?.(
-          readyKey(flow),
-          pendingBadge,
-          result,
-        ))
-      )
-        return back("failed");
-    } else {
-      await env.AUTH_CODES.put(readyKey(flow), result, { expirationTtl: ttl });
+    const member = { ...user, verifiedAt: new Date().toISOString() };
+    if (!flow.connectReturn && !(await badgeEvidence(env, flow, member)))
+      return back("failed");
+    if (flow.sessionKey) {
+      try {
+        await env.AUTH_CODES.put(
+          flow.sessionKey,
+          JSON.stringify({ person: flow.person, member }),
+          { expirationTtl: ttl },
+        );
+      } catch {
+        // An already approved badge can still finish from its saved evidence.
+        if (flow.connectReturn) return back("failed");
+      }
     }
     return back("ready");
   } catch {
     return back("failed");
   }
+}
+
+async function badgeEvidence(
+  env: FnContext["env"],
+  flow: Pick<Flow, "state" | "person" | "walletApproved">,
+  user: VerifiedMember,
+) {
+  const draft = {
+    type: "SocialAccountCredential",
+    statement: "I connected my LinkedIn member account.",
+    validFrom: user.verifiedAt,
+    claims: {
+      platform: "LinkedIn",
+      providerSubject: user.sub,
+      ...(user.name && { accountName: user.name }),
+      connectedBy: flow.person,
+      requestId: flow.state,
+      verificationMethod: "OpenIDConnect",
+    },
+  };
+  const proofInput = keccak256(
+    toBytes(
+      canonicalize({
+        audience: "myorgwallet-app.workspace",
+        holder: flow.person,
+        draft,
+      }),
+    ),
+  );
+  const { signer } = await getServer(env);
+  const homeProof = await new CompactSign(toBytes(proofInput))
+    .setProtectedHeader({
+      alg: signer.alg,
+      kid: signer.kid,
+      typ: "linkedin-account+jws",
+    })
+    .sign(signer.privateKey);
+  const evidence = {
+    draft: { ...draft, claims: { ...draft.claims, homeProof } },
+    walletApproved: flow.walletApproved === true,
+  };
+  const result = JSON.stringify(evidence);
+  if (flow.walletApproved) {
+    // Exactly one verified callback can fill the personal badge the wallet requested.
+    if (
+      !(await env.AUTH_CODES.compareAndSet?.(
+        readyKey(flow),
+        pendingBadge,
+        result,
+      ))
+    )
+      return undefined;
+  } else {
+    await env.AUTH_CODES.put(readyKey(flow), result, { expirationTtl: ttl });
+  }
+  return evidence;
 }

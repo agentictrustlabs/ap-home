@@ -188,7 +188,7 @@ function Review({
           },
           body: JSON.stringify({
             state: p.state,
-            ...(review && { action: "review" }),
+            ...(review ? { action: "review" } : { reuseVerified: true }),
           }),
         });
         const result = await response.json();
@@ -198,7 +198,7 @@ function Review({
           throw Error(result.error || "Home could not connect LinkedIn.");
         }
         if (!active) return;
-        if (review) {
+        if (review || result.draft) {
           if (
             result.draft?.type !== "SocialAccountCredential" ||
             result.draft.claims?.requestId !== p.state ||

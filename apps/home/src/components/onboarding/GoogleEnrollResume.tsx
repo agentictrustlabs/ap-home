@@ -24,6 +24,7 @@ import { issueAppReadGrantIfDeclared } from '../../home/app-read-grant';
 import { listManagedAgents, resolveTreasuryByConvention } from '../../connect-client';
 import { BrandShield } from '../shared/BrandShield';
 import { ReceiptCard } from '../shared/ReceiptCard';
+import { LinkedInConnectOption } from './LinkedInConnectOption';
 import { ConsentSheet } from '../shared/ConsentSheet';
 import { RequiredNameGate } from './RequiredNameGate';
 import { askRemembered } from './remembered';
@@ -412,6 +413,7 @@ export function GoogleEnrollResume() {
   return (
     <div className="onboarding-screen">
       <div className="onboarding-card wide">
+        <LinkedInConnectOption enroll={enroll} token={token} via="Google" popupMode={pending.popupMode} />
         <ConsentSheet
           title={fmt(c.authorizeStepTitle, { app: appName })}
           signedInAs={home?.name?.trim() || (home?.address ? `${home.address.slice(0, 6)}…${home.address.slice(-4)}` : '')}
