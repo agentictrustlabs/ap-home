@@ -562,6 +562,7 @@ export interface Env {
    *  Use env.MCP.fetch(...) instead of fetch(MCP_URL/...) — sibling
    *  Worker calls via workers.dev hit Cloudflare error 1042. */
   MCP?: Fetcher;
+  MYORGWALLET_WORKSPACE?: Fetcher;
   /** Spec 415 A4 — service binding to the skills corpus (skills-mcp): an instruction skill's body, read by digest when
    *  the planner chooses it (`skill-apply.ts`). Same-account Workers cannot be fetched by hostname (CF-1042). */
   SKILLS_MCP?: Fetcher;
@@ -1625,7 +1626,8 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
           return r.ok && r.clientId === 'myorgwallet' ? r.sa : null;
         },
         resolve: async (ticket) => {
-          const r = await fetch('https://myorgwallet-a2a-faithnet.richardpedersen3.workers.dev/publication/resolve', {
+          if (!c.env.MYORGWALLET_WORKSPACE) return null;
+          const r = await c.env.MYORGWALLET_WORKSPACE.fetch('https://myorgwallet-workspace/publication/resolve', {
             method: 'POST',
             redirect: 'manual',
             headers: { authorization: 'Bearer ' + ticket },
