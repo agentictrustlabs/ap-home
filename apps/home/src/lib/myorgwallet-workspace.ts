@@ -38,6 +38,7 @@ const rpc = () =>
 async function issuerRequest(path: string, body?: object) {
   const r = await fetch("/wallet-issuer/" + path, {
     method: body ? "POST" : "GET",
+    credentials: "omit",
     cache: "no-store",
     redirect: "error",
     headers: { "content-type": "application/json" },

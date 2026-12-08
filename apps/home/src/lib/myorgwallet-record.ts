@@ -621,6 +621,7 @@ export async function publishWalletAttestation(
     const id = crypto.randomUUID();
     const r = await fetch("/wallet-agent/" + encodeURIComponent(p.handle!), {
       method: "POST",
+      credentials: "omit",
       redirect: "error",
       headers: {
         authorization: "Bearer " + token,

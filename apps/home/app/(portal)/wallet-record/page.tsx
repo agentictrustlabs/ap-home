@@ -152,7 +152,10 @@ function Review({
         if (active) setFacet(config);
       }
       if (p.action === "issue") {
-        const r = await fetch("/wallet-issuer/status", { cache: "no-store" });
+        const r = await fetch("/wallet-issuer/status", {
+          cache: "no-store",
+          credentials: "omit",
+        });
         const v = await r.json();
         if (!r.ok || !v.ready)
           throw Error(
