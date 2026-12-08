@@ -972,6 +972,7 @@
         "(portal)/registry",
         "(portal)/trust-graph",
         "(portal)/attestations",
+        "(portal)/wallet-record",
         "(portal)/org/[org]/naming",
         "(portal)/org/[org]/registry",
         "(portal)/org/[org]/trust-graph",
