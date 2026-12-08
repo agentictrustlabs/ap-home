@@ -31,7 +31,7 @@ const titles = {
     "Authorize the MyOrgWallet workspace to issue credentials",
   browse: "Find an earlier organization credential",
   personal: "Your personal credentials",
-  issue: "Review your credential",
+  issue: "Create a private credential",
   import: "Save a signed credential",
   publish: "Publish a public attestation",
   "issuer-review": "Approve issuance as myorgwallet-app.org",
@@ -95,11 +95,17 @@ export default function WalletRecord() {
             onReissue={setRequest}
           />
         ))}
-      {callback && (
-        <p>
-          <a href={new URL("/records", callback).href}>Return to MyOrgWallet</a>
-        </p>
-      )}
+      {callback &&
+        (!request ||
+          !session ||
+          request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
+          !["issue", "publish"].includes(request.action)) && (
+          <p>
+            <a href={new URL("/records", callback).href}>
+              Return to MyOrgWallet
+            </a>
+          </p>
+        )}
     </SectionShell>
   );
 }
@@ -114,6 +120,7 @@ function Review({
   via: ReturnType<typeof resolveVia>;
   onReissue: (p: WalletIntent) => void;
 }) {
+  const recordAction = p.action === "issue" || p.action === "publish";
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [needsDelivery, setNeedsDelivery] = useState(false);
@@ -164,9 +171,11 @@ function Review({
           );
         if (active) setSteward(canSign);
       }
-      if (p.holderOrg && !(await organizationDeliveryEnabled(p.holderOrg))) {
+      const missingDelivery =
+        p.holderOrg && !(await organizationDeliveryEnabled(p.holderOrg));
+      if (missingDelivery) {
         if (active) setNeedsDelivery(true);
-        return;
+        if (!recordAction) return;
       }
       if (p.action === "authorize-workspace") {
         const config = await prepareIssuerCeremony();
@@ -195,7 +204,7 @@ function Review({
         );
         if (active) setPersonal(rows);
       }
-      if (p.action === "publish") {
+      if (p.action === "publish" && !missingDelivery) {
         const bundle = await readHolderPackage(
           token,
           p.person,
@@ -212,7 +221,7 @@ function Review({
     return () => {
       active = false;
     };
-  }, [p, token, check]);
+  }, [p, token, check, recordAction]);
   useEffect(
     () => () => {
       if (download) URL.revokeObjectURL(download);
@@ -232,20 +241,25 @@ function Review({
     }).toString();
     location.replace(back.href);
   }
+  async function grantVaultAccess() {
+    if (!p.holderOrg || !steward)
+      throw Error("An organization steward must approve vault access.");
+    const result = await activateInboxDeliveryIfNeeded(p.holderOrg, via, {
+      token,
+    });
+    if (!result.ok) throw Error(result.error);
+    if (!(await organizationDeliveryEnabled(p.holderOrg))) {
+      throw Error(
+        "FaithNet could not confirm the organization’s delivery grant.",
+      );
+    }
+  }
   async function authorizeVault() {
-    if (!p.holderOrg || !steward || !needsDelivery || busy) return;
+    if (!needsDelivery || busy) return;
     setBusy(true);
     setError("");
     try {
-      const result = await activateInboxDeliveryIfNeeded(p.holderOrg, via, {
-        token,
-      });
-      if (!result.ok) throw Error(result.error);
-      if (!(await organizationDeliveryEnabled(p.holderOrg))) {
-        throw Error(
-          "FaithNet could not confirm the organization’s delivery grant.",
-        );
-      }
+      await grantVaultAccess();
       retryCheck((n) => n + 1);
     } catch (e) {
       setError((e as Error).message);
@@ -286,11 +300,15 @@ function Review({
         finish({ references: personal });
         return;
       }
+      if (needsDelivery && recordAction) {
+        await grantVaultAccess();
+        setNeedsDelivery(false);
+      }
       const r =
         p.action === "publish"
           ? await publishWalletAttestation(token, via, p)
           : await issueWalletCredential(token, via, p);
-      finish({ ...r, type: walletCredentialType(doc?.type.at(-1) || p.type) });
+      finish({ type: walletCredentialType(doc?.type.at(-1) || p.type), ...r });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -306,19 +324,21 @@ function Review({
       {needsDelivery && (
         <section aria-label="Organization vault access">
           <p>
-            The organization needs to authorize FaithNet’s delivery service to
-            read and write its library records. The same grant also covers
-            invitation records and inbox delivery.
+            This approval also grants FaithNet’s delivery service access to the
+            organization vault for one year. It can read and write library and
+            invitation records and deliver inbox and direct messages.
           </p>
-          <button className="btn" disabled={busy} onClick={authorizeVault}>
-            {busy
-              ? "Authorizing vault access…"
-              : "Authorize organization vault access"}
-          </button>
+          {!recordAction && (
+            <button className="btn" disabled={busy} onClick={authorizeVault}>
+              {busy
+                ? "Authorizing vault access…"
+                : "Authorize organization vault access"}
+            </button>
+          )}
         </section>
       )}
       {!ready &&
-        !needsDelivery &&
+        (!needsDelivery || recordAction) &&
         (error ? (
           <button className="btn" onClick={() => retryCheck((n) => n + 1)}>
             Retry check
@@ -412,7 +432,7 @@ function Review({
       ) : (
         <>
           <p>Credential issuer · myorgwallet-app.org · {WALLET_ISSUER}</p>
-          <p>{doc?.type.at(-1) || p.type}</p>
+          <p>{doc?.type.at(-1) || p.publicationType || p.type}</p>
           <p>{String(doc?.credentialSubject.statement || p.statement || "")}</p>
           {Object.entries(claims).map(([k, v]) => (
             <p key={k}>
@@ -461,17 +481,32 @@ function Review({
             {busy
               ? "Waiting for FaithNet…"
               : p.action === "publish"
-              ? p.holderOrg
-                ? "Publish from the organization smart account"
-                : "Publish from my personal smart account"
+              ? needsDelivery
+                ? "Authorize vault access and publish attestation"
+                : "Approve and publish attestation"
               : p.action === "import"
               ? "Verify and save in my personal vault"
               : p.action === "issuer-review"
               ? "Approve and sign credential"
-              : p.holderOrg
-              ? "Request and save in the organization vault"
-              : "Request and save in my personal vault"}
+              : needsDelivery
+              ? "Authorize vault access and create credential"
+              : "Approve and create credential"}
           </button>
+          {recordAction && (
+            <button
+              className="btn ghost"
+              disabled={busy}
+              onClick={() => {
+                const back = new URL("/records", callback);
+                back.hash = new URLSearchParams({
+                  walletCancelled: p.state,
+                }).toString();
+                location.replace(back.href);
+              }}
+            >
+              Cancel
+            </button>
+          )}
           {download && (
             <p>
               <a href={download} download="myorgwallet-signed-credential.json">
