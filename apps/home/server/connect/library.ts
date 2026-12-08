@@ -601,7 +601,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
         }
         throw e;
       }
-      return jsonCors({ ok: true, count: saved.length }, request);
+      return jsonCors({ ok: true, count: saved.length, ...vaultWord(scope) }, request);
     }
     case 'delete': {
       const target = list.find((x) => x.id === body.id);
