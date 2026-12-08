@@ -11,6 +11,7 @@ it('allows MyOrgWallet to sign in and onboard at its registered FaithNet callbac
   const wallet = getClient('myorgwallet');
   expect(wallet?.redirect_uris).toEqual(['http://localhost:4173/']);
   expect(wallet?.allowed_delegation_templates).toEqual(['site-login', 'org-create']);
+  expect(wallet?.home_api_bearer).toEqual(['governing-organizations']);
   expect(wallet?.delegate).toMatch(/^0x[0-9a-fA-F]{40}$/);
 });
 
