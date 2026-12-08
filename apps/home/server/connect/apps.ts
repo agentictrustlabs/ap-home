@@ -56,7 +56,7 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<stri
     keys,
     expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso',
     expectedIss: ownIssuer(request, env),
-  });
+  }, env.AUTH_CODES);
   if (!v.ok) return null;
   return (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() || null;
 }

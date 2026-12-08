@@ -110,7 +110,7 @@ describe('step-up and with-name: a supplied passkey id is never the session\'s c
     const { verifySession } = await import('../_lib/home-session');
     const { jwks } = await getServer(env);
     const { importJwks } = await import('@agenticprimitives/connect');
-    const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: 'demo-sso', expectedIss: resolveOrigin(new Request(HOME), env) });
+    const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: 'demo-sso', expectedIss: resolveOrigin(new Request(HOME), env) }, (env as import('../_lib/server-broker').Env).AUTH_CODES);
     expect(v.ok).toBe(true);
     if (v.ok) expect(await sessionCustodies(env as never, v.session, token, HOME, VICTIM)).toBe(false);
   });

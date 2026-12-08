@@ -20,7 +20,7 @@ import type { AppGrantRow } from './oidc/app-grant-row';
 let signer: BrokerSigner;
 const accounts = (token: string) => onAccounts({
   request: new Request(`${ISS}/fedcm/accounts`, { headers: { 'sec-fetch-dest': 'webidentity', cookie: `ap_sso=${encodeURIComponent(JSON.stringify({ t: token, v: 'passkey' }))}` } }),
-  env: {} as never,
+  env: { AUTH_CODES: { get: async () => null } } as never,
 });
 
 beforeAll(async () => {

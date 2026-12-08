@@ -21,7 +21,7 @@ vi.mock('../_lib/oidc-registry', async (orig) => ({
 import { onRequestPost } from './session-token';
 
 const post = (token: string, client_id: string) =>
-  onRequestPost({ request: new Request(`${ISS}/connect/session-token`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ client_id }) }), env: { DEMO_SSO_AUD: 'demo-sso' } } as never);
+  onRequestPost({ request: new Request(`${ISS}/connect/session-token`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ client_id }) }), env: { DEMO_SSO_AUD: 'demo-sso', AUTH_CODES: { get: async () => null } } } as never);
 const claimsOf = (jwt: string) => JSON.parse(atob(jwt.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { aud: string; exp: number };
 const audOf = (jwt: string) => claimsOf(jwt).aud;
 

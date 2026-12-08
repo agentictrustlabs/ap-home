@@ -22,7 +22,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!token) return json({ error: 'session required' }, 401);
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) });
+  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
   if (!v.ok) return json({ error: 'invalid session' }, 401);
   const agent = v.session.sub as CanonicalAgentId;
 

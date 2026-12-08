@@ -23,7 +23,7 @@ async function personFromSession(env: FnContext['env'], request: Request): Promi
   const homeAud = env.DEMO_SSO_AUD ?? 'demo-sso';
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: homeAud, expectedIss: ownIssuer(request, env) });
+  const v = await verifySession(token, { keys, expectedAud: homeAud, expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
   if (!v.ok) return null;
   return v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() ?? null;
 }

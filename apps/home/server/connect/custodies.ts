@@ -19,7 +19,7 @@ export async function onRequestPost(
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return json({ ok: false, error: 'unauthorized' }, 401);
   const { jwks } = await getServer(env);
-  const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: (env as { DEMO_SSO_AUD?: string }).DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) });
+  const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: (env as { DEMO_SSO_AUD?: string }).DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
   if (!v.ok) return json({ ok: false, error: 'unauthorized' }, 401);
   const body = (await request.json().catch(() => ({}))) as { account?: string };
   const account = String(body.account ?? '').toLowerCase();

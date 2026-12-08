@@ -62,7 +62,7 @@ export async function callerFromInviteAuth(env: FnContext['env'], request: Reque
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
   const issOk = ownIssuer(request, env);
-  const home = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: issOk });
+  const home = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: issOk }, env.AUTH_CODES);
   if (home.ok) {
     const person = (home.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
     return person ? { person, clientId: null } : null;

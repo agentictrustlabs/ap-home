@@ -79,7 +79,7 @@ export async function startOrReview({
   }
   if (!env.LINKEDIN_CLIENT_ID || !env.LINKEDIN_CLIENT_SECRET)
     return response(
-      { error: "LinkedIn sign-in has not been configured on FaithNet Home." },
+      { code: "linkedin_unconfigured", error: "LinkedIn badges are unavailable until the FaithNet Home administrator connects the LinkedIn app." },
       503,
     );
   const redirectUri = env.LINKEDIN_REDIRECT_URI || callback;

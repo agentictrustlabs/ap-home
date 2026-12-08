@@ -39,7 +39,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const { importJwks: ij } = await import('@agenticprimitives/connect');
   const { verifySession: vas } = await import('../_lib/home-session');
   const { jwks } = await gs(env);
-  const vv = await vas(callerToken, { keys: await ij(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: oi(request, env) });
+  const vv = await vas(callerToken, { keys: await ij(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: oi(request, env) }, env.AUTH_CODES);
   const caller = vv.ok ? ((vv.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase()) : '';
   if (caller) {
     const stewardship = await stewardWireFor(env, caller, org, callerToken);
