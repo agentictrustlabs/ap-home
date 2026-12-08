@@ -289,7 +289,11 @@ export async function finishLinkedIn({
       await env.AUTH_CODES.put(readyKey(flow), result, { expirationTtl: ttl });
     }
     return back("ready");
-  } catch {
+  } catch (e) {
+    console.warn(
+      "LinkedIn callback failed:",
+      e instanceof Error ? e.message : "unknown error",
+    );
     return back("failed");
   }
 }

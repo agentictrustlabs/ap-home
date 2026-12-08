@@ -1,5 +1,4 @@
 import { beforeAll, beforeEach, afterEach, it, expect, vi } from "vitest";
-import { createHash } from "node:crypto";
 import { SignJWT, generateKeyPair, exportJWK, compactVerify } from "jose";
 import { keccak256, toBytes, toHex } from "viem";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
@@ -100,11 +99,11 @@ async function start(holderOrg?: string) {
   expect(result.status).toBe(200);
   const q = new URL((await result.json()).url).searchParams;
   expect(q.get("scope")).toBe("openid profile");
-  expect(q.get("code_challenge_method")).toBe("S256");
+  expect(q.has("code_challenge")).toBe(false);
+  expect(q.has("code_challenge_method")).toBe(false);
   expect(q.has("code_verifier")).toBe(false);
   expect(q.has("client_secret")).toBe(false);
   return {
-    challenge: q.get("code_challenge")!,
     flow: q.get("state")!,
     nonce: q.get("nonce")!,
     cookie: result.headers.get("set-cookie")!.split(";")[0]!,
@@ -117,11 +116,12 @@ function outcome(r: Response) {
     .outcome;
 }
 async function providerResponse(
-  nonce: string,
+  nonce: string | undefined,
   returnedSubject = "member-pairwise-id",
   issuedAt = Math.floor(Date.now() / 1000),
 ) {
-  const token = await new SignJWT({ nonce })
+  // LinkedIn's ID token carries no nonce; tests pass one only to check a carried nonce is still verified.
+  const token = await new SignJWT(nonce === undefined ? {} : { nonce })
     .setSubject("member-pairwise-id")
     .setProtectedHeader({ alg: "RS256", kid: "linkedin-test" })
     .setIssuer(issuer)
@@ -161,8 +161,8 @@ async function providerResponse(
   );
 }
 it("resumes the provider exchange and signs personal Social Account facts", async () => {
-  const { flow, nonce, cookie, challenge } = await start();
-  await providerResponse(nonce);
+  const { flow, cookie } = await start();
+  await providerResponse(undefined);
   expect(
     (await callback(flow, "wrong=cookie", { code: "provider-code" })).status,
   ).toBe(400);
@@ -174,9 +174,7 @@ it("resumes the provider exchange and signs personal Social Account facts", asyn
     .mock.calls.find(([url]) => String(url).endsWith("/accessToken"));
   const form = new URLSearchParams(String(exchange?.[1]?.body));
   expect(form.get("client_secret")).toBe(env.LINKEDIN_CLIENT_SECRET);
-  expect(
-    createHash("sha256").update(form.get("code_verifier")!).digest("base64url"),
-  ).toBe(challenge);
+  expect(form.has("code_verifier")).toBe(false);
   expect((await callback(flow, cookie, { code: "provider-code" })).status).toBe(
     400,
   );
@@ -394,7 +392,19 @@ it("keeps older Home tabs on the same LinkedIn provider flow", async () => {
     }),
   });
   expect(r.status).toBe(200);
-  expect(
-    new URL((await r.json()).url).searchParams.get("code_challenge_method"),
-  ).toBe("S256");
+  expect(new URL((await r.json()).url).searchParams.has("code_challenge")).toBe(
+    false,
+  );
+});
+
+it("accepts a LinkedIn token stamped up to a minute ahead of Home's clock", async () => {
+  const { flow, cookie } = await start();
+  await providerResponse(
+    undefined,
+    undefined,
+    Math.floor(Date.now() / 1000) + 30,
+  );
+  expect(outcome(await callback(flow, cookie, { code: "clock-skew" }))).toBe(
+    "ready",
+  );
 });
