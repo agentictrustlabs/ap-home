@@ -472,7 +472,7 @@ export function buildA2aAgentCard(
     },
     defaultInputModes: ['text/plain', 'application/json'],
     defaultOutputModes: ['text/plain', 'application/json'],
-    skills,
+    skills: chainId===34348 && bound && ctx.name?.endsWith('.me') ? [...skills, {id:'myorgwallet.attestation.publish',name:'Publish a personal attestation',description:'Review a workspace publication request and submit the approved personal attestation to FaithNet.',tags:['attestation']}] : skills,
     supportsExtendedAgentCard: false,
     chainId,
   };

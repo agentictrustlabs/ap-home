@@ -1,6 +1,5 @@
 import {
   associationAttestationDigest,
-  computeAttestationUid,
   CREDENTIAL_TYPE,
 } from "@agenticprimitives/attestations";
 import {
@@ -12,39 +11,53 @@ import {
 } from "@agenticprimitives/verifiable-credentials";
 import {
   createPublicClient,
-  encodeFunctionData,
   http,
   isAddress,
   keccak256,
-  parseAbi,
   toBytes,
-  zeroAddress,
   zeroHash,
   type Address,
   type Hex,
 } from "viem";
 import { CHAIN, CHAIN_ID, CONTRACTS } from "./chain";
 import { classifiedSignatureVerifier } from "@ap-home/shared/classified-signature";
-import { executeCalls } from "../connect-client";
+import { canonicalize } from "@agenticprimitives/privacy-credentials";
+import {
+  verifyWorkspaceCredential,
+  workspaceHash,
+  type WorkspaceCredential,
+} from "@ap-home/shared/myorgwallet-issuer";
+import { requestWorkspaceCredential } from "./myorgwallet-workspace";
+import {
+  entryPointAbi,
+  type PackedUserOperation,
+} from "@agenticprimitives/agent-account";
+import {
+  personalAssertion,
+  publicationSkill,
+  publicationRegistry,
+} from "@ap-home/shared/myorgwallet-publication";
 import { signHashFor, type Via } from "../home/onboarding";
 
 export const WALLET_ISSUER =
   "0xdb2f1e360F7CD39EaF8031c9f7Bd18a517d07fDB" as const;
 const authorizationFolder = "MyOrgWallet/PublicationAuthorizations";
 const folder = "MyOrgWallet/Credentials";
-const registryAbi = parseAbi([
-  "function getAttestation(bytes32 uid) view returns ((bytes32 uid, bytes32 schemaId, bytes32 credentialType, bytes32 credentialHash, bytes32 refUID, bytes32 bilateralConsentRef, bytes32 offchainCredentialStatusList, uint64 epochBucket, uint64 revocationEpochBucket, address subject, address party2, address issuer))",
-  "function assertAssociation((bytes32 schemaId, bytes32 credentialType, bytes32 credentialHash, bytes32 offchainCredentialStatusList, address subject, address issuer, bytes issuerSignature, uint256 salt) req) returns (bytes32)",
-  "function isValid(bytes32 uid) view returns (bool)",
-]);
+const deliveryFolder = "MyOrgWallet/IssuerBindings";
+const envelopePrefix = "data:application/vc+sd-jwt,";
+const deliveryId = (hash: Hex) =>
+  keccak256(toBytes("myorgwallet/delivery/" + hash)).slice(2);
 export type WalletIntent = {
   action:
     | "issue"
     | "publish"
     | "browse"
     | "import"
+    | "authorize-workspace"
     | "issuer-review"
     | "personal";
+  ticket?: string;
+  handle?: string;
   issuerSignature?: Hex;
   document?: VerifiableCredential;
   state: string;
@@ -67,6 +80,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
       "publish",
       "browse",
       "import",
+      "authorize-workspace",
       "issuer-review",
       "personal",
     ].includes(p.action) ||
@@ -86,7 +100,10 @@ export function parseWalletIntent(raw: string): WalletIntent {
       (!p.document?.proof ||
         !Array.isArray(p.document.type) ||
         !/^0x(?:[0-9a-f]{2})+$/i.test(p.issuerSignature))) ||
-    (p.action === "publish" && !/^0x[0-9a-f]{64}$/.test(p.hash))
+    (p.action === "publish" &&
+      (!/^0x[0-9a-f]{64}$/.test(p.hash) ||
+        !/^[a-f0-9]{64}$/.test(p.ticket) ||
+        !/^[a-z0-9-]{1,120}\.me$/.test(p.handle)))
   )
     throw Error("Invalid MyOrgWallet credential request.");
   if (
@@ -118,7 +135,11 @@ export function parseWalletIntent(raw: string): WalletIntent {
       document: p.document,
       issuerSignature: p.issuerSignature,
     }),
-    ...(p.action === "publish" && { hash: p.hash }),
+    ...(p.action === "publish" && {
+      hash: p.hash,
+      ticket: p.ticket,
+      handle: p.handle,
+    }),
     org: p.action === "browse" ? p.org : WALLET_ISSUER,
     issuer: "organization",
   };
@@ -310,13 +331,63 @@ function packageFromCatalog(
     ).issuerSignature,
   };
 }
+async function workspacePackage(
+  catalog: WalletArtifact[],
+  person: Address,
+  hash: Hex,
+) {
+  const row = catalog.find(
+    (a) =>
+      a.folder === folder &&
+      a.id === hash.slice(2) &&
+      a.name === hash + ".json",
+  );
+  if (!row) return null;
+  const stored = decodeArtifact(row);
+  if (
+    stored?.type !== "EnvelopedVerifiableCredential" ||
+    typeof stored.id !== "string" ||
+    !stored.id.startsWith(envelopePrefix)
+  )
+    return null;
+  const receipt = decodeArtifact(
+    catalog.find(
+      (a) =>
+        a.folder === deliveryFolder &&
+        a.id === deliveryId(hash) &&
+        a.name === hash + ".json",
+    ),
+  );
+  const bundle: WorkspaceCredential = {
+    binding: receipt.binding,
+    delivery: receipt.delivery,
+    salt: receipt.salt,
+    sdJwt: stored.id.slice(envelopePrefix.length),
+  };
+  const d = await verifyWorkspaceCredential(bundle, person, hash, rpc());
+  const document: VerifiableCredential = {
+    "@context": [VC_CONTEXT_V2],
+    type: ["VerifiableCredential", d.type],
+    issuer: "eip155:34348:" + WALLET_ISSUER.toLowerCase(),
+    validFrom: d.validFrom,
+    credentialSubject: {
+      id: "did:pkh:eip155:34348:" + person.toLowerCase(),
+      statement: d.statement,
+      claims: d.claims,
+    },
+  };
+  return { document, workspaceCredential: bundle as WorkspaceCredential };
+}
 export async function readPersonalPackage(
   token: string,
   person: Address,
   hash: Hex,
 ) {
   const catalog = await personalCatalog(token, person);
-  return verifyPackage(packageFromCatalog(catalog, hash), person, hash);
+  return (
+    (await workspacePackage(catalog, person, hash)) ??
+    verifyPackage(packageFromCatalog(catalog, hash), person, hash)
+  );
 }
 export async function listPersonalCredentialReferences(
   token: string,
@@ -334,6 +405,16 @@ export async function listPersonalCredentialReferences(
       continue;
     const hash = ("0x" + a.id) as Hex;
     const vc = decodeArtifact(a);
+    if (vc?.type === "EnvelopedVerifiableCredential") {
+      const result = await workspacePackage(catalog, person, hash);
+      if (result)
+        refs.push({
+          hash,
+          type: result.document.type.at(-1)!,
+          issuer: "myorgwallet" as const,
+        });
+      continue;
+    }
     if (
       vc.issuer?.toLowerCase() !==
         "eip155:34348:" + WALLET_ISSUER.toLowerCase() ||
@@ -407,15 +488,90 @@ export async function issueWalletCredential(
   via: Via,
   p: WalletIntent,
 ) {
-  await personalCatalog(token, p.person, false);
-  const bundle =
-    p.action === "import"
-      ? await verifyPackage(
-          { document: p.document!, issuerSignature: p.issuerSignature! },
-          p.person,
-        )
-      : await signWalletPackage(token, via, p);
-  const hash = credentialHash(bundle.document);
+  const catalog = await personalCatalog(token, p.person, false);
+  let hash: Hex;
+  let artifacts;
+  if (p.action === "import") {
+    const bundle = await verifyPackage(
+      { document: p.document!, issuerSignature: p.issuerSignature! },
+      p.person,
+    );
+    hash = credentialHash(bundle.document);
+    artifacts = [
+      artifact(
+        hash,
+        folder,
+        hash.slice(2),
+        "application/vc+ld+json",
+        bundle.document,
+      ),
+      artifact(
+        hash,
+        authorizationFolder,
+        signatureId(hash),
+        "application/json",
+        { issuerSignature: bundle.issuerSignature },
+      ),
+    ];
+  } else {
+    if (p.action !== "issue")
+      throw Error("Open a credential issuance request.");
+    const draft = {
+      type: p.type,
+      statement: p.statement,
+      validFrom: p.validFrom,
+      claims: p.claims ?? {},
+    };
+    for (const row of catalog) {
+      if (
+        row.folder !== folder ||
+        row.accessPolicy !== "private" ||
+        !/^[0-9a-f]{64}$/.test(row.id) ||
+        !row.bytesB64
+      )
+        continue;
+      const existingHash = ("0x" + row.id) as Hex;
+      const raw = decodeArtifact(row);
+      if (raw?.type !== "EnvelopedVerifiableCredential") continue;
+      const receipt = catalog.find(
+        (a) => a.id === deliveryId(existingHash) && a.folder === deliveryFolder,
+      );
+      if (!receipt?.bytesB64 || decodeArtifact(receipt).requestId !== p.state)
+        continue;
+      const verified = await readPersonalPackage(token, p.person, existingHash);
+      if (
+        "workspaceCredential" in verified &&
+        canonicalize(
+          await verifyWorkspaceCredential(
+            verified.workspaceCredential,
+            p.person,
+            existingHash,
+            rpc(),
+          ),
+        ) === canonicalize(draft)
+      )
+        return { hash: existingHash };
+    }
+    const bundle = await requestWorkspaceCredential(
+      p.person,
+      draft,
+      await signHashFor(via, p.person, { token }),
+    );
+    hash = workspaceHash(bundle.sdJwt);
+    artifacts = [
+      artifact(hash, folder, hash.slice(2), "application/vc+ld+json", {
+        "@context": [VC_CONTEXT_V2],
+        type: "EnvelopedVerifiableCredential",
+        id: envelopePrefix + bundle.sdJwt,
+      }),
+      artifact(hash, deliveryFolder, deliveryId(hash), "application/json", {
+        binding: bundle.binding,
+        salt: bundle.salt,
+        delivery: bundle.delivery,
+        requestId: p.state,
+      }),
+    ];
+  }
   const response = await fetch("/connect/library", {
     method: "POST",
     headers: {
@@ -424,29 +580,14 @@ export async function issueWalletCredential(
     },
     body: JSON.stringify({
       action: "save-batch",
-      artifacts: [
-        artifact(
-          hash,
-          folder,
-          hash.slice(2),
-          "application/vc+ld+json",
-          bundle.document,
-        ),
-        artifact(
-          hash,
-          authorizationFolder,
-          signatureId(hash),
-          "application/json",
-          { issuerSignature: bundle.issuerSignature },
-        ),
-      ],
+      artifacts,
     }),
   });
   const saved = await response.json();
   if (
     !response.ok ||
     !saved.ok ||
-    saved.count !== 2 ||
+    saved.count !== artifacts.length ||
     saved.vault !== "landed"
   )
     throw Error(
@@ -461,69 +602,112 @@ export async function publishWalletAttestation(
   via: Via,
   p: WalletIntent,
 ) {
-  const { document: vc, issuerSignature } = await readPersonalPackage(
-    token,
-    p.person,
-    p.hash!,
-  );
-  const fields = association(vc, p.person);
-  const {
-    issuer,
-    subject,
-    credentialHash: hash,
-    credentialType,
-    schemaId,
-  } = fields;
-  const salt = BigInt(hash);
-  const uid = computeAttestationUid({
-    issuer,
-    subject,
-    party2: zeroAddress,
-    credentialHash: hash,
-    credentialType,
-    salt,
-    refUID: zeroHash,
+  const bundle = await readPersonalPackage(token, p.person, p.hash!);
+  const { document } = bundle;
+  if (!p.ticket || !p.handle || !/^[a-z0-9-]{1,120}\.me$/.test(p.handle))
+    throw Error("Open a new publication request from MyOrgWallet.");
+  if (
+    CHAIN_ID !== 34348 ||
+    CONTRACTS.attestationRegistry.toLowerCase() !==
+      publicationRegistry.toLowerCase()
+  )
+    throw Error("Unexpected FaithNet registry.");
+  const assertion = personalAssertion({
+    person: p.person,
+    hash: p.hash!,
+    type: document.type.at(-1)!,
   });
-  const registry = CONTRACTS.attestationRegistry;
-  const client = rpc();
-  async function valid() {
-    const read = { address: registry, abi: registryAbi, args: [uid] as const };
-    if (!(await client.readContract({ ...read, functionName: "isValid" })))
-      return false;
-    const record = await client.readContract({
-      ...read,
-      functionName: "getAttestation",
+  async function send(step: string, fields: object) {
+    const id = crypto.randomUUID();
+    const r = await fetch("/wallet-agent/" + encodeURIComponent(p.handle!), {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+        "a2a-version": "1.0",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "SendMessage",
+        params: {
+          message: {
+            messageId: id,
+            role: "ROLE_USER",
+            parts: [
+              {
+                data: {
+                  skill: publicationSkill,
+                  step,
+                  ticket: p.ticket,
+                  ...fields,
+                },
+              },
+            ],
+          },
+        },
+      }),
     });
+    const body = await r.json();
+    const msg = body.result?.message,
+      data = msg?.parts?.[0]?.data;
     if (
-      record.uid !== uid ||
-      record.credentialHash !== hash ||
-      record.schemaId !== schemaId ||
-      record.credentialType !== credentialType ||
-      record.issuer.toLowerCase() !== issuer.toLowerCase() ||
-      record.subject.toLowerCase() !== subject.toLowerCase() ||
-      record.offchainCredentialStatusList !== zeroHash
+      !r.ok ||
+      body.id !== id ||
+      msg?.role !== "ROLE_AGENT" ||
+      data?.skill !== publicationSkill ||
+      data.person !== p.person.toLowerCase()
     )
-      throw Error("The registry entry does not match this credential.");
-    return true;
+      throw Error(
+        body.error?.message ||
+          "Your personal agent could not complete this request.",
+      );
+    return data;
   }
-  if (await valid()) return { hash, uid };
-  const data = encodeFunctionData({
-    abi: registryAbi,
-    functionName: "assertAssociation",
-    args: [{ ...fields, salt, issuerSignature }],
+  const sign = await signHashFor(via, p.person, { token });
+  const consent = await sign(assertion.digest);
+  let result = await send("build", {
+    ...("workspaceCredential" in bundle
+      ? { workspaceCredential: bundle.workspaceCredential }
+      : { document }),
+    consent,
   });
-  const result = await executeCalls(
-    subject,
-    await signHashFor(via, subject, { token }),
-    [{ to: registry, value: 0n, data }],
-  );
-  if (!result.ok) {
-    if (await valid()) return { hash, uid };
-    throw Error(result.error);
+  if (result.status === "signature-required") {
+    const op = result.userOp;
+    if (
+      op?.sender?.toLowerCase() !== p.person.toLowerCase() ||
+      op.initCode !== "0x" ||
+      op.callData !== assertion.callData(consent) ||
+      !/^[0-9a-f]{64}$/.test(result.operation)
+    )
+      throw Error("The personal agent returned a different transaction.");
+    const digest = (await rpc().readContract({
+      address: CONTRACTS.entryPoint,
+      abi: entryPointAbi,
+      functionName: "getUserOpHash",
+      args: [
+        {
+          ...op,
+          nonce: BigInt(op.nonce),
+          preVerificationGas: BigInt(op.preVerificationGas),
+        } as PackedUserOperation,
+      ],
+    })) as Hex;
+    if (digest !== result.userOpHash)
+      throw Error(
+        "The transaction digest differs from the approved operation.",
+      );
+    result = await send("submit", {
+      operation: result.operation,
+      signature: await sign(digest),
+    });
   }
-  if (!(await valid()))
-    throw Error(
-      "FaithNet has not confirmed the attestation yet. Reopen the stored credential to check it.",
-    );
-  return { hash, uid, tx: result.txHash };
+  if (
+    result.status !== "published" ||
+    result.uid !== assertion.uid ||
+    result.hash !== p.hash
+  )
+    throw Error("Your personal agent has not confirmed this publication.");
+  return { hash: p.hash!, uid: assertion.uid };
 }

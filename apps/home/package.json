@@ -34,6 +34,7 @@
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/organization": "0.0.0-alpha.34",
     "@agenticprimitives/payments": "0.0.0-alpha.46",
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24",
     "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
     "@agenticprimitives/related-agents": "0.0.0-alpha.46",
     "@agenticprimitives/runtime-member": "0.0.0-alpha.31",
