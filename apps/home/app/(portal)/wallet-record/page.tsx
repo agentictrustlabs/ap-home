@@ -6,7 +6,11 @@ import {
   authorizeIssuer,
   prepareIssuerCeremony,
 } from "../../../src/lib/myorgwallet-workspace";
-import { resolveVia, signHashFor } from "../../../src/home/onboarding";
+import {
+  activateInboxDeliveryIfNeeded,
+  resolveVia,
+  signHashFor,
+} from "../../../src/home/onboarding";
 import { SectionShell } from "../../../src/components/portal/SectionShell";
 import {
   WALLET_ISSUER,
@@ -14,6 +18,7 @@ import {
   listWalletCredentials,
   listHolderCredentialReferences,
   walletCredentialType,
+  organizationDeliveryEnabled,
   parseWalletIntent,
   publishWalletAttestation,
   readHolderPackage,
@@ -35,7 +40,7 @@ const callback = whitelabel.relyingApps.find(
   (a) => a.client_id === "myorgwallet",
 )?.redirect_uris[0];
 export default function WalletRecord() {
-  const { session, agentAddress } = useSession();
+  const { session, agentAddress, profile } = useSession();
   const [request, setRequest] = useState<WalletIntent>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -86,7 +91,7 @@ export default function WalletRecord() {
             ].join("/")}
             p={request}
             token={session.token}
-            via={resolveVia(undefined, session.via)}
+            via={resolveVia(profile?.credential, session.via)}
             onReissue={setRequest}
           />
         ))}
@@ -111,6 +116,8 @@ function Review({
 }) {
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [needsDelivery, setNeedsDelivery] = useState(false);
+  const [check, retryCheck] = useState(0);
   const [steward, setSteward] = useState(false);
   const [facet, setFacet] =
     useState<Awaited<ReturnType<typeof prepareIssuerCeremony>>>();
@@ -127,6 +134,9 @@ function Review({
   useEffect(() => {
     let active = true;
     async function load() {
+      setReady(false);
+      setError("");
+      setNeedsDelivery(false);
       if (p.holderOrg || ["issuer-review", "browse"].includes(p.action)) {
         const response = await fetch(
           "/connect/related-orgs?view=governing-organizations",
@@ -153,6 +163,10 @@ function Review({
               " must open this review.",
           );
         if (active) setSteward(canSign);
+      }
+      if (p.holderOrg && !(await organizationDeliveryEnabled(p.holderOrg))) {
+        if (active) setNeedsDelivery(true);
+        return;
       }
       if (p.action === "authorize-workspace") {
         const config = await prepareIssuerCeremony();
@@ -198,7 +212,7 @@ function Review({
     return () => {
       active = false;
     };
-  }, [p, token]);
+  }, [p, token, check]);
   useEffect(
     () => () => {
       if (download) URL.revokeObjectURL(download);
@@ -217,6 +231,27 @@ function Review({
       }),
     }).toString();
     location.replace(back.href);
+  }
+  async function authorizeVault() {
+    if (!p.holderOrg || !steward || !needsDelivery || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await activateInboxDeliveryIfNeeded(p.holderOrg, via, {
+        token,
+      });
+      if (!result.ok) throw Error(result.error);
+      if (!(await organizationDeliveryEnabled(p.holderOrg))) {
+        throw Error(
+          "FaithNet could not confirm the organization’s delivery grant.",
+        );
+      }
+      retryCheck((n) => n + 1);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
   async function approve() {
     if (!ready || busy) return;
@@ -268,7 +303,29 @@ function Review({
       <p>Individual · {p.person}</p>
       {p.holderOrg && <p>Organization subject and vault · {p.holderOrg}</p>}
       {error && <p role="alert">{error}</p>}
-      {!ready && !error && <p role="status">Checking with FaithNet…</p>}
+      {needsDelivery && (
+        <section aria-label="Organization vault access">
+          <p>
+            The organization needs to authorize FaithNet’s delivery service to
+            read and write its library records. The same grant also covers
+            invitation records and inbox delivery.
+          </p>
+          <button className="btn" disabled={busy} onClick={authorizeVault}>
+            {busy
+              ? "Authorizing vault access…"
+              : "Authorize organization vault access"}
+          </button>
+        </section>
+      )}
+      {!ready &&
+        !needsDelivery &&
+        (error ? (
+          <button className="btn" onClick={() => retryCheck((n) => n + 1)}>
+            Retry check
+          </button>
+        ) : (
+          <p role="status">Checking with FaithNet…</p>
+        ))}
       {p.action === "authorize-workspace" ? (
         <>
           <p>
@@ -383,8 +440,10 @@ function Review({
               {p.holderOrg
                 ? "The organization smart account"
                 : "Your personal account"}{" "}
-              approves this statement. The workspace signs it for
-              myorgwallet-app.org and Home saves the verified credential in{" "}
+              approves this statement. Home sends the request to the
+              myorgwallet-app.workspace A2A endpoint, where the workspace signs
+              the credential as myorgwallet-app.org. Home verifies and saves it
+              in{" "}
               {p.holderOrg ? "the organization vault" : "your personal vault"}.
             </p>
           ) : (
