@@ -12,6 +12,8 @@ const person = "0x" + "1".repeat(40),
   state = crypto.randomUUID();
 const session = vi.hoisted(() => vi.fn());
 vi.mock("../_lib/connector-session", () => ({ connectorSession: session }));
+const appBearer = vi.hoisted(() => vi.fn());
+vi.mock("../_lib/person-bearer", () => ({ personFromBearer: appBearer }));
 const records = new Map<string, string>();
 const env = {
   LINKEDIN_CLIENT_ID: "client",
@@ -21,6 +23,15 @@ const env = {
     get: async (k: string) => records.get(k) ?? null,
     put: async (k: string, v: string) => {
       records.set(k, v);
+    },
+    compareAndSet: async (
+      key: string,
+      expected: string,
+      replacement: string,
+    ) => {
+      if (records.get(key) !== expected) return false;
+      records.set(key, replacement);
+      return true;
     },
     take: async (k: string) => {
       const result = records.get(k);
@@ -38,18 +49,23 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   records.clear();
+  appBearer.mockReset();
   session.mockResolvedValue({ person, token: "home-session" });
 });
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-function post(action: string, holderOrg?: string) {
+function post(
+  action: string,
+  holderOrg?: string,
+  requestState = String(state),
+) {
   return startOrReview({
     env,
     request: new Request(home + "/connect/linkedin", {
       method: "POST",
       headers: { origin: home },
-      body: JSON.stringify({ action, state, holderOrg }),
+      body: JSON.stringify({ action, state: requestState, holderOrg }),
     }),
   });
 }
@@ -140,7 +156,8 @@ it("resumes the provider exchange and signs personal Social Account facts", asyn
   expect((await callback(flow, cookie, { code: "provider-code" })).status).toBe(
     400,
   );
-  const { draft } = await (await post("review")).json();
+  const { draft, walletApproved } = await (await post("review")).json();
+  expect(walletApproved).toBe(false);
   expect(draft.type).toBe("SocialAccountCredential");
   const { homeProof, ...claims } = draft.claims;
   expect(claims).toMatchObject({
@@ -180,8 +197,12 @@ it("identifies missing provider configuration so a member can return to the wall
     delete env.LINKEDIN_CLIENT_SECRET;
     const result = await post("start");
     expect(result.status).toBe(503);
-    expect(await result.json()).toMatchObject({ code: "linkedin_unconfigured" });
-  } finally { env.LINKEDIN_CLIENT_SECRET = secret; }
+    expect(await result.json()).toMatchObject({
+      code: "linkedin_unconfigured",
+    });
+  } finally {
+    env.LINKEDIN_CLIENT_SECRET = secret;
+  }
 });
 
 it("refuses to create or retrieve an organization LinkedIn badge", async () => {
@@ -238,4 +259,67 @@ it("uses the registered wallet callback for both authorization and token exchang
   } finally {
     delete env.LINKEDIN_REDIRECT_URI;
   }
+});
+
+it("reserves automatic issuance only for the signed-in wallet client and matching personal Home", async () => {
+  for (const who of [
+    null,
+    { person, via: "session" },
+    { person, via: "app", client: "other" },
+  ]) {
+    appBearer.mockResolvedValue(who);
+    expect((await post("prepare")).status).toBe(403);
+  }
+  appBearer.mockResolvedValue({ person, via: "app", client: "myorgwallet" });
+  const prep = await (await post("prepare")).json();
+  expect(prep.person).toBe(person);
+  expect(prep.state).not.toBe(state);
+  expect(appBearer.mock.lastCall?.[2]).toEqual({
+    apps: "listed",
+    route: "linkedin-badge",
+  });
+  session.mockResolvedValue({ person: org });
+  expect((await post("start", undefined, prep.state)).status).toBe(410);
+  session.mockResolvedValue({ person });
+  const startBadge = async () => {
+    const result = await post("start", undefined, prep.state);
+    expect(result.status).toBe(200);
+    const q = new URL((await result.json()).url).searchParams;
+    return {
+      flow: q.get("state")!,
+      nonce: q.get("nonce")!,
+      cookie: result.headers.get("set-cookie")!.split(";")[0]!,
+    };
+  };
+  const denied = await startBadge();
+  expect(
+    outcome(
+      await callback(denied.flow, denied.cookie, { error: "access_denied" }),
+    ),
+  ).toBe("cancelled");
+  expect((await post("review", undefined, prep.state)).status).toBe(410);
+  const approved = await startBadge(),
+    duplicate = await startBadge();
+  await providerResponse(approved.nonce);
+  expect(
+    outcome(await callback(approved.flow, approved.cookie, { code: "ok" })),
+  ).toBe("ready");
+  const result = await (await post("review", undefined, prep.state)).json();
+  expect(result).toMatchObject({
+    walletApproved: true,
+    draft: {
+      type: "SocialAccountCredential",
+      claims: { connectedBy: person, requestId: prep.state },
+    },
+  });
+  await providerResponse(duplicate.nonce);
+  expect(
+    outcome(
+      await callback(duplicate.flow, duplicate.cookie, { code: "duplicate" }),
+    ),
+  ).toBe("failed");
+  expect(await (await post("review", undefined, prep.state)).json()).toEqual(
+    result,
+  );
+  expect((await post("start", undefined, prep.state)).status).toBe(410);
 });

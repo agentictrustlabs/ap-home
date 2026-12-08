@@ -40,6 +40,30 @@ const titles = {
 const callback = whitelabel.relyingApps.find(
   (a) => a.client_id === "myorgwallet",
 )?.redirect_uris[0];
+function returnToWallet(p: WalletIntent, value: object) {
+  const back = new URL("/records", callback);
+  back.hash = new URLSearchParams({
+    walletResult: JSON.stringify({
+      ...value,
+      state: p.state,
+      scope: p.holderOrg ? "organization" : "personal",
+      ...(p.holderOrg && { organization: p.holderOrg }),
+      issuer: "myorgwallet",
+    }),
+  }).toString();
+  location.replace(back.href);
+}
+function saveLinkedInBadge(
+  token: string,
+  via: ReturnType<typeof resolveVia>,
+  intent: WalletIntent,
+  current = () => true,
+) {
+  // A second tab waits for the first save. Issuance then checks the vault for this request's receipt.
+  return navigator.locks.request("linkedin-badge:" + intent.state, () =>
+    current() ? issueWalletCredential(token, via, intent) : undefined,
+  );
+}
 export default function WalletRecord() {
   const { session, agentAddress, profile } = useSession();
   const [request, setRequest] = useState<WalletIntent>();
@@ -124,6 +148,7 @@ function Review({
   const recordAction = p.action === "issue" || p.action === "publish";
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [retryBadge, setRetryBadge] = useState<WalletIntent>();
   const [needsDelivery, setNeedsDelivery] = useState(false);
   const [check, retryCheck] = useState(0);
   const [steward, setSteward] = useState(false);
@@ -143,6 +168,7 @@ function Review({
   useEffect(() => {
     let active = true;
     async function load() {
+      setRetryBadge(undefined);
       setReady(false);
       setError("");
       setLinkedInUnavailable(false);
@@ -152,7 +178,7 @@ function Review({
           throw Error("LinkedIn sign-in was cancelled.");
         if (!check && p.outcome === "failed")
           throw Error("Home could not verify the response from LinkedIn.");
-        const review = p.outcome === "ready" && !check;
+        const review = p.outcome === "ready";
         const response = await fetch("/connect/linkedin", {
           method: "POST",
           cache: "no-store",
@@ -167,7 +193,8 @@ function Review({
         });
         const result = await response.json();
         if (!response.ok) {
-          if (active) setLinkedInUnavailable(result.code === "linkedin_unconfigured");
+          if (active)
+            setLinkedInUnavailable(result.code === "linkedin_unconfigured");
           throw Error(result.error || "Home could not connect LinkedIn.");
         }
         if (!active) return;
@@ -179,16 +206,37 @@ function Review({
             !result.draft.claims?.homeProof
           )
             throw Error("The LinkedIn result does not match this request.");
-          onReissue(
-            parseWalletIntent(
-              JSON.stringify({
-                ...result.draft,
-                action: "issue",
-                person: p.person,
-                state: p.state,
-              }),
-            ),
+          const intent = parseWalletIntent(
+            JSON.stringify({
+              action: "issue",
+              person: p.person,
+              state: p.state,
+              type: result.draft.type,
+              validFrom: result.draft.validFrom,
+              statement: result.draft.statement,
+              claims: result.draft.claims,
+            }),
           );
+          if (result.walletApproved !== true || !navigator.locks) {
+            onReissue(intent);
+            return;
+          }
+          setBusy(true);
+          try {
+            const result = await saveLinkedInBadge(
+              token,
+              via,
+              intent,
+              () => active,
+            );
+            if (active && result)
+              returnToWallet(p, { ...result, type: intent.type });
+          } catch (err) {
+            if (active) setRetryBadge(intent);
+            throw err;
+          } finally {
+            if (active) setBusy(false);
+          }
         } else {
           const url = new URL(result.url);
           if (
@@ -277,25 +325,25 @@ function Review({
     return () => {
       active = false;
     };
-  }, [p, token, check, recordAction, onReissue]);
+  }, [p, token, via, check, recordAction, onReissue]);
   useEffect(
     () => () => {
       if (download) URL.revokeObjectURL(download);
     },
     [download],
   );
-  function finish(value: object) {
-    const back = new URL("/records", callback);
-    back.hash = new URLSearchParams({
-      walletResult: JSON.stringify({
-        ...value,
-        state: p.state,
-        scope: p.holderOrg ? "organization" : "personal",
-        ...(p.holderOrg && { organization: p.holderOrg }),
-        issuer: "myorgwallet",
-      }),
-    }).toString();
-    location.replace(back.href);
+  async function resumeBadge() {
+    if (!retryBadge || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await saveLinkedInBadge(token, via, retryBadge);
+      if (result) returnToWallet(p, { ...result, type: retryBadge.type });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
   async function grantVaultAccess() {
     if (!p.holderOrg || !steward)
@@ -353,7 +401,7 @@ function Review({
         return;
       }
       if (p.action === "personal") {
-        finish({ references: personal });
+        returnToWallet(p, { references: personal });
         return;
       }
       if (needsDelivery && recordAction) {
@@ -364,14 +412,20 @@ function Review({
         p.action === "publish"
           ? await publishWalletAttestation(token, via, p)
           : await issueWalletCredential(token, via, p);
-      finish({ type: walletCredentialType(doc?.type.at(-1) || p.type), ...r });
+      returnToWallet(p, {
+        type: walletCredentialType(doc?.type.at(-1) || p.type),
+        ...r,
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
-  const claims = (doc?.credentialSubject.claims || p.claims || {}) as Record<string, unknown>;
+  const claims = (doc?.credentialSubject.claims || p.claims || {}) as Record<
+    string,
+    unknown
+  >;
   return (
     <>
       <p>Individual · {p.person}</p>
@@ -393,17 +447,31 @@ function Review({
           )}
         </section>
       )}
-      {!ready && !linkedInUnavailable &&
+      {retryBadge && !busy && (
+        <button className="btn" onClick={resumeBadge}>
+          Finish saving my LinkedIn badge
+        </button>
+      )}
+      {!ready &&
+        !(retryBadge && !busy) &&
+        !linkedInUnavailable &&
         (!needsDelivery || recordAction) &&
         (error ? (
           <button className="btn" onClick={() => retryCheck((n) => n + 1)}>
-            {p.action === "linkedin" ? "Connect LinkedIn again" : "Retry check"}
+            {p.action === "linkedin" && p.outcome !== "ready"
+              ? "Connect LinkedIn again"
+              : "Retry check"}
           </button>
         ) : (
-          <p role="status">Checking with FaithNet…</p>
+          <p role="status">
+            {busy && p.action === "linkedin"
+              ? "Saving your LinkedIn badge in your personal vault…"
+              : "Checking with FaithNet…"}
+          </p>
         ))}
       {p.action === "linkedin" ? (
         <button
+          disabled={busy}
           className="btn ghost"
           onClick={() => {
             const back = new URL("/records", callback);
