@@ -108,6 +108,8 @@ const nextConfig = {
       ...(DEMO_EDGE_URL
         ? [{ source: '/a2a/mcp/:path*', destination: `${DEMO_EDGE_URL}/mcp/:path*` }]
         : []),
+      ...[['status','issuer/status'],['configuration','issuer/configuration'],['register','issuer/register'],['a2a','a2a']].map(([source,target])=>({source:'/wallet-issuer/'+source,destination:'https://myorgwallet-a2a-faithnet.richardpedersen3.workers.dev/'+target})),
+      ...(DEMO_EDGE_URL ? [{ source:'/wallet-agent/:handle',destination:`${DEMO_EDGE_URL}/api/a2a/:handle` }] : []),
       { source: '/a2a/:path*', destination: `${DEMO_A2A_URL}/:path*` },
       // spec 278 P5 — vault-key ceremony → demo-mcp (server-side proxy; dodges CORS on /bind). NOT a data read.
       { source: '/mcp-bind/:path*', destination: `${DEMO_MCP_URL}/:path*` },

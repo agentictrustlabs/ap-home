@@ -40,6 +40,14 @@
     "./credential-lifetimes": {
       "types": "./src/credential-lifetimes.ts",
       "import": "./src/credential-lifetimes.ts"
+    },
+    "./myorgwallet-publication": {
+      "types": "./src/myorgwallet-publication.ts",
+      "import": "./src/myorgwallet-publication.ts"
+    },
+    "./myorgwallet-issuer": {
+      "types": "./src/myorgwallet-issuer.ts",
+      "import": "./src/myorgwallet-issuer.ts"
     }
   },
   "scripts": {
@@ -53,7 +61,10 @@
     "@agenticprimitives/fabric": "0.0.0-alpha.43",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/types": "1.0.0-alpha.50",
-    "viem": "2.52.2"
+    "viem": "2.52.2",
+    "@agenticprimitives/attestations": "0.0.0-alpha.46",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.50",
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24"
   },
   "devDependencies": {
     "typescript": "5.7.3"

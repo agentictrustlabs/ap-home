@@ -2,7 +2,11 @@
 import { useEffect, useState } from "react";
 import { useSession } from "../../../src/context/session";
 import { whitelabel } from "../../../src/whitelabel/config";
-import { resolveVia } from "../../../src/home/onboarding";
+import {
+  authorizeIssuer,
+  prepareIssuerCeremony,
+} from "../../../src/lib/myorgwallet-workspace";
+import { resolveVia, signHashFor } from "../../../src/home/onboarding";
 import { SectionShell } from "../../../src/components/portal/SectionShell";
 import {
   WALLET_ISSUER,
@@ -18,6 +22,8 @@ import {
 } from "../../../src/lib/myorgwallet-record";
 
 const titles = {
+  "authorize-workspace":
+    "Authorize the MyOrgWallet workspace to issue credentials",
   browse: "Find an earlier organization credential",
   personal: "Your personal credentials",
   issue: "Review your credential",
@@ -28,17 +34,6 @@ const titles = {
 const callback = whitelabel.relyingApps.find(
   (a) => a.client_id === "myorgwallet",
 )?.redirect_uris[0];
-function reviewerLink(p: WalletIntent) {
-  const url = new URL("/wallet-record", location.origin);
-  url.hash = new URLSearchParams({
-    request: JSON.stringify({
-      ...p,
-      action: "issuer-review",
-      state: crypto.randomUUID(),
-    }),
-  }).toString();
-  return url.href;
-}
 export default function WalletRecord() {
   const { session, agentAddress } = useSession();
   const [request, setRequest] = useState<WalletIntent>();
@@ -109,7 +104,9 @@ function Review({
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [steward, setSteward] = useState(false);
-  const [link, setLink] = useState("");
+  const [facet, setFacet] =
+    useState<Awaited<ReturnType<typeof prepareIssuerCeremony>>>();
+  const [anchor, setAnchor] = useState("");
   const [error, setError] = useState("");
   const [legacy, setLegacy] = useState<
     Awaited<ReturnType<typeof listWalletCredentials>>
@@ -122,7 +119,9 @@ function Review({
   useEffect(() => {
     let active = true;
     async function load() {
-      if (["issue", "issuer-review", "browse"].includes(p.action)) {
+      if (
+        ["issuer-review", "browse"].includes(p.action)
+      ) {
         const response = await fetch(
           "/connect/related-orgs?view=governing-organizations",
           { cache: "no-store", headers: { authorization: "Bearer " + token } },
@@ -138,7 +137,7 @@ function Review({
             o.orgAgent?.toLowerCase() === target.toLowerCase() &&
             o.relationship === "steward",
         );
-        if (!canSign && p.action !== "issue")
+        if (!canSign)
           throw Error(
             "A steward of " +
               (p.action === "browse"
@@ -147,6 +146,21 @@ function Review({
               " must open this review.",
           );
         if (active) setSteward(canSign);
+      }
+      if (p.action === "authorize-workspace") {
+        const config = await prepareIssuerCeremony();
+        if (active) setFacet(config);
+      }
+      if (p.action === "issue") {
+        const r = await fetch("/wallet-issuer/status", {
+          cache: "no-store",
+          credentials: "omit",
+        });
+        const v = await r.json();
+        if (!r.ok || !v.ready)
+          throw Error(
+            v.message || "The workspace cannot sign credentials yet.",
+          );
       }
       if (p.action === "browse") {
         const rows = await listWalletCredentials(token, p);
@@ -203,8 +217,17 @@ function Review({
         );
         return;
       }
-      if (p.action === "issue" && !steward) {
-        setLink(reviewerLink(p));
+      if (p.action === "authorize-workspace") {
+        if (!facet)
+          throw Error(
+            "An issuer custodian must approve the workspace signing key.",
+          );
+        setAnchor(
+          await authorizeIssuer(
+            facet,
+            await signHashFor(via, WALLET_ISSUER, { token }),
+          ),
+        );
         return;
       }
       if (p.action === "personal") {
@@ -228,7 +251,29 @@ function Review({
       <p>Individual · {p.person}</p>
       {error && <p role="alert">{error}</p>}
       {!ready && !error && <p role="status">Checking with FaithNet…</p>}
-      {p.action === "browse" ? (
+      {p.action === "authorize-workspace" ? (
+        <>
+          <p>
+            myorgwallet-app.org authorizes the dedicated key held by
+            myorgwallet-app.workspace to sign credentials containing
+            holder-provided statements.
+          </p>
+          {facet && (
+            <>
+              <p>Signing key · {facet.keyId}</p>
+              <p>Credential type · {facet.credentialTypes?.join(", ")}</p>
+              <p>Expires · {facet.validUntil}</p>
+            </>
+          )}
+          {anchor ? (
+            <p role="status">Registered on FaithNet · {anchor}</p>
+          ) : (
+            <button className="btn" disabled={!ready || busy} onClick={approve}>
+              Authorize workspace signing
+            </button>
+          )}
+        </>
+      ) : p.action === "browse" ? (
         <>
           <p>Earlier organization vault · {p.org}</p>
           {ready && !legacy.length && (
@@ -300,9 +345,9 @@ function Review({
           {p.action === "publish" ? (
             <>
               <p>
-                Your personal smart account will publish this credential’s hash,
-                type, issuer and subject to the FaithNet attestation registry.
-                Your statement stays private.
+                Your personal agent will publish this credential’s hash and type
+                to FaithNet. Your smart account will be the public attestor and
+                subject. Your statement stays private.
               </p>
               <p>Credential hash · {p.hash}</p>
             </>
@@ -311,11 +356,11 @@ function Review({
               Review the statement and individual above. Download the signed
               credential and return it privately to that person.
             </p>
-          ) : p.action === "issue" && ready && !steward ? (
+          ) : p.action === "issue" ? (
             <p>
-              Send the private review link to a myorgwallet-app.org steward. The
-              link contains the statement. When you receive the signed file,
-              open “Import issuer-signed credential” in MyOrgWallet.
+              Your personal account approves this statement. The workspace signs
+              it for myorgwallet-app.org and Home saves the verified credential
+              in your personal vault.
             </p>
           ) : (
             <p>
@@ -326,7 +371,7 @@ function Review({
           )}
           <button
             className="btn"
-            disabled={!ready || busy || !!link || !!download}
+            disabled={!ready || busy || !!download}
             onClick={approve}
           >
             {busy
@@ -337,22 +382,8 @@ function Review({
                   ? "Verify and save in my personal vault"
                   : p.action === "issuer-review"
                     ? "Approve and sign credential"
-                    : ready && !steward
-                      ? "Create private issuer review link"
-                      : "Issue and save in my personal vault"}
+                    : "Request and save in my personal vault"}
           </button>
-          {link && (
-            <p>
-              <label>
-                Private issuer review link{" "}
-                <input
-                  readOnly
-                  value={link}
-                  onFocus={(e) => e.target.select()}
-                />
-              </label>
-            </p>
-          )}
           {download && (
             <p>
               <a href={download} download="myorgwallet-signed-credential.json">

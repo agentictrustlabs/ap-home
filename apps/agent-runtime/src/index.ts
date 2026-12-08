@@ -1,3 +1,4 @@
+import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
@@ -171,6 +172,10 @@ import { studioClient, studioProfileAsk } from './studio-library.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
+export { MyOrgWalletIssuance } from "./myorgwallet-issuance.js";
+import { verifyWorkspaceCredential, type WorkspaceCredential } from '@ap-home/shared/myorgwallet-issuer';
+import { personPublication, publicationMessage } from './myorgwallet-publication.js';
+import { personalAssertion, publicationAbi, publicationRegistry, type Publication } from '@ap-home/shared/myorgwallet-publication';
 import { RECORD_PUBLIC_ASK, standardServerFor } from './standard-a2a.js';
 import { CHURCH_DESCRIBE, CHURCH_DESCRIBE_SKILL, churchDescription } from './church-describe.js';
 import { withStandardCardFields } from '@agenticprimitives/a2a/standard';
@@ -198,7 +203,7 @@ import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
 import { submitUntilRun, receiptOfRejectedOp } from './chain-settle.js';
-import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
+import { classifiedSignatureVerifier, verifySignatureClassified } from '@ap-home/shared/classified-signature';
 /** EntryPoint v0.7 `getNonce(sender, key)` — whether a userOp's nonce has been used. */
 const ENTRY_POINT_NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
 import { judgeOutcomePerClass, markThirdParty } from '@agenticprimitives/orchestration';
@@ -557,6 +562,7 @@ export interface Env {
    *  Use env.MCP.fetch(...) instead of fetch(MCP_URL/...) — sibling
    *  Worker calls via workers.dev hit Cloudflare error 1042. */
   MCP?: Fetcher;
+  MYORGWALLET_WORKSPACE?: Fetcher;
   /** Spec 415 A4 — service binding to the skills corpus (skills-mcp): an instruction skill's body, read by digest when
    *  the planner chooses it (`skill-apply.ts`). Same-account Workers cannot be fetched by hostname (CF-1042). */
   SKILLS_MCP?: Fetcher;
@@ -1603,6 +1609,78 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   // re-derived from the Host here, which on the edge path is the edge's own hostname (a 500 on 2026-09-08).
   const agent = ctx.agent as Address;
   const host = new URL(ctx.publicOrigin).host;
+  const publication = publicationMessage(raw);
+  if (publication && Number(c.env.CHAIN_ID) === 34348 && ctx.name?.endsWith('.me')) {
+    const client = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
+    try {
+      return await personPublication(agent, c.req.header('authorization'), publication, {
+        store: c.env.BRIDGE_NONCES,
+        verifyWorkspaceCredential: (bundle, person, hash) =>
+          verifyWorkspaceCredential(bundle as WorkspaceCredential, person, hash, client),
+        authenticate: async (token, stage) => {
+          if (stage === 'approve') {
+            const r = await verifyHomeSession(token, c.env);
+            return r.ok ? r.sa : null;
+          }
+          const r = await verifyRelyingIdToken(token, c.env);
+          return r.ok && r.clientId === 'myorgwallet' ? r.sa : null;
+        },
+        resolve: async (ticket) => {
+          if (!c.env.MYORGWALLET_WORKSPACE) return null;
+          const r = await c.env.MYORGWALLET_WORKSPACE.fetch('https://myorgwallet-workspace/publication/resolve', {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { authorization: 'Bearer ' + ticket },
+            signal: AbortSignal.timeout(6000),
+          });
+          return r.ok ? ((await r.json()) as Publication) : null;
+        },
+        verify: classifiedSignatureVerifier(client),
+        read: async (intent) => {
+          const { uid, fields } = personalAssertion(intent);
+          const read = {
+            address: publicationRegistry,
+            abi: publicationAbi,
+            args: [uid] as const,
+            blockNumber: await client.getBlockNumber({ cacheTime: 0 }),
+          };
+          try {
+            const row = await client.readContract({ ...read, functionName: 'getAttestation' });
+            if (
+              row.uid !== uid ||
+              row.subject.toLowerCase() !== agent.toLowerCase() ||
+              row.issuer.toLowerCase() !== agent.toLowerCase() ||
+              row.schemaId !== fields.schemaId ||
+              row.credentialType !== fields.credentialType ||
+              row.credentialHash !== fields.credentialHash ||
+              row.offchainCredentialStatusList !== fields.offchainCredentialStatusList
+            )
+              throw Error('Attestation mismatch');
+            return (await client.readContract({ ...read, functionName: 'isValid' })) ? 'valid' : 'revoked';
+          } catch (e) {
+            if (
+              e instanceof PublicationReadError &&
+              e.walk((cause) => cause instanceof PublicationRevert && cause.data?.errorName === 'AttestationNotFound') instanceof
+                PublicationRevert
+            )
+              return 'absent';
+            throw e;
+          }
+        },
+        build: (sender, callData, session) => buildAccountCall(c, { sender, callData, session }),
+        submit: (userOp, session) => submitAccountCall(c, { userOp, session }),
+      });
+    } catch {
+      return c.json(
+        {
+          jsonrpc: '2.0',
+          id: publication.id,
+          error: { code: -32001, message: 'Your personal agent could not verify or complete this publication.' },
+        },
+        503,
+      );
+    }
+  }
   const card = standardCardFor(await liveCardFor(c.env, ctx)) as unknown as AgentCardV1;
   // The chain checks behind an AGENT's session wire (spec 372 S3c): the wire must ERC-1271-verify against
   // the agent that issued it and be UNREVOKED — a custodian's revoke kills the caller at its next request.
@@ -8484,25 +8562,23 @@ app.post('/session/deploy/submit', async (c) => {
  *
  * No-op (409) if PAYMASTER env is unset.
  */
-app.post('/account/build-call-userop', async (c) => {
-  if (!c.env.PAYMASTER) {
-    return c.json({ error: 'paymaster not configured' }, 409);
-  }
-  const body = (await c.req.json().catch(() => null)) as {
-    sender?: Address;
-    callData?: Hex;
-    session?: string;
-  } | null;
+app.post('/account/build-call-userop', async (c) => buildAccountCall(c, await c.req.json().catch(() => null)));
+async function buildAccountCall(
+  c: Context<{ Bindings: Env }>,
+  body: { sender?: Address; callData?: Hex; session?: string } | null,
+) {
+  if (!c.env.PAYMASTER) return c.json({ error: 'paymaster not configured' }, 409);
   if (!body?.sender || !body?.callData) {
     return c.json({ error: 'sender + callData required' }, 400);
   }
-  { const r = await sponsoredSessionRefusal(c.env, body.session, body.sender); if (r) return c.json({ error: r.error }, r.status); }
+  {
+    const r = await sponsoredSessionRefusal(c.env, body.session, body.sender);
+    if (r) return c.json({ error: r.error }, r.status);
+  }
 
   try {
     // Audit C2 verifying-paymaster mode (same as /session/deploy).
-    let verifyingPaymaster:
-      | { signFn: (hash: Hex) => Promise<Hex> }
-      | undefined;
+    let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
     if (c.env.PAYMASTER_VERIFYING_SIGNER) {
       const kmsAccount = await getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
       verifyingPaymaster = {
@@ -8543,21 +8619,21 @@ app.post('/account/build-call-userop', async (c) => {
   } catch (e) {
     return c.json({ error: 'buildCallUserOp failed', detail: String(e) }, 500);
   }
-});
+}
 
 /**
  * POST /account/submit-call-userop
  * Body: { userOp: PackedUserOperation (with signature filled) }
  * Returns: { transactionHash, status }
  */
-app.post('/account/submit-call-userop', async (c) => {
-  if (!c.env.PAYMASTER) {
-    return c.json({ error: 'paymaster not configured' }, 409);
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const body = (await c.req.json().catch(() => null)) as { userOp?: any; session?: string } | null;
+app.post('/account/submit-call-userop', async (c) => submitAccountCall(c, await c.req.json().catch(() => null)));
+async function submitAccountCall(c: Context<{ Bindings: Env }>, body: { userOp?: any; session?: string } | null) {
+  if (!c.env.PAYMASTER) return c.json({ error: 'paymaster not configured' }, 409);
   if (!body?.userOp) return c.json({ error: 'userOp required' }, 400);
-  { const r = await sponsoredSessionRefusal(c.env, body.session, String(body.userOp.sender ?? '')); if (r) return c.json({ error: r.error }, r.status); }
+  {
+    const r = await sponsoredSessionRefusal(c.env, body.session, String(body.userOp.sender ?? ''));
+    if (r) return c.json({ error: r.error }, r.status);
+  }
 
   const signedUserOp = {
     ...body.userOp,
@@ -8593,9 +8669,7 @@ app.post('/account/submit-call-userop', async (c) => {
         lastErr = e;
         const msg = e instanceof Error ? e.message : String(e);
         if (!AA20_PATTERN.test(msg)) throw e; // non-AA20 → fail fast (real error)
-        console.warn(
-          `[demo-a2a] submitCallUserOp AA20 retry ${i + 1}/${backoffMs.length} for sender=${signedUserOp.sender}`,
-        );
+        console.warn(`[demo-a2a] submitCallUserOp AA20 retry ${i + 1}/${backoffMs.length} for sender=${signedUserOp.sender}`);
       }
     }
     if (!receipt) {
@@ -8612,10 +8686,9 @@ app.post('/account/submit-call-userop', async (c) => {
         500,
       );
     }
-    const inner = detectInnerOpFailure(
-      receipt as unknown as Parameters<typeof detectInnerOpFailure>[0],
-      { sender: signedUserOp.sender as `0x${string}` },
-    );
+    const inner = detectInnerOpFailure(receipt as unknown as Parameters<typeof detectInnerOpFailure>[0], {
+      sender: signedUserOp.sender as `0x${string}`,
+    });
     if (!inner.ok) {
       return c.json(
         {
@@ -8623,7 +8696,13 @@ app.post('/account/submit-call-userop', async (c) => {
           error: 'userop_reverted',
           detail: inner.revertReason
             ? `inner userOp reverted with ${inner.revertReason}`
-            : 'inner userOp reverted (no UserOperationEvent for sender=' + signedUserOp.sender + ' — sendersSeen=' + JSON.stringify(inner.sendersSeen ?? []) + ' tx=' + receipt.transactionHash + ')',
+            : 'inner userOp reverted (no UserOperationEvent for sender=' +
+              signedUserOp.sender +
+              ' — sendersSeen=' +
+              JSON.stringify(inner.sendersSeen ?? []) +
+              ' tx=' +
+              receipt.transactionHash +
+              ')',
           transactionHash: receipt.transactionHash,
         },
         500,
@@ -8638,7 +8717,7 @@ app.post('/account/submit-call-userop', async (c) => {
     console.error('[demo-a2a] submitCallUserOp failed:', e);
     return c.json({ error: 'submitCallUserOp failed', detail: String(e) }, 500);
   }
-});
+}
 
 // ─── Direct factory deploy (SIWE-only seats) ──────────────────────────────
 //

@@ -1,0 +1,177 @@
+import {
+  computeAttestationUid,
+  associationAttestationDigest,
+} from "@agenticprimitives/attestations";
+import {
+  canonicalize,
+  createIssuerKeyResolver,
+  verifySdJwtPresentation,
+  type IssuerKeyFacetV1,
+  type SignedIssuerKeyFacetV1,
+} from "@agenticprimitives/privacy-credentials";
+import {
+  keccak256,
+  toBytes,
+  zeroAddress,
+  zeroHash,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
+import { classifiedSignatureVerifier } from "./classified-signature";
+import { publicationAbi, publicationRegistry } from "./myorgwallet-publication";
+
+export const orgIssuer = "0xdb2f1e360f7cd39eaf8031c9f7bd18a517d07fdb";
+export const issuingWorkspace = "0xe2113f74181583c6bf13379c2dc201ecb9770c84";
+export const statementVct = "MyOrgWalletStatement";
+export const deliveryAudience = "https://www.faithnet.me/wallet-record";
+export type WorkspaceDraft = {
+  type: string;
+  statement: string;
+  validFrom: string;
+  claims: Record<string, string>;
+};
+export type WorkspaceCredential = {
+  sdJwt: string;
+  delivery: string;
+  binding: SignedIssuerKeyFacetV1;
+  salt: Hex;
+};
+export const workspaceHash = (sdJwt: string) => keccak256(toBytes(sdJwt));
+export function assertFacetScope(
+  facet: IssuerKeyFacetV1 & { workspaceAgent?: string },
+) {
+  const jwk = facet.publicKeyJwk;
+  if (
+    facet.type !== "IssuerKeyFacetV1" ||
+    facet.subjectAgent !== orgIssuer ||
+    facet.workspaceAgent !== issuingWorkspace ||
+    facet.suite !== "es256-sd-jwt" ||
+    !/^issuer-key:myorgwallet-app\.workspace:[A-Za-z0-9_-]{43}$/.test(
+      facet.keyId,
+    ) ||
+    canonicalize(facet.credentialTypes) !== canonicalize([statementVct]) ||
+    !jwk ||
+    jwk.kty !== "EC" ||
+    jwk.crv !== "P-256" ||
+    jwk.d !== undefined ||
+    ![jwk.x, jwk.y].every(
+      (s) => typeof s === "string" && /^[A-Za-z0-9_-]{43}$/.test(s),
+    )
+  )
+    throw Error(
+      "Unexpected MyOrgWallet issuing key, workspace or credential scope.",
+    );
+}
+export function facetAssociation(hash: Hex) {
+  const fields = {
+    issuer: orgIssuer as Address,
+    subject: orgIssuer as Address,
+    credentialType: keccak256(toBytes("issuer-key-facet")),
+    schemaId: keccak256(toBytes("ap.issuer-key-facet.v1")),
+    credentialHash: hash,
+    offchainCredentialStatusList: zeroHash,
+  };
+  const salt = BigInt(hash);
+  return {
+    fields,
+    salt,
+    uid: computeAttestationUid({
+      ...fields,
+      salt,
+      refUID: zeroHash,
+      party2: zeroAddress,
+    }),
+    digest: associationAttestationDigest({
+      ...fields,
+      chainId: 34348n,
+      verifyingContract: publicationRegistry,
+    }),
+  };
+}
+export async function liveBinding(
+  binding: SignedIssuerKeyFacetV1,
+  client: PublicClient,
+) {
+  assertFacetScope(binding.facet);
+  if ((await client.getChainId()) !== 34348)
+    throw Error("Unexpected issuer registry chain.");
+  const verifier = classifiedSignatureVerifier(client);
+  const resolve = createIssuerKeyResolver(async () => binding, {
+    verifySaSignature: ({ signer, facetHash, signature }) =>
+      verifier.verifyHash({
+        address: signer,
+        hash: ("0x" + facetHash.slice(7)) as Hex,
+        signature,
+      }),
+    checkAttestation: async ({ facetHash }) => {
+      const { uid, fields } = facetAssociation(
+        ("0x" + facetHash.slice(7)) as Hex,
+      );
+      const read = {
+        abi: publicationAbi,
+        address: publicationRegistry,
+        args: [uid] as const,
+        blockNumber: await client.getBlockNumber({ cacheTime: 0 }),
+      };
+      if (!(await client.readContract({ ...read, functionName: "isValid" })))
+        return false;
+      const row = await client.readContract({
+        ...read,
+        functionName: "getAttestation",
+      });
+      return (
+        row.uid === uid &&
+        row.issuer.toLowerCase() === orgIssuer &&
+        row.subject.toLowerCase() === orgIssuer &&
+        row.schemaId === fields.schemaId &&
+        row.credentialHash === fields.credentialHash &&
+        row.credentialType === fields.credentialType &&
+        row.offchainCredentialStatusList === zeroHash
+      );
+    },
+  });
+  return resolve;
+}
+export async function verifyWorkspaceCredential(
+  bundle: WorkspaceCredential,
+  person: Address,
+  hash: Hex,
+  client: PublicClient,
+) {
+  if (
+    !bundle ||
+    typeof bundle.sdJwt !== "string" ||
+    !bundle.sdJwt.endsWith("~") ||
+    workspaceHash(bundle.sdJwt) !== hash ||
+    !bundle.delivery?.startsWith(bundle.sdJwt) ||
+    !/^0x[0-9a-f]{64}$/.test(bundle.salt)
+  )
+    throw Error(
+      "The stored workspace credential differs from the requested hash.",
+    );
+  // This saved presentation proves delivery to the issuing request's key. Each new public act requires the person's live smart-account approval.
+  const verified = await verifySdJwtPresentation({
+    presentation: bundle.delivery,
+    audience: deliveryAudience,
+    nonce: hash,
+    requestedClaims: ["draft", "subject"],
+    credentialTypes: [statementVct],
+    acceptedIssuers: [orgIssuer],
+    resolveIssuerKey: await liveBinding(bundle.binding, client),
+  });
+  const draft = verified.claims?.draft as WorkspaceDraft | undefined;
+  if (
+    !verified.valid ||
+    verified.claims?.subject !==
+      keccak256(toBytes(person.toLowerCase() + "/" + bundle.salt)) ||
+    !draft ||
+    !/^[A-Z][A-Za-z0-9]{0,48}Credential$/.test(draft.type) ||
+    typeof draft.statement !== "string" ||
+    typeof draft.validFrom !== "string"
+  )
+    throw Error(
+      "The workspace issuer signature or the individual credential subject failed verification.",
+    );
+  return draft;
+}

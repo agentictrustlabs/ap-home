@@ -504,6 +504,10 @@ id = "7212055cf68d460aac90ac54b0bee5c8"
 binding = "MCP"
 service = "demo-mcp-faithnet"
 
+[[env.faithnet.services]]
+binding = "MYORGWALLET_WORKSPACE"
+service = "myorgwallet-a2a-faithnet"
+
 # The Ask reads the PUBLIC agent directory through discovery (ADR-0040) — read-only, no GraphDB credential
 # here, and no write path: the indexer is the KB's only writer. Bound to the FAITHNET discovery worker on
 # purpose: the production one projects Base Sepolia, and answering a faithnet question from another chain's
