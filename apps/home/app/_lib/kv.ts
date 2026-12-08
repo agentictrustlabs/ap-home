@@ -20,7 +20,15 @@ export const kv: KVNamespace = {
     const v = await redis.get<string>(key);
     return v ?? null;
   },
-  async put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void> {
+  async put(key: string, value: string, opts?: { expirationTtl?: number; onlyIfGreater?: boolean }): Promise<void> {
+    if (opts?.onlyIfGreater) {
+      await redis.eval(`local prev = redis.call('GET', KEYS[1])
+        if not prev or tonumber(ARGV[1]) > tonumber(prev) then
+          redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+        end
+        return 1`, [key], [value, opts.expirationTtl!]);
+      return;
+    }
     if (opts?.expirationTtl) await redis.set(key, value, { ex: opts.expirationTtl });
     else await redis.set(key, value);
   },

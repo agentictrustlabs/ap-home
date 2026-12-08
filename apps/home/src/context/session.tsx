@@ -126,6 +126,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   });
   const [notice, setNotice] = useState<string | null>(null);
   const ran = useRef(false);
+  useEffect(() => {
+    const left = (event: StorageEvent) => {
+      if (event.key === SESSION_KEY && event.oldValue && !event.newValue) window.location.replace('/');
+    };
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener('storage', left);
+    window.addEventListener('pageshow', restored);
+    return () => { window.removeEventListener('storage', left); window.removeEventListener('pageshow', restored); };
+  }, []);
 
   const openSession = useCallback(async (token: string, via: string, fresh: boolean): Promise<BasicProfile | null> => {
     // A FRESH connect is a person arriving, and they arrive as themselves: whatever name the previous

@@ -131,6 +131,7 @@ function Review({
     useState<Awaited<ReturnType<typeof prepareIssuerCeremony>>>();
   const [anchor, setAnchor] = useState("");
   const [error, setError] = useState("");
+  const [linkedInUnavailable, setLinkedInUnavailable] = useState(false);
   const [legacy, setLegacy] = useState<
     Awaited<ReturnType<typeof listWalletCredentials>>
   >([]);
@@ -144,6 +145,7 @@ function Review({
     async function load() {
       setReady(false);
       setError("");
+      setLinkedInUnavailable(false);
       setNeedsDelivery(false);
       if (p.action === "linkedin") {
         if (!check && p.outcome === "cancelled")
@@ -164,8 +166,10 @@ function Review({
           }),
         });
         const result = await response.json();
-        if (!response.ok)
+        if (!response.ok) {
+          if (active) setLinkedInUnavailable(result.code === "linkedin_unconfigured");
           throw Error(result.error || "Home could not connect LinkedIn.");
+        }
         if (!active) return;
         if (review) {
           if (
@@ -389,7 +393,7 @@ function Review({
           )}
         </section>
       )}
-      {!ready &&
+      {!ready && !linkedInUnavailable &&
         (!needsDelivery || recordAction) &&
         (error ? (
           <button className="btn" onClick={() => retryCheck((n) => n + 1)}>
@@ -409,7 +413,7 @@ function Review({
             location.replace(back.href);
           }}
         >
-          Cancel
+          {linkedInUnavailable ? "Return to MyOrgWallet" : "Cancel"}
         </button>
       ) : p.action === "authorize-workspace" ? (
         <>

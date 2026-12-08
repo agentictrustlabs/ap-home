@@ -3,7 +3,8 @@
 //
 // `everywhere` (spec 445 §16) also deletes the renewal binding of every wire the person's apps hold, so that no app, whether or not it
 // has a /sso-logout of its own, can silently renew its sign-in afterwards: its next renewal fails and it has to send the person to the
-// Home. An id_token already issued stays valid to its own expiry: the Home cannot recall a token an app holds.
+// Home. Participating apps check previously issued tokens at /connect/session-status.
+import { recordSignout } from '../_lib/signout-time';
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { getServer, json, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
@@ -19,7 +20,7 @@ async function personLeaving(request: Request, env: FnContext['env']): Promise<s
   const auth = request.headers.get('authorization') ?? '';
   if (!auth.startsWith('Bearer ')) return null;
   const { jwks } = await getServer(env);
-  const v = await verifySession(auth.slice(7), { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) });
+  const v = await verifySession(auth.slice(7), { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
   return v.ok && v.session.principal?.kind ? tail(v.session.sub) : null;
 }
 
@@ -35,16 +36,18 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const body = (await request.json().catch(() => null)) as { everywhere?: boolean } | null;
   let renewalsEnded = 0;
   if (body?.everywhere === true) {
-    // Best-effort and said: a store that cannot answer must not stop the person signing out of this Home.
+    // Retain the authenticated browser session for retry until all renewal bindings and issued sessions are ended.
     try {
       const person = await personLeaving(request, env);
       if (person) {
         for (const row of await readRows(env.AUTH_CODES, person)) {
           for (const ref of refsOf(row)) { await env.AUTH_CODES.delete(`oidc-deleg:${ref}`); renewalsEnded += 1; }
         }
+        await recordSignout(env.AUTH_CODES, person);
       }
     } catch (e) {
-      console.warn('[logout] renewals not ended:', e instanceof Error ? e.message : String(e));
+      console.warn('[logout] could not finish:', e instanceof Error ? e.message : String(e));
+      return json({ error: 'FaithNet could not finish signing out. Please retry.' }, 503);
     }
   }
   return clearRecognition(json({ ok: true, renewalsEnded }), { request, env });

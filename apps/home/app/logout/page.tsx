@@ -9,8 +9,8 @@
 // Same reason relying apps are notified with a top-level GET: their session cookies/storage are
 // first-party only, so a hidden iframe from this origin would not reach them. Front-channel logout
 // is a navigation — the `fc` param walks the relying-app list (teardown above is idempotent).
-import { useEffect } from 'react';
-import { clearSsoCookie } from '../../src/lib/sso-cookie';
+import { useEffect, useState } from 'react';
+import { clearSsoCookie, readSsoCookie } from '../../src/lib/sso-cookie';
 import { endRecognition } from '../../src/lib/home-recognition';
 import { setFedcmLoginStatus, SESSION_KEY, forgetActingAsReturn } from '../../src/context/session';
 import { getClient, isAllowedRelyingOrigin } from '../../src/lib/oidc-clients';
@@ -53,64 +53,69 @@ function rpFrontChannelLogouts(): string[] {
 }
 
 export default function LogoutPage() {
+  const [error, setError] = useState(false);
   useEffect(() => {
-    // Read before it is removed: with no recognition cookie, this session is how the server knows whose apps to sign out.
-    let leaving: string | undefined;
-    try {
-      leaving = (JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as { token?: string } | null)?.token;
-    } catch {
-      /* unreadable — the cookie may still say */
-    }
-    try {
-      localStorage.removeItem(SESSION_KEY); // this origin's persisted session
-    } catch {
-      /* storage blocked — fine */
-    }
-    forgetActingAsReturn(); // the acting-as stash is the ended connection's, not the next person's
-    clearSsoCookie(); // end the cross-subdomain `.impact-agent.me` SSO session
-    // The HttpOnly recognition cookie, which only the server can end, and every app's silent renewal (spec 445 §16).
-    void endRecognition({ everywhere: true, token: leaving });
-    setFedcmLoginStatus('logged-out'); // FedCM: don't auto-recognize / show the chooser next time
-    // This page tears the session down directly (not via session.signOut), so also drop the dApp
-    // from MetaMask's "Connected sites" here (EIP-2255). Best-effort + silent; no-op for non-wallet.
-    void disconnectWallet();
-
-    // ── ONE ORIGIN FOR THE WHOLE CHAIN ───────────────────────────────────────────────────────────
-    // This Home answers on more than one host (apex and www, no redirect between them), and every
-    // relying app allowlists exactly ONE of them as the return it will bounce back to. So the chain has
-    // to run on that one. Teardown above already ran for THIS origin — its localStorage is per-origin —
-    // and the SSO cookie is cross-subdomain, so hopping now loses nothing and is idempotent on arrival.
-    //
-    // Without this, signing out from the apex sent field-web a return it refuses, and field-web did the
-    // only safe thing it could: dropped the person on its own root. Signed out, on an app they were not
-    // using, with no way back.
-    if (HOME_ORIGIN && window.location.origin !== HOME_ORIGIN) {
-      const hop = new URL('/logout', HOME_ORIGIN);
-      for (const [k, v] of new URL(window.location.href).searchParams) hop.searchParams.set(k, v);
-      window.location.replace(hop.toString());
-      return;
-    }
-
-    // Anti open-redirect: registered relying-app origin, or this Home origin, otherwise the apex.
-    const params = new URL(window.location.href).searchParams;
-    let dest = `${window.location.origin}/`;
-    try {
-      const ret = params.get('return');
-      if (ret) {
-        const u = new URL(ret, window.location.origin);
-        if (u.origin === window.location.origin || isAllowedRelyingOrigin(ret)) dest = u.toString();
+    let active = true;
+    async function finish() {
+      // Read before it is removed: with no recognition cookie, this session is how the server knows whose apps to sign out.
+      let leaving: string | undefined;
+      try {
+        leaving = (JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as { token?: string } | null)?.token;
+      } catch {
+        /* unreadable — the cookie may still say */
       }
-    } catch {
-      /* malformed return — stay on this Home */
-    }
+      leaving ||= readSsoCookie()?.token;
+      await endRecognition({ everywhere: true, token: leaving });
+      if (!active) return;
+      try {
+        localStorage.removeItem(SESSION_KEY); // this origin's persisted session
+      } catch {
+        /* storage blocked — fine */
+      }
+      forgetActingAsReturn(); // the acting-as stash is the ended connection's, not the next person's
+      clearSsoCookie(); // end the cross-subdomain `.impact-agent.me` SSO session
+      // The HttpOnly recognition cookie, which only the server can end, and every app's silent renewal (spec 445 §16).
+      setFedcmLoginStatus('logged-out'); // FedCM: don't auto-recognize / show the chooser next time
+      // This page tears the session down directly (not via session.signOut), so also drop the dApp
+      // from MetaMask's "Connected sites" here (EIP-2255). Best-effort + silent; no-op for non-wallet.
+      void disconnectWallet();
 
-    // Relying apps' /sso-logout return-allowlists trust only themselves and this Home — a foreign
-    // relying-app origin would strand the person. So every notify bounces back HERE (`fc` names
-    // the next index; teardown above is idempotent), and this Home forwards along the list, then
-    // finally to the original return.
-    const rps = rpFrontChannelLogouts();
-    const idx = Number(params.get('fc') ?? '0') || 0;
-    void (async () => {
+      // ── ONE ORIGIN FOR THE WHOLE CHAIN ───────────────────────────────────────────────────────────
+      // This Home answers on more than one host (apex and www, no redirect between them), and every
+      // relying app allowlists exactly ONE of them as the return it will bounce back to. So the chain has
+      // to run on that one. Teardown above already ran for THIS origin — its localStorage is per-origin —
+      // and the SSO cookie is cross-subdomain, so hopping now loses nothing and is idempotent on arrival.
+      //
+      // Without this, signing out from the apex sent field-web a return it refuses, and field-web did the
+      // only safe thing it could: dropped the person on its own root. Signed out, on an app they were not
+      // using, with no way back.
+      if (HOME_ORIGIN && window.location.origin !== HOME_ORIGIN) {
+        const hop = new URL('/logout', HOME_ORIGIN);
+        for (const [k, v] of new URL(window.location.href).searchParams) hop.searchParams.set(k, v);
+        window.location.replace(hop.toString());
+        return;
+      }
+
+      // Anti open-redirect: registered relying-app origin, or this Home origin, otherwise the apex.
+      const params = new URL(window.location.href).searchParams;
+      let dest = `${window.location.origin}/`;
+      try {
+        const ret = params.get('return');
+        if (ret) {
+          const u = new URL(ret, window.location.origin);
+          if (u.origin === window.location.origin || isAllowedRelyingOrigin(ret)) dest = u.toString();
+        }
+      } catch {
+        /* malformed return — stay on this Home */
+      }
+
+      // Relying apps' /sso-logout return-allowlists trust only themselves and this Home — a foreign
+      // relying-app origin would strand the person. So every notify bounces back HERE (`fc` names
+      // the next index; teardown above is idempotent), and this Home forwards along the list, then
+      // finally to the original return.
+      const rps = rpFrontChannelLogouts();
+      const index = Number(params.get('fc'));
+      const idx = Number.isSafeInteger(index) && index >= 0 ? index : 0;
       for (let i = idx; i < rps.length; i++) {
         const notify = rps[i]!;
         // LOCAL stacks: a dev port may simply not be running, and a top-level navigation to a
@@ -138,15 +143,19 @@ export default function LogoutPage() {
         return;
       }
       window.location.replace(dest);
-    })();
+    }
+    void finish().catch(() => { if (active) setError(true); });
+    return () => { active = false; };
   }, []);
 
   return (
     <div className="onboarding-screen">
       <div className="onboarding-card">
         <div className="onboarding-busy">
-          <span className="spinner spinner-lg" role="status" aria-label="Signing out" />
-          <p className="onboarding-busy-msg">Signing you out…</p>
+          {error ? <><p role="alert">FaithNet could not finish signing you out.</p><button className="btn" onClick={() => location.reload()}>Retry sign-out</button></> : <>
+            <span className="spinner spinner-lg" role="status" aria-label="Signing out" />
+            <p className="onboarding-busy-msg">Signing you out…</p>
+          </>}
         </div>
       </div>
     </div>

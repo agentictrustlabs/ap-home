@@ -14,7 +14,7 @@ vi.mock('../oidc/app-grant-row', () => ({
 import { onRequestPost } from './logout';
 
 let store: Map<string, string>;
-const env = { AUTH_CODES: { get: async (k: string) => store.get(k) ?? null, delete: async (k: string) => { store.delete(k); } } } as never;
+const env = { AUTH_CODES: { get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => { store.set(k, v); }, delete: async (k: string) => { store.delete(k); } } } as never;
 const post = (body: object, headers: Record<string, string> = { origin: ISS }) => onRequestPost({ request: new Request(`${ISS}/connect/logout`, { method: 'POST', headers, body: JSON.stringify(body) }), env });
 const bindings = () => [...store.keys()].filter((k) => k.startsWith('oidc-deleg:')).sort();
 
@@ -35,6 +35,7 @@ describe('/connect/logout', () => {
     h.rec.value = { sub: `eip155:1:${PERSON}` };
     expect(await (await post({ everywhere: true })).json()).toEqual({ ok: true, renewalsEnded: 4 });
     expect(bindings()).toEqual(['oidc-deleg:0xother']);
+    expect(Number(store.get('sso-signed-out:' + PERSON))).toBeGreaterThan(0);
   });
   it('does the same from a real session, when there is no cookie', async () => {
     await post({ everywhere: true }, { origin: ISS, authorization: 'Bearer session' });
@@ -54,12 +55,12 @@ describe('/connect/logout', () => {
     expect((await post({ everywhere: true }, { origin: 'https://evil.test' })).status).toBe(403);
     expect(bindings()).toHaveLength(5);
   });
-  it('a store that cannot answer does not stop the sign-out', async () => {
+  it('a store failure leaves the sign-out retryable', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const broken = { AUTH_CODES: { get: async () => { throw new Error('down'); } } } as never;
     h.rec.value = { sub: `eip155:1:${PERSON}` };
     const r = await onRequestPost({ request: new Request(`${ISS}/connect/logout`, { method: 'POST', headers: { origin: ISS }, body: '{"everywhere":true}' }), env: broken });
-    expect(r.status).toBe(200);
+    expect(r.status).toBe(503);
     warn.mockRestore();
   });
 });

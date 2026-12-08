@@ -117,7 +117,7 @@ export async function handleResolution(
       keys,
       expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso',
       expectedIss: ownIssuer(ctx.request, env),
-    });
+    }, env.AUTH_CODES);
     if (!v.ok) return { status: 401, body: { ok: false, error: 'unauthorized' } };
   } catch {
     return { status: 401, body: { ok: false, error: 'unauthorized' } };

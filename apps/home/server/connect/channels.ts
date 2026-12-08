@@ -52,7 +52,7 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<{ pe
   const keys = await importJwks(jwks);
   const iss = ownIssuer(request, env);
   // 1) the Home's own portal session (aud = demo-sso).
-  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss });
+  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env.AUTH_CODES);
   // 2) fall back to a REGISTERED relying-app id_token (e.g. skills-app), so an app
   //    can drive the Home's channel ops on the signed-in person's behalf — same
   //    person, same steward-wire lookup, same on-chain gate downstream. Only auds
@@ -62,7 +62,7 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<{ pe
     if (aud && (await resolveClient(env, aud))) {
       // A relying app's bearer: a session minted for it, or (the usual case) an ID TOKEN, which verifySession refuses
       // since spec 445 ING-4 — so an id_token is verified as one.
-      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss });
+      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env.AUTH_CODES);
       // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`, person-bearer `appMayBear`).
       { const sa = v.ok || !appMayBear(aud, 'channels') ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss); if (sa) v = { ok: true, session: { sub: sa } } as unknown as typeof v; }
     }

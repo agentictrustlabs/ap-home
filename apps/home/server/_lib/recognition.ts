@@ -1,3 +1,4 @@
+import { sessionEnded } from './signout-time';
 // THE RECOGNITION COOKIE (spec 445 §3.2): did this browser prove a credential as this person, and when.
 //
 // Set by the server and unreadable by script. It is the proof /oidc/remembered takes, in place of the session token any
@@ -83,6 +84,7 @@ export async function readRecognition(request: Request, kv: KVNamespace): Promis
   if (!raw) return null;
   const rec = JSON.parse(raw) as Recognition;
   if (DEPLOYMENT_EPOCH && rec.epoch !== DEPLOYMENT_EPOCH) return null;
+  if (await sessionEnded(kv, rec.sub, rec.auth_time)) return null;
   return rec;
 }
 

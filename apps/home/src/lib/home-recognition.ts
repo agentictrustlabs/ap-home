@@ -8,9 +8,10 @@ export function endRecognition(opts: { everywhere?: boolean; token?: string } = 
   return fetch('/connect/logout', {
     method: 'POST',
     keepalive: true,
+    signal: AbortSignal.timeout(15000),
     headers: { 'content-type': 'application/json', ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) },
     body: JSON.stringify({ everywhere: !!opts.everywhere }),
   })
-    .then(() => undefined)
-    .catch((e: unknown) => { console.warn('[recognition] could not be ended:', e instanceof Error ? e.message : String(e)); });
+    .then((response) => { if (!response.ok) throw Error('FaithNet could not finish signing out.'); })
+    .catch((e: unknown) => { if (opts.everywhere) throw e; console.warn('[recognition] could not be ended:', e instanceof Error ? e.message : String(e)); });
 }

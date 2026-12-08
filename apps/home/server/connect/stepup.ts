@@ -43,7 +43,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   // The target agent is bound to the verified Google session — not client-chosen.
   const keys = await importJwks(jwks);
-  const g = await verifySession(body.googleToken, { keys, expectedIss: ownIssuer(request, env), expectedAud: body.aud });
+  const g = await verifySession(body.googleToken, { keys, expectedIss: ownIssuer(request, env), expectedAud: body.aud }, env.AUTH_CODES);
   if (!g.ok) return json({ error: 'invalid Google session' }, 401);
   const agentId = g.session.sub;
   const agent = addressOf(agentId);

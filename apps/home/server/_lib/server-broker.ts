@@ -16,7 +16,7 @@ import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 /** Minimal Cloudflare KV surface (avoids a @cloudflare/workers-types dep). */
 export interface KVNamespace {
   get(key: string): Promise<string | null>;
-  put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>;
+  put(key: string, value: string, opts?: { expirationTtl?: number; onlyIfGreater?: boolean }): Promise<void>;
   delete(key: string): Promise<void>;
   /** Read AND delete in ONE atomic step (Redis GETDEL): of two concurrent takes of a key exactly one gets the value.
    *  Single-use records (an OIDC login attempt, spec 445) are spent through this, never through get + delete. The

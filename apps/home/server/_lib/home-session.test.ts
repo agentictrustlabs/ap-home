@@ -10,20 +10,21 @@ vi.mock('@agenticprimitives/connect', () => ({
 
 import { verifySession } from './home-session';
 
+const store = { get: async () => null } as never;
 const opts = (expectedAud: string) => ({ keys: [], expectedAud, expectedIss: 'https://home.test' });
 
 describe('verifySession', () => {
   it('passes a Home session under the Home audience', async () => {
-    expect((await verifySession('session', opts('demo-sso'))).ok).toBe(true);
+    expect((await verifySession('session', opts('demo-sso'), store)).ok).toBe(true);
   });
   it('refuses a token that names no credential under the Home audience: an id_token is not a session', async () => {
-    expect(await verifySession('id-token', opts('demo-sso'))).toEqual({ ok: false, reason: 'not_a_home_session' });
+    expect(await verifySession('id-token', opts('demo-sso'), store)).toEqual({ ok: false, reason: 'not_a_home_session' });
   });
   it('leaves a verify under an app audience as it was: some endpoints take an app token on purpose', async () => {
-    expect((await verifySession('id-token', opts('seed-bible-reader'))).ok).toBe(true);
+    expect((await verifySession('id-token', opts('seed-bible-reader'), store)).ok).toBe(true);
   });
   it('passes a failure through unchanged', async () => {
-    expect(await verifySession('junk', opts('demo-sso'))).toEqual({ ok: false, reason: 'bad signature' });
+    expect(await verifySession('junk', opts('demo-sso'), store)).toEqual({ ok: false, reason: 'bad signature' });
   });
 });
 

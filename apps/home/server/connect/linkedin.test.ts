@@ -174,6 +174,16 @@ it("resumes the provider exchange and signs personal Social Account facts", asyn
   });
   expect((await post("review")).status).toBe(410);
 });
+it("identifies missing provider configuration so a member can return to the wallet", async () => {
+  const secret = env.LINKEDIN_CLIENT_SECRET;
+  try {
+    delete env.LINKEDIN_CLIENT_SECRET;
+    const result = await post("start");
+    expect(result.status).toBe(503);
+    expect(await result.json()).toMatchObject({ code: "linkedin_unconfigured" });
+  } finally { env.LINKEDIN_CLIENT_SECRET = secret; }
+});
+
 it("refuses to create or retrieve an organization LinkedIn badge", async () => {
   expect((await post("start", org)).status).toBe(400);
   expect((await post("review", org)).status).toBe(400);

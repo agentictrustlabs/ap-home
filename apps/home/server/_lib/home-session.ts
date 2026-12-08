@@ -1,3 +1,5 @@
+import { sessionEnded } from './signout-time';
+import type { KVNamespace } from './server-broker';
 // ONE PLACE WHERE A BEARER IS VERIFIED AS A SESSION (spec 445 §8).
 //
 // `verifyAgentSession` checks signature, issuer, audience and time. An id_token this Home minted passes all four, so
@@ -10,8 +12,11 @@
 import { verifyAgentSession, type VerifyOpts, type VerifyResult } from '@agenticprimitives/connect';
 import { isHomeAudience } from './oidc-registry';
 
-export async function verifySession(token: string, opts: VerifyOpts): Promise<VerifyResult> {
-  const v = await verifyAgentSession(token, opts);
+export async function verifySession(token: string, opts: VerifyOpts, store: KVNamespace): Promise<VerifyResult> {
+  const v = await verifyAgentSession(token, {
+    ...opts,
+    isRevoked: async (s) => await sessionEnded(store, s.sub, s.iat) || !!(await opts.isRevoked?.(s)),
+  });
   if (v.ok && isHomeAudience(opts.expectedAud) && !v.session.principal?.kind) return { ok: false, reason: 'not_a_home_session' };
   return v;
 }

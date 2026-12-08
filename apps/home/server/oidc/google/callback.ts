@@ -162,7 +162,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       return new Response(null, { status: 302, headers: { location: dest.toString() } });
     };
     const keys = await importJwks(jwks);
-    const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud });
+    const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud }, env.AUTH_CODES);
     if (!v.ok) return back('link_failed', { reason: 'invalid session' });
     if (v.session.assurance !== 'onchain-confirmed') {
       return back('link_failed', { reason: 'a custody-grade session is required to link Google' });

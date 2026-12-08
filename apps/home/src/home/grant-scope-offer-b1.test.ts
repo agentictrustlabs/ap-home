@@ -70,7 +70,7 @@ const resourcesOf = (w: { caveats: { terms: Hex }[] }) => w.caveats.flatMap((c) 
 
 beforeAll(async () => {
   const kp = await generateBrokerKeypair('ES256');
-  env = { BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)), BROKER_KID: 'k', DEMO_SSO_AUD: 'demo-sso', RPC_URL: 'http://chain.test' };
+  env = { AUTH_CODES: { get: async () => null }, BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)), BROKER_KID: 'k', DEMO_SSO_AUD: 'demo-sso', RPC_URL: 'http://chain.test' };
   iss = resolveOrigin(new Request('https://home.test'), env);
 });
 beforeEach(() => {
