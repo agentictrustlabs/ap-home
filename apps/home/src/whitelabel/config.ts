@@ -163,6 +163,13 @@ const faithImpact: WhiteLabelConfig = {
       serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
     }] satisfies WhiteLabelConfig['relyingApps'] : []),
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
+      client_id: 'myorgwallet',
+      name: 'MyOrgWallet',
+      redirect_uris: ['http://localhost:4173/'],
+      allowed_scopes: ['openid', 'profile', 'agent'],
+      allowed_delegation_templates: ['site-login', 'org-create'],
+      delegate: '0xf79DD6A7B77d775f2FdF8b595abFD33a44BFE89A',
+    }, {
       client_id: 'pacemesh',
       name: 'PaceMesh',
       redirect_uris: ['https://pacemesh.faithnet.io/auth/callback'],
