@@ -1,7 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { decodeFunctionData, parseAbi, recoverAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { credentialHash } from "@agenticprimitives/verifiable-credentials";
+import {
+  credentialHash,
+  signCredential,
+  VC_CONTEXT_V2,
+} from "@agenticprimitives/verifiable-credentials";
 import {
   associationAttestationDigest,
   CREDENTIAL_TYPE,
@@ -9,7 +13,10 @@ import {
 import { CONTRACTS } from "./chain";
 import {
   issueWalletCredential,
-  walletCredentialReferences,
+  listPersonalCredentialReferences,
+  listWalletCredentials,
+  WALLET_ISSUER,
+  signWalletPackage,
   parseWalletIntent,
   publishWalletAttestation,
   type WalletIntent,
@@ -50,18 +57,25 @@ const intent: WalletIntent = {
   statement: "Coverage reviewed.",
   validFrom: new Date().toISOString(),
 };
-let artifact: any;
+let artifacts: any[];
+let owner: string;
+let landed: boolean;
 beforeEach(() => {
   vi.clearAllMocks();
-  artifact = undefined;
+  artifacts = [];
+  owner = person.address;
+  landed = true;
   port.signer.mockImplementation(
     async (_via, sa) => (hash: Hex) =>
-      (sa === org.address ? org : person).sign({ hash }),
+      (sa === WALLET_ISSUER ? org : person).sign({ hash }),
   );
   port.verify.mockImplementation(
     async ({ address, args: [hash, signature] }) =>
       (await recoverAddress({ hash, signature })).toLowerCase() ===
-      address.toLowerCase()
+      (address.toLowerCase() === WALLET_ISSUER.toLowerCase()
+        ? org.address
+        : address
+      ).toLowerCase()
         ? "0x1626ba7e"
         : "0xffffffff",
   );
@@ -69,25 +83,34 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
-      expect(new URL(url, "https://home.test").searchParams.get("org")).toBe(
-        org.address,
+      expect(new URL(url, "https://home.test").searchParams.has("org")).toBe(
+        false,
       );
       if (init.method === "POST") {
         const body = JSON.parse(String(init.body));
-        expect(body.org).toBe(org.address);
-        artifact = body.artifact;
-        return Response.json({ ok: true, artifact });
+        expect(body.org).toBeUndefined();
+        expect(body.action).toBe("save-batch");
+        artifacts = body.artifacts;
+        return Response.json({
+          ok: true,
+          count: artifacts.length,
+          vault: landed ? "landed" : "cache-only",
+        });
       }
       return Response.json({
-        owner: org.address,
-        ownerKind: "org",
-        artifacts: artifact ? [artifact] : [],
+        owner,
+        ownerKind: "person",
+        source: landed ? "vault" : "cache",
+        artifacts,
       });
     }),
   );
 });
 it("stores the signed VC privately and publishes only the registry assertion from the subject", async () => {
   const { hash } = await issueWalletCredential("session", "wallet", intent);
+  const [artifact, auth] = artifacts;
+  expect(auth.accessPolicy).toBe("private");
+  expect(port.execute).not.toHaveBeenCalled();
   expect(artifact.accessPolicy).toBe("private");
   expect(artifact.id).toBe(hash.slice(2));
   const doc = JSON.parse(Buffer.from(artifact.bytesB64, "base64").toString());
@@ -97,7 +120,7 @@ it("stores the signed VC privately and publishes only the registry assertion fro
     expect(calls[0].to).toBe(CONTRACTS.attestationRegistry);
     const [r] = decodeFunctionData({ abi: ability, data: calls[0].data }).args;
     expect(r.subject).toBe(person.address);
-    expect(r.issuer).toBe(org.address);
+    expect(r.issuer.toLowerCase()).toBe(WALLET_ISSUER.toLowerCase());
     expect(r.credentialHash).toBe(hash);
     expect(r.credentialType).toBe(CREDENTIAL_TYPE.Evidence);
     const digest = associationAttestationDigest({
@@ -114,7 +137,9 @@ it("stores the signed VC privately and publishes only the registry assertion fro
     return { ok: true };
   });
   const pub = { ...intent, hash, action: "publish" as const };
+  port.signer.mockClear();
   const receipt = await publishWalletAttestation("session", "wallet", pub);
+  expect(port.signer.mock.calls.map((c) => c[1])).toEqual([person.address]);
   expect(receipt.uid).toMatch(/^0x[0-9a-f]{64}$/);
   expect((await publishWalletAttestation("session", "wallet", pub)).uid).toBe(
     receipt.uid,
@@ -129,8 +154,13 @@ it("stores the signed VC privately and publishes only the registry assertion fro
 });
 it("rejects malformed input and a missing vault record before any signing", async () => {
   expect(() =>
-    parseWalletIntent(JSON.stringify({ ...intent, org: person.address })),
+    parseWalletIntent(JSON.stringify({ ...intent, state: "invalid" })),
   ).toThrow();
+  expect(
+    parseWalletIntent(
+      JSON.stringify({ ...intent, issuer: "personal", org: org.address }),
+    ).org,
+  ).toBe(WALLET_ISSUER);
   await expect(
     publishWalletAttestation("session", "wallet", {
       ...intent,
@@ -138,44 +168,115 @@ it("rejects malformed input and a missing vault record before any signing", asyn
       hash: "0x1234",
     }),
   ).rejects.toThrow(/not found/);
+  expect(
+    parseWalletIntent(
+      JSON.stringify({
+        ...intent,
+        document: { credentialSubject: { statement: "A different statement" } },
+      }),
+    ).document,
+  ).toBeUndefined();
   expect(port.signer).not.toHaveBeenCalled();
 });
-
-it("browses only verified private credentials and verifies signed imports again", async () => {
-  const { listWalletCredentials } = await import("./myorgwallet-record");
-  const { hash } = await issueWalletCredential("session", "wallet", intent);
-  const signed = JSON.parse(
-    Buffer.from(artifact.bytesB64, "base64").toString(),
-  );
-  const rows = await listWalletCredentials("session", intent);
-  expect(walletCredentialReferences(rows)).toEqual([
-    { hash, issuer: "organization", type: intent.type },
-  ]);
-  expect(rows).toEqual([
-    {
-      hash,
-      issuer: "organization",
-      type: intent.type,
-      statement: intent.statement,
-    },
-  ]);
-  const calls = port.signer.mock.calls.length;
-  await issueWalletCredential("session", "wallet", {
+it("accepts an issuer-approved package for its holder without signing as the issuer again", async () => {
+  const bundle = await signWalletPackage("issuer-session", "wallet", intent);
+  port.signer.mockClear();
+  const { hash } = await issueWalletCredential("holder-session", "wallet", {
     ...intent,
     action: "import",
-    document: signed,
+    ...bundle,
   });
-  expect(port.signer).toHaveBeenCalledTimes(calls);
+  expect(port.signer).not.toHaveBeenCalled();
   expect(
-    await listWalletCredentials("session", {
+    await listPersonalCredentialReferences("holder-session", person.address),
+  ).toEqual([{ hash, type: intent.type, issuer: "myorgwallet" }]);
+  await expect(
+    issueWalletCredential("holder-session", "wallet", {
       ...intent,
-      person: privateKeyToAccount(generatePrivateKey()).address,
+      action: "import",
+      ...bundle,
+      issuerSignature: "0x01",
     }),
-  ).toEqual([]);
-  artifact.accessPolicy = "public";
-  expect(await listWalletCredentials("session", intent)).toEqual([]);
-  artifact.accessPolicy = "private";
-  signed.credentialSubject.statement = "Changed";
-  artifact.bytesB64 = Buffer.from(JSON.stringify(signed)).toString("base64");
-  await expect(listWalletCredentials("session", intent)).rejects.toThrow();
+  ).rejects.toThrow();
+  owner = org.address;
+  await expect(
+    issueWalletCredential("other", "wallet", {
+      ...intent,
+      action: "import",
+      ...bundle,
+    }),
+  ).rejects.toThrow(/owns/);
+  await expect(
+    issueWalletCredential("other", "wallet", {
+      ...intent,
+      person: org.address,
+      action: "import",
+      ...bundle,
+    }),
+  ).rejects.toThrow(/verification/);
+});
+it("requires vault confirmation on save and on discovery", async () => {
+  landed = false;
+  await expect(
+    issueWalletCredential("session", "wallet", intent),
+  ).rejects.toThrow(/confirm/);
+  await expect(
+    listPersonalCredentialReferences("session", person.address),
+  ).rejects.toThrow(/sync/);
+});
+
+it("recovers a previous person-issued organization record for explicit reissuance", async () => {
+  const legacy = await signCredential(
+    {
+      "@context": [VC_CONTEXT_V2],
+      type: ["VerifiableCredential", "EvidenceCredential"],
+      issuer: "eip155:34348:" + person.address.toLowerCase(),
+      validFrom: intent.validFrom,
+      credentialSubject: {
+        id: "did:pkh:eip155:34348:" + org.address.toLowerCase(),
+        statement: "The original statement",
+        claims: { name: "Example" },
+      },
+    },
+    {
+      issuerAddress: person.address,
+      verifyingContract: person.address,
+      chainId: 34348,
+      signDigest: (hash) => person.sign({ hash }),
+    },
+  );
+  const hash = credentialHash(legacy);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      expect(new URL(url, "https://home.test").searchParams.get("org")).toBe(
+        org.address,
+      );
+      return Response.json({
+        owner: org.address,
+        ownerKind: "org",
+        artifacts: [
+          {
+            folder: "MyOrgWallet/Credentials",
+            name: hash + ".json",
+            id: hash.slice(2),
+            accessPolicy: "private",
+            bytesB64: Buffer.from(JSON.stringify(legacy)).toString("base64"),
+          },
+        ],
+      });
+    }),
+  );
+  expect(
+    await listWalletCredentials("session", { ...intent, action: "browse" }),
+  ).toEqual([
+    {
+      hash,
+      type: "EvidenceCredential",
+      issuer: "personal",
+      statement: "The original statement",
+      claims: { name: "Example" },
+    },
+  ]);
+  expect(port.signer).not.toHaveBeenCalled();
 });
