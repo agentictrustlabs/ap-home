@@ -324,9 +324,9 @@ function Review({
       {needsDelivery && (
         <section aria-label="Organization vault access">
           <p>
-            The organization needs to authorize FaithNet’s delivery service to
-            read and write its library records. The same grant also covers
-            invitation records and inbox delivery.
+            This approval also grants FaithNet’s delivery service access to the
+            organization vault for one year. It can read and write library and
+            invitation records and deliver inbox and direct messages.
           </p>
           {!recordAction && (
             <button className="btn" disabled={busy} onClick={authorizeVault}>
