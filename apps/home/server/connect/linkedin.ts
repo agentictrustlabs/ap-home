@@ -1,7 +1,8 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { CompactSign, createRemoteJWKSet, jwtVerify } from "jose";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import { keccak256, toBytes } from "viem";
+import { personFromBearer } from "../_lib/person-bearer";
 import { connectorSession } from "../_lib/connector-session";
 import { getServer, type FnContext } from "../_lib/server-broker";
 
@@ -31,6 +32,7 @@ type Flow = {
   state: string;
   person: string;
   holderOrg?: string;
+  walletApproved?: boolean;
   binding: string;
   nonce: string;
   redirectUri: string;
@@ -38,18 +40,50 @@ type Flow = {
 const readyKey = (f: Pick<Flow, "state" | "person">) =>
   ["linkedin:review", f.person, "personal", f.state].join(":");
 
+const pendingBadge = "approved";
+
+function unavailable() {
+  return response(
+    {
+      code: "linkedin_unconfigured",
+      error:
+        "LinkedIn badges are unavailable until the FaithNet Home administrator connects the LinkedIn app.",
+    },
+    503,
+  );
+}
+
 export async function startOrReview({
   request,
   env,
 }: FnContext): Promise<Response> {
-  if (
-    new URL(request.url).origin !== home ||
-    request.headers.get("origin") !== home
-  )
+  if (new URL(request.url).origin !== home)
+    return response({ error: "Open the request at FaithNet Home." }, 403);
+  const body = await request.json().catch(() => null);
+  if (body?.action === "prepare") {
+    const who = await personFromBearer(request, env, {
+      apps: "listed",
+      route: "linkedin-badge",
+    });
+    if (who?.via !== "app" || who.client !== "myorgwallet")
+      return response(
+        { error: "Start your LinkedIn badge in MyOrgWallet." },
+        403,
+      );
+    if (!env.LINKEDIN_CLIENT_ID || !env.LINKEDIN_CLIENT_SECRET)
+      return unavailable();
+    const state = "badge-" + randomUUID();
+    await env.AUTH_CODES.put(
+      readyKey({ person: who.person, state }),
+      pendingBadge,
+      { expirationTtl: ttl * 2 },
+    );
+    return response({ state, person: who.person });
+  }
+  if (request.headers.get("origin") !== home)
     return response({ error: "Open the request at FaithNet Home." }, 403);
   const who = await connectorSession(env, request);
   if (!who) return response({ error: "Sign in to your FaithNet Home." }, 401);
-  const body = await request.json().catch(() => null);
   if (
     !body ||
     !["review", "start"].includes(body.action) ||
@@ -68,19 +102,28 @@ export async function startOrReview({
   };
   if (body.action === "review") {
     const saved = await env.AUTH_CODES.get(readyKey(target));
-    return saved
-      ? response({ draft: JSON.parse(saved) })
-      : response(
-          {
-            error: "The LinkedIn verification expired. Connect LinkedIn again.",
-          },
-          410,
-        );
+    if (saved && saved !== pendingBadge) {
+      const result = JSON.parse(saved);
+      // Existing callbacks stored the draft directly and still require review.
+      return response(result.draft ? result : { draft: result });
+    }
+    return response(
+      {
+        error: "The LinkedIn verification expired. Connect LinkedIn again.",
+      },
+      410,
+    );
   }
   if (!env.LINKEDIN_CLIENT_ID || !env.LINKEDIN_CLIENT_SECRET)
+    return unavailable();
+  const walletApproved = target.state.startsWith("badge-");
+  if (
+    walletApproved &&
+    (await env.AUTH_CODES.get(readyKey(target))) !== pendingBadge
+  )
     return response(
-      { code: "linkedin_unconfigured", error: "LinkedIn badges are unavailable until the FaithNet Home administrator connects the LinkedIn app." },
-      503,
+      { error: "Start a new LinkedIn badge in MyOrgWallet." },
+      410,
     );
   const redirectUri = env.LINKEDIN_REDIRECT_URI || callback;
   const state = "mowhome-" + random(),
@@ -90,6 +133,7 @@ export async function startOrReview({
     "linkedin:flow:" + state,
     JSON.stringify({
       ...target,
+      walletApproved,
       redirectUri,
       nonce,
       binding: digest(cookie),
@@ -258,11 +302,23 @@ export async function finishLinkedIn({
         typ: "linkedin-account+jws",
       })
       .sign(signer.privateKey);
-    await env.AUTH_CODES.put(
-      readyKey(flow),
-      JSON.stringify({ ...draft, claims: { ...draft.claims, homeProof } }),
-      { expirationTtl: ttl },
-    );
+    const result = JSON.stringify({
+      draft: { ...draft, claims: { ...draft.claims, homeProof } },
+      walletApproved: flow.walletApproved === true,
+    });
+    if (flow.walletApproved) {
+      // Exactly one verified callback can fill the personal badge the wallet requested.
+      if (
+        !(await env.AUTH_CODES.compareAndSet?.(
+          readyKey(flow),
+          pendingBadge,
+          result,
+        ))
+      )
+        return back("failed");
+    } else {
+      await env.AUTH_CODES.put(readyKey(flow), result, { expirationTtl: ttl });
+    }
     return back("ready");
   } catch {
     return back("failed");
