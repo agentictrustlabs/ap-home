@@ -460,6 +460,9 @@ export async function listHolderCredentialReferences(
         refs.push({
           hash,
           type: result.document.type.at(-1)!,
+          ...(result.document.type.at(-1) === "SocialAccountCredential" &&
+            (result.document.credentialSubject.claims as Record<string, unknown> | undefined)?.platform === "LinkedIn" &&
+            { platform: "LinkedIn" }),
           issuer: "myorgwallet" as const,
         });
       continue;
