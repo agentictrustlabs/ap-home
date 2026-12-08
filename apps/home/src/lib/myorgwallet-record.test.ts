@@ -26,7 +26,11 @@ vi.mock("viem", async (load) => ({
   ...(await load<typeof import("viem")>()),
   createPublicClient: () => ({
     getCode: async () => "0x6000",
-    readContract: (r: { functionName: string; address: string; args: Hex[] }) =>
+    readContract: (r: {
+      functionName: string;
+      address: string;
+      args: Hex[];
+    }) =>
       r.functionName === "isValidSignature" ? port.verify(r) : port.read(r),
   }),
 }));
@@ -55,7 +59,10 @@ beforeEach(() => {
   );
   port.verify.mockImplementation(
     async ({ address, args: [hash, signature] }) =>
-      (await recoverAddress({ hash, signature })).toLowerCase() === address.toLowerCase() ? "0x1626ba7e" : "0xffffffff",
+      (await recoverAddress({ hash, signature })).toLowerCase() ===
+      address.toLowerCase()
+        ? "0x1626ba7e"
+        : "0xffffffff",
   );
   port.read.mockResolvedValue(false);
   vi.stubGlobal(
@@ -100,7 +107,9 @@ it("stores the signed VC privately and publishes only the registry assertion fro
     expect(
       await recoverAddress({ hash: digest, signature: r.issuerSignature }),
     ).toBe(org.address);
-    port.read.mockImplementation(async ({ functionName, args }) => functionName === "isValid" ? true : { ...r, uid: args[0] });
+    port.read.mockImplementation(async ({ functionName, args }) =>
+      functionName === "isValid" ? true : { ...r, uid: args[0] },
+    );
     return { ok: true };
   });
   const pub = { ...intent, hash, action: "publish" as const };
@@ -129,4 +138,39 @@ it("rejects malformed input and a missing vault record before any signing", asyn
     }),
   ).rejects.toThrow(/not found/);
   expect(port.signer).not.toHaveBeenCalled();
+});
+
+it("browses only verified private credentials and verifies signed imports again", async () => {
+  const { listWalletCredentials } = await import("./myorgwallet-record");
+  const { hash } = await issueWalletCredential("session", "wallet", intent);
+  const signed = JSON.parse(
+    Buffer.from(artifact.bytesB64, "base64").toString(),
+  );
+  expect(await listWalletCredentials("session", intent)).toEqual([
+    {
+      hash,
+      issuer: "organization",
+      type: intent.type,
+      statement: intent.statement,
+    },
+  ]);
+  const calls = port.signer.mock.calls.length;
+  await issueWalletCredential("session", "wallet", {
+    ...intent,
+    action: "import",
+    document: signed,
+  });
+  expect(port.signer).toHaveBeenCalledTimes(calls);
+  expect(
+    await listWalletCredentials("session", {
+      ...intent,
+      person: privateKeyToAccount(generatePrivateKey()).address,
+    }),
+  ).toEqual([]);
+  artifact.accessPolicy = "public";
+  expect(await listWalletCredentials("session", intent)).toEqual([]);
+  artifact.accessPolicy = "private";
+  signed.credentialSubject.statement = "Changed";
+  artifact.bytesB64 = Buffer.from(JSON.stringify(signed)).toString("base64");
+  await expect(listWalletCredentials("session", intent)).rejects.toThrow();
 });
