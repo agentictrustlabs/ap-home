@@ -10,8 +10,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const ORIGIN = 'https://www.faithnet.me';
 const APEX = 'https://faithnet.me';
-const tokenFor = (origin: string): string => {
-  const head = Buffer.from(JSON.stringify({ origin, ts: 1 })).toString('base64url');
+const tokenFor = (origin: string, ts = Math.floor(Date.now() / 1000)): string => {
+  const head = Buffer.from(JSON.stringify({ origin, ts })).toString('base64url');
   return `${head}.${Buffer.from('sig').toString('base64url')}`;
 };
 
@@ -64,4 +64,29 @@ describe('csrfHeaders picks the token for THIS origin', () => {
     expect(await csrf.ensureCsrfToken()).toBe(fresh);
     expect(csrf.csrfHeaders()['X-CSRF-Token']).toBe(fresh);
   });
+});
+
+it('renews before signing when the cached cookie has expired', async () => {
+  const now = Date.now();
+  const old = tokenFor(ORIGIN);
+  const fresh = tokenFor(ORIGIN, Math.floor(now / 1000) + 3601);
+  const csrf = await loadCsrf(`agentic-csrf=${old}`);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    expect(await csrf.ensureCsrfToken()).toBe(old);
+    clock.mockReturnValue(now + 3601_000);
+    document.cookie = '';
+    const fetcher = vi.fn(async () => Response.json({ token: fresh }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(() => csrf.csrfHeaders()).toThrow(/this origin/);
+    expect(await csrf.ensureCsrfToken()).toBe(fresh);
+    expect(csrf.csrfHeaders()['X-CSRF-Token']).toBe(fresh);
+    expect(fetcher).toHaveBeenCalledOnce();
+  } finally { clock.mockRestore(); }
+});
+
+it('skips a stale same-origin cookie ahead of a fresh one', async () => {
+  const fresh = tokenFor(ORIGIN);
+  const { csrfHeaders } = await loadCsrf(`agentic-csrf=${tokenFor(ORIGIN, 1)}; agentic-csrf=${fresh}`);
+  expect(csrfHeaders()['X-CSRF-Token']).toBe(fresh);
 });

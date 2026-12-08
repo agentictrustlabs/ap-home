@@ -871,7 +871,9 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
       <h1 className="onboarding-h1">{appRequest ? 'Confirm it’s you' : reviewName ? `Review ${reviewName}` : hintedEmail ? 'Confirm your email' : enroll && appName ? `Continue to ${appName}` : whitelabel.copy.arrivalTitle}</h1>
       <p className="onboarding-sub">
         {appRequest
-          ? appRequest.act === 'membership'
+          ? appRequest.act === 'wallet-record'
+            ? 'Sign in to review the request from MyOrgWallet.'
+            : appRequest.act === 'membership'
             ? 'Sign in to review the membership invitation. No access changes until you approve.'
             : appRequest.act === 'profile'
             ? 'Sign in the way you usually do to save your profile change. You will see it before anything is saved.'

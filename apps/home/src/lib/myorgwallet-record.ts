@@ -57,6 +57,7 @@ export type WalletIntent = {
     | "issuer-review"
     | "personal";
   holderOrg?: Address;
+  publicationType?: string;
   ticket?: string;
   handle?: string;
   issuerSignature?: Hex;
@@ -107,7 +108,10 @@ export function parseWalletIntent(raw: string): WalletIntent {
         !Array.isArray(p.document.type) ||
         !/^0x(?:[0-9a-f]{2})+$/i.test(p.issuerSignature))) ||
     (p.action === "publish" &&
-      (!/^0x[0-9a-f]{64}$/.test(p.hash) ||
+      ((p.type !== undefined &&
+        (typeof p.type !== "string" ||
+          !/^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(p.type))) ||
+        !/^0x[0-9a-f]{64}$/.test(p.hash) ||
         !/^[a-f0-9]{64}$/.test(p.ticket) ||
         !/^[a-z0-9-]{1,120}\.(me|org)$/.test(p.handle) ||
         !p.handle.endsWith(p.holderOrg ? ".org" : ".me")))
@@ -145,6 +149,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     }),
     ...(p.action === "publish" && {
       hash: p.hash,
+      ...(p.type && { publicationType: p.type }),
       ticket: p.ticket,
       handle: p.handle,
     }),
@@ -650,6 +655,9 @@ export async function publishWalletAttestation(
   const holder = p.holderOrg ?? p.person;
   const bundle = await readHolderPackage(token, p.person, p.hash!, p.holderOrg);
   const { document } = bundle;
+  const type = walletCredentialType(document.type.at(-1));
+  if (p.publicationType && p.publicationType !== type)
+    throw Error("The selected type differs from the credential in the vault.");
   if (
     !p.ticket ||
     !p.handle ||
@@ -763,5 +771,5 @@ export async function publishWalletAttestation(
     result.hash !== p.hash
   )
     throw Error("The holder agent has not confirmed this publication.");
-  return { hash: p.hash!, uid: assertion.uid };
+  return { hash: p.hash!, uid: assertion.uid, type };
 }

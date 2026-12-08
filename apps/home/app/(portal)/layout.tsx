@@ -4,12 +4,14 @@
 // the PortalShell when authed. Mirrors the old App.tsx `if (enrollReq){…}` early-return:
 // an enrollment takes precedence over any stale session.
 import dynamic from 'next/dynamic';
+import { usePathname } from 'next/navigation';
+import { ReadyProvider } from '../../src/ui/ready';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SessionProvider, useSession } from '../../src/context/session';
 import { GrantScopeOfferHost } from '../../src/components/portal/GrantScopeOfferHost';
 import { activateVaultIfNeeded } from '../../src/home/onboarding';
 import { EntryExperience } from '../../src/components/onboarding/EntryExperience';
-import { takeAppRequestReturn } from '../../src/lib/app-request';
+import { appRequestOf, takeAppRequestReturn } from '../../src/lib/app-request';
 import { GoogleSecureHome } from '../../src/components/onboarding/GoogleSecureHome';
 import { GoogleEnrollResume, readPendingEnroll } from '../../src/components/onboarding/GoogleEnrollResume';
 import { HomeResolvedView } from '../../src/components/onboarding/HomeResolvedView';
@@ -47,6 +49,8 @@ function hasEnrollParams(): boolean {
 function Gate({ children }: { children: ReactNode }) {
   const { phase, session, agentName, agentAddress, agentDeployed, notice, clearNotice, refreshProfile } = useSession();
   const [mounted, setMounted] = useState(false);
+  const pathname = usePathname();
+  const walletApproval = mounted && pathname === '/wallet-record' && appRequestOf()?.act === 'wallet-record';
   const [enroll, setEnroll] = useState(false);
   const [pendingEnroll, setPendingEnroll] = useState(false);
   // spec 257 W3 — a one-shot "Welcome back" beat shown the first time a fresh Google sign-in
@@ -129,7 +133,7 @@ function Gate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (phase !== 'authed') return;
     const to = takeAppRequestReturn();
-    if (to && to !== window.location.pathname + window.location.search) window.location.replace(to);
+    if (to && to !== window.location.pathname + window.location.search + window.location.hash) window.location.replace(to);
   }, [phase]);
 
   let content: ReactNode;
@@ -156,7 +160,9 @@ function Gate({ children }: { children: ReactNode }) {
   // must fall through to the portal, where it claims a public name by choice (ClaimPublicNameCard).
   else if (isOidcHome && !agentDeployed) content = <GoogleSecureHome />;
   // spec 257 W3 — "Welcome back, <handle>" beat for a returning Google member (existing home).
-  else if (showGoogleWelcomeBack) {
+  else if (walletApproval) {
+    content = <main className="portal-root portal-root--focused" style={{ padding: '1.25rem', overflowWrap: 'anywhere' }}><ReadyProvider>{children}</ReadyProvider></main>;
+  } else if (showGoogleWelcomeBack) {
     content = (
       <HomeResolvedView
         fresh={false}
@@ -189,7 +195,7 @@ function Gate({ children }: { children: ReactNode }) {
       )}
       {content}
       {/* REVIEW2 HOME-integration B1 — the one offer to re-issue an organization's grant that predates a record scope. */}
-      {phase === 'authed' && <GrantScopeOfferHost />}
+      {phase === 'authed' && !walletApproval && <GrantScopeOfferHost />}
     </>
   );
 }

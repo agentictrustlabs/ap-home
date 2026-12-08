@@ -191,7 +191,12 @@ it("stores the signed VC privately and publishes only the registry assertion fro
   );
   port.read.mockResolvedValue(digest);
   port.signer.mockClear();
+  await expect(publishWalletAttestation("session", "wallet", {
+    ...pub, publicationType: "OrganizationIdentityCredential",
+  })).rejects.toThrow(/differs from the credential/);
+  expect(port.signer).not.toHaveBeenCalled();
   const receipt = await publishWalletAttestation("session", "wallet", pub);
+  expect(receipt.type).toBe(doc.type.at(-1));
   expect(port.signer.mock.calls.map((c) => c[1])).toEqual([person.address]);
   expect(receipt.uid).toBe(assertion.uid);
   expect((await publishWalletAttestation("session", "wallet", pub)).uid).toBe(

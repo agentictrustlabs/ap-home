@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { appRequestOf } from './app-request';
+import { describe, it, expect, vi } from 'vitest';
+import { appRequestOf, rememberAppRequest, takeAppRequestReturn } from './app-request';
 
 describe('an app\'s one request', () => {
   it('is a friend act on Contacts named by an app, with the friend as the app named them', () => {
@@ -32,4 +32,17 @@ describe('the household steward invitation is an app request', () => {
   it('names the act and comes back to the page after sign-in', () => {
     expect(appRequestOf({ pathname: '/household-steward-invitation', search: '?household=0x1&person=0x2&name=Barbara&from=family-field' })).toEqual({ act: 'steward', name: 'Barbara', from: 'family-field' });
   });
+});
+
+it('returns a wallet consent request with its private fragment intact after sign-in', () => {
+  const location = { pathname: '/wallet-record', search: '?from=myorgwallet', hash: '#request=test' };
+  const data = new Map<string, string>();
+  vi.stubGlobal('window', { location });
+  vi.stubGlobal('sessionStorage', { setItem: (k: string, v: string) => data.set(k, v), getItem: (k: string) => data.get(k), removeItem: (k: string) => data.delete(k) });
+  try {
+    expect(appRequestOf()?.act).toBe('wallet-record');
+    rememberAppRequest();
+    expect(takeAppRequestReturn()).toBe('/wallet-record?from=myorgwallet#request=test');
+    expect(takeAppRequestReturn()).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
 });

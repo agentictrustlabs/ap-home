@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}), invalidateCsrfCache: () => {}, resetCsrf: () => {} }));
-const { deployAgent, executeCalls } = await import('../connect-client');
+const { deployAgent, executeCalls, googleSignHash } = await import('../connect-client');
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -40,4 +40,11 @@ it('refreshes CSRF at build and submit while signing the operation once', async 
   expect(sign).toHaveBeenCalledTimes(1);
   expect(requests.size).toBe(2);
   for (const bodies of requests.values()) expect(bodies).toEqual([bodies[0], bodies[0]]);
+});
+
+it('surfaces a custody denial without retrying the signature', async () => {
+  const fetcher = vi.fn(async () => Response.json({ error: 'sender_mismatch' }, { status: 403 }));
+  vi.stubGlobal('fetch', fetcher);
+  await expect(googleSignHash('0x1111111111111111111111111111111111111111', 'session')('0x01')).rejects.toThrow('sender_mismatch');
+  expect(fetcher).toHaveBeenCalledOnce();
 });
