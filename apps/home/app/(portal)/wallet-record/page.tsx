@@ -179,7 +179,7 @@ function Review({
         if (!check && p.outcome === "failed")
           throw Error("Home could not verify the response from LinkedIn.");
         const review = p.outcome === "ready";
-        const response = await fetch("/connect/linkedin", {
+        const response = await fetch(review ? "/connect/linkedin" : "/oidc/linkedin/start", {
           method: "POST",
           cache: "no-store",
           headers: {
@@ -188,7 +188,7 @@ function Review({
           },
           body: JSON.stringify({
             state: p.state,
-            action: review ? "review" : "start",
+            ...(review && { action: "review" }),
           }),
         });
         const result = await response.json();
