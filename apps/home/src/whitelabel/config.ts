@@ -168,6 +168,8 @@ const faithImpact: WhiteLabelConfig = {
       redirect_uris: ['http://localhost:4173/'],
       allowed_scopes: ['openid', 'profile', 'agent'],
       allowed_delegation_templates: ['site-login', 'org-create'],
+      home_api_bearer: ['governing-organizations'],
+      setup_notice: 'MyOrgWallet uses your personal smart account and can show the organizations you belong to so you can choose your wallet.',
       delegate: '0xf79DD6A7B77d775f2FdF8b595abFD33a44BFE89A',
     }, {
       client_id: 'pacemesh',
