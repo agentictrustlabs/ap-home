@@ -26,17 +26,19 @@ export const publicationAbi = parseAbi([
 ]);
 export type Publication = {
   person: Address;
+  organization?: Address;
   hash: Hex;
   type: string;
   handle: string;
   expires: number;
 };
 export function personalAssertion(
-  intent: Pick<Publication, "person" | "hash" | "type">,
+  intent: Pick<Publication, "person" | "organization" | "hash" | "type">,
 ) {
+  const holder = intent.organization ?? intent.person;
   const fields = {
-    issuer: intent.person,
-    subject: intent.person,
+    issuer: holder,
+    subject: holder,
     schemaId: keccak256(toBytes("myorgwallet/" + intent.type)),
     credentialType: CREDENTIAL_TYPE.Evidence,
     credentialHash: intent.hash,

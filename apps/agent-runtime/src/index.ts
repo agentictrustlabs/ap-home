@@ -1610,7 +1610,7 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   const agent = ctx.agent as Address;
   const host = new URL(ctx.publicOrigin).host;
   const publication = publicationMessage(raw);
-  if (publication && Number(c.env.CHAIN_ID) === 34348 && ctx.name?.endsWith('.me')) {
+  if (publication && Number(c.env.CHAIN_ID) === 34348 && (ctx.name?.endsWith('.me') || ctx.name?.endsWith('.org'))) {
     const client = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     try {
       return await personPublication(agent, c.req.header('authorization'), publication, {
@@ -1624,6 +1624,10 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
           }
           const r = await verifyRelyingIdToken(token, c.env);
           return r.ok && r.clientId === 'myorgwallet' ? r.sa : null;
+        },
+        mayApproveOrganization: async (token, org) => {
+          const who = await verifyHomeSession(token, c.env);
+          return who.ok && await sessionStandsFor(c.env, who, org, token);
         },
         resolve: async (ticket) => {
           if (!c.env.MYORGWALLET_WORKSPACE) return null;
@@ -1669,13 +1673,13 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
         },
         build: (sender, callData, session) => buildAccountCall(c, { sender, callData, session }),
         submit: (userOp, session) => submitAccountCall(c, { userOp, session }),
-      });
+      }, ctx.name);
     } catch {
       return c.json(
         {
           jsonrpc: '2.0',
           id: publication.id,
-          error: { code: -32001, message: 'Your personal agent could not verify or complete this publication.' },
+          error: { code: -32001, message: 'The holder agent could not verify or complete this publication.' },
         },
         503,
       );

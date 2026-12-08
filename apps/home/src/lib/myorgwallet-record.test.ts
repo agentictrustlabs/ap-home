@@ -12,7 +12,7 @@ import {
 } from "@agenticprimitives/verifiable-credentials";
 import {
   issueWalletCredential,
-  listPersonalCredentialReferences,
+  listHolderCredentialReferences,
   listWalletCredentials,
   WALLET_ISSUER,
   signWalletPackage,
@@ -241,7 +241,7 @@ it("accepts an issuer-approved package for its holder without signing as the iss
   });
   expect(port.signer).not.toHaveBeenCalled();
   expect(
-    await listPersonalCredentialReferences("holder-session", person.address),
+    await listHolderCredentialReferences("holder-session", person.address),
   ).toEqual([{ hash, type: intent.type, issuer: "myorgwallet" }]);
   await expect(
     issueWalletCredential("holder-session", "wallet", {
@@ -278,7 +278,7 @@ it("requires vault confirmation on save and on discovery", async () => {
     }),
   ).rejects.toThrow(/confirm/);
   await expect(
-    listPersonalCredentialReferences("session", person.address),
+    listHolderCredentialReferences("session", person.address),
   ).rejects.toThrow(/sync/);
 });
 
