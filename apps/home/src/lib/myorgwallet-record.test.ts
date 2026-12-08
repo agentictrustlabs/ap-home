@@ -9,6 +9,7 @@ import {
 import { CONTRACTS } from "./chain";
 import {
   issueWalletCredential,
+  walletCredentialReferences,
   parseWalletIntent,
   publishWalletAttestation,
   type WalletIntent,
@@ -146,7 +147,11 @@ it("browses only verified private credentials and verifies signed imports again"
   const signed = JSON.parse(
     Buffer.from(artifact.bytesB64, "base64").toString(),
   );
-  expect(await listWalletCredentials("session", intent)).toEqual([
+  const rows = await listWalletCredentials("session", intent);
+  expect(walletCredentialReferences(rows)).toEqual([
+    { hash, issuer: "organization", type: intent.type },
+  ]);
+  expect(rows).toEqual([
     {
       hash,
       issuer: "organization",

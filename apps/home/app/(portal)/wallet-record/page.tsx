@@ -7,6 +7,8 @@ import { SectionShell } from "../../../src/components/portal/SectionShell";
 import {
   issueWalletCredential,
   listWalletCredentials,
+  walletCredentialReferences,
+  walletCredentialType,
   parseWalletIntent,
   publishWalletAttestation,
   readStoredCredential,
@@ -105,6 +107,14 @@ export default function WalletRecord() {
       active = false;
     };
   }, [request, session?.token, agentAddress]);
+  function returnResult(result: object) {
+    if (!request || !callback) return;
+    const back = new URL("/records", callback);
+    back.hash = new URLSearchParams({
+      walletResult: JSON.stringify({ ...result, state: request.state }),
+    }).toString();
+    location.replace(back.href);
+  }
   async function approve() {
     if (!ready || !request || !session || !callback || busy) return;
     setBusy(true);
@@ -117,15 +127,11 @@ export default function WalletRecord() {
           ? publishWalletAttestation
           : issueWalletCredential
       )(session.token, via, request);
-      const back = new URL("/records", callback);
-      back.hash = new URLSearchParams({
-        walletResult: JSON.stringify({
-          ...result,
-          issuer: request.issuer,
-          state: request.state,
-        }),
-      }).toString();
-      location.replace(back.href);
+      returnResult({
+        ...result,
+        issuer: request.issuer,
+        type: walletCredentialType(recordType),
+      });
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -157,6 +163,24 @@ export default function WalletRecord() {
           )}
           {session && !ready && !error && (
             <p role="status">Reading signed credentials…</p>
+          )}
+          {ready && (
+            <>
+              <p>
+                Share the credential types, issuer roles and hashes with
+                MyOrgWallet. Statements and signatures stay in the vault.
+              </p>
+              <button
+                className="btn"
+                onClick={() =>
+                  returnResult({
+                    references: walletCredentialReferences(records),
+                  })
+                }
+              >
+                Show saved credentials in MyOrgWallet
+              </button>
+            </>
           )}
           {ready && records.length === 0 && (
             <p>No signed MyOrgWallet credentials for these accounts.</p>
