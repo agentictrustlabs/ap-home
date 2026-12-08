@@ -50,6 +50,7 @@ import { setFedcmLoginStatus, type Session } from '../../context/session';
 import { beginEnrollmentGrant, hostOf, submitEnrollGrant, deliverEnrollCode, deliverCollectResult, type EnrollApi, isCeremonyTemplate, isDeployTemplate, usesSessionCeremony } from './useEnrollReq';
 import { BrandShield } from '../shared/BrandShield';
 import { ReceiptCard } from '../shared/ReceiptCard';
+import { LinkedInConnectOption } from './LinkedInConnectOption';
 import { ConsentSheet } from '../shared/ConsentSheet';
 import { CeremonyProgress } from './CeremonyProgress';
 import { coinMandateLeg, grantsCoinAtConnect, withCurrencyConsent, withEmailClaimConsent, withProfileNameConsent } from '../../lib/new-member';
@@ -1155,6 +1156,7 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         {enroll.template === 'act-as-me' && home?.address && token && (
           <ActAsMeConsent token={token} agent={home.address} onChange={onActChoices} />
         )}
+        <LinkedInConnectOption enroll={enroll} token={token} via={viaLower} popupMode={api.popupMode} />
         <ConsentSheet
           title={creatingPartner ? `Review ${enroll.orgBase}` : askingMore ? `${appName} is asking for more` : fmt(c.authorizeStepTitle, { app: appName })}
           newLines={newLines}

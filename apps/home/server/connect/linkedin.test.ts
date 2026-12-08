@@ -1,7 +1,8 @@
 import { beforeAll, beforeEach, afterEach, it, expect, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { SignJWT, generateKeyPair, exportJWK, compactVerify } from "jose";
-import { keccak256, toBytes, toHex } from "viem";
+import { getAddress, keccak256, toBytes, toHex } from "viem";
+import { toCanonicalAgentId } from "@agenticprimitives/identity-directory-adapters";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import type { Env } from "../_lib/server-broker";
 import { startOrReview, finishLinkedIn } from "./linkedin";
@@ -397,4 +398,188 @@ it("keeps older Home tabs on the same LinkedIn provider flow", async () => {
   expect(
     new URL((await r.json()).url).searchParams.get("code_challenge_method"),
   ).toBe("S256");
+});
+
+it("reuses the LinkedIn verification from Connect for the same personal Home session", async () => {
+  const delegate = getAddress("0x" + "4".repeat(40));
+  const redirect = "http://localhost:4173/";
+  const registered = vi
+    .spyOn(await import("../../src/lib/oidc-clients"), "getClient")
+    .mockReturnValue({
+      client_id: "myorgwallet",
+      name: "MyOrgWallet",
+      delegate,
+      redirect_uris: [redirect],
+      allowed_scopes: ["openid", "profile", "agent"],
+      allowed_delegation_templates: ["site-login"],
+    });
+  try {
+    const query = new URLSearchParams({
+      client_id: "myorgwallet",
+      delegation_template: "site-login",
+      redirect_uri: redirect,
+      code_challenge: "p".repeat(43),
+      state,
+      nonce: crypto.randomUUID(),
+      delegate,
+    });
+    const startFrom = (body: object) =>
+      startAtHome(
+        new Request(home + "/oidc/linkedin/start", {
+          method: "POST",
+          headers: { origin: home },
+          body: JSON.stringify(body),
+        }),
+      );
+    const connect = { state, connect: query.toString() };
+    expect(
+      (await startFrom({ ...connect, state: crypto.randomUUID() })).status,
+    ).toBe(400);
+    const altered = new URLSearchParams(query);
+    altered.set("redirect_uri", "https://different.example/");
+    expect(
+      (await startFrom({ state, connect: altered.toString() })).status,
+    ).toBe(400);
+    expect(
+      await (await startFrom({ ...connect, action: "status" })).json(),
+    ).toEqual({ connected: false });
+    const started = await startFrom(connect);
+    const login = new URL((await started.json()).url);
+    await providerResponse(login.searchParams.get("nonce")!);
+    const returned = await callback(
+      login.searchParams.get("state")!,
+      started.headers.get("set-cookie")!.split(";")[0]!,
+      { code: "ok" },
+    );
+    const resume = new URL(returned.headers.get("location")!);
+    expect(resume.origin + resume.pathname).toBe(home + "/");
+    for (const [key, value] of query)
+      expect(resume.searchParams.get(key)).toBe(value);
+    expect(resume.searchParams.get("linkedin_outcome")).toBe("ready");
+    expect(resume.href).not.toContain("member-pairwise-id");
+    expect(resume.href).not.toContain("provider-access-token");
+    const calls = vi.mocked(fetch).mock.calls.length;
+    expect(
+      await (await startFrom({ ...connect, action: "status" })).json(),
+    ).toEqual({ connected: true });
+    appBearer.mockResolvedValue({ person, via: "app", client: "myorgwallet" });
+    const badge = await (await post("prepare")).json();
+    const reused = await (
+      await startFrom({ state: badge.state, reuseVerified: true })
+    ).json();
+    expect(reused).toMatchObject({
+      walletApproved: true,
+      draft: {
+        claims: {
+          platform: "LinkedIn",
+          providerSubject: "member-pairwise-id",
+          connectedBy: person,
+          requestId: badge.state,
+        },
+      },
+    });
+    expect(await (await post("review", undefined, badge.state)).json()).toEqual(
+      reused,
+    );
+    expect(vi.mocked(fetch).mock.calls.length).toBe(calls);
+    session.mockResolvedValue({ person, token: "different-session" });
+    expect(
+      await (await startFrom({ ...connect, action: "status" })).json(),
+    ).toEqual({ connected: false });
+    session.mockResolvedValue({ person: org, token: "home-session" });
+    expect(
+      await (await startFrom({ ...connect, action: "status" })).json(),
+    ).toEqual({ connected: false });
+    session.mockResolvedValue({ person, token: "home-session" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 601000);
+    expect(
+      await (await startFrom({ ...connect, action: "status" })).json(),
+    ).toEqual({ connected: false });
+  } finally {
+    registered.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("lets an already email-authenticated person verify LinkedIn later without changing wallet identity", async () => {
+  const { mintAgentSession } = await import("@agenticprimitives/connect");
+  const { getServer } = await import("../_lib/server-broker");
+  const { connectorSession } = await vi.importActual<
+    typeof import("../_lib/connector-session")
+  >("../_lib/connector-session");
+  const originalAllow = env.ALLOWED_ISSUER_HOSTS;
+  env.ALLOWED_ISSUER_HOSTS = "www.faithnet.me";
+  session.mockImplementation(connectorSession);
+  try {
+    const { signer } = await getServer(env);
+    const token = await mintAgentSession(
+      {
+        sub: toCanonicalAgentId(34348, getAddress(person)),
+        aud: "demo-sso",
+        iss: home,
+        ttlSeconds: 600,
+        principal: {
+          kind: "oidc",
+          id: "email#verified-email-hash",
+          assurance: "onchain-confirmed",
+          role: "custody-grade",
+        },
+        assurance: "onchain-confirmed",
+      },
+      signer,
+    );
+    appBearer.mockResolvedValue({ person, via: "app", client: "myorgwallet" });
+    const badge = await (await post("prepare")).json();
+    const headers = {
+      origin: home,
+      host: "www.faithnet.me",
+      authorization: "Bearer " + token,
+    };
+    const started = await startAtHome(
+      new Request(home + "/oidc/linkedin/start", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ state: badge.state, reuseVerified: true }),
+      }),
+    );
+    expect(started.status).toBe(200);
+    const login = new URL((await started.json()).url);
+    await providerResponse(login.searchParams.get("nonce")!);
+    expect(
+      outcome(
+        await callback(
+          login.searchParams.get("state")!,
+          started.headers.get("set-cookie")!.split(";")[0]!,
+          { code: "ok" },
+        ),
+      ),
+    ).toBe("ready");
+    const review = await startOrReview({
+      env,
+      request: new Request(home + "/connect/linkedin", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ state: badge.state, action: "review" }),
+      }),
+    });
+    expect(await review.json()).toMatchObject({
+      walletApproved: true,
+      draft: {
+        type: "SocialAccountCredential",
+        claims: {
+          connectedBy: person,
+          providerSubject: "member-pairwise-id",
+          requestId: badge.state,
+        },
+      },
+    });
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => String(url).endsWith("/accessToken")),
+    ).toHaveLength(1);
+  } finally {
+    env.ALLOWED_ISSUER_HOSTS = originalAllow;
+  }
 });
