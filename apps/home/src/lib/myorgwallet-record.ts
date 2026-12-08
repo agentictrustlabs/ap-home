@@ -204,6 +204,21 @@ export async function listWalletCredentials(token: string, p: WalletIntent) {
   }
   return rows;
 }
+/** The relying wallet receives only references the steward approved for these accounts. */
+export function walletCredentialReferences(
+  rows: Awaited<ReturnType<typeof listWalletCredentials>>,
+) {
+  return rows.map(({ hash, issuer, type }) => ({
+    hash,
+    issuer,
+    type: walletCredentialType(type),
+  }));
+}
+export function walletCredentialType(type: unknown): string {
+  return typeof type === "string" && /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(type)
+    ? type
+    : "VerifiableCredential";
+}
 export async function issueWalletCredential(
   token: string,
   via: Via,
