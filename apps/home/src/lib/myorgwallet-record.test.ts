@@ -179,3 +179,39 @@ it("browses only verified private credentials and verifies signed imports again"
   artifact.bytesB64 = Buffer.from(JSON.stringify(signed)).toString("base64");
   await expect(listWalletCredentials("session", intent)).rejects.toThrow();
 });
+
+it("returns only references to signed credentials involving the individual from their own vault", async () => {
+  const { listPersonalCredentialReferences } = await import(
+    "./myorgwallet-record"
+  );
+  const { hash } = await issueWalletCredential("session", "wallet", intent);
+  const signed = artifact;
+  let owner = person.address;
+  let source = "vault";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const p = new URL(url, "https://home.test").searchParams;
+      expect(p.has("org")).toBe(false);
+      return Response.json({
+        ownerKind: "person",
+        owner,
+        source,
+        artifacts: [signed],
+      });
+    }),
+  );
+  expect(
+    await listPersonalCredentialReferences("session", person.address),
+  ).toEqual([{ hash, type: intent.type }]);
+  const other = privateKeyToAccount(generatePrivateKey()).address;
+  await expect(
+    listPersonalCredentialReferences("session", other),
+  ).rejects.toThrow(/individual/);
+  owner = other;
+  expect(await listPersonalCredentialReferences("session", other)).toEqual([]);
+  source = "cache";
+  await expect(
+    listPersonalCredentialReferences("session", other),
+  ).rejects.toThrow(/vault sync/);
+});

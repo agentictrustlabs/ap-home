@@ -1,5 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
+import { isAddress, type Address } from "viem";
+import { CHAIN_ID } from "../../../src/lib/chain";
+import { loadImpactProfile } from "../../../src/profile-store";
+import { ATTESTABLE_DOCUMENTS } from "../../../src/whitelabel/attestable-documents";
+import { storedFor } from "../../../src/attestation-docs";
 import { useSession } from "../../../src/context/session";
 import { whitelabel } from "../../../src/whitelabel/config";
 import { resolveVia } from "../../../src/home/onboarding";
@@ -7,6 +12,7 @@ import { SectionShell } from "../../../src/components/portal/SectionShell";
 import {
   issueWalletCredential,
   listWalletCredentials,
+  listPersonalCredentialReferences,
   walletCredentialReferences,
   walletCredentialType,
   parseWalletIntent,
@@ -17,6 +23,10 @@ import {
 
 export default function WalletRecord() {
   const { session, agentAddress } = useSession();
+  const [personal, setPersonal] = useState<{
+    person: Address;
+    state: string;
+  }>();
   const [request, setRequest] = useState<WalletIntent>();
   const [statement, setStatement] = useState("");
   const [claims, setClaims] = useState<Record<string, string>>({});
@@ -35,7 +45,15 @@ export default function WalletRecord() {
       const raw = new URLSearchParams(location.hash.slice(1)).get("request");
       if (!callback || !raw || raw.length > 80000)
         throw Error("Start a credential or attestation from MyOrgWallet.");
-      setRequest(parseWalletIntent(raw));
+      const intent = JSON.parse(raw);
+      if (
+        intent.action === "personal" &&
+        CHAIN_ID === 34348 &&
+        isAddress(intent.person) &&
+        /^[a-zA-Z0-9-]{32,64}$/.test(intent.state)
+      ) {
+        setPersonal({ person: intent.person, state: intent.state });
+      } else setRequest(parseWalletIntent(raw));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -137,6 +155,14 @@ export default function WalletRecord() {
       setBusy(false);
     }
   }
+  if (personal && callback)
+    return (
+      <PersonalRecordsReview
+        person={personal.person}
+        state={personal.state}
+        callback={callback}
+      />
+    );
   const browsing = request?.action === "browse";
   const publishing = request?.action === "publish";
   return (
@@ -279,6 +305,136 @@ export default function WalletRecord() {
           <a href={new URL("/records", callback).href}>Return to MyOrgWallet</a>
         </p>
       )}
+    </SectionShell>
+  );
+}
+
+function PersonalRecordsReview({
+  person,
+  state,
+  callback,
+}: {
+  person: Address;
+  state: string;
+  callback: string;
+}) {
+  const { session, agentAddress } = useSession();
+  const [credentials, setCredentials] =
+    useState<{ hash: string; type: string }[]>();
+  const [attestations, setAttestations] =
+    useState<{ hash: string; title: string; signedAt: number }[]>();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const matches = agentAddress?.toLowerCase() === person.toLowerCase();
+  useEffect(() => {
+    let active = true;
+    setCredentials(undefined);
+    setAttestations(undefined);
+    setError("");
+    setLoading(true);
+    if (!matches || !session) return;
+    async function read() {
+      const [library, statements] = await Promise.allSettled([
+        listPersonalCredentialReferences(session!.token, person),
+        loadImpactProfile(person).then((profile) =>
+          ATTESTABLE_DOCUMENTS.flatMap((doc) => {
+            const a = storedFor(profile.attestations, doc);
+            if (
+              !a ||
+              !/^(?:0x)?[0-9a-f]{64}$/i.test(a.docHash) ||
+              !Number.isFinite(a.signedAt)
+            )
+              return [];
+            return [
+              {
+                hash: "0x" + a.docHash.replace(/^0x/i, "").toLowerCase(),
+                title: doc.title,
+                signedAt: a.signedAt,
+              },
+            ];
+          }),
+        ),
+      ]);
+      if (!active) return;
+      if (library.status === "fulfilled") setCredentials(library.value);
+      if (statements.status === "fulfilled") setAttestations(statements.value);
+      setError(
+        [
+          library.status === "rejected"
+            ? "Home could not verify your personal credential library."
+            : "",
+          statements.status === "rejected"
+            ? "Home could not read your signed statements."
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+      setLoading(false);
+    }
+    void read();
+    return () => {
+      active = false;
+    };
+  }, [matches, session?.token, person]);
+  function share() {
+    if (!matches || !session || loading) return;
+    const back = new URL("/records", callback);
+    back.hash = new URLSearchParams({
+      walletResult: JSON.stringify({
+        state,
+        personal: { credentials, attestations },
+      }),
+    }).toString();
+    location.replace(back.href);
+  }
+  return (
+    <SectionShell
+      title="Your personal records"
+      description="Requested by MyOrgWallet"
+    >
+      <p>Individual · {person}</p>
+      {!matches || !session ? (
+        <p>Sign in as the individual who opened MyOrgWallet.</p>
+      ) : loading ? (
+        <p role="status">Reading your personal vault…</p>
+      ) : (
+        <>
+          {credentials && (
+            <p>
+              {credentials.length} signed credentials in your personal library
+            </p>
+          )}
+          {attestations && (
+            <p>{attestations.length} personal statements signed at Home</p>
+          )}
+          {credentials?.map((r) => (
+            <p key={r.hash}>
+              {r.type} · {r.hash}
+            </p>
+          ))}
+          {attestations?.map((r) => (
+            <p key={r.hash}>
+              {r.title} · {new Date(r.signedAt * 1000).toLocaleDateString()}
+            </p>
+          ))}
+          {error && <p role="alert">{error}</p>}
+          {(credentials || attestations) && (
+            <>
+              <p>
+                Share the listed types, titles, dates and hashes with
+                MyOrgWallet. Signed documents stay in your vault.
+              </p>
+              <button className="btn" onClick={share}>
+                Show personal records in MyOrgWallet
+              </button>
+            </>
+          )}
+        </>
+      )}
+      <p>
+        <a href={new URL("/records", callback).href}>Return to MyOrgWallet</a>
+      </p>
     </SectionShell>
   );
 }

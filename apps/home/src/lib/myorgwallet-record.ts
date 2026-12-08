@@ -219,6 +219,68 @@ export function walletCredentialType(type: unknown): string {
     ? type
     : "VerifiableCredential";
 }
+export async function listPersonalCredentialReferences(
+  token: string,
+  person: Address,
+) {
+  const response = await fetch(
+    "/connect/library?" + new URLSearchParams({ folder }),
+    {
+      cache: "no-store",
+      headers: { authorization: "Bearer " + token },
+    },
+  );
+  const catalog = await response.json();
+  if (
+    !response.ok ||
+    catalog.ownerKind !== "person" ||
+    catalog.owner?.toLowerCase() !== person.toLowerCase() ||
+    !Array.isArray(catalog.artifacts)
+  )
+    throw Error("Home could not read this individual's credential library.");
+  if (catalog.source === "cache")
+    throw Error("Your credential library needs a vault sync at Home.");
+  const refs = [];
+  for (const artifact of catalog.artifacts) {
+    if (
+      artifact.isFolder ||
+      artifact.source !== "blob" ||
+      (artifact.folder !== folder &&
+        artifact.contentType !== "application/vc+ld+json" &&
+        artifact.contentType !== "application/vc+json")
+    )
+      continue;
+    if (!artifact.bytesB64)
+      throw Error("Home could not read a credential in your personal library.");
+    const vc: VerifiableCredential = JSON.parse(
+      new TextDecoder().decode(
+        Uint8Array.from(atob(artifact.bytesB64), (c) => c.charCodeAt(0)),
+      ),
+    );
+    if (!Array.isArray(vc.type) || !vc.type.includes("VerifiableCredential"))
+      continue;
+    const issuer = String(vc.issuer).toLowerCase(),
+      subject = String(vc.credentialSubject?.id).toLowerCase();
+    const addr = person.toLowerCase(),
+      caip = "eip155:34348:" + addr;
+    if (issuer !== caip && subject !== "did:pkh:" + caip && subject !== caip)
+      continue;
+    if (
+      !(
+        await verifyCredential(vc, classifiedSignatureVerifier(rpc()), {
+          chainId: CHAIN_ID,
+        })
+      ).valid
+    )
+      throw Error("A personal credential failed signature verification.");
+    refs.push({
+      hash: credentialHash(vc),
+      type: walletCredentialType(vc.type.at(-1)),
+    });
+  }
+  return refs;
+}
+
 export async function issueWalletCredential(
   token: string,
   via: Via,
