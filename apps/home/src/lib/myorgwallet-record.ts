@@ -91,7 +91,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     ].includes(p.action) ||
     !isAddress(p.person) ||
     (p.holderOrg !== undefined &&
-      (!["issue", "linkedin", "publish", "personal"].includes(p.action) ||
+      (!["issue", "publish", "personal"].includes(p.action) ||
         !isAddress(p.holderOrg) ||
         p.holderOrg.toLowerCase() === p.person.toLowerCase() ||
         /^0x0{40}$/i.test(p.holderOrg))) ||

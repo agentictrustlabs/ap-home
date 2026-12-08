@@ -1,9 +1,8 @@
 import { randomBytes, createHash } from "node:crypto";
 import { CompactSign, createRemoteJWKSet, jwtVerify } from "jose";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
-import { keccak256, toBytes, isAddress } from "viem";
+import { keccak256, toBytes } from "viem";
 import { connectorSession } from "../_lib/connector-session";
-import { onRequestGet as relatedOrgs } from "./related-orgs";
 import { getServer, type FnContext } from "../_lib/server-broker";
 
 const home = "https://www.faithnet.me";
@@ -36,8 +35,8 @@ type Flow = {
   nonce: string;
   redirectUri: string;
 };
-const readyKey = (f: Pick<Flow, "state" | "person" | "holderOrg">) =>
-  ["linkedin:review", f.person, f.holderOrg ?? "personal", f.state].join(":");
+const readyKey = (f: Pick<Flow, "state" | "person">) =>
+  ["linkedin:review", f.person, "personal", f.state].join(":");
 
 export async function startOrReview({
   request,
@@ -56,38 +55,17 @@ export async function startOrReview({
     !["review", "start"].includes(body.action) ||
     typeof body.state !== "string" ||
     !/^[a-zA-Z0-9-]{32,64}$/.test(body.state) ||
-    (body.holderOrg !== undefined &&
-      (typeof body.holderOrg !== "string" || !isAddress(body.holderOrg)))
+    body.holderOrg !== undefined
   ) {
-    return response({ error: "Invalid Social Account request." }, 400);
+    return response(
+      { error: "Start a personal LinkedIn badge request from MyOrgWallet." },
+      400,
+    );
   }
   const target = {
     state: body.state as string,
     person: who.person,
-    ...(body.holderOrg && {
-      holderOrg: body.holderOrg.toLowerCase() as string,
-    }),
   };
-  if (target.holderOrg) {
-    const result = await relatedOrgs({
-      env,
-      request: new Request(
-        home + "/connect/related-orgs?view=governing-organizations",
-        { headers: { authorization: "Bearer " + who.token } },
-      ),
-    });
-    const data = await result.json();
-    if (
-      !result.ok ||
-      !data.orgs?.some(
-        (o: { orgAgent: string; relationship: string }) =>
-          o.orgAgent?.toLowerCase() === target.holderOrg &&
-          o.relationship === "steward",
-      )
-    ) {
-      return response({ error: "Select an organization you steward." }, 403);
-    }
-  }
   if (body.action === "review") {
     const saved = await env.AUTH_CODES.get(readyKey(target));
     return saved
@@ -176,7 +154,6 @@ export async function finishLinkedIn({
         action: "linkedin",
         state: flow.state,
         person: flow.person,
-        holderOrg: flow.holderOrg,
         outcome,
       }),
     }).toString();
@@ -191,6 +168,7 @@ export async function finishLinkedIn({
       },
     });
   }
+  if (flow.holderOrg !== undefined) return back("failed");
   if (q.get("error") === "access_denied") return back("cancelled");
   const code = q.get("code");
   if (
@@ -249,12 +227,9 @@ export async function finishLinkedIn({
     if (!profile.ok) return back("failed");
     const user = await profile.json();
     if (user.sub !== payload.sub) return back("failed");
-    const holder = flow.holderOrg ?? flow.person;
     const draft = {
       type: "SocialAccountCredential",
-      statement: flow.holderOrg
-        ? "An organization steward connected their LinkedIn member account."
-        : "I connected my LinkedIn member account.",
+      statement: "I connected my LinkedIn member account.",
       validFrom: new Date().toISOString(),
       claims: {
         platform: "LinkedIn",
@@ -268,7 +243,11 @@ export async function finishLinkedIn({
     };
     const proofInput = keccak256(
       toBytes(
-        canonicalize({ audience: "myorgwallet-app.workspace", holder, draft }),
+        canonicalize({
+          audience: "myorgwallet-app.workspace",
+          holder: flow.person,
+          draft,
+        }),
       ),
     );
     const { signer } = await getServer(env);

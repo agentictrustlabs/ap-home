@@ -12,10 +12,6 @@ const person = "0x" + "1".repeat(40),
   state = crypto.randomUUID();
 const session = vi.hoisted(() => vi.fn());
 vi.mock("../_lib/connector-session", () => ({ connectorSession: session }));
-vi.mock("./related-orgs", () => ({
-  onRequestGet: async () =>
-    Response.json({ orgs: [{ orgAgent: org, relationship: "steward" }] }),
-}));
 const records = new Map<string, string>();
 const env = {
   LINKEDIN_CLIENT_ID: "client",
@@ -132,55 +128,66 @@ async function providerResponse(
     }),
   );
 }
-it.each([undefined, org])(
-  "resumes the existing provider exchange and signs matching Social Account facts for %s",
-  async (holderOrg) => {
-    const { flow, nonce, cookie } = await start(holderOrg);
-    await providerResponse(nonce);
-    expect(
-      (await callback(flow, "wrong=cookie", { code: "provider-code" })).status,
-    ).toBe(400);
-    expect(
-      outcome(await callback(flow, cookie, { code: "provider-code" })),
-    ).toBe("ready");
-    expect(
-      (await callback(flow, cookie, { code: "provider-code" })).status,
-    ).toBe(400);
-    const { draft } = await (await post("review", holderOrg)).json();
-    expect(draft.type).toBe("SocialAccountCredential");
-    const { homeProof, ...claims } = draft.claims;
-    expect(claims).toMatchObject({
-      platform: "LinkedIn",
-      providerSubject: "member-pairwise-id",
-      requestId: state,
-      accountName: "Test Member",
-      connectedBy: person,
-    });
-    const proof = await compactVerify(homeProof, broker.publicKey, {
-      algorithms: ["ES256"],
-    });
-    expect(proof.protectedHeader.typ).toBe("linkedin-account+jws");
-    expect(toHex(proof.payload)).toBe(
-      keccak256(
-        toBytes(
-          canonicalize({
-            audience: "myorgwallet-app.workspace",
-            holder: holderOrg ?? person,
-            draft: { ...draft, claims },
-          }),
-        ),
+it("resumes the provider exchange and signs personal Social Account facts", async () => {
+  const { flow, nonce, cookie } = await start();
+  await providerResponse(nonce);
+  expect(
+    (await callback(flow, "wrong=cookie", { code: "provider-code" })).status,
+  ).toBe(400);
+  expect(outcome(await callback(flow, cookie, { code: "provider-code" }))).toBe(
+    "ready",
+  );
+  expect((await callback(flow, cookie, { code: "provider-code" })).status).toBe(
+    400,
+  );
+  const { draft } = await (await post("review")).json();
+  expect(draft.type).toBe("SocialAccountCredential");
+  const { homeProof, ...claims } = draft.claims;
+  expect(claims).toMatchObject({
+    platform: "LinkedIn",
+    providerSubject: "member-pairwise-id",
+    requestId: state,
+    accountName: "Test Member",
+    connectedBy: person,
+  });
+  const proof = await compactVerify(homeProof, broker.publicKey, {
+    algorithms: ["ES256"],
+  });
+  expect(proof.protectedHeader.typ).toBe("linkedin-account+jws");
+  expect(toHex(proof.payload)).toBe(
+    keccak256(
+      toBytes(
+        canonicalize({
+          audience: "myorgwallet-app.workspace",
+          holder: person,
+          draft: { ...draft, claims },
+        }),
       ),
-    );
-    expect(JSON.stringify([...records.values()])).not.toMatch(
-      /omitted@example|provider-access-token|provider-code/,
-    );
-    session.mockResolvedValue({
-      person: "0x" + "3".repeat(40),
-      token: "other-session",
-    });
-    expect((await post("review", holderOrg)).status).toBe(410);
-  },
-);
+    ),
+  );
+  expect(JSON.stringify([...records.values()])).not.toMatch(
+    /omitted@example|provider-access-token|provider-code/,
+  );
+  session.mockResolvedValue({
+    person: "0x" + "3".repeat(40),
+    token: "other-session",
+  });
+  expect((await post("review")).status).toBe(410);
+});
+it("refuses to create or retrieve an organization LinkedIn badge", async () => {
+  expect((await post("start", org)).status).toBe(400);
+  expect((await post("review", org)).status).toBe(400);
+  const { flow, cookie } = await start();
+  const key = "linkedin:flow:" + flow;
+  records.set(
+    key,
+    JSON.stringify({ ...JSON.parse(records.get(key)!), holderOrg: org }),
+  );
+  expect(
+    outcome(await callback(flow, cookie, { code: "stale-org-request" })),
+  ).toBe("failed");
+  expect((await post("review")).status).toBe(410);
+});
 it("handles denial, a mismatched nonce, and a different userinfo subject without issuing evidence", async () => {
   for (const cause of ["declined", "nonce", "subject"]) {
     const { flow, nonce, cookie } = await start();
@@ -201,14 +208,24 @@ it("handles denial, a mismatched nonce, and a different userinfo subject without
   }
 });
 
-it('uses the registered wallet callback for both authorization and token exchange', async () => {
-  env.LINKEDIN_REDIRECT_URI = 'http://localhost:4173/linkedincallback';
+it("uses the registered wallet callback for both authorization and token exchange", async () => {
+  env.LINKEDIN_REDIRECT_URI = "http://localhost:4173/linkedincallback";
   try {
-    const started = await post('start');
+    const started = await post("start");
     const url = new URL((await started.json()).url);
-    expect(url.searchParams.get('redirect_uri')).toBe(env.LINKEDIN_REDIRECT_URI);
-    await providerResponse(url.searchParams.get('nonce')!);
-    const cookie = started.headers.get('set-cookie')!.split(';')[0]!;
-    expect(outcome(await callback(url.searchParams.get('state')!, cookie, {code: 'provider-code'}))).toBe('ready');
-  } finally { delete env.LINKEDIN_REDIRECT_URI; }
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      env.LINKEDIN_REDIRECT_URI,
+    );
+    await providerResponse(url.searchParams.get("nonce")!);
+    const cookie = started.headers.get("set-cookie")!.split(";")[0]!;
+    expect(
+      outcome(
+        await callback(url.searchParams.get("state")!, cookie, {
+          code: "provider-code",
+        }),
+      ),
+    ).toBe("ready");
+  } finally {
+    delete env.LINKEDIN_REDIRECT_URI;
+  }
 });

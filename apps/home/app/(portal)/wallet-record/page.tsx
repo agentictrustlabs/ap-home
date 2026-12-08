@@ -31,7 +31,7 @@ const titles = {
     "Authorize the MyOrgWallet workspace to issue credentials",
   browse: "Find an earlier organization credential",
   personal: "Your personal credentials",
-  linkedin: "Connect LinkedIn for a Social Account credential",
+  linkedin: "Connect LinkedIn for your personal badge",
   issue: "Create a private credential",
   import: "Save a signed credential",
   publish: "Publish a public attestation",
@@ -160,7 +160,6 @@ function Review({
           },
           body: JSON.stringify({
             state: p.state,
-            holderOrg: p.holderOrg,
             action: review ? "review" : "start",
           }),
         });
@@ -182,7 +181,6 @@ function Review({
                 ...result.draft,
                 action: "issue",
                 person: p.person,
-                holderOrg: p.holderOrg,
                 state: p.state,
               }),
             ),
