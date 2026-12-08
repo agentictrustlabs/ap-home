@@ -19,6 +19,7 @@ export interface PublicationDeps {
     token: string,
     stage: "propose" | "approve",
   ): Promise<string | null>;
+  mayApproveOrganization?(token: string, org: Address): Promise<boolean>;
   resolve(ticket: string): Promise<Publication | null>;
   verify: ClassifiedSignatureVerifier;
   verifyWorkspaceCredential?(
@@ -61,6 +62,7 @@ export async function personPublication(
   auth: string | undefined,
   request: NonNullable<ReturnType<typeof publicationMessage>>,
   deps: PublicationDeps,
+  handle?: string,
 ) {
   const { id, data } = request;
   const fail = (status: number, message: string) =>
@@ -80,7 +82,8 @@ export async function personPublication(
             {
               data: {
                 skill: publicationSkill,
-                person: agent.toLowerCase(),
+                holder: agent.toLowerCase(),
+                person: who!.toLowerCase(),
                 ...data,
               },
             },
@@ -95,23 +98,35 @@ export async function personPublication(
     !ref(ticket) ||
     !["propose", "build", "submit"].includes(String(step))
   )
-    return fail(400, "Invalid personal publication request.");
+    return fail(400, "Invalid publication request.");
   const who = await deps.authenticate(
     token,
     step === "propose" ? "propose" : "approve",
   );
-  if (!who || who.toLowerCase() !== agent.toLowerCase())
+  if (!who)
     return fail(403, "Only the addressed person may authorize this request.");
   if (!deps.store)
-    return fail(503, "The personal agent cannot retain the approval request.");
+    return fail(503, "The holder agent cannot retain the approval request.");
   const key = "myorgwallet-publication/" + agent.toLowerCase() + "/" + ticket;
   const intent =
     step === "propose"
       ? await deps.resolve(ticket)
       : await deps.store.get<Publication>(key, "json");
   if (
+    intent &&
+    (intent.person.toLowerCase() !== who.toLowerCase() ||
+      (intent.organization ?? intent.person).toLowerCase() !==
+        agent.toLowerCase())
+  )
+    return fail(
+      403,
+      "The publication intent belongs to a different requester or holder.",
+    );
+  if (
     !intent ||
-    intent.person.toLowerCase() !== agent.toLowerCase() ||
+    (handle !== undefined &&
+      (intent.handle !== handle ||
+        !handle.endsWith(intent.organization ? ".org" : ".me"))) ||
     !/^0x[a-f0-9]{64}$/.test(intent.hash) ||
     !/^[A-Z][A-Za-z0-9]{0,48}Credential$/.test(intent.type) ||
     intent.expires <= Date.now() / 1000
@@ -119,6 +134,15 @@ export async function personPublication(
     return fail(
       409,
       "The publication request is unavailable or expired. Open it again from MyOrgWallet.",
+    );
+  if (
+    intent.organization &&
+    step !== "propose" &&
+    !(await deps.mayApproveOrganization?.(token, agent))
+  )
+    return fail(
+      403,
+      "Sign in at Home with authority to act for this organization.",
     );
   if (step === "propose") {
     await deps.store.put(key, JSON.stringify(intent), { expirationTtl: 1200 });
@@ -130,10 +154,7 @@ export async function personPublication(
   const state = await deps.read(intent);
   if (state === "valid") return receipt();
   if (state === "revoked")
-    return fail(
-      409,
-      "The personal attestation for this credential was revoked.",
-    );
+    return fail(409, "The attestation for this credential was revoked.");
   if (step === "build") {
     const vc = data.document as VerifiableCredential | undefined;
     if (data.workspaceCredential) {
@@ -189,7 +210,7 @@ export async function personPublication(
     )
       return fail(
         503,
-        "Your personal agent could not prepare the sponsored transaction.",
+        "Your holder agent could not prepare the sponsored transaction.",
       );
     const operation = randomRef();
     await deps.store.put(key + "/" + operation, JSON.stringify(b.userOp), {
@@ -203,7 +224,7 @@ export async function personPublication(
     });
   }
   if (!ref(data.operation) || !signature(data.signature))
-    return fail(400, "The person’s transaction signature is required.");
+    return fail(400, "The holder’s transaction signature is required.");
   const op = await deps.store.get<Record<string, unknown>>(
     key + "/" + data.operation,
     "json",

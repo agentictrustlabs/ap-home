@@ -171,7 +171,7 @@ export async function verifyWorkspaceCredential(
     typeof draft.validFrom !== "string"
   )
     throw Error(
-      "The workspace issuer signature or the individual credential subject failed verification.",
+      "The workspace issuer signature or the credential subject failed verification.",
     );
   return draft;
 }
