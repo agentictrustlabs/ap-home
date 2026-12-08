@@ -1,0 +1,266 @@
+import {
+  associationAttestationDigest,
+  computeAttestationUid,
+  CREDENTIAL_TYPE,
+} from "@agenticprimitives/attestations";
+import {
+  credentialHash,
+  signCredential,
+  verifyCredential,
+  VC_CONTEXT_V2,
+  type VerifiableCredential,
+} from "@agenticprimitives/verifiable-credentials";
+import {
+  createPublicClient,
+  encodeFunctionData,
+  http,
+  isAddress,
+  keccak256,
+  parseAbi,
+  toBytes,
+  zeroAddress,
+  zeroHash,
+  type Address,
+  type Hex,
+} from "viem";
+import { CHAIN, CHAIN_ID, CONTRACTS } from "./chain";
+import { executeCalls } from "../connect-client";
+import { signHashFor, type Via } from "../home/onboarding";
+
+const folder = "MyOrgWallet/Credentials";
+const registryAbi = parseAbi([
+  "function getAttestation(bytes32 uid) view returns ((bytes32 uid, bytes32 schemaId, bytes32 credentialType, bytes32 credentialHash, bytes32 refUID, bytes32 bilateralConsentRef, bytes32 offchainCredentialStatusList, uint64 epochBucket, uint64 revocationEpochBucket, address subject, address party2, address issuer))",
+  "function assertAssociation((bytes32 schemaId, bytes32 credentialType, bytes32 credentialHash, bytes32 offchainCredentialStatusList, address subject, address issuer, bytes issuerSignature, uint256 salt) req) returns (bytes32)",
+  "function isValid(bytes32 uid) view returns (bool)",
+]);
+export type WalletIntent = {
+  action: "issue" | "publish";
+  state: string;
+  person: Address;
+  org: Address;
+  issuer: "personal" | "organization";
+  type: string;
+  statement: string;
+  validFrom: string;
+  hash?: Hex;
+  claims?: Record<string, string>;
+};
+export function parseWalletIntent(raw: string): WalletIntent {
+  const p = JSON.parse(raw);
+  if (
+    CHAIN_ID !== 34348 ||
+    !p ||
+    !["issue", "publish"].includes(p.action) ||
+    !isAddress(p.person) ||
+    !isAddress(p.org) ||
+    p.person.toLowerCase() === p.org.toLowerCase() ||
+    !["personal", "organization"].includes(p.issuer) ||
+    !/^[a-zA-Z0-9-]{32,64}$/.test(p.state) ||
+    (p.action === "issue" &&
+      (typeof p.statement !== "string" ||
+        !p.statement.trim() ||
+        p.statement.length > 2000 ||
+        !/^[A-Z][a-zA-Z0-9]{0,48}Credential$/.test(p.type) ||
+        !/^\d{4}-\d\d-\d\dT/.test(p.validFrom) ||
+        !Number.isFinite(Date.parse(p.validFrom)))) ||
+    (p.action === "publish" && !/^0x[0-9a-f]{64}$/.test(p.hash))
+  )
+    throw Error("Invalid MyOrgWallet credential request.");
+  if (
+    p.claims !== undefined &&
+    (p.claims === null ||
+      typeof p.claims !== "object" ||
+      Array.isArray(p.claims) ||
+      Object.keys(p.claims).length > 12 ||
+      Object.entries(p.claims).some(
+        ([k, v]) =>
+          !/^[a-zA-Z][a-zA-Z0-9]{0,40}$/.test(k) ||
+          ["constructor", "prototype", "toString"].includes(k) ||
+          typeof v !== "string" ||
+          v.length > 300,
+      ))
+  )
+    throw Error("Invalid credential fields.");
+  return p;
+}
+function parties(p: WalletIntent) {
+  return p.issuer === "personal"
+    ? { issuer: p.person, subject: p.org }
+    : { issuer: p.org, subject: p.person };
+}
+const rpc = () =>
+  createPublicClient({ chain: CHAIN, transport: http("/a2a/rpc") });
+async function vault(
+  token: string,
+  org: Address,
+  name: string,
+  artifact?: object,
+) {
+  const q = new URLSearchParams({ org, folder, name });
+  const r = await fetch("/connect/library?" + q, {
+    cache: "no-store",
+    method: artifact ? "POST" : "GET",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+    },
+    ...(artifact
+      ? { body: JSON.stringify({ action: "save", org, artifact }) }
+      : {}),
+  });
+  const v = await r.json();
+  if (!r.ok || v.error || v.vault === "cache-only")
+    throw Error(
+      v.error || "The organization vault did not confirm this operation.",
+    );
+  if (artifact) return v;
+  if (v.owner?.toLowerCase() !== org.toLowerCase() || v.ownerKind !== "org")
+    throw Error("The vault belongs to a different organization.");
+  return v.artifacts.find(
+    (a: { folder: string; name: string; id: string }) =>
+      a.folder === folder && a.name === name && a.id === name.slice(2, 66),
+  );
+}
+export async function readStoredCredential(
+  token: string,
+  p: WalletIntent,
+  hash: Hex,
+): Promise<VerifiableCredential> {
+  const a = await vault(token, p.org, hash + ".json");
+  if (!a || a.accessPolicy !== "private" || !a.bytesB64)
+    throw Error(
+      "The private credential was not found in this organization vault.",
+    );
+  const vc = JSON.parse(
+    new TextDecoder().decode(
+      Uint8Array.from(atob(a.bytesB64), (c) => c.charCodeAt(0)),
+    ),
+  ) as VerifiableCredential;
+  const { issuer, subject } = parties(p);
+  if (
+    credentialHash(vc) !== hash ||
+    vc.issuer.toLowerCase() !== "eip155:34348:" + issuer.toLowerCase() ||
+    String(vc.credentialSubject.id).toLowerCase() !==
+      "did:pkh:eip155:34348:" + subject.toLowerCase() ||
+    !(await verifyCredential(vc, rpc(), { chainId: CHAIN_ID })).valid
+  )
+    throw Error("The stored credential failed FaithNet verification.");
+  return vc;
+}
+export async function issueWalletCredential(
+  token: string,
+  via: Via,
+  p: WalletIntent,
+) {
+  const { issuer, subject } = parties(p);
+  const vc = await signCredential(
+    {
+      "@context": [VC_CONTEXT_V2],
+      type: ["VerifiableCredential", p.type],
+      issuer: "eip155:34348:" + issuer.toLowerCase(),
+      validFrom: p.validFrom,
+      credentialSubject: {
+        id: "did:pkh:eip155:34348:" + subject.toLowerCase(),
+        statement: p.statement,
+        ...(p.claims ? { claims: p.claims } : {}),
+      },
+    },
+    {
+      issuerAddress: issuer,
+      verifyingContract: issuer,
+      chainId: CHAIN_ID,
+      signDigest: await signHashFor(via, issuer, { token }),
+    },
+  );
+  if (!(await verifyCredential(vc, rpc(), { chainId: CHAIN_ID })).valid)
+    throw Error("FaithNet could not verify the issuer signature.");
+  const digest = credentialHash(vc);
+  const name = digest + ".json";
+  const existing = await vault(token, p.org, name);
+  if (!existing) {
+    const bytes = new TextEncoder().encode(JSON.stringify(vc));
+    await vault(token, p.org, name, {
+      id: digest.slice(2),
+      kind: "json-ld",
+      source: "blob",
+      folder,
+      name,
+      contentType: "application/vc+ld+json",
+      bytesB64: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")),
+      accessPolicy: "private",
+    });
+  }
+  await readStoredCredential(token, p, digest);
+  return { hash: digest };
+}
+export async function publishWalletAttestation(
+  token: string,
+  via: Via,
+  p: WalletIntent,
+) {
+  const vc = await readStoredCredential(token, p, p.hash!);
+  const { issuer, subject } = parties(p);
+  const hash = credentialHash(vc);
+  const credentialType = CREDENTIAL_TYPE.Evidence;
+  const schemaId = keccak256(
+    toBytes("myorgwallet/" + vc.type[vc.type.length - 1]),
+  );
+  const salt = BigInt(hash);
+  const uid = computeAttestationUid({
+    issuer,
+    subject,
+    party2: zeroAddress,
+    credentialHash: hash,
+    credentialType,
+    salt,
+    refUID: zeroHash,
+  });
+  const registry = CONTRACTS.attestationRegistry;
+  const client = rpc();
+  async function valid() {
+    const read = {address: registry, abi: registryAbi, args: [uid] as const};
+    if (!await client.readContract({...read,functionName:'isValid'})) return false;
+    const record = await client.readContract({...read,functionName:'getAttestation'});
+    if (record.uid !== uid || record.credentialHash !== hash || record.schemaId !== schemaId ||
+        record.credentialType !== credentialType || record.issuer.toLowerCase() !== issuer.toLowerCase() ||
+        record.subject.toLowerCase() !== subject.toLowerCase() || record.offchainCredentialStatusList !== zeroHash)
+      throw Error('The registry entry does not match this credential.');
+    return true;
+  }
+  if (await valid()) return { hash, uid };
+  const fields = {
+    issuer,
+    subject,
+    credentialType,
+    schemaId,
+    credentialHash: hash,
+    offchainCredentialStatusList: zeroHash,
+  };
+  const digest = associationAttestationDigest({
+    ...fields,
+    chainId: BigInt(CHAIN_ID),
+    verifyingContract: registry,
+  });
+  const issuerSignature = await (
+    await signHashFor(via, issuer, { token })
+  )(digest);
+  const data = encodeFunctionData({
+    abi: registryAbi,
+    functionName: "assertAssociation",
+    args: [{ ...fields, salt, issuerSignature }],
+  });
+  const result = await executeCalls(
+    subject,
+    await signHashFor(via, subject, { token }),
+    [{ to: registry, value: 0n, data }],
+  );
+  if (!result.ok) {
+    if (await valid()) return { hash, uid };
+    throw Error(result.error);
+  }
+  if (!(await valid()))
+    throw Error(
+      "FaithNet has not confirmed the attestation yet. Reopen the stored credential to check it.",
+    );
+  return { hash, uid, tx: result.txHash };
+}
