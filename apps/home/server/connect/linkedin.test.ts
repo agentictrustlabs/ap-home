@@ -1,9 +1,12 @@
 import { beforeAll, beforeEach, afterEach, it, expect, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { SignJWT, generateKeyPair, exportJWK, compactVerify } from "jose";
 import { keccak256, toBytes, toHex } from "viem";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import type { Env } from "../_lib/server-broker";
 import { startOrReview, finishLinkedIn } from "./linkedin";
+import { POST as startAtHome } from "../../app/oidc/linkedin/start/route";
+vi.mock("../../app/_lib/env", () => ({ makeEnv: () => env }));
 
 const home = "https://www.faithnet.me",
   issuer = "https://www.linkedin.com/oauth";
@@ -60,6 +63,14 @@ function post(
   holderOrg?: string,
   requestState = String(state),
 ) {
+  if (action === "start")
+    return startAtHome(
+      new Request(home + "/oidc/linkedin/start", {
+        method: "POST",
+        headers: { origin: home },
+        body: JSON.stringify({ state: requestState, holderOrg }),
+      }),
+    );
   return startOrReview({
     env,
     request: new Request(home + "/connect/linkedin", {
@@ -89,7 +100,11 @@ async function start(holderOrg?: string) {
   expect(result.status).toBe(200);
   const q = new URL((await result.json()).url).searchParams;
   expect(q.get("scope")).toBe("openid profile");
+  expect(q.get("code_challenge_method")).toBe("S256");
+  expect(q.has("code_verifier")).toBe(false);
+  expect(q.has("client_secret")).toBe(false);
   return {
+    challenge: q.get("code_challenge")!,
     flow: q.get("state")!,
     nonce: q.get("nonce")!,
     cookie: result.headers.get("set-cookie")!.split(";")[0]!,
@@ -104,13 +119,14 @@ function outcome(r: Response) {
 async function providerResponse(
   nonce: string,
   returnedSubject = "member-pairwise-id",
+  issuedAt = Math.floor(Date.now() / 1000),
 ) {
   const token = await new SignJWT({ nonce })
     .setSubject("member-pairwise-id")
     .setProtectedHeader({ alg: "RS256", kid: "linkedin-test" })
     .setIssuer(issuer)
     .setAudience("client")
-    .setIssuedAt()
+    .setIssuedAt(issuedAt)
     .setExpirationTime("5m")
     .sign(provider.privateKey);
   const jwk = {
@@ -145,7 +161,7 @@ async function providerResponse(
   );
 }
 it("resumes the provider exchange and signs personal Social Account facts", async () => {
-  const { flow, nonce, cookie } = await start();
+  const { flow, nonce, cookie, challenge } = await start();
   await providerResponse(nonce);
   expect(
     (await callback(flow, "wrong=cookie", { code: "provider-code" })).status,
@@ -153,6 +169,14 @@ it("resumes the provider exchange and signs personal Social Account facts", asyn
   expect(outcome(await callback(flow, cookie, { code: "provider-code" }))).toBe(
     "ready",
   );
+  const exchange = vi
+    .mocked(fetch)
+    .mock.calls.find(([url]) => String(url).endsWith("/accessToken"));
+  const form = new URLSearchParams(String(exchange?.[1]?.body));
+  expect(form.get("client_secret")).toBe(env.LINKEDIN_CLIENT_SECRET);
+  expect(
+    createHash("sha256").update(form.get("code_verifier")!).digest("base64url"),
+  ).toBe(challenge);
   expect((await callback(flow, cookie, { code: "provider-code" })).status).toBe(
     400,
   );
@@ -322,4 +346,55 @@ it("reserves automatic issuance only for the signed-in wallet client and matchin
     result,
   );
   expect((await post("start", undefined, prep.state)).status).toBe(410);
+});
+
+it("recognizes an older request and restarts its verification without consuming badge approval", async () => {
+  appBearer.mockResolvedValue({ person, via: "app", client: "myorgwallet" });
+  const badge = await (await post("prepare")).json();
+  const started = await post("start", undefined, badge.state);
+  const flow = new URL((await started.json()).url).searchParams.get("state")!;
+  const cookie = started.headers.get("set-cookie")!.split(";")[0]!;
+  const key = "linkedin:flow:" + flow;
+  const old = JSON.parse(records.get(key)!);
+  delete old.oauthState;
+  delete old.codeVerifier;
+  records.set(key, JSON.stringify(old));
+  const network = vi.fn();
+  vi.stubGlobal("fetch", network);
+  const returned = await callback(flow, cookie, {
+    code: "older-provider-code",
+  });
+  const request = JSON.parse(
+    new URLSearchParams(
+      new URL(returned.headers.get("location")!).hash.slice(1),
+    ).get("request")!,
+  );
+  expect(request).toEqual({ action: "linkedin", state: badge.state, person });
+  expect(network).not.toHaveBeenCalled();
+  expect((await post("review", undefined, badge.state)).status).toBe(410);
+  expect((await post("start", undefined, badge.state)).status).toBe(200);
+});
+
+it("keeps Home's ten-minute evidence limit when using the shared OIDC verifier", async () => {
+  const { flow, nonce, cookie } = await start();
+  await providerResponse(nonce, undefined, Math.floor(Date.now() / 1000) - 601);
+  expect(
+    outcome(await callback(flow, cookie, { code: "valid-but-stale" })),
+  ).toBe("failed");
+  expect((await post("review")).status).toBe(410);
+});
+
+it("keeps older Home tabs on the same LinkedIn provider flow", async () => {
+  const r = await startOrReview({
+    env,
+    request: new Request(home + "/connect/linkedin", {
+      method: "POST",
+      headers: { origin: home },
+      body: JSON.stringify({ action: "start", state }),
+    }),
+  });
+  expect(r.status).toBe(200);
+  expect(
+    new URL((await r.json()).url).searchParams.get("code_challenge_method"),
+  ).toBe("S256");
 });

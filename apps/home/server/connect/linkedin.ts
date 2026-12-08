@@ -1,17 +1,20 @@
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { CompactSign, createRemoteJWKSet, jwtVerify } from "jose";
+import { CompactSign } from "jose";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import { keccak256, toBytes } from "viem";
 import { personFromBearer } from "../_lib/person-bearer";
 import { connectorSession } from "../_lib/connector-session";
 import { getServer, type FnContext } from "../_lib/server-broker";
 
+import {
+  linkedInClient,
+  beginLinkedIn,
+  completeLinkedIn,
+} from "../oidc/linkedin/provider";
+
 const home = "https://www.faithnet.me";
-const callback = home + "/oidc/linkedin/callback";
 const ttl = 600;
-const keys = createRemoteJWKSet(
-  new URL("https://www.linkedin.com/oauth/openid/jwks"),
-);
+type BadgeRequest = { state?: unknown; holderOrg?: unknown } | null;
 const response = (
   value: object,
   status = 200,
@@ -36,6 +39,8 @@ type Flow = {
   binding: string;
   nonce: string;
   redirectUri: string;
+  oauthState?: string;
+  codeVerifier?: string;
 };
 const readyKey = (f: Pick<Flow, "state" | "person">) =>
   ["linkedin:review", f.person, "personal", f.state].join(":");
@@ -70,8 +75,7 @@ export async function startOrReview({
         { error: "Start your LinkedIn badge in MyOrgWallet." },
         403,
       );
-    if (!env.LINKEDIN_CLIENT_ID || !env.LINKEDIN_CLIENT_SECRET)
-      return unavailable();
+    if (!linkedInClient(env)) return unavailable();
     const state = "badge-" + randomUUID();
     await env.AUTH_CODES.put(
       readyKey({ person: who.person, state }),
@@ -80,13 +84,35 @@ export async function startOrReview({
     );
     return response({ state, person: who.person });
   }
-  if (request.headers.get("origin") !== home)
+  if (body?.action === "start") return startBadge({ request, env }, body); // Older Home tabs.
+  if (body?.action !== "review")
+    return response({ error: "Invalid LinkedIn badge action." }, 400);
+  const target = await personalBadge({ request, env }, body);
+  if (target instanceof Response) return target;
+  const saved = await env.AUTH_CODES.get(readyKey(target));
+  if (saved && saved !== pendingBadge) {
+    const result = JSON.parse(saved);
+    // Existing callbacks stored the draft directly and still require review.
+    return response(result.draft ? result : { draft: result });
+  }
+  return response(
+    {
+      error: "The LinkedIn verification expired. Connect LinkedIn again.",
+    },
+    410,
+  );
+}
+
+async function personalBadge({ request, env }: FnContext, body: BadgeRequest) {
+  if (
+    new URL(request.url).origin !== home ||
+    request.headers.get("origin") !== home
+  )
     return response({ error: "Open the request at FaithNet Home." }, 403);
   const who = await connectorSession(env, request);
   if (!who) return response({ error: "Sign in to your FaithNet Home." }, 401);
   if (
     !body ||
-    !["review", "start"].includes(body.action) ||
     typeof body.state !== "string" ||
     !/^[a-zA-Z0-9-]{32,64}$/.test(body.state) ||
     body.holderOrg !== undefined
@@ -96,26 +122,18 @@ export async function startOrReview({
       400,
     );
   }
-  const target = {
-    state: body.state as string,
+  return {
+    state: body.state,
     person: who.person,
   };
-  if (body.action === "review") {
-    const saved = await env.AUTH_CODES.get(readyKey(target));
-    if (saved && saved !== pendingBadge) {
-      const result = JSON.parse(saved);
-      // Existing callbacks stored the draft directly and still require review.
-      return response(result.draft ? result : { draft: result });
-    }
-    return response(
-      {
-        error: "The LinkedIn verification expired. Connect LinkedIn again.",
-      },
-      410,
-    );
-  }
-  if (!env.LINKEDIN_CLIENT_ID || !env.LINKEDIN_CLIENT_SECRET)
-    return unavailable();
+}
+
+export async function startBadge(ctx: FnContext, body: BadgeRequest) {
+  const target = await personalBadge(ctx, body);
+  if (target instanceof Response) return target;
+  const { env } = ctx;
+  const client = linkedInClient(env);
+  if (!client) return unavailable();
   const walletApproved = target.state.startsWith("badge-");
   if (
     walletApproved &&
@@ -125,33 +143,24 @@ export async function startOrReview({
       { error: "Start a new LinkedIn badge in MyOrgWallet." },
       410,
     );
-  const redirectUri = env.LINKEDIN_REDIRECT_URI || callback;
-  const state = "mowhome-" + random(),
-    cookie = random(),
-    nonce = random();
+  const login = beginLinkedIn(client, env.LINKEDIN_REDIRECT_URI);
+  const cookie = random();
   await env.AUTH_CODES.put(
-    "linkedin:flow:" + state,
+    "linkedin:flow:" + login.state,
     JSON.stringify({
       ...target,
       walletApproved,
-      redirectUri,
-      nonce,
+      redirectUri: login.redirectUri,
+      nonce: login.nonce,
+      codeVerifier: login.codeVerifier,
+      oauthState: login.state,
       binding: digest(cookie),
     } satisfies Flow),
     { expirationTtl: ttl },
   );
-  const url = new URL("https://www.linkedin.com/oauth/v2/authorization");
-  url.search = new URLSearchParams({
-    client_id: env.LINKEDIN_CLIENT_ID,
-    redirect_uri: redirectUri,
-    response_type: "code",
-    scope: "openid profile",
-    state,
-    nonce,
-  }).toString();
-  return response({ url: url.href }, 200, {
+  return response({ url: login.url }, 200, {
     "set-cookie":
-      cookieName(state) +
+      cookieName(login.state) +
       "=" +
       cookie +
       "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
@@ -191,7 +200,7 @@ export async function finishLinkedIn({
       { error: "This LinkedIn return does not match the request." },
       403,
     );
-  function back(outcome: string) {
+  function back(outcome?: string) {
     const url = new URL("/wallet-record?from=myorgwallet", home);
     url.hash = new URLSearchParams({
       request: JSON.stringify({
@@ -215,71 +224,31 @@ export async function finishLinkedIn({
   if (flow.holderOrg !== undefined) return back("failed");
   if (q.get("error") === "access_denied") return back("cancelled");
   const code = q.get("code");
-  if (
-    !code ||
-    q.get("error") ||
-    !env.LINKEDIN_CLIENT_ID ||
-    !env.LINKEDIN_CLIENT_SECRET
-  )
-    return back("failed");
+  const client = linkedInClient(env);
+  if (!code || q.get("error") || !client) return back("failed");
+  // An in-flight request from before Home used PKCE can resume the same badge with a new authorization.
+  if (!flow.oauthState || !flow.codeVerifier) return back();
   try {
-    const opts = {
-      redirect: "error" as const,
-      cache: "no-store" as const,
-      signal: AbortSignal.timeout(10000),
-    };
-    const exchange = await fetch(
-      "https://www.linkedin.com/oauth/v2/accessToken",
+    const user = await completeLinkedIn(
+      client,
       {
-        ...opts,
-        method: "POST",
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code,
-          redirect_uri: flow.redirectUri,
-          client_id: env.LINKEDIN_CLIENT_ID,
-          client_secret: env.LINKEDIN_CLIENT_SECRET,
-        }),
+        state: flow.oauthState,
+        nonce: flow.nonce,
+        redirectUri: flow.redirectUri,
+        codeVerifier: flow.codeVerifier,
       },
+      state,
+      code,
     );
-    if (!exchange.ok) return back("failed");
-    const tokens = await exchange.json();
-    const { payload } = await jwtVerify(tokens.id_token, keys, {
-      algorithms: ["RS256"],
-      issuer: "https://www.linkedin.com/oauth",
-      audience: env.LINKEDIN_CLIENT_ID,
-      requiredClaims: ["exp", "iat", "sub", "nonce"],
-      maxTokenAge: "10m",
-    });
-    if (
-      payload.nonce !== flow.nonce ||
-      typeof payload.sub !== "string" ||
-      !payload.sub ||
-      payload.sub.length > 255 ||
-      (Array.isArray(payload.aud) &&
-        payload.aud.length > 1 &&
-        payload.azp !== env.LINKEDIN_CLIENT_ID) ||
-      (payload.azp !== undefined && payload.azp !== env.LINKEDIN_CLIENT_ID) ||
-      typeof tokens.access_token !== "string" ||
-      !tokens.access_token
-    )
-      return back("failed");
-    const profile = await fetch("https://api.linkedin.com/v2/userinfo", {
-      ...opts,
-      headers: { authorization: "Bearer " + tokens.access_token },
-    });
-    if (!profile.ok) return back("failed");
-    const user = await profile.json();
-    if (user.sub !== payload.sub) return back("failed");
+    if (!user) return back("failed");
     const draft = {
       type: "SocialAccountCredential",
       statement: "I connected my LinkedIn member account.",
       validFrom: new Date().toISOString(),
       claims: {
         platform: "LinkedIn",
-        providerSubject: user.sub as string,
-        ...(typeof user.name === "string" &&
-          user.name.trim() && { accountName: user.name.trim().slice(0, 300) }),
+        providerSubject: user.sub,
+        ...(user.name && { accountName: user.name }),
         connectedBy: flow.person,
         requestId: flow.state,
         verificationMethod: "OpenIDConnect",
