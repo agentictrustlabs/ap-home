@@ -5,6 +5,7 @@ import {
   issueWalletCredential,
   listHolderCredentialReferences,
   parseWalletIntent,
+  organizationDeliveryEnabled,
   readHolderPackage,
   WALLET_ISSUER,
 } from "./myorgwallet-record";
@@ -126,4 +127,37 @@ it("refuses a different vault before signing and binds a publication to an organ
     parseWalletIntent(JSON.stringify({ ...pub, handle: "example.org" }))
       .holderOrg,
   ).toBe(org);
+});
+
+it("distinguishes a missing delivery grant from a failed status check before issuance", async () => {
+  const fetchStatus = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        ok: true,
+        granted: true,
+        current: true,
+        deliveryGranted: false,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: true, deliveryGranted: true }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(
+      Response.json({ error: "unavailable" }, { status: 503 }),
+    );
+  vi.stubGlobal("fetch", fetchStatus);
+  expect(await organizationDeliveryEnabled(org)).toBe(false);
+  expect(await organizationDeliveryEnabled(org)).toBe(true);
+  await expect(organizationDeliveryEnabled(org)).rejects.toThrow(
+    /could not check/,
+  );
+  await expect(organizationDeliveryEnabled(org)).rejects.toThrow(
+    /could not check/,
+  );
+  expect(fetchStatus).toHaveBeenCalledWith(
+    "/a2a/interactions/" + org + "/status",
+    { cache: "no-store" },
+  );
+  expect(port.signer).not.toHaveBeenCalled();
+  expect(port.request).not.toHaveBeenCalled();
 });

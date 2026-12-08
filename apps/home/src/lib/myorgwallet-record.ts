@@ -242,6 +242,24 @@ export function walletCredentialType(type: unknown): string {
     ? type
     : "VerifiableCredential";
 }
+export async function organizationDeliveryEnabled(
+  org: Address,
+): Promise<boolean> {
+  const response = await fetch(
+    "/a2a/interactions/" + org.toLowerCase() + "/status",
+    { cache: "no-store" },
+  );
+  const state = await response.json().catch(() => null);
+  if (
+    !response.ok ||
+    state?.ok !== true ||
+    typeof state.deliveryGranted !== "boolean"
+  ) {
+    throw Error("Home could not check the organization's vault authorization.");
+  }
+  return state.deliveryGranted;
+}
+
 async function holderCatalog(
   token: string,
   person: Address,
