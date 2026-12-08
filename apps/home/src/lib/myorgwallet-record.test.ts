@@ -25,8 +25,9 @@ vi.mock("../connect-client", () => ({ executeCalls: port.execute }));
 vi.mock("viem", async (load) => ({
   ...(await load<typeof import("viem")>()),
   createPublicClient: () => ({
-    readContract: port.read,
-    verifyHash: port.verify,
+    getCode: async () => "0x6000",
+    readContract: (r: { functionName: string; address: string; args: Hex[] }) =>
+      r.functionName === "isValidSignature" ? port.verify(r) : port.read(r),
   }),
 }));
 const ability = parseAbi([
@@ -53,9 +54,8 @@ beforeEach(() => {
       (sa === org.address ? org : person).sign({ hash }),
   );
   port.verify.mockImplementation(
-    async ({ address, hash, signature }) =>
-      (await recoverAddress({ hash, signature })).toLowerCase() ===
-      address.toLowerCase(),
+    async ({ address, args: [hash, signature] }) =>
+      (await recoverAddress({ hash, signature })).toLowerCase() === address.toLowerCase() ? "0x1626ba7e" : "0xffffffff",
   );
   port.read.mockResolvedValue(false);
   vi.stubGlobal(

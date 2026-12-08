@@ -24,6 +24,7 @@ import {
   type Hex,
 } from "viem";
 import { CHAIN, CHAIN_ID, CONTRACTS } from "./chain";
+import { classifiedSignatureVerifier } from "@ap-home/shared/classified-signature";
 import { executeCalls } from "../connect-client";
 import { signHashFor, type Via } from "../home/onboarding";
 
@@ -142,7 +143,7 @@ export async function readStoredCredential(
     vc.issuer.toLowerCase() !== "eip155:34348:" + issuer.toLowerCase() ||
     String(vc.credentialSubject.id).toLowerCase() !==
       "did:pkh:eip155:34348:" + subject.toLowerCase() ||
-    !(await verifyCredential(vc, rpc(), { chainId: CHAIN_ID })).valid
+    !(await verifyCredential(vc, classifiedSignatureVerifier(rpc()), { chainId: CHAIN_ID })).valid
   )
     throw Error("The stored credential failed FaithNet verification.");
   return vc;
@@ -172,7 +173,7 @@ export async function issueWalletCredential(
       signDigest: await signHashFor(via, issuer, { token }),
     },
   );
-  if (!(await verifyCredential(vc, rpc(), { chainId: CHAIN_ID })).valid)
+  if (!(await verifyCredential(vc, classifiedSignatureVerifier(rpc()), { chainId: CHAIN_ID })).valid)
     throw Error("FaithNet could not verify the issuer signature.");
   const digest = credentialHash(vc);
   const name = digest + ".json";
