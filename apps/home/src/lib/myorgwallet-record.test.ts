@@ -168,6 +168,14 @@ it("rejects malformed input and a missing vault record before any signing", asyn
       hash: "0x1234",
     }),
   ).rejects.toThrow(/not found/);
+  expect(
+    parseWalletIntent(
+      JSON.stringify({
+        ...intent,
+        document: { credentialSubject: { statement: "A different statement" } },
+      }),
+    ).document,
+  ).toBeUndefined();
   expect(port.signer).not.toHaveBeenCalled();
 });
 it("accepts an issuer-approved package for its holder without signing as the issuer again", async () => {

@@ -104,8 +104,21 @@ export function parseWalletIntent(raw: string): WalletIntent {
       ))
   )
     throw Error("Invalid credential fields.");
+  // Display and sign the same action-specific fields. A draft cannot override its review with an attached document.
+  const drafting = p.action === "issue" || p.action === "issuer-review";
   return {
-    ...p,
+    state: p.state,
+    person: p.person,
+    action: p.action,
+    statement: drafting ? p.statement : "",
+    type: drafting ? p.type : "",
+    validFrom: drafting ? p.validFrom : "",
+    ...(drafting && p.claims && { claims: p.claims }),
+    ...(p.action === "import" && {
+      document: p.document,
+      issuerSignature: p.issuerSignature,
+    }),
+    ...(p.action === "publish" && { hash: p.hash }),
     org: p.action === "browse" ? p.org : WALLET_ISSUER,
     issuer: "organization",
   };
