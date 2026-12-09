@@ -17,6 +17,7 @@ import { workspaceHref, type WorkspaceScope, workspaceAgent } from '../../lib/wo
 import { List, Row, Panel, Stats, Stat, relativeLabel, type PanelState } from '../../ui';
 import { TodayCalendar } from './TodayCalendar';
 import { TodayMemory } from './TodayMemory';
+import { StewardInvitationsCard } from './StewardInvitationsCard';
 import { StatePill } from './StatePill';
 import { AlertIcon, ActivityIcon, FileIcon, RepeatIcon, SparkIcon } from './today-icons';
 
@@ -107,6 +108,8 @@ export function TodayView({ scope, children }: { scope: WorkspaceScope; children
         <Stat label="Routine exceptions" value={exceptions.length} loading={exceptionsState === 'loading'} tone={exceptions.length ? 'danger' : 'ok'} hint={exceptions.length ? 'a routine did not go through' : 'every routine went through'} href={playbookHref} />
       </Stats>
 
+      {/* An invitation to steward an agent is waiting on YOU, so it sits with what needs you. Nothing when there is none. */}
+      {scope.kind === 'person' && <StewardInvitationsCard />}
       <div id="today-decisions" />
       <Panel title="Needs your decision" icon={<AlertIcon />} count={decisions.length} state={decisionsState} rows={2} testId="today-needs-your-decision"
         empty={{ icon: <AlertIcon />, title: 'Nothing is waiting on you', hint: 'When a run needs your signature or an answer, it appears here first.' }}
