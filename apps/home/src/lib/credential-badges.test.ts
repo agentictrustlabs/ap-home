@@ -40,3 +40,29 @@ describe('credential badges', () => {
     expect(w3cBadge({ hash: '0x1', type: 'SocialAccountCredential', platform: 'LinkedIn' }).title).toBe('LinkedIn account');
   });
 });
+
+import { mergeValidations, receivedBadge } from './credential-badges';
+describe('a validated registration', () => {
+  const draft = { type: 'ValidatedRegistrationCredential', statement: 'Salt Exchange validated this registration.', validFrom: '2026-12-09T10:00:00Z',
+    claims: { name: 'First Responders', registrationNumber: '19871088654', validator: MEMBER, validatorName: 'Vera Vetter', validatedBy: 'Salt Exchange' } };
+  const claim = (number: string) => w3cBadge({ hash: '0xc1', type: 'StateRegistrationCredential',
+    document: { issuer: `did:pkh:eip155:34348:${ORG}`, validFrom: '2026-12-01T00:00:00Z', credentialSubject: { statement: 'Registered.', claims: { registrationNumber: number } } } });
+  it('is read as a credential family and names its validator', () => {
+    const t = `credential.received:${D}`;
+    expect(isCredentialRecordType(t)).toBe(true);
+    expect(receivedBadge(t, draft, true)).toMatchObject({ status: 'verified', registrationNumber: '19871088654',
+      validation: { validator: MEMBER, validatorName: 'Vera Vetter', by: 'Salt Exchange', at: '2026-12-09T10:00:00Z' } });
+    expect(receivedBadge(t, null, 'the issuer signature failed')).toMatchObject({ status: 'unverified' });
+  });
+  it('is shown on the registration badge with the same number, and alone otherwise', () => {
+    const validation = receivedBadge(`credential.received:${D}`, draft, true)!;
+    const merged = mergeValidations([claim('19871088654'), validation]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ id: '0xc1', title: 'State registration', validation: { validatorName: 'Vera Vetter', by: 'Salt Exchange' } });
+    const apart = mergeValidations([claim('20001234567'), validation]);
+    expect(apart).toHaveLength(2);
+    expect(apart[0]!.validation).toBeUndefined();
+    const failed = receivedBadge(`credential.received:${D}`, null, 'bad signature')!;
+    expect(mergeValidations([claim('19871088654'), failed])).toHaveLength(2);
+  });
+});

@@ -116,6 +116,9 @@ import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINAT
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 import { vaultServerId } from './vault-server-id.js';
+import { receiveCredential } from './credential-receive.js';
+import { recordedRoleAt } from './myorgwallet-issuance.js';
+import { RECEIVED_CREDENTIAL_PREFIX, saltExchangeGovernor } from '@ap-home/shared/myorgwallet-issuer';
 import { FRIEND_REQUESTS_CAP, asOffer, type FriendRequestNoticeV1 } from './friend-offers.js';
 
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
@@ -5125,6 +5128,29 @@ export class InteractionsDO {
     const audit = buildAuditSink(this.env);
 
     try {
+      if (op === 'credential.receive') {
+        // A CREDENTIAL ABOUT THIS ORGANIZATION, HANDED TO ITS OWN OBJECT (credential-receive.ts). The session says only
+        // that a signed-in person brought it: they need no standing here and gain none. Everything that admits it is
+        // checked in this object: MyOrgWallet's live issuer grant and signature, this organization as the subject, a
+        // validated registration and nothing else, and a validator the Salt Exchange governor records as a vetter. It is
+        // then written under this organization's own grant. Not in RELYING_APP_OPS: no app reaches it with a person's
+        // id_token. `check: true` asks only whether this object's grant can keep such a record, before anything is issued.
+        const receivable = this.grantCoversStrict(grant, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + RECEIVED_CREDENTIAL_PREFIX + '*']));
+        if (!receivable) return json({ ok: false, needsEnable: true, error: 'this organization’s storage grant predates delivered credentials — its steward opens FaithNet Home once to renew it' }, 409);
+        if (body.check === true) return json({ ok: true, receivable: true });
+        return this.serialize(async () => {
+          const out = await receiveCredential({
+            client: createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) }) as never,
+            list: async () => (await this.vaultFor(grant).list('')).map((r) => r.resource),
+            write: (recordType, record) => this.writeDoc(grant, recordType, record),
+            roleOf: (validator) => recordedRoleAt(this.env as never, saltExchangeGovernor, validator),
+          }, principal, body);
+          if (out.body.received === true) {
+            await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.credential.receive', outcome: 'success', actor: { type: 'user', id: sessionSa.toLowerCase() }, subject: { type: 'credential', id: String(out.body.hash) }, context: { principal } } as never).catch(() => undefined);
+          }
+          return json(out.body, out.status);
+        });
+      }
       if (op === 'org.recordMembership') {
         // THE ORGANIZATION RECORDS WHOM IT ADMITTED — spec 325's OrganizationMembership, in its own
         // vault, keyed `org.membership:member:<sa>` (finding ORG-MEM-1).

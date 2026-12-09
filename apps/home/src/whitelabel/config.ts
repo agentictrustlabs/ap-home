@@ -163,7 +163,8 @@ const faithImpact: WhiteLabelConfig = {
       serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
       // The playbook its steward approves for the workspace from Salt Exchange setup (`workspace-playbook`).
       workspacePlaybookConfig: { context: 'saltexchange', archetype: 'saltexchange-agent' },
-      // An organization's steward asks for its badges from the organizations portal; the receipt returns to this page.
+      // An organization's steward asks for its badges from the organizations portal, and a vetter validates an
+      // organization's registration from the vetter portal; either receipt returns to this page.
       walletRecordConfig: { returnPath: '/badge-return', badgesOnly: true },
     }] satisfies WhiteLabelConfig['relyingApps'] : []),
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{

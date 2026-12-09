@@ -10,10 +10,23 @@
 //   • `credential.anonymous:<digest>` — an anonymous, selectively disclosed credential (spec 444), in the holder's vault.
 //     It is proved at a door with a zero-knowledge presentation; the claim VALUES are not shown here.
 //   • W3C credentials in the holder's Library (`MyOrgWallet/Credentials`) — signature-checked by the reader that lists them.
+// And one that is delivered rather than asked for:
+//   • `credential.received:<hash>` — a credential about the holder that its own agent verified and kept
+//     (`credential.receive`): a validator's confirmation of the organization's Secretary of State registration. It is
+//     shown ON the registration badge it confirms (same registration number), or alone when that badge is not held.
 
 export const RELATIONSHIP_CREDENTIAL_PREFIX = 'relationships.credential:' as const;
 export const RELATIONSHIP_REVOCATION_PREFIX = 'relationships.revocation:' as const;
 export const ANONYMOUS_CREDENTIAL_PREFIX = 'credential.anonymous:' as const;
+export const RECEIVED_CREDENTIAL_PREFIX = 'credential.received:' as const;
+
+/** A second party's confirmation of what a badge states. */
+export interface BadgeValidation {
+  validator: string;          // the validator's agent address
+  validatorName: string;
+  by: string;                 // the programme the validator acts for, e.g. "Salt Exchange"
+  at?: string;
+}
 
 export type BadgeKind = 'relationship' | 'anonymous' | 'w3c';
 /** verified: signature checked in this read · held: in the vault, not re-checked here · revoked: a revocation is on record
@@ -31,11 +44,16 @@ export interface Badge {
   status: BadgeStatus;
   /** One sentence: what backs this badge, or why the check failed. */
   basis: string;
+  /** The Secretary of State registration number a registration badge states, or a validation confirms. */
+  registrationNumber?: string;
+  /** Set on a registration badge a validator confirmed, and on a validation shown alone. */
+  validation?: BadgeValidation;
 }
 
 /** Only the record families that can hold a credential — what the page asks the vault to read in full. */
 export function isCredentialRecordType(recordType: string): boolean {
-  return recordType.startsWith(RELATIONSHIP_CREDENTIAL_PREFIX) || recordType.startsWith(ANONYMOUS_CREDENTIAL_PREFIX);
+  return recordType.startsWith(RELATIONSHIP_CREDENTIAL_PREFIX) || recordType.startsWith(ANONYMOUS_CREDENTIAL_PREFIX)
+    || recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX);
 }
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
@@ -132,8 +150,10 @@ export function w3cBadge(input: {
     ? Object.keys(d.credentialSubject.claims as Record<string, unknown>) : [];
   const statement = typeof d?.credentialSubject?.statement === 'string' && d.credentialSubject.statement.trim() ? d.credentialSubject.statement : undefined;
   const issuer = typeof d?.issuer === 'string' ? accountAddress(d.issuer) : undefined;
+  const number = (d?.credentialSubject?.claims as Record<string, unknown> | undefined)?.registrationNumber;
   return {
     id: input.hash, kind: 'w3c',
+    ...(input.type === 'StateRegistrationCredential' && typeof number === 'string' && number ? { registrationNumber: number } : {}),
     title: input.platform ? `${input.platform} account` : humanCredentialType(input.type),
     ...(issuer ? { issuer } : {}),
     ...(typeof d?.validFrom === 'string' ? { issuedAt: d.validFrom } : {}),
@@ -142,4 +162,43 @@ export function w3cBadge(input: {
     status: 'verified',
     basis: 'W3C verifiable credential: the issuer\'s signature was checked against its Smart Agent when this page read it.',
   };
+}
+
+/** What a received validated registration states, once its issuer signature and subject were checked by the caller. */
+export interface ValidatedRegistrationDraft { type: string; statement: string; validFrom: string; claims: Record<string, string> }
+
+/** A validated registration the holder's own agent received, as a badge. `checked` is this read's verification of it:
+ *  true when the issuer signature and subject held, or the reason they did not. */
+export function receivedBadge(recordType: string, draft: ValidatedRegistrationDraft | null, checked: true | string, receivedAt?: string): Badge | null {
+  if (!recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX)) return null;
+  if (checked !== true || !draft) {
+    return { id: recordType, kind: 'w3c', title: 'Validated registration', status: 'unverified',
+      basis: `Held, but the check failed: ${checked === true ? 'it could not be read' : checked}.` };
+  }
+  const c = draft.claims;
+  const at = Number.isFinite(Date.parse(draft.validFrom)) ? draft.validFrom : receivedAt;
+  return {
+    id: recordType, kind: 'w3c', title: 'Validated registration', status: 'verified',
+    ...(at ? { issuedAt: at } : {}),
+    ...(draft.statement?.trim() ? { statement: draft.statement } : {}),
+    ...(c.registrationNumber ? { registrationNumber: c.registrationNumber } : {}),
+    validation: { validator: c.validator ?? '', validatorName: c.validatorName ?? '', by: c.validatedBy ?? '', ...(at ? { at } : {}) },
+    basis: 'Validated registration: MyOrgWallet\'s signature and this organization as its subject were checked when this page read it. The validator checked the public register; the register cannot show who runs the organization.',
+  };
+}
+
+/** Show each validation ON the registration badge it confirms (same registration number, both verified). A validation
+ *  with no such badge stays its own badge; the newest validation wins when several confirm one registration. */
+export function mergeValidations(badges: Badge[]): Badge[] {
+  const isValidation = (b: Badge) => b.id.startsWith(RECEIVED_CREDENTIAL_PREFIX) && !!b.validation && b.status === 'verified';
+  const validations = badges.filter(isValidation).sort((a, b) => (b.validation!.at ?? '').localeCompare(a.validation!.at ?? ''));
+  const used = new Set<string>();
+  const out = badges.map((b) => {
+    if (isValidation(b) || b.status !== 'verified' || !b.registrationNumber) return b;
+    const matches = validations.filter((v) => v.registrationNumber === b.registrationNumber);
+    if (!matches.length) return b;
+    for (const m of matches) used.add(m.id);
+    return { ...b, validation: matches[0]!.validation! };
+  });
+  return out.filter((b) => !used.has(b.id));
 }

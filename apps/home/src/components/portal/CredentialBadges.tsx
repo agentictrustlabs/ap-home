@@ -12,9 +12,10 @@ import { Section, Card, Empty, Unknown, Meta, Chip, SkeletonRows, dayLabel } fro
 import { AgentName } from '../shared/AgentName';
 import { CHAIN, CHAIN_ID } from '../../lib/chain';
 import {
-  badgeFromVaultRecord, isCredentialRecordType, revokedDigests, w3cBadge,
-  RELATIONSHIP_CREDENTIAL_PREFIX, type Badge,
+  badgeFromVaultRecord, isCredentialRecordType, mergeValidations, receivedBadge, revokedDigests, w3cBadge,
+  RECEIVED_CREDENTIAL_PREFIX, RELATIONSHIP_CREDENTIAL_PREFIX, type Badge,
 } from '../../lib/credential-badges';
+import { verifyWorkspaceCredential, type ReceivedCredentialV1 } from '@ap-home/shared/myorgwallet-issuer';
 
 /** Where a holder's badges are read from. The page supplies the reads its standing allows (her session for her own
  *  vault; the stewardship delegation for an organization's). */
@@ -42,12 +43,26 @@ async function checkRelationship(badge: Badge, data: unknown): Promise<Badge> {
     : { ...badge, status: 'unverified', basis: `Held, but the check failed: ${r.reason}.` };
 }
 
+/** A credential the holder's agent received: its issuer signature and its subject are checked again in this read. */
+async function checkReceived(recordType: string, data: unknown, holder: string): Promise<Badge | null> {
+  const r = data as Partial<ReceivedCredentialV1> | null;
+  if (!r || r.type !== 'ap.credential-received.v1' || typeof r.envelope !== 'string' || !r.hash) return null;
+  try {
+    const draft = await verifyWorkspaceCredential(
+      { sdJwt: r.envelope, delivery: r.delivery!, binding: r.binding!, salt: r.salt! }, holder as Hex, r.hash, rpc() as never);
+    return receivedBadge(recordType, draft, true, r.receivedAt);
+  } catch (e) {
+    return receivedBadge(recordType, null, e instanceof Error ? e.message : 'the check could not run');
+  }
+}
+
 async function readVaultBadges(src: BadgeSources): Promise<Badge[]> {
   const refs = await src.listVault();
   const types = refs.map((r) => r.record_type);
   const revoked = revokedDigests(types);
   const out = await Promise.all(types.filter(isCredentialRecordType).map(async (t) => {
     const data = await src.readVault(t).catch(() => null);
+    if (data && t.startsWith(RECEIVED_CREDENTIAL_PREFIX)) return checkReceived(t, data, src.holder);
     const badge = data ? badgeFromVaultRecord(t, data, src.holder, revoked) : null;
     if (!badge) return null;
     return t.startsWith(RELATIONSHIP_CREDENTIAL_PREFIX) ? checkRelationship(badge, data) : badge;
@@ -75,6 +90,14 @@ function BadgeCard({ badge }: { badge: Badge }) {
       {badge.issuer && <div style={{ marginTop: 6 }}><Meta>Issued by </Meta><AgentName address={badge.issuer} /></div>}
       {badge.issuedAt && Number.isFinite(Date.parse(badge.issuedAt)) && <div><Meta>Since {dayLabel(badge.issuedAt)}</Meta></div>}
       {badge.statement && <p style={{ margin: '6px 0 0' }}>{badge.statement}</p>}
+      {badge.validation && (
+        <p data-testid="badge-validation" style={{ margin: '6px 0 0' }}>
+          <Chip tone="ok">Validated</Chip>{' '}
+          Validated by {badge.validation.validatorName || <AgentName address={badge.validation.validator} />}
+          {badge.validation.by ? ` · ${badge.validation.by}` : ''}
+          {badge.validation.at && Number.isFinite(Date.parse(badge.validation.at)) ? ` · ${dayLabel(badge.validation.at)}` : ''}
+        </p>
+      )}
       {badge.claims && badge.claims.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
           {badge.claims.map((c) => <Chip key={c}>{c}</Chip>)}
@@ -107,7 +130,7 @@ export function CredentialBadges({ sources, whose }: { sources: BadgeSources; wh
   }, [sources]);
 
   const loading = vault.state === 'loading' || library?.state === 'loading';
-  const badges = [...(vault.state === 'ok' ? vault.value : []), ...(library?.state === 'ok' ? library.value : [])]
+  const badges = mergeValidations([...(vault.state === 'ok' ? vault.value : []), ...(library?.state === 'ok' ? library.value : [])])
     .sort((a, b) => (b.issuedAt ?? '').localeCompare(a.issuedAt ?? ''));
 
   return (

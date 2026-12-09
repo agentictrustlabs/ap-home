@@ -50,6 +50,7 @@ export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Objec
   'autowork.enable': r('lets the organization\'s agent work endeavors unattended'),
   'autowork.disable': r('stops unattended endeavor work'),
   'org.recordMembership': r('admits a member — a role in the organization'),
+  'credential.receive': r('keeps a credential delivered about this organization — its own object verified it'),
   'org.setMemberRole': r('sets a member\'s role'),
   'org.endMembership': r('ends a membership'),
   'internal.member.setRole': r('the organization\'s agent sets a member\'s role under the steward\'s mandate'),
