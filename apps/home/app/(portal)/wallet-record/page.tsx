@@ -39,11 +39,23 @@ const titles = {
   publish: "Publish a public attestation",
   "issuer-review": "Approve issuance as myorgwallet-app.org",
 };
-const callback = whitelabel.relyingApps.find(
-  (a) => a.client_id === "myorgwallet",
-)?.redirect_uris[0];
+const walletOrigins = (
+  whitelabel.relyingApps.find((a) => a.client_id === "myorgwallet")
+    ?.redirect_uris ?? []
+).map((uri) => new URL(uri).origin);
+const walletKey = "myorgwallet:origin";
+/** The registered MyOrgWallet origin that opened this request (kept across identity-provider redirects in this tab). */
+function walletOrigin(): string | undefined {
+  if (typeof window === "undefined") return walletOrigins[0];
+  const requested = new URLSearchParams(location.hash.slice(1)).get("wallet");
+  if (requested && walletOrigins.includes(requested))
+    sessionStorage.setItem(walletKey, requested);
+  const kept = sessionStorage.getItem(walletKey);
+  return kept && walletOrigins.includes(kept) ? kept : walletOrigins[0];
+}
+const walletPage = () => new URL("/records", walletOrigin());
 function returnToWallet(p: WalletIntent, value: object) {
-  const back = new URL("/records", callback);
+  const back = walletPage();
   back.hash = new URLSearchParams({
     walletResult: JSON.stringify({
       ...value,
@@ -117,7 +129,7 @@ export default function WalletRecord() {
     const read = () => {
       try {
         const raw = new URLSearchParams(location.hash.slice(1)).get("request");
-        if (!callback || !raw || raw.length > 80000)
+        if (!walletOrigin() || !raw || raw.length > 80000)
           throw Error("Open a record from MyOrgWallet.");
         setRequest(parseWalletIntent(raw));
         setError("");
@@ -165,7 +177,7 @@ export default function WalletRecord() {
             onReissue={setRequest}
           />
         ))}
-      {callback &&
+      {walletOrigins.length > 0 &&
         (!request ||
           !session ||
           request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
@@ -173,7 +185,7 @@ export default function WalletRecord() {
             request.action,
           )) && (
           <p>
-            <a href={new URL("/records", callback).href}>
+            <a href={walletPage().href}>
               Return to MyOrgWallet
             </a>
           </p>
@@ -609,7 +621,7 @@ function Review({
           disabled={busy}
           className="btn ghost"
           onClick={() => {
-            const back = new URL("/records", callback);
+            const back = walletPage();
             back.hash = new URLSearchParams({
               walletCancelled: p.state,
             }).toString();
@@ -774,7 +786,7 @@ function Review({
               className="btn ghost"
               disabled={busy}
               onClick={() => {
-                const back = new URL("/records", callback);
+                const back = walletPage();
                 back.hash = new URLSearchParams({
                   walletCancelled: p.state,
                 }).toString();
