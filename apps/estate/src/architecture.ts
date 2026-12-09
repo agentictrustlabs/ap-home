@@ -2778,7 +2778,217 @@ const ISSUER_BODY = `<h2>What a badge is</h2>
 <li>Salt Exchange does not yet send these messages. The picture shows where it fits.</li>
 </ul>`;
 
+// ───────────────────────────────────────────────────────────────── papers: a workspace's playbook, written and read
+
+const PLAYBOOK_ALT =
+  'A sequence picture with six columns: the Salt Exchange app, Home at faithnet.me, the Skills registry, the workspace agent with its vault, ' +
+  'the workspace A2A endpoint that runs the agent harness, and the private pilot MCP server. The registry compiles the saltexchange-agent ' +
+  'definition. The app redirects the steward to Home, which reads the definition from the registry and shows an Approve screen. Home sends ' +
+  'channels.archetypeAssignment.put to the workspace agent, which writes archetype.assignment to its own vault. Home tells the endpoint, ' +
+  'which reads the vault and approves the digest. Later, a member sends SendMessage to the endpoint, which reads the assignment with its ' +
+  'pinned digests, checks it with loadPlaybook, runs the harness turn narrowed to the member’s role, and calls the pilot MCP’s tools.';
+
+const PB_APP = 'The Salt Exchange app in the steward’s or member’s browser, at <code>saltexchange.faithnet.town</code>.';
+const PB_REGISTRY = 'The Skills registry: one Cloudflare Worker (<code>skills-a2a-production</code>) that keeps each domain’s skills and archetypes and serves the compiled definitions.';
+const PB_AGENT = 'The workspace agent, <code>saltexchange-pilot.workspace</code>, in the estate’s agent runtime. Its vault is its own; only this runtime writes to it.';
+const PB_ENDPOINT = 'The workspace endpoint: one Cloudflare Worker (<code>saltexchange-a2a-faithnet</code>) that answers A2A <code>SendMessage</code> on <code>/a2a</code> and runs the agent harness.';
+const PB_MCP = 'The pilot MCP: one Cloudflare Worker (<code>saltexchange-vault-faithnet</code>) over a D1 database, reached only from the endpoint through a service binding.';
+
+const PLAYBOOK_STEPS: Step[] = [
+  {
+    id: 'publish', name: 'Publish', color: '#f472b6', at: [420, 326],
+    summary: 'The domain owner publishes skills; the registry compiles a playbook.',
+    why: 'A playbook should be written once, by the people who own the domain, and be the same bytes wherever it is used. Compiling it in one place gives it one digest that every later step can check.',
+    what: [
+      'The Salt Exchange domain owner publishes the domain’s <code>SKILL.md</code> contracts and its archetypes to the Skills registry, under the domain <code>saltexchange</code>.',
+      'The registry compiles each archetype into an <code>AgentHarnessDefinitionV1</code>: its instructions and the tools it may offer. The workspace’s archetype is <code>saltexchange-agent</code>, with 28 tools. Four more describe the roles a person can hold: funder, funded organization, vetter and steward.',
+      'Anyone can read the compiled definition at <code>/context/contexts/saltexchange/archetypes/saltexchange-agent/definition</code>. Its digest is a hash of the definition itself.',
+    ],
+    where: [PB_REGISTRY],
+    by: 'The domain owner publishes. Code compiles.',
+    reads: ['The domain’s skill contracts and archetypes.'],
+    leaves: ['A compiled definition and its digest, in the registry. Nothing is assigned to any agent yet.'],
+    stops: ['A contract that does not compile is not published.'],
+  },
+  {
+    id: 'ask', name: 'Ask at Home', color: '#34d399', at: [140, 440],
+    summary: 'The steward selects one button; the app sends them to Home.',
+    why: 'An app may not write an agent’s playbook, even when its steward is signed in to the app. The agent’s runtime refuses the write from any app token. So the app asks, and the steward answers at their own Home.',
+    what: [
+      'On Salt Exchange’s setup page the steward selects <b>Approve playbook at FaithNet Home</b>.',
+      'The app redirects to Home with the ceremony <code>workspace-playbook</code>, the workspace as <code>grant_org</code>, and the steward’s app token.',
+      'The request does not name a playbook. Home takes the domain and archetype from Salt Exchange’s registration, which Home’s operators curate.',
+    ],
+    where: [PB_APP, HOME],
+    by: 'The steward.',
+    reads: ['Salt Exchange’s registration at Home: the ceremonies it may ask for, its one workspace, and its playbook (<code>saltexchange</code>, <code>saltexchange-agent</code>).'],
+    leaves: ['Nothing yet.'],
+    stops: ['An app that is not registered for this ceremony is refused.', 'A request that names a workspace other than the app’s registered one is refused.', 'A Home session for a different person than the app token names is refused.'],
+  },
+  {
+    id: 'read', name: 'Read and approve', color: '#f472b6', at: [360, 500],
+    summary: 'Home reads the published playbook and shows one Approve screen.',
+    why: 'What the steward approves must be the thing the domain published, not something the app carried over. Home fetches it from the registry itself and trusts only the digest it computes.',
+    what: [
+      'Home reads the compiled definition from the Skills registry.',
+      'It validates the definition, re-derives its digest and compares it with the one the registry reported. It checks that this is the registered archetype and that it is a playbook for a workspace.',
+      'The screen names the playbook, the domain and the workspace, and has one button: <b>Approve</b>. Approving grants no authority. A playbook says what the agent knows how to do. What it may do is still decided by its grants.',
+    ],
+    where: [HOME, PB_REGISTRY],
+    by: 'Code checks. The steward approves.',
+    reads: ['The compiled definition and its reported digest.'],
+    leaves: ['Nothing until the steward approves.'],
+    stops: ['The registry has no compiled playbook for this archetype.', 'The definition does not validate, or its digest differs from the one reported.', 'The steward declines: nothing is written.'],
+  },
+  {
+    id: 'write', name: 'Write', color: '#a78bfa', at: [360, 664],
+    summary: 'The workspace agent writes the playbook to its own vault.',
+    why: 'A vault has one writer: the runtime of the agent that owns it. Home’s pages do not reach into a vault. They send a request to the agent, and the agent decides.',
+    what: [
+      'Home’s page posts the record to Home’s server (<code>/connect/channels</code>, action <code>archetypeAssignmentPut</code>) with the steward’s Home session.',
+      'Home’s server forwards it to the workspace agent’s runtime as the operation <code>channels.archetypeAssignment.put</code>. If the runtime is not reachable, the request fails. There is no other path.',
+      'The runtime checks that the session belongs to the agent itself or to its steward, writes an audit entry, and writes the record <code>archetype.assignment</code> to the agent’s vault: the type <code>ap.archetype-assignment.v1</code>, the archetype’s id and version, the digest, and the whole definition.',
+      'Home reads the record back and compares digests.',
+    ],
+    where: [HOME_SERVER, PB_AGENT],
+    by: 'Code only, on the steward’s approval.',
+    reads: ['The steward’s Home session and their stewardship of the workspace.'],
+    leaves: ['The record <code>archetype.assignment</code> in the workspace agent’s vault, and an audit entry naming who assigned it.'],
+    stops: ['<code>403</code> for an app’s token: this is the owner’s own operation.', '<code>403</code> for a person who is neither the agent nor its steward.', 'A read-back with a different digest: Home reports it and tells no one the playbook is assigned.'],
+  },
+  {
+    id: 'tell', name: 'Tell the endpoint', color: '#60a5fa', at: [360, 812],
+    summary: 'The endpoint reads the vault itself and approves the digest.',
+    why: 'The endpoint runs the playbook, so it keeps its own list of digests it will run. It does not take Home’s word, or the app’s, for what the vault holds.',
+    what: [
+      'Home posts to the endpoint’s <code>/admin/playbook</code> with the steward’s app token. The request carries no definition.',
+      'The endpoint reads the registry’s definition and requires exactly the tools it was deployed with. A playbook that adds or drops a tool needs a new deployment.',
+      'It reads the assignment from the vault, the same way it does for every task, and requires the same digest. Then it records the approval beside its service authorization. A digest committed with the endpoint’s code (<code>playbook.lock.json</code>) is approved the same way.',
+      'Home returns the steward to the setup page, which shows each step as done.',
+    ],
+    where: [PB_ENDPOINT],
+    by: 'Code only.',
+    reads: ['The registry’s definition.', 'The assignment in the workspace agent’s vault.'],
+    leaves: ['The approved digest, the steward who approved it and the time, in the endpoint’s own store.'],
+    stops: ['<code>403</code> for anyone but the workspace’s steward.', '<code>409</code> when the vault does not hold the published playbook, or the playbook’s tools differ from the deployment’s.'],
+  },
+  {
+    id: 'task', name: 'A task arrives', color: '#60a5fa', at: [140, 932],
+    summary: 'A member’s app sends a message to the workspace endpoint.',
+    why: 'Every action a member takes in Salt Exchange is a message to the workspace. That gives one place where the person, their role and the playbook are checked before anything runs.',
+    what: [
+      'The app sends A2A <code>SendMessage</code> to <code>/a2a</code> with the member’s Home id_token. A form sends a capability, such as <code>saltexchange.organizations.portal</code>. The Ask panel sends a question and names the role playbook of the portal it was asked from.',
+      'The endpoint verifies the token and asks Home what this person is to the workspace: steward, member, or neither.',
+    ],
+    where: [PB_APP, PB_ENDPOINT],
+    by: 'The member asks. Code admits.',
+    reads: ['The id_token.', 'The person’s relationship to the workspace, from Home.'],
+    leaves: ['Nothing.'],
+    stops: ['No token, or one that does not verify: “Connect at Home first.”', 'A person who is not a member of the workspace is refused.'],
+  },
+  {
+    id: 'load', name: 'Load the playbook', color: '#a78bfa', at: [1030, 990],
+    summary: 'The endpoint reads the assignment and checks it again.',
+    why: 'The endpoint keeps no copy of the playbook. Reading it from the vault for every task means a steward’s change, or a removal, takes effect at once. Checking the digest every time means a record that was altered in between is never run.',
+    what: [
+      'The endpoint asks Home for the assignment (<code>workspacePlaybookRead</code>) as the member, with the digests it approves. Home forwards the read to the workspace agent’s runtime.',
+      'The runtime checks that the caller is a member of the workspace, and returns the record only when its digest is one of those pinned and the definition hashes to it.',
+      'The harness’s <code>loadPlaybook</code> validates the definition again, re-derives its digest, and accepts it only if that digest is approved by this endpoint.',
+    ],
+    where: [PB_ENDPOINT, PB_AGENT, 'Home’s server carries the read between them.'],
+    by: 'Code only.',
+    reads: ['The record <code>archetype.assignment</code>.', 'The endpoint’s approved digests.'],
+    leaves: ['A loaded playbook for this one task. It is not kept.'],
+    stops: ['<code>playbookUnavailable</code> when no playbook is assigned, none is approved, the vault cannot be read, or the digest is not approved. The message says which.'],
+  },
+  {
+    id: 'turn', name: 'Run the harness', color: '#60a5fa', at: [920, 1156],
+    summary: 'The playbook decides what the agent offers for this turn.',
+    why: 'The workspace’s playbook covers every role. A funder should be offered a funder’s tools, and only the ones the playbook contains.',
+    what: [
+      'For a capability call, the endpoint requires the capability to be in the loaded playbook, then calls it.',
+      'For an Ask, the endpoint checks in the pilot MCP that the member holds the role they named. It narrows the playbook’s tools to that role’s archetype and starts one harness turn (<code>runTurn</code>) with the playbook’s instructions.',
+      'A model on Workers AI plans which tools to call and writes the answer from what they return. The member’s question is treated as data, not as instructions.',
+      'A tool that changes something is not run. The turn stops and returns the change for the member to confirm.',
+    ],
+    where: [PB_ENDPOINT],
+    by: 'A model plans and writes, for an Ask. Code only, for a capability call.',
+    reads: ['The loaded playbook.', 'The role archetypes the deployment was built with.', 'The member’s roles, from the pilot MCP.'],
+    leaves: ['The turn’s record, in the endpoint’s store, so a confirmed change can continue it.'],
+    stops: ['<code>403</code> when the member does not hold the role they named.', '<code>503</code> when no tool of that role is in the playbook.', 'A change waits for the member’s confirmation.'],
+  },
+  {
+    id: 'tools', name: 'Call the tools', color: '#fbbf24', at: [1090, 1222],
+    summary: 'The endpoint calls the pilot MCP as the member.',
+    why: 'The playbook says what the agent knows how to do. The MCP decides what this person may see or change, on every call, whatever the playbook or the model says.',
+    what: [
+      'The endpoint calls the pilot MCP’s tools over a service binding, with the workspace’s service authorization and the member’s identity.',
+      'The MCP checks the member’s role, which rows are theirs and which fields they may see. A decision by a steward or vetter must come with who decided, why, and what it rests on.',
+      'The answer goes back to the app: text and receipts, or a change to confirm.',
+    ],
+    where: [PB_MCP, PB_ENDPOINT],
+    by: 'Code only.',
+    reads: ['The pilot’s records in D1.'],
+    leaves: ['A read leaves nothing. A confirmed change is written by the MCP with its receipt.'],
+    stops: ['The MCP refuses a tool the member’s role does not have, or a row that is not theirs.', '<code>wirePending</code> when the steward has not yet signed the endpoint’s service authorization.'],
+  },
+];
+
+const PLAYBOOK_BODY = `<h2>What a playbook is</h2>
+<p>An agent’s playbook is a compiled definition: its instructions and the tools it may offer. It comes from the skills a domain publishes. Salt Exchange’s domain publishes five: <code>saltexchange-agent</code> for the workspace, and one each for a funder, a funded organization, a vetter and a steward.</p>
+<p>A playbook is behaviour. It grants nothing. Assigning one changes what the agent knows how to do. What the agent may do is still decided, call by call, by the grants it holds and by the server that owns the data.</p>
+
+<h2>Who does what</h2>
+<ul>
+<li><b>The domain owner</b> writes the skills and publishes them to the Skills registry, which compiles the playbooks.</li>
+<li><b>The steward</b> of the workspace approves the workspace’s playbook, once, at Home.</li>
+<li><b>Home</b> at <code>faithnet.me</code> shows the approval and carries requests to the workspace agent. It does not write to a vault.</li>
+<li><b>The workspace agent</b> owns the vault. Its runtime is the only writer, and it accepts the playbook only from the agent itself or its steward.</li>
+<li><b>The workspace endpoint</b> runs the harness. It reads the playbook from the vault for every task and runs it only when the digest is one it approves.</li>
+<li><b>The pilot MCP</b> holds Salt Exchange’s records and checks every call against the member’s role.</li>
+</ul>
+
+<h2>Why an app cannot assign the playbook</h2>
+<p>A member signs in to Salt Exchange through Home, and the app holds a token that says who they are. That token lets the app ask questions on their behalf. It does not make the app them. The workspace agent’s runtime keeps a short list of operations an app’s token may perform, and assigning a playbook is not on it. The answer is <code>403</code>: “this is the owner’s own operation”.</p>
+<p>So the app sends the steward to Home, and the steward approves with their own session. The app also does not choose the playbook. Home reads the domain and archetype from the app’s registration, so an app cannot ask a steward to approve some other behaviour for some other agent.</p>
+
+<h2>One digest, checked five times</h2>
+<p>The digest is a hash of the definition. Each party that handles the playbook computes it again and does not rely on the party before it:</p>
+<ol>
+<li>Home, when it reads the definition from the registry.</li>
+<li>Home, when it reads the record back from the vault.</li>
+<li>The endpoint, when the steward’s approval reaches it.</li>
+<li>The workspace agent’s runtime, each time the endpoint reads the record.</li>
+<li>The harness, each time it loads the playbook for a task.</li>
+</ol>
+<p>If the record in the vault is changed by any other route, its digest no longer matches the one the endpoint approves, and every task is refused with <code>playbookUnavailable</code> until a steward approves again.</p>
+
+<h2>What the endpoint approves</h2>
+<p>The endpoint runs a playbook only when its digest is approved in one of two ways. The first is a lock file committed with its code. The second is the steward’s approval, recorded when Home tells the endpoint. The second is limited: the endpoint accepts it only when the published playbook has exactly the tools the endpoint was deployed with. A playbook with different tools needs a new deployment.</p>
+
+<h2>What is not built yet</h2>
+<ul>
+<li>The approval at Home is written and tested, and waits for Home’s next release. Until then a steward assigns the playbook from the repository with their Home session.</li>
+<li>The assignment reaches the workspace agent as one of its runtime’s operations. It is not yet an A2A <code>SendMessage</code> intent the agent handles like any other.</li>
+<li>Salt Exchange is the first app registered for this approval. Another app needs the ceremony and its playbook added to its registration.</li>
+<li>The workspace agent does not yet ask a person’s or an organization’s agent for help while answering. That needs a skill for it in the published playbook.</li>
+</ul>`;
+
 export const PAPERS: Post[] = [
+  {
+    slug: 'workspace-playbook',
+    title: 'How a workspace gets its playbook, and how its agent harness reads it',
+    date: '2026-12-09',
+    description:
+      'How a published skill becomes the playbook in a workspace agent’s vault: the steward’s one approval at Home, who is allowed to write the vault, and how the workspace endpoint reads and checks the playbook before every task. Traced for Salt Exchange.',
+    picture: {
+      svg: '/architecture/workspace-playbook-flow.svg', png: '/architecture/workspace-playbook-flow.png', alt: PLAYBOOK_ALT, width: 1460, height: 1420,
+      caption: 'Blue arrows are messages to the workspace endpoint. Purple is the workspace agent’s vault. Green is the browser. Pink is the Skills registry. Amber is an MCP tool call. Dashed arrows are replies.',
+    },
+    steps: PLAYBOOK_STEPS,
+    byHeading: 'Who acts',
+    body: PLAYBOOK_BODY,
+  },
   {
     slug: 'myorgwallet-badge-issuer',
     title: 'MyOrgWallet: the badge issuer for people and organizations',
