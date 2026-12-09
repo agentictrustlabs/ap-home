@@ -2125,6 +2125,18 @@ export function invalidateRelatedOrgs(): void {
   relatedOrgsForCache.clear();
 }
 
+/** The last payload read under this token, whatever its age — for a first paint while the read behind it is out.
+ *  Null after any invalidating write, so a changed tree is never painted from here. */
+export function peekRelatedOrgs(token: string | null | undefined): RelatedOrgsBody | null {
+  return token && relatedOrgsCache?.token === token ? relatedOrgsCache.body : null;
+}
+
+/** The managed agents in that last payload, or null when there is none. Synchronous. */
+export function peekManagedAgents(token: string | null | undefined, surface: OrgSurface = 'working'): ManagedAgent[] | null {
+  const b = peekRelatedOrgs(token);
+  return b ? managedAgentsFrom(b as RelatedOrgsRows, surface) : null;
+}
+
 /** The links of a PERSONA of this custodian (the server checks the 'self' link; refused by name otherwise). */
 async function readRelatedOrgsFor(token: string, forAgent: string): Promise<RelatedOrgsBody> {
   const key = `${token}|${forAgent.toLowerCase()}`;

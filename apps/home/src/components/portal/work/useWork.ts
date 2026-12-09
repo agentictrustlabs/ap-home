@@ -2,7 +2,9 @@
 // Shared data hooks for the coordination Work surfaces (spec 334 §6/§7).
 // Same fetch/gating conventions as OrgDiscussionsView: bearer session to the
 // /connect proxy, 403 ⇒ non-member, slow poll to keep RPC headroom.
-import { useCallback, useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
+import { readRelatedOrgs, peekRelatedOrgs } from '../../../connect-client';
+import { peekSnapshot, keepSnapshot } from '../../../lib/snapshot';
 import type { Address } from '@agenticprimitives/types';
 import { useSession, type Session } from '../../../context/session';
 import { activateInteractionsIfNeeded, resolveVia } from '../../../home/onboarding';
@@ -43,27 +45,32 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (t: T) => 
 /** Orgs this person belongs to (steward or member) + whether the lookup has settled — the Home
  *  Request target options + the My Work aggregation set. `loaded` lets callers hold a spinner until
  *  the org set is known (so an empty result isn't flashed before the fetch returns). */
+type RelatedOrgRow = { orgAgent?: string; orgName?: string; relationship?: string; kind?: string; status?: string };
+function relatedOrgsOf(b: { orgs?: unknown[] } | null): RelatedOrg[] | null {
+  if (!b) return null;
+  return ((b.orgs ?? []) as RelatedOrgRow[])
+    // spec 342 — a working surface: no deactivated or deleted org in a request-target picker.
+    .filter((o) => o.orgAgent && (o.kind ?? 'org') === 'org' && !isHiddenOrg(o))
+    .map((o) => ({
+      orgAgent: (o.orgAgent ?? '').toLowerCase(),
+      ...(o.orgName ? { orgName: o.orgName } : {}),
+      relationship: o.relationship === 'member' ? 'member' as const : 'steward' as const,
+    }));
+}
+
 export function useRelatedOrgsState(session: Session | null): { orgs: RelatedOrg[]; loaded: boolean } {
-  const [orgs, setOrgs] = useState<RelatedOrg[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  // The SHARED read (`readRelatedOrgs`): one request for the tree however many surfaces ask, and the answer this tab
+  // already holds is the first paint. This hook used to fetch /connect/related-orgs on its own, beside the switcher's.
+  const [orgs, setOrgs] = useState<RelatedOrg[]>(() => relatedOrgsOf(peekRelatedOrgs(session?.token)) ?? []);
+  const [loaded, setLoaded] = useState(() => peekRelatedOrgs(session?.token) !== null);
   useEffect(() => {
     if (!session) { setLoaded(false); return; }
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch('/connect/related-orgs', { headers: { authorization: `Bearer ${session.token}` } });
-        const b = (await res.json().catch(() => ({}))) as { orgs?: Array<{ orgAgent?: string; orgName?: string; relationship?: string; kind?: string; status?: string }> };
+        const b = await readRelatedOrgs(session.token);
         if (cancelled) return;
-        setOrgs(
-          (b.orgs ?? [])
-            // spec 342 — a working surface: no deactivated or deleted org in a request-target picker.
-            .filter((o) => o.orgAgent && (o.kind ?? 'org') === 'org' && !isHiddenOrg(o))
-            .map((o) => ({
-              orgAgent: (o.orgAgent ?? '').toLowerCase(),
-              ...(o.orgName ? { orgName: o.orgName } : {}),
-              relationship: o.relationship === 'member' ? 'member' as const : 'steward' as const,
-            })),
-        );
+        setOrgs(relatedOrgsOf(b) ?? []);
       } catch { /* picker stays empty */ }
       finally { if (!cancelled) setLoaded(true); }
     })();
@@ -217,22 +224,37 @@ export interface StaleOrg {
 /** Every organization's work as it concerns THIS person: their allocations and active commitments, the decisions
  *  waiting on them (393), the requests they submitted, the org's endeavors. `bundles === null` until the first read;
  *  a stale org (grant predates the coordination scopes) is reported, never silently dropped. */
-export function useMyWork(session: Session | null, agentAddress: string | null | undefined): {
+export function useMyWork(session: Session | null, agentAddress: string | null | undefined, opts?: {
+  /** ONE organization's work only. A workspace page is about one organization: it must not wait on the tree read and
+   *  then on a work read for every OTHER organization the person belongs to before it can show its own. */
+  only?: string;
+}): {
   bundles: OrgWorkBundle[] | null; staleOrgs: StaleOrg[]; error: string | null; load: () => Promise<void>; orgsLoaded: boolean;
 } {
-  const { orgs, loaded: orgsLoaded } = useRelatedOrgsState(session);
-  const [bundles, setBundles] = useState<OrgWorkBundle[] | null>(null);
+  const only = opts?.only ? opts.only.toLowerCase() : '';
+  const related = useRelatedOrgsState(only ? null : session);
+  const onlyOrgs = useMemo<RelatedOrg[]>(() => (only ? [{ orgAgent: only, relationship: 'steward' }] : []), [only]);
+  const orgs = only ? onlyOrgs : related.orgs;
+  const orgsLoaded = only ? true : related.loaded;
+  // The last answer for this person and this org set paints first; the read below replaces it.
+  const snapKey = agentAddress && orgsLoaded ? `work|${agentAddress.toLowerCase()}|${orgs.map((o) => o.orgAgent).join(',')}` : null;
+  const snapKeyRef = useRef(snapKey); snapKeyRef.current = snapKey;
+  const [bundles, setBundles] = useState<OrgWorkBundle[] | null>(() => peekSnapshot<OrgWorkBundle[]>(snapKey) ?? null);
   const [staleOrgs, setStaleOrgs] = useState<StaleOrg[]>([]);
   const [error, setError] = useState<string | null>(null);
   // GUARD (perf, 2026-10-03): an unstable `load` identity made the `[load]` effect re-fire every render, and
   // each firing fanned out ONE /connect/work read PER ORG — a storm that saturated the vault budget and
   // surfaced as repeated 409s on almost every page. Never run two loads at once; never re-enter.
-  const inFlight = useRef(false);
+  // Keyed by the org set: a load for ANOTHER set may start while one is out (the page moved to the next workspace);
+  // two loads of the same set never run at once.
+  const inFlight = useRef<string | null>(null);
   const load = useCallback(async () => {
     if (!session || !agentAddress || !orgsLoaded) return;
-    if (inFlight.current) return;
-    inFlight.current = true;
+    const key = snapKeyRef.current ?? '';
+    if (inFlight.current === key) return;
+    inFlight.current = key;
     const stale: StaleOrg[] = [];
+    let failedReads = 0;
     try {
       // Bounded concurrency: at most 3 org reads in flight, so a person in many orgs does not spike the
       // per-minute vault budget in one burst.
@@ -259,14 +281,17 @@ export function useMyWork(session: Session | null, agentAddress: string | null |
             .filter((c) => validateHomeDecisionCard(c).length === 0);
           const myRequests = (r.requests ?? []).filter((q) => q.requester.toLowerCase() === agentAddress.toLowerCase());
           return { org: o.orgAgent, ...(o.orgName ? { orgName: o.orgName } : {}), allocations, entries, decisions, myRequests, endeavors: r.endeavors ?? [] };
-        } catch { return null; }
+        } catch { failedReads++; return null; }
       });
-      setBundles(results.filter((b): b is OrgWorkBundle => b !== null));
+      const next = results.filter((b): b is OrgWorkBundle => b !== null);
+      if ((snapKeyRef.current ?? '') !== key) return; // the page moved to another org set while this was out
+      setBundles(next);
+      if (!failedReads) keepSnapshot(key, next); // a read that failed is never kept as the answer
       setStaleOrgs(stale);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    } finally { inFlight.current = false; }
+    } finally { if (inFlight.current === key) inFlight.current = null; }
   }, [session, agentAddress, orgs, orgsLoaded]);
   // Re-run ONLY when the ORG SET or its loaded-flag changes — the two things that decide what to fetch. Keying on
   // `session?.token` or `agentAddress` was the loop: in the live app those identities churn between renders (a token
@@ -276,6 +301,10 @@ export function useMyWork(session: Session | null, agentAddress: string | null |
   // set, so `orgsKey` already captures it.
   const loadRef = useRef(load); loadRef.current = load;
   const orgsKey = orgs.map((o) => o.orgAgent).join(',');
-  useEffect(() => { void loadRef.current(); }, [orgsKey, orgsLoaded]);
+  useEffect(() => {
+    // Another org set (the same page, the next workspace): show ITS last answer, or nothing — never the previous one's.
+    setBundles(peekSnapshot<OrgWorkBundle[]>(snapKeyRef.current) ?? null);
+    void loadRef.current();
+  }, [orgsKey, orgsLoaded]);
   return { bundles, staleOrgs, error, load, orgsLoaded };
 }
