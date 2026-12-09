@@ -12,13 +12,13 @@ const A2A = '#60a5fa', MCP = '#fbbf24', BROWSER = '#34d399', STORE = '#a78bfa', 
 // ── frame and titles
 out.push(`<rect width="${W}" height="${H}" rx="22" fill="${C.bg}"/>`);
 out.push(`<text x="40" y="52" class="h">How MyOrgWallet issues a Secretary of State badge</text>`);
-out.push(`<text x="40" y="78" class="s" text-anchor="start">An app asks. The registry answers. The steward approves at Home. The MyOrgWallet workspace checks again, signs, and the badge lands in the organization's vault.</text>`);
+out.push(`<text x="40" y="78" class="s" text-anchor="start">An app asks. The registry answers. The steward approves at Home. The MyOrgWallet workspace checks again, signs, and the badge lands with the Organization Agent.</text>`);
 
 // ── the participants: one column each
 const P = {
   app: { x: 110, color: '#64748b', icon: 'app', name: 'Salt Exchange', host: 'or the MyOrgWallet app', kind: 'APP' },
   home: { x: 330, color: '#22c55e', icon: 'home', name: 'Home', host: 'faithnet.me', kind: 'BROWSER + API' },
-  vault: { x: 545, color: STORE, icon: 'vault', name: 'Agent vaults', host: "the org's or person's", kind: 'VAULT' },
+  vault: { x: 545, color: STORE, icon: 'agent', name: 'Organization Agent', host: 'richcanvasllc.org · its vault', kind: 'ORG AGENT · HOLDER' },
   agent: { x: 790, color: A2A, icon: 'agent', name: 'MyOrgWallet workspace', host: 'myorgwallet-a2a.faithnet.ai', kind: 'A2A AGENT · ISSUER' },
   sos: { x: 1060, color: MCP, icon: 'plug', name: 'SOS MCP', host: 'sos-mcp.faithnet.ai', kind: 'MCP SERVER' },
   src: { x: 1320, color: '#f472b6', icon: 'books', name: 'Registries', host: 'Colorado · IRS · GLEIF', kind: 'PUBLIC DATA' },
@@ -41,7 +41,7 @@ const band = (y0, y1, label) => {
 band(272, 590, 'FIND AND DRAFT · ANY TIME, NOTHING SIGNED');
 band(602, 742, 'APPROVE · THE STEWARD, AT HOME');
 band(754, 1002, 'ISSUE · THE WORKSPACE CHECKS AGAIN, THEN SIGNS');
-band(1014, 1182, 'STORE · THE VAULT HOLDS THE BADGE');
+band(1014, 1182, 'STORE · THE ORGANIZATION AGENT HOLDS THE BADGE');
 
 // ── a message: an arrow between two columns with its words above it; a numbered circle starts a step
 const steps = [];
@@ -88,7 +88,7 @@ out.push(`<circle cx="${P.agent.x - 132}" cy="934" r="13" fill="${C.bg}" stroke=
 msg('agent', 'home', 980, '{ sdJwt, issuer binding }', { color: BACK, dash: true });
 
 // 7 · store, 8 · receipt
-msg('home', 'vault', 1062, 'content.put', { color: STORE, n: 7, sub: 'credential + delivery receipt' });
+msg('home', 'vault', 1062, 'content.put', { color: STORE, n: 7, sub: 'credential → org agent vault' });
 msg('vault', 'home', 1118, 'landed', { color: BACK, dash: true });
 msg('home', 'app', 1160, 'receipt { hash }', { color: BROWSER, n: 8 });
 
@@ -101,11 +101,11 @@ const key = (i, color, dash, text) => {
 key(0, A2A, false, 'A2A message (JSON-RPC SendMessage)');
 key(1, MCP, false, 'MCP tool call, or the registry read behind it');
 key(2, BROWSER, false, 'the browser: a popup, and its answer');
-key(3, STORE, false, 'a write to a vault');
+key(3, STORE, false, "a write to the Organization Agent's vault");
 key(4, BACK, true, 'a reply');
 note(W - 40, H - 26, ['faithnet.estate/architecture/papers'], { anchor: 'end' });
 
 finish(process.argv[2],
-  'How MyOrgWallet issues a Secretary of State badge: an app, Home, the MyOrgWallet workspace, the SOS MCP, the registries and the agent vaults',
-  'A sequence picture with six columns: the app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the agent vaults, the MyOrgWallet workspace agent, the SOS MCP server, and the public registries. 1: the app sends the A2A message myorgwallet.org.search to the workspace, which calls the SOS MCP tool organization.search; the MCP reads its copy of Colorado open data or the live data, the IRS exempt-organization list and GLEIF, and the candidates return. 2: the app asks for a registration draft; the workspace calls organization.resolve. 3: the app opens Home in a popup with the issue intent; the steward reads the claims and signs the approval. 4: Home sends the A2A message myorgwallet.credential.issue with the approval and signature. 5: the workspace calls organization.resolve again and refuses with 409 if the record changed. 6: the workspace signs an SD-JWT credential with its issuing key and returns it with its issuer binding. 7: Home writes the credential and its delivery receipt to the organization\'s vault (or the person\'s, for a personal badge). 8: Home returns a receipt with the credential\'s hash to the app.');
+  'How MyOrgWallet issues a Secretary of State badge: an app, Home, the MyOrgWallet workspace, the SOS MCP, the registries and the Organization Agent',
+  'A sequence picture with six columns: the app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the Organization Agent that holds the badge, the MyOrgWallet workspace agent, the SOS MCP server, and the public registries. 1: the app sends the A2A message myorgwallet.org.search to the workspace, which calls the SOS MCP tool organization.search; the MCP reads its copy of Colorado open data or the live data, the IRS exempt-organization list and GLEIF, and the candidates return. 2: the app asks for a registration draft; the workspace calls organization.resolve. 3: the app opens Home in a popup with the issue intent; the steward reads the claims and signs the approval. 4: Home sends the A2A message myorgwallet.credential.issue with the approval and signature. 5: the workspace calls organization.resolve again and refuses with 409 if the record changed. 6: the workspace signs an SD-JWT credential with its issuing key and returns it with its issuer binding. 7: Home writes the credential and its delivery receipt to the Organization Agent\'s vault (a personal badge goes to the person\'s agent). 8: Home returns a receipt with the credential\'s hash to the app.');
 console.log(JSON.stringify(steps));

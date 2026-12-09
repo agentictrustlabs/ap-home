@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1460 1340" width="1460" height="1340" role="img" aria-labelledby="t d">
-<title id="t">How MyOrgWallet issues a Secretary of State badge: an app, Home, the MyOrgWallet workspace, the SOS MCP, the registries and the agent vaults</title>
-<desc id="d">A sequence picture with six columns: the app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the agent vaults, the MyOrgWallet workspace agent, the SOS MCP server, and the public registries. 1: the app sends the A2A message myorgwallet.org.search to the workspace, which calls the SOS MCP tool organization.search; the MCP reads its copy of Colorado open data or the live data, the IRS exempt-organization list and GLEIF, and the candidates return. 2: the app asks for a registration draft; the workspace calls organization.resolve. 3: the app opens Home in a popup with the issue intent; the steward reads the claims and signs the approval. 4: Home sends the A2A message myorgwallet.credential.issue with the approval and signature. 5: the workspace calls organization.resolve again and refuses with 409 if the record changed. 6: the workspace signs an SD-JWT credential with its issuing key and returns it with its issuer binding. 7: Home writes the credential and its delivery receipt to the organization's vault (or the person's, for a personal badge). 8: Home returns a receipt with the credential's hash to the app.</desc>
+<title id="t">How MyOrgWallet issues a Secretary of State badge: an app, Home, the MyOrgWallet workspace, the SOS MCP, the registries and the Organization Agent</title>
+<desc id="d">A sequence picture with six columns: the app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the Organization Agent that holds the badge, the MyOrgWallet workspace agent, the SOS MCP server, and the public registries. 1: the app sends the A2A message myorgwallet.org.search to the workspace, which calls the SOS MCP tool organization.search; the MCP reads its copy of Colorado open data or the live data, the IRS exempt-organization list and GLEIF, and the candidates return. 2: the app asks for a registration draft; the workspace calls organization.resolve. 3: the app opens Home in a popup with the issue intent; the steward reads the claims and signs the approval. 4: Home sends the A2A message myorgwallet.credential.issue with the approval and signature. 5: the workspace calls organization.resolve again and refuses with 409 if the record changed. 6: the workspace signs an SD-JWT credential with its issuing key and returns it with its issuer binding. 7: Home writes the credential and its delivery receipt to the Organization Agent's vault (a personal badge goes to the person's agent). 8: Home returns a receipt with the credential's hash to the app.</desc>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#8b95b5"/></marker><marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#8b95b5"/></marker><marker id="as" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#f472b6"/></marker><marker id="bs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#f472b6"/></marker><marker id="m0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#60a5fa"/></marker><marker id="m0s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#60a5fa"/></marker><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#fbbf24"/></marker><marker id="m1s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#fbbf24"/></marker><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#34d399"/></marker><marker id="m2s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#34d399"/></marker><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#a78bfa"/></marker><marker id="m3s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#a78bfa"/></marker>
 <style>text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#eef1fb}.h{font-size:30px;font-weight:700}.n{font-size:16px;font-weight:650}.t{font-size:13px;font-weight:600}.k{font-size:12px;font-weight:700}.s{font-size:13px;fill:#9aa5c7}.b{font-size:12px;font-weight:700;letter-spacing:.09em;fill:#9aa5c7}</style></defs>
 <rect width="1460" height="1340" rx="22" fill="#0b1020"/>
 <text x="40" y="52" class="h">How MyOrgWallet issues a Secretary of State badge</text>
-<text x="40" y="78" class="s" text-anchor="start">An app asks. The registry answers. The steward approves at Home. The MyOrgWallet workspace checks again, signs, and the badge lands in the organization's vault.</text>
+<text x="40" y="78" class="s" text-anchor="start">An app asks. The registry answers. The steward approves at Home. The MyOrgWallet workspace checks again, signs, and the badge lands with the Organization Agent.</text>
 <text x="110" y="126" text-anchor="middle" class="b" style="fill:#64748b">APP</text>
 <rect x="76" y="140" width="68" height="68" rx="17" fill="#64748b"/>
 <g transform="translate(92,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17"/><path d="M6.5 7.3h.010M9 7.3h.010"/></g>
@@ -18,11 +18,11 @@
 <text x="330" y="234" text-anchor="middle" class="n">Home</text>
 <text x="330" y="252" text-anchor="middle" class="s">faithnet.me</text>
 <path d="M330 262V1190" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
-<text x="545" y="126" text-anchor="middle" class="b" style="fill:#a78bfa">VAULT</text>
+<text x="545" y="126" text-anchor="middle" class="b" style="fill:#a78bfa">ORG AGENT · HOLDER</text>
 <rect x="511" y="140" width="68" height="68" rx="17" fill="#a78bfa"/>
-<g transform="translate(527,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="14" rx="2"/><circle cx="12" cy="11.5" r="3"/><path d="M12 8.5v-1M7 18.5v2M17 18.5v2"/></g>
-<text x="545" y="234" text-anchor="middle" class="n">Agent vaults</text>
-<text x="545" y="252" text-anchor="middle" class="s">the org's or person's</text>
+<g transform="translate(527,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="10.5" rx="3"/><path d="M12 8V4.5"/><circle cx="12" cy="3.8" r="1"/><circle cx="9.3" cy="13" r="1.2"/><circle cx="14.7" cy="13" r="1.2"/></g>
+<text x="545" y="234" text-anchor="middle" class="n">Organization Agent</text>
+<text x="545" y="252" text-anchor="middle" class="s">richcanvasllc.org · its vault</text>
 <path d="M545 262V1190" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
 <text x="790" y="126" text-anchor="middle" class="b" style="fill:#60a5fa">A2A AGENT · ISSUER</text>
 <rect x="756" y="140" width="68" height="68" rx="17" fill="#60a5fa"/>
@@ -49,7 +49,7 @@
 <rect x="24" y="754" width="1412" height="248" rx="14" fill="#111933" opacity=".55"/>
 <text x="40" y="776" text-anchor="start" class="b">ISSUE · THE WORKSPACE CHECKS AGAIN, THEN SIGNS</text>
 <rect x="24" y="1014" width="1412" height="168" rx="14" fill="#111933" opacity=".55"/>
-<text x="40" y="1036" text-anchor="start" class="b">STORE · THE VAULT HOLDS THE BADGE</text>
+<text x="40" y="1036" text-anchor="start" class="b">STORE · THE ORGANIZATION AGENT HOLDS THE BADGE</text>
 <path d="M118 324H780" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
 <text x="464" y="315" text-anchor="middle" class="t" style="fill:#60a5fa">SendMessage · myorgwallet.org.search</text>
 <text x="464" y="343" text-anchor="middle" class="s">{ name: "Richcanvas" } with the Home id_token</text>
@@ -93,7 +93,7 @@
 <text x="560" y="971" text-anchor="middle" class="s">{ sdJwt, issuer binding }</text>
 <path d="M338 1062H535" fill="none" stroke="#a78bfa" stroke-width="2"  marker-end="url(#m3)"/>
 <text x="451.5" y="1053" text-anchor="middle" class="t" style="fill:#a78bfa">content.put</text>
-<text x="451.5" y="1081" text-anchor="middle" class="s">credential + delivery receipt</text>
+<text x="451.5" y="1081" text-anchor="middle" class="s">credential → org agent vault</text>
 <circle cx="360" cy="1062" r="13" fill="#0b1020" stroke="#a78bfa" stroke-width="2.2"/><text x="360" y="1066" text-anchor="middle" class="k">7</text>
 <path d="M537 1118H340" fill="none" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/>
 <text x="437.5" y="1109" text-anchor="middle" class="s">landed</text>
@@ -103,7 +103,7 @@
 <path d="M40 1236h44" stroke="#60a5fa" stroke-width="2" marker-end="url(#m0)"/><text x="98" y="1240" class="s" text-anchor="start">A2A message (JSON-RPC SendMessage)</text>
 <path d="M400 1236h44" stroke="#fbbf24" stroke-width="2" marker-end="url(#m1)"/><text x="458" y="1240" class="s" text-anchor="start">MCP tool call, or the registry read behind it</text>
 <path d="M760 1236h44" stroke="#34d399" stroke-width="2" marker-end="url(#m2)"/><text x="818" y="1240" class="s" text-anchor="start">the browser: a popup, and its answer</text>
-<path d="M40 1264h44" stroke="#a78bfa" stroke-width="2" marker-end="url(#m3)"/><text x="98" y="1268" class="s" text-anchor="start">a write to a vault</text>
+<path d="M40 1264h44" stroke="#a78bfa" stroke-width="2" marker-end="url(#m3)"/><text x="98" y="1268" class="s" text-anchor="start">a write to the Organization Agent's vault</text>
 <path d="M400 1264h44" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/><text x="458" y="1268" class="s" text-anchor="start">a reply</text>
 <text x="1420" y="1314" text-anchor="end" class="s">faithnet.estate/architecture/papers</text>
 </svg>
