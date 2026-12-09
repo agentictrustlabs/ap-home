@@ -190,6 +190,13 @@ export interface RelyingApp {
   serviceAgentConfig?: {
     a2aBase: string;
   };
+  /** The playbook the `workspace-playbook` ceremony assigns to this app's workspace: the Skills CONTEXT and ARCHETYPE
+   *  whose compiled definition the steward approves. CURATED here, never taken from the request, so an app cannot ask
+   *  a steward to approve some other behaviour (src/home/workspace-playbook.ts). */
+  workspacePlaybookConfig?: {
+    context: string;
+    archetype: string;
+  };
   /** A relying app that keeps a KIT-BUILT REGISTRY (spec 279) its organizations list into: an `org-create` that
    *  carries `registry_entry` ends with the org registered there (`src/lib/mission-registry.ts`). The registry
    *  id is CURATED here, never taken from the request — a write signed by the org's own account must not be
