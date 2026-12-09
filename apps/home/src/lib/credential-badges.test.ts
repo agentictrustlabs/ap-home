@@ -1,0 +1,42 @@
+import { describe, it, expect } from 'vitest';
+import { badgeFromVaultRecord, revokedDigests, jwtIssuer, accountAddress, humanCredentialType, w3cBadge, isCredentialRecordType } from './credential-badges';
+
+const MEMBER = '0x1111111111111111111111111111111111111111';
+const ORG = '0x2222222222222222222222222222222222222222';
+const D = '0x' + 'ab'.repeat(32);
+const rel = { type: 'ap.relationship-credential.v1', kind: 'has-member', subject: MEMBER, object: ORG, chainId: 1, issuedAt: '2026-11-01T00:00:00Z', termsDigest: '0x' + '00'.repeat(32), signatures: { subject: '0x', object: '0x' } };
+const b64url = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+describe('credential badges', () => {
+  it('reads only the credential families', () => {
+    expect(isCredentialRecordType(`relationships.credential:${D}`)).toBe(true);
+    expect(isCredentialRecordType(`credential.anonymous:${D}`)).toBe(true);
+    expect(isCredentialRecordType('relationships.data')).toBe(false);
+    expect(isCredentialRecordType(`credential.issued:${D}`)).toBe(false); // what an org ISSUED is not its badge
+  });
+
+  it('a relationship is the SUBJECT\'s badge, never the object\'s roster entry', () => {
+    const b = badgeFromVaultRecord(`relationships.credential:${D}`, rel, MEMBER, new Set());
+    expect(b).toMatchObject({ kind: 'relationship', title: 'Member', issuer: ORG, status: 'held' });
+    expect(badgeFromVaultRecord(`relationships.credential:${D}`, rel, ORG, new Set())).toBeNull();
+  });
+
+  it('a revocation on record marks the badge revoked', () => {
+    const revoked = revokedDigests([`relationships.credential:${D}`, `relationships.revocation:${D.toUpperCase().replace('0X', '0x')}`]);
+    expect(badgeFromVaultRecord(`relationships.credential:${D}`, rel, MEMBER, revoked)?.status).toBe('revoked');
+  });
+
+  it('an anonymous credential shows claim NAMES and its issuer, never values, and claims no verification', () => {
+    const jwt = `${b64url({ alg: 'ES256' })}.${b64url({ iss: `eip155:34348:${ORG}`, age: '0000021' })}.sig~disclosure`;
+    expect(jwtIssuer(jwt)).toBe(`eip155:34348:${ORG}`);
+    const b = badgeFromVaultRecord(`credential.anonymous:${D}`, { type: 'ap.anonymous-credential.v1', jwt, claimSchema: ['member', 'age'], issuedAt: '2026-10-16T00:00:00Z' }, MEMBER, new Set());
+    expect(b).toMatchObject({ kind: 'anonymous', title: 'Membership (private)', issuer: ORG, claims: ['member', 'age'], status: 'held' });
+    expect(JSON.stringify(b)).not.toContain('0000021');
+  });
+
+  it('names and accounts read as people expect', () => {
+    expect(accountAddress(`eip155:1:${ORG.toUpperCase().replace('0X', '0x')}`)).toBe(ORG);
+    expect(humanCredentialType('SocialAccountCredential')).toBe('Social account');
+    expect(w3cBadge({ hash: '0x1', type: 'SocialAccountCredential', platform: 'LinkedIn' }).title).toBe('LinkedIn account');
+  });
+});
