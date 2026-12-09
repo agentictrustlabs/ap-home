@@ -2621,7 +2621,7 @@ export const POSTS: Post[] = [
 // ───────────────────────────────────────────────────────────────── papers: the MyOrgWallet badge issuer
 
 const ISSUER_ALT =
-  'A sequence picture with six columns: an app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the agent vaults, ' +
+  'A sequence picture with six columns: an app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the Organization Agent that holds the badge, ' +
   'the MyOrgWallet workspace agent at myorgwallet-a2a.faithnet.ai, the SOS MCP server at sos-mcp.faithnet.ai, and the public ' +
   'registries. The app sends the A2A messages myorgwallet.org.search and myorgwallet.org.registration-draft to the workspace, which ' +
   'calls the MCP tools organization.search and organization.resolve. The app opens Home, where the steward signs the approval. Home ' +
@@ -2721,11 +2721,11 @@ const ISSUER_STEPS: Step[] = [
   },
   {
     id: 'store', name: 'Store', color: '#a78bfa', at: [360, 1062],
-    summary: 'Home writes the badge to the organization’s vault.',
+    summary: 'Home delivers the badge to the Organization Agent.',
     why: 'The badge belongs to the organization, so it lives in the organization agent’s vault, not in the app and not in the workspace. Any app the steward allows can read it there.',
     what: [
       'Home checks that the signed credential says exactly what the steward approved, presents it once to prove the holder key, and writes the credential and that delivery receipt with <code>content.put</code>.',
-      'An organization’s badge goes to the organization agent’s vault. A personal badge, such as LinkedIn or email, goes to the person’s.',
+      'An organization’s badge goes to the Organization Agent’s vault. A personal badge, such as LinkedIn or email, goes to the person’s agent.',
     ],
     where: [HOME, 'The vault is the organization agent’s own store, reached through Home’s organization plane.'],
     by: 'Code only.',
@@ -2759,7 +2759,7 @@ const ISSUER_BODY = `<h2>What a badge is</h2>
 <li><b>Home</b> at <code>faithnet.me</code> is where the person signs in, where they approve, and the only party that writes to their vaults.</li>
 <li><b>The MyOrgWallet workspace</b> drafts and issues. Each kind of badge has a check it runs before signing: the registry for a state registration, DNS for a domain, Home’s own proof for an email.</li>
 <li><b>The SOS MCP</b> at <code>sos-mcp.faithnet.ai</code> is an MCP server of read-only <code>organization.*</code> tools: search, resolve, registrations, identifiers, legal status, filing history, officers, evidence. It keeps a daily copy of the Colorado register and the IRS exempt-organization list, imports GLEIF’s registration authorities weekly, and asks GLEIF live for LEIs.</li>
-<li><b>The vaults</b> hold the badges: the person agent’s vault for personal badges, the organization agent’s for the organization’s.</li>
+<li><b>The Organization Agent</b> is the badge’s holder: the organization’s own agent, whose vault keeps its badges. A personal badge goes to the person’s agent the same way.</li>
 </ul>
 
 <h2>Why the workspace reads the registry twice</h2>
