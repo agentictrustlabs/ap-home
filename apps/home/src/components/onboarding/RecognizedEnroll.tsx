@@ -42,7 +42,8 @@ import { readSsoCookie, setSsoCookie, clearSsoCookie } from '../../lib/sso-cooki
 import { endRecognition } from '../../lib/home-recognition';
 import { askRemembered } from './remembered';
 import { addedLines, consentLinesFor, isRememberedTemplate, termsFor } from '../../lib/consent-terms';
-import { nameLabel, subdomainHandle, personalAuthOrigin } from '../../lib/domain';
+import { nameLabel, subdomainHandle, personalAuthOrigin, SKILLS_REGISTRY_ORIGIN } from '../../lib/domain';
+import { approveWorkspacePlaybook } from '../../home/workspace-playbook';
 import { recordConnectedApp } from '../../lib/connected-apps';
 import { provisionCommunityMessaging } from '../../lib/messaging-ceremony';
 import { provisionsCommunityMessaging, reusesStandingGrantWithSelfVault } from '../../whitelabel/provisioning';
@@ -335,6 +336,31 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         setSsoCookie(token, viaLower);
         setPhase('connected');
         setTimeout(() => deliverCollectResult(enroll, api.popupMode, { collected: 1, attempted: 1 }, 'peer-session'), 900);
+        return;
+      }
+      // The WORKSPACE PLAYBOOK (2026-12-09): the steward approves the playbook the app's workspace runs. The Home writes the
+      // registry-compiled definition for the app's CURATED context and archetype into the workspace's vault with this
+      // session (the owner's own operation), then tells the app's service. No grant, no signature.
+      if (enroll.template === 'workspace-playbook') {
+        const cfg = relyingApp?.workspacePlaybookConfig;
+        if (!cfg) return fail('this app has no workspace playbook registered');
+        if (!enroll.collectToken) return fail('missing owner token for the playbook approval');
+        // The broker HOME session — what `/connect/channels` verifies; never a custody-session token (homeBearerToken).
+        const homeToken = homeBearerToken(token ? { token } : undefined);
+        if (!homeToken) return fail('your Home session has ended — sign in again to approve');
+        const workspace = enroll.grantOrg;
+        if (!workspace) return fail('the request names no workspace (grant_org)');
+        // An app with ONE registered workspace may ask only about that one.
+        const pinned = relyingApp?.partnerProgram?.workspace;
+        if (pinned && pinned.toLowerCase() !== workspace.toLowerCase()) return fail(`this app’s workspace is ${pinned}, not the one named`);
+        const res = await approveWorkspacePlaybook({
+          homeToken, idToken: enroll.collectToken, workspace, registry: SKILLS_REGISTRY_ORIGIN, config: cfg,
+          a2aBase: relyingApp?.serviceAgentConfig?.a2aBase,
+        });
+        if (!res.ok) return fail(res.error);
+        setSsoCookie(token, viaLower);
+        setPhase('connected');
+        setTimeout(() => deliverCollectResult(enroll, api.popupMode, { collected: res.serviceApproved ? 1 : 0, attempted: 1 }, 'workspace-playbook'), 900);
         return;
       }
       // Spec 397 — `ask-as-me`: the Home MCP (Claude's entrance to this person's agent) asks for ONE thing — a
@@ -1152,18 +1178,25 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
             Then it is listed in {appName}’s mission registry: you sign the covenant as yourself, and the organization signs its own entry — one year, renewable, revocable.
           </p>
         )}
+        {enroll.template === 'workspace-playbook' && relyingApp?.workspacePlaybookConfig && (
+          <p className="onboarding-sub">
+            Playbook <strong>{relyingApp.workspacePlaybookConfig.archetype}</strong>, as published in the{' '}
+            <strong>{relyingApp.workspacePlaybookConfig.context}</strong> domain, for the workspace {enroll.grantOrg}. Approving
+            puts it in that workspace’s vault. It grants no authority.
+          </p>
+        )}
         {enroll.template === 'act-as-me' && home?.address && token && (
           <ActAsMeConsent token={token} agent={home.address} onChange={onActChoices} />
         )}
         <ConsentSheet
-          title={creatingPartner ? `Review ${enroll.orgBase}` : askingMore ? `${appName} is asking for more` : fmt(c.authorizeStepTitle, { app: appName })}
+          title={enroll.template === 'workspace-playbook' ? 'Approve the workspace playbook' : creatingPartner ? `Review ${enroll.orgBase}` : askingMore ? `${appName} is asking for more` : fmt(c.authorizeStepTitle, { app: appName })}
           newLines={newLines}
           signedInAs={signedInAs}
           appName={appName}
           appDomain={enroll.viaHost ? `through ${registeredName} · ${appDomain}` : appDomain}
           appLogo={relyingApp?.logo}
           template={tpl}
-          authorizeLabel={creatingPartner ? 'Create organization' : fmt(c.authorizeStepCta, { app: appName })}
+          authorizeLabel={enroll.template === 'workspace-playbook' ? 'Approve' : creatingPartner ? 'Create organization' : fmt(c.authorizeStepCta, { app: appName })}
           onAuthorize={onAuthorize}
           onDecline={onDecline}
         />

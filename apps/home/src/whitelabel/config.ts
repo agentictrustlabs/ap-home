@@ -156,11 +156,13 @@ const faithImpact: WhiteLabelConfig = {
       remembered_consent: 'on',
       redirect_uris: ['https://saltexchange.faithnet.town/', 'https://saltexchange.faithnet.estate/', 'https://saltexchange-web-faithnet.richardpedersen3.workers.dev/'],
       allowed_scopes: ['openid', 'agent'],
-      allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'workspace-member-invite', 'workspace-join', 'service-agent-wire'],
+      allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'workspace-member-invite', 'workspace-join', 'service-agent-wire', 'workspace-playbook'],
       partnerProgram: { governor: '0x146295f679bc52b92ce26bfdcca23bbca8de68a8', workspace: '0x5e2c7f46e93e5f7fc4fbce977b6fa16fc8be400d', purpose: 'saltexchange:funded-organization' },
       home_api_bearer: ['related-orgs', 'channels', 'app-invite'],
       delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
       serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
+      // The playbook its steward approves for the workspace from Salt Exchange setup (`workspace-playbook`).
+      workspacePlaybookConfig: { context: 'saltexchange', archetype: 'saltexchange-agent' },
     }] satisfies WhiteLabelConfig['relyingApps'] : []),
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
       client_id: 'myorgwallet',
@@ -1509,6 +1511,19 @@ const faithImpact: WhiteLabelConfig = {
         'Touch your sign-in methods, your recovery, or your other grants',
       ],
       expiryDays: 30,
+    },
+    // The steward approves the playbook the app's workspace runs. The Home writes the registry-compiled definition to
+    // the workspace's own vault; the app receives nothing but the news that it is there.
+    'workspace-playbook': {
+      canDo: [
+        'Run the workspace by the playbook its domain published, once you approve it here',
+        'Read that playbook from the workspace vault, as it does for every task',
+      ],
+      cannotDo: [
+        'Choose or change the playbook itself — you approve the published one, here',
+        'Gain any authority from it: a playbook is behaviour, checked again at every run',
+        'Move funds, or touch your sign-in methods or recovery',
+      ],
     },
     'service-agent-wire': {
       canDo: [
