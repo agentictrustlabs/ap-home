@@ -1,6 +1,8 @@
 // AN APP'S ONE REQUEST — a window an app opened for one friend act (`/friends?add|remove=…&from=<app>&name=…`). The
 // Home shows only that act; if the person must sign in first, the sign-in says what it is for and brings them back
 // here afterwards (Google returns to `/`, so the request is remembered across that trip).
+import { whitelabel } from '../whitelabel/config';
+
 export interface AppRequest {
   /** A friend act, a profile change the app proposed (`/profile-update?p=…&from=<app>`), or the inviter's half of an
    *  email invitation the app just sent (`/friend-invitation?t=…&from=<app>`). */
@@ -11,11 +13,13 @@ export interface AppRequest {
 }
 
 const RETURN_KEY = 'ap-app-request-return';
+/** The registered apps that may ask at /wallet-record (their `walletRecordConfig`). */
+const walletRequesters = whitelabel.relyingApps.filter((a) => a.walletRecordConfig).map((a) => a.client_id);
 
 export function appRequestOf(loc: Pick<Location, 'pathname' | 'search'> = window.location): AppRequest | null {
   const q = new URLSearchParams(loc.search);
   const from = q.get('from');
-  if (loc.pathname === '/wallet-record' && from === 'myorgwallet') return { act: 'wallet-record', name: null, from };
+  if (loc.pathname === '/wallet-record' && from && (from === 'myorgwallet' || walletRequesters.includes(from))) return { act: 'wallet-record', name: null, from };
   if (loc.pathname === '/organization-invitation') return from && q.get('org') ? { act: 'membership', name: null, from } : null;
   if (loc.pathname === '/household-steward-invitation') return from && q.get('household') ? { act: 'steward', name: q.get('name')?.trim() || null, from } : null;
   if (loc.pathname === '/household-setup') return from && q.get('attempt') ? { act: 'household', name: q.get('name')?.trim() || null, from } : null;

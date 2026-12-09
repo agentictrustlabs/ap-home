@@ -39,12 +39,23 @@ const titles = {
   publish: "Publish a public attestation",
   "issuer-review": "Approve issuance as myorgwallet-app.org",
 };
-const walletOrigins = (
-  whitelabel.relyingApps.find((a) => a.client_id === "myorgwallet")
-    ?.redirect_uris ?? []
-).map((uri) => new URL(uri).origin);
+// The apps that may ask here, by registered origin: MyOrgWallet itself, and apps that ask for its badges.
+const requesters = new Map(
+  whitelabel.relyingApps
+    .filter((a) => a.walletRecordConfig)
+    .flatMap((a) =>
+      a.redirect_uris.map(
+        (uri) =>
+          [
+            new URL(uri).origin,
+            { name: a.name ?? a.client_id, ...a.walletRecordConfig! },
+          ] as const,
+      ),
+    ),
+);
+const walletOrigins = [...requesters.keys()];
 const walletKey = "myorgwallet:origin";
-/** The registered MyOrgWallet origin that opened this request (kept across identity-provider redirects in this tab). */
+/** The registered origin that opened this request (kept across identity-provider redirects in this tab). */
 function walletOrigin(): string | undefined {
   if (typeof window === "undefined") return walletOrigins[0];
   const requested = new URLSearchParams(location.hash.slice(1)).get("wallet");
@@ -53,7 +64,10 @@ function walletOrigin(): string | undefined {
   const kept = sessionStorage.getItem(walletKey);
   return kept && walletOrigins.includes(kept) ? kept : walletOrigins[0];
 }
-const walletPage = () => new URL("/records", walletOrigin());
+const requester = () => requesters.get(walletOrigin() ?? "");
+const requesterName = () => requester()?.name ?? "MyOrgWallet";
+const walletPage = () =>
+  new URL(requester()?.returnPath ?? "/records", walletOrigin());
 function returnToWallet(p: WalletIntent, value: object) {
   const back = walletPage();
   back.hash = new URLSearchParams({
@@ -131,7 +145,11 @@ export default function WalletRecord() {
         const raw = new URLSearchParams(location.hash.slice(1)).get("request");
         if (!walletOrigin() || !raw || raw.length > 80000)
           throw Error("Open a record from MyOrgWallet.");
-        setRequest(parseWalletIntent(raw));
+        const intent = parseWalletIntent(raw);
+        // A badges-only app asks for one credential for an organization, and nothing else.
+        if (requester()?.badgesOnly && (intent.action !== "issue" || !intent.holderOrg))
+          throw Error(requesterName() + " can only ask for an organization badge.");
+        setRequest(intent);
         setError("");
       } catch (e) {
         setRequest(undefined);
@@ -151,7 +169,7 @@ export default function WalletRecord() {
             ? titles[request.action]
             : "MyOrgWallet records"
       }
-      description="Requested by MyOrgWallet"
+      description={"Requested by " + requesterName()}
     >
       {error && <p role="alert">{error}</p>}
       {request &&
@@ -195,7 +213,7 @@ export default function WalletRecord() {
           )) && (
           <p>
             <a href={walletPage().href}>
-              Return to MyOrgWallet
+              Return to {requesterName()}
             </a>
           </p>
         )}
