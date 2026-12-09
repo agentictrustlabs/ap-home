@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1460 1420" width="1460" height="1420" role="img" aria-labelledby="t d">
+<title id="t">How a playbook reaches a workspace vault and how the agent harness reads it: Salt Exchange, Home, the Skills registry, the workspace agent, the workspace endpoint and the pilot MCP</title>
+<desc id="d">A sequence picture with six columns: the Salt Exchange app, Home at faithnet.me, the Skills registry, the workspace agent with its vault, the workspace A2A endpoint that runs the agent harness, and the private pilot MCP server. 1: the Skills registry compiles the domain’s SKILL.md contracts into the saltexchange-agent definition. 2: the app redirects the steward to Home with the workspace-playbook template and the workspace as grant_org. 3: Home reads the definition from the registry, validates it and re-derives its digest, and the steward selects Approve. 4: Home sends channels.archetypeAssignment.put with the steward’s Home session to the workspace agent’s runtime, which checks the steward, audits and writes archetype.assignment to its own vault; Home reads it back. 5: Home posts to the endpoint’s /admin/playbook, the endpoint reads the vault itself and approves the digest, and Home returns the steward to setup. 6: later, a member’s app sends SendMessage to the endpoint. 7: the endpoint reads the assignment through Home with its approved digests, and loadPlaybook validates and re-hashes it. 8: runTurn narrows the playbook to the member’s role and a model plans. 9: the endpoint calls the pilot MCP’s tools as the caller and returns the answer.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#8b95b5"/></marker><marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#8b95b5"/></marker><marker id="as" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#f472b6"/></marker><marker id="bs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#f472b6"/></marker><marker id="m0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#34d399"/></marker><marker id="m0s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#34d399"/></marker><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#a78bfa"/></marker><marker id="m1s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#a78bfa"/></marker><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#60a5fa"/></marker><marker id="m2s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#60a5fa"/></marker><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#fbbf24"/></marker><marker id="m3s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#fbbf24"/></marker>
+<style>text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#eef1fb}.h{font-size:30px;font-weight:700}.n{font-size:16px;font-weight:650}.t{font-size:13px;font-weight:600}.k{font-size:12px;font-weight:700}.s{font-size:13px;fill:#9aa5c7}.b{font-size:12px;font-weight:700;letter-spacing:.09em;fill:#9aa5c7}</style></defs>
+<rect width="1460" height="1420" rx="22" fill="#0b1020"/>
+<text x="40" y="52" class="h">How a playbook reaches a workspace vault, and how the harness reads it</text>
+<text x="40" y="78" class="s" text-anchor="start">The domain publishes. The steward approves at Home. The workspace agent writes its own vault. Every task, the endpoint reads the playbook back and checks it before the harness starts.</text>
+<text x="110" y="126" text-anchor="middle" class="b" style="fill:#64748b">APP</text>
+<rect x="76" y="140" width="68" height="68" rx="17" fill="#64748b"/>
+<g transform="translate(92,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17"/><path d="M6.5 7.3h.010M9 7.3h.010"/></g>
+<text x="110" y="234" text-anchor="middle" class="n">Salt Exchange</text>
+<text x="110" y="252" text-anchor="middle" class="s">setup, and the portals</text>
+<path d="M110 262V1280" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="330" y="126" text-anchor="middle" class="b" style="fill:#22c55e">BROWSER + API</text>
+<rect x="296" y="140" width="68" height="68" rx="17" fill="#22c55e"/>
+<g transform="translate(312,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4.5l8 7"/><path d="M6.5 10v9.5h11V10"/><path d="M10 19.5v-5h4v5"/></g>
+<text x="330" y="234" text-anchor="middle" class="n">Home</text>
+<text x="330" y="252" text-anchor="middle" class="s">faithnet.me</text>
+<path d="M330 262V1280" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="560" y="126" text-anchor="middle" class="b" style="fill:#f472b6">COMPILED PLAYBOOKS</text>
+<rect x="526" y="140" width="68" height="68" rx="17" fill="#f472b6"/>
+<g transform="translate(542,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5h4v15h-4zM8.5 4.5h4v15h-4z"/><path d="M14.2 6l3.6-1 3 13.5-3.6 1z"/></g>
+<text x="560" y="234" text-anchor="middle" class="n">Skills registry</text>
+<text x="560" y="252" text-anchor="middle" class="s">domain saltexchange</text>
+<path d="M560 262V1280" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="800" y="126" text-anchor="middle" class="b" style="fill:#a78bfa">AGENT RUNTIME · VAULT</text>
+<rect x="766" y="140" width="68" height="68" rx="17" fill="#a78bfa"/>
+<g transform="translate(782,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="14" rx="2"/><circle cx="12" cy="11.5" r="3"/><path d="M12 8.5v-1M7 18.5v2M17 18.5v2"/></g>
+<text x="800" y="234" text-anchor="middle" class="n">Workspace agent</text>
+<text x="800" y="252" text-anchor="middle" class="s">saltexchange-pilot.workspace · its vault</text>
+<path d="M800 262V1280" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="1060" y="126" text-anchor="middle" class="b" style="fill:#60a5fa">A2A · AGENT HARNESS</text>
+<rect x="1026" y="140" width="68" height="68" rx="17" fill="#60a5fa"/>
+<g transform="translate(1042,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="10.5" rx="3"/><path d="M12 8V4.5"/><circle cx="12" cy="3.8" r="1"/><circle cx="9.3" cy="13" r="1.2"/><circle cx="14.7" cy="13" r="1.2"/></g>
+<text x="1060" y="234" text-anchor="middle" class="n">Workspace endpoint</text>
+<text x="1060" y="252" text-anchor="middle" class="s">saltexchange-a2a-faithnet</text>
+<path d="M1060 262V1280" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="1320" y="126" text-anchor="middle" class="b" style="fill:#fbbf24">PRIVATE MCP SERVER</text>
+<rect x="1286" y="140" width="68" height="68" rx="17" fill="#fbbf24"/>
+<g transform="translate(1302,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5v4.5M15 3.5v4.5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v3.5"/></g>
+<text x="1320" y="234" text-anchor="middle" class="n">Pilot MCP</text>
+<text x="1320" y="252" text-anchor="middle" class="s">saltexchange-vault-faithnet</text>
+<path d="M1320 262V1280" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<rect x="24" y="272" width="1412" height="104" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="294" text-anchor="start" class="b">PUBLISH · THE DOMAIN OWNER, AHEAD OF TIME</text>
+<rect x="24" y="388" width="1412" height="480" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="410" text-anchor="start" class="b">APPROVE · THE STEWARD, ONCE, AT HOME</text>
+<rect x="24" y="880" width="1412" height="392" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="902" text-anchor="start" class="b">RUN · EVERY TASK, BEFORE THE HARNESS STARTS</text>
+<rect x="434" y="308" width="252" height="50" rx="10" fill="#0b1020" stroke="#f472b6" stroke-width="1.6"/>
+<text x="560" y="324" text-anchor="middle" class="s">compiles the SKILL.md contracts into</text>
+<text x="560" y="340" text-anchor="middle" class="s">the saltexchange-agent definition</text>
+<circle cx="420" cy="326" r="13" fill="#0b1020" stroke="#f472b6" stroke-width="2.2"/><text x="420" y="330" text-anchor="middle" class="k">1</text>
+<path d="M118 440H320" fill="none" stroke="#34d399" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="244" y="431" text-anchor="middle" class="t" style="fill:#34d399">workspace-playbook</text>
+<text x="244" y="459" text-anchor="middle" class="s">grant_org: the workspace</text>
+<circle cx="140" cy="440" r="13" fill="#0b1020" stroke="#34d399" stroke-width="2.2"/><text x="140" y="444" text-anchor="middle" class="k">2</text>
+<path d="M338 500H550" fill="none" stroke="#f472b6" stroke-width="2"  marker-end="url(#as)"/>
+<text x="459" y="491" text-anchor="middle" class="t" style="fill:#f472b6">GET the definition</text>
+<circle cx="360" cy="500" r="13" fill="#0b1020" stroke="#f472b6" stroke-width="2.2"/><text x="360" y="504" text-anchor="middle" class="k">3</text>
+<path d="M552 536H340" fill="none" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/>
+<text x="445" y="527" text-anchor="middle" class="s">the definition and its digest</text>
+<rect x="204" y="564" width="252" height="50" rx="10" fill="#0b1020" stroke="#34d399" stroke-width="1.6"/>
+<text x="330" y="580" text-anchor="middle" class="s">validates it, re-derives the digest;</text>
+<text x="330" y="596" text-anchor="middle" class="s">the steward selects Approve</text>
+<path d="M338 664H790" fill="none" stroke="#a78bfa" stroke-width="2"  marker-end="url(#m1)"/>
+<text x="579" y="655" text-anchor="middle" class="t" style="fill:#a78bfa">channels.archetypeAssignment.put</text>
+<text x="579" y="683" text-anchor="middle" class="s">the steward’s Home session, to the agent’s own runtime</text>
+<circle cx="360" cy="664" r="13" fill="#0b1020" stroke="#a78bfa" stroke-width="2.2"/><text x="360" y="668" text-anchor="middle" class="k">4</text>
+<rect x="674" y="702" width="252" height="50" rx="10" fill="#0b1020" stroke="#a78bfa" stroke-width="1.6"/>
+<text x="800" y="718" text-anchor="middle" class="s">checks self or steward, audits,</text>
+<text x="800" y="734" text-anchor="middle" class="s">writes archetype.assignment</text>
+<path d="M792 772H340" fill="none" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/>
+<text x="565" y="763" text-anchor="middle" class="s">read back: the same digest</text>
+<path d="M338 812H1050" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m2)"/>
+<text x="944" y="803" text-anchor="middle" class="t" style="fill:#60a5fa">POST /admin/playbook</text>
+<text x="944" y="831" text-anchor="middle" class="s">the endpoint reads the vault itself, then approves the digest</text>
+<circle cx="360" cy="812" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="360" y="816" text-anchor="middle" class="k">5</text>
+<path d="M322 852H120" fill="none" stroke="#34d399" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="220" y="843" text-anchor="middle" class="t" style="fill:#34d399">back to setup</text>
+<path d="M118 932H1050" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m2)"/>
+<text x="599" y="923" text-anchor="middle" class="t" style="fill:#60a5fa">SendMessage · a capability, or metadata.ask</text>
+<text x="599" y="951" text-anchor="middle" class="s">the member’s Home id_token as bearer</text>
+<circle cx="140" cy="932" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="140" y="936" text-anchor="middle" class="k">6</text>
+<path d="M1052 990H810" fill="none" stroke="#a78bfa" stroke-width="2"  marker-end="url(#m1)"/>
+<text x="904" y="981" text-anchor="middle" class="t" style="fill:#a78bfa">workspacePlaybook.read</text>
+<text x="904" y="1009" text-anchor="middle" class="s">pinned digests · through Home</text>
+<circle cx="1030" cy="990" r="13" fill="#0b1020" stroke="#a78bfa" stroke-width="2.2"/><text x="1030" y="994" text-anchor="middle" class="k">7</text>
+<path d="M808 1046H1050" fill="none" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/>
+<text x="930" y="1037" text-anchor="middle" class="s">the assignment, only if its digest is pinned</text>
+<rect x="934" y="1068" width="252" height="50" rx="10" fill="#0b1020" stroke="#60a5fa" stroke-width="1.6"/>
+<text x="1060" y="1084" text-anchor="middle" class="s">loadPlaybook: validate, re-hash,</text>
+<text x="1060" y="1100" text-anchor="middle" class="s">approved digest or refuse</text>
+<rect x="934" y="1138" width="252" height="50" rx="10" fill="#0b1020" stroke="#60a5fa" stroke-width="1.6"/>
+<text x="1060" y="1154" text-anchor="middle" class="s">runTurn: the playbook narrowed to</text>
+<text x="1060" y="1170" text-anchor="middle" class="s">the member’s role; a model plans</text>
+<circle cx="920" cy="1156" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="920" y="1160" text-anchor="middle" class="k">8</text>
+<path d="M1068 1222H1310" fill="none" stroke="#fbbf24" stroke-width="2"  marker-end="url(#m3)"/>
+<text x="1204" y="1213" text-anchor="middle" class="t" style="fill:#fbbf24">tools/call</text>
+<text x="1204" y="1241" text-anchor="middle" class="s">organizations.portal, as the caller</text>
+<circle cx="1090" cy="1222" r="13" fill="#0b1020" stroke="#fbbf24" stroke-width="2.2"/><text x="1090" y="1226" text-anchor="middle" class="k">9</text>
+<path d="M1052 1256H120" fill="none" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/>
+<text x="585" y="1247" text-anchor="middle" class="s">the answer, or a change to confirm</text>
+<path d="M40 1316h44" stroke="#60a5fa" stroke-width="2" marker-end="url(#m2)"/><text x="98" y="1320" class="s" text-anchor="start">a message to the workspace endpoint</text>
+<path d="M440 1316h44" stroke="#a78bfa" stroke-width="2" marker-end="url(#m1)"/><text x="498" y="1320" class="s" text-anchor="start">the workspace agent’s vault: a write, or a read</text>
+<path d="M840 1316h44" stroke="#34d399" stroke-width="2" marker-end="url(#m0)"/><text x="898" y="1320" class="s" text-anchor="start">the browser: a redirect to Home, and its return</text>
+<path d="M40 1344h44" stroke="#f472b6" stroke-width="2" marker-end="url(#as)"/><text x="98" y="1348" class="s" text-anchor="start">the Skills registry</text>
+<path d="M440 1344h44" stroke="#fbbf24" stroke-width="2" marker-end="url(#m3)"/><text x="498" y="1348" class="s" text-anchor="start">MCP tool call</text>
+<path d="M840 1344h44" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/><text x="898" y="1348" class="s" text-anchor="start">a reply</text>
+<text x="1420" y="1394" text-anchor="end" class="s">faithnet.estate/architecture/papers</text>
+</svg>
