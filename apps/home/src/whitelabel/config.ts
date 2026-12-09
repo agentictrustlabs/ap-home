@@ -170,7 +170,7 @@ const faithImpact: WhiteLabelConfig = {
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
       client_id: 'myorgwallet',
       name: 'MyOrgWallet',
-      redirect_uris: ['https://myorgwallet.faithnet.ai/', 'http://localhost:4173/'],
+      redirect_uris: ['https://myorgwallet.com/', 'https://myorgwallet.faithnet.ai/', 'http://localhost:4173/'],
       allowed_scopes: ['openid', 'profile', 'agent'],
       allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'service-agent-wire', 'peer-session'],
       home_api_bearer: ['governing-organizations', 'linkedin-badge', 'account-badge'],
