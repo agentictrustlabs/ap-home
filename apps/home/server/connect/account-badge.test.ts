@@ -243,51 +243,41 @@ it("returns a cancelled Google consent to the wallet record without evidence", a
   ).toBe(410);
 });
 
-it("verifies an email address with a one-time code and signs a personal Email credential", async () => {
-  const state = await prepare("email");
+it("verifies an email address the wallet relays with a one-time code and signs a personal Email credential", async () => {
   expect(
-    (
-      await call({
-        provider: "email",
-        action: "send",
-        state,
-        email: "not-an-email",
-      })
-    ).status,
+    (await call({ provider: "email", action: "prepare", email: "not-an-email" }, null)).status,
   ).toBe(400);
-  const send = await call({
-    provider: "email",
-    action: "send",
-    state,
-    email: " Member@Example.TEST ",
-  });
-  expect(send.status).toBe(200);
+  const prepared = await call(
+    { provider: "email", action: "prepare", email: " Member@Example.TEST " },
+    null,
+  );
+  expect(prepared.status).toBe(200);
+  const { state, person: who, delivery } = await prepared.json();
+  expect(who).toBe(person);
+  expect(delivery).toBe("sent");
   expect(sent).toHaveBeenCalledTimes(1);
   const mail = sent.mock.calls[0]![1];
   expect(mail.to).toBe("member@example.test");
   const code = mail.text.match(/\b(\d{6})\b/)![1];
   const wrong = code === "000000" ? "111111" : "000000";
-  expect(
-    (await call({ provider: "email", action: "verify", state, code: wrong }))
-      .status,
-  ).toBe(400);
+  const confirm = (c: string) =>
+    call({ provider: "email", action: "confirm", state, code: c }, null);
+  expect((await confirm(wrong)).status).toBe(400);
   expect(
     (await call({ provider: "email", action: "review", state })).status,
   ).toBe(410);
-  // Another person's Home session cannot use this badge's code.
-  session.mockResolvedValueOnce({
+  // Another app's token cannot use this badge's code.
+  appBearer.mockResolvedValueOnce({ person, via: "app", client: "other-app" });
+  expect((await confirm(code)).status).toBe(403);
+  // Nor can another person's MyOrgWallet token.
+  appBearer.mockResolvedValueOnce({
     person: "0x" + "3".repeat(40),
-    token: "other",
+    via: "app",
+    client: "myorgwallet",
   });
-  expect(
-    (await call({ provider: "email", action: "verify", state, code })).status,
-  ).toBe(400);
-  expect(
-    (await call({ provider: "email", action: "verify", state, code })).status,
-  ).toBe(200);
-  expect(
-    (await call({ provider: "email", action: "verify", state, code })).status,
-  ).toBe(400);
+  expect((await confirm(code)).status).toBe(410);
+  expect((await confirm(code)).status).toBe(200);
+  expect((await confirm(code)).status).toBe(410);
   const { draft, walletApproved } = await (
     await call({ provider: "email", action: "review", state })
   ).json();
@@ -303,40 +293,23 @@ it("verifies an email address with a one-time code and signs a personal Email cr
 });
 
 it("stops accepting codes after five wrong attempts", async () => {
-  const state = await prepare("email");
-  await call({
-    provider: "email",
-    action: "send",
-    state,
-    email: "member@example.test",
-  });
+  const { state } = await (
+    await call({ provider: "email", action: "prepare", email: "member@example.test" }, null)
+  ).json();
   const code = sent.mock.calls[0]![1].text.match(/\b(\d{6})\b/)![1];
   const wrong = code === "000000" ? "111111" : "000000";
-  for (let i = 0; i < 4; i++)
-    expect(
-      (await call({ provider: "email", action: "verify", state, code: wrong }))
-        .status,
-    ).toBe(400);
-  expect(
-    (await call({ provider: "email", action: "verify", state, code: wrong }))
-      .status,
-  ).toBe(429);
-  expect(
-    (await call({ provider: "email", action: "verify", state, code })).status,
-  ).toBe(400);
+  const confirm = (c: string) =>
+    call({ provider: "email", action: "confirm", state, code: c }, null);
+  for (let i = 0; i < 4; i++) expect((await confirm(wrong)).status).toBe(400);
+  expect((await confirm(wrong)).status).toBe(429);
+  expect((await confirm(code)).status).toBe(410);
 });
 
 it("refuses a badge the wallet did not prepare", async () => {
   const state = "badge-" + crypto.randomUUID();
   expect(
-    (
-      await call({
-        provider: "email",
-        action: "send",
-        state,
-        email: "member@example.test",
-      })
-    ).status,
+    (await call({ provider: "email", action: "confirm", state, code: "123456" }, null))
+      .status,
   ).toBe(410);
   expect(
     (await call({ provider: "google", action: "start", state })).status,
