@@ -55,7 +55,8 @@ function addresseeOf(scope: WorkspaceScope, self: string | null | undefined): st
 export function TodayView({ scope, children }: { scope: WorkspaceScope; children?: React.ReactNode }) {
   const { session, agentAddress } = useSession();
   const addressee = addresseeOf(scope, agentAddress);
-  const { bundles } = useMyWork(session, agentAddress);
+  // An ORG's Today reads that organization's work and no other's; a SERVICE has no work surface, so it reads none.
+  const { bundles } = useMyWork(scope.kind === 'service' ? null : session, agentAddress, scope.kind === 'org' ? { only: scope.org } : undefined);
   // A SERVICE's Library lives in its own vault and is read over the stewardship delegation, as its Records and
   // Library pages read it — so "New in the library" counts what those pages show. No fetch for any other scope.
   const heldAgents = useManagedAgents(scope.kind === 'service' ? (session?.token ?? null) : null, 'any');

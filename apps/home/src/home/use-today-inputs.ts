@@ -10,6 +10,15 @@ import type { RunStateV1 } from './run-state';
 import type { DelegationWire } from '../lib/delegation';
 import { vaultReadWithDelegation } from '../lib/vault-client';
 import { readHeldAgentCatalog } from './held-agent-library';
+import { peekSnapshot, mergeSnapshot } from '../lib/snapshot';
+
+type ReadKey = 'runs' | 'triggers' | 'vocabulary' | 'records' | 'artifacts';
+/** What each read last answered for one agent — a read that has never answered (or failed) has no field. */
+interface TodaySnapshot { runs?: NonNullable<TodayReads['parked']>; triggers?: TriggerRow[]; vocabulary?: AskVocabularyEntry[]; records?: RunRecordRow[]; artifacts?: TodayArtifact[] }
+const ALL_OUT: Record<ReadKey, boolean> = { runs: true, triggers: true, vocabulary: true, records: true, artifacts: true };
+/** A read is still OUT (skeleton) only when it has no last answer to show. */
+const pendingFor = (s: TodaySnapshot | undefined): Record<ReadKey, boolean> =>
+  ({ runs: !s?.runs, triggers: !s?.triggers, vocabulary: !s?.vocabulary, records: !s?.records, artifacts: !s?.artifacts });
 
 /**
  * An agent the person HOLDS (a service, a persona): its Library is read from its own vault over the stewardship
@@ -36,31 +45,43 @@ export interface TodayReads {
 }
 
 export function useTodayReads(token: string | undefined, addressee: string | null, libraryScope: 'person' | 'other', held?: HeldLibrarySource): TodayReads {
-  const [parked, setParked] = useState<TodayReads['parked']>(null);
-  const [triggers, setTriggers] = useState<TriggerRow[]>([]);
-  const [vocabulary, setVocabulary] = useState<AskVocabularyEntry[]>([]);
-  const [artifacts, setArtifacts] = useState<TodayArtifact[]>([]);
-  const [records, setRecords] = useState<RunRecordRow[]>([]);
+  // FIRST PAINT FROM THE LAST ANSWER (`lib/snapshot.ts`): a workspace this tab has already read shows what it read,
+  // at once, and every read below still goes out and replaces it. Only a read with no last answer shows a skeleton.
+  const keyOf = (hk: string) => (token && addressee ? `today|${token}|${addressee.toLowerCase()}|${libraryScope}|${hk}` : null);
+  const heldKey = !held ? 'none' : !held.loaded ? 'loading' : held.delegation ? `wire:${held.delegation.delegator}:${held.delegation.delegate}` : 'no-wire';
+  const [first] = useState(() => peekSnapshot<TodaySnapshot>(keyOf(heldKey)));
+  const [parked, setParked] = useState<TodayReads['parked']>(first?.runs ?? null);
+  const [triggers, setTriggers] = useState<TriggerRow[]>(first?.triggers ?? []);
+  const [vocabulary, setVocabulary] = useState<AskVocabularyEntry[]>(first?.vocabulary ?? []);
+  const [artifacts, setArtifacts] = useState<TodayArtifact[]>(first?.artifacts ?? []);
+  const [records, setRecords] = useState<RunRecordRow[]>(first?.records ?? []);
   const [failed, setFailed] = useState<ReadFailures>({});
   /** Which reads are still OUT — a section shows a skeleton, never an empty state, while its read is pending. */
-  const [pending, setPending] = useState<Record<'runs' | 'triggers' | 'vocabulary' | 'records' | 'artifacts', boolean>>({ runs: true, triggers: true, vocabulary: true, records: true, artifacts: true });
+  const [pending, setPending] = useState<Record<ReadKey, boolean>>(() => (first ? pendingFor(first) : ALL_OUT));
+  const snapKeyRef = useRef<string | null>(null);
   // A held agent's delegation rides a ref and its STATE keys the effect, so a re-render that rebuilds the same
   // delegation object does not re-run every read.
   const heldRef = useRef<HeldLibrarySource | undefined>(held);
   heldRef.current = held;
-  const heldKey = !held ? 'none' : !held.loaded ? 'loading' : held.delegation ? `wire:${held.delegation.delegator}:${held.delegation.delegate}` : 'no-wire';
   useEffect(() => {
     if (!token || !addressee) return;
     let live = true;
     const why = (e: unknown) => (e instanceof Error ? e.message : String(e)) || 'unreachable';
     const fail = (k: keyof ReadFailures, e: unknown) => { if (live) setFailed((f) => ({ ...f, [k]: why(e) })); };
     setFailed({});
-    setPending({ runs: true, triggers: true, vocabulary: true, records: true, artifacts: true });
+    // THIS agent's last answer, or nothing — never the previous workspace's rows under the next one's name.
+    const key = keyOf(heldKey);
+    snapKeyRef.current = key;
+    const snap = peekSnapshot<TodaySnapshot>(key);
+    setParked(snap?.runs ?? null); setTriggers(snap?.triggers ?? []); setVocabulary(snap?.vocabulary ?? []);
+    setArtifacts(snap?.artifacts ?? []); setRecords(snap?.records ?? []);
+    setPending(pendingFor(snap));
+    const keep = (patch: TodaySnapshot) => mergeSnapshot<TodaySnapshot>(key, patch);
     const done = (k: keyof typeof pending) => { if (live) setPending((p) => ({ ...p, [k]: false })); };
-    void fetchParkedRuns({ token }, addressee as Address).then((rs) => { if (live) setParked(rs as TodayReads['parked']); }).catch((e) => { fail('runs', e); if (live) setParked([]); }).finally(() => done('runs'));
-    void listTriggers({ token }, addressee as Address).then((ts) => { if (live) setTriggers(ts); }).catch((e) => fail('triggers', e)).finally(() => done('triggers'));
-    void homeVocabulary(addressee).then((v) => { if (live) setVocabulary(v); }).catch((e) => fail('vocabulary', e)).finally(() => done('vocabulary'));
-    void listRunRecords({ token }, addressee as Address).then((r) => { if (live) setRecords(r.records); }).catch((e) => fail('records', e)).finally(() => done('records'));
+    void fetchParkedRuns({ token }, addressee as Address).then((rs) => { keep({ runs: rs as NonNullable<TodayReads['parked']> }); if (live) setParked(rs as TodayReads['parked']); }).catch((e) => { fail('runs', e); if (live) setParked((p) => p ?? []); }).finally(() => done('runs'));
+    void listTriggers({ token }, addressee as Address).then((ts) => { keep({ triggers: ts }); if (live) setTriggers(ts); }).catch((e) => fail('triggers', e)).finally(() => done('triggers'));
+    void homeVocabulary(addressee).then((v) => { keep({ vocabulary: v }); if (live) setVocabulary(v); }).catch((e) => fail('vocabulary', e)).finally(() => done('vocabulary'));
+    void listRunRecords({ token }, addressee as Address).then((r) => { keep({ records: r.records }); if (live) setRecords(r.records); }).catch((e) => fail('records', e)).finally(() => done('records'));
     type LibraryRow = { id: string; name: string; kind?: string; folder?: string; createdAt?: number; version?: number; isFolder?: boolean };
     const toToday = (rows: LibraryRow[]): TodayArtifact[] =>
       rows.filter((a) => !a.isFolder && typeof a.createdAt === 'number').map((a) => ({ id: a.id, name: a.name, createdAt: a.createdAt as number, ...(a.kind ? { kind: a.kind } : {}), ...(a.folder ? { folder: a.folder } : {}), ...(a.version ? { version: a.version } : {}) }));
@@ -71,7 +92,7 @@ export function useTodayReads(token: string | undefined, addressee: string | nul
       if (!h.delegation) { fail('artifacts', 'no stewardship delegation on this agent — Home cannot read its Library'); done('artifacts'); }
       else {
         void readHeldAgentCatalog(h.delegation, vaultReadWithDelegation)
-          .then((rows) => { if (live) setArtifacts(toToday(rows)); })
+          .then((rows) => { const a = toToday(rows); keep({ artifacts: a }); if (live) setArtifacts(a); })
           .catch((e) => fail('artifacts', e))
           .finally(() => done('artifacts'));
       }
@@ -81,12 +102,17 @@ export function useTodayReads(token: string | undefined, addressee: string | nul
     void fetch(`/connect/library${scopeQ}`, { headers: { authorization: `Bearer ${token}` } })
       .then((r) => { if (!r.ok) throw new Error(`the Library answered ${r.status}`); return r.json(); })
       .then((b: { artifacts?: LibraryRow[] }) => {
-        if (!live) return;
-        setArtifacts(toToday(b.artifacts ?? []));
+        const a = toToday(b.artifacts ?? []);
+        keep({ artifacts: a });
+        if (live) setArtifacts(a);
       })
       .catch((e) => fail('artifacts', e))
       .finally(() => done('artifacts'));
     return () => { live = false; };
   }, [token, addressee, libraryScope, heldKey]);
-  return { parked, triggers, vocabulary, artifacts, records, failed, pending, dropRun: (runRef) => setParked((p) => (p ?? []).filter((r) => r.runRef !== runRef)) };
+  return { parked, triggers, vocabulary, artifacts, records, failed, pending, dropRun: (runRef) => setParked((p) => {
+    const next = (p ?? []).filter((r) => r.runRef !== runRef);
+    mergeSnapshot<TodaySnapshot>(snapKeyRef.current, { runs: next });
+    return next;
+  }) };
 }

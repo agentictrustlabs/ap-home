@@ -11,7 +11,7 @@ import { FleetLines } from './FleetLines';
 import { fundThroughHarness } from '../../home/fund-harness';
 import { createPublicClient, http, formatUnits } from 'viem';
 import { baseSepolia } from 'viem/chains';
-import { typedTldForKind, tldOfKind, createManagedAgent, nameManagedAgent, personSignHash, listManagedAgents, invalidateRelatedOrgs, signsWithoutPrompt, type AgentKind, type ManagedAgent, type CreateManagedAgentResult } from '../../connect-client';
+import { typedTldForKind, tldOfKind, createManagedAgent, nameManagedAgent, personSignHash, listManagedAgents, peekManagedAgents, invalidateRelatedOrgs, signsWithoutPrompt, type AgentKind, type ManagedAgent, type CreateManagedAgentResult } from '../../connect-client';
 import { BusyButton } from '../shared/BusyButton';
 import { PrimaryPayee } from './PrimaryPayee';
 import { assignDefaultArchetype } from '../../home/default-archetype';
@@ -74,8 +74,10 @@ export const notifyAgentsChanged = (): void => {
  *  treasuries hanging off hidden ones). Pass 'roster' for the organizations list, which must show
  *  inactive orgs so they can be reactivated, and 'any' for a page addressed by a specific SA. */
 export function useManagedAgents(token: string | null, surface: OrgSurface = 'working') {
-  const [agents, setAgents] = useState<ManagedAgent[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  // FIRST PAINT FROM THE LAST READ: the tree this tab already holds shows at once (the switcher, a workspace's
+  // identity card), and the read below replaces it. Null after any write that changed the tree.
+  const [agents, setAgents] = useState<ManagedAgent[]>(() => peekManagedAgents(token, surface) ?? []);
+  const [loaded, setLoaded] = useState(() => peekManagedAgents(token, surface) !== null);
   const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
     const bump = (): void => { invalidateRelatedOrgs(); setReloadKey((k) => k + 1); };
