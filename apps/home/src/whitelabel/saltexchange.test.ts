@@ -22,6 +22,7 @@ it('registers all Salt Exchange callbacks and its workspace service on FaithNet'
     delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
     serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
     workspacePlaybookConfig: { context: 'saltexchange', archetype: 'saltexchange-agent' },
+    walletRecordConfig: { returnPath: '/badge-return', badgesOnly: true },
   });
 });
 

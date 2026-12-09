@@ -872,7 +872,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
       <p className="onboarding-sub">
         {appRequest
           ? appRequest.act === 'wallet-record'
-            ? 'Sign in to review the request from MyOrgWallet.'
+            ? `Sign in to review the request from ${whitelabel.relyingApps.find((a) => a.client_id === appRequest.from)?.name ?? 'MyOrgWallet'}.`
             : appRequest.act === 'membership'
             ? 'Sign in to review the membership invitation. No access changes until you approve.'
             : appRequest.act === 'profile'

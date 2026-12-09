@@ -163,6 +163,8 @@ const faithImpact: WhiteLabelConfig = {
       serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
       // The playbook its steward approves for the workspace from Salt Exchange setup (`workspace-playbook`).
       workspacePlaybookConfig: { context: 'saltexchange', archetype: 'saltexchange-agent' },
+      // An organization's steward asks for its badges from the organizations portal; the receipt returns to this page.
+      walletRecordConfig: { returnPath: '/badge-return', badgesOnly: true },
     }] satisfies WhiteLabelConfig['relyingApps'] : []),
     ...(CONNECT_DOMAIN === 'faithnet.me' ? [{
       client_id: 'myorgwallet',
@@ -172,6 +174,7 @@ const faithImpact: WhiteLabelConfig = {
       allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'service-agent-wire', 'peer-session'],
       home_api_bearer: ['governing-organizations', 'linkedin-badge', 'account-badge'],
       serviceAgentConfig: { a2aBase: 'https://myorgwallet-a2a.faithnet.ai' },
+      walletRecordConfig: { returnPath: '/records' },
       setup_notice: 'MyOrgWallet uses your personal smart account and can show the organizations you belong to so you can choose your wallet.',
       delegate: '0xf79DD6A7B77d775f2FdF8b595abFD33a44BFE89A',
     }, {

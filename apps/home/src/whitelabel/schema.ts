@@ -190,6 +190,14 @@ export interface RelyingApp {
   serviceAgentConfig?: {
     a2aBase: string;
   };
+  /** An app that may ask, at `/wallet-record`, for a credential the MyOrgWallet workspace issues into a vault of the
+   *  person who approves it. Home accepts the request only from this app's registered origins and returns the receipt to
+   *  `returnPath` on the origin that asked. `badgesOnly` limits the app to asking for one credential to be issued: it
+   *  cannot list, import or publish what a vault holds. */
+  walletRecordConfig?: {
+    returnPath: string;
+    badgesOnly?: boolean;
+  };
   /** The playbook the `workspace-playbook` ceremony assigns to this app's workspace: the Skills CONTEXT and ARCHETYPE
    *  whose compiled definition the steward approves. CURATED here, never taken from the request, so an app cannot ask
    *  a steward to approve some other behaviour (src/home/workspace-playbook.ts). */
