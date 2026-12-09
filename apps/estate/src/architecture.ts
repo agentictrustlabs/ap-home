@@ -2618,6 +2618,183 @@ export const POSTS: Post[] = [
   },
 ];
 
+// ───────────────────────────────────────────────────────────────── papers: the MyOrgWallet badge issuer
+
+const ISSUER_ALT =
+  'A sequence picture with six columns: an app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the agent vaults, ' +
+  'the MyOrgWallet workspace agent at myorgwallet-a2a.faithnet.ai, the SOS MCP server at sos-mcp.faithnet.ai, and the public ' +
+  'registries. The app sends the A2A messages myorgwallet.org.search and myorgwallet.org.registration-draft to the workspace, which ' +
+  'calls the MCP tools organization.search and organization.resolve. The app opens Home, where the steward signs the approval. Home ' +
+  'sends myorgwallet.credential.issue to the workspace, which resolves the record again, signs an SD-JWT credential and returns it. ' +
+  "Home writes the credential to the organization's vault with content.put and returns a receipt to the app.";
+
+const WORKSPACE = 'The MyOrgWallet workspace agent: one Cloudflare Worker at <code>myorgwallet-a2a.faithnet.ai</code> that answers A2A <code>SendMessage</code> on <code>/a2a</code>.';
+const SOS = 'The SOS MCP: one Cloudflare Worker at <code>sos-mcp.faithnet.ai</code>, reached from the workspace through a service binding (<code>SOS</code>), with its copy of the registries in the D1 database <code>sos-mcp</code>.';
+const HOME = 'Home at <code>faithnet.me</code>: the person’s browser for the approval, and Home’s own server for the vault write.';
+
+const ISSUER_STEPS: Step[] = [
+  {
+    id: 'find', name: 'Find', color: '#60a5fa', at: [140, 324],
+    summary: 'The app asks the workspace who the organization is.',
+    why: 'A badge is only worth what its source is worth. Starting from the public registry means the person never types a state ID, a status or an EIN: they choose their organization from records the state and the IRS keep.',
+    what: [
+      'The app sends the A2A message <code>myorgwallet.org.search</code> with a name, and the person’s Home id_token as its bearer.',
+      'The workspace calls the MCP tool <code>organization.search</code>. The SOS MCP answers from its daily copy of the Colorado business register. Until that copy is complete it also asks Colorado’s open data live.',
+      'Each candidate comes back with its registrations, its identifiers (state ID, EIN from the IRS exempt-organization list, LEI from GLEIF) and the evidence for each: which source, when, and whether the link is <em>authoritative</em> (the registry states it) or <em>probable</em> (a name match).',
+    ],
+    where: [WORKSPACE, SOS],
+    by: 'Code only. No model chooses the organization; the person does.',
+    reads: ['The Colorado Secretary of State business entities (<code>data.colorado.gov</code>), copied once a day, or read live.', 'The IRS exempt-organization list for Colorado.', 'GLEIF’s LEI records and registration authorities.'],
+    leaves: ['Nothing. A search signs nothing and saves nothing.'],
+    stops: ['<code>503</code> when the SOS MCP cannot be reached.', 'An empty list when nothing matches: the person can search by another name or by the website.'],
+  },
+  {
+    id: 'draft', name: 'Draft', color: '#60a5fa', at: [140, 494],
+    summary: 'The chosen record becomes the badge’s claims.',
+    why: 'The claims a credential carries should come from the record, word for word, and from nowhere else. Building them in the workspace, from one resolved record, keeps the app from adding or changing a claim.',
+    what: [
+      'The app sends <code>myorgwallet.org.registration-draft</code> with the record’s reference, for example <code>RA000599:20251524605</code> (GLEIF’s code for the Colorado Secretary of State, then the state ID).',
+      'The workspace calls <code>organization.resolve</code> and builds a <code>StateRegistration</code> draft: name, registration number, authority, jurisdiction, status, entity type, formation date, address, the EIN when the IRS list states it for this exact record, the date read, and the method.',
+      'The draft carries one sentence that says it plainly, such as “Colorado Secretary of State lists Richcanvas LLC as registration 20251524605, status Good Standing.”',
+    ],
+    where: [WORKSPACE, SOS],
+    by: 'Code only.',
+    reads: ['The resolved record and its evidence.'],
+    leaves: ['A draft in the app. Nothing is signed yet.'],
+    stops: ['<code>400</code> for a reference that is not a Colorado state ID.', 'A probable EIN is left out of the claims.'],
+  },
+  {
+    id: 'approve', name: 'Approve', color: '#34d399', at: [140, 650],
+    summary: 'The steward reads the claims at Home and signs.',
+    why: 'An organization’s badge speaks for the organization. Only someone who stewards it may ask for one, and they should see exactly what will be signed, at their own Home, not in the app that asked.',
+    what: [
+      'The app opens Home in a popup with an issue intent: the credential type, the claims and the organization as holder.',
+      'Home shows the claims. The steward signs an approval with the organization’s smart account: the draft, the issuing workspace, a fresh holder key made in this browser, a salt, and an expiry ten minutes out.',
+    ],
+    where: [HOME],
+    by: 'The steward.',
+    reads: ['The intent from the app.', 'The steward’s relationship to the organization, from Home.'],
+    leaves: ['A signed approval, held in the popup.'],
+    stops: ['The steward closes the popup: nothing is issued.', 'A person who does not steward the organization cannot sign for it.'],
+  },
+  {
+    id: 'issue', name: 'Issue', color: '#60a5fa', at: [360, 800],
+    summary: 'Home sends the approval to the workspace issuer.',
+    why: 'The issuer must see the approval itself, not an app’s account of it. Home sends it straight to the workspace, so the app is never between the signature and the signer.',
+    what: [
+      'Home sends the A2A message <code>myorgwallet.credential.issue</code> with the approval and its signature.',
+      'The workspace checks the approval’s shape and limits (at most 12 claims, each under 300 characters), that it names this workspace and issuer, that it has not expired, and that the organization’s account signed it, verified on chain.',
+    ],
+    where: [WORKSPACE, 'Home reaches it through its own <code>/wallet-issuer/a2a</code> route.'],
+    by: 'Code only.',
+    reads: ['The approval and its signature.', 'The organization’s smart account, on chain.'],
+    leaves: ['Nothing yet.'],
+    stops: ['<code>400</code> for an approval that is malformed, expired or for another issuer.', '<code>403</code> when the signature does not verify.'],
+  },
+  {
+    id: 'recheck', name: 'Check again', color: '#fbbf24', at: [820, 852],
+    summary: 'The workspace reads the registry again before it signs.',
+    why: 'The draft passed through a browser. The issuer trusts only the registry, so it reads the record again and signs only claims the registry still states.',
+    what: [
+      'The workspace calls <code>organization.resolve</code> for the same reference and rebuilds the claims.',
+      'Any difference, a changed status or address, or a claim the registry does not make, refuses the request.',
+    ],
+    where: [WORKSPACE, SOS],
+    by: 'Code only.',
+    reads: ['The registry record, now.'],
+    leaves: ['Nothing on a refusal.'],
+    stops: ['<code>409</code> when the record differs from the draft: start again from Find.'],
+  },
+  {
+    id: 'sign', name: 'Sign', color: '#60a5fa', at: [658, 934],
+    summary: 'The workspace signs an SD-JWT credential.',
+    why: 'A badge must be checkable by anyone, later, without asking MyOrgWallet. A signed credential, bound to an issuing key the workspace’s custodian authorized, can be.',
+    what: [
+      'The workspace signs an SD-JWT verifiable credential: the claims, the organization as subject, bound to the holder key from the approval.',
+      'It returns the credential with its issuer binding: the record that the <code>myorgwallet-app.org</code> custodian authorized this signing key.',
+    ],
+    where: [WORKSPACE],
+    by: 'Code, with the workspace issuing key.',
+    reads: ['The issuer binding, from the workspace’s own store.'],
+    leaves: ['The credential, returned to Home. The workspace keeps no copy.'],
+    stops: ['<code>503</code> when the custodian’s authorization is missing, expired or revoked.'],
+  },
+  {
+    id: 'store', name: 'Store', color: '#a78bfa', at: [360, 1062],
+    summary: 'Home writes the badge to the organization’s vault.',
+    why: 'The badge belongs to the organization, so it lives in the organization agent’s vault, not in the app and not in the workspace. Any app the steward allows can read it there.',
+    what: [
+      'Home checks that the signed credential says exactly what the steward approved, presents it once to prove the holder key, and writes the credential and that delivery receipt with <code>content.put</code>.',
+      'An organization’s badge goes to the organization agent’s vault. A personal badge, such as LinkedIn or email, goes to the person’s.',
+    ],
+    where: [HOME, 'The vault is the organization agent’s own store, reached through Home’s organization plane.'],
+    by: 'Code only.',
+    reads: ['The credential and the approval.'],
+    leaves: ['The credential and its delivery receipt, in the vault.'],
+    stops: ['The write is refused or lands only in a cache: Home says so, and the app shows nothing as saved.'],
+  },
+  {
+    id: 'receipt', name: 'Receipt', color: '#34d399', at: [300, 1160],
+    summary: 'The app learns the badge’s hash.',
+    why: 'The app needs to show the badge without holding it. A hash is enough to list it, and to read it back from the vault when asked.',
+    what: [
+      'Home returns a receipt with the credential’s hash to the app that asked. The app’s badge card turns green.',
+      'From the card, the steward can later publish the badge as a public attestation on FaithNet. That is its own approval at Home.',
+    ],
+    where: ['The app, in the browser.'],
+    by: 'Code only.',
+    reads: ['The receipt.'],
+    leaves: ['A reference to the badge in the app’s own list.'],
+    stops: ['A receipt for another person or organization is ignored.'],
+  },
+];
+
+const ISSUER_BODY = `<h2>What a badge is</h2>
+<p>A badge is a verifiable credential with one plain sentence on its face: “Colorado Secretary of State lists Richcanvas LLC as registration 20251524605, status Good Standing.” Behind the sentence are the claims, signed by an issuer, held in the holder’s own vault. A person holds badges for themselves (their email address, their LinkedIn or Google account). An organization holds badges about itself (its state registration, its domain and website, its contact email).</p>
+<p>The MyOrgWallet workspace is that issuer. It is an A2A agent at <code>myorgwallet-a2a.faithnet.ai</code>. It never holds a badge, and it signs one only after the holder has approved it at their own Home and the source has said it again.</p>
+
+<h2>Who does what</h2>
+<ul>
+<li><b>An app</b> asks. MyOrgWallet’s own app at <code>myorgwallet.faithnet.ai</code> does today. An app such as Salt Exchange asks the same way: the same A2A messages, the same Home popup.</li>
+<li><b>Home</b> at <code>faithnet.me</code> is where the person signs in, where they approve, and the only party that writes to their vaults.</li>
+<li><b>The MyOrgWallet workspace</b> drafts and issues. Each kind of badge has a check it runs before signing: the registry for a state registration, DNS for a domain, Home’s own proof for an email.</li>
+<li><b>The SOS MCP</b> at <code>sos-mcp.faithnet.ai</code> is an MCP server of read-only <code>organization.*</code> tools: search, resolve, registrations, identifiers, legal status, filing history, officers, evidence. It keeps a daily copy of the Colorado register and the IRS exempt-organization list, imports GLEIF’s registration authorities weekly, and asks GLEIF live for LEIs.</li>
+<li><b>The vaults</b> hold the badges: the person agent’s vault for personal badges, the organization agent’s for the organization’s.</li>
+</ul>
+
+<h2>Why the workspace reads the registry twice</h2>
+<p>The draft is built from the registry, then travels through the app and the browser to Home and back. Nothing on that path is trusted. So when the approval arrives, the workspace resolves the record again and compares. If the state has changed the status in the meantime, or anything in the draft was altered, the answer is <code>409</code> and nothing is signed. The same rule holds for the other organization badges: the domain badge reads the DNS TXT record again, and the email badge checks Home’s signed proof.</p>
+
+<h2>What each identifier is worth</h2>
+<p>Every link the SOS MCP makes carries its evidence. A state ID read from the Colorado register is <em>authoritative</em>. An EIN is authoritative only when a source states it for that same record, as Colorado’s charity register does. An EIN found by matching names against the IRS list is <em>probable</em>: the MCP shows it, but the badge leaves it out.</p>
+
+<h2>The guide</h2>
+<p>The badges build on one another. A person who signed in with a work email gives away their organization’s domain. The domain’s website names the organization. The name finds the state record. The state registration badge comes first, then the domain and website badge (a DNS TXT record, and the site loading over HTTPS), then the organization’s email. MyOrgWallet’s chat walks a person through them in that order, with the next badge always one button away.</p>
+
+<h2>What is not built yet</h2>
+<ul>
+<li>Only Colorado. Other states’ registers are next. GLEIF’s directory already names their registration authorities.</li>
+<li>A badge for a person’s role in the organization, checked against the officers the registry lists.</li>
+<li>Salt Exchange does not yet send these messages. The picture shows where it fits.</li>
+</ul>`;
+
+export const PAPERS: Post[] = [
+  {
+    slug: 'myorgwallet-badge-issuer',
+    title: 'MyOrgWallet: the badge issuer for people and organizations',
+    date: '2026-12-09',
+    description:
+      'How an app gets a signed badge for a person or an organization: the A2A messages between the app, Home, the MyOrgWallet workspace and the SOS MCP, why the issuer reads the registry twice, and where the badge is kept. Traced for a Secretary of State badge.',
+    picture: {
+      svg: '/architecture/badge-issuer-flow.svg', png: '/architecture/badge-issuer-flow.png', alt: ISSUER_ALT, width: 1460, height: 1340,
+      caption: 'Blue arrows are A2A messages. Amber are MCP tool calls. Green is the browser. Purple is a write to a vault. Dashed arrows are replies.',
+    },
+    steps: ISSUER_STEPS,
+    byHeading: 'Who acts',
+    body: ISSUER_BODY,
+  },
+];
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const longDate = (iso: string): string => { const [y, m, d] = iso.split('-').map(Number); return `${d} ${MONTHS[m! - 1]} ${y}`; };
 const attr = (s: string): string => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -2625,22 +2802,30 @@ const attr = (s: string): string => s.replace(/&/g, '&amp;').replace(/"/g, '&quo
 export interface ArchitectureInput { name: string; origin: string }
 
 /** The posts as cards, newest first: the architecture index, and the front page of a visitor who is not signed in. */
-export function postCards(limit = POSTS.length): string {
-  return POSTS.slice(0, limit).map((post) => `<article class="post-card">
-<a class="thumb" href="/architecture/${post.slug}"><img src="${post.picture.svg}" alt="" width="${post.picture.width}" height="${post.picture.height}" loading="lazy"></a>
-<h2><a href="/architecture/${post.slug}">${post.title}</a></h2>
+export function postCards(limit = POSTS.length, posts = POSTS, base = '/architecture', read = 'Read the post'): string {
+  return posts.slice(0, limit).map((post) => `<article class="post-card">
+<a class="thumb" href="${base}/${post.slug}"><img src="${post.picture.svg}" alt="" width="${post.picture.width}" height="${post.picture.height}" loading="lazy"></a>
+<h2><a href="${base}/${post.slug}">${post.title}</a></h2>
 <p class="quiet"><time datetime="${post.date}">${longDate(post.date)}</time></p>
 <p>${post.description}</p>
-<p><a href="/architecture/${post.slug}">Read the post →</a></p>
+<p><a href="${base}/${post.slug}">${read} →</a></p>
 </article>`).join('\n');
 }
 
-export function architectureIndex(p: ArchitectureInput): string {
+/** Posts and papers are two tabs of one page. */
+const tabs = (on: 'posts' | 'papers'): string => `<nav class="tabs" aria-label="Architecture">
+<a href="/architecture"${on === 'posts' ? ' aria-current="page"' : ''}>Posts</a><a href="/architecture/papers"${on === 'papers' ? ' aria-current="page"' : ''}>Papers</a>
+</nav>`;
+
+export function architectureIndex(p: ArchitectureInput, tab: 'posts' | 'papers' = 'posts'): string {
+  const papers = tab === 'papers';
   return shell({
-    name: p.name, current: 'architecture', title: `Architecture · ${p.name}`,
-    description: `How ${p.name} works: the agent harness, skills, authority and records, in pictures.`,
-    canonical: `${p.origin}/architecture`,
-    main: `<h1>Architecture</h1>\n<p class="quiet">How this estate works, in pictures.</p>\n${postCards()}`,
+    name: p.name, current: 'architecture', title: `${papers ? 'Papers' : 'Architecture'} · ${p.name}`,
+    description: papers
+      ? `Papers on how ${p.name} works: one system each, end to end, with the messages between its agents.`
+      : `How ${p.name} works: the agent harness, skills, authority and records, in pictures.`,
+    canonical: `${p.origin}/architecture${papers ? '/papers' : ''}`,
+    main: `<h1>Architecture</h1>\n${tabs(tab)}\n<p class="quiet">${papers ? 'One system each, end to end: the agents, the messages between them, and what each one checks.' : 'How this estate works, in pictures.'}</p>\n${papers ? postCards(PAPERS.length, PAPERS, '/architecture/papers', 'Read the paper') : postCards()}`,
   });
 }
 
@@ -2674,15 +2859,15 @@ ${list(s.stops)}
 </aside>`;
 }
 
-export function architecturePost(p: ArchitectureInput, slug: string): string | null {
-  const post = POSTS.find((x) => x.slug === slug);
+export function architecturePost(p: ArchitectureInput, slug: string, paper = false): string | null {
+  const post = (paper ? PAPERS : POSTS).find((x) => x.slug === slug);
   if (!post) return null;
-  const pic = post.picture, steps = post.steps;
-  const head = `<p class="quiet"><a href="/architecture">Architecture</a> · <time datetime="${post.date}">${longDate(post.date)}</time></p>
+  const pic = post.picture, steps = post.steps, base = paper ? '/architecture/papers' : '/architecture';
+  const head = `<p class="quiet"><a href="/architecture">Architecture</a>${paper ? ' · <a href="/architecture/papers">Papers</a>' : ''} · <time datetime="${post.date}">${longDate(post.date)}</time></p>
 <h1>${post.title}</h1>
 <p class="lede">${post.description}</p>`;
   const meta = { name: p.name, current: 'architecture' as const, title: `${post.title} · ${p.name}`, description: post.description,
-    canonical: `${p.origin}/architecture/${post.slug}`, image: `${p.origin}${pic.png}`, article: true };
+    canonical: `${p.origin}${base}/${post.slug}`, image: `${p.origin}${pic.png}`, article: true };
   if (!steps) return shell({ ...meta, main: `<article class="post">
 ${head}
 <figure class="picture wide">
