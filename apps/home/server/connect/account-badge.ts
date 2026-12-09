@@ -3,6 +3,9 @@
 // The wallet prepares a badge with its app token (through the MyOrgWallet workspace agent). Google is verified in a
 // Home session through Google sign-in; an email address is entered in MyOrgWallet, which relays the address and the
 // code with the same app token. Either way the person then approves the signed draft on Home's wallet-record page.
+// An organization's contact address works the same way with `holderOrg`: Home signs the verified address for that
+// organization (its own proof type) and returns the draft, which a steward then issues into the organization's
+// vault through the ordinary wallet-record issuance, where the organization itself signs the approval.
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { CompactSign } from "jose";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
@@ -32,6 +35,8 @@ const proofType = {
   google: "google-account+jws",
   email: "email-address+jws",
 } as const;
+const orgEmailProof = "org-email-address+jws";
+const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const MAX_ATTEMPTS = 5;
 
@@ -138,6 +143,13 @@ async function prepare(ctx: FnContext, provider: BadgeProvider, body: Body) {
     typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
   if (provider === "email" && (!EMAIL_RE.test(email) || email.length > 254))
     return response({ error: "Enter a valid email address." }, 400);
+  const holderOrg =
+    typeof body?.holderOrg === "string" ? body.holderOrg.toLowerCase() : undefined;
+  if (
+    body?.holderOrg !== undefined &&
+    (provider !== "email" || !holderOrg || !ADDRESS_RE.test(holderOrg) || holderOrg === who.person)
+  )
+    return response({ error: "Choose an organization for its email badge." }, 400);
   if (provider === "google" && !googleClient(env))
     return response(
       { code: "google_unconfigured", error: "Google badges are unavailable." },
@@ -152,7 +164,7 @@ async function prepare(ctx: FnContext, provider: BadgeProvider, body: Body) {
     },
   );
   if (provider === "email") {
-    const sent = await sendCode(ctx, { state, person: who.person }, email);
+    const sent = await sendCode(ctx, { state, person: who.person }, email, holderOrg);
     if (!sent.ok) return sent.response;
     return response({ state, person: who.person, ...sent.result });
   }
@@ -358,7 +370,12 @@ function returnToWalletRecord(
 type Sent =
   | { ok: true; result: { delivery: "sent" | "logged"; devCode?: string } }
   | { ok: false; response: Response };
-async function sendCode({ env }: FnContext, t: Target, email: string): Promise<Sent> {
+async function sendCode(
+  { env }: FnContext,
+  t: Target,
+  email: string,
+  holderOrg?: string,
+): Promise<Sent> {
   const addressHash = digest(email);
   // The same limits as Home's sign-in codes: per caller, per address and for the whole Home. Requests arrive through
   // the wallet's agent, so the caller is the signed-in person rather than an IP address.
@@ -379,17 +396,22 @@ async function sendCode({ env }: FnContext, t: Target, email: string): Promise<S
     .padStart(6, "0");
   const key = codeKey(t.person, t.state);
   await clearOtpTries(env.AUTH_CODES, key);
-  await env.AUTH_CODES.put(key, JSON.stringify({ email, code, attempts: 0 }), {
-    expirationTtl: ttl,
-  });
+  await env.AUTH_CODES.put(
+    key,
+    JSON.stringify({ email, code, attempts: 0, ...(holderOrg && { holderOrg }) }),
+    { expirationTtl: ttl },
+  );
+  const purpose = holderOrg
+    ? "your organization's MyOrgWallet email credential"
+    : "your MyOrgWallet email credential";
   const brand = whitelabel.brand.name;
   // Counted above with Home's sign-in code limits, so the general mail caps do not count it again.
   const sent = await sendEmail(env, {
     signinCode: true,
     to: email,
     subject: `${code} is your ${brand} email verification code`,
-    text: `Your code to verify this address for your MyOrgWallet email credential is ${code}. It expires in 10 minutes. If you did not request it, ignore this email.`,
-    html: `<p style="font-size:15px">Your code to verify this address for your MyOrgWallet email credential:</p><p style="font-size:30px;font-weight:700;letter-spacing:4px;margin:8px 0">${code}</p><p style="font-size:13px;color:#6b7280">Expires in 10 minutes. If you did not request it, ignore this email.</p>`,
+    text: `Your code to verify this address for ${purpose} is ${code}. It expires in 10 minutes. If you did not request it, ignore this email.`,
+    html: `<p style="font-size:15px">Your code to verify this address for ${purpose}:</p><p style="font-size:30px;font-weight:700;letter-spacing:4px;margin:8px 0">${code}</p><p style="font-size:13px;color:#6b7280">Expires in 10 minutes. If you did not request it, ignore this email.</p>`,
   });
   if (!sent.ok)
     return { ok: false, response: response({ error: "Home could not send the code." }, 502) };
@@ -415,6 +437,7 @@ async function verifyCode(env: FnContext["env"], t: Target, raw: unknown) {
     email: string;
     code: string;
     attempts: number;
+    holderOrg?: string;
   };
   const admit = await admitOtpTry(env.AUTH_CODES, key);
   if (admit && !admit.allowed) {
@@ -440,6 +463,27 @@ async function verifyCode(env: FnContext["env"], t: Target, raw: unknown) {
   }
   await env.AUTH_CODES.delete(key);
   await clearOtpTries(env.AUTH_CODES, key);
+  if (rec.holderOrg) {
+    // The organization's contact address: signed for the organization, returned for the steward to issue.
+    const evidence = await saveEvidence(
+      env,
+      "email",
+      t.person,
+      t.state,
+      {
+        type: "EmailCredential",
+        statement: "The organization verified its contact email address.",
+        claims: {
+          email: rec.email,
+          purpose: "organization contact",
+          verificationMethod: "EmailOneTimeCode",
+        },
+      },
+      rec.holderOrg,
+    );
+    if (!evidence) return expired("email");
+    return response({ ok: true, holderOrg: rec.holderOrg, draft: evidence.draft });
+  }
   const evidence = await saveEvidence(env, "email", t.person, t.state, {
     type: "EmailCredential",
     statement: "I verified my email address.",
@@ -456,6 +500,7 @@ async function saveEvidence(
   person: string,
   state: string,
   base: { type: string; statement: string; claims: Record<string, string> },
+  holderOrg?: string,
 ) {
   const draft = {
     type: base.type,
@@ -467,7 +512,7 @@ async function saveEvidence(
     toBytes(
       canonicalize({
         audience: "myorgwallet-app.workspace",
-        holder: person,
+        holder: holderOrg ?? person,
         draft,
       }),
     ),
@@ -477,7 +522,7 @@ async function saveEvidence(
     .setProtectedHeader({
       alg: signer.alg,
       kid: signer.kid,
-      typ: proofType[provider],
+      typ: holderOrg ? orgEmailProof : proofType[provider],
     })
     .sign(signer.privateKey);
   const evidence = {

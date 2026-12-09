@@ -89,6 +89,7 @@ async function expectSigned(
     claims: Record<string, string>;
   },
   typ: string,
+  holder = person,
 ) {
   const { homeProof, ...claims } = draft.claims;
   const proof = await compactVerify(homeProof!, broker.publicKey, {
@@ -100,7 +101,7 @@ async function expectSigned(
       toBytes(
         canonicalize({
           audience: "myorgwallet-app.workspace",
-          holder: person,
+          holder,
           draft: { ...draft, claims },
         }),
       ),
@@ -316,4 +317,38 @@ it("refuses a badge the wallet did not prepare", async () => {
   ).toBe(410);
   expect(records.has(readyKey("email", person, state))).toBe(false);
   expect(sent).not.toHaveBeenCalled();
+});
+
+it("signs an organization's contact address for that organization and returns the draft", async () => {
+  const org = "0x" + "4".repeat(40);
+  const r = await call(
+    { provider: "email", action: "prepare", email: "Info@Example.test", holderOrg: org.toUpperCase().replace("0X", "0x") },
+    null,
+  );
+  expect(r.status).toBe(200);
+  const { state } = await r.json();
+  const mail = sent.mock.calls[0]![1];
+  expect(mail.to).toBe("info@example.test");
+  expect(mail.text).toContain("your organization's MyOrgWallet email credential");
+  const code = mail.text.match(/\b(\d{6})\b/)![1];
+  const ok = await call({ provider: "email", action: "confirm", state, code }, null);
+  expect(ok.status).toBe(200);
+  const { holderOrg, draft } = await ok.json();
+  expect(holderOrg).toBe(org);
+  expect(draft.claims).toMatchObject({
+    email: "info@example.test",
+    purpose: "organization contact",
+    connectedBy: person,
+    requestId: state,
+    verificationMethod: "EmailOneTimeCode",
+  });
+  await expectSigned(draft, "org-email-address+jws", org);
+  // Only email badges name an organization, and never the person's own account.
+  expect((await call({ provider: "google", action: "prepare", holderOrg: org }, null)).status).toBe(400);
+  expect(
+    (await call({ provider: "email", action: "prepare", email: "a@b.test", holderOrg: person }, null)).status,
+  ).toBe(400);
+  expect(
+    (await call({ provider: "email", action: "prepare", email: "a@b.test", holderOrg: "org" }, null)).status,
+  ).toBe(400);
 });
