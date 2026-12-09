@@ -19,7 +19,7 @@ const walletRequesters = whitelabel.relyingApps.filter((a) => a.walletRecordConf
 export function appRequestOf(loc: Pick<Location, 'pathname' | 'search'> = window.location): AppRequest | null {
   const q = new URLSearchParams(loc.search);
   const from = q.get('from');
-  if (loc.pathname === '/wallet-record' && from && walletRequesters.includes(from)) return { act: 'wallet-record', name: null, from };
+  if (loc.pathname === '/wallet-record' && from && (from === 'myorgwallet' || walletRequesters.includes(from))) return { act: 'wallet-record', name: null, from };
   if (loc.pathname === '/organization-invitation') return from && q.get('org') ? { act: 'membership', name: null, from } : null;
   if (loc.pathname === '/household-steward-invitation') return from && q.get('household') ? { act: 'steward', name: q.get('name')?.trim() || null, from } : null;
   if (loc.pathname === '/household-setup') return from && q.get('attempt') ? { act: 'household', name: q.get('name')?.trim() || null, from } : null;
