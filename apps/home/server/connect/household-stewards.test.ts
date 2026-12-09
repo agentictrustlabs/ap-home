@@ -165,7 +165,65 @@ describe('the accept says what the person\'s OWN record holds (the household age
     store.set(`related:${B}:${ORG}`, JSON.stringify({ orgAgent: ORG, kind: 'household', relationship: 'member', memberAccessDelegation: wire(B) }));
     await invited(ORG);
     await post({ action: 'accept', org: ORG });
-    expect(JSON.parse(store.get(`related:${B}:${ORG}`)!).orgName).toBe(ORG);
-    expect(merged[0]).not.toHaveProperty('orgName');
+    // the inviting steward's OWN link names it, so that name stands in; the address the app sent never does
+    expect(JSON.parse(store.get(`related:${B}:${ORG}`)!).orgName).toBe('Pedersen household');
+    expect(merged[0]).toMatchObject({ orgName: 'Pedersen household' });
+  });
+});
+
+describe('every organization, with no app in between (Home\'s own Stewards panel)', () => {
+  const getQ = async (qs: string) => { const r = await handleGet({ request: new Request(`https://home.test/connect/household-stewards?${qs}`, { headers: { authorization: 'Bearer t' } }), env: env() }, deps); return { status: r.status, body: await r.json() as Record<string, any> }; };
+  const asOrg = () => store.set(`related:${A}:${ORG}`, JSON.stringify({ orgAgent: ORG, orgName: 'Missio Nexus', kind: 'org', relationship: 'steward', stewardshipDelegation: wire(A) }));
+
+  it('the invitee finds the invitation in their own Home, and their link arrives as what the agent IS', async () => {
+    asOrg();
+    as(A); expect((await post({ action: 'invite', org: ORG, invitee: C, delegation: wire(C) })).status).toBe(200);
+    as(C);
+    const mine = await getQ('mine=1');
+    expect(mine.body.invitations).toEqual([expect.objectContaining({ org: ORG, invitee: C, kind: 'org', householdName: 'Missio Nexus', state: 'pending' })]);
+    expect(mine.body.invitations[0]).not.toHaveProperty('delegation');
+    await post({ action: 'accept', org: ORG });
+    expect(JSON.parse(store.get(`related:${C}:${ORG}`)!)).toMatchObject({ kind: 'org', orgName: 'Missio Nexus', relationship: 'steward' });
+    expect((await getQ('mine=1')).body.invitations).toEqual([]);
+  });
+  it('an app never reads a person\'s invitations', async () => {
+    as(C, 'app');
+    expect((await getQ('mine=1')).body.code).toBe('session_required');
+  });
+  it('a member the server marked is no steward whatever their link says, until they accept an invitation', async () => {
+    store.set(`member-mark:${B}:${ORG}`, '{}');
+    store.set(`related:${B}:${ORG}`, JSON.stringify({ orgAgent: ORG, kind: 'org', relationship: 'steward', stewardshipDelegation: wire(B), memberAccessDelegation: wire(B) }));
+    as(B); expect((await post({ action: 'invite', org: ORG, invitee: C, delegation: wire(C) })).body.code).toBe('not_a_steward');
+    as(A); await post({ action: 'invite', org: ORG, invitee: B, delegation: wire(B) });
+    as(B); await post({ action: 'accept', org: ORG });
+    expect(store.has(`member-mark:${B}:${ORG}`)).toBe(false);
+  });
+  it('ending: refused while the grant still verifies, refused for yourself, recorded once the chain shows the revoke', async () => {
+    as(A); await post({ action: 'invite', org: ORG, invitee: C, delegation: wire(C) });
+    as(C); await post({ action: 'accept', org: ORG });
+    as(A);
+    expect((await getQ(`org=${ORG}&wireOf=${C}`)).body.delegation).toEqual(wire(C));
+    expect((await post({ action: 'end', org: ORG, steward: C })).body.code).toBe('still_live');
+    expect((await post({ action: 'end', org: ORG, steward: A })).body.code).toBe('self_end');
+    revoked.add(C);
+    expect(await post({ action: 'end', org: ORG, steward: C })).toMatchObject({ status: 200, body: { ended: C } });
+    expect(store.has(`related:${C}:${ORG}`)).toBe(false); // no member grant: the agent leaves their list
+    const { body } = await get();
+    expect(body.people.map((p: { agent: string }) => p.agent)).not.toContain(C);
+    expect(body.lapsed).toEqual([]);
+    expect(body.invitations.find((i: { invitee: string }) => i.invitee === C).state).toBe('ended');
+    as(C); expect((await post({ action: 'accept', org: ORG })).body.code).toBe('no_invitation');
+  });
+  it('ending a steward who is also a member leaves them a member; a non-steward ends nobody', async () => {
+    as(A); await post({ action: 'invite', org: ORG, invitee: B, delegation: wire(B) });
+    as(B); await post({ action: 'accept', org: ORG });
+    as(C); expect((await post({ action: 'end', org: ORG, steward: B })).body.code).toBe('not_a_steward');
+    expect((await getQ(`org=${ORG}&wireOf=${B}`)).body.code).toBe('not_a_steward');
+    // only B's STEWARDSHIP grant is revoked; the member grant still verifies in this test's chain
+    const live = deps.verify; (deps as { verify: typeof verify }).verify = async (o, p, w) => p !== B && live(o, p, w);
+    try {
+      as(A); expect((await post({ action: 'end', org: ORG, steward: B })).status).toBe(200);
+    } finally { (deps as { verify: typeof verify }).verify = live; }
+    expect(JSON.parse(store.get(`related:${B}:${ORG}`)!)).toMatchObject({ relationship: 'member', stewardshipDelegation: null });
   });
 });

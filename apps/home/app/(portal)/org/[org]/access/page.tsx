@@ -2,6 +2,8 @@
 import { use, useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { OrgAccessSection } from '../../../../../src/components/portal/settings/org-manage';
+import { OrgStewardsPanel } from '../../../../../src/components/portal/OrgStewardsPanel';
+import { orgKindWordOf } from '../../../../../src/lib/agent-class';
 import { OrgEntitlementsPanel } from '../../../../../src/components/portal/OrgEntitlementsPanel';
 import { useSession } from '../../../../../src/context/session';
 import { listMyOrgs, type MyOrg } from '../../../../../src/connect-client';
@@ -29,6 +31,10 @@ export default function OrgAccessPage({ params }: { params: Promise<{ org: strin
   return (
     <>
       <OrgAccessSection orgSa={org} />
+      {/* Who stewards it, and how another person comes to — steward invitations for every kind of agent. */}
+      <div style={{ marginTop: '1.5rem' }}>
+        <OrgStewardsPanel org={org} what={record?.kind ? orgKindWordOf(record.kind) : 'organization'} />
+      </div>
       {/* Cross-principal member entitlements — steward-only (needs the stewardship wire). */}
       {stewardship && (
         <div className="dash-section" style={{ marginTop: '1.5rem' }}>
