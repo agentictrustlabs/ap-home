@@ -24,8 +24,8 @@ export default function CredentialsPage() {
     };
   }, [agentAddress, token]);
   return (
-    <SectionShell title="Credentials" description="Your badges: verifiable credentials other agents issued to you, and what backs each one.">
-      {sources ? <CredentialBadges sources={sources} whose="your" /> : <Empty>Sign in to see your badges.</Empty>}
+    <SectionShell title="Credentials" description="Verifiable credentials other agents issued to you, and what backs each one.">
+      {sources ? <CredentialBadges sources={sources} whose="your" /> : <Empty>Sign in to see your credentials.</Empty>}
     </SectionShell>
   );
 }

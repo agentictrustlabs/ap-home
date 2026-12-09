@@ -143,7 +143,7 @@ export function OrgCredentialsSection({ orgSa }: { orgSa: string }) {
   if (!loaded) return <Loading title="Credentials" />;
   if (!record) return <NoRecord title="Credentials" />;
   return (
-    <SectionShell title="Credentials" description="This organization's badges: verifiable credentials other agents issued to it, and what backs each one.">
+    <SectionShell title="Credentials" description="Verifiable credentials other agents issued to this organization, and what backs each one.">
       {sources
         ? <CredentialBadges sources={sources} whose="this organization's" />
         : <p className="manage-card-blurb">No stewardship delegation — can&rsquo;t read the org&rsquo;s vault.</p>}

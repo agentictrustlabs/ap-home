@@ -111,7 +111,7 @@ export function CredentialBadges({ sources, whose }: { sources: BadgeSources; wh
     .sort((a, b) => (b.issuedAt ?? '').localeCompare(a.issuedAt ?? ''));
 
   return (
-    <Section title="Badges" count={badges.length || undefined} aside={<span>verifiable credentials {whose} agent holds — issued by others, kept in {whose} vault</span>}>
+    <Section title="Held credentials" count={badges.length || undefined} aside={<span>verifiable credentials {whose} agent holds — issued by others, kept in {whose} vault</span>}>
       {vault.state === 'error' && <Unknown partial={badges.length > 0} read={<>the vault could not be read ({vault.error})</>} />}
       {library?.state === 'error' && <Unknown partial={badges.length > 0} read={<>the Library&rsquo;s credentials could not be read ({library.error})</>} />}
       {badges.length > 0 ? (
@@ -121,8 +121,8 @@ export function CredentialBadges({ sources, whose }: { sources: BadgeSources; wh
       ) : loading ? (
         <SkeletonRows rows={2} />
       ) : vault.state === 'ok' && (library === null || library.state === 'ok') ? (
-        <Empty title="No badges yet">
-          A badge is a credential another agent issues — an organization vouching for its member, a countersigned
+        <Empty title="No credentials yet">
+          A credential is issued by another agent — an organization vouching for its member, a countersigned
           relationship, a verified account. When one is issued it is delivered here.
         </Empty>
       ) : null}
