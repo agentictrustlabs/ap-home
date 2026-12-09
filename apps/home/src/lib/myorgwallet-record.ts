@@ -51,6 +51,8 @@ export type WalletIntent = {
   action:
     | "issue"
     | "linkedin"
+    | "google"
+    | "email"
     | "publish"
     | "browse"
     | "import"
@@ -82,6 +84,8 @@ export function parseWalletIntent(raw: string): WalletIntent {
     ![
       "issue",
       "linkedin",
+      "google",
+      "email",
       "publish",
       "browse",
       "import",
@@ -142,7 +146,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     person: p.person,
     ...(p.holderOrg && { holderOrg: p.holderOrg.toLowerCase() as Address }),
     action: p.action,
-    ...(p.action === "linkedin" &&
+    ...(["linkedin", "google", "email"].includes(p.action) &&
       ["ready", "cancelled", "failed"].includes(p.outcome) && {
         outcome: p.outcome,
       }),
@@ -461,8 +465,13 @@ export async function listHolderCredentialReferences(
           hash,
           type: result.document.type.at(-1)!,
           ...(result.document.type.at(-1) === "SocialAccountCredential" &&
-            (result.document.credentialSubject.claims as Record<string, unknown> | undefined)?.platform === "LinkedIn" &&
-            { platform: "LinkedIn" }),
+            ["LinkedIn", "Google"].includes(
+              String((result.document.credentialSubject.claims as Record<string, unknown> | undefined)?.platform),
+            ) && {
+              platform: (result.document.credentialSubject.claims as Record<string, string>).platform as
+                | "LinkedIn"
+                | "Google",
+            }),
           issuer: "myorgwallet" as const,
         });
       continue;

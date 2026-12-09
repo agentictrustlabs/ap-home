@@ -32,6 +32,8 @@ const titles = {
   browse: "Find an earlier organization credential",
   personal: "Your personal credentials",
   linkedin: "Connect LinkedIn for your personal badge",
+  google: "Connect Google for your personal badge",
+  email: "Verify an email address for your personal credential",
   issue: "Create a private credential",
   import: "Save a signed credential",
   publish: "Publish a public attestation",
@@ -53,17 +55,60 @@ function returnToWallet(p: WalletIntent, value: object) {
   }).toString();
   location.replace(back.href);
 }
-function saveLinkedInBadge(
+const badgeName = {
+  linkedin: "LinkedIn",
+  google: "Google",
+  email: "email",
+} as const;
+type BadgeAction = keyof typeof badgeName;
+const isBadge = (action: string): action is BadgeAction => action in badgeName;
+function saveBadge(
   token: string,
   via: ReturnType<typeof resolveVia>,
   intent: WalletIntent,
   current = () => true,
 ) {
   // A second tab waits for the first save. Issuance then checks the vault for this request's receipt.
-  return navigator.locks.request("linkedin-badge:" + intent.state, () =>
+  return navigator.locks.request("account-badge:" + intent.state, () =>
     current() ? issueWalletCredential(token, via, intent) : undefined,
   );
 }
+/** Home's badge endpoint for one action: LinkedIn keeps its own routes. */
+function badgeCall(
+  action: BadgeAction,
+  token: string,
+  state: string,
+  step: "start" | "review" | "send" | "verify",
+  extra: Record<string, string> = {},
+) {
+  const linkedin = action === "linkedin";
+  return fetch(
+    linkedin
+      ? step === "review"
+        ? "/connect/linkedin"
+        : "/oidc/linkedin/start"
+      : "/connect/account-badge",
+    {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        state,
+        ...(linkedin
+          ? step === "review" && { action: "review" }
+          : { provider: action, action: step }),
+        ...extra,
+      }),
+    },
+  );
+}
+const providerPage = {
+  linkedin: ["https://www.linkedin.com", "/oauth/v2/authorization"],
+  google: ["https://accounts.google.com", "/o/oauth2/v2/auth"],
+} as const;
 export default function WalletRecord() {
   const { session, agentAddress, profile } = useSession();
   const [request, setRequest] = useState<WalletIntent>();
@@ -91,8 +136,8 @@ export default function WalletRecord() {
         request?.holderOrg && request.action === "personal"
           ? "Organization credentials"
           : request
-          ? titles[request.action]
-          : "MyOrgWallet records"
+            ? titles[request.action]
+            : "MyOrgWallet records"
       }
       description="Requested by MyOrgWallet"
     >
@@ -124,7 +169,9 @@ export default function WalletRecord() {
         (!request ||
           !session ||
           request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
-          !["issue", "linkedin", "publish"].includes(request.action)) && (
+          !["issue", "linkedin", "google", "email", "publish"].includes(
+            request.action,
+          )) && (
           <p>
             <a href={new URL("/records", callback).href}>
               Return to MyOrgWallet
@@ -151,12 +198,16 @@ function Review({
   const [retryBadge, setRetryBadge] = useState<WalletIntent>();
   const [needsDelivery, setNeedsDelivery] = useState(false);
   const [check, retryCheck] = useState(0);
+  const [verified, setVerified] = useState(0);
   const [steward, setSteward] = useState(false);
   const [facet, setFacet] =
     useState<Awaited<ReturnType<typeof prepareIssuerCeremony>>>();
   const [anchor, setAnchor] = useState("");
   const [error, setError] = useState("");
-  const [linkedInUnavailable, setLinkedInUnavailable] = useState(false);
+  const [badgeUnavailable, setBadgeUnavailable] = useState(false);
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [codeSent, setCodeSent] = useState(false);
   const [legacy, setLegacy] = useState<
     Awaited<ReturnType<typeof listWalletCredentials>>
   >([]);
@@ -171,41 +222,44 @@ function Review({
       setRetryBadge(undefined);
       setReady(false);
       setError("");
-      setLinkedInUnavailable(false);
+      setBadgeUnavailable(false);
       setNeedsDelivery(false);
-      if (p.action === "linkedin") {
+      if (isBadge(p.action)) {
+        const name = badgeName[p.action];
         if (!check && p.outcome === "cancelled")
-          throw Error("LinkedIn sign-in was cancelled.");
+          throw Error(name + " sign-in was cancelled.");
         if (!check && p.outcome === "failed")
-          throw Error("Home could not verify the response from LinkedIn.");
-        const review = p.outcome === "ready";
-        const response = await fetch(review ? "/connect/linkedin" : "/oidc/linkedin/start", {
-          method: "POST",
-          cache: "no-store",
-          headers: {
-            authorization: "Bearer " + token,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            state: p.state,
-            ...(review && { action: "review" }),
-          }),
-        });
+          throw Error("Home could not verify the response from " + name + ".");
+        const review = p.outcome === "ready" || verified > 0;
+        // An email badge waits for the address and code before Home has anything to review.
+        if (p.action === "email" && !review) {
+          if (active) setReady(true);
+          return;
+        }
+        const response = await badgeCall(
+          p.action,
+          token,
+          p.state,
+          review ? "review" : "start",
+        );
         const result = await response.json();
         if (!response.ok) {
           if (active)
-            setLinkedInUnavailable(result.code === "linkedin_unconfigured");
-          throw Error(result.error || "Home could not connect LinkedIn.");
+            setBadgeUnavailable(/_unconfigured$/.test(result.code ?? ""));
+          throw Error(result.error || "Home could not connect " + name + ".");
         }
         if (!active) return;
         if (review) {
           if (
-            result.draft?.type !== "SocialAccountCredential" ||
+            result.draft?.type !==
+              (p.action === "email"
+                ? "EmailCredential"
+                : "SocialAccountCredential") ||
             result.draft.claims?.requestId !== p.state ||
             result.draft.claims?.connectedBy !== p.person.toLowerCase() ||
             !result.draft.claims?.homeProof
           )
-            throw Error("The LinkedIn result does not match this request.");
+            throw Error("The " + name + " result does not match this request.");
           const intent = parseWalletIntent(
             JSON.stringify({
               action: "issue",
@@ -223,12 +277,7 @@ function Review({
           }
           setBusy(true);
           try {
-            const result = await saveLinkedInBadge(
-              token,
-              via,
-              intent,
-              () => active,
-            );
+            const result = await saveBadge(token, via, intent, () => active);
             if (active && result)
               returnToWallet(p, { ...result, type: intent.type });
           } catch (err) {
@@ -237,13 +286,11 @@ function Review({
           } finally {
             if (active) setBusy(false);
           }
-        } else {
+        } else if (p.action !== "email") {
           const url = new URL(result.url);
-          if (
-            url.origin !== "https://www.linkedin.com" ||
-            url.pathname !== "/oauth/v2/authorization"
-          )
-            throw Error("Home returned an invalid LinkedIn destination.");
+          const [origin, path] = providerPage[p.action];
+          if (url.origin !== origin || url.pathname !== path)
+            throw Error("Home returned an invalid " + name + " destination.");
           location.replace(url.href);
         }
         return;
@@ -325,7 +372,7 @@ function Review({
     return () => {
       active = false;
     };
-  }, [p, token, via, check, recordAction, onReissue]);
+  }, [p, token, via, check, verified, recordAction, onReissue]);
   useEffect(
     () => () => {
       if (download) URL.revokeObjectURL(download);
@@ -337,8 +384,35 @@ function Review({
     setBusy(true);
     setError("");
     try {
-      const result = await saveLinkedInBadge(token, via, retryBadge);
+      const result = await saveBadge(token, via, retryBadge);
       if (result) returnToWallet(p, { ...result, type: retryBadge.type });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function emailStep() {
+    if (busy || p.action !== "email") return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await badgeCall(
+        "email",
+        token,
+        p.state,
+        codeSent ? "verify" : "send",
+        codeSent ? { code } : { email },
+      );
+      const result = await response.json();
+      if (!response.ok)
+        throw Error(result.error || "Home could not verify the address.");
+      if (!codeSent) {
+        setCodeSent(true);
+        if (result.devCode) setCode(result.devCode);
+        return;
+      }
+      setVerified((n) => n + 1);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -449,27 +523,88 @@ function Review({
       )}
       {retryBadge && !busy && (
         <button className="btn" onClick={resumeBadge}>
-          Finish saving my LinkedIn badge
+          Finish saving my {isBadge(p.action) ? badgeName[p.action] : ""}{" "}
+          {p.action === "email" ? "credential" : "badge"}
         </button>
       )}
       {!ready &&
         !(retryBadge && !busy) &&
-        !linkedInUnavailable &&
+        !badgeUnavailable &&
         (!needsDelivery || recordAction) &&
         (error ? (
           <button className="btn" onClick={() => retryCheck((n) => n + 1)}>
-            {p.action === "linkedin" && p.outcome !== "ready"
-              ? "Connect LinkedIn again"
+            {(p.action === "linkedin" || p.action === "google") &&
+            p.outcome !== "ready"
+              ? "Connect " + badgeName[p.action] + " again"
               : "Retry check"}
           </button>
         ) : (
           <p role="status">
-            {busy && p.action === "linkedin"
-              ? "Saving your LinkedIn badge in your personal vault…"
+            {busy && isBadge(p.action)
+              ? "Saving your " +
+                badgeName[p.action] +
+                (p.action === "email" ? " credential" : " badge") +
+                " in your personal vault…"
               : "Checking with FaithNet…"}
           </p>
         ))}
-      {p.action === "linkedin" ? (
+      {p.action === "email" && ready && !verified && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void emailStep();
+          }}
+        >
+          <label>
+            Email address
+            <input
+              type="email"
+              autoComplete="email"
+              required
+              disabled={busy || codeSent}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </label>
+          {codeSent && (
+            <label>
+              6-digit code sent to {email}
+              <input
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="\d{6}"
+                required
+                disabled={busy}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </label>
+          )}
+          <button className="btn" disabled={busy}>
+            {busy
+              ? codeSent
+                ? "Verifying…"
+                : "Sending…"
+              : codeSent
+                ? "Verify and save my email credential"
+                : "Send a code"}
+          </button>
+          {codeSent && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={busy}
+              onClick={() => {
+                setCodeSent(false);
+                setCode("");
+              }}
+            >
+              Use a different address
+            </button>
+          )}
+        </form>
+      )}
+      {isBadge(p.action) ? (
         <button
           disabled={busy}
           className="btn ghost"
@@ -481,7 +616,7 @@ function Review({
             location.replace(back.href);
           }}
         >
-          {linkedInUnavailable ? "Return to MyOrgWallet" : "Cancel"}
+          {badgeUnavailable ? "Return to MyOrgWallet" : "Cancel"}
         </button>
       ) : p.action === "authorize-workspace" ? (
         <>
@@ -623,16 +758,16 @@ function Review({
             {busy
               ? "Waiting for FaithNet…"
               : p.action === "publish"
-              ? needsDelivery
-                ? "Authorize vault access and publish attestation"
-                : "Approve and publish attestation"
-              : p.action === "import"
-              ? "Verify and save in my personal vault"
-              : p.action === "issuer-review"
-              ? "Approve and sign credential"
-              : needsDelivery
-              ? "Authorize vault access and create credential"
-              : "Approve and create credential"}
+                ? needsDelivery
+                  ? "Authorize vault access and publish attestation"
+                  : "Approve and publish attestation"
+                : p.action === "import"
+                  ? "Verify and save in my personal vault"
+                  : p.action === "issuer-review"
+                    ? "Approve and sign credential"
+                    : needsDelivery
+                      ? "Authorize vault access and create credential"
+                      : "Approve and create credential"}
           </button>
           {recordAction && (
             <button

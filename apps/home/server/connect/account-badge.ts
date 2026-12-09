@@ -1,0 +1,470 @@
+// Personal account badges for MyOrgWallet: Google and email. Home verifies the account, signs the evidence for the
+// MyOrgWallet workspace, and the existing wallet-record issuance saves the credential in the individual's vault.
+// The flow mirrors the LinkedIn badge (./linkedin.ts): the wallet prepares a badge with its app token, the person
+// completes verification in a Home session, and the wallet-record page reviews and issues the signed draft.
+import { randomBytes, randomUUID, createHash } from "node:crypto";
+import { CompactSign } from "jose";
+import { canonicalize } from "@agenticprimitives/privacy-credentials";
+import {
+  beginLogin,
+  completeLogin,
+} from "@agenticprimitives/connect-auth/google";
+import { keccak256, toBytes } from "viem";
+import { personFromBearer } from "../_lib/person-bearer";
+import { connectorSession } from "../_lib/connector-session";
+import { getServer, type FnContext } from "../_lib/server-broker";
+import { sendEmail, emailSendingEnabled } from "../_lib/email-sender";
+import { admitOtpTry, clearOtpTries } from "../_lib/otp-attempts";
+import {
+  TOO_MANY,
+  callerIp,
+  checkThenCount,
+  countSignin,
+} from "../_lib/signin-limits";
+import { whitelabel } from "../../src/whitelabel/config";
+
+export type BadgeProvider = "google" | "email";
+const home = "https://www.faithnet.me";
+const ttl = 600;
+const pendingBadge = "approved";
+const label = { google: "Google", email: "email" } as const;
+const proofType = {
+  google: "google-account+jws",
+  email: "email-address+jws",
+} as const;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const MAX_ATTEMPTS = 5;
+
+const response = (
+  value: object,
+  status = 200,
+  headers: Record<string, string> = {},
+) =>
+  Response.json(value, {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      ...headers,
+    },
+  });
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+export const readyKey = (
+  provider: BadgeProvider,
+  person: string,
+  state: string,
+) => [provider + "-badge", "review", person, "personal", state].join(":");
+const codeKey = (person: string, state: string) =>
+  ["email-badge", "code", person, state].join(":");
+export const googleCookie = (oauthState: string) =>
+  "__Host-mow-google-badge-" + oauthState;
+
+type Body = {
+  provider?: unknown;
+  action?: unknown;
+  state?: unknown;
+  email?: unknown;
+  code?: unknown;
+  holderOrg?: unknown;
+} | null;
+
+/** The Google stash written at start and read by the shared Google callback (purpose `account-badge`). */
+export type GoogleBadgeStash = {
+  codeVerifier: string;
+  nonce: string;
+  aud: string;
+  purpose: "account-badge";
+  person: string;
+  badgeState: string;
+  binding: string;
+};
+
+function googleClient(env: FnContext["env"]) {
+  if (
+    env.GOOGLE_CLIENT_ID &&
+    env.GOOGLE_CLIENT_SECRET &&
+    env.GOOGLE_REDIRECT_URI
+  )
+    return {
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      redirectUri: env.GOOGLE_REDIRECT_URI,
+    };
+}
+
+export async function accountBadge(ctx: FnContext): Promise<Response> {
+  const { request, env } = ctx;
+  if (new URL(request.url).origin !== home)
+    return response({ error: "Open the request at FaithNet Home." }, 403);
+  const body: Body = await request.json().catch(() => null);
+  const provider = body?.provider;
+  if (provider !== "google" && provider !== "email")
+    return response({ error: "Choose Google or email." }, 400);
+  if (body?.action === "prepare") return prepare(ctx, provider);
+  const target = await personalBadge(ctx, body, provider);
+  if (target instanceof Response) return target;
+  if (body?.action === "review") return review(env, provider, target);
+  if (provider === "google" && body?.action === "start")
+    return startGoogle(env, target);
+  if (provider === "email" && body?.action === "send")
+    return sendCode(ctx, target, body.email);
+  if (provider === "email" && body?.action === "verify")
+    return verifyCode(env, target, body.code);
+  return response({ error: "Invalid badge action." }, 400);
+}
+
+async function prepare({ request, env }: FnContext, provider: BadgeProvider) {
+  const who = await personFromBearer(request, env, {
+    apps: "listed",
+    route: "account-badge",
+  });
+  if (who?.via !== "app" || who.client !== "myorgwallet")
+    return response(
+      { error: `Start your ${label[provider]} badge in MyOrgWallet.` },
+      403,
+    );
+  if (provider === "google" && !googleClient(env))
+    return response(
+      { code: "google_unconfigured", error: "Google badges are unavailable." },
+      503,
+    );
+  const state = "badge-" + randomUUID();
+  await env.AUTH_CODES.put(
+    readyKey(provider, who.person, state),
+    pendingBadge,
+    {
+      expirationTtl: ttl * 2,
+    },
+  );
+  return response({ state, person: who.person });
+}
+
+async function personalBadge(
+  { request, env }: FnContext,
+  body: Body,
+  provider: BadgeProvider,
+) {
+  if (request.headers.get("origin") !== home)
+    return response({ error: "Open the request at FaithNet Home." }, 403);
+  const who = await connectorSession(env, request);
+  if (!who) return response({ error: "Sign in to your FaithNet Home." }, 401);
+  if (
+    typeof body?.state !== "string" ||
+    !/^badge-[0-9a-f-]{36}$/.test(body.state) ||
+    body.holderOrg !== undefined
+  )
+    return response(
+      {
+        error: `Start a personal ${label[provider]} badge request from MyOrgWallet.`,
+      },
+      400,
+    );
+  return { state: body.state, person: who.person };
+}
+
+type Target = { state: string; person: string };
+
+async function stillPending(
+  env: FnContext["env"],
+  provider: BadgeProvider,
+  t: Target,
+) {
+  return (
+    (await env.AUTH_CODES.get(readyKey(provider, t.person, t.state))) ===
+    pendingBadge
+  );
+}
+const expired = (provider: BadgeProvider) =>
+  response(
+    { error: `Start a new ${label[provider]} badge in MyOrgWallet.` },
+    410,
+  );
+
+async function review(
+  env: FnContext["env"],
+  provider: BadgeProvider,
+  t: Target,
+) {
+  const saved = await env.AUTH_CODES.get(readyKey(provider, t.person, t.state));
+  if (!saved || saved === pendingBadge)
+    return response(
+      {
+        error: `The ${label[provider]} verification expired. Verify it again.`,
+      },
+      410,
+    );
+  return response(JSON.parse(saved));
+}
+
+async function startGoogle(env: FnContext["env"], t: Target) {
+  const client = googleClient(env);
+  if (!client)
+    return response(
+      { code: "google_unconfigured", error: "Google badges are unavailable." },
+      503,
+    );
+  if (!(await stillPending(env, "google", t))) return expired("google");
+  const login = beginLogin({
+    clientId: client.clientId,
+    redirectUri: client.redirectUri,
+    scope: "openid email profile",
+  });
+  const cookie = randomBytes(32).toString("base64url");
+  await env.AUTH_CODES.put(
+    `oidc:${login.state}`,
+    JSON.stringify({
+      codeVerifier: login.codeVerifier,
+      nonce: login.nonce,
+      aud: env.DEMO_SSO_AUD ?? "demo-sso",
+      purpose: "account-badge",
+      person: t.person,
+      badgeState: t.state,
+      binding: digest(cookie),
+    } satisfies GoogleBadgeStash),
+    { expirationTtl: ttl },
+  );
+  return response({ url: login.authUrl }, 200, {
+    "set-cookie":
+      googleCookie(login.state) +
+      "=" +
+      cookie +
+      "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600",
+  });
+}
+
+/** Called by `/oidc/google/callback` for a stash with `purpose: 'account-badge'`, before the stash is spent. */
+export async function finishGoogleBadge(
+  { request, env }: FnContext,
+  stashKey: string,
+  stashRaw: string,
+  stash: GoogleBadgeStash,
+): Promise<Response> {
+  const q = new URL(request.url).searchParams;
+  const oauthState = q.get("state") ?? "";
+  const name = googleCookie(oauthState);
+  const cookie = (request.headers.get("cookie") ?? "")
+    .split(";")
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(name + "="))
+    ?.slice(name.length + 1);
+  if (
+    !cookie ||
+    digest(cookie) !== stash.binding ||
+    !env.AUTH_CODES.take ||
+    (await env.AUTH_CODES.take(stashKey)) !== stashRaw
+  )
+    return response(
+      { error: "This Google return does not match the request." },
+      403,
+    );
+  const back = (outcome?: string) =>
+    returnToWalletRecord("google", stash.badgeState, stash.person, outcome, {
+      "set-cookie":
+        name + "=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
+    });
+  if (q.get("error") === "access_denied") return back("cancelled");
+  const client = googleClient(env);
+  const code = q.get("code");
+  if (!client || !code || q.get("error")) return back("failed");
+  try {
+    const result = await completeLogin({
+      code,
+      returnedState: oauthState,
+      expectedState: oauthState,
+      expectedNonce: stash.nonce,
+      codeVerifier: stash.codeVerifier,
+      redirectUri: client.redirectUri,
+      clientId: client.clientId,
+      clientSecret: client.clientSecret,
+    });
+    if (!result.ok) {
+      console.warn("Google badge verification failed:", result.reason);
+      return back("failed");
+    }
+    const { sub, name: accountName } = result.principal;
+    if (typeof sub !== "string" || !sub || sub.length > 255)
+      return back("failed");
+    const saved = await saveEvidence(
+      env,
+      "google",
+      stash.person,
+      stash.badgeState,
+      {
+        type: "SocialAccountCredential",
+        statement: "I connected my Google account.",
+        claims: {
+          platform: "Google",
+          providerSubject: sub,
+          ...(typeof accountName === "string" &&
+            accountName.trim() && {
+              accountName: accountName.trim().slice(0, 300),
+            }),
+          verificationMethod: "OpenIDConnect",
+        },
+      },
+    );
+    return back(saved ? "ready" : "failed");
+  } catch (e) {
+    console.warn(
+      "Google badge callback failed:",
+      e instanceof Error ? e.message : "unknown error",
+    );
+    return back("failed");
+  }
+}
+
+function returnToWalletRecord(
+  action: BadgeProvider,
+  state: string,
+  person: string,
+  outcome?: string,
+  headers: Record<string, string> = {},
+) {
+  const url = new URL("/wallet-record?from=myorgwallet", home);
+  url.hash = new URLSearchParams({
+    request: JSON.stringify({ action, state, person, outcome }),
+  }).toString();
+  return new Response(null, {
+    status: 303,
+    headers: {
+      location: url.href,
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      ...headers,
+    },
+  });
+}
+
+async function sendCode({ request, env }: FnContext, t: Target, raw: unknown) {
+  const email = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!EMAIL_RE.test(email) || email.length > 254)
+    return response({ error: "Enter a valid email address." }, 400);
+  if (!(await stillPending(env, "email", t))) return expired("email");
+  const addressHash = digest(email);
+  // The same limits as Home's sign-in codes: per caller, per address and for the whole Home.
+  const over = await checkThenCount(
+    env.AUTH_CODES,
+    env as unknown as Record<string, unknown>,
+    [
+      ["sendPerIpHour", callerIp(request)],
+      ["sendPerAddressHour", addressHash],
+      ["sendPerAddressDay", addressHash],
+      ["sendTotalDay", "all"],
+    ],
+  );
+  if (over) return response({ error: TOO_MANY, reason: "rate_limited" }, 429);
+  const code = (crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000)
+    .toString()
+    .padStart(6, "0");
+  const key = codeKey(t.person, t.state);
+  await clearOtpTries(env.AUTH_CODES, key);
+  await env.AUTH_CODES.put(key, JSON.stringify({ email, code, attempts: 0 }), {
+    expirationTtl: ttl,
+  });
+  const brand = whitelabel.brand.name;
+  // Counted above with Home's sign-in code limits, so the general mail caps do not count it again.
+  const sent = await sendEmail(env, {
+    signinCode: true,
+    to: email,
+    subject: `${code} is your ${brand} email verification code`,
+    text: `Your code to verify this address for your MyOrgWallet email credential is ${code}. It expires in 10 minutes. If you did not request it, ignore this email.`,
+    html: `<p style="font-size:15px">Your code to verify this address for your MyOrgWallet email credential:</p><p style="font-size:30px;font-weight:700;letter-spacing:4px;margin:8px 0">${code}</p><p style="font-size:13px;color:#6b7280">Expires in 10 minutes. If you did not request it, ignore this email.</p>`,
+  });
+  if (!sent.ok)
+    return response({ error: "Home could not send the code." }, 502);
+  const echo = !emailSendingEnabled(env) && env.DEV_OTP_ECHO === "true";
+  return response({
+    ok: true,
+    delivery: emailSendingEnabled(env) ? "sent" : "logged",
+    ...(echo && { devCode: code }),
+  });
+}
+
+async function verifyCode(env: FnContext["env"], t: Target, raw: unknown) {
+  const otp = typeof raw === "string" ? raw.trim() : "";
+  if (!/^\d{6}$/.test(otp))
+    return response({ error: "Enter the 6-digit code." }, 400);
+  const key = codeKey(t.person, t.state);
+  const saved = await env.AUTH_CODES.get(key);
+  if (!saved)
+    return response({ error: "The code expired. Send a new one." }, 400);
+  const rec = JSON.parse(saved) as {
+    email: string;
+    code: string;
+    attempts: number;
+  };
+  const admit = await admitOtpTry(env.AUTH_CODES, key);
+  if (admit && !admit.allowed) {
+    await env.AUTH_CODES.delete(key);
+    return response({ error: "Too many attempts. Send a new code." }, 429);
+  }
+  if (rec.code !== otp) {
+    await countSignin(
+      env.AUTH_CODES,
+      env as unknown as Record<string, unknown>,
+      "failPerAddressHour",
+      digest(rec.email),
+    );
+    const attempts = (rec.attempts ?? 0) + 1;
+    if (attempts >= MAX_ATTEMPTS) {
+      await env.AUTH_CODES.delete(key);
+      return response({ error: "Too many attempts. Send a new code." }, 429);
+    }
+    await env.AUTH_CODES.put(key, JSON.stringify({ ...rec, attempts }), {
+      expirationTtl: ttl,
+    });
+    return response({ error: "That code is not correct." }, 400);
+  }
+  await env.AUTH_CODES.delete(key);
+  await clearOtpTries(env.AUTH_CODES, key);
+  const evidence = await saveEvidence(env, "email", t.person, t.state, {
+    type: "EmailCredential",
+    statement: "I verified my email address.",
+    claims: { email: rec.email, verificationMethod: "EmailOneTimeCode" },
+  });
+  if (!evidence) return expired("email");
+  return response({ ok: true });
+}
+
+/** Signs the draft for the MyOrgWallet workspace and fills the badge the wallet prepared, exactly once. */
+async function saveEvidence(
+  env: FnContext["env"],
+  provider: BadgeProvider,
+  person: string,
+  state: string,
+  base: { type: string; statement: string; claims: Record<string, string> },
+) {
+  const draft = {
+    type: base.type,
+    statement: base.statement,
+    validFrom: new Date().toISOString(),
+    claims: { ...base.claims, connectedBy: person, requestId: state },
+  };
+  const proofInput = keccak256(
+    toBytes(
+      canonicalize({
+        audience: "myorgwallet-app.workspace",
+        holder: person,
+        draft,
+      }),
+    ),
+  );
+  const { signer } = await getServer(env);
+  const homeProof = await new CompactSign(toBytes(proofInput))
+    .setProtectedHeader({
+      alg: signer.alg,
+      kid: signer.kid,
+      typ: proofType[provider],
+    })
+    .sign(signer.privateKey);
+  const evidence = {
+    draft: { ...draft, claims: { ...draft.claims, homeProof } },
+    walletApproved: true,
+  };
+  const ok = await env.AUTH_CODES.compareAndSet?.(
+    readyKey(provider, person, state),
+    pendingBadge,
+    JSON.stringify(evidence),
+  );
+  return ok ? evidence : undefined;
+}
