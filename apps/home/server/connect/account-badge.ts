@@ -1,7 +1,8 @@
 // Personal account badges for MyOrgWallet: Google and email. Home verifies the account, signs the evidence for the
 // MyOrgWallet workspace, and the existing wallet-record issuance saves the credential in the individual's vault.
-// The flow mirrors the LinkedIn badge (./linkedin.ts): the wallet prepares a badge with its app token, the person
-// completes verification in a Home session, and the wallet-record page reviews and issues the signed draft.
+// The wallet prepares a badge with its app token (through the MyOrgWallet workspace agent). Google is verified in a
+// Home session through Google sign-in; an email address is entered in MyOrgWallet, which relays the address and the
+// code with the same app token. Either way the person then approves the signed draft on Home's wallet-record page.
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { CompactSign } from "jose";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
@@ -17,7 +18,6 @@ import { sendEmail, emailSendingEnabled } from "../_lib/email-sender";
 import { admitOtpTry, clearOtpTries } from "../_lib/otp-attempts";
 import {
   TOO_MANY,
-  callerIp,
   checkThenCount,
   countSignin,
 } from "../_lib/signin-limits";
@@ -100,20 +100,24 @@ export async function accountBadge(ctx: FnContext): Promise<Response> {
   const provider = body?.provider;
   if (provider !== "google" && provider !== "email")
     return response({ error: "Choose Google or email." }, 400);
-  if (body?.action === "prepare") return prepare(ctx, provider);
+  if (body?.action === "prepare") return prepare(ctx, provider, body);
+  if (provider === "email" && body?.action === "confirm") {
+    const who = await walletPerson(ctx, provider);
+    if (who instanceof Response) return who;
+    if (typeof body.state !== "string" || !/^badge-[0-9a-f-]{36}$/.test(body.state))
+      return response({ error: "Start a new email badge in MyOrgWallet." }, 400);
+    return verifyCode(env, { state: body.state, person: who.person }, body.code);
+  }
   const target = await personalBadge(ctx, body, provider);
   if (target instanceof Response) return target;
   if (body?.action === "review") return review(env, provider, target);
   if (provider === "google" && body?.action === "start")
     return startGoogle(env, target);
-  if (provider === "email" && body?.action === "send")
-    return sendCode(ctx, target, body.email);
-  if (provider === "email" && body?.action === "verify")
-    return verifyCode(env, target, body.code);
   return response({ error: "Invalid badge action." }, 400);
 }
 
-async function prepare({ request, env }: FnContext, provider: BadgeProvider) {
+/** The person behind a MyOrgWallet app token (the wallet calls through its workspace agent). */
+async function walletPerson({ request, env }: FnContext, provider: BadgeProvider) {
   const who = await personFromBearer(request, env, {
     apps: "listed",
     route: "account-badge",
@@ -123,6 +127,17 @@ async function prepare({ request, env }: FnContext, provider: BadgeProvider) {
       { error: `Start your ${label[provider]} badge in MyOrgWallet.` },
       403,
     );
+  return who;
+}
+
+async function prepare(ctx: FnContext, provider: BadgeProvider, body: Body) {
+  const { env } = ctx;
+  const who = await walletPerson(ctx, provider);
+  if (who instanceof Response) return who;
+  const email =
+    typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (provider === "email" && (!EMAIL_RE.test(email) || email.length > 254))
+    return response({ error: "Enter a valid email address." }, 400);
   if (provider === "google" && !googleClient(env))
     return response(
       { code: "google_unconfigured", error: "Google badges are unavailable." },
@@ -136,6 +151,11 @@ async function prepare({ request, env }: FnContext, provider: BadgeProvider) {
       expirationTtl: ttl * 2,
     },
   );
+  if (provider === "email") {
+    const sent = await sendCode(ctx, { state, person: who.person }, email);
+    if (!sent.ok) return sent.response;
+    return response({ state, person: who.person, ...sent.result });
+  }
   return response({ state, person: who.person });
 }
 
@@ -335,24 +355,25 @@ function returnToWalletRecord(
   });
 }
 
-async function sendCode({ request, env }: FnContext, t: Target, raw: unknown) {
-  const email = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (!EMAIL_RE.test(email) || email.length > 254)
-    return response({ error: "Enter a valid email address." }, 400);
-  if (!(await stillPending(env, "email", t))) return expired("email");
+type Sent =
+  | { ok: true; result: { delivery: "sent" | "logged"; devCode?: string } }
+  | { ok: false; response: Response };
+async function sendCode({ env }: FnContext, t: Target, email: string): Promise<Sent> {
   const addressHash = digest(email);
-  // The same limits as Home's sign-in codes: per caller, per address and for the whole Home.
+  // The same limits as Home's sign-in codes: per caller, per address and for the whole Home. Requests arrive through
+  // the wallet's agent, so the caller is the signed-in person rather than an IP address.
   const over = await checkThenCount(
     env.AUTH_CODES,
     env as unknown as Record<string, unknown>,
     [
-      ["sendPerIpHour", callerIp(request)],
+      ["sendPerIpHour", "person:" + t.person],
       ["sendPerAddressHour", addressHash],
       ["sendPerAddressDay", addressHash],
       ["sendTotalDay", "all"],
     ],
   );
-  if (over) return response({ error: TOO_MANY, reason: "rate_limited" }, 429);
+  if (over)
+    return { ok: false, response: response({ error: TOO_MANY, reason: "rate_limited" }, 429) };
   const code = (crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000)
     .toString()
     .padStart(6, "0");
@@ -371,13 +392,15 @@ async function sendCode({ request, env }: FnContext, t: Target, raw: unknown) {
     html: `<p style="font-size:15px">Your code to verify this address for your MyOrgWallet email credential:</p><p style="font-size:30px;font-weight:700;letter-spacing:4px;margin:8px 0">${code}</p><p style="font-size:13px;color:#6b7280">Expires in 10 minutes. If you did not request it, ignore this email.</p>`,
   });
   if (!sent.ok)
-    return response({ error: "Home could not send the code." }, 502);
+    return { ok: false, response: response({ error: "Home could not send the code." }, 502) };
   const echo = !emailSendingEnabled(env) && env.DEV_OTP_ECHO === "true";
-  return response({
+  return {
     ok: true,
-    delivery: emailSendingEnabled(env) ? "sent" : "logged",
-    ...(echo && { devCode: code }),
-  });
+    result: {
+      delivery: emailSendingEnabled(env) ? "sent" : "logged",
+      ...(echo && { devCode: code }),
+    },
+  };
 }
 
 async function verifyCode(env: FnContext["env"], t: Target, raw: unknown) {
@@ -387,7 +410,7 @@ async function verifyCode(env: FnContext["env"], t: Target, raw: unknown) {
   const key = codeKey(t.person, t.state);
   const saved = await env.AUTH_CODES.get(key);
   if (!saved)
-    return response({ error: "The code expired. Send a new one." }, 400);
+    return response({ error: "The code expired. Send a new one." }, 410);
   const rec = JSON.parse(saved) as {
     email: string;
     code: string;
