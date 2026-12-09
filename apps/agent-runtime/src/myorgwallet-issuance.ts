@@ -11,8 +11,13 @@ import {
   orgIssuer,
   statementVct,
   liveBinding,
+  saltExchangeGovernor,
+  validationDraftProblem,
+  validationPurpose,
+  validatorRole,
   type WorkspaceDraft,
 } from "@ap-home/shared/myorgwallet-issuer";
+import { internalHeaders, type InternalMarkerEnv } from "./internal-marker.js";
 import {
   createPublicClient,
   http,
@@ -23,7 +28,8 @@ import {
   type Hex,
 } from "viem";
 
-type Env = {
+type Env = InternalMarkerEnv & {
+  INTERACTIONS?: DurableObjectNamespace;
   RPC_URL: string;
   CHAIN_ID: string;
   ISSUANCE_EVIDENCE_ES256_KEY?: string;
@@ -41,6 +47,33 @@ type Approval = {
   holderKey: JsonWebKey;
   draft: WorkspaceDraft;
 };
+type ValidationApproval = Approval & { validator: Hex };
+/** What an organization's own object records of one member: the role on their membership, or null. Null also when the
+ *  object could not be asked, so a caller that requires a role refuses. */
+export async function recordedRoleAt(
+  env: InternalMarkerEnv & { INTERACTIONS?: DurableObjectNamespace },
+  org: string,
+  member: string,
+): Promise<string | null> {
+  if (!env.INTERACTIONS) return null;
+  const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(org.toLowerCase()));
+  const resp = await stub.fetch(
+    new Request(`https://do/interactions/${org.toLowerCase()}/internal.member.role`, {
+      method: "POST",
+      headers: internalHeaders(env, { "content-type": "application/json" }),
+      body: JSON.stringify({ member: member.toLowerCase() }),
+    }),
+  );
+  const out = (await resp.json().catch(() => null)) as {
+    ok?: boolean;
+    ended?: boolean;
+    membership?: { roleAssignment?: { assignedRole?: unknown } } | null;
+  } | null;
+  const role = out?.membership?.roleAssignment?.assignedRole;
+  return resp.ok && out?.ok === true && !out.ended && typeof role === "string"
+    ? role
+    : null;
+}
 export class MyOrgWalletIssuance extends WorkerEntrypoint<Env> {
   // Named service binding. The estate creates the release for a reconstructed SD-JWT. The workspace's AKCS key signs it.
   async prepare(
@@ -48,9 +81,40 @@ export class MyOrgWalletIssuance extends WorkerEntrypoint<Env> {
     signature: Hex,
     binding: SignedIssuerKeyFacetV1,
   ) {
+    return this.build(approval, "myorgwallet.credential.issue", approval?.person, signature, binding);
+  }
+  // A VALIDATED REGISTRATION: the validator approves, the organization is the subject. The validator must be recorded
+  // as a vetter by the Salt Exchange governing organization, asked of that organization's own object.
+  async prepareValidation(
+    approval: ValidationApproval,
+    signature: Hex,
+    binding: SignedIssuerKeyFacetV1,
+  ) {
+    const validator = approval?.validator;
+    if (
+      !isAddress(validator) ||
+      validator !== validator.toLowerCase() ||
+      !isAddress(approval.person) ||
+      validator === approval.person.toLowerCase()
+    )
+      throw Error("Invalid validation request.");
+    const problem = validationDraftProblem(approval.draft, validator);
+    if (problem) throw Error(problem);
+    if ((await recordedRoleAt(this.env, saltExchangeGovernor, validator)) !== validatorRole)
+      throw Error("Salt Exchange does not record this person as a vetter.");
+    return this.build(approval, validationPurpose, validator, signature, binding);
+  }
+  /** `approver` is the account whose signature over the approval is required: the holder, or the validator. */
+  private async build(
+    approval: Approval,
+    purpose: string,
+    approver: Hex,
+    signature: Hex,
+    binding: SignedIssuerKeyFacetV1,
+  ) {
     if (
       Number(this.env.CHAIN_ID) !== 34348 ||
-      approval?.purpose !== "myorgwallet.credential.issue" ||
+      approval?.purpose !== purpose ||
       approval.chainId !== 34348 ||
       approval.workspace !== issuingWorkspace ||
       approval.issuer !== orgIssuer ||
@@ -100,12 +164,12 @@ export class MyOrgWalletIssuance extends WorkerEntrypoint<Env> {
     const client = createPublicClient({ transport: http(this.env.RPC_URL) });
     if (
       !(await classifiedSignatureVerifier(client).verifyHash({
-        address: approval.person,
+        address: approver,
         hash: keccak256(toBytes(canonicalize(approval))),
         signature,
       }))
     )
-      throw Error("Invalid holder approval.");
+      throw Error(approver === approval.person ? "Invalid holder approval." : "Invalid validator approval.");
     const grant = await (
       await liveBinding(binding, client)
     )(binding.facet.keyId);

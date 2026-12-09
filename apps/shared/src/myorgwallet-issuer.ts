@@ -25,6 +25,54 @@ export const orgIssuer = "0xdb2f1e360f7cd39eaf8031c9f7bd18a517d07fdb";
 export const issuingWorkspace = "0xe2113f74181583c6bf13379c2dc201ecb9770c84";
 export const statementVct = "MyOrgWalletStatement";
 export const deliveryAudience = "https://www.faithnet.me/wallet-record";
+// A VALIDATED REGISTRATION. A second party, the validator, checked an organization's Secretary of State registration
+// and says so in a credential MyOrgWallet issues ABOUT the organization. The validator approves it with their own
+// account; the organization never signs. Its subject is the organization, and its claims name the validator.
+export const validationPurpose = "myorgwallet.validation.issue";
+export const validatedRegistrationType = "ValidatedRegistrationCredential";
+export const validationMethod = "ValidatedSecretaryOfStateRecord";
+/** The Salt Exchange governing organization (whitelabel `saltexchange.partnerProgram.governor`). It records who its
+ *  vetters are; a validator must hold the role `vetter` there. */
+export const saltExchangeGovernor = "0x146295f679bc52b92ce26bfdcca23bbca8de68a8";
+export const validatorRole = "vetter";
+/** What an organization keeps of a credential delivered to it: `credential.received:<hash>` in its own vault. */
+export const RECEIVED_CREDENTIAL_PREFIX = "credential.received:";
+export const RECEIVED_CREDENTIAL_TYPE = "ap.credential-received.v1";
+export type ReceivedCredentialV1 = {
+  type: typeof RECEIVED_CREDENTIAL_TYPE;
+  hash: Hex;
+  envelope: string;
+  binding: SignedIssuerKeyFacetV1;
+  salt: Hex;
+  delivery: string;
+  receivedAt: string;
+  validator: string;
+};
+/** Why a draft is not a validated registration, or null. `validator`, when given, must be the one the claims name. */
+export function validationDraftProblem(
+  draft: WorkspaceDraft | undefined,
+  validator?: string,
+): string | null {
+  const c = draft?.claims;
+  if (!draft || draft.type !== validatedRegistrationType || !c)
+    return "This is not a validated registration.";
+  if (c.verificationMethod !== validationMethod)
+    return "A validated registration names how it was checked.";
+  if (!/^0x[0-9a-f]{40}$/.test(c.validator ?? ""))
+    return "A validated registration names its validator.";
+  if (validator !== undefined && c.validator !== validator.toLowerCase())
+    return "The validator named in the claims is not the one who approved.";
+  if (
+    ["name", "registrationNumber", "registrationAuthority", "validatorName", "validatedBy"].some(
+      (k) => typeof c[k] !== "string" || !c[k]!.trim(),
+    )
+  )
+    return "A validated registration names the organization, its registration and its validator.";
+  // The organization's own claim credential, when the asking app saw it. A claim made elsewhere has no hash here.
+  if (c.claimCredential !== undefined && !/^0x[0-9a-f]{64}$/.test(c.claimCredential))
+    return "The claim credential hash is malformed.";
+  return null;
+}
 export type WorkspaceDraft = {
   type: string;
   statement: string;

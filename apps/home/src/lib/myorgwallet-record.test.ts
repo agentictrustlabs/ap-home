@@ -342,3 +342,46 @@ it("recovers a previous person-issued organization record for explicit reissuanc
   ]);
   expect(port.signer).not.toHaveBeenCalled();
 });
+
+it("takes a validation request from a validator who is not the organization, and refuses a malformed one", () => {
+  const validator = privateKeyToAccount(generatePrivateKey()).address,
+    org = privateKeyToAccount(generatePrivateKey()).address;
+  const request = (over: object = {}, claims: object = {}) =>
+    JSON.stringify({
+      state: "a".repeat(32),
+      person: validator,
+      holderOrg: org,
+      action: "validate",
+      type: "ValidatedRegistrationCredential",
+      statement: "Salt Exchange validated this registration.",
+      validFrom: new Date().toISOString(),
+      claims: {
+        name: "First Responders",
+        registrationNumber: "19871088654",
+        registrationAuthority: "RA000599",
+        jurisdiction: "US-CO",
+        status: "Good Standing",
+        asOf: "2026-12-09",
+        verificationMethod: "ValidatedSecretaryOfStateRecord",
+        validator: validator.toLowerCase(),
+        validatorName: "Vera Vetter",
+        validatedBy: "Salt Exchange",
+        ...claims,
+      },
+      ...over,
+    });
+  expect(parseWalletIntent(request())).toMatchObject({
+    action: "validate",
+    holderOrg: org.toLowerCase(),
+    type: "ValidatedRegistrationCredential",
+    claims: { validatorName: "Vera Vetter" },
+  });
+  expect(
+    parseWalletIntent(request({}, { claimCredential: "0x" + "a".repeat(64) })).claims?.claimCredential,
+  ).toBe("0x" + "a".repeat(64));
+  expect(() => parseWalletIntent(request({}, { claimCredential: "0x12" }))).toThrow();
+  expect(() => parseWalletIntent(request({}, { validator: org.toLowerCase() }))).toThrow();
+  expect(() => parseWalletIntent(request({ holderOrg: undefined }))).toThrow();
+  expect(() => parseWalletIntent(request({ type: "StateRegistrationCredential" }))).toThrow();
+  expect(() => parseWalletIntent(request({}, { verificationMethod: "SecretaryOfStateRecord" }))).toThrow();
+});

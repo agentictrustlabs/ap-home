@@ -14,8 +14,10 @@ import {
 import { SectionShell } from "../../../src/components/portal/SectionShell";
 import {
   WALLET_ISSUER,
+  issueValidatedRegistration,
   issueWalletCredential,
   listWalletCredentials,
+  organizationReceives,
   listHolderCredentialReferences,
   walletCredentialType,
   organizationDeliveryEnabled,
@@ -38,6 +40,7 @@ const titles = {
   import: "Save a signed credential",
   publish: "Publish a public attestation",
   "issuer-review": "Approve issuance as myorgwallet-app.org",
+  validate: "Validate an organization’s registration",
 };
 // The apps that may ask here, by registered origin: MyOrgWallet itself, and apps that ask for its badges.
 const requesters = new Map(
@@ -146,8 +149,8 @@ export default function WalletRecord() {
         if (!walletOrigin() || !raw || raw.length > 80000)
           throw Error("Open a record from MyOrgWallet.");
         const intent = parseWalletIntent(raw);
-        // A badges-only app asks for one credential for an organization, and nothing else.
-        if (requester()?.badgesOnly && (intent.action !== "issue" || !intent.holderOrg))
+        // A badges-only app asks for one credential for an organization, or for a validation of one, and nothing else.
+        if (requester()?.badgesOnly && (!["issue", "validate"].includes(intent.action) || !intent.holderOrg))
           throw Error(requesterName() + " can only ask for an organization badge.");
         setRequest(intent);
         setError("");
@@ -208,7 +211,7 @@ export default function WalletRecord() {
         (!request ||
           !session ||
           request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
-          !["issue", "linkedin", "google", "email", "publish"].includes(
+          !["issue", "linkedin", "google", "email", "publish", "validate"].includes(
             request.action,
           )) && (
           <p>
@@ -432,6 +435,8 @@ function Review({
   onReissue: (p: WalletIntent) => void;
 }) {
   const recordAction = p.action === "issue" || p.action === "publish";
+  // The validator is not the organization's steward and needs no standing in it: its own object decides.
+  const validating = p.action === "validate";
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [needsDelivery, setNeedsDelivery] = useState(false);
@@ -455,7 +460,9 @@ function Review({
       setReady(false);
       setError("");
       setNeedsDelivery(false);
-      if (p.holderOrg || ["issuer-review", "browse"].includes(p.action)) {
+      if (validating) {
+        await organizationReceives(token, p.holderOrg!);
+      } else if (p.holderOrg || ["issuer-review", "browse"].includes(p.action)) {
         const response = await fetch(
           "/connect/related-orgs?view=governing-organizations",
           { cache: "no-store", headers: { authorization: "Bearer " + token } },
@@ -483,7 +490,9 @@ function Review({
         if (active) setSteward(canSign);
       }
       const missingDelivery =
-        p.holderOrg && !(await organizationDeliveryEnabled(p.holderOrg));
+        !validating &&
+        p.holderOrg &&
+        !(await organizationDeliveryEnabled(p.holderOrg));
       if (missingDelivery) {
         if (active) setNeedsDelivery(true);
         if (!recordAction) return;
@@ -492,7 +501,7 @@ function Review({
         const config = await prepareIssuerCeremony();
         if (active) setFacet(config);
       }
-      if (p.action === "issue") {
+      if (p.action === "issue" || validating) {
         const r = await fetch("/wallet-issuer/status", {
           cache: "no-store",
           credentials: "omit",
@@ -598,6 +607,13 @@ function Review({
         returnToWallet(p, { references: personal });
         return;
       }
+      if (validating) {
+        returnToWallet(p, {
+          type: walletCredentialType(p.type),
+          ...(await issueValidatedRegistration(token, via, p)),
+        });
+        return;
+      }
       if (needsDelivery && recordAction) {
         await grantVaultAccess();
         setNeedsDelivery(false);
@@ -622,8 +638,21 @@ function Review({
   >;
   return (
     <>
-      <p>Individual · {p.person}</p>
-      {p.holderOrg && <p>Organization subject and vault · {p.holderOrg}</p>}
+      {validating ? (
+        <>
+          <p>
+            Validator · {p.claims?.validatorName} · {p.person}
+          </p>
+          <p>
+            Organization · {p.claims?.name} · {p.holderOrg}
+          </p>
+        </>
+      ) : (
+        <>
+          <p>Individual · {p.person}</p>
+          {p.holderOrg && <p>Organization subject and vault · {p.holderOrg}</p>}
+        </>
+      )}
       {error && <p role="alert">{error}</p>}
       {needsDelivery && (
         <section aria-label="Organization vault access">
@@ -764,6 +793,16 @@ function Review({
               Review the statement and individual above. Download the signed
               credential and return it privately to that person.
             </p>
+          ) : validating ? (
+            <p>
+              You are validating {p.claims?.name}’s Secretary of State
+              registration as {p.claims?.validatorName}, a {requesterName()}{" "}
+              vetter. Your account approves this statement. MyOrgWallet checks
+              the registration again and issues the credential about the
+              organization, naming you as its validator. The organization’s own
+              agent verifies it and keeps it with the organization’s badges. You
+              gain no access to the organization.
+            </p>
           ) : p.action === "issue" ? (
             <p>
               {p.holderOrg
@@ -797,11 +836,13 @@ function Review({
                   ? "Verify and save in my personal vault"
                   : p.action === "issuer-review"
                     ? "Approve and sign credential"
+                    : validating
+                      ? "Validate"
                     : needsDelivery
                       ? "Authorize vault access and create credential"
                       : "Approve and create credential"}
           </button>
-          {recordAction && (
+          {(recordAction || validating) && (
             <button
               className="btn ghost"
               disabled={busy}
