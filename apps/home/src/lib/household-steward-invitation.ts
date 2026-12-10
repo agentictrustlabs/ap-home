@@ -67,8 +67,8 @@ export const isAgent = (s: unknown): s is string => ADDR.test(lc(s));
 // ── the page's request ─────────────────────────────────────────────────────────────────────────────────────
 export interface RelyingAppLike { client_id: string; name?: string; redirect_uris: string[]; steward_invitations?: boolean }
 export type PageRequest =
-  | { mode: 'invite'; household: string; person: string; label: string; appName: string; returnTo: string; householdName?: string }
-  | { mode: 'accept'; household: string; member?: string; appName: string; returnTo: string; householdName?: string };
+  | { mode: 'invite'; household: string; person: string; label: string; appName: string; returnTo: string; householdName?: string; kind?: 'workspace' }
+  | { mode: 'accept'; household: string; member?: string; appName: string; returnTo: string; householdName?: string; kind?: 'workspace' };
 
 /** The household's name an app passes (`householdName`): words a person typed, shown on the page beside the address.
  *  1 to 60 characters, no control characters, never an address (that is not a name). Anything else is ignored, so the
@@ -92,7 +92,9 @@ export function parsePageRequest(search: string, apps: readonly RelyingAppLike[]
   if (!isAgent(household)) return bad;
   const appName = app.name ?? app.client_id;
   const householdName = householdNameOf(q.get('householdName'));
-  const named = householdName ? { householdName } : {};
+  // `kind=workspace`: the app's own workspace, so the page says "workspace" where it would say "household". Words only:
+  // what the grant is, and who may sign and accept it, are the same.
+  const named = { ...(householdName ? { householdName } : {}), ...(q.get('kind') === 'workspace' ? { kind: 'workspace' as const } : {}) };
   if (q.get('action') === 'accept') {
     const member = q.get('member');
     if (member !== null && !isAgent(member)) return bad;

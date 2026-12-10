@@ -162,7 +162,11 @@ const faithImpact: WhiteLabelConfig = {
       // verified badges only; `badgesOnly` below still keeps it from importing or publishing what a vault holds.
       // `account-badge`: it asks for the badge for how the person signed in (a verified email, or Google); it can
       // start no other personal badge there.
-      home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges', 'account-badge', 'linkedin-badge', 'person-badges'],
+      // `household-stewards` reads the workspace's stewards (the route's name is historical: it serves any agent).
+      home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges', 'account-badge', 'linkedin-badge', 'person-badges', 'household-stewards'],
+      // Its steward invites another person to steward the Salt Exchange workspace from the admin portal: the workspace's
+      // custodian signs the grant on Home's approval page and the invited person accepts in their own Home.
+      steward_invitations: true,
       // A vetter and the person who submitted an organization write to each other from a review, and every portal
       // has the person's own DMs. Salt Exchange reads them as Field does: under this grant, person → the interactions
       // service SA, revocable by the person alone at Home. It keeps no message; sending still needs the person's own

@@ -86,13 +86,13 @@ export default function HouseholdStewardInvitationPage() {
       if (request.mode === 'invite') {
         const r = await fetch('/connect/related-orgs', { headers: { authorization: `Bearer ${session.token}` }, signal: AbortSignal.timeout(30000) });
         const b = (await r.json()) as Related;
-        if (!r.ok || relationOf(b, h)?.relationship === 'member' || !relationOf(b, h)) throw new Error('Home does not list you as a steward of this household, so you cannot invite a steward.');
+        if (!r.ok || relationOf(b, h)?.relationship === 'member' || !relationOf(b, h)) throw new Error(`Home does not list you as a steward of this ${request.kind === 'workspace' ? 'workspace' : 'household'}, so you cannot invite a steward.`);
         let delegation;
         try {
           const sign = await signHashFor(resolveVia(profile?.credential, session.via), h, { token: session.token });
           delegation = toWire(await issueSiteDelegation(h, request.person as Address, sign));
         } catch (e) {
-          throw new Error(`The household’s grant could not be signed. Only someone whose sign-in holds this household’s keys can approve a new steward. Home said: ${e instanceof Error ? e.message : String(e)}`);
+          throw new Error(`The grant could not be signed. Only someone whose sign-in holds the keys of this ${request.kind === 'workspace' ? 'workspace' : 'household'} can approve a new steward. Home said: ${e instanceof Error ? e.message : String(e)}`);
         }
         const p = await fetch('/connect/household-stewards', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` }, body: JSON.stringify({ action: 'invite', org: h, invitee: request.person, label: request.label, ...(householdName || request.householdName ? { householdName: householdName || request.householdName } : {}), delegation }), signal: AbortSignal.timeout(30000) });
         const out = (await p.json()) as { ok?: boolean; error?: string };
@@ -106,25 +106,26 @@ export default function HouseholdStewardInvitationPage() {
 
   // the household's NAME (its link's, else the one the app showed), with the address beside it — never the address alone
   const household = householdName || request?.householdName || '';
+  const noun = request?.kind === 'workspace' ? 'workspace' : 'household';
   const back = () => { if (message) window.opener?.postMessage(message, new URL(request!.returnTo).origin); if (window.opener && !window.opener.closed) { window.opener.focus(); window.close(); } setTimeout(() => request && location.assign(request.returnTo), 150); };
   return <section style={{ maxWidth: 480, margin: '6vh auto', padding: 24 }}>
     <p>Approving as {personName ?? agentName ?? agentAddress ?? 'your Home'}</p>
-    <h1>{done ? (request?.mode === 'accept' ? 'You’re a steward of this household' : 'Steward invitation approved') : request?.mode === 'accept' ? 'Become a steward of this household?' : 'Make them a steward?'}</h1>
+    <h1>{done ? (request?.mode === 'accept' ? 'You’re a steward of this ' + noun : 'Steward invitation approved') : request?.mode === 'accept' ? 'Become a steward of this ' + noun + '?' : 'Make them a steward?'}</h1>
     {request && !done && <>
       {request.mode === 'invite'
-        ? <p>Invite <strong>{request.label}</strong> to be a steward of <strong>{household || 'this household'}</strong>, from {request.appName}.</p>
-        : <p>{pending ? <>You were invited to be a steward of <strong>{household || 'this household'}</strong>.</> : pending === null ? 'Home has no steward invitation for you in this household.' : 'Looking for your invitation…'}</p>}
-      <p>A steward can decide for the household: adopt its plan, change its description and settings, and invite others. Home signs a grant <em>from the household to {request.mode === 'invite' ? 'them' : 'you'}</em>; the household can revoke it.</p>
-      {request.mode === 'invite' && <p>They still accept in their own Home. Only someone whose sign-in holds this household’s keys can approve this.</p>}
-      <p>Household{household ? <> <strong>{household}</strong>, </> : ': '}<code style={{ overflowWrap: 'anywhere', fontSize: '0.85em' }}>{request.household}</code></p>
+        ? <p>Invite <strong>{request.label}</strong> to be a steward of <strong>{household || 'this ' + noun}</strong>, from {request.appName}.</p>
+        : <p>{pending ? <>You were invited to be a steward of <strong>{household || 'this ' + noun}</strong>.</> : pending === null ? 'Home has no steward invitation for you in this ' + noun + '.' : 'Looking for your invitation…'}</p>}
+      <p>{noun === 'workspace' ? <>A steward can manage the workspace in {request.appName}, and decide for it at Home.</> : <>A steward can decide for the household: adopt its plan, change its description and settings, and invite others.</>} Home signs a grant <em>from the {noun} to {request.mode === 'invite' ? 'them' : 'you'}</em>; the {noun} can revoke it.</p>
+      {request.mode === 'invite' && <p>They still accept in their own Home. Only someone whose sign-in holds this {noun}’s keys can approve this.</p>}
+      <p>{noun === 'workspace' ? 'Workspace' : 'Household'}{household ? <> <strong>{household}</strong>, </> : ': '}<code style={{ overflowWrap: 'anywhere', fontSize: '0.85em' }}>{request.household}</code></p>
       {wrongHome && <p role="alert">This Home is signed in as a different person from the one invited. Return to the app and connect both windows with the same account.</p>}
       {busy && <p role="status">Saving your approval…</p>}
       <button type="button" className="btn primary" disabled={busy || wrongHome || !session || (request.mode === 'accept' && !pending)} onClick={() => void approve()}>{busy ? 'Saving…' : request.mode === 'accept' ? 'Accept and become a steward' : 'Approve steward invitation'}</button>
       <button className="btn" disabled={busy} onClick={() => window.close()}>Not now</button>
     </>}
     {error && <p role="alert">{error}</p>}
-    {done && request && vaultStanding === 'not-recorded' && <p role="alert">Home lists you as a steward, but your own record does not carry the household’s grant first yet, so {household || 'the household'}’s agent may still treat you as a member. Open this page again in a moment to finish it.</p>}
+    {done && request && vaultStanding === 'not-recorded' && <p role="alert">Home lists you as a steward, but your own record does not carry the {noun}’s grant first yet, so {household || 'the ' + noun}’s agent may still treat you as a member. Open this page again in a moment to finish it.</p>}
     {done && request && vaultStanding === 'unreadable' && <p role="alert">Home lists you as a steward, but your own record could not be read to confirm it (your Home storage session may have expired). Renew it on Home’s <a href="/enable-messaging">Enable messaging</a> page, then open this page again.</p>}
-    {done && request && <><p role="status">{request.mode === 'accept' ? `Home lists you as a steward of ${household || 'this household'}.` : 'Invitation recorded. They must accept in their own Home.'} {vaultStanding && vaultStanding !== 'recorded' ? '' : stayed ? 'You can close this window.' : 'Taking you back…'}</p><button type="button" className="btn primary" onClick={back}>Done — back to the app</button></>}
+    {done && request && <><p role="status">{request.mode === 'accept' ? `Home lists you as a steward of ${household || 'this ' + noun}.` : 'Invitation recorded. They must accept in their own Home.'} {vaultStanding && vaultStanding !== 'recorded' ? '' : stayed ? 'You can close this window.' : 'Taking you back…'}</p><button type="button" className="btn primary" onClick={back}>Done — back to the app</button></>}
   </section>;
 }
