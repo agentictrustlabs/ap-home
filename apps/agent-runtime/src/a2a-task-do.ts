@@ -55,6 +55,7 @@ import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
 import { recordedEffect } from './required-audit.js';
 import { auditedIngress } from './audit-classes.js';
 import { WorkUnrecordedError } from './endeavor-work-skill.js';
+import { messagingWireTarget } from './wire-target.js';
 import { parseSessionWrappedSignature, verifySessionWrappedSignature, wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
@@ -714,12 +715,18 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     // the unchanged ERC-1271 path.
     const wireEnforcers = { timestamp: this.env.TIMESTAMP_ENFORCER ?? '', allowedMethods: this.env.ALLOWED_METHODS_ENFORCER ?? '', allowedTargets: this.env.ALLOWED_TARGETS_ENFORCER ?? '' };
     const verifySigOrWired = async (signer: Address, digest: Hex, signature: Hex, skill?: string): Promise<boolean> => {
-      if (parseSessionWrappedSignature(signature)) {
+      const wrapped = parseSessionWrappedSignature(signature);
+      if (wrapped) {
+        // RUN-9 — THIS DO's agent is the host: a wire minted for another agent is not a credential here. A MESSAGING
+        // wire may name this agent by class instead (spec 341 §5.1c), judged by the resolver the transport grant is.
+        const scope = messagingScopeDepsFromEnv(this.env as never);
+        const target = skill
+          ? await messagingWireTarget(wrapped.wire, wireEnforcers.allowedTargets, agentSA, (t) => messagingScopeCovers(scope, { targets: [t], sender: signer, recipient: agentSA, skill }))
+          : agentSA as Address;
         return verifySessionWrappedSignature({
           signer, digest, signature,
           enforcers: wireEnforcers,
-          // RUN-9 — THIS DO's agent is the host: a wire minted for another agent is not a credential here.
-          target: agentSA as Address,
+          target,
           verifyDelegationSig: verifyDelegationSigFn,
           isRevoked: isRevokedFn,
           ...(skill ? { skill } : {}),
