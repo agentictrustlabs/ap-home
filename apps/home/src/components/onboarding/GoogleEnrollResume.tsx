@@ -243,6 +243,10 @@ export function GoogleEnrollResume() {
         const signAsk = await signHashFor('google', home.address, { token });
         askWire = toWire(await issueAskAsMeDelegation(home.address, relyingApp.ask_delegate, signAsk));
       }
+      // Spec 412 W6 — the app's declared read grant rides a plain sign-in too (the same leg as RecognizedEnroll).
+      if ((!enroll.template || enroll.template === 'site-login') && relyingApp?.read_grant?.resources?.length) {
+        await issueAppReadGrantIfDeclared(enroll.aud, home.address, await signHashFor('google', home.address, { token }));
+      }
       let code: string;
       try {
         code = await submitEnrollGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant, undefined, askWire);
