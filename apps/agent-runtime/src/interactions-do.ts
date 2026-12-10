@@ -6709,7 +6709,10 @@ export class InteractionsDO {
         // their own view of the thread under the interactions grant. Same pair of writes the
         // assistant reply path performs, serialized behind the same single-writer mutex.
         const dgSend = st.deliveryGrant;
-        if (!dgSend) return json({ error: 'delivered, but no delivery grant to record your own copy — enable inbox delivery' }, 409);
+        if (!dgSend) return json({ error: 'delivered, but no delivery grant to record your own copy — enable inbox delivery', code: 'sender_copy_unrecorded', delivered: true, messageId: envelope.id, conversationId: envelope.conversationId }, 409);
+        // THE MESSAGE IS ALREADY WITH THE RECIPIENT HERE. A sender whose own storage refuses (a lapsed signing session,
+        // `session_leaf_required`) used to get a bare 500, which reads as "not sent" and invites a second copy. Said
+        // as what it is: delivered, the sender's copy not kept, and why.
         return this.serialize(async () => {
           const doc = (await this.readDoc<InboxDataV1>(grant, INBOX_RESOURCE, null as never)) ?? { version: 1, envelopes: [], events: [], draftCases: [], caseEvents: [], cards: {} } as unknown as InboxDataV1;
           let bin = '';
@@ -6726,7 +6729,7 @@ export class InteractionsDO {
           await audit.write({ id: crypto.randomUUID(), timestamp: envelope.createdAt, action: 'interactions.messaging.send', outcome: 'success', actor: { type: 'user', id: sessionSa }, subject: { type: 'message', id: envelope.id } });
           await this.recordOperation(body, 'send', envelope.id);
           return json({ ok: true, messageId: envelope.id, conversationId: envelope.conversationId, taskId });
-        });
+        }).catch((e: unknown) => json({ error: `delivered, but your own copy could not be kept: ${e instanceof Error ? e.message : String(e)}`, code: 'sender_copy_unrecorded', delivered: true, messageId: envelope.id, conversationId: envelope.conversationId }, 409));
       }
 
       // ── Topic participation ops (restricted topics; tbox/messaging.ttl §Topic participation) ──
