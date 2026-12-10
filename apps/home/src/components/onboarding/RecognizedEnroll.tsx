@@ -977,7 +977,9 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         // an ask-as-me wire: without this leg an app that only signs people in (Salt Exchange) could never read the
         // messages its registration names. Best-effort and said; a client that declares none is a no-op.
         if (plainSignIn && relyingApp?.read_grant?.resources?.length) {
-          await issueAppReadGrantIfDeclared(enroll.aud, home.address, await signHashFor(viaLower as Via, home.address, auth));
+          // Never a failed sign-in: a signer that cannot be reached leaves the app without the grant, and it says so.
+          await signHashFor(viaLower as Via, home.address, auth).then((sign) => issueAppReadGrantIfDeclared(enroll.aud, home.address, sign))
+            .catch((e: unknown) => console.warn('[connect] app read grant skipped:', e));
           lapCeremony('app read grant minted in the sign-in');
         }
         setGrantProgress({ step: 2, total: 3, label: 'Confirming it on the chain…' });
