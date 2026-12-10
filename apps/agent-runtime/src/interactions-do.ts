@@ -112,6 +112,7 @@ import { mayActFor, stewardshipOver, sessionCredentialOf, type Actor, type Actor
 import { checkSessionWireShape } from '@agenticprimitives/a2a';
 import { namedTargetOr } from './wire-target.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering, type ServiceSigningWireRecord } from './agent-signing-wire.js';
+import { APP_WORK_OPS, handleAppWorkOp } from './app-work.js';
 import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINATION_REQUESTS_RESOURCE, type CoordinationRequestsDocV1, type EndeavorOpDeps } from './endeavors.js';
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
@@ -629,6 +630,8 @@ export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
   'directory.list', 'directory.publish', 'directory.remove', 'directory.revoke', 'directory.setLocalName',
   'messaging.send', 'messaging.wireStatus',
   'record.get', 'record.list', 'record.put',
+  // Work the organization governs for its registered app (`app-work.ts`): refused unless the app is the one registered here.
+  'work.open', 'work.list', 'work.take', 'work.release', 'work.finish', 'work.close',
 ]);
 
 
@@ -5718,6 +5721,49 @@ export class InteractionsDO {
       //    note): a grant signed before the coordination wave is denied per-record at demo-mcp
       //    (`record_scope_denied`) — surfaced here as an explicit 409 re-enable signal, never a 500 and
       //    never a weaker read path.
+      // ── WORK THIS ORGANIZATION GOVERNS FOR ITS REGISTERED APP (`app-work.ts`). The app signs a person in and says what
+      //    needs doing and when its outcome is met; the organization adopts, assigns and records, as the managing
+      //    principal of its own endeavors. Only the app registered with THIS organization reaches it, for a person
+      //    it authenticated: a Home session has the Work page, and another organization's app has its own door. ──
+      if (APP_WORK_OPS.has(op)) {
+        if (!skillsClientId || !workspaceReaders.some((r) => r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
+            && r.clientId === skillsClientId && r.governor === principal)) {
+          return json({ error: 'this app is not registered to run work for this organization', code: 'app_not_registered' }, 403);
+        }
+        if (await this.sessionLeafStale(((await this.state.storage.get('state')) ?? {}) as StoredState)) {
+          return json({ ok: false, error: 'the organization’s signing session has expired — a steward must re-enable its storage at Home', needsReEnable: true, code: 'session_leaf_required' }, 409);
+        }
+        try {
+          return await handleAppWorkOp({
+            principal,
+            client: skillsClientId,
+            onCommitted: (endeavorId, events, state) => { this.state.waitUntil(afterEndeavorCommit(this.env, principal as Address, endeavorId, events as never, state).catch(() => undefined)); },
+            principalCaip: caip10(chainIdOf(this.env), principal as Address),
+            sessionSa,
+            sessionCaip,
+            readDoc: <T,>(resource: string, empty: T): Promise<T> => this.readDoc<T>(grant, resource, empty),
+            writeDoc: (resource: string, data: unknown): Promise<void> => this.writeDoc(grant, resource, data),
+            serialize: <T,>(fn: () => Promise<T>): Promise<T> => this.serialize(fn),
+            memberName: async () => null,
+            isSteward: async () => false,
+            memberRole: async () => {
+              const answer = await this.membershipAnswer(grant, principal, sessionSa.toLowerCase());
+              const role = answer.membership?.roleAssignment.assignedRole;
+              return !answer.ended && typeof role === 'string' ? role : null;
+            },
+            verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
+            writeAudit: (action, subject, timestamp) =>
+              audit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject }).then(() => undefined),
+            putTopicBody: async () => undefined,
+          }, op, body);
+        } catch (e) {
+          if (/record_scope_denied/.test(e instanceof Error ? e.message : String(e))) {
+            return json({ ok: false, error: 'this organization’s storage permission predates Work — a steward must re-enable its storage at Home', needsReEnable: true, code: 'coordination_scope' }, 409);
+          }
+          throw e;
+        }
+      }
+
       if (op.startsWith('endeavor.')) {
         // Spec 408 §2.1 / org-leaf-decay (2026-10-03) — PRE-FLIGHT THE SIGNING LEAF. The org's 1-year
         // interactions grant can be perfectly current while the DEL-001 session leaf that fuels the read
