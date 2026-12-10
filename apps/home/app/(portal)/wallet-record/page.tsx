@@ -38,6 +38,7 @@ const titles = {
   linkedin: "Add your LinkedIn badge",
   google: "Add your Google badge",
   email: "Add your email badge",
+  phone: "Add your phone badge",
   issue: "Create a private credential",
   import: "Save a signed credential",
   publish: "Publish a public attestation",
@@ -154,7 +155,7 @@ export default function WalletRecord() {
         const intent = parseWalletIntent(raw);
         // A badges-only app asks for one credential for an organization, or for a validation of one, and nothing else.
         // It may also ask for the person's own badge for how they signed in, which Home alone decides.
-        if (requester()?.badgesOnly && !(intent.holderOrg ? ["issue", "validate"].includes(intent.action) : ["signin", "email", "google", "linkedin"].includes(intent.action)))
+        if (requester()?.badgesOnly && !(intent.holderOrg ? ["issue", "validate"].includes(intent.action) : ["signin", "email", "phone", "google", "linkedin"].includes(intent.action)))
           throw Error(requesterName() + " can only ask for an organization badge or your sign-in badge.");
         setRequest(intent);
         setError("");
@@ -222,7 +223,7 @@ export default function WalletRecord() {
         (!request ||
           !session ||
           request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
-          !["issue", "signin", "linkedin", "google", "email", "publish", "validate"].includes(
+          !["issue", "signin", "linkedin", "google", "email", "phone", "publish", "validate"].includes(
             request.action,
           )) && (
           <p>
@@ -351,7 +352,7 @@ function BadgeApproval({
           result.error ||
             (provider
               ? `Home could not finish your ${name} badge.`
-              : "Verify your email address in MyOrgWallet first."),
+              : action === "phone" ? "Verify your phone number first." : "Verify your email address in MyOrgWallet first."),
         );
       const claims = result.draft?.claims ?? {};
       if (
