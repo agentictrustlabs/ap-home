@@ -79,3 +79,7 @@ input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radi
 .table-wrap { overflow-x:auto; margin:12px 0 16px; } .skills-table { border-collapse:collapse; width:100%; min-width:720px; font-size:.9rem; line-height:1.35; } .skills-table th, .skills-table td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--line, #d9d9d9); } .skills-table th { font-weight:600; white-space:nowrap; }
 .picture > a > img { display:block; width:100%; max-width:100%; height:auto; border-radius:14px; }
 .tabs { display:flex; gap:22px; border-bottom:1px solid var(--line); margin:4px 0 14px; } .tabs a { color:var(--muted); text-decoration:none; padding:8px 2px; border-bottom:2px solid transparent; margin-bottom:-1px; font-weight:600; } .tabs a[aria-current] { color:var(--fg); border-bottom-color:var(--accent); }
+
+/* a screen in a paper: the page as it was captured, at the reading width, opening full size */
+.shot { margin:18px 0 26px; } .shot img { display:block; width:100%; height:auto; border:1px solid var(--line); border-radius:10px; }
+.shot figcaption { font-size:.85rem; color:var(--muted); margin-top:6px; }
