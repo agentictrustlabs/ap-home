@@ -163,7 +163,7 @@ const faithImpact: WhiteLabelConfig = {
       // `account-badge`: it asks for the badge for how the person signed in (a verified email, or Google); it can
       // start no other personal badge there.
       // `household-stewards` reads the workspace's stewards (the route's name is historical: it serves any agent).
-      home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges', 'account-badge', 'linkedin-badge', 'person-badges', 'household-stewards'],
+      home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges', 'account-badge', 'linkedin-badge', 'person-badges', 'household-stewards', 'name-search'],
       // Its steward invites another person to steward the Salt Exchange workspace from the admin portal: the workspace's
       // custodian signs the grant on Home's approval page and the invited person accepts in their own Home.
       steward_invitations: true,
