@@ -60,6 +60,22 @@ export async function verifiedBadges(rows: readonly Row[], org: Address, client:
   return { badges, unverified, other };
 }
 
+/** /connect/person-badges: the signed-in person's OWN verified badges, from their own vault. The same folder and the
+ *  same checks as an organization's; an app listed for `person-badges` may ask with the person's sign-in for it. */
+export async function personBadges({ request, env }: FnContext): Promise<Response> {
+  const who = await personFromBearer(request, env, { apps: 'listed', route: 'person-badges' });
+  if (!who) return json({ ok: false, error: 'Sign in to read your badges.' }, 401);
+  const url = new URL('/connect/library', request.url);
+  url.searchParams.set('folder', 'MyOrgWallet');
+  const listing = await libraryListing({ request: new Request(url, { headers: { authorization: `Bearer ${who.token}` } }), env }, who.person);
+  const body = (await listing.json().catch(() => null)) as { owner?: string; ownerKind?: string; artifacts?: Row[]; error?: string } | null;
+  if (!listing.ok) return json({ ok: false, error: body?.error ?? 'Home could not read your vault.' }, listing.status);
+  if (!body || body.ownerKind === 'org' || (body.owner && body.owner.toLowerCase() !== who.person.toLowerCase()) || !Array.isArray(body.artifacts))
+    return json({ ok: false, error: 'Home could not read your vault.' }, 502);
+  const client = createPublicClient({ chain: CHAIN, transport: http((env as { RPC_URL?: string }).RPC_URL || DEFAULT_RPC_URL) }) as PublicClient;
+  return json({ ok: true, person: who.person, ...(await verifiedBadges(body.artifacts, who.person as Address, client)) });
+}
+
 export async function orgBadges({ request, env }: FnContext): Promise<Response> {
   const who = await personFromBearer(request, env, { apps: 'listed', route: 'org-badges' });
   if (!who) return json({ ok: false, error: 'Sign in to read an organization’s badges.' }, 401);

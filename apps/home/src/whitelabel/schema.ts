@@ -13,7 +13,7 @@
  *  of its library. */
 export type HomeApiBearerRoute =
   | 'governing-organizations' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
-  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge' | 'account-badge' | 'org-badges';
+  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge' | 'account-badge' | 'org-badges' | 'person-badges';
 
 /** A relying app registered with this trust site (the OIDC client registry, configured). */
 export interface RelyingApp {

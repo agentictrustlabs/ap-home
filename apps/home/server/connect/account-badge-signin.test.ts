@@ -74,6 +74,17 @@ it("signs the Google account a Google session was opened with", async () => {
   expect((await compactVerify(saved.draft.claims.homeProof!, broker.publicKey)).protectedHeader.typ).toBe("google-account+jws");
 });
 
+it("signs the number a phone session was opened with", async () => {
+  const state = await prepared();
+  signedInWith({ kind: "oidc", id: "phone#" + sha("+13035550123") });
+  expect(await (await call({ action: "resolve", state })).json()).toMatchObject({ need: "phone" });
+  expect((await call({ action: "resolve", state, phone: "+13035550999" })).status).toBe(409);
+  expect(await (await call({ action: "resolve", state, phone: "+1 (303) 555-0123" })).json()).toEqual({ badge: "phone" });
+  const saved = JSON.parse([...records].find(([k]) => k.startsWith("phone-badge:review:"))![1]) as { draft: { type: string; claims: Record<string, string> } };
+  expect(saved.draft).toMatchObject({ type: "PhoneCredential", claims: { phone: "+13035550123", verificationMethod: "SmsOneTimeCode" } });
+  expect((await compactVerify(saved.draft.claims.homeProof!, broker.publicKey)).protectedHeader.typ).toBe("phone-number+jws");
+});
+
 it("vouches for nothing a session does not prove", async () => {
   const state = await prepared();
   signedInWith({ kind: "passkey", id: "abc" });

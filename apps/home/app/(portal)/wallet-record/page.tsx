@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "../../../src/context/session";
 import { whitelabel } from "../../../src/whitelabel/config";
 import {
@@ -90,6 +90,7 @@ const badgeName = {
   linkedin: "LinkedIn",
   google: "Google",
   email: "email",
+  phone: "phone",
 } as const;
 type BadgeAction = keyof typeof badgeName;
 const isBadge = (action: string): action is BadgeAction => action in badgeName;
@@ -153,7 +154,7 @@ export default function WalletRecord() {
         const intent = parseWalletIntent(raw);
         // A badges-only app asks for one credential for an organization, or for a validation of one, and nothing else.
         // It may also ask for the person's own badge for how they signed in, which Home alone decides.
-        if (requester()?.badgesOnly && !(intent.holderOrg ? ["issue", "validate"].includes(intent.action) : ["signin", "email", "google"].includes(intent.action)))
+        if (requester()?.badgesOnly && !(intent.holderOrg ? ["issue", "validate"].includes(intent.action) : ["signin", "email", "google", "linkedin"].includes(intent.action)))
           throw Error(requesterName() + " can only ask for an organization badge or your sign-in badge.");
         setRequest(intent);
         setError("");
@@ -237,11 +238,13 @@ const badgeIcon: Record<BadgeAction, string> = {
   linkedin: "in",
   google: "G",
   email: "@",
+  phone: "☎",
 };
 const badgeColor: Record<BadgeAction, string> = {
   linkedin: "#0a66c2",
   google: "#1a73e8",
   email: "#15803d",
+  phone: "#7c3aed",
 };
 /** Goes back to MyOrgWallet without saving: the popup closes there, or the wallet tab shows its badges again. */
 function cancelToWallet(p: WalletIntent) {
@@ -253,7 +256,7 @@ function cancelToWallet(p: WalletIntent) {
 function SignInBadge({ p, token, via }: { p: WalletIntent; token: string; via: ReturnType<typeof resolveVia> }) {
   const [badge, setBadge] = useState<BadgeAction>();
   const [typed, setTyped] = useState("");
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<"" | "email" | "phone">("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const resolve = useCallback(async (address: string) => {
@@ -264,11 +267,11 @@ function SignInBadge({ p, token, via }: { p: WalletIntent; token: string; via: R
         method: "POST",
         cache: "no-store",
         headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-        body: JSON.stringify({ provider: "signin", action: "resolve", state: p.state, ...(address && { email: address }) }),
+        body: JSON.stringify({ provider: "signin", action: "resolve", state: p.state, ...(address && (address.includes("@") ? { email: address } : { phone: address })) }),
       });
       const result = await response.json().catch(() => ({}));
-      if (result.badge === "email" || result.badge === "google") return setBadge(result.badge);
-      if (result.need === "email") { setAsking(true); if (address) setError(result.error); return; }
+      if (result.badge === "email" || result.badge === "google" || result.badge === "phone") return setBadge(result.badge);
+      if (result.need === "email" || result.need === "phone") { setAsking(result.need); if (address) setError(result.error); return; }
       setError(result.error || "Home could not prepare this badge.");
     } catch {
       setError("Home could not be reached. Try again.");
@@ -279,14 +282,14 @@ function SignInBadge({ p, token, via }: { p: WalletIntent; token: string; via: R
   // The address is read from the person's own vault, over their session; when it is not kept there they type it.
   useEffect(() => { void profileForConnect().then((r) => r.email, () => "").then(resolve); }, [resolve]);
   const ready = useMemo(() => ({ ...p, outcome: "ready" as const }), [p]);
-  if (badge) return <BadgeApproval p={ready} action={badge} token={token} via={via} />;
+  if (badge) return <BadgeApproval p={ready} action={badge} token={token} via={via} auto={p.auto === true} />;
   return (
     <div style={{ maxWidth: 420, margin: "8px auto", padding: 24, border: "1px solid var(--border)", borderRadius: 12, textAlign: "center" }}>
       {busy && <p role="status">Checking how you signed in…</p>}
       {asking && !busy && (
         <form onSubmit={(e) => { e.preventDefault(); void resolve(typed.trim()); }}>
-          <p>Enter the email address you signed in to FaithNet Home with. No code is sent: Home already verified it.</p>
-          <input className="input" type="email" required value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Email address" style={{ width: "100%", marginBottom: 8 }} />
+          <p>Enter the {asking === "phone" ? "phone number" : "email address"} you signed in to FaithNet Home with. No code is sent: Home already verified it.</p>
+          <input className="input" type={asking === "phone" ? "tel" : "email"} required value={typed} onChange={(e) => setTyped(e.target.value)} aria-label={asking === "phone" ? "Phone number" : "Email address"} style={{ width: "100%", marginBottom: 8 }} />
           <button className="btn" style={{ width: "100%" }}>Continue</button>
         </form>
       )}
@@ -303,11 +306,13 @@ function BadgeApproval({
   action,
   token,
   via,
+  auto,
 }: {
   p: WalletIntent;
   action: BadgeAction;
   token: string;
   via: ReturnType<typeof resolveVia>;
+  auto?: boolean;
 }) {
   const name = badgeName[action];
   const [intent, setIntent] = useState<WalletIntent>();
@@ -316,7 +321,7 @@ function BadgeApproval({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const provider = action !== "email";
+  const provider = action !== "email" && action !== "phone";
   useEffect(() => {
     let active = true;
     async function load() {
@@ -351,7 +356,7 @@ function BadgeApproval({
       const claims = result.draft?.claims ?? {};
       if (
         result.draft?.type !==
-          (provider ? "SocialAccountCredential" : "EmailCredential") ||
+          (provider ? "SocialAccountCredential" : action === "phone" ? "PhoneCredential" : "EmailCredential") ||
         claims.requestId !== p.state ||
         claims.connectedBy !== p.person.toLowerCase() ||
         !claims.homeProof
@@ -362,7 +367,7 @@ function BadgeApproval({
         String(
           provider
             ? claims.accountName || `${name} account connected`
-            : claims.email,
+            : claims.email || claims.phone,
         ),
       );
       setIntent(
@@ -386,6 +391,12 @@ function BadgeApproval({
       active = false;
     };
   }, [p, action, token, attempt, name, provider]);
+  // An app may ask that a sign-in badge be saved without a further click. The person's account still signs it; a
+  // session that needs their passkey or wallet prompts as it always does.
+  const started = useRef(false);
+  useEffect(() => {
+    if (auto && intent && !started.current) { started.current = true; void approve(); }
+  });
   async function approve() {
     if (!intent || busy) return;
     setBusy(true);
@@ -434,7 +445,7 @@ function BadgeApproval({
       {intent ? (
         <>
           <p style={{ fontSize: 18, fontWeight: 600, margin: "0 0 4px" }}>
-            {action === "email" ? "Email" : name} badge
+            {action === "email" ? "Email" : action === "phone" ? "Phone" : name} badge
           </p>
           <p style={{ margin: "0 0 16px", overflowWrap: "anywhere" }}>
             {display}

@@ -70,6 +70,8 @@ export type WalletIntent = {
     | "validate";
   holderOrg?: Address;
   outcome?: "ready" | "cancelled" | "failed";
+  /** A sign-in badge the app asks Home to save without a further click, when the session can sign unprompted. */
+  auto?: boolean;
   publicationType?: string;
   ticket?: string;
   handle?: string;
@@ -169,6 +171,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     person: p.person,
     ...(p.holderOrg && { holderOrg: p.holderOrg.toLowerCase() as Address }),
     action: p.action,
+    ...(p.action === "signin" && p.auto === true && { auto: true }),
     ...(["linkedin", "google", "email"].includes(p.action) &&
       ["ready", "cancelled", "failed"].includes(p.outcome) && {
         outcome: p.outcome,
