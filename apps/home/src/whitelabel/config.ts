@@ -160,7 +160,9 @@ const faithImpact: WhiteLabelConfig = {
       partnerProgram: { governor: '0x146295f679bc52b92ce26bfdcca23bbca8de68a8', workspace: '0x5e2c7f46e93e5f7fc4fbce977b6fa16fc8be400d', purpose: 'saltexchange:funded-organization' },
       // `org-badges`: its workspace agent answers a steward's question about their organization's badges. Read-only,
       // verified badges only; `badgesOnly` below still keeps it from importing or publishing what a vault holds.
-      home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges'],
+      // `account-badge`: it asks for the badge for how the person signed in (a verified email, or Google); it can
+      // start no other personal badge there.
+      home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges', 'account-badge'],
       // A vetter and the person who submitted an organization write to each other from a review, and every portal
       // has the person's own DMs. Salt Exchange reads them as Field does: under this grant, person → the interactions
       // service SA, revocable by the person alone at Home. It keeps no message; sending still needs the person's own

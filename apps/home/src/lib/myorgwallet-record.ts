@@ -55,6 +55,8 @@ const deliveryId = (hash: Hex) =>
 export type WalletIntent = {
   action:
     | "issue"
+    // The badge for how the person signed in to Home: a verified email address, or a Google account.
+    | "signin"
     | "linkedin"
     | "google"
     | "email"
@@ -90,6 +92,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
     !p ||
     ![
       "issue",
+      "signin",
       "linkedin",
       "google",
       "email",

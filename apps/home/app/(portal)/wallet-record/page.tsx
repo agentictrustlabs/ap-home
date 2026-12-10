@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSession } from "../../../src/context/session";
 import { whitelabel } from "../../../src/whitelabel/config";
 import {
@@ -27,12 +27,14 @@ import {
   signWalletPackage,
   type WalletIntent,
 } from "../../../src/lib/myorgwallet-record";
+import { profileForConnect } from "../../../src/lib/connect-profile-name";
 
 const titles = {
   "authorize-workspace":
     "Authorize the MyOrgWallet workspace to issue credentials",
   browse: "Find an earlier organization credential",
   personal: "Your personal credentials",
+  signin: "Add the badge for how you signed in",
   linkedin: "Add your LinkedIn badge",
   google: "Add your Google badge",
   email: "Add your email badge",
@@ -150,8 +152,9 @@ export default function WalletRecord() {
           throw Error("Open a record from MyOrgWallet.");
         const intent = parseWalletIntent(raw);
         // A badges-only app asks for one credential for an organization, or for a validation of one, and nothing else.
-        if (requester()?.badgesOnly && (!["issue", "validate"].includes(intent.action) || !intent.holderOrg))
-          throw Error(requesterName() + " can only ask for an organization badge.");
+        // It may also ask for the person's own badge for how they signed in, which Home alone decides.
+        if (requester()?.badgesOnly && !(intent.holderOrg ? ["issue", "validate"].includes(intent.action) : ["signin", "email", "google"].includes(intent.action)))
+          throw Error(requesterName() + " can only ask for an organization badge or your sign-in badge.");
         setRequest(intent);
         setError("");
       } catch (e) {
@@ -181,6 +184,13 @@ export default function WalletRecord() {
         (request.action !== "issuer-review" &&
           request.person.toLowerCase() !== agentAddress.toLowerCase()) ? (
           <p>Sign in to the FaithNet Home identity for this request.</p>
+        ) : request.action === "signin" ? (
+          <SignInBadge
+            key={[request.state, session.token].join("/")}
+            p={request}
+            token={session.token}
+            via={resolveVia(profile?.credential, session.via)}
+          />
         ) : isBadge(request.action) ? (
           <BadgeApproval
             key={[request.state, request.outcome, session.token].join("/")}
@@ -207,11 +217,11 @@ export default function WalletRecord() {
           />
         ))}
       {walletOrigins.length > 0 &&
-        !(request && isBadge(request.action) && session) &&
+        !(request && (isBadge(request.action) || request.action === "signin") && session) &&
         (!request ||
           !session ||
           request.person.toLowerCase() !== agentAddress?.toLowerCase() ||
-          !["issue", "linkedin", "google", "email", "publish", "validate"].includes(
+          !["issue", "signin", "linkedin", "google", "email", "publish", "validate"].includes(
             request.action,
           )) && (
           <p>
@@ -238,6 +248,54 @@ function cancelToWallet(p: WalletIntent) {
   const back = walletPage();
   back.hash = new URLSearchParams({ walletCancelled: p.state }).toString();
   location.replace(back.href);
+}
+/** Home says which badge this session can vouch for, signs the evidence, and the ordinary approval follows. */
+function SignInBadge({ p, token, via }: { p: WalletIntent; token: string; via: ReturnType<typeof resolveVia> }) {
+  const [badge, setBadge] = useState<BadgeAction>();
+  const [typed, setTyped] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(true);
+  const resolve = useCallback(async (address: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/connect/account-badge", {
+        method: "POST",
+        cache: "no-store",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ provider: "signin", action: "resolve", state: p.state, ...(address && { email: address }) }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (result.badge === "email" || result.badge === "google") return setBadge(result.badge);
+      if (result.need === "email") { setAsking(true); if (address) setError(result.error); return; }
+      setError(result.error || "Home could not prepare this badge.");
+    } catch {
+      setError("Home could not be reached. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }, [token, p.state]);
+  // The address is read from the person's own vault, over their session; when it is not kept there they type it.
+  useEffect(() => { void profileForConnect().then((r) => r.email, () => "").then(resolve); }, [resolve]);
+  const ready = useMemo(() => ({ ...p, outcome: "ready" as const }), [p]);
+  if (badge) return <BadgeApproval p={ready} action={badge} token={token} via={via} />;
+  return (
+    <div style={{ maxWidth: 420, margin: "8px auto", padding: 24, border: "1px solid var(--border)", borderRadius: 12, textAlign: "center" }}>
+      {busy && <p role="status">Checking how you signed in…</p>}
+      {asking && !busy && (
+        <form onSubmit={(e) => { e.preventDefault(); void resolve(typed.trim()); }}>
+          <p>Enter the email address you signed in to FaithNet Home with. No code is sent: Home already verified it.</p>
+          <input className="input" type="email" required value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Email address" style={{ width: "100%", marginBottom: 8 }} />
+          <button className="btn" style={{ width: "100%" }}>Continue</button>
+        </form>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <button className="btn ghost" style={{ width: "100%", marginTop: 8 }} disabled={busy} onClick={() => cancelToWallet(p)}>
+        Back to {requesterName()}
+      </button>
+    </div>
+  );
 }
 /** A personal badge: LinkedIn and Google first verify at the provider; then one Approve saves it and returns. */
 function BadgeApproval({
@@ -418,7 +476,7 @@ function BadgeApproval({
         disabled={busy}
         onClick={() => cancelToWallet(p)}
       >
-        {error ? "Back to MyOrgWallet" : "Cancel"}
+        {error ? "Back to " + requesterName() : "Cancel"}
       </button>
     </div>
   );
