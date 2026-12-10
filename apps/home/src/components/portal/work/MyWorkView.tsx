@@ -25,8 +25,16 @@ import { StatePill } from '../StatePill';
 import { RunControls } from '../runs/RunControls';
 import { stateOf, runStateLabel, type AwaitingKind } from '../../../home/run-state';
 import { BasisLine } from '../BasisLine';
+import { whitelabel } from '../../../whitelabel/config';
 
 const saOf = (caip: string): string => caip.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() ?? caip;
+
+/** A registered app by its client id: the name people know it by, and where it is opened. */
+export function appOf(clientId: string): { name: string; href?: string } {
+  const app = whitelabel.relyingApps.find((a) => a.client_id === clientId);
+  const first = app?.redirect_uris[0];
+  return { name: app?.name ?? clientId, ...(first ? { href: new URL(first).origin + '/' } : {}) };
+}
 
 function EntryCard({
   entry,
@@ -168,6 +176,7 @@ export function MyWorkView() {
   const doneRequests = requestRows.filter((x) => x.done && matches(x.r.goal, x.b.org));
   const attention = [...awaiting.map(({ b, e }) => ({ b, key: `attn:${b.org}:${e.allocationId}`, words: e.endeavorTitle })), ...decisions.map(({ b, c }) => ({ b, key: `attn:${b.org}:${c.decisionId}`, words: c.title }))].filter((x) => matches(x.words, x.b.org));
   const committed = active.filter(({ b, e }) => matches(e.endeavorTitle, b.org));
+  const taken = (bundles ?? []).flatMap((b) => b.taken.map((a) => ({ b, a }))).filter(({ b, a }) => matches(a.endeavorTitle ?? '', b.org));
   const loading = bundles === null;
   const st = (n: number): PanelState => (loading ? 'loading' : n ? 'ready' : 'empty');
 
@@ -212,7 +221,7 @@ export function MyWorkView() {
       <Stats>
         <Stat label="Needs your decision" value={attention.length} loading={loading} tone={attention.length ? 'warn' : undefined} hint="to sign, approve or commit" href="#work-attention" />
         <Stat label="Open requests" value={openRequests.length} loading={loading} hint="what you asked for, still in motion" href="#work-requests" />
-        <Stat label="Committed" value={committed.length} loading={loading} hint="steps you took on" href="#work-committed" />
+        <Stat label="Committed" value={committed.length + taken.length} loading={loading} hint="steps you took on" href="#work-committed" />
         <Stat label="Completed" value={doneRequests.filter((x) => x.completed).length} loading={loading} tone="ok" hint="requests that finished" />
       </Stats>
 
@@ -281,9 +290,17 @@ export function MyWorkView() {
       )}
 
       <div id="work-committed" />
-      <Panel title="Work you committed to" icon={<ActivityIcon />} count={committed.length} state={st(committed.length)} rows={2}
+      <Panel title="Work you committed to" icon={<ActivityIcon />} count={committed.length + taken.length} state={st(committed.length + taken.length)} rows={2}
         empty={{ icon: <ActivityIcon />, title: 'Nothing committed yet', hint: 'When a coordinator allocates you plan steps and you commit, they appear here with the run that does them.' }}>
         <List>
+          {taken.map(({ b, a }) => {
+            const app = appOf(a.taken!.app);
+            return (
+              <Row key={`taken:${b.org}:${a.allocationId}`} title={a.endeavorTitle ?? 'Work'} titleHref={`/org/${b.org}/work/${encodeURIComponent(a.endeavorId ?? '')}`}
+                meta={<>{b.orgName ? `${b.orgName} · ` : ''}taken in {app.name} {relativeLabel(a.taken!.at)} ago · {a.steps.length} step{a.steps.length === 1 ? '' : 's'}</>}
+                side={app.href ? <LinkButton size="sm" href={app.href}>Continue in {app.name}</LinkButton> : undefined} />
+            );
+          })}
           {committed.map(({ b, e }) => {
             const run = parked.find((r) => r.origin?.endeavorId === e.endeavorId && e.stepIds.includes(r.origin?.stepId ?? ''));
             return (

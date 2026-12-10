@@ -205,6 +205,8 @@ export interface OrgWorkBundle {
   org: string;
   orgName?: string;
   allocations: AllocationRow[];
+  /** Steps the person took in an app. They hold them already; nothing waits for a commitment. */
+  taken: AllocationRow[];
   entries: HomeContributionEntryV1[];
   decisions: HomeDecisionCardV1[];
   /** Requests THIS viewer submitted to the org (§12 — the requester sees their own). */
@@ -268,7 +270,7 @@ export function useMyWork(session: Session | null, agentAddress: string | null |
           if (r.member === false || r.ok === false) return null;
           const allocations = r.mine?.allocations ?? [];
           const entries = [
-            ...allocations.map((a) => projectAllocationEntry(o.orgAgent, agentAddress, a)),
+            ...allocations.filter((a) => !a.taken).map((a) => projectAllocationEntry(o.orgAgent, agentAddress, a)),
             ...(r.mine?.commitments ?? [])
               .filter((c) => c.status === 'active')
               .map((c) => projectCommitmentEntry(o.orgAgent, agentAddress, c)),
@@ -280,7 +282,7 @@ export function useMyWork(session: Session | null, agentAddress: string | null |
             .map((d) => projectDecisionCard(o.orgAgent, d))
             .filter((c) => validateHomeDecisionCard(c).length === 0);
           const myRequests = (r.requests ?? []).filter((q) => q.requester.toLowerCase() === agentAddress.toLowerCase());
-          return { org: o.orgAgent, ...(o.orgName ? { orgName: o.orgName } : {}), allocations, entries, decisions, myRequests, endeavors: r.endeavors ?? [] };
+          return { org: o.orgAgent, ...(o.orgName ? { orgName: o.orgName } : {}), allocations, taken: allocations.filter((a) => a.taken), entries, decisions, myRequests, endeavors: r.endeavors ?? [] };
         } catch { failedReads++; return null; }
       });
       const next = results.filter((b): b is OrgWorkBundle => b !== null);
