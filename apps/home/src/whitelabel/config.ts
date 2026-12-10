@@ -161,6 +161,11 @@ const faithImpact: WhiteLabelConfig = {
       // `org-badges`: its workspace agent answers a steward's question about their organization's badges. Read-only,
       // verified badges only; `badgesOnly` below still keeps it from importing or publishing what a vault holds.
       home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges'],
+      // A vetter and the person who submitted an organization write to each other from a review, and every portal
+      // has the person's own DMs. Salt Exchange reads them as Field does: under this grant, person → the interactions
+      // service SA, revocable by the person alone at Home. It keeps no message; sending still needs the person's own
+      // messaging approval for the recipient.
+      read_grant: { resources: ['vault:inbox.data', 'vault:message.body:dm:*'] },
       delegate: '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0',
       serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-faithnet.richardpedersen3.workers.dev' },
       // The playbook its steward approves for the workspace from Salt Exchange setup (`workspace-playbook`).
