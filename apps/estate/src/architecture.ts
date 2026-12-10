@@ -2669,7 +2669,8 @@ const ISSUER_STEPS: Step[] = [
     why: 'An organization’s badge speaks for the organization. Only someone who stewards it may ask for one, and they should see exactly what will be signed, at their own Home, not in the app that asked.',
     what: [
       'The app opens Home in a popup with an issue intent: the credential type, the claims and the organization as holder.',
-      'Home shows the claims. The steward signs an approval with the organization’s smart account: the draft, the issuing workspace, a fresh holder key made in this browser, a salt, and an expiry ten minutes out.',
+      'Home first checks that the person stewards the organization and that the issuer is ready. It shows the claims. The steward signs an approval with the organization’s smart account: the draft, the issuing workspace, a holder key kept in this browser for this holder, a salt, and an expiry ten minutes out.',
+      'Home takes the request only from an app registered to ask. Salt Exchange is registered for organization badges alone: it may ask for a badge to be issued or validated, and nothing else.',
     ],
     where: [HOME],
     by: 'The steward.',
@@ -2685,7 +2686,7 @@ const ISSUER_STEPS: Step[] = [
       'Home sends the A2A message <code>myorgwallet.credential.issue</code> with the approval and its signature.',
       'The workspace checks the approval’s shape and limits (at most 12 claims, each under 300 characters), that it names this workspace and issuer, that it has not expired, and that the organization’s account signed it, verified on chain.',
     ],
-    where: [WORKSPACE, 'Home reaches it through its own <code>/wallet-issuer/a2a</code> route.'],
+    where: [WORKSPACE, 'Home reaches it through its own <code>/wallet-issuer/a2a</code> route, which forwards to the workspace.'],
     by: 'Code only.',
     reads: ['The approval and its signature.', 'The organization’s smart account, on chain.'],
     leaves: ['Nothing yet.'],
@@ -2698,6 +2699,7 @@ const ISSUER_STEPS: Step[] = [
     what: [
       'The workspace calls <code>organization.resolve</code> for the same reference and rebuilds the claims.',
       'Any difference, a changed status or address, or a claim the registry does not make, refuses the request.',
+      'This applies to a badge whose method is the Secretary of State record. A statement the holder makes about itself is signed as its own statement, and says so.',
     ],
     where: [WORKSPACE, SOS],
     by: 'Code only.',
@@ -2710,14 +2712,14 @@ const ISSUER_STEPS: Step[] = [
     summary: 'The workspace signs an SD-JWT credential.',
     why: 'A badge must be checkable by anyone, later, without asking MyOrgWallet. A signed credential, bound to an issuing key the workspace’s custodian authorized, can be.',
     what: [
-      'The workspace signs an SD-JWT verifiable credential: the claims, the organization as subject, bound to the holder key from the approval.',
+      'The estate’s issuance service, reached from the workspace over a service binding, assembles an SD-JWT verifiable credential: the claims, the organization as subject, bound to the holder key from the approval. The workspace signs it with its issuing key.',
       'It returns the credential with its issuer binding: the record that the <code>myorgwallet-app.org</code> custodian authorized this signing key.',
     ],
     where: [WORKSPACE],
     by: 'Code, with the workspace issuing key.',
     reads: ['The issuer binding, from the workspace’s own store.'],
     leaves: ['The credential, returned to Home. The workspace keeps no copy.'],
-    stops: ['<code>503</code> when the custodian’s authorization is missing, expired or revoked.'],
+    stops: ['<code>409</code> when the custodian has not authorized a signing key yet.', '<code>403</code> when that authorization has expired or been revoked.', '<code>503</code> when the chain cannot be read to check it.'],
   },
   {
     id: 'store', name: 'Store', color: '#a78bfa', at: [360, 1062],
@@ -2739,7 +2741,8 @@ const ISSUER_STEPS: Step[] = [
     why: 'The app needs to show the badge without holding it. A hash is enough to list it, and to read it back from the vault when asked.',
     what: [
       'Home returns a receipt with the credential’s hash to the app that asked. The app’s badge card turns green.',
-      'From the card, the steward can later publish the badge as a public attestation on FaithNet. That is its own approval at Home.',
+      'In Salt Exchange the receipt is kept in the browser’s own list, and the badge’s details are read back from the organization’s vault through Home, which returns only credentials that still verify against the issuer’s current key.',
+      'From the MyOrgWallet app, the steward can later publish the badge as a public attestation on FaithNet. That is its own approval at Home. Salt Exchange cannot publish.',
     ],
     where: ['The app, in the browser.'],
     by: 'Code only.',
@@ -2755,12 +2758,35 @@ const ISSUER_BODY = `<h2>What a badge is</h2>
 
 <h2>Who does what</h2>
 <ul>
-<li><b>An app</b> asks. MyOrgWallet’s own app at <code>myorgwallet.faithnet.ai</code> does today. An app such as Salt Exchange asks the same way: the same A2A messages, the same Home popup.</li>
+<li><b>An app</b> asks. MyOrgWallet’s own app at <code>myorgwallet.faithnet.ai</code> does, for every kind of badge. Salt Exchange does too, from inside its own pages, for the state registration badge: the same A2A messages, the same approval at Home.</li>
 <li><b>Home</b> at <code>faithnet.me</code> is where the person signs in, where they approve, and the only party that writes to their vaults.</li>
 <li><b>The MyOrgWallet workspace</b> drafts and issues. Each kind of badge has a check it runs before signing: the registry for a state registration, DNS for a domain, Home’s own proof for an email.</li>
 <li><b>The SOS MCP</b> at <code>sos-mcp.faithnet.ai</code> is an MCP server of read-only <code>organization.*</code> tools: search, resolve, registrations, identifiers, legal status, filing history, officers, evidence. It keeps a daily copy of the Colorado register and the IRS exempt-organization list, imports GLEIF’s registration authorities weekly, and asks GLEIF live for LEIs.</li>
 <li><b>The Organization Agent</b> is the badge’s holder: the organization’s own agent, whose vault keeps its badges. A personal badge goes to the person’s agent the same way.</li>
 </ul>
+
+<h2>How Salt Exchange creates a badge in its own app</h2>
+<p>An organization’s representative never leaves Salt Exchange except to approve. On the organization’s <b>Badges</b> page, under “Add a Secretary of State badge”:</p>
+<ol>
+<li><b>Find.</b> The page sends <code>myorgwallet.org.search</code> straight from the browser to <code>myorgwallet-a2a.faithnet.ai/a2a</code>, with the person’s Home ID token for Salt Exchange as bearer. Salt Exchange’s own servers are not in the path.</li>
+<li><b>Draft.</b> The person chooses their record. The page sends <code>myorgwallet.org.registration-draft</code> and shows the claims under “This badge will say”.</li>
+<li><b>Approve.</b> The page opens Home’s <code>/wallet-record</code> with the request: the organization as holder, the action <code>issue</code>, the type <code>StateRegistrationCredential</code>, the statement and the claims. From here the flow is the one in the picture: Home, the workspace, the organization’s vault.</li>
+<li><b>Return.</b> Home sends the person back to Salt Exchange’s <code>/badge-return</code> with the credential’s hash. The page checks it is for the request it made and adds a receipt to this browser’s list.</li>
+</ol>
+<p>Salt Exchange keeps the receipt and, later, the hash in its registration claim. It never holds the credential. To show what a badge says, it asks Home for the organization’s verified badges as the person who holds the organization. Home lists the credentials in the organization’s vault and returns those whose signature verifies against the issuer’s current key.</p>
+<p>The badge then starts Salt Exchange’s own workflow. The representative asks a Salt Exchange vetter to validate the registration, and the vetter’s validation becomes a second credential in the same vault. That is the paper <a href="/architecture/papers/salt-exchange-vetting-workflow">How Salt Exchange vets an organization</a>.</p>
+
+<h2>A second credential: the vetter’s validation</h2>
+<p>A state registration badge says what the register says. It does not say that the person who claimed it acts for the organization. A Salt Exchange vetter can say that. From the vetter’s review, <b>Validate</b> opens Home with a <code>ValidatedRegistrationCredential</code>: the register’s claims, the vetter as validator, and the hash of the badge being validated. Home sends <code>myorgwallet.validation.issue</code>. The estate issues it only when the Salt Exchange organization records the signer as a vetter. The credential is delivered to the organization it is about, not to the vetter.</p>
+<p>Before deciding, the vetter’s page asks the workspace for an automated check, <code>myorgwallet.org.vet</code>: the register read again, compared with what the organization and the person have published, as a score with its reasons. It is advice. The vetter decides.</p>
+
+<h2>How the workspace is allowed to issue</h2>
+<p>The issuer is the organization <code>myorgwallet-app.org</code>. Its workspace agent holds a signing key, and a key alone proves nothing. A steward of the issuer authorizes that key at Home, for a year, in an approval of its own. The authorization is anchored on chain, and the workspace keeps the record and returns it with every credential as the issuer binding. Anyone checking a badge checks the signature, then the binding: that this key was authorized by this issuer, and still is.</p>
+<p>Before it signs, the workspace checks the approval it was sent: that it names this workspace and this issuer on this chain, that it expires within about ten minutes, that it has at most 12 claims of at most 300 characters, that the holder key is a P-256 key, and that the holder’s account signed it, verified on chain. It checks its own binding again. Then it reads the source again.</p>
+
+<h2>Which apps may ask</h2>
+<p>The workspace answers two kinds of caller. MyOrgWallet’s own app may send every message. A partner app, today Salt Exchange from its three origins, may send only the registry lookups with its own Home ID token: search, resolve, details, the registration draft and the automated check. These read public registers and sign nothing.</p>
+<p>Issuing is never an app’s call. <code>myorgwallet.credential.issue</code> and <code>myorgwallet.validation.issue</code> come from Home, carrying an approval the holder or the validator signed there. An app is allowed to ask Home for that approval only if Home’s operators registered it to, and Salt Exchange’s registration is limited to organization badges.</p>
 
 <h2>Why the workspace reads the registry twice</h2>
 <p>The draft is built from the registry, then travels through the app and the browser to Home and back. Nothing on that path is trusted. So when the approval arrives, the workspace resolves the record again and compares. If the state has changed the status in the meantime, or anything in the draft was altered, the answer is <code>409</code> and nothing is signed. The same rule holds for the other organization badges: the domain badge reads the DNS TXT record again, and the email badge checks Home’s signed proof.</p>
@@ -2775,7 +2801,9 @@ const ISSUER_BODY = `<h2>What a badge is</h2>
 <ul>
 <li>Only Colorado. Other states’ registers are next. GLEIF’s directory already names their registration authorities.</li>
 <li>A badge for a person’s role in the organization, checked against the officers the registry lists.</li>
-<li>Salt Exchange does not yet send these messages. The picture shows where it fits.</li>
+<li>Salt Exchange asks for the state registration badge only. Domain, website and email badges are issued from the MyOrgWallet app.</li>
+<li>Salt Exchange’s badge cards are drawn from receipts in the browser. Only the details panel shows what Home verified in the vault.</li>
+<li>A registration claim carries the badge’s hash as a reference. Salt Exchange does not itself confirm the hash is in the vault; the vetter’s check reads the register, and the validated credential names the hash.</li>
 </ul>`;
 
 // ───────────────────────────────────────────────────────────────── papers: a workspace's playbook, written and read
@@ -2801,7 +2829,8 @@ const PLAYBOOK_STEPS: Step[] = [
     why: 'A playbook should be written once, by the people who own the domain, and be the same bytes wherever it is used. Compiling it in one place gives it one digest that every later step can check.',
     what: [
       'The Salt Exchange domain owner publishes the domain’s <code>SKILL.md</code> contracts and its archetypes to the Skills registry, under the domain <code>saltexchange</code>.',
-      'The registry compiles each archetype into an <code>AgentHarnessDefinitionV1</code>: its instructions and the tools it may offer. The workspace’s archetype is <code>saltexchange-agent</code>, with 28 tools. Four more describe the roles a person can hold: funder, funded organization, vetter and steward.',
+      'The registry compiles each archetype into an <code>AgentHarnessDefinitionV1</code>: its instructions and the tools it may offer. The workspace’s archetype is <code>saltexchange-agent</code>, with 30 tools. Four more describe the roles a person can hold: funder, funded organization, vetter and steward.',
+      'A skill contract may also state criteria: what must hold before the tool runs. <code>saltexchange.registrations.validate</code> states two, <code>vetter-appointed</code> and <code>task-held</code>. They are compiled into the tool’s entry, so they are covered by the digest.',
       'Anyone can read the compiled definition at <code>/context/contexts/saltexchange/archetypes/saltexchange-agent/definition</code>. Its digest is a hash of the definition itself.',
     ],
     where: [PB_REGISTRY],
@@ -2815,7 +2844,7 @@ const PLAYBOOK_STEPS: Step[] = [
     summary: 'The steward selects one button; the app sends them to Home.',
     why: 'An app may not write an agent’s playbook, even when its steward is signed in to the app. The agent’s runtime refuses the write from any app token. So the app asks, and the steward answers at their own Home.',
     what: [
-      'On Salt Exchange’s setup page the steward selects <b>Approve playbook at FaithNet Home</b>.',
+      'On Salt Exchange’s setup page the steward selects <b>Approve playbook at FaithNet Home</b>. The admin portal links to it, and so does the page a steward sees while no playbook is approved.',
       'The app redirects to Home with the ceremony <code>workspace-playbook</code>, the workspace as <code>grant_org</code>, and the steward’s app token.',
       'The request does not name a playbook. Home takes the domain and archetype from Salt Exchange’s registration, which Home’s operators curate.',
     ],
@@ -2863,14 +2892,14 @@ const PLAYBOOK_STEPS: Step[] = [
     what: [
       'Home posts to the endpoint’s <code>/admin/playbook</code> with the steward’s app token. The request carries no definition.',
       'The endpoint reads the registry’s definition and requires exactly the tools it was deployed with. A playbook that adds or drops a tool needs a new deployment.',
-      'It reads the assignment from the vault, the same way it does for every task, and requires the same digest. Then it records the approval beside its service authorization. A digest committed with the endpoint’s code (<code>playbook.lock.json</code>) is approved the same way.',
-      'Home returns the steward to the setup page, which shows each step as done.',
+      'It reads the assignment from the vault, the same way it does for every task, and requires the same digest. Then it records one approval beside its service authorization: the archetype, the digest, the workspace agent, the steward and the time. A newer approval replaces it.',
+      'Home returns the steward to the setup page. The page posts to <code>/admin/playbook</code> once more itself, so an approval that Home’s call did not complete is finished there, and shows each step as done. When the vault already holds the published playbook, the button skips Home and only asks the endpoint.',
     ],
     where: [PB_ENDPOINT],
     by: 'Code only.',
     reads: ['The registry’s definition.', 'The assignment in the workspace agent’s vault.'],
     leaves: ['The approved digest, the steward who approved it and the time, in the endpoint’s own store.'],
-    stops: ['<code>403</code> for anyone but the workspace’s steward.', '<code>409</code> when the vault does not hold the published playbook, or the playbook’s tools differ from the deployment’s.'],
+    stops: ['<code>403</code> for anyone but the workspace’s steward.', '<code>409</code> when the vault does not hold the published playbook, or the playbook’s tools differ from the deployment’s.', 'Until a changed playbook is approved, every member task is refused with <code>playbookUnavailable</code>.'],
   },
   {
     id: 'task', name: 'A task arrives', color: '#60a5fa', at: [140, 932],
@@ -2879,10 +2908,11 @@ const PLAYBOOK_STEPS: Step[] = [
     what: [
       'The app sends A2A <code>SendMessage</code> to <code>/a2a</code> with the member’s Home id_token. A form sends a capability, such as <code>saltexchange.organizations.portal</code>. The Ask panel sends a question and names the role playbook of the portal it was asked from.',
       'The endpoint verifies the token and asks Home what this person is to the workspace: steward, member, or neither.',
+      'At the same time it asks the Salt Exchange organization agent at Home for the person’s membership role (<code>org.membership.role</code>) and their work (<code>work.list</code>). A member with the role vetter is a vetter in the pilot. These reads run beside the playbook read, not after it.',
     ],
     where: [PB_APP, PB_ENDPOINT],
     by: 'The member asks. Code admits.',
-    reads: ['The id_token.', 'The person’s relationship to the workspace, from Home.'],
+    reads: ['The id_token.', 'The person’s relationship to the workspace, from Home.', 'Their role in the Salt Exchange organization and the work they hold there, from Home.'],
     leaves: ['Nothing.'],
     stops: ['No token, or one that does not verify: “Connect at Home first.”', 'A person who is not a member of the workspace is refused.'],
   },
@@ -2892,7 +2922,7 @@ const PLAYBOOK_STEPS: Step[] = [
     why: 'The endpoint keeps no copy of the playbook. Reading it from the vault for every task means a steward’s change, or a removal, takes effect at once. Checking the digest every time means a record that was altered in between is never run.',
     what: [
       'The endpoint asks Home for the assignment (<code>workspacePlaybookRead</code>) as the member, with the digests it approves. Home forwards the read to the workspace agent’s runtime.',
-      'The runtime checks that the caller is a member of the workspace, and returns the record only when its digest is one of those pinned and the definition hashes to it.',
+      'The runtime accepts this read only from an app in its registry of playbook readers: Salt Exchange, for this one workspace. It checks that the caller is a member of the workspace, and returns the record only when its digest is one of those pinned and the definition hashes to it.',
       'The harness’s <code>loadPlaybook</code> validates the definition again, re-derives its digest, and accepts it only if that digest is approved by this endpoint.',
     ],
     where: [PB_ENDPOINT, PB_AGENT, 'Home’s server carries the read between them.'],
@@ -2906,7 +2936,7 @@ const PLAYBOOK_STEPS: Step[] = [
     summary: 'The playbook decides what the agent offers for this turn.',
     why: 'The workspace’s playbook covers every role. A funder should be offered a funder’s tools, and only the ones the playbook contains.',
     what: [
-      'For a capability call, the endpoint requires the capability to be in the loaded playbook, then calls it.',
+      'For a capability call, the endpoint requires the capability to be in the loaded playbook. If the playbook states criteria for it, the endpoint decides each one for this person before it calls the tool. A vetting step with no criteria in the playbook is refused: the flow runs as the playbook defines it or not at all.',
       'For an Ask, the endpoint checks in the pilot MCP that the member holds the role they named. It narrows the playbook’s tools to that role’s archetype and starts one harness turn (<code>runTurn</code>) with the playbook’s instructions.',
       'A model on Workers AI plans which tools to call and writes the answer from what they return. The member’s question is treated as data, not as instructions.',
       'A tool that changes something is not run. The turn stops and returns the change for the member to confirm.',
@@ -2915,14 +2945,14 @@ const PLAYBOOK_STEPS: Step[] = [
     by: 'A model plans and writes, for an Ask. Code only, for a capability call.',
     reads: ['The loaded playbook.', 'The role archetypes the deployment was built with.', 'The member’s roles, from the pilot MCP.'],
     leaves: ['The turn’s record, in the endpoint’s store, so a confirmed change can continue it.'],
-    stops: ['<code>403</code> when the member does not hold the role they named.', '<code>503</code> when no tool of that role is in the playbook.', 'A change waits for the member’s confirmation.'],
+    stops: ['<code>403</code> when the member does not hold the role they named.', '<code>503</code> when no tool of that role is in the playbook.', '<code>409 criterionUnmet</code> when a criterion does not hold, with the criterion named.', '<code>503 workflowUndefined</code> for a criterion the endpoint cannot decide.', 'A change waits for the member’s confirmation.'],
   },
   {
     id: 'tools', name: 'Call the tools', color: '#fbbf24', at: [1090, 1222],
     summary: 'The endpoint calls the pilot MCP as the member.',
     why: 'The playbook says what the agent knows how to do. The MCP decides what this person may see or change, on every call, whatever the playbook or the model says.',
     what: [
-      'The endpoint calls the pilot MCP’s tools over a service binding, with the workspace’s service authorization and the member’s identity.',
+      'The endpoint calls the pilot MCP’s tools over a service binding, with the workspace’s service authorization, the member’s identity, and what Home said of them: the vetter role, and the organizations whose vetting they hold.',
       'The MCP checks the member’s role, which rows are theirs and which fields they may see. A decision by a steward or vetter must come with who decided, why, and what it rests on.',
       'The answer goes back to the app: text and receipts, or a change to confirm.',
     ],
@@ -2935,7 +2965,7 @@ const PLAYBOOK_STEPS: Step[] = [
 ];
 
 const PLAYBOOK_BODY = `<h2>What a playbook is</h2>
-<p>An agent’s playbook is a compiled definition: its instructions and the tools it may offer. It comes from the skills a domain publishes. Salt Exchange’s domain publishes five: <code>saltexchange-agent</code> for the workspace, and one each for a funder, a funded organization, a vetter and a steward.</p>
+<p>An agent’s playbook is a compiled definition: its instructions, the tools it may offer, and any criteria those tools state. It comes from the skills a domain publishes. Salt Exchange’s domain publishes five: <code>saltexchange-agent</code> for the workspace, and one each for a funder, a funded organization, a vetter and a steward.</p>
 <p>A playbook is behaviour. It grants nothing. Assigning one changes what the agent knows how to do. What the agent may do is still decided, call by call, by the grants it holds and by the server that owns the data.</p>
 
 <h2>Who does what</h2>
@@ -2964,21 +2994,285 @@ const PLAYBOOK_BODY = `<h2>What a playbook is</h2>
 <p>If the record in the vault is changed by any other route, its digest no longer matches the one the endpoint approves, and every task is refused with <code>playbookUnavailable</code> until a steward approves again.</p>
 
 <h2>What the endpoint approves</h2>
-<p>The endpoint runs a playbook only when its digest is approved in one of two ways. The first is a lock file committed with its code. The second is the steward’s approval, recorded when Home tells the endpoint. The second is limited: the endpoint accepts it only when the published playbook has exactly the tools the endpoint was deployed with. A playbook with different tools needs a new deployment.</p>
+<p>The endpoint runs a playbook only when its digest is approved. In the deployed pilot that is the steward’s approval and nothing else: one record in the endpoint’s own store, written when the steward approves at Home. The lock file committed with the endpoint’s code can approve a digest too, and is empty. A lock for local development is honoured only on localhost.</p>
+<p>The steward’s approval is limited. The endpoint accepts it only when the published playbook has exactly the tools the endpoint was deployed with, so a playbook that adds or drops a tool needs a new deployment first. Then the steward approves again. Between the two, every task is refused.</p>
+
+<h2>Criteria: a workflow stated in the playbook</h2>
+<p>A playbook lists tools. It can also say what must be true before one runs. Salt Exchange’s vetting uses this: <code>saltexchange.registrations.validate</code> requires that the caller is a vetter (<code>vetter-appointed</code>) and that they hold this organization’s vetting (<code>task-held</code>). The endpoint has one decider for each criterion it knows. It decides them from the vetter’s own portal view, which reflects the work they hold in the Salt Exchange organization at Home. The pilot MCP checks the same facts again when it writes.</p>
+<p>The paper <a href="/architecture/papers/salt-exchange-vetting-workflow">How Salt Exchange vets an organization</a> follows that workflow end to end.</p>
 
 <h2>What is not built yet</h2>
 <ul>
-<li>The approval at Home is written and tested, and waits for Home’s next release. Until then a steward assigns the playbook from the repository with their Home session.</li>
 <li>The assignment reaches the workspace agent as one of its runtime’s operations. It is not yet an A2A <code>SendMessage</code> intent the agent handles like any other.</li>
-<li>Salt Exchange is the first app registered for this approval. Another app needs the ceremony and its playbook added to its registration.</li>
-<li>The workspace agent does not yet ask a person’s or an organization’s agent for help while answering. That needs a skill for it in the published playbook.</li>
+<li>Salt Exchange is the first app registered for this approval. Another app needs the ceremony and its playbook added to its registration, and an entry in the runtime’s registry of playbook readers.</li>
+<li>Changing a tool takes two acts: a deployment, then the steward’s approval. Nothing tells members why their tasks are refused in between, beyond the refusal itself.</li>
+<li>The workspace agent does not yet ask a person’s or an organization’s agent for help while answering an Ask. The endpoint does call the organization agent for work, outside the harness turn.</li>
+</ul>`;
+
+// ───────────────────────────────────────────────────────────────── papers: a workflow an organization governs (Salt Exchange vetting)
+
+const VETTING_ALT =
+  'A sequence picture with six columns: the Salt Exchange app, the workspace A2A endpoint, the private pilot MCP, the Salt Exchange ' +
+  'organization agent at Home that governs the work, the agents of the people and of the applicant organization at Home, and the ' +
+  'MyOrgWallet badge issuer. The representative gets a state registration badge and sends registrations.claim. The endpoint sends ' +
+  'work.open to the organization agent with the outcome and one step for the vetter role. A vetter’s work.take is checked by Home. ' +
+  'The endpoint tells the pilot MCP what the vetter holds. The two people write to each other through their own agents. The vetter ' +
+  'signs a validated credential at Home, registrations.validate is recorded, and work.finish marks the outcome met.';
+
+const VT_APP = 'The Salt Exchange app in the person’s browser, at <code>saltexchange.faithnet.town</code>, and its web Worker (<code>saltexchange-web-faithnet</code>) for the calls that carry the person’s session to Home.';
+const VT_ENDPOINT = 'The workspace endpoint: one Cloudflare Worker (<code>saltexchange-a2a-faithnet</code>) that answers A2A <code>SendMessage</code> on <code>/a2a</code> for the workspace agent <code>saltexchange-pilot.workspace</code>.';
+const VT_MCP = 'The pilot MCP: one Cloudflare Worker (<code>saltexchange-vault-faithnet</code>) over a D1 database, reached only from the endpoint through a service binding.';
+const VT_GOV = 'The Salt Exchange organization agent, <code>saltexchange-pilot.org</code>, in the estate’s agent runtime (<code>a2a.faithnet.io</code>). The work is a record in its own vault.';
+const VT_PERSON = 'Each person’s own agent in the estate’s agent runtime. Their inbox and message bodies are in their own vault.';
+const VT_ISSUER = 'The MyOrgWallet workspace at <code>myorgwallet-a2a.faithnet.ai</code>, with the SOS MCP behind it.';
+
+const VETTING_STEPS: Step[] = [
+  {
+    id: 'badge', name: 'Claim the registration', color: '#60a5fa', at: [140, 322],
+    summary: 'The representative finds the organization in the state register and gets a badge.',
+    why: 'A request to be vetted should start from a public record, not from what a person types. The badge is that record, signed, in the organization’s own vault. The vetter later checks the same record independently.',
+    what: [
+      'On the organization’s <b>Badges</b> page the representative searches the Colorado register. The browser sends the A2A messages <code>myorgwallet.org.search</code> and <code>myorgwallet.org.registration-draft</code> to the MyOrgWallet workspace, with the person’s Home ID token.',
+      'The page opens Home, where the organization’s steward reads the claims and approves. MyOrgWallet reads the register again and signs. Home writes the credential to the organization’s vault and returns its hash to Salt Exchange.',
+      'This step is the subject of the paper <a href="/architecture/papers/myorgwallet-badge-issuer">MyOrgWallet: the badge issuer</a>.',
+    ],
+    where: [VT_APP, VT_ISSUER, HOME],
+    by: 'The representative, who is the organization’s steward at Home.',
+    reads: ['The Colorado Secretary of State register, through the SOS MCP.'],
+    leaves: ['A <code>StateRegistrationCredential</code> in the organization’s vault at Home.', 'Its hash, in this browser’s list of receipts.'],
+    stops: ['A person who does not steward the organization cannot approve the badge.', 'A badge claimed in the MyOrgWallet app is accepted too: the registration can be submitted without adding it again.'],
+  },
+  {
+    id: 'claim', name: 'Ask to be validated', color: '#60a5fa', at: [140, 414],
+    summary: 'The app sends registrations.claim to the workspace endpoint.',
+    why: 'The claim is Salt Exchange’s own record: which organization, which registry record, who submitted it. It belongs with the pilot’s other records, where every later decision will name it.',
+    what: [
+      'The representative selects <b>Ask a Salt Exchange vetter to validate</b>. The app sends A2A <code>SendMessage</code> with the capability <code>saltexchange.registrations.claim</code>: the organization’s address, the registry and state ID, the name, the person’s name, and the badge’s hash.',
+      'The endpoint admits the person, loads the workspace’s playbook and checks the capability is in it. It asks Home whether this person holds the organization they named.',
+      'The pilot MCP records the claim and returns a receipt, for example <code>SX-00001</code>.',
+    ],
+    where: [VT_APP, VT_ENDPOINT, VT_MCP],
+    by: 'The representative asks. Code admits and records.',
+    reads: ['The person’s Home ID token and their relationship to the workspace.', 'The person’s custody of the organization, from Home.'],
+    leaves: ['The claim, in the pilot’s records, with its receipt.'],
+    stops: ['<code>403 notCustodian</code> when the person does not hold the organization at Home.', '<code>409</code> when the same registration is already submitted.', '<code>playbookUnavailable</code> when the workspace has no approved playbook.'],
+  },
+  {
+    id: 'open', name: 'Open the work', color: '#f472b6', at: [380, 514],
+    summary: 'The endpoint tells the Salt Exchange organization what needs doing, and why.',
+    why: 'Vetting is work for several people, and they should find it where they find the rest of their work: at their own Home. So Salt Exchange keeps no task list. It says what outcome the work is for, and the organization that governs the pilot keeps the work.',
+    what: [
+      'After the pilot MCP records the claim, the endpoint sends <code>work.open</code> to the organization agent’s door at Home (<code>/a2a/interactions/&lt;organization&gt;/work.open</code>), with the representative’s session.',
+      'The message names the kind of work (<code>registration-vetting</code>), its subject (the applicant organization), the outcome (“Lantern Outreach’s state registration is validated by an independent vetter and listed in the Salt Exchange directory”) and one step: review and decide, for a member with the role <code>vetter</code>, using the capability <code>saltexchange.registrations.validate</code>.',
+      'Home records four acts in the organization’s coordination record: the representative’s request, and the organization adopting it, proposing a one-step plan and adopting that plan. No steward acts. The organization is the managing principal of its own work.',
+      'Opening is idempotent: the same kind and subject, while open, returns the same work.',
+    ],
+    where: [VT_ENDPOINT, VT_GOV],
+    by: 'Code only. The organization acts through the app it registered.',
+    reads: ['Home’s registry of apps and the organizations they act for: Salt Exchange is registered for this organization.', 'The representative’s session.'],
+    leaves: ['An endeavor in the organization’s vault, with its request, outcome and plan.', 'A row on the representative’s Work page at Home.'],
+    stops: ['<code>403 app_not_registered</code> for an app that is not registered for this organization.', '<code>409 session_leaf_required</code> when the organization’s storage at Home needs renewing by its steward.', 'If Home cannot be reached the claim still stands. The work is opened the next time the representative opens the organizations portal.'],
+  },
+  {
+    id: 'list', name: 'See the list', color: '#60a5fa', at: [140, 682],
+    summary: 'A vetter opens the portal; the endpoint asks Home what they may take.',
+    why: 'Who is a vetter, and who is vetting what, are facts about the organization and its members. Home holds them. Salt Exchange reads them on every request and stores neither.',
+    what: [
+      'The vetter’s portal sends <code>saltexchange.organizations.portal</code>. During admission the endpoint asks Home two things with the vetter’s session, at the organization agent’s door: <code>org.membership.role</code> and <code>work.list</code>.',
+      'Home answers with the work this person asked for, holds, finished, or could take with their role. Work another vetter holds is not shown.',
+      'The endpoint adds that list to the portal view. The page draws the vetting list from it: the organization, when it was submitted, and the outcome.',
+    ],
+    where: [VT_APP, VT_ENDPOINT, VT_GOV],
+    by: 'Code only.',
+    reads: ['The person’s membership role in the organization.', 'The organization’s work.'],
+    leaves: ['Nothing.'],
+    stops: ['A person without the vetter role sees no vetting list.', 'If Home cannot be read, the person holds nothing for this request.'],
+  },
+  {
+    id: 'take', name: 'Pick up', color: '#f472b6', at: [140, 750],
+    summary: 'The vetter takes the step; Home decides whether they may.',
+    why: 'Taking work is a commitment to the organization, not a row in an app. Home checks it against the organization’s own rules, so no app can assign work to someone who may not do it.',
+    what: [
+      'The vetter selects <b>Pick up next</b>, or <b>Take</b> on one row. Salt Exchange’s web Worker sends <code>work.take</code> with the vetter’s session.',
+      'Home requires that the step is open, that the person’s role in the organization is the role the step names, and that they are not the person who asked for the work.',
+      'Home records an invitation, the acceptance, the offer of the step and its allocation, as one act. Nobody signs anything.',
+      '<b>Release task</b> sends <code>work.release</code> and puts the step back on the list.',
+    ],
+    where: [VT_APP, VT_GOV],
+    by: 'The vetter picks up. Code checks.',
+    reads: ['The step’s holder, the vetter’s role, and who asked for the work.'],
+    leaves: ['The vetter as the step’s holder, in the organization’s record.', 'A row on the vetter’s Work page at Home.'],
+    stops: ['<code>409 step_held</code> when another vetter took it first.', '<code>403 not_independent</code> for the person who submitted the registration.', '<code>403 role_required</code> for a member who is not a vetter.'],
+  },
+  {
+    id: 'review', name: 'Review', color: '#fbbf24', at: [380, 818],
+    summary: 'The registration opens only to the vetter who holds it.',
+    why: 'The pilot MCP owns the registration and decides who may see it. It cannot read Home, so the endpoint tells it what Home said, and the MCP applies its own rules on top.',
+    what: [
+      'With every tool call the endpoint passes the organizations whose vetting this person holds (<code>homeHolds</code>), read from Home for this request.',
+      'The pilot MCP returns a registration for review only when the caller holds its organization, did not submit it, and does not report for it.',
+      'The review opens under the organization in the vetter’s menu: overview, automated check, state record, checks, attestations, messages, decision.',
+      'The page asks MyOrgWallet for an automated check (<code>myorgwallet.org.vet</code>): the register read again, and what the organization and the person have published, as a score with its reasons.',
+    ],
+    where: [VT_ENDPOINT, VT_MCP, VT_ISSUER],
+    by: 'Code only. The score is advice.',
+    reads: ['The claim, from the pilot’s records.', 'The register and published attestations, through MyOrgWallet.'],
+    leaves: ['Nothing.'],
+    stops: ['A vetter who has not picked the organization up sees no registration.', 'The decision waits until the automated check has finished.'],
+  },
+  {
+    id: 'messages', name: 'Ask a question', color: '#34d399', at: [140, 942],
+    summary: 'The vetter and the representative write to each other through their own agents.',
+    why: 'A question between two people is theirs. It should be in their own inboxes, readable at Home, and still there if Salt Exchange is not.',
+    what: [
+      'From the review’s <b>Messages</b> tab the vetter writes to the person who submitted. Salt Exchange’s web Worker sends <code>messaging.send</code> to the vetter’s own agent at Home, with the subject and a reference to the organization being vetted.',
+      'The vetter’s agent delivers to the representative’s agent, which checks that the sender may write to it. Each body is kept in its owner’s vault; each inbox gets an envelope with the body’s hash.',
+      'The representative sees a count on the bell and beside <b>DMs</b>. Reading is <code>inbox.get</code> and <code>inbox.body.get</code> on their own agent, under a read grant they gave Salt Exchange when they signed in. Each body is checked against its envelope’s hash.',
+    ],
+    where: [VT_APP, VT_PERSON],
+    by: 'The two people.',
+    reads: ['The person’s own inbox, under their read grant.'],
+    leaves: ['The messages, in both people’s inboxes at Home. Salt Exchange keeps none.'],
+    stops: ['Without the read grant, the page offers <b>Allow at FaithNet Home</b>.', 'The recipient’s agent refuses a sender it has not allowed.', 'A body that does not match its envelope is not shown.'],
+  },
+  {
+    id: 'validate', name: 'Validate', color: '#60a5fa', at: [140, 1072],
+    summary: 'The vetter signs a validated credential at Home.',
+    why: 'A validation is a statement by a named person. It should be signed by them and belong to the organization it is about, so the organization can show it anywhere.',
+    what: [
+      'On the <b>Decision</b> tab the vetter selects <b>Validate</b>. The page opens Home with a <code>ValidatedRegistrationCredential</code>: the registry’s claims, the vetter as validator, Salt Exchange as the program, and the hash of the badge being validated.',
+      'The vetter approves at Home. Home sends <code>myorgwallet.validation.issue</code> to the MyOrgWallet workspace. The estate refuses unless the Salt Exchange organization records this person as a vetter.',
+      'The signed credential is delivered to the applicant organization’s vault. Its hash returns to Salt Exchange.',
+      '<b>Ask for follow-up</b> skips this step: nothing is signed.',
+    ],
+    where: [HOME, VT_ISSUER, VT_PERSON],
+    by: 'The vetter.',
+    reads: ['The vetter’s role in the Salt Exchange organization.', 'The register, again.'],
+    leaves: ['A <code>ValidatedRegistrationCredential</code> in the applicant organization’s vault.'],
+    stops: ['The vetter closes the window: nothing is issued or recorded.', 'A person who is not a vetter of the organization is refused.'],
+  },
+  {
+    id: 'record', name: 'Record the decision', color: '#60a5fa', at: [140, 1134],
+    summary: 'The endpoint decides the playbook’s criteria, then the pilot MCP records.',
+    why: 'The playbook says what must hold before this step runs. The endpoint decides that for the person asking, and the MCP checks the same facts again where the record is written.',
+    what: [
+      'The app sends <code>saltexchange.registrations.validate</code> with the claim, the verdict, the automated score, and the credential’s hash.',
+      'The playbook states two criteria for this capability: <code>vetter-appointed</code> and <code>task-held</code>. The endpoint decides both from the vetter’s portal view, which already reflects what Home says they hold.',
+      'The pilot MCP requires a vetter who holds the organization, did not submit the claim and does not report for the organization. It records the decision. A first validation also connects the organization and lists it in the directory.',
+    ],
+    where: [VT_ENDPOINT, VT_MCP],
+    by: 'Code only, on the vetter’s decision.',
+    reads: ['The criteria in the loaded playbook.', 'What the vetter holds at Home.'],
+    leaves: ['The decision and its receipt, in the pilot’s records.', 'The organization in the public directory.'],
+    stops: ['<code>409 criterionUnmet</code> when the vetter does not hold this organization.', '<code>503 workflowUndefined</code> when the playbook states no criteria for the step, or one the endpoint cannot decide.', '<code>409</code> when the registration is already validated.'],
+  },
+  {
+    id: 'outcome', name: 'Meet the outcome', color: '#f472b6', at: [380, 1196],
+    summary: 'The endpoint reports the receipt to Home, and the work is done.',
+    why: 'Only Salt Exchange knows when the outcome is met, because the decision is its record. Home needs to be told once, with evidence it can keep.',
+    what: [
+      'After a <b>Validated</b> decision the endpoint sends <code>work.finish</code> with the pilot’s receipt as evidence and <code>outcomeMet: true</code>.',
+      'Home records the step as satisfied by the vetter, with the reference <code>urn:ap:receipt:app:saltexchange:&lt;receipt&gt;</code>, and the organization records the endeavor as satisfied.',
+      'A request for follow-up sends nothing: the same vetter still holds the organization, and reviews it again when the representative resubmits.',
+      'The representative’s page shows the registration as validated. The vetter’s list shows the work under <b>Completed</b>, with the outcome.',
+    ],
+    where: [VT_ENDPOINT, VT_GOV],
+    by: 'Code only.',
+    reads: ['The pilot’s receipt.'],
+    leaves: ['The step and the outcome, satisfied, in the organization’s record.', 'The finished work on both people’s Work pages at Home.'],
+    stops: ['If Home cannot be reached the decision still stands. The next time the vetter opens the portal, the endpoint sees a validated registration the vetter still holds and reports it then.'],
+  },
+];
+
+const shotOf = (file: string, alt: string, caption: string, w = 1920, h = 1230): string =>
+  `<figure class="shot"><a href="/architecture/vetting/${file}.png"><img src="/architecture/vetting/${file}.png" alt="${alt}" width="${w}" height="${h}" loading="lazy"></a><figcaption>${caption}</figcaption></figure>`;
+
+const VETTING_BODY = `<h2>The short version</h2>
+<p>An organization asks Salt Exchange to validate its state registration. A vetter picks the request up, checks it, asks a question, and validates it. The organization is then listed in the directory.</p>
+<p>Salt Exchange keeps only its own records: the claim and the decision. The work between the two people is kept by the Salt Exchange organization at FaithNet Home, where each person also sees it on their own Work page. Their messages are in their own inboxes. The badge and the validation are in the applicant organization’s vault.</p>
+
+<h2>Who does what</h2>
+<ul>
+<li><b>Salt Exchange</b>, the app and its workspace, connects the flow to an outcome. It says what the work is for, records the claim and the decision, and tells Home when the outcome is met. Its workspace endpoint runs every act under the workspace’s playbook.</li>
+<li><b>The Salt Exchange organization agent</b> (<code>saltexchange-pilot.org</code>) governs the work. It adopts the request, assigns the step to the member who takes it, and records the result. It decides who may take a step from the roles it gave its members.</li>
+<li><b>Each person’s agent</b> holds that person’s messages, and shows them their work across every organization.</li>
+<li><b>The applicant organization’s agent</b> holds its badge and, at the end, the vetter’s validation.</li>
+<li><b>Home</b> at <code>faithnet.me</code> runs these agents, and is where a person signs in, approves and signs.</li>
+<li><b>MyOrgWallet</b> reads the state register and signs the two credentials.</li>
+</ul>
+
+<h2>How the flow is tied to an outcome</h2>
+<p>Home’s work is general: a request, an outcome with criteria, a plan of steps, people who take steps, evidence that a step is done. It knows nothing about registrations. Salt Exchange supplies the three things that make it this workflow:</p>
+<ol>
+<li><b>The outcome</b>, in words, when it opens the work: the registration is validated by an independent vetter and the organization is listed.</li>
+<li><b>The step and who may take it</b>: one step, for the role <code>vetter</code>, tied to the capability <code>saltexchange.registrations.validate</code>.</li>
+<li><b>The evidence</b>: the receipt of the decision in its own records, sent with <code>work.finish</code>.</li>
+</ol>
+<p>Everything between those is Home’s: who is a vetter, who took the step, whether they are independent of the requester, and the history. Salt Exchange has six calls for all of it: <code>work.open</code>, <code>work.list</code>, <code>work.take</code>, <code>work.release</code>, <code>work.finish</code> and <code>work.close</code>.</p>
+
+<h2>Why no steward is asked</h2>
+<p>A workflow between several people needs someone to govern it. Here that is the organization, not a person. The organization registered Salt Exchange as its app, and Home keeps that registration. When the app opens work for a signed-in person, the organization adopts it and plans it as the managing principal of its own work. When a member takes a step, the organization allocates it. Each of these is an ordinary coordination act, checked by the same rules and written to the same log as work a steward manages by hand at Home.</p>
+<p>What a member may do is still decided by the organization: a step names a role, and only a member the organization gave that role may take it.</p>
+
+<h2>What it looks like</h2>
+<p>These are Salt Exchange’s own pages, captured from a rehearsal on one machine with a fictional organization and two test people. In the rehearsal Home and the badge issuer are local stand-ins, so the two windows where a person approves at Home are not shown.</p>
+<h3>The organization asks</h3>
+${shotOf('org-not-claimed', 'The organization’s overview in Salt Exchange, with a grey shield and the words Registration not claimed.', 'The representative’s view of a new organization. Nothing is claimed yet.')}
+${shotOf('org-badge-draft', 'The Badges page with a search of the Colorado register and a panel headed This badge will say, listing the claims.', 'The badge, drafted from the register. The steward approves it at Home.', 1920, 2547)}
+${shotOf('org-submitted', 'The Badges page with a State Registration badge card and the line Submitted, waiting for a Salt Exchange vetter to take it.', 'The registration is submitted. Home now holds the work.', 1920, 1419)}
+<h3>The vetter picks it up</h3>
+${shotOf('vetter-list', 'The vetting list with one open row for Lantern Outreach, its outcome, and the buttons Pick up next and Take.', 'The vetting list, drawn from the organization’s work at Home. The row carries the outcome.')}
+${shotOf('vetter-review', 'The review of Lantern Outreach opened under the organization in the vetter’s menu, with tabs from Overview to Decision.', 'Picked up. The organization appears in the vetter’s menu with the review’s tabs.', 1920, 1610)}
+<h3>A question and its answer</h3>
+${shotOf('vetter-message', 'The Messages tab of the review, with a message from the vetter to Rae Porter.', 'The vetter asks the person who submitted.')}
+${shotOf('org-bell', 'The representative’s page with a count of one on the bell and beside DMs, and a link Message the vetter.', 'The representative sees a new message on the bell and beside DMs.')}
+${shotOf('org-reply', 'The representative’s direct messages, with the vetter’s question and their reply.', 'The answer. Both messages are in both people’s inboxes at Home.')}
+<h3>The decision and the outcome</h3>
+${shotOf('vetter-checks', 'The Checks tab listing four confirmed checks about the registry record and the person.', 'The automated check from MyOrgWallet: advice for the vetter.', 1920, 1320)}
+${shotOf('vetter-decision', 'The Decision tab with the buttons Validate and Ask for follow-up.', 'The decision. Validate opens Home for the vetter to sign.', 1920, 1320)}
+${shotOf('vetter-completed', 'The vetting list with Lantern Outreach under Completed, showing submitted and validated dates and the outcome.', 'The work is complete and the outcome is met.')}
+${shotOf('org-validated', 'The organization’s overview with a green shield and the words Registration validated by a Salt Exchange vetter.', 'The representative’s view: validated, and listed under its State ID.')}
+${shotOf('org-badge-validated', 'The badge card with the line Validated by the vetter, the date and a validity score.', 'The badge, with the vetter’s validation added.', 1920, 1359)}
+
+<h2>What is checked, and where</h2>
+<ul>
+<li><b>Home</b> checks that the app is registered for the organization, the person’s session, their role, and independence from the requester.</li>
+<li><b>The endpoint</b> checks the person, the playbook and its digest, the capability, custody of the organization for a claim, and the playbook’s criteria for a validation.</li>
+<li><b>The pilot MCP</b> checks the role again, that the caller holds the organization’s vetting, that they did not submit the claim, and that they do not report for the organization.</li>
+<li><b>MyOrgWallet</b> checks the register each time it is asked, and again before it signs.</li>
+</ul>
+<p>The pilot MCP takes what a vetter holds from the endpoint, which read it at Home with the vetter’s own session. The MCP is reached only from the endpoint, over a service binding, under the workspace’s service authorization.</p>
+
+<h2>What Salt Exchange no longer has</h2>
+<p>Until this change the pilot MCP kept its own task for each registration, with three capabilities to pick up, take and release, and its own statuses. Those are removed. The playbook has 30 tools, and vetting uses three of them: the portal view, the claim and the validation.</p>
+
+<h2>What is not built yet</h2>
+<ul>
+<li>Home’s own Work page was written for steps a person commits to with a signature. A step an organization assigns through its app can read as waiting for one.</li>
+<li>The representative is told that a vetter is reviewing, with a link to write to them, but not the vetter’s name: Home returns the holder’s address only.</li>
+<li>Only vetting is Home’s work so far. A steward’s reviews, a funder’s commitments and an organization’s reports are still Salt Exchange’s own records.</li>
+<li>Closing work that will never be finished (<code>work.close</code>) has no button in Salt Exchange yet.</li>
 </ul>`;
 
 export const PAPERS: Post[] = [
   {
+    slug: 'salt-exchange-vetting-workflow',
+    title: 'How Salt Exchange vets an organization: a workflow the organization governs at Home',
+    date: '2026-12-10',
+    description:
+      'How an app runs a workflow between several people without keeping a task list: Salt Exchange states the outcome and records the decision, its organization agent at Home governs who does the work, each person’s agent carries their messages, and the result is a credential in the applicant’s vault. Traced for “validate organization”, with the screens.',
+    picture: {
+      svg: '/architecture/vetting-workflow-flow.svg', png: '/architecture/vetting-workflow-flow.png', alt: VETTING_ALT, width: 1460, height: 1400,
+      caption: 'Blue arrows are A2A messages. Pink is the organization’s work at Home. Green is a person’s own messages. Amber is an MCP tool call. Purple is a credential going to its holder’s vault. Dashed arrows are replies.',
+    },
+    steps: VETTING_STEPS,
+    byHeading: 'Who acts',
+    body: VETTING_BODY,
+  },
+  {
     slug: 'workspace-playbook',
     title: 'How a workspace gets its playbook, and how its agent harness reads it',
-    date: '2026-12-09',
+    date: '2026-12-10',
     description:
       'How a published skill becomes the playbook in a workspace agent’s vault: the steward’s one approval at Home, who is allowed to write the vault, and how the workspace endpoint reads and checks the playbook before every task. Traced for Salt Exchange.',
     picture: {
@@ -2992,9 +3286,9 @@ export const PAPERS: Post[] = [
   {
     slug: 'myorgwallet-badge-issuer',
     title: 'MyOrgWallet: the badge issuer for people and organizations',
-    date: '2026-12-09',
+    date: '2026-12-10',
     description:
-      'How an app gets a signed badge for a person or an organization: the A2A messages between the app, Home, the MyOrgWallet workspace and the SOS MCP, why the issuer reads the registry twice, and where the badge is kept. Traced for a Secretary of State badge.',
+      'How an app gets a signed badge for a person or an organization: the A2A messages between the app, Home, the MyOrgWallet workspace and the SOS MCP, why the issuer reads the registry twice, and where the badge is kept. Traced for a Secretary of State badge, from the MyOrgWallet app and from inside Salt Exchange.',
     picture: {
       svg: '/architecture/badge-issuer-flow.svg', png: '/architecture/badge-issuer-flow.png', alt: ISSUER_ALT, width: 1460, height: 1340,
       caption: 'Blue arrows are A2A messages. Amber are MCP tool calls. Green is the browser. Purple is a write to a vault. Dashed arrows are replies.',
