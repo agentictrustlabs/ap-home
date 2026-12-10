@@ -29,7 +29,7 @@ import { importJwks } from "@agenticprimitives/connect";
 import { verifySession } from "../_lib/home-session";
 import { ownIssuer } from "../_lib/server-broker";
 import { emailHash, phoneHash } from "../../src/lib/kv-indexer";
-import { normalizeE164 } from "../_lib/sms-sender";
+import { normalizeE164, sendPhoneVerification, checkPhoneVerification, sendSms, smsVerifyEnabled, smsMessagingEnabled, type TwilioEnv } from "../_lib/sms-sender";
 
 export type BadgeProvider = "google" | "email" | "phone";
 const home = "https://www.faithnet.me";
@@ -113,7 +113,16 @@ export async function accountBadge(ctx: FnContext): Promise<Response> {
   const provider = body?.provider;
   if (provider === "signin") return signInBadge(ctx, body);
   if (provider === "phone") {
-    // A phone badge exists only as a sign-in badge; its evidence is read back for the approval.
+    // A phone badge: Home texts a code to the number and signs it once the code matches. (The number a phone session
+    // was opened with needs no code: that is the sign-in badge.) The app that asks relays the number and the code.
+    if (body?.action === "prepare" || body?.action === "confirm") {
+      const who = await walletPerson(ctx, "phone");
+      if (who instanceof Response) return who;
+      if (body.action === "prepare") return preparePhone(env, who.person, body.phone);
+      if (typeof body.state !== "string" || !/^badge-[0-9a-f-]{36}$/.test(body.state))
+        return response({ error: "Start a new phone badge." }, 400);
+      return confirmPhone(env, { state: body.state, person: who.person }, body.code);
+    }
     const target = await personalBadge(ctx, body, "phone");
     if (target instanceof Response) return target;
     return body?.action === "review" ? review(env, "phone", target) : response({ error: "Invalid badge action." }, 400);
@@ -456,6 +465,65 @@ function returnToWalletRecord(
   });
 }
 
+const phoneKey = (person: string, state: string) => ["phone-badge", "code", person, state].join(":");
+const smsEnv = (env: FnContext["env"]) => env as unknown as TwilioEnv;
+async function preparePhone(env: FnContext["env"], person: string, raw: unknown) {
+  const phone = typeof raw === "string" ? normalizeE164(raw) : null;
+  if (!phone)
+    return response({ error: "Enter a phone number. A US number like 303 555 1234 works, or start with + and your country code." }, 400);
+  const managed = smsVerifyEnabled(smsEnv(env));
+  if (!managed && !smsMessagingEnabled(smsEnv(env)))
+    return response({ code: "sms_not_configured", error: "FaithNet Home cannot send text messages yet, so a phone badge is not available." }, 503);
+  const hash = await phoneHash(phone);
+  // The same limits as Home's sign-in codes, counted for the person who asks and for the number.
+  const over = await checkThenCount(env.AUTH_CODES, env as unknown as Record<string, unknown>, [
+    ["sendPerIpHour", "person:" + person],
+    ["sendPerAddressHour", hash],
+    ["sendPerAddressDay", hash],
+    ["sendTotalDay", "all"],
+  ]);
+  if (over) return response({ error: TOO_MANY, reason: "rate_limited" }, 429);
+  const state = "badge-" + randomUUID();
+  const key = phoneKey(person, state);
+  // Twilio Verify keeps the code itself; otherwise Home makes one and texts it.
+  const code = managed ? undefined : (crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).toString().padStart(6, "0");
+  await clearOtpTries(env.AUTH_CODES, key);
+  await env.AUTH_CODES.put(readyKey("phone", person, state), pendingBadge, { expirationTtl: ttl * 2 });
+  await env.AUTH_CODES.put(key, JSON.stringify({ phone, attempts: 0, ...(code && { code }) }), { expirationTtl: ttl });
+  const sent = managed
+    ? await sendPhoneVerification(smsEnv(env), phone)
+    : await sendSms(smsEnv(env), phone, `${code} is your ${whitelabel.brand.name} code to verify this number for a badge. It expires in 10 minutes.`);
+  if (!sent.ok) return response({ error: "Home could not text the code to that number." }, 502);
+  return response({ state, person, delivery: "sent" });
+}
+async function confirmPhone(env: FnContext["env"], t: Target, raw: unknown) {
+  const otp = typeof raw === "string" ? raw.trim() : "";
+  if (!/^\d{4,8}$/.test(otp)) return response({ error: "Enter the code from the text message." }, 400);
+  const key = phoneKey(t.person, t.state);
+  const saved = await env.AUTH_CODES.get(key);
+  if (!saved) return response({ error: "The code expired. Send a new one." }, 410);
+  const rec = JSON.parse(saved) as { phone: string; code?: string; attempts: number };
+  const admit = await admitOtpTry(env.AUTH_CODES, key);
+  const attempts = (rec.attempts ?? 0) + 1;
+  if ((admit && !admit.allowed) || attempts > MAX_ATTEMPTS) {
+    await env.AUTH_CODES.delete(key);
+    return response({ error: "Too many attempts. Send a new code." }, 429);
+  }
+  const right = rec.code ? rec.code === otp : (await checkPhoneVerification(smsEnv(env), rec.phone, otp)).approved;
+  if (!right) {
+    await countSignin(env.AUTH_CODES, env as unknown as Record<string, unknown>, "failPerAddressHour", await phoneHash(rec.phone));
+    await env.AUTH_CODES.put(key, JSON.stringify({ ...rec, attempts }), { expirationTtl: ttl });
+    return response({ error: "That code is not correct." }, 400);
+  }
+  await env.AUTH_CODES.delete(key);
+  await clearOtpTries(env.AUTH_CODES, key);
+  const evidence = await saveEvidence(env, "phone", t.person, t.state, {
+    type: "PhoneCredential",
+    statement: "I verified my phone number.",
+    claims: { phone: rec.phone, verificationMethod: "SmsOneTimeCode" },
+  });
+  return evidence ? response({ ok: true }) : expired("phone");
+}
 type Sent =
   | { ok: true; result: { delivery: "sent" | "logged"; devCode?: string } }
   | { ok: false; response: Response };

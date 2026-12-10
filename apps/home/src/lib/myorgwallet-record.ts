@@ -60,6 +60,7 @@ export type WalletIntent = {
     | "linkedin"
     | "google"
     | "email"
+    | "phone"
     | "publish"
     | "browse"
     | "import"
@@ -98,6 +99,7 @@ export function parseWalletIntent(raw: string): WalletIntent {
       "linkedin",
       "google",
       "email",
+      "phone",
       "publish",
       "browse",
       "import",
