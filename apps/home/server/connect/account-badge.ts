@@ -25,6 +25,10 @@ import {
   countSignin,
 } from "../_lib/signin-limits";
 import { whitelabel } from "../../src/whitelabel/config";
+import { importJwks } from "@agenticprimitives/connect";
+import { verifySession } from "../_lib/home-session";
+import { ownIssuer } from "../_lib/server-broker";
+import { emailHash } from "../../src/lib/kv-indexer";
 
 export type BadgeProvider = "google" | "email";
 const home = "https://www.faithnet.me";
@@ -103,6 +107,7 @@ export async function accountBadge(ctx: FnContext): Promise<Response> {
     return response({ error: "Open the request at FaithNet Home." }, 403);
   const body: Body = await request.json().catch(() => null);
   const provider = body?.provider;
+  if (provider === "signin") return signInBadge(ctx, body);
   if (provider !== "google" && provider !== "email")
     return response({ error: "Choose Google or email." }, 400);
   if (body?.action === "prepare") return prepare(ctx, provider, body);
@@ -195,6 +200,65 @@ async function personalBadge(
 }
 
 type Target = { state: string; person: string };
+
+// THE BADGE FOR HOW A PERSON SIGNED IN. Home verified an email address or a Google account when it opened this
+// session, so it signs that as evidence without asking again. An app registered to ask at /wallet-record prepares the
+// request with the person's sign-in for that app; the person's own Home session then says which it is:
+//   an email-code session   → an Email badge for that address (the address is given, and must hash to the session's)
+//   a Google session        → a Google account badge for that Google subject
+// Any other session (a passkey, a phone) has nothing of this kind to vouch for and is told so.
+const GOOGLE_ISS = "https://accounts.google.com#";
+const askers = () => new Set(["myorgwallet", ...whitelabel.relyingApps.filter((a) => a.walletRecordConfig).map((a) => a.client_id)]);
+async function signInBadge(ctx: FnContext, body: Body): Promise<Response> {
+  const { request, env } = ctx;
+  if (body?.action === "prepare") {
+    const who = await personFromBearer(request, env, { apps: "listed", route: "account-badge" });
+    if (who?.via !== "app" || !who.client || !askers().has(who.client))
+      return response({ error: "This app cannot ask for a sign-in badge." }, 403);
+    const state = "badge-" + randomUUID();
+    // Either kind may follow; the session decides which. Both wait under the one request.
+    await Promise.all((["email", "google"] as const).map((p) =>
+      env.AUTH_CODES.put(readyKey(p, who.person, state), pendingBadge, { expirationTtl: ttl * 2 })));
+    return response({ state, person: who.person });
+  }
+  if (body?.action !== "resolve") return response({ error: "Invalid badge action." }, 400);
+  if (request.headers.get("origin") !== home)
+    return response({ error: "Open the request at FaithNet Home." }, 403);
+  const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+  const { jwks } = await getServer(env);
+  const v = token
+    ? await verifySession(token, { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? "demo-sso", expectedIss: ownIssuer(request, env) }, env.AUTH_CODES)
+    : null;
+  const person = v?.ok ? v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() : undefined;
+  if (!v?.ok || !person) return response({ error: "Sign in to your FaithNet Home." }, 401);
+  if (typeof body.state !== "string" || !/^badge-[0-9a-f-]{36}$/.test(body.state))
+    return response({ error: "Start the badge again from the app that asked." }, 400);
+  const t = { state: body.state, person };
+  const { kind, id } = v.session.principal ?? { kind: "", id: "" };
+  const emailSession = kind === "email" ? id : kind === "oidc" && id.startsWith("email#") ? id.slice(6) : "";
+  if (emailSession) {
+    if (!(await stillPending(env, "email", t))) return review(env, "email", t).then((r) => (r.ok ? response({ badge: "email" }) : expired("email")));
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!EMAIL_RE.test(email) || email.length > 254 || (await emailHash(email)) !== emailSession)
+      return response({ need: "email", error: email ? "That is not the address you signed in with." : "Enter the address you signed in with." }, email ? 409 : 200);
+    const saved = await saveEvidence(env, "email", person, t.state, {
+      type: "EmailCredential",
+      statement: "I verified my email address.",
+      claims: { email, verificationMethod: "EmailOneTimeCode" },
+    });
+    return saved ? response({ badge: "email" }) : expired("email");
+  }
+  if (kind === "oidc" && id.startsWith(GOOGLE_ISS) && id.length > GOOGLE_ISS.length && id.length < 300) {
+    if (!(await stillPending(env, "google", t))) return review(env, "google", t).then((r) => (r.ok ? response({ badge: "google" }) : expired("google")));
+    const saved = await saveEvidence(env, "google", person, t.state, {
+      type: "SocialAccountCredential",
+      statement: "I connected my Google account.",
+      claims: { platform: "Google", providerSubject: id.slice(GOOGLE_ISS.length), verificationMethod: "OpenIDConnect" },
+    });
+    return saved ? response({ badge: "google" }) : expired("google");
+  }
+  return response({ code: "no_verified_sign_in", error: "Sign in to FaithNet Home with your email address or with Google to get this badge. This session used neither." }, 409);
+}
 
 async function stillPending(
   env: FnContext["env"],
