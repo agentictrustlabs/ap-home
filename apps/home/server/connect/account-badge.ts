@@ -28,16 +28,19 @@ import { whitelabel } from "../../src/whitelabel/config";
 import { importJwks } from "@agenticprimitives/connect";
 import { verifySession } from "../_lib/home-session";
 import { ownIssuer } from "../_lib/server-broker";
-import { emailHash } from "../../src/lib/kv-indexer";
+import { emailHash, phoneHash } from "../../src/lib/kv-indexer";
+import { normalizeE164 } from "../_lib/sms-sender";
 
-export type BadgeProvider = "google" | "email";
+export type BadgeProvider = "google" | "email" | "phone";
 const home = "https://www.faithnet.me";
 const ttl = 600;
 const pendingBadge = "approved";
-const label = { google: "Google", email: "email" } as const;
+const label = { google: "Google", email: "email", phone: "phone" } as const;
 const proofType = {
   google: "google-account+jws",
   email: "email-address+jws",
+  // Only for the number a phone session was opened with (the sign-in badge below).
+  phone: "phone-number+jws",
 } as const;
 const orgEmailProof = "org-email-address+jws";
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
@@ -74,6 +77,7 @@ type Body = {
   state?: unknown;
   email?: unknown;
   code?: unknown;
+  phone?: unknown;
   holderOrg?: unknown;
 } | null;
 
@@ -108,6 +112,12 @@ export async function accountBadge(ctx: FnContext): Promise<Response> {
   const body: Body = await request.json().catch(() => null);
   const provider = body?.provider;
   if (provider === "signin") return signInBadge(ctx, body);
+  if (provider === "phone") {
+    // A phone badge exists only as a sign-in badge; its evidence is read back for the approval.
+    const target = await personalBadge(ctx, body, "phone");
+    if (target instanceof Response) return target;
+    return body?.action === "review" ? review(env, "phone", target) : response({ error: "Invalid badge action." }, 400);
+  }
   if (provider !== "google" && provider !== "email")
     return response({ error: "Choose Google or email." }, 400);
   if (body?.action === "prepare") return prepare(ctx, provider, body);
@@ -132,7 +142,8 @@ async function walletPerson({ request, env }: FnContext, provider: BadgeProvider
     apps: "listed",
     route: "account-badge",
   });
-  if (who?.via !== "app" || who.client !== "myorgwallet")
+  // MyOrgWallet, or another app registered to ask at /wallet-record (Salt Exchange).
+  if (who?.via !== "app" || !who.client || !askers().has(who.client))
     return response(
       { error: `Start your ${label[provider]} badge in MyOrgWallet.` },
       403,
@@ -152,7 +163,7 @@ async function prepare(ctx: FnContext, provider: BadgeProvider, body: Body) {
     typeof body?.holderOrg === "string" ? body.holderOrg.toLowerCase() : undefined;
   if (
     body?.holderOrg !== undefined &&
-    (provider !== "email" || !holderOrg || !ADDRESS_RE.test(holderOrg) || holderOrg === who.person)
+    (provider !== "email" || who.client !== "myorgwallet" || !holderOrg || !ADDRESS_RE.test(holderOrg) || holderOrg === who.person)
   )
     return response({ error: "Choose an organization for its email badge." }, 400);
   if (provider === "google" && !googleClient(env))
@@ -206,6 +217,7 @@ type Target = { state: string; person: string };
 // request with the person's sign-in for that app; the person's own Home session then says which it is:
 //   an email-code session   → an Email badge for that address (the address is given, and must hash to the session's)
 //   a Google session        → a Google account badge for that Google subject
+//   a phone-code session    → a Phone badge for that number (given, and must hash to the session's)
 // Any other session (a passkey, a phone) has nothing of this kind to vouch for and is told so.
 const GOOGLE_ISS = "https://accounts.google.com#";
 const askers = () => new Set(["myorgwallet", ...whitelabel.relyingApps.filter((a) => a.walletRecordConfig).map((a) => a.client_id)]);
@@ -217,7 +229,7 @@ async function signInBadge(ctx: FnContext, body: Body): Promise<Response> {
       return response({ error: "This app cannot ask for a sign-in badge." }, 403);
     const state = "badge-" + randomUUID();
     // Either kind may follow; the session decides which. Both wait under the one request.
-    await Promise.all((["email", "google"] as const).map((p) =>
+    await Promise.all((["email", "google", "phone"] as const).map((p) =>
       env.AUTH_CODES.put(readyKey(p, who.person, state), pendingBadge, { expirationTtl: ttl * 2 })));
     return response({ state, person: who.person });
   }
@@ -257,7 +269,20 @@ async function signInBadge(ctx: FnContext, body: Body): Promise<Response> {
     });
     return saved ? response({ badge: "google" }) : expired("google");
   }
-  return response({ code: "no_verified_sign_in", error: "Sign in to FaithNet Home with your email address or with Google to get this badge. This session used neither." }, 409);
+  const phoneSession = kind === "phone" ? id : kind === "oidc" && id.startsWith("phone#") ? id.slice(6) : "";
+  if (phoneSession) {
+    if (!(await stillPending(env, "phone", t))) return review(env, "phone", t).then((r) => (r.ok ? response({ badge: "phone" }) : expired("phone")));
+    const phone = typeof body.phone === "string" ? normalizeE164(body.phone) ?? "" : "";
+    if (!phone || (await phoneHash(phone)) !== phoneSession)
+      return response({ need: "phone", error: phone ? "That is not the number you signed in with." : "Enter the phone number you signed in with." }, phone ? 409 : 200);
+    const saved = await saveEvidence(env, "phone", person, t.state, {
+      type: "PhoneCredential",
+      statement: "I verified my phone number.",
+      claims: { phone, verificationMethod: "SmsOneTimeCode" },
+    });
+    return saved ? response({ badge: "phone" }) : expired("phone");
+  }
+  return response({ code: "no_verified_sign_in", error: "Sign in to FaithNet Home with your email address, your phone or Google to get this badge. This session used none of them." }, 409);
 }
 
 async function stillPending(
