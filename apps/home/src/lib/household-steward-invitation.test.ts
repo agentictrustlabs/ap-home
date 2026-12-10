@@ -75,3 +75,16 @@ describe('the roster', () => {
     expect(withSteward(one, { agent: A, delegation: wire(A, '0x2'), since: 9, via: 'invitation' })[0]).toMatchObject({ since: 1, via: 'founder', delegation: { signature: '0x2' } });
   });
 });
+
+describe('a workspace steward invitation', () => {
+  const apps = [{ client_id: 'app', name: 'App', redirect_uris: ['https://app.example/'], steward_invitations: true }];
+  const base = 'household=0x' + 'a'.repeat(40) + '&person=0x' + 'b'.repeat(40) + '&from=app&return=' + encodeURIComponent('https://app.example/');
+  it('says workspace only when the app asks for that word', () => {
+    const asked = parsePageRequest('?' + base + '&kind=workspace', apps);
+    expect(asked.ok && asked.request.kind).toBe('workspace');
+    const plain = parsePageRequest('?' + base, apps);
+    expect(plain.ok && 'kind' in plain.request).toBe(false);
+    const other = parsePageRequest('?' + base + '&kind=church', apps);
+    expect(other.ok && 'kind' in other.request).toBe(false);
+  });
+});
