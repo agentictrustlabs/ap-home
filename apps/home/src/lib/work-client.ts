@@ -90,6 +90,8 @@ export interface AllocationRow {
   steps: string[];
   planRef?: PlanRevisionRef;
   deadline?: string;
+  /** The steps were taken in a registered app, as the signed-in person. Nothing waits for a commitment. */
+  taken?: { app: string; at: string };
 }
 
 export interface CommitmentRow {

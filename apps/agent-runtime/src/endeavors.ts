@@ -387,6 +387,22 @@ export function decisionRowsOf(state: Pick<WorkSliceV1, 'managingPrincipal' | 'd
   });
 }
 
+/** Where the work an app opened is kept (app-work.ts writes it). Read here to tell a step taken in the app from one
+ *  that waits for a signed commitment. */
+export const APP_WORK_RESOURCE = 'coordination.endeavor:app-work';
+interface AppWorkHeld { items: Record<string, { client: string; steps: Array<{ stepId: string; holder?: { agent: string; at: string } }> }> }
+
+/** When every step of an allocation is held through an app, by the person it was allocated to: the app and when.
+ *  Taking the step in the app, as the signed-in person, is the acceptance; no separate commitment is asked for. */
+export function takenInApp(doc: AppWorkHeld, endeavorId: string, participant: string, steps: readonly string[]): { app: string; at: string } | null {
+  const item = doc.items?.[endeavorId];
+  if (!item || steps.length === 0) return null;
+  const who = participant.toLowerCase();
+  const held = steps.map((id) => item.steps.find((s) => s.stepId === id)?.holder);
+  if (!held.every((h) => h && h.agent.toLowerCase() === who)) return null;
+  return { app: item.client, at: held.map((h) => h!.at).sort().at(-1)! };
+}
+
 /** The caller's own coordination facts across the given endeavors — allocations awaiting their
  *  commitment + their commitments + the decisions pending for them (spec 334 §7 My Work; spec 393). */
 async function mineAcross(
@@ -398,6 +414,7 @@ async function mineAcross(
   const allocations: unknown[] = [];
   const commitments: unknown[] = [];
   const decisions: unknown[] = [];
+  const appWork = await deps.readDoc<AppWorkHeld>(APP_WORK_RESOURCE, { items: {} });
   // Spec 396 — ONLY THE ENDEAVORS THE VIEWER HAS A STAKE IN are read (the index says who does); a steward also
   // reads those where the organization is named (a decision put to it). A row without `parties` is read as before.
   const org = deps.principal.toLowerCase();
@@ -430,6 +447,7 @@ async function mineAcross(
           participant: a.participant,
           steps: a.steps,
           ...(adoptedRef ? { planRef: adoptedRef } : {}),
+          ...((t) => (t ? { taken: t } : {}))(takenInApp(appWork, entry.endeavorId, a.participant, a.steps)),
         });
       }
       for (const c of state.commitments) {
@@ -859,6 +877,7 @@ export async function handleEndeavorOp(
       });
     }
     const entry = indexEntryFromState(state, new Date().toISOString());
+    const appWork = await deps.readDoc<AppWorkHeld>(APP_WORK_RESOURCE, { items: {} });
     return json({
       ok: true,
       view,
@@ -886,6 +905,7 @@ export async function handleEndeavorOp(
       allocations: Object.values(state.allocations).map((a) => ({
         ...a,
         ...(state.endeavor?.adoptedPlanRef ? { planRef: state.endeavor.adoptedPlanRef } : {}),
+        ...((t) => (t ? { taken: t } : {}))(takenInApp(appWork, endeavorId, a.participant, a.steps)),
       })),
       commitments: Object.values(state.commitments),
       decisions: workSliceOf(state) ? decisionRowsOf(workSliceOf(state)!, viewer, steward, state.endeavor?.title) : [],

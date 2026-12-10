@@ -56,9 +56,10 @@ import {
   type CoordinationRequestRowV1,
   type CoordinationRequestsDocV1,
   type EndeavorOpDeps,
+  APP_WORK_RESOURCE,
 } from './endeavors.js';
 
-export const APP_WORK_RESOURCE = 'coordination.endeavor:app-work';
+export { APP_WORK_RESOURCE };
 export const APP_WORK_OPS: ReadonlySet<string> = new Set(['work.open', 'work.list', 'work.take', 'work.release', 'work.finish', 'work.close']);
 
 /** Items kept after they close; open items are never dropped. */

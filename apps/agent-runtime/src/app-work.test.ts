@@ -1,3 +1,4 @@
+import { takenInApp } from './endeavors.js';
 import { describe, expect, it } from 'vitest';
 import { APP_WORK_RESOURCE, handleAppWorkOp, type AppWorkDeps, type AppWorkDocV1 } from './app-work.js';
 import { COORDINATION_INDEX_RESOURCE, COORDINATION_REQUESTS_RESOURCE, coordinationEventsResource, reduceEventLog } from './endeavors.js';
@@ -94,5 +95,17 @@ describe('work an organization governs for its app', () => {
     expect(await w.call(ASKER, 'work.open', { ...vetting, steps: [{ key: 'd', label: 'Decide', kind: 'decision' }] })).toMatchObject({ status: 400 });
     const { id } = await w.call(ASKER, 'work.open', vetting);
     expect(await w.call(VET, 'work.take', { id, step: 'validate' }, 'another-app')).toMatchObject({ status: 404 });
+  });
+});
+
+describe('takenInApp', () => {
+  const doc = { items: { end_1: { client: 'saltexchange', steps: [{ stepId: 'step_validate', holder: { agent: '0xAA', at: '2026-12-10T10:00:00.000Z' } }, { stepId: 'step_other' }] } } };
+  it('names the app when the person holds every allocated step through it', () => {
+    expect(takenInApp(doc, 'end_1', '0xaa', ['step_validate'])).toEqual({ app: 'saltexchange', at: '2026-12-10T10:00:00.000Z' });
+  });
+  it('is null for another person, an unheld step, or work no app opened', () => {
+    expect(takenInApp(doc, 'end_1', '0xbb', ['step_validate'])).toBeNull();
+    expect(takenInApp(doc, 'end_1', '0xaa', ['step_validate', 'step_other'])).toBeNull();
+    expect(takenInApp(doc, 'end_2', '0xaa', ['step_validate'])).toBeNull();
   });
 });
