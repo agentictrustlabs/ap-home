@@ -54,6 +54,7 @@ import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, re
 import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
 import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
 import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES } from './lib/chain';
+import { homeStanding, RETIRED_ACCOUNT_NOTICE } from './lib/home-standing';
 import { NAMING_COIN, TREASURY_BIRTHRIGHT_COINS, isPricedTld } from './lib/naming-price';
 import { buildRegisterEntryCall, hashBindingProofBody, type RegistryId, type RegistryEntryId } from '@agenticprimitives/registry-kit';
 import { hashAgentCard, type AgentCard, agentProfileResolverAbi, buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
@@ -1133,6 +1134,10 @@ export async function approveGrantHashes(
   if (digests.length === 0) return { ok: true };
   // R917-C-2: a deployed account approves under its CURRENT custody epoch (0 if it has no code yet).
   const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
+  // An account from an earlier contract generation refuses this estate's EntryPoint: say so, instead of letting the
+  // gas estimate revert with calldata. An unreadable chain is left to the build below, which reports it.
+  const standing = await homeStanding(pc, delegator, CONTRACTS.entryPoint).catch(() => null);
+  if (standing === 'retired') return { ok: false, error: RETIRED_ACCOUNT_NOTICE };
   const scheme = await readApprovalScheme(pc, delegator, CONTRACTS_GENERATION);
   const callData = buildExecuteBatchCallData(digests.map((d) => buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, d, scheme)));
   const res = await executeCall(delegator, signHash, callData);
