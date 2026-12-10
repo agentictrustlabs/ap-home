@@ -8,10 +8,12 @@
 
 /** Home API routes an app's OWN id_token may be presented to, when its curated entry lists them (`home_api_bearer`).
  *  Each names a route family: `org-invite` covers every steward route that reads its caller through
- *  `callerFromInviteAuth` (invite, predict, decide, remove, agent); `friend-invite` covers its email, lookup and claim. */
+ *  `callerFromInviteAuth` (invite, predict, decide, remove, agent); `friend-invite` covers its email, lookup and claim.
+ *  `org-badges` is read-only: the verified MyOrgWallet badges of one organization the person stewards, and nothing else
+ *  of its library. */
 export type HomeApiBearerRoute =
   | 'governing-organizations' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
-  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge' | 'account-badge';
+  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge' | 'account-badge' | 'org-badges';
 
 /** A relying app registered with this trust site (the OIDC client registry, configured). */
 export interface RelyingApp {

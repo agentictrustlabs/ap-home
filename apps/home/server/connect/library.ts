@@ -495,6 +495,12 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
   const person = await personFrom(request, env);
   if (!person) return jsonCors({ error: 'home session required' }, request, 401);
+  return libraryListing({ request, env }, person);
+};
+
+/** The listing for a person the CALLER has already authenticated. `/connect/org-badges` reads an organization's
+ *  credential folder through it under its own bearer rule; the scope, steward and storage gates below are the same. */
+export async function libraryListing({ request, env }: FnContext, person: string): Promise<Response> {
   const url = new URL(request.url);
   const org = url.searchParams.get('org') ?? undefined;
   const scope = await scopeFor(request, env, person, org);
@@ -539,7 +545,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // wrote under a token that cannot write her vault); the Library offers `sync` in the second case.
   const source = scope.source?.();
   return jsonCors({ owner: scope.owner, ownerKind: scope.ownerKind, artifacts, requests, ...(source ? { source } : {}) }, request);
-};
+}
 
 // POST — one of: save (upsert artifact), delete (by id), grant (give an agent access to an artifact),
 // revoke (a grant). The index is small; each is an atomic read-modify-write.
