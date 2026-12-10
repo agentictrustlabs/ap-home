@@ -8,7 +8,8 @@ import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { readEmailFacet, recordEmailFacet, recordEmailOwner, emailHash, readRotation } from '../../src/lib/kv-indexer';
+import { readEmailFacet, recordEmailFacet, recordEmailOwner, unlinkEmailFacet, emailHash, readRotation } from '../../src/lib/kv-indexer';
+import { retiredFacet } from '../_lib/retired-facet';
 import { withRecognition } from '../_lib/recognition';
 import { resolveKmsAgent } from '../_lib/kms-resolve';
 import { isSocialCustodyAud } from '../../src/lib/oidc-clients';
@@ -108,7 +109,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const { signer } = await getServer(env);
   const custodyAud = env.DEMO_SSO_AUD ?? 'demo-sso';
 
-  const facet = await readEmailFacet(env.AUTH_CODES, email); // a prior email-home OR a linked device home
+  let facet = await readEmailFacet(env.AUTH_CODES, email); // a prior email-home OR a linked device home
   // KMS custody is offered for the Personal-Home aud (+ socialCustody clients, spec 294); other auds stay
   // login-grade — their members onboard through the Personal Home.
   const custodyEligible = isSocialCustodyAud(rec.aud, custodyAud);
@@ -124,6 +125,20 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!kms.ok && facet) {
       console.error('[email-verify] KMS resolve failed for a custody-eligible subject with a facet — refusing to demote', { reason: kms.reason, facet });
       return json({ error: 'custody service temporarily unavailable — request a new code and try again' }, 503);
+    }
+  }
+
+  // A facet that names another home is a LINK only while that home can still act on this estate. One recorded under
+  // an earlier contract generation (the email's own home before the estate was re-chartered, most often) is history:
+  // signing the person in to it gives them a home that refuses every approval. Unlink it and carry on as if the
+  // address had no home, which opens its current KMS home below or sends the client to onboard.
+  if (facet && !(kms.ok && facet.toLowerCase() === kms.agentId.toLowerCase())) {
+    const stale = await retiredFacet(env, facet);
+    if (stale === 'unreadable') return json({ error: 'the network could not be read to open your Home — request a new code and try again' }, 503);
+    if (stale) {
+      console.warn('[email-verify] facet names a home from an earlier contract generation — unlinking it', { facet });
+      await unlinkEmailFacet(env.AUTH_CODES, email, facet);
+      facet = null;
     }
   }
 
