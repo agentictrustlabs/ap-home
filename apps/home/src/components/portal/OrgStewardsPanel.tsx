@@ -12,6 +12,8 @@ import { useSession } from '../../context/session';
 import { resolveVia, signHashFor } from '../../home/onboarding';
 import { searchAgentsKb, type AgentSearchHit } from '../../lib/agent-search';
 import { StewardCallError, cancelStewardInvitation, endSteward, inviteSteward, readStewards } from '../../lib/steward-invitations-client';
+import { notifyStewardInvitee } from '../../lib/steward-invitation-notice';
+import { whitelabel } from '../../whitelabel/config';
 import type { Roster } from '../../lib/household-steward-invitation';
 import { AddressChip } from '../shared/AddressChip';
 import { Section, Card, List, Row, Button, Chip, Note, ErrorNote, SearchInput, SkeletonRows, Unknown, relativeLabel } from '../../ui';
@@ -75,7 +77,9 @@ export function OrgStewardsPanel({ org, what = 'organization' }: { org: string; 
     try { sign = await agentSigner(); } catch (e) { throw new Error(`Only someone whose sign-in holds this ${what}’s keys can invite a steward. Home said: ${e instanceof Error ? e.message : String(e)}`); }
     await inviteSteward({ token: session!.token, org: org as Address, invitee: hit.smartAgent.toLowerCase() as Address, label: hit.displayName ?? (ADDR.test(hit.name) ? undefined : hit.name) ?? undefined, sign });
     setHits(null); setQuery('');
-    return 'Invitation recorded. They become a steward when they accept it in their own Home.';
+    const sent = me ? await notifyStewardInvitee({ person: me as Address, invitee: hit.smartAgent.toLowerCase() as Address, via: resolveVia(profile?.credential, session?.via), token: session!.token, kind: what === 'household' ? 'household' : 'organization', brand: whitelabel.brand.name })
+      : { ok: false as const, error: 'your own agent is not known to this page' };
+    return `Invitation recorded. ${sent.ok ? 'Home sent them a message saying how to accept.' : `Home could not send them a message (${sent.error}); tell them yourself.`} They become a steward when they accept it on Today in their own Home.`;
   });
   const end = (steward: string, revoke: boolean) => run(`end:${steward}`, async () => {
     const sign = revoke ? await agentSigner().catch((e) => { throw new Error(`Only someone whose sign-in holds this ${what}’s keys can end a stewardship. Home said: ${e instanceof Error ? e.message : String(e)}`); }) : undefined;

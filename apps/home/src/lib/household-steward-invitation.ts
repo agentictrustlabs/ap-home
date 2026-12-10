@@ -232,3 +232,21 @@ export const KEYS = {
 
 /** The message the page sends the app that opened it. A hint only: the app confirms by reading. */
 export const STEWARD_INVITATION_MESSAGE = 'ap-household-steward-invitation';
+
+/**
+ * What the invited person is told, as a message from the steward who invited them. Recording an invitation reaches
+ * nobody: without this the person learns of it only by opening Today. `appUrl` is the app the steward invited from.
+ */
+export function stewardInvitationNotice(input: { name?: string; kind?: string; home: string; brand: string; appUrl?: string }): { subject: string; bodyText: string } {
+  const noun = input.kind === 'workspace' ? 'workspace' : input.kind && input.kind !== 'household' ? 'organization' : 'household';
+  const what = householdNameOf(input.name) ?? `a ${noun}`;
+  const app = input.appUrl && /^https:\/\//.test(input.appUrl) ? input.appUrl : '';
+  return {
+    subject: `Steward invitation: ${what}`,
+    bodyText: [
+      `I invited you to be a steward of ${what}. A steward decides and manages everything for the ${noun}; you receive none of its keys, and it can end the grant.`,
+      `To accept: open Today at your ${input.brand} Home (${input.home}) and choose Accept under "Steward invitations". Nothing changes until you accept.`,
+      ...(app ? [`After you accept, open ${app} and sign in with this same account. Your steward access there starts then.`] : []),
+    ].join('\n\n'),
+  };
+}

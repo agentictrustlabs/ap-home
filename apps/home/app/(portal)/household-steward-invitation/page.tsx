@@ -11,6 +11,7 @@ import { resolveVia, signHashFor } from '../../../src/home/onboarding';
 import { issueSiteDelegation, toWire } from '../../../src/lib/delegation';
 import { whitelabel } from '../../../src/whitelabel/config';
 import { finishApprovalWindow } from '../../../src/lib/approval-window';
+import { notifyStewardInvitee } from '../../../src/lib/steward-invitation-notice';
 import { STEWARD_INVITATION_MESSAGE, parsePageRequest, type PageRequest } from '../../../src/lib/household-steward-invitation';
 
 type Related = { orgs?: Array<{ orgAgent?: string; relationship?: string; orgName?: string; displayName?: string }> };
@@ -20,7 +21,7 @@ export default function HouseholdStewardInvitationPage() {
   const { session, agentAddress, agentName, personName, profile } = useSession();
   const [request, setRequest] = useState<PageRequest | null>(null);
   const [householdName, setHouseholdName] = useState('');
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [done, setDone] = useState(false), [stayed, setStayed] = useState(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [done, setDone] = useState(false), [told, setTold] = useState<'' | 'sent' | string>(''), [stayed, setStayed] = useState(false);
   const [pending, setPending] = useState<{ label: string; invitedBy: string } | null | undefined>(undefined);
   // accept mode: what the person's OWN record says after the accept (the household's agent reads that, not Home's link)
   const [vaultStanding, setVaultStanding] = useState<'recorded' | 'not-recorded' | 'unreadable' | null>(null);
@@ -97,6 +98,10 @@ export default function HouseholdStewardInvitationPage() {
         const p = await fetch('/connect/household-stewards', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` }, body: JSON.stringify({ action: 'invite', org: h, invitee: request.person, label: request.label, ...(householdName || request.householdName ? { householdName: householdName || request.householdName } : {}), delegation }), signal: AbortSignal.timeout(30000) });
         const out = (await p.json()) as { ok?: boolean; error?: string };
         if (!p.ok || !out.ok) throw new Error(out.error ?? `Home answered ${p.status}.`);
+        // The invitation is recorded. Now tell them: without a message they would have to find it on Today.
+        const sent = await notifyStewardInvitee({ person: me as Address, invitee: request.person as Address, via: resolveVia(profile?.credential, session.via), token: session.token,
+          name: householdName || request.householdName, kind: request.kind, brand: whitelabel.brand.name, appUrl: request.returnTo });
+        setTold(sent.ok ? 'sent' : sent.error);
       } else {
         await acceptNow();
       }
@@ -126,6 +131,6 @@ export default function HouseholdStewardInvitationPage() {
     {error && <p role="alert">{error}</p>}
     {done && request && vaultStanding === 'not-recorded' && <p role="alert">Home lists you as a steward, but your own record does not carry the {noun}’s grant first yet, so {household || 'the ' + noun}’s agent may still treat you as a member. Open this page again in a moment to finish it.</p>}
     {done && request && vaultStanding === 'unreadable' && <p role="alert">Home lists you as a steward, but your own record could not be read to confirm it (your Home storage session may have expired). Renew it on Home’s <a href="/enable-messaging">Enable messaging</a> page, then open this page again.</p>}
-    {done && request && <><p role="status">{request.mode === 'accept' ? `Home lists you as a steward of ${household || 'this ' + noun}.` : 'Invitation recorded. They must accept in their own Home.'} {vaultStanding && vaultStanding !== 'recorded' ? '' : stayed ? 'You can close this window.' : 'Taking you back…'}</p><button type="button" className="btn primary" onClick={back}>Done — back to the app</button></>}
+    {done && request && <><p role="status">{request.mode === 'accept' ? `Home lists you as a steward of ${household || 'this ' + noun}.` : `Invitation recorded. ${told === 'sent' ? 'Home sent them a message saying how to accept.' : told ? `Home could not send them a message (${told}), so tell them yourself:` : ''} They accept on Today in their own Home.`} {vaultStanding && vaultStanding !== 'recorded' ? '' : stayed ? 'You can close this window.' : 'Taking you back…'}</p><button type="button" className="btn primary" onClick={back}>Done — back to the app</button></>}
   </section>;
 }
