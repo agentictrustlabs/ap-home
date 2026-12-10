@@ -17,7 +17,7 @@ import { recordOf } from '@agenticprimitives/orchestration';
 import { putRecord } from './run-records.js';
 import { createPublicClient, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { chainFor, chainIdOf } from './chain';
-import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { hashDelegation, decodeTimestampTerms, type Delegation } from '@agenticprimitives/delegation';
 import { makeLibraryGrantedReadSkill, LIBRARY_GRANTED_READ } from './library-tools.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { vaultServerId } from './vault-server-id.js';
@@ -727,13 +727,18 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       }
       return verifySig(signer, digest, signature);
     };
+    // Each on-chain check says in the log when it is the one that refuses (see the gate's refusal line below).
+    const said = <A extends unknown[], R>(name: string, bad: (r: R) => boolean, f: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
+      try { const r = await f(...a); if (bad(r)) console.warn(`[a2a gate] ${agentSA} check ${name} refused`); return r; }
+      catch (e) { console.warn(`[a2a gate] ${agentSA} check ${name} threw: ${e instanceof Error ? e.message : String(e)}`); throw e; }
+    };
     const checks: OnChainChecks = {
       // Fail-closed: any throw propagates and the package denies (ADR-0013).
-      isRevoked: isRevokedFn,
-      verifyDelegationSignature: verifyDelegationSigFn,
+      isRevoked: said('isRevoked', (r) => r === true, isRevokedFn),
+      verifyDelegationSignature: said('verifyDelegationSignature', (r) => r !== true, verifyDelegationSigFn),
       // The message NAMES its skill, so the wire is pinned to that rail — a consult wire cannot sign
       // an endeavor message, and vice versa.
-      verifyMessageSignature: async (msg, digest) => verifySigOrWired(msg.sender as Address, digest, msg.signature as Hex, msg.skill),
+      verifyMessageSignature: said('verifyMessageSignature', (r) => r !== true, async (msg, digest) => verifySigOrWired(msg.sender as Address, digest, msg.signature as Hex, msg.skill)),
       // AUDIT NEW-A2A-2 — the read/control caller proves control of `caller` via ERC-1271 over the
       // request digest. That digest binds a method and a taskId, never a skill, so there is no
       // selector to pin; the package's own "not a party to this task" check is what bounds it.
@@ -798,7 +803,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // this chain (`chainId`) — a class covering many recipients is exactly where a replay to another one would work.
       // The package refuses a message that does not; every sender here (a2a-deliver, outbound-delivery, consult-rail,
       // the canonical e2e) puts the receiving agent and chain in the signed envelope.
-      scopeCovers: (i) => messagingScopeCovers(messagingScopeDepsFromEnv(this.env as never), { ...i, recipient: agentSA }),
+      scopeCovers: said('scopeCovers', (r) => r !== true, (i) => messagingScopeCovers(messagingScopeDepsFromEnv(this.env as never), { ...i, recipient: agentSA })),
       // Spec 448 §0 (audit T3-8) — whose grant a task may run under. The package's default is THIS agent's own grants; the
       // skills that act on the SENDER's own records (inbox delivery, a member's consult, a content request, a library
       // read the sender was granted…) take a grant any delegator signed, and say so by name. The same set gates each
@@ -892,6 +897,31 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // SENDER retains it, and rows persist to D1 (migration 0002).
       receipts: buildA2aReceiptsConfig(this.env, agentSA),
     });
+    // WHY A DELIVERY WAS REFUSED, in this Worker's log only. The gate answers every denial with one word so a caller
+    // learns nothing about a grant it does not hold; the same silence left a person's own refused message with no
+    // diagnosis at all. This writes what the gate saw of the refused message (addresses, the skill, the grant's
+    // window and targets, never a signature or a body) for whoever operates the deployment. The answer is unchanged.
+    {
+      const admitted = this.agent, send = admitted.messageSend.bind(admitted);
+      admitted.messageSend = async (params) => {
+        const out = await send(params);
+        if (!out.ok) {
+          try {
+            const d = params.delegation as Delegation, m = params.message as { skill?: string; sender?: string; recipient?: string; chainId?: number; createdAt?: number };
+            const at = (enforcer: string) => d.caveats?.find((c) => c.enforcer?.toLowerCase() === enforcer.toLowerCase())?.terms as Hex | undefined;
+            const ts = at(this.env.TIMESTAMP_ENFORCER as string), targets = at(this.env.ALLOWED_TARGETS_ENFORCER as string);
+            let window = 'none';
+            try { if (ts) { const w = decodeTimestampTerms(ts); window = `${w.validAfter}..${w.validUntil}`; } } catch { window = 'undecodable'; }
+            const now = Math.floor(Date.now() / 1000);
+            console.warn('[a2a gate] refused ' + JSON.stringify({ agent: agentSA, answer: out.message, skill: m.skill, sender: m.sender, requester: params.requester,
+              delegator: d.delegator, delegate: d.delegate, messageRecipient: m.recipient, messageChain: m.chainId, chain: Number(chainId),
+              messageAgeSec: typeof m.createdAt === 'number' ? now - m.createdAt : null, now, window,
+              namesThisAgent: targets ? targets.toLowerCase().includes(agentSA.toLowerCase().slice(2)) : false, caveats: d.caveats?.length ?? 0 }));
+          } catch (e) { console.warn('[a2a gate] refused (undescribed): ' + (e instanceof Error ? e.message : String(e))); }
+        }
+        return out;
+      };
+    }
     return this.agent;
   }
 
