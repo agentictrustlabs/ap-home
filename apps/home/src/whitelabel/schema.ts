@@ -24,6 +24,8 @@ export interface RelyingApp {
    *  entries only — a member-registered app is never looked up here, so registering an app buys no bearer. Absent =
    *  none. Checked by `appMayBear` (server/_lib/person-bearer.ts). */
   home_api_bearer?: readonly HomeApiBearerRoute[];
+  /** Restrict a relying app to email invitations sent through that app. Claims stay at Home. */
+  isolated_friend_invites?: boolean;
   /** Exact-match redirect URIs (no substring/prefix — CN-1). */
   redirect_uris: string[];
   allowed_scopes: string[];

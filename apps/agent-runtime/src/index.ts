@@ -199,6 +199,7 @@ import { sessionWirePrincipal, parseSessionAuthorization, STANDARD_SURFACE_SKILL
 const IS_REVOKED_ABI_FOR_STANDING = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 import { askVocabulary, commandFieldsFor, waitingOn, ACCESS_LIST_CAPABILITY, PROFILE_READ_CAPABILITY, HOUSEHOLD_READ_CAPABILITY, CAPABILITY_WORDS, type PlannerTraceV1 } from './harness-run.js';
 import { beatEntry, friendsPresence, livePresence, presencePort } from './presence.js';
+import { friendAccess, relationshipView } from './friend-access.js';
 import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey, SessionLeafLapsedError } from './harness-run.js';
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
@@ -12481,7 +12482,21 @@ app.post('/presence/beat', async (c) => {
   await port.beat(who.sa, entry);
   return c.json({ ok: true, until: new Date(entry.until).toISOString() });
 });
+// Only the Home session can open or close a display window for requests.
+app.on(['GET', 'POST'], '/presence/friend-requests', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const who = await verifyHomeSession(c.req.header('authorization')?.replace(/^Bearer /, '') ?? '', c.env);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  const target = c.req.query('app') ?? '';
+  const write = c.req.method === 'POST';
+  const body = write ? await c.req.json<{allow?: unknown}>().catch(() => null) : null;
+  if (write && typeof body?.allow !== 'boolean') return c.json({ ok: false, error: 'choose whether to share' }, 400);
+  const until = await friendAccess(c.env, who.sa, target, typeof body?.allow === 'boolean' ? body.allow : undefined);
+  if (until === null) return c.json({ ok: false, error: 'unavailable for this app' }, 403);
+  return c.json({ ok: true, until });
+});
 app.get('/presence/friends', async (c) => {
+  c.header('cache-control', 'private, no-store');
   const who = await presenceCaller(c);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const port = presencePort(c.env);
@@ -12494,6 +12509,12 @@ app.get('/presence/friends', async (c) => {
     ...(d.nameOf ? { nameOf: d.nameOf } : {}),
   };
   const now = Date.now();
+  const view = c.req.query('view');
+  if (view === 'relationships' || view === 'mutual') {
+    const result = await relationshipView(c.env, cdeps, who, view);
+    if (!result) return c.json({ ok: false, error: 'relationship view unavailable' }, 403);
+    return c.json(result);
+  }
   const rows = await friendsPresence(cdeps, port, who.sa, now);
   const me = livePresence(await port.read(who.sa), now);
   return c.json({ ok: true, me, friends: rows, here: rows.filter((r) => r.presence.length).length, at: new Date(now).toISOString() });
