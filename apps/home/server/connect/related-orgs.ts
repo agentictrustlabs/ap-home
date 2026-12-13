@@ -22,6 +22,7 @@ import { isMarkedMember, linkMaySteward, markMember, verifiedStewardship } from 
 import { verifyOrgGrantToMember } from '../_lib/verify-stewardship';
 import type { IncomingDelegation } from '../_lib/verify-delegation';
 import { sessionCustodies } from '../_lib/session-custody';
+import { verifiedTreasuries } from '../_lib/verified-treasuries';
 
 /** The `aud` of a JWT without verifying it (only used to pick which expectedAud to verify against). */
 function unverifiedAud(token: string): string | null {
@@ -91,6 +92,23 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
   const view = url.searchParams.get('view');
+  if (view === 'verified-treasuries') {
+    const aud = unverifiedAud(token);
+    if (!auth.startsWith('Bearer ') || !aud || !getClient(aud)?.verified_treasuries ||
+        !appMayBear(aud, 'related-orgs') || CHAIN_ID !== 34348 ||
+        [...url.searchParams.keys()].some(k => k !== 'view'))
+      return jsonCors({ error: 'Use a registered treasury view with your own account.' }, request, 403);
+    const person = (await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env)).catch(() => null))?.toLowerCase();
+    if (!person || !/^0x[0-9a-f]{40}$/.test(person)) return jsonCors({error:'Sign in again.'},request,401);
+    try {
+      const treasuries = await verifiedTreasuries(env,person);
+      const response = jsonCors({ok:true,person,chainId:CHAIN_ID,treasuries},request);
+      response.headers.set('cache-control','private, no-store');
+      return response;
+    } catch {
+      return jsonCors({error:'Treasury verification unavailable.'},request,503);
+    }
+  }
   if (view === 'partner-roster' || view === 'partner-organizations') {
     const aud = unverifiedAud(token);
     const program = aud && getClient(aud)?.partnerProgram;

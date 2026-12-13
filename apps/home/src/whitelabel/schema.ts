@@ -26,6 +26,8 @@ export interface RelyingApp {
   home_api_bearer?: readonly HomeApiBearerRoute[];
   /** Restrict a relying app to email invitations sent through that app. Claims stay at Home. */
   isolated_friend_invites?: boolean;
+  /** Allow the signed-in person to read the verified treasury address projection. */
+  verified_treasuries?: boolean;
   /** Exact-match redirect URIs (no substring/prefix — CN-1). */
   redirect_uris: string[];
   allowed_scopes: string[];
@@ -302,7 +304,9 @@ export interface NewMemberOnboarding {
  * EVERY FIELD BUT `asset` AND `name` IS OPTIONAL, and every omission means "don't".
  */
 export interface MemberCurrency {
-  /** The ERC-20 this app's members transact in. MUST equal `paymentConfig.asset` (see above); a
+  /** Optional seed-only test chain. This mode cannot create a payment leg or a spend grant. */
+  faucet_only_chain?: number;
+  /** With a spend mandate this MUST equal `paymentConfig.asset` (see above); a
    *  disagreement, a missing `paymentConfig`, the zero address or anything that is not a 20-byte hex
    *  address all switch the capability off rather than guessing. */
   asset: `0x${string}`;

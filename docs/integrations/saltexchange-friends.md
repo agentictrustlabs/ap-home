@@ -27,3 +27,9 @@ The Salt Exchange A2A service uses its configured Home origin and a verified Sal
 pnpm --filter @ap-home/agent-runtime exec vitest run test/friend-access.test.ts test/friends.test.ts test/presence.test.ts
 pnpm --filter @ap-home/home exec vitest run server/connect/friend-invite-salt.test.ts server/connect/friend-invite.test.ts src/whitelabel/saltexchange.test.ts
 ```
+
+## Personal treasury during Salt Exchange testing
+
+On Faithchain (34348), the Salt Exchange sign-in can offer an empty personal treasury 200,000 units of the six-decimal test token MockUSDC. This step can be skipped. Home rechecks the connected chain, the current balance and the simulated open mint before asking the person to sign. No spend mandate is issued. These tokens have no cash value. An account with any existing test balance is left alone. If the balance returns to zero a later sign-in can offer the test funds again.
+
+The Salt Exchange ID token authorizes `GET /connect/related-orgs?view=verified-treasuries` with a bearer header. Its response contains `person`, `chainId` and `treasuries` rows with `treasury`, `parent` and `kind`. Each treasury must have a current signed stewardship wire to its exact parent. A person must also have current stewardship of an organization parent. Legacy agents with no declared type still require the same signed authority. Conflicting types, member links, retired links and ambiguous account selections are excluded. Consumers must compare the person to the authenticated caller and parent to the intended recipient. This view supplies no private signing material and cannot authorize a payment.
