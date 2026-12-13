@@ -66,6 +66,8 @@ export interface FriendInviteStash {
 }
 
 export interface SentInvite {
+  /** Private to the inviter and the app that sent it, when isolated by the registry. */
+  app?: string;
   token: string;
   email: string;
   createdAt: number;
@@ -74,6 +76,15 @@ export interface SentInvite {
   contextOrg?: string;
   acceptedBy?: string;
   acceptedAt?: number;
+}
+
+type Inviter = NonNullable<Awaited<ReturnType<typeof personFromBearer>>>;
+function inviteApp(me: Inviter) {
+  return me.via === 'app' && whitelabel.relyingApps.some(a => a.client_id === me.client && a.isolated_friend_invites)
+    ? me.client : undefined;
+}
+function visibleTo(me: Inviter, row: SentInvite) {
+  return me.via === 'session' || row.app === inviteApp(me);
 }
 
 type Kv = FnContext['env']['AUTH_CODES'];
@@ -138,6 +149,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   } | null;
   const me = await personFromBearer(request, env, { apps: 'listed', route: 'friend-invite' });
   if (!me) return jsonCors({ error: 'sign in to invite a friend' }, request, 401);
+  const app = inviteApp(me);
+  if (app && (body?.claim || body?.contextOrg)) return jsonCors({ error: 'accept invitations at Home' }, request, 403);
   const kv = env.AUTH_CODES;
   const now = Date.now();
 
@@ -166,7 +179,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
     // CANCEL and RESEND are the inviter's own.
     const sent = await readSent(kv, me.person);
-    const mine = sent.find((s) => s.token === token);
+    const mine = sent.find((s) => s.token === token && visibleTo(me, s));
     if (!mine) return jsonCors({ error: 'not an invitation of yours' }, request, 404);
     if (body.cancel) {
       if (stash && !stash.acceptedBy) await kv.delete(KEY(token));
@@ -176,7 +189,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!stash || stash.acceptedBy) return jsonCors({ error: stash ? 'already accepted' : 'this invitation has expired' }, request, 409);
     const sentNow = await deliver(env, request, me, mine.email, token, stash);
     if (!sentNow.ok) return jsonCors({ error: `could not send the invitation: ${sentNow.error}` }, request, 502);
-    return jsonCors({ ok: true, resent: true }, request);
+    return jsonCors({ ok: true, resent: true, delivery: emailSendingEnabled(env) ? 'sent' : 'logged' }, request);
   }
 
   const contextOrg = typeof body?.contextOrg === 'string' && /^0x[0-9a-fA-F]{40}$/.test(body.contextOrg) ? body.contextOrg.toLowerCase() : undefined;
@@ -190,7 +203,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const emailHash = hashOf(email);
 
   const sent = await readSent(kv, me.person);
-  const open = keptSent(sent, now).find((s) => !s.acceptedBy && hashOf(s.email) === emailHash && s.contextOrg === contextOrg);
+  const open = keptSent(sent, now).find((s) => visibleTo(me, s) && !s.acceptedBy && hashOf(s.email) === emailHash && s.contextOrg === contextOrg);
   if (open) {
     const raw = await kv.get(KEY(open.token));
     if (raw) {
@@ -210,7 +223,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     note,
     createdAt: now,
     expiresAt: now + INVITE_TTL_SECONDS * 1000,
-    origin: origin && isAllowedClientOrigin(origin) ? origin : null,
+    origin: app ? resolveOrigin(request, env) : origin && isAllowedClientOrigin(origin) ? origin : null,
   };
   await kv.put(KEY(token), JSON.stringify(stash), { expirationTtl: INVITE_TTL_SECONDS });
   const delivered = await deliver(env, request, me, email, token, stash);
@@ -218,7 +231,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     await kv.delete(KEY(token));
     return jsonCors({ error: `could not send the invitation: ${delivered.error}` }, request, 502);
   }
-  await writeSent(kv, me.person, [...sent, { token, email, ...(contextOrg ? {contextOrg} : {}), createdAt: now, expiresAt: stash.expiresAt }]);
+  await writeSent(kv, me.person, [...sent, { token, email, ...(app ? {app} : {}), ...(contextOrg ? {contextOrg} : {}), createdAt: now, expiresAt: stash.expiresAt }]);
   return jsonCors({ ok: true, token, delivery: emailSendingEnabled(env) ? 'sent' : 'logged', expiresAt: new Date(stash.expiresAt).toISOString() }, request);
 };
 
@@ -228,7 +241,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   if (!token) {
     const me = await personFromBearer(request, env, { apps: 'listed', route: 'friend-invite' });
     if (!me) return jsonCors({ error: 'sign in to see your invitations' }, request, 401);
-    return jsonCors({ ok: true, sent: keptSent(await readSent(env.AUTH_CODES, me.person), Date.now()) }, request);
+    return jsonCors({ ok: true, sent: keptSent(await readSent(env.AUTH_CODES, me.person), Date.now()).filter(s => visibleTo(me, s)) }, request);
   }
   if (!TOKEN_RE.test(token)) return jsonCors({ error: 'invalid token' }, request, 400);
   const raw = await env.AUTH_CODES.get(KEY(token));
