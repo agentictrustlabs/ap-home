@@ -32,3 +32,26 @@ it('keeps the FaithNet pilot out of other estates', async () => {
   const { getClient } = await import('../lib/oidc-clients');
   expect(getClient('saltexchange')).toBeNull();
 });
+
+it('only offers an empty personal treasury test funds and cannot create a spend mandate',async()=>{
+  vi.stubEnv('NEXT_PUBLIC_CONNECT_DOMAIN','faithnet.me');
+  const { getClient } = await import('../lib/oidc-clients');
+  const { newMemberPlan, newMemberWork, grantsCoinAtConnect, coinMandateLeg } = await import('../lib/new-member');
+  const client = getClient('saltexchange')!;
+  const plan = newMemberPlan(client);
+  expect(client.verified_treasuries).toBe(true);
+  expect(plan).toMatchObject({treasury:true,name:'off',currency:{
+    asset:'0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89',decimals:6,initialAmount:200000000000n,
+    chainId:34348,spendGrant:false,faucet:true,
+  }});
+  expect(client.paymentConfig).toBeUndefined();
+  expect(grantsCoinAtConnect(client)).toBe(false);
+  expect(coinMandateLeg(client,'0x1111111111111111111111111111111111111111')).toBeNull();
+  for (const coinBalance of [null,0n,10n]) {
+    expect(newMemberWork(plan,{hasTreasury:true,hasProfileName:true,coinBalance})).toMatchObject({seed:coinBalance===0n,treasury:false});
+  }
+  for (const invalid of [{spend_grant:true},{faucet:false},{faucet_only_chain:1}]) {
+    const currency = {...client.new_member!.currency!, ...invalid};
+    expect(newMemberPlan({new_member:{personal_treasury:true,currency}}).currency).toBeNull();
+  }
+});

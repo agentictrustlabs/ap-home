@@ -283,7 +283,7 @@ export async function createAgentWithBirthrights(
   // `register(label, owner)` the claim path builds no longer exists on those roots; sending it reverted the
   // whole deploy, so "Add an organization" with a name failed on faithnet from the root switch until this.
   const wantName = !!input.label && input.label.trim().length >= 3;
-  const later = kind === 'org' && input.nameLater === true;
+  const later = (kind === 'org' || kind === 'person-treasury') && input.nameLater === true;
   const bought = wantName && !later && kindNameIsBought(kind);
   const label = bought || later ? undefined : input.label;
   const res = await createManagedAgent(

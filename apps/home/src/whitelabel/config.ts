@@ -165,6 +165,17 @@ const faithImpact: WhiteLabelConfig = {
       // `household-stewards` reads the workspace's stewards (the route's name is historical: it serves any agent).
       home_api_bearer: ['related-orgs', 'channels', 'app-invite', 'org-badges', 'account-badge', 'linkedin-badge', 'person-badges', 'household-stewards', 'name-search', 'friend-invite'],
       isolated_friend_invites: true,
+      verified_treasuries: true,
+      // MockUSDC is a test token on Faithchain. Only the person can approve funding their own
+      // empty treasury. No paymentConfig, payment template, payee or spend mandate.
+      new_member: {
+        personal_treasury: true,
+        currency: {
+          asset: '0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89',
+          name: 'test USDC', plural: 'test USDC', decimals: 6,
+          initial_amount: '200000000000', faucet: true, faucet_only_chain: 34348,
+        },
+      },
       // Its steward invites another person to steward the Salt Exchange workspace from the admin portal: the workspace's
       // custodian signs the grant on Home's approval page and the invited person accepts in their own Home.
       steward_invitations: true,
@@ -967,9 +978,7 @@ const faithImpact: WhiteLabelConfig = {
       //     `paymentConfig`. That last one used to be a SECOND full redirect ceremony
       //     (`delegation_template=poker-buyin`) the app sent the player back out on.
       //
-      // NOTE for whoever adds the next app: this is the ONLY entry in this registry that carries
-      // `new_member`. Leaving the field off is not an oversight anywhere else — it is what keeps
-      // those apps' onboarding byte-identical to what it was.
+      // This is the only app with a spend mandate on first connect. Salt Exchange only seeds test funds.
       new_member: {
         personal_treasury: true,
         collect_name: 'required',

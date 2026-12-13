@@ -54,15 +54,16 @@ describe('newMemberPlan — absent config means today’s behaviour', () => {
 
   // The registry itself, not a fixture: if someone adds `new_member` to another app, this fails and
   // makes them say so out loud.
-  it('is declared by exactly one app in the live registry, and that app is pokernight', () => {
+  it('only provisions declared apps, including Salt Exchange on FaithNet', () => {
     const declared = whitelabel.relyingApps.filter((a) => !planIsEmpty(newMemberPlan(a)));
-    expect(declared.map((a) => a.client_id)).toEqual(['pokernight']);
+    const hasSalt = whitelabel.relyingApps.some(a => a.client_id === 'saltexchange');
+    expect(declared.map(a => a.client_id)).toEqual(hasSalt ? ['saltexchange', 'pokernight'] : ['pokernight']);
     // …and its CURRENCY IS NOW ON. This assertion used to say the opposite, and said it would fail
     // "on purpose, the day someone fills the address in without meaning to turn it on". The address
     // was filled in — the Sheqel is deployed on faithchain — so it fired exactly as designed, and
     // this is that decision being made rather than silenced. What the guard still guarantees is
     // below: no OTHER app gains a coin without somebody changing this file.
-    const plan = newMemberPlan(declared[0]);
+    const plan = newMemberPlan(declared.find(a => a.client_id === 'pokernight'));
     expect(plan.treasury).toBe(true);
     expect(plan.name).toBe('required');
     expect(plan.currency?.plural).toBe('Sheqels');
@@ -70,7 +71,7 @@ describe('newMemberPlan — absent config means today’s behaviour', () => {
 
   it('leaves every other registered app on the empty plan', () => {
     for (const app of whitelabel.relyingApps) {
-      if (app.client_id === 'pokernight') continue;
+      if (app.client_id === 'pokernight' || app.client_id === 'saltexchange') continue;
       expect(newMemberPlan(app), app.client_id).toEqual(NO_NEW_MEMBER);
     }
   });

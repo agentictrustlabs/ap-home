@@ -1792,9 +1792,9 @@ export async function createManagedAgent(
     claimCalls = claim.calls;
     claimReveal = claim.reveal;
     name = claim.name;
-  } else if (input.kind === 'org' && input.nameLater) {
-    // NAMELESS IS NOT TYPELESS — a name-later organization declares its type in the same genesis.
-    const t = typedTldForKind('org');
+  } else if ((input.kind === 'org' || input.kind === 'person-treasury') && input.nameLater) {
+    // The owner can defer a public name while declaring the type at creation.
+    const t = typedTldForKind(input.kind);
     if (t) claimCalls = await declareTypeCalls(child, t.tld, t.serviceRole);
   }
 
@@ -1992,7 +1992,7 @@ async function createManagedAgentSocial(
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
     // The worker's `parent` is the STEWARDSHIP delegate (it pre-approves child → parent in the deploy batch and
     // uses it for nothing else), so a split steward goes there; the tree's parent is written on the link below.
-    body: JSON.stringify({ session: sessionToken, kind: input.kind, parent: input.steward ?? input.parent, label, node, tld: typed?.tld, serviceRole: typed?.serviceRole, ...(input.kind === 'org' && input.nameLater ? { nameLater: true } : {}) }),
+    body: JSON.stringify({ session: sessionToken, kind: input.kind, parent: input.steward ?? input.parent, label, node, tld: typed?.tld, serviceRole: typed?.serviceRole, ...((input.kind === 'org' || input.kind === 'person-treasury') && input.nameLater ? { nameLater: true } : {}) }),
   });
   const b = (await res.json().catch(() => ({}))) as {
     ok?: boolean; agent?: Address; name?: string; stewardshipDelegation?: DelegationWire; custodyDescriptor?: unknown; error?: string; detail?: string;

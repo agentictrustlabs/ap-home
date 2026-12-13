@@ -9927,6 +9927,8 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
       calls.push(await commitThenRevealCall(c.env, { subregistry: root.subregistry, label: body.label!.toLowerCase(), newOwner: childSA, root: root.tld }));
       calls.push(buildSetPrimaryNameCall({ registry: c.env.AGENT_NAME_REGISTRY as Address, node: body.node! }));
       claimedName = `${body.label!.toLowerCase()}.${root.tld}`;
+    } else if (body.kind === 'person-treasury' && body.nameLater === true && body.tld === 'treasury') {
+      calls.push(...(await declareTypeCallsFor(c.env, childSA, 'treasury')));
     } else if (orgNameLater && body.tld) {
       // NAMELESS IS NOT TYPELESS: the organization declares its type now, in the same genesis, and claims nothing.
       const root = subregistryForTld(c.env, body.tld);

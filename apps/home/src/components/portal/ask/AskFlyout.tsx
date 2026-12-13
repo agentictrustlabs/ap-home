@@ -60,6 +60,27 @@ type Entry =
   | { role: 'agent'; text: string }
   | { role: 'agent'; reply: AskReply };
 
+function TransactionReference({ hash }: { hash: string }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(hash);
+      setStatus('copied');
+    } catch { setStatus('manual'); }
+  }
+  return <>
+    <span title={hash}>{short(hash)}</span>{' '}
+    <button type="button" className="btn ghost" data-testid="ask-copy-tx" onClick={() => void copy()}>
+      {status === 'copied' ? 'Copied' : 'Copy transaction hash'}
+    </button>
+    {status === 'manual' && (
+      <label>Copy this transaction hash
+        <input readOnly autoFocus value={hash} onFocus={event => event.currentTarget.select()} style={{ width: '100%' }} />
+      </label>
+    )}
+  </>;
+}
+
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose, seed, onSeedUsed, resumeRun, onResumeUsed, command: screenCommand, onCommandUsed, focused }: {
@@ -1303,7 +1324,7 @@ function ReplyView({ reply, realm, addressee, onNext }: { reply: AskReply; realm
           >
             {r?.agent && <AgentName address={r.agent} />}
             {r?.agent && r?.txHash ? ' · ' : ''}
-            {r?.txHash ? short(r.txHash) : ''}
+            {r?.txHash && <TransactionReference key={r.txHash} hash={r.txHash} />}
           </div>
         )}
         {/* Spec 376 W2 — HANDED TO A SPECIALIST: the step ran at another agent under a child mandate attenuated
