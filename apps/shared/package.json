@@ -9,6 +9,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./network-mandate": {
+      "types": "./src/network-mandate.ts",
+      "import": "./src/network-mandate.ts"
+    },
     "./oversight-check": {
       "types": "./src/oversight-check.ts",
       "import": "./src/oversight-check.ts"

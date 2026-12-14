@@ -6,6 +6,7 @@
 // This is NOT an org-membership invite. Org membership stays on /connect/org-invite/email
 // (steward + member-access grant). Here Home is only the mailer: SendGrid key never leaves Home,
 // and the join URL origin must be a registered redirect for the calling app.
+import { networkInvitation } from './network-invite';
 import { sendEmail, inviteEmail, emailSendingEnabled } from '../_lib/email-sender';
 import { resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { resolveClient } from '../_lib/oidc-registry';
@@ -22,8 +23,13 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const body = (await request.json().catch(() => null)) as
-    | { email?: string; returnUrl?: string; app?: string; name?: string }
+    | { email?: string; returnUrl?: string; app?: string; name?: string; network?: string; token?: string }
     | null;
+  if (body?.network !== undefined) {
+    const caller = await callerFromInviteAuth(env, request, { acceptLoginToken: true, appRoute: 'app-invite' });
+    if (!caller) return json({ error: 'sign in required' }, 401);
+    return networkInvitation({ request, env }, caller, body);
+  }
   const email = (body?.email ?? '').trim().toLowerCase();
   const rawReturn = (body?.returnUrl ?? '').trim();
   if (!EMAIL_RE.test(email) || !rawReturn) return json({ error: 'email + returnUrl required' }, 400);

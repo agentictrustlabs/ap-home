@@ -21,7 +21,8 @@ function world() {
   });
   const call = async (who: string, op: string, body: Record<string, unknown> = {}, client?: string) => {
     const res = await handleAppWorkOp(as(who, client), op, body);
-    return { status: res.status, ...(await res.json() as Record<string, any>) };
+    // Preserve the JSON fields when adding the transport status to the test response.
+    return Object.assign(await res.json() as Record<string, any>, { status: res.status });
   };
   return { docs, audits, call };
 }

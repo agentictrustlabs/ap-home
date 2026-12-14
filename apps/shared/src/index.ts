@@ -77,6 +77,19 @@ export const APP_IDENTITY_SCOPES = ['vault:identity.pairwise-secret'] as const;
  *  0.0.0-alpha.39; listed here too so a Home pinned before that still issues it. ADDITIVE: a grant signed before this line
  *  is re-issued by the Home's coverage check (silently on a KMS home, one signature otherwise). */
 export const APP_FRIENDSHIP_SCOPES = ['vault:friend:*'] as const;
+/** The private network stays in a separate owner record. Existing signed friendship grants keep their original scope. */
+export const PERSONAL_NETWORK_RECORD = 'network.personal:saltexchange' as const;
+export const APP_NETWORK_SCOPES = [`vault:${PERSONAL_NETWORK_RECORD}`] as const;
+export const NETWORK_GRANT_SCOPE: RecordScopeSpec = {resources:[...APP_NETWORK_SCOPES], ops:['read','write']};
+export interface PersonalNetworkConsent {app:'saltexchange'; owner:string}
+/** The network extension is never part of genesis, global scope coverage or organization renewal. */
+export function personalInteractionScopes(principal:string, consent?:PersonalNetworkConsent): ReadonlyArray<RecordScopeSpec> {
+  if (!consent) return INTERACTIONS_APP_SCOPES;
+  if (consent.app !== 'saltexchange' || consent.owner !== principal.toLowerCase() ||
+      !/^0x[0-9a-f]{40}$/.test(consent.owner) || /^0x0+$/.test(consent.owner)) throw Error('Invalid personal network consent');
+  return [...INTERACTIONS_APP_SCOPES, NETWORK_GRANT_SCOPE];
+}
+
 /** A person's own acceptance of a relying app's terms (`agreement-acceptance:<releaseId>`, one per accepted release) — written
  *  by the app under its self-vault grant, read and withdrawn by the person's own Home. ADDITIVE, like the friendship scopes:
  *  a grant signed before this line is re-issued by the Home's coverage check. */

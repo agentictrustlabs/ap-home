@@ -18,6 +18,7 @@ import { peerAttestationDigest } from '@agenticprimitives/agent-resolution';
 // State is held in a Durable Object (SessionStoreDO); see ./session-store-do.ts.
 // Env bindings come from c.env (typed via the Bindings interface below).
 
+import { mergePreferences, publicNamePreferences } from './public-name-preferences.js';
 import { rememberTurn, CONVERSATION_RECORD, rememberConfirmation, forgetConfirmation, CONFIRMATION_RECORD, forgetInstruction, STANDING_RECORD, factsOf, forgetFact, FACTS_RECORD, routinesOf, dropRoutine, ROUTINES_RECORD, preferencesOf, setPreferences, answerPreferencesForPrompt, PREFERENCES_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1, type RememberedFactsV1 } from '@agenticprimitives/context';
 import { CONTACT_FIELDS } from '@agenticprimitives/ontology';
 import { addUsage, judgeAnswerQuality, judgeOutcomeDelivered, OUTCOME_CHECK_JUDGE, ANSWER_QUALITY_JUDGE, recordOf, runMarks, replayingInvoker, planDigest, traceContextOf, type RunDoorV1, type ModelCallV1, type VariantV1, traceIdOf, spanIdOf, formatTraceparent, withTracestateMember, type TraceContextV1, type Plan, type SuppliedInputV1, type RunEvent, type RunBillV1 } from '@agenticprimitives/orchestration';
@@ -31,6 +32,7 @@ import { consumeRuntimeWakes } from './runtime-wake.js';
 import { connectorStatus, disconnectConnector, type GoogleProvider } from './connectors/google-token.js';
 import { queryOps } from './ops-index.js';
 import { anchorCallData, bundleDigest, readAnchor } from './receipt-anchor.js';
+import { revocationTarget, type RevocationTarget } from './relationship-revocation.js';
 import { relationshipCredentialDigest, verifyRelationshipCredential, relationshipCredentialRecordType, relationshipRevocationDigest, relationshipRevocationRecordType, type RelationshipCredentialBodyV1, type RelationshipCredentialV1, type RelationshipRevocationV1 } from '@agenticprimitives/agent-relationships';
 import { openDispute, appendDisputeExchange, disputeRecordType, runDisputeRecordType, runDisputePointer, type DisputeInteractionV1, type DisputeExchangeV1 } from './dispute.js';
 import { stewardTermCurie, decodeStewardTerm } from '@agenticprimitives/ontology';
@@ -200,6 +202,11 @@ const IS_REVOKED_ABI_FOR_STANDING = [{ type: 'function', name: 'isRevoked', stat
 import { askVocabulary, commandFieldsFor, waitingOn, ACCESS_LIST_CAPABILITY, PROFILE_READ_CAPABILITY, HOUSEHOLD_READ_CAPABILITY, CAPABILITY_WORDS, type PlannerTraceV1 } from './harness-run.js';
 import { beatEntry, friendsPresence, livePresence, presencePort } from './presence.js';
 import { friendAccess, relationshipView } from './friend-access.js';
+import { publicDirectory } from './network-directory.js';
+import { networkMembership, verifyNetworkMembership } from './network-membership.js';
+import { NETWORK_AUTH_OP, type Enrollment } from './network-enrollment.js';
+import { existingFriendships, handleNetwork, handleNetworkConsent, networkCorsMethod, type NetworkEnv, type NetworkPorts } from './personal-network.js';
+import { STATE_OP, networkVault, NetworkApprovalRequired, type NetworkResult } from './network-state.js';
 import { expectedDeliversOfGold, harnessEnforcers, runRefsFor, standingAbsentKey, SessionLeafLapsedError } from './harness-run.js';
 import { grantsAuditFor, grantWireForRevoke } from './grants-direct.js';
 import { prepareInvitationOffer, storeInvitationOffer } from './friend-invitations.js';
@@ -341,7 +348,7 @@ import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNT
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
-export interface Env {
+export interface Env extends NetworkEnv {
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
@@ -1088,6 +1095,11 @@ app.use('*', async (c, next) => {
   if (c.req.path === '/peer-attest' || c.req.path === '/provenance/public') {
     return cors({ origin: '*', allowMethods: ['POST', 'OPTIONS'], allowHeaders: ['content-type'] })(c, next);
   }
+  // Only Salt Exchange's explicit personal-network calls can cross this boundary.
+  const origin = c.req.header('origin');
+  const method = networkCorsMethod(c.env.ESTATE_ID, new URL(c.req.url), origin);
+  if (origin && method) return cors({ origin, credentials: false, allowMethods: [method, 'OPTIONS'],
+    allowHeaders: ['authorization', 'content-type'] })(c, next);
   const match = buildAllowedOriginMatcher(c.env);
   return cors({
     origin: (origin) => match(origin),
@@ -1136,6 +1148,9 @@ function decodeCsrfTokenOrigin(token: string): string {
 
 app.use('*', async (c, next) => {
   if (!MUTATING_METHODS.has(c.req.method)) return next();
+  // Both handlers reject cookies. The browser supplies a verified relying token. Peers
+  // supply only audience-bound signed statements under owner-approved mandates.
+  if (c.req.method === 'POST' && (c.req.path === '/network' || c.req.path === '/network/peer')) return next();
   // /rpc is a read-only JSON-RPC pass-through (eth_call, eth_getCode,
   // etc.). No state change to forge → CSRF doesn't apply. We rely on
   // CORS to keep cross-origin browsers off non-allowlisted pages.
@@ -2306,6 +2321,11 @@ app.post('/harness/memory/forget', async (c) => {
   if (!wrote.ok) return c.json({ ok: false, error: wrote.error ?? 'the fact could not be forgotten' }, 502);
   return c.json({ ok: true, entries: r.next.entries, forgotten: r.removed });
 });
+app.post('/harness/public-name-preferences', async (c) =>
+  publicNamePreferences(await c.req.json().catch(() => null),
+    (session) => ownRecordsSession(session, c.env),
+    (owner, op, args) => callInteractionsInternal(c.env, owner, op, args)));
+
 // Spec 403 W2/W4 — HER PREFERENCES: may her agent email her (reminders, parked acts; routines only if she says), and how
 // it answers. GET/PUT with her session; the record is hers (`person.preferences`, in her vault).
 app.post('/harness/preferences', async (c) => {
@@ -2314,15 +2334,22 @@ app.post('/harness/preferences', async (c) => {
   const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
+  if (!deps.readSubjectRecordStatus || !deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
   const me = String(who.sa).toLowerCase();
   let raw: unknown;
-  try { raw = await deps.readSubjectRecord(me, PREFERENCES_RECORD); }
+  try {
+    const result = await deps.readSubjectRecordStatus(me, PREFERENCES_RECORD);
+    if (!result.ok) throw new Error(result.error ?? 'Preferences unavailable');
+    raw = result.data;
+  }
   catch (e) { const why = e instanceof Error ? e.message : String(e); return c.json({ ok: false, error: /record_scope_denied|scope/i.test(why) ? 'record_scope_denied' : why }, 502); }
   const email = await emailOf({ env: c.env as never, readSubjectRecord: deps.readSubjectRecord }, me as Address);
   if (!body.set) return c.json({ ok: true, preferences: preferencesOf(raw), emailRail: !!emailSender(c.env as unknown as EmailEnv), email });
   const next = setPreferences(preferencesOf(raw), body.set);
-  const wrote = await deps.writeSubjectRecord(me, PREFERENCES_RECORD, next);
+  let merged;
+  try { merged = mergePreferences(raw, next); }
+  catch { return c.json({ ok: false, error: 'Preferences unavailable' }, 503); }
+  const wrote = await deps.writeSubjectRecord(me, PREFERENCES_RECORD, merged);
   if (!wrote.ok) return c.json({ ok: false, error: /record_scope_denied|scope/i.test(wrote.error ?? '') ? 'record_scope_denied' : (wrote.error ?? 'the preferences could not be kept') }, 502);
   return c.json({ ok: true, preferences: next, emailRail: !!emailSender(c.env as unknown as EmailEnv), email });
 });
@@ -4439,69 +4466,54 @@ app.post('/relationships/credential/accept', async (c) => {
 // stands on the signer's copy even when the counterparty's vault refuses (the departed member keeps her copy and
 // the revocation; the organization's records were never hers). The signer signs the revocation's digest with the
 // party's own credential (the organization through its steward's key, ERC-1271); nothing in the body is believed.
-// { session, holder, subject, object, signatures: { subject?, object? }, unilateral?, reason? } — the credential is
-// found in the holder's vault by its parties (the latest for that pair).
-/** Spec 410 §8 — what a party would sign: the credential (latest for the pair in the holder's vault) and the digest of
- *  the revocation body as this agent will record it, for the SAME instant and reason the submit will carry. */
+// Preview can discover one unambiguous membership by pair. The mutation always names the exact
+// digest returned by preview. No ordering of vault records decides which relationship ends.
 app.post('/relationships/credential/revoke/preview', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { session?: string; holder?: string; subject?: string; object?: string; revokedAt?: string; unilateral?: 'subject' | 'object'; reason?: string } | null;
-  if (!body?.session || !body.holder || !body.subject || !body.object) return c.json({ ok: false, error: 'session, holder, subject and object are required' }, 400);
+  const validator = c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
+  if (!validator) return c.json({ ok: false, error: 'the signature validator is not configured' }, 503);
+  const body = (await c.req.json().catch(() => null)) as (RevocationTarget & { session?: string; holder?: string; revokedAt?: string; reason?: string }) | null;
+  if (!body?.session || !body.holder) return c.json({ ok: false, error: 'session and holder are required' }, 400);
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  if (!deps.readSubjectRecord) return c.json({ ok: false, error: 'this deployment cannot read the record' }, 503);
+  if (!deps.readSubjectRecordStatus) return c.json({ ok: false, error: 'this deployment cannot read the record' }, 503);
   const holder = String(body.holder).toLowerCase();
-  // Audit CR-4 (rule 1): whose vault is surveyed is a party of the credential AND an account this session may act for
-  // (`mayActFor`: the party itself, its custodian, its verified steward) — never a body field alone. Answering for anyone
-  // else told a stranger whether that person holds a membership credential (ADR-0025).
-  if (!/^0x[0-9a-f]{40}$/.test(holder) || (holder !== String(body.subject).toLowerCase() && holder !== String(body.object).toLowerCase())) return c.json({ ok: false, error: 'the holder is one of the credential\'s two parties' }, 400);
-  if (!(await sessionStandsFor(c.env, who, holder, body.session))) return c.json({ ok: false, error: 'you may revoke only from a vault you stand for: your own, or one you custody or steward' }, 403);
-  const survey = (await callInteractionsInternal(c.env, holder, 'internal.coordination.vaultSurvey', {}).catch(() => null)) as { records?: Array<{ recordType: string }> } | null;
-  const found: RelationshipCredentialV1[] = [];
-  for (const k of (survey?.records ?? []).map((r) => r.recordType).filter((k) => k.startsWith('relationships.credential:'))) {
-    const rec = (await deps.readSubjectRecord(holder, k).catch(() => null)) as RelationshipCredentialV1 | null;
-    if (rec?.type === 'ap.relationship-credential.v1' && rec.subject.toLowerCase() === String(body.subject).toLowerCase() && rec.object.toLowerCase() === String(body.object).toLowerCase()) found.push(rec);
-  }
-  const credential = found.sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))[0];
-  if (!credential) return c.json({ ok: false, error: 'no membership credential for that pair in the holder\'s vault' }, 404);
-  const credDigest = relationshipCredentialDigest(credential);
+  // CR-4 applies to direct reads and surveys alike. A digest is never permission to read a vault.
+  if (!/^0x[0-9a-f]{40}$/.test(holder)) return c.json({ ok: false, error: 'holder must be an address' }, 400);
+  if (!(await sessionStandsFor(c.env, who, holder, body.session))) return c.json({ ok: false, error: 'you may revoke only from a vault you stand for' }, 403);
+  const target = await revocationTarget('preview', holder, body, {
+    chainId: Number(c.env.CHAIN_ID),
+    survey: () => callInteractionsInternal(c.env, holder, 'internal.coordination.vaultSurvey', {}),
+    read: deps.readSubjectRecordStatus,
+    verify: (signer, digest, signature) => verifySignatureClassified(deps, { signer, digest, signature }, { usv: validator }),
+  });
+  if (!target.ok) return c.json({ ok: false, error: target.error }, target.status);
+  const credDigest = target.digest;
   const revokedAt = body.revokedAt && /^\d{4}-\d{2}-\d{2}T/.test(body.revokedAt) ? body.revokedAt : new Date().toISOString();
   const digest = relationshipRevocationDigest({ type: 'ap.relationship-revocation.v1', credential: credDigest, revokedAt, ...(body.unilateral ? { unilateral: body.unilateral } : {}), ...(body.reason ? { reason: String(body.reason).slice(0, 400) } : {}) });
-  return c.json({ ok: true, credential: credDigest, revokedAt, digest });
+  return c.json({ ok: true, credential: credDigest, kind: target.credential.kind, issuedAt: target.credential.issuedAt, revokedAt, digest });
 });
 app.post('/relationships/credential/revoke', async (c) => {
   const validator = c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   if (!validator) return c.json({ ok: false, error: 'the signature validator is not configured' }, 503);
-  const body = (await c.req.json().catch(() => null)) as { session?: string; holder?: string; subject?: string; object?: string; credential?: string; revokedAt?: string; signatures?: { subject?: string; object?: string }; unilateral?: 'subject' | 'object'; reason?: string } | null;
+  const body = (await c.req.json().catch(() => null)) as (RevocationTarget & { session?: string; holder?: string; revokedAt?: string; signatures?: { subject?: string; object?: string }; reason?: string }) | null;
   if (!body?.session || !body.holder || !body.signatures || (!body.signatures.subject && !body.signatures.object)) return c.json({ ok: false, error: 'session, holder and at least one signature are required' }, 400);
   const who = await verifyHomeSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const deps = harnessDeps(c.env, buildAuditSink(c.env));
-  if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'this deployment cannot read or write the record' }, 503);
+  if (!deps.readSubjectRecordStatus || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'this deployment cannot read or write the record' }, 503);
   const holder = String(body.holder).toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(holder)) return c.json({ ok: false, error: 'holder must be an address' }, 400);
   // Audit CR-4 (rule 1): the vault read from is one this session may act for (`mayActFor`), never a body field alone.
   if (!(await sessionStandsFor(c.env, who, holder, body.session))) return c.json({ ok: false, error: 'you may revoke only from a vault you stand for: your own, or one you custody or steward' }, 403);
-  // The credential: by digest when named, else the latest for the pair in the holder's vault.
-  let credential: RelationshipCredentialV1 | null = null;
-  if (body.credential && /^0x[0-9a-fA-F]{64}$/.test(body.credential)) credential = (await deps.readSubjectRecord(holder, relationshipCredentialRecordType(body.credential as Hex)).catch(() => null)) as RelationshipCredentialV1 | null;
-  else if (body.subject && body.object) {
-    const survey = (await callInteractionsInternal(c.env, holder, 'internal.coordination.vaultSurvey', {}).catch(() => null)) as { records?: Array<{ recordType: string; updatedAt?: string }> } | null;
-    const keys = (survey?.records ?? []).filter((r) => r.recordType.startsWith('relationships.credential:')).map((r) => r.recordType);
-    const found: RelationshipCredentialV1[] = [];
-    for (const k of keys) { const rec = (await deps.readSubjectRecord(holder, k).catch(() => null)) as RelationshipCredentialV1 | null; if (rec?.type === 'ap.relationship-credential.v1' && rec.subject.toLowerCase() === String(body.subject).toLowerCase() && rec.object.toLowerCase() === String(body.object).toLowerCase()) found.push(rec); }
-    credential = found.sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))[0] ?? null;
-  }
-  if (!credential) return c.json({ ok: false, error: 'no such credential in the holder\'s vault' }, 404);
-  // What is revoked is a credential BOTH parties signed, held by one of them — verified here as acceptance verified it.
-  // A record anyone can write into their own vault is not a credential, and revoking it must reach no one else's vault.
-  if (holder !== credential.subject.toLowerCase() && holder !== credential.object.toLowerCase()) return c.json({ ok: false, error: 'the holder is not a party of that credential' }, 403);
-  {
-    const verifyCred = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
-    const vc = await verifyRelationshipCredential(credential, verifyCred, { chainId: Number(c.env.CHAIN_ID) }).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
-    if (!vc.ok) return c.json({ ok: false, error: `the credential in that vault does not verify: ${vc.reason}` }, 403);
-  }
-  const credDigest = relationshipCredentialDigest(credential);
+  const target = await revocationTarget('submit', holder, body, {
+    chainId: Number(c.env.CHAIN_ID),
+    survey: () => callInteractionsInternal(c.env, holder, 'internal.coordination.vaultSurvey', {}),
+    read: deps.readSubjectRecordStatus,
+    verify: (signer, digest, signature) => verifySignatureClassified(deps, { signer, digest, signature }, { usv: validator }),
+  });
+  if (!target.ok) return c.json({ ok: false, error: target.error }, target.status);
+  const { credential, digest: credDigest } = target;
   const revocation: Omit<RelationshipRevocationV1, 'signatures'> = { type: 'ap.relationship-revocation.v1', credential: credDigest, revokedAt: body.revokedAt && /^\d{4}-\d{2}-\d{2}T/.test(body.revokedAt) ? body.revokedAt : new Date().toISOString(), ...(body.unilateral ? { unilateral: body.unilateral } : {}), ...(body.reason ? { reason: String(body.reason).slice(0, 400) } : {}) };
   const digest = relationshipRevocationDigest(revocation);
   const verifySig = async (signer: Address, d: Hex, sig: Hex) => verifySignatureClassified(deps, { signer, digest: d, signature: sig }, { usv: validator });
@@ -12466,6 +12478,66 @@ async function presenceCaller(c: { req: { header: (n: string) => string | undefi
   if (app.ok) return { ok: true, sa: app.sa, app: app.clientId };
   return { ok: false, status: app.status, error: app.error };
 }
+function networkPorts(c:Parameters<typeof presenceCaller>[0]): NetworkPorts {
+  const env = c.env;
+  const naming = () => {
+    if (!env.AGENT_NAME_REGISTRY || !env.AGENT_NAME_UNIVERSAL_RESOLVER) throw Error('Naming unavailable');
+    return new AgentNamingClient({ rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID),
+      registry: env.AGENT_NAME_REGISTRY as Address, universalResolver: env.AGENT_NAME_UNIVERSAL_RESOLVER as Address });
+  };
+  const reader = () => createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
+  const registry: NonNullable<NetworkPorts['registry']> = {
+    isValid: uid => reader().readContract({address:publicationRegistry, abi:publicationAbi, functionName:'isValid', args:[uid]}),
+    async getAttestation(uid) {
+      const row = await reader().readContract({address:publicationRegistry, abi:publicationAbi, functionName:'getAttestation', args:[uid]});
+      // An off-chain status list requires another verification step. Omit until supported.
+      return /^0x0{64}$/.test(row.offchainCredentialStatusList) ? row : null;
+    },
+  };
+  return {
+    existing: () => existingFriendships(env,harnessDeps(env,buildAuditSink(env))),
+    caller: () => presenceCaller(c),
+    async check(signer, digest, signature) {
+      if (!env.UNIVERSAL_SIGNATURE_VALIDATOR) return false;
+      return verifySignatureClassified(reader(), { signer, digest, signature }, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR as Address });
+    },
+    naming: {
+      reverseResolve: async person => naming().reverseResolve(person),
+      resolveName: async name => naming().resolveName(name),
+    },
+    registry,
+    directory: () => publicDirectory(env.RPC_URL, env.AGENT_NAME_REGISTRY as Address, env.AGENT_NAME_UNIVERSAL_RESOLVER as Address, discoveryFetchFor(env), registry),
+    personal: {
+      membership: (owner,token) => networkMembership(env,owner,token),
+      verify: (owner,witness) => verifyNetworkMembership(env,owner,witness),
+      async op(owner,command) {
+        const kind=command.kind;
+        const op=kind==='approve' || kind==='remove' ? NETWORK_AUTH_OP : STATE_OP;
+        const body=kind==='scope'?{consentStatus:true}:{enrollment:command};
+        return await callInteractionsInternal(env,owner,op,body) as Enrollment;
+      },
+    },
+    vault: (owner,keyId) => networkVault(owner, async request => {
+      try {
+        return await callInteractionsInternal(env,owner,STATE_OP,{...request,keyId}) as NetworkResult;
+      } catch (e) {
+        if (e instanceof Error && e.message === 'network_storage_approval_required') throw new NetworkApprovalRequired(owner);
+        throw e;
+      }
+    }),
+  };
+}
+app.on('POST', ['/network', '/network/peer'], c => handleNetwork(c.req.raw,c.env,networkPorts(c)));
+
+// A relying app cannot approve its own access or see another account's enrollment.
+app.on(['GET','POST'],'/presence/network-consent', async c => {
+  c.header('cache-control','private, no-store');
+  if (c.env.ESTATE_ID !== 'faithnet' || c.req.query('app') !== 'saltexchange') return c.json({ok:false},403);
+  const who = await verifyHomeSession(c.req.header('authorization')?.replace(/^Bearer /,'') ?? '',c.env);
+  if (!who.ok) return c.json({ok:false},401);
+  return handleNetworkConsent(c.req.raw,c.env,networkPorts(c),who.sa.toLowerCase());
+});
+
 app.post('/presence/beat', async (c) => {
   const who = await presenceCaller(c);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);

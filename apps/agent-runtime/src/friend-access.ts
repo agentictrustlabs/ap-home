@@ -23,8 +23,9 @@ export async function relationshipView(
   if (!permitted(env, who.app) || !deps.survey || !deps.readRecords || !deps.readSubjectRecord) return null;
   const person = who.sa.toLowerCase();
   // The route cannot write or migrate vault records, even when called from Home.
+  const checked = new Set<string>();
   const {friends, requests, requested, ended} = await friendsOf(
-    {...deps, writeSubjectRecord: undefined}, person, view === 'mutual' ? 'mutual' : 'display',
+    {...deps, writeSubjectRecord: undefined}, person, view === 'mutual' ? 'mutual' : 'display', checked,
   );
   if (view === 'mutual') {
     // Name and ID only. No pending offers, grants, private labels, photos or presence.
@@ -32,7 +33,10 @@ export async function relationshipView(
       ({agent, name, ...(profileName ? {profileName} : {})}))};
   }
   const until = await friendAccess(env, person, who.app);
-  const result = {ok: true, view, person, friends};
+  // The bounded legacy survey cannot prove a complete roster. Retain historical
+  // display rows, but never present them as two current reciprocal offers.
+  const result = {ok: true, view, person, coverage:'partial' as const,
+    friends: friends.map(friend => ({...friend, checked:checked.has(friend.agent)}))};
   return until && until > Date.now()
     ? {...result, requests, requested, ended}
     : {...result, requestsAtHome: true};

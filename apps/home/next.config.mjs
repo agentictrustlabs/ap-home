@@ -110,6 +110,10 @@ const nextConfig = {
         : []),
       ...[['status','issuer/status'],['configuration','issuer/configuration'],['register','issuer/register'],['a2a','a2a']].map(([source,target])=>({source:'/wallet-issuer/'+source,destination:'https://myorgwallet-a2a-faithnet.richardpedersen3.workers.dev/'+target})),
       ...(DEMO_EDGE_URL ? [{ source:'/wallet-agent/:handle',destination:`${DEMO_EDGE_URL}/api/a2a/:handle` }] : []),
+      // The Salt mandate binds this exact estate. Keep the approval endpoint
+      // on that runtime even when the standard proxy uses a workers.dev alias.
+      { source: '/a2a/presence/network-consent', has: [{ type: 'host', value: '(?:www[.])?faithnet[.]me' }],
+        destination: 'https://a2a.faithnet.io/presence/network-consent' },
       { source: '/a2a/:path*', destination: `${DEMO_A2A_URL}/:path*` },
       // spec 278 P5 — vault-key ceremony → demo-mcp (server-side proxy; dodges CORS on /bind). NOT a data read.
       { source: '/mcp-bind/:path*', destination: `${DEMO_MCP_URL}/:path*` },
@@ -118,7 +122,10 @@ const nextConfig = {
   async redirects() {
     // "Contacts" is called "Friends" now. `/contacts` stays a door so an app's one-question window
     // (`/contacts?add=…&from=<app>`) and old bookmarks still land; Next carries the query across.
-    return [...canonicalHostRedirects, { source: '/contacts', destination: '/friends', permanent: false }];
+    return [...canonicalHostRedirects,
+      { source: '/friends', has: [{ type: 'query', key: 'app', value: 'saltexchange' }, { type: 'query', key: 'network', value: '1' }],
+        destination: '/approve-networking?app=saltexchange', permanent: false },
+      { source: '/contacts', destination: '/friends', permanent: false }];
   },
   async headers() {
     return [

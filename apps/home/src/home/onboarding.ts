@@ -6,6 +6,7 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
+import { rememberAppRequest } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
 import type { Address, Hex } from '@agenticprimitives/types';
@@ -61,6 +62,7 @@ import { readSsoCookie } from '../lib/sso-cookie';
 import { SESSION_KEY } from '../context/session';
 import type { Home } from './types';
 import { homeLabel } from './types';
+import { personalNetworkScope } from '../lib/network-consent';
 import { namesOrgsAtCreation } from '../whitelabel/provisioning';
 
 /** The person's Home session Bearer, from wherever it lives (explicit auth → this-origin localStorage →
@@ -148,6 +150,7 @@ export function continueWithGoogle(preferredName?: string, enrollStashJson?: str
   } catch {
     /* storage blocked — the secure-home step will just ask for a name */
   }
+  rememberAppRequest();
   startGoogleSignIn(AUD, window.location.origin + '/');
 }
 
@@ -161,6 +164,7 @@ export function continueWithYouVersion(preferredName?: string, enrollStashJson?:
   } catch {
     /* storage blocked — the secure-home step will just ask for a name */
   }
+  rememberAppRequest();
   startYouVersionSignIn(AUD, window.location.origin + '/');
 }
 
@@ -1779,6 +1783,7 @@ export async function activateInteractionsIfNeeded(
    *  ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS when enabling/re-enabling an ORG, service or workspace, whose
    *  steward signs once and will not return to re-sign (org-leaf-decay, 2026-10-03). */
   leafTtlSeconds?: number,
+  networkChoice?: 'allow' | 'remove',
 ): Promise<Result<{ skipped?: boolean }>> {
   if (!INTERACTIONS_SERVICE_SA) return { ok: true, skipped: true }; // not provisioned ⇒ inert (deploy-safe)
   // TTL TIER (org-leaf-decay, 2026-10-03). An explicit value wins. Otherwise: a PERSON's own leaf is SHORT
@@ -1797,7 +1802,7 @@ export async function activateInteractionsIfNeeded(
   const leafTtl = leafTtlSeconds ?? (connectedPerson && connectedPerson === principal.toLowerCase()
     ? PERSON_INTERACTIONS_SESSION_LEAF_TTL_SECONDS
     : ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS);
-  if (!force) {
+  if (!force && !networkChoice) {
     try {
       const st = (await fetch(`/a2a/interactions/${principal.toLowerCase()}/status`).then((r) => r.json())) as { granted?: boolean; current?: boolean; leafLive?: boolean | null; recordScopes?: string[] };
       // Stale grants re-issue (scope widened — spec 322 W3); so does an EXPIRED SESSION LEAF (spec 412 W5): the leaf is
@@ -1810,8 +1815,12 @@ export async function activateInteractionsIfNeeded(
     } catch { /* status hiccup — fall through to (re)issue; the DO upsert is idempotent */ }
   }
   try {
+    // Only the account holder's explicit approval can add this optional record.
+    // A renewal retains it only while the earlier opt-in and mandate are current.
+    const network = networkChoice || (connectedPerson === principal.toLowerCase() && process.env.NEXT_PUBLIC_CONNECT_DOMAIN === 'faithnet.me')
+      ? await personalNetworkScope(principal, auth?.token, networkChoice) : undefined;
     const signHash = await signHashFor(via, principal, auth);
-    const delegation = await issueInteractionsDelegation(principal, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash);
+    const delegation = await issueInteractionsDelegation(principal, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash, undefined, network);
     // NEW-C1 — also sign a DEL-001 session leaf binding the DO's interactions-session KMS key to the
     // principal, so the DO CLIENT-MINTS bound vault tokens (no server-mint). Best-effort: if the a2a hasn't
     // configured the interactions-session key (404), the DO stays on the server-mint bridge — the grant still

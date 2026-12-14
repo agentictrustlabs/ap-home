@@ -1,11 +1,13 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { generateBrokerKeypair, mintAgentSession } from '@agenticprimitives/connect';
 import { resolveOrigin } from '../_lib/origin';
-import { onRequestPost, onRequestGet, proposalFields } from './profile-proposal';
+import { onRequestPost, onRequestGet, onRequestOptions, proposalFields } from './profile-proposal';
 import { onRequestPost as sessionToken } from './session-token';
 
 // A profile change an app proposes (an app may read the profile, never write it): the reader leaves the change under
 // the person's id_token; only that person's Home session reads it back, for the Home to save on their yes.
+vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_CONNECT_DOMAIN', 'faithnet.me'));
+
 const RUTH = '0x1111111111111111111111111111111111111111';
 const BOAZ = '0x2222222222222222222222222222222222222222';
 const NAOMI = '0x3333333333333333333333333333333333333333';
@@ -44,12 +46,12 @@ async function homeSession(sa: string): Promise<string> {
 }
 
 /** The id_token the reader holds after its sign-in — minted through the Home's own session-token seam. */
-async function readerIdToken(sa: string): Promise<string> {
+async function readerIdToken(sa: string, client = 'seed-bible-reader'): Promise<string> {
   const res = await sessionToken({
     request: new Request('https://home.test/connect/session-token', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${sessions[sa]}` },
-      body: JSON.stringify({ client_id: 'seed-bible-reader', as: sa }),
+      body: JSON.stringify({ client_id: client, as: sa }),
     }),
     env,
   } as any);
@@ -118,5 +120,41 @@ describe('/connect/profile-proposal', () => {
   it('an unknown or expired token is said so', async () => {
     expect((await get(`?token=${'a'.repeat(40)}`, sessions[RUTH]!)).status).toBe(404);
     expect((await get('?token=nope', sessions[RUTH]!)).status).toBe(400);
+  });
+});
+
+describe('Salt Exchange public naming proposals', () => {
+  const origin = 'https://saltexchange.faithnet.town';
+  const change = {
+    kind: 'public-name', name: 'ruth.me',
+    changes: { displayName: 'Ruth Smith', description: 'Grant writing', siteUrl: 'https://work.example/' },
+  };
+  it('allows an Authorization header only at registered origins', async () => {
+    const options = (site: string) => onRequestOptions({
+      request: new Request(base, { method: 'OPTIONS', headers: { origin: site } }), env,
+    } as any);
+    const ok = await options(origin);
+    expect(ok.headers.get('access-control-allow-origin')).toBe(origin);
+    expect(ok.headers.get('access-control-allow-headers')).toContain('authorization');
+    expect((await options('https://unlisted.example')).headers.has('access-control-allow-origin')).toBe(false);
+  });
+  it('requires the verified app audience, binds the suggestion to the person, and separates private data', async () => {
+    const app = await readerIdToken(RUTH, 'saltexchange');
+    expect((await post(change, await readerIdToken(RUTH), origin)).status).toBe(403);
+    expect((await post(change, sessions[RUTH]!, origin)).status).toBe(403);
+    expect((await post(change, app, READER)).status).toBe(403);
+    expect((await post({ ...change, firstName: 'Ruth' }, app, origin)).status).toBe(400);
+    const res = await post(change, app, origin);
+    expect(res.status).toBe(200);
+    const { token, expiresAt } = await res.json();
+    const query = '?token=' + token;
+    expect((await get(query, app)).status).toBe(401);
+    expect((await get(query, sessions[BOAZ]!)).status).toBe(403);
+    const approval = await get(query, sessions[RUTH]!);
+    expect(approval.headers.get('cache-control')).toBe('private, no-store');
+    expect(await approval.json()).toEqual({ ok: true, ...change, expiresAt, client: 'saltexchange', owner: RUTH });
+    const key = 'profile-proposal:' + token;
+    env.AUTH_CODES.m.set(key, JSON.stringify({ ...JSON.parse(env.AUTH_CODES.m.get(key)), expiresAt: Date.now() - 1 }));
+    expect((await get(query, sessions[RUTH]!)).status).toBe(404);
   });
 });

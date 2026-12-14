@@ -60,6 +60,7 @@
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
     "@ap-home/shared": "workspace:*",
     "@cloudflare/containers": "0.3.7",
+    "ap-network": "github:agentictrustlabs/ap-network#0a95d6130a57a453d5e270dbd4a09e4790203674",
     "hono": "4.13.23",
     "viem": "2.52.2",
     "zod": "4.6.7"

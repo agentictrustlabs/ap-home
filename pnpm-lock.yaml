@@ -248,6 +248,9 @@ importers:
       '@cloudflare/containers':
         specifier: 0.3.7
         version: 0.3.7
+      ap-network:
+        specifier: github:agentictrustlabs/ap-network#0a95d6130a57a453d5e270dbd4a09e4790203674
+        version: git+https://git@github.com:agentictrustlabs/ap-network.git#0a95d6130a57a453d5e270dbd4a09e4790203674
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -2950,6 +2953,11 @@ packages:
   ansi-styles@4.3.0:
     resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
     engines: {node: '>=8'}
+
+  ap-network@git+https://git@github.com:agentictrustlabs/ap-network.git#0a95d6130a57a453d5e270dbd4a09e4790203674:
+    resolution: {commit: 0a95d6130a57a453d5e270dbd4a09e4790203674, repo: git@github.com:agentictrustlabs/ap-network.git, type: git}
+    version: 0.1.2
+    engines: {node: '>=22.18'}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -8562,6 +8570,8 @@ snapshots:
   ansi-styles@4.3.0:
     dependencies:
       color-convert: 2.0.1
+
+  ap-network@git+https://git@github.com:agentictrustlabs/ap-network.git#0a95d6130a57a453d5e270dbd4a09e4790203674: {}
 
   assertion-error@2.0.1: {}
 

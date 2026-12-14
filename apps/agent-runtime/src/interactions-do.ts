@@ -30,7 +30,7 @@ import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
 import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
-import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
+import { APP_NETWORK_SCOPES, PERSONAL_NETWORK_RECORD, NETWORK_GRANT_SCOPE, oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
 import { estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
@@ -116,6 +116,11 @@ import { APP_WORK_OPS, handleAppWorkOp } from './app-work.js';
 import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINATION_REQUESTS_RESOURCE, type CoordinationRequestsDocV1, type EndeavorOpDeps } from './endeavors.js';
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
+import { networkEnrollment, NETWORK_AUTH_OP, selfService } from './network-enrollment.js';
+import { GovernorWitnessUnavailable, NETWORK_MEMBER_OP, recordedNetworkWitness } from './network-membership.js';
+import { PREFERENCES_RECORD } from '@agenticprimitives/context';
+import { mergePreferences } from './public-name-preferences.js';
+import { networkState, STATE_OP } from './network-state.js';
 import { vaultServerId } from './vault-server-id.js';
 import { receiveCredential } from './credential-receive.js';
 import { recordedRoleAt } from './myorgwallet-issuance.js';
@@ -2595,12 +2600,26 @@ export class InteractionsDO {
    * (handled by the fail-closed session_leaf_required path), not a reason to force a re-issue. (2026-10-03,
    * found live: alice's pre-408 org leaves 409-stormed the Work page; see the org-leaf-decay incident.)
    */
-  private sessionLeafAudienceOk(st: StoredState): boolean {
+  private sessionLeafAudienceOk(st: StoredState, requiredDelegate?: string): boolean {
     const leaf = this.activeLeaf(st) ?? this.leafLadder(st)[0];
-    if (!leaf) return true;
+    if (!leaf) return requiredDelegate === undefined;
     const c = (leaf.caveats ?? []).find((x) => (x.enforcer ?? '').toLowerCase() === SESSION_AUDIENCE_ENFORCER.toLowerCase());
     if (!c?.terms) return false;
-    try { return decodeSessionAudienceTerms(c.terms as Hex).length > 0; } catch { return false; }
+    try {
+      const delegates = decodeSessionAudienceTerms(c.terms as Hex);
+      return requiredDelegate === undefined ? delegates.length > 0 :
+        delegates.some(address => address.toLowerCase() === requiredDelegate.toLowerCase());
+    } catch { return false; }
+  }
+
+  /** The owner may have approved Networking for longer than the current vault
+   * session. Let Home renew that session without treating expired access as usable. */
+  private async networkSessionReady(st: StoredState, grant: IncomingDelegation): Promise<boolean> {
+    if (!this.grantIsCurrent(grant)) return false;
+    if (!interactionsSessionKeyConfigured(this.env)) return true;
+    const leaf = this.activeLeaf(st);
+    return !!leaf && leaf.delegator.toLowerCase() === grant.delegator.toLowerCase() &&
+      this.sessionLeafAudienceOk(st, grant.delegate) && await this.sessionLeafMatchesSigner(st);
   }
 
   /** The deterministic ways a PRESENT leaf ladder is stale (every rung expired · wrong signer · no spec-408
@@ -2928,6 +2947,13 @@ export class InteractionsDO {
     const rawBody = await request.text();
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }
+    // The owner can inspect their record with their own Home session. App
+    // grants, coordination tools and stewards cannot read raw relationship books.
+    const privateNetworkKey = (key: unknown) => String(key ?? '').trim() === PERSONAL_NETWORK_RECORD;
+    if ((op.startsWith('internal.coordination.') || op.startsWith('steward.record.')) &&
+      (privateNetworkKey(body.recordType) || (Array.isArray(body.recordTypes) && body.recordTypes.some(privateNetworkKey)))) {
+      return json({ok:false, error:'Owner record'}, 403);
+    }
     // WHERE AN OP'S TIME GOES, on request (`timings: true`): milliseconds from this point to the end of each named
     // stage, returned beside the answer as `ms`. Numbers only — nothing the op read. A caller that waits on a topic
     // read or a post can then say which hop it waited on, instead of "the board was slow".
@@ -3102,7 +3128,7 @@ export class InteractionsDO {
         recordScopes: (() => {
           try {
             const cav = (st.grant?.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
-            return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].sort() : [];
+            return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].filter(scope=>!APP_NETWORK_SCOPES.includes(scope as typeof APP_NETWORK_SCOPES[number])).sort() : [];
           } catch { return []; }
         })(),
         deliveryGranted: !!st.deliveryGrant,
@@ -3139,7 +3165,7 @@ export class InteractionsDO {
     // envelope as the custody bridge); the a2a messaging skills merge deliveries here in-Worker
     // (`internal.deliver` — the public route refuses `internal.*`, so only Worker code reaches it).
     // The standing DELIVERY grant is write-only: it can no longer read anyone's mail.
-    if (op === 'inbox.get' || op === 'gateway.inbox.get' || op === 'inbox.put' || op === 'inbox.body.get' || op === 'inbox.body.getMany' || op === 'internal.deliver' || op === 'internal.dm.body.put' || op === 'internal.channels.read' || op === 'internal.channels.post' || op === 'internal.channels.create' || op === 'internal.assistantSkill.get' || op === 'internal.invite.decline' || op === 'internal.library.skillMd' || op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.lease' || op === 'internal.library.catalogEdit' || op === 'internal.library.paged' || op === 'internal.readgrant.list' || op === 'internal.readgrant.wire' || op === 'internal.studygrant.wire' || op === 'internal.profile.merge' || op === 'internal.household.record' || op === 'internal.friend.request' || op === 'internal.email.admit' || op === 'internal.coordination.vaultSurvey' || op === 'internal.coordination.vaultQuery' || op === 'internal.inbox.read' || op === 'internal.inbox.post' || op === 'internal.consult.context' || op === 'internal.consult.eligible' || op === 'internal.consult.orgWire' || op === 'internal.session.leaf' || op === 'internal.consult.grant' || op === 'internal.member.current' || op === 'internal.member.recorded' || op === 'internal.member.role' || op === 'internal.member.setRole' || op === 'internal.archetype.grant' || op === 'internal.archetype.hosts' || op === 'internal.library.packages' || op === 'internal.endeavor.request' || op === 'internal.endeavor.proposePlan' || op === 'internal.endeavor.state' || op === 'internal.endeavor.create' || op === 'internal.endeavor.adoptPlan' || op === 'internal.endeavor.satisfyStep' || op === 'internal.endeavor.satisfy' || op === 'internal.endeavor.post' || op === 'internal.applications.append' || op === 'internal.resolution.request' || op === 'internal.resolution.settle' || op === 'internal.resolution.grant' || op === 'internal.resolution.approve' || op === 'internal.resolution.revoke' || op === 'internal.resolution.status' || op === 'internal.resolution.project' || op === 'internal.runtime.wake.put' || op === 'internal.runtime.pairing.claim' || op === 'internal.runtime.pairing.take' || op === 'internal.search.query' || op === 'internal.grants.audit' || op === 'internal.grant.byDigest' || op === 'internal.wire.current' || op === 'internal.op.lookup' || op === 'controlevents.append' || op === 'dm.body.put' || op === 'invite.get' || op === 'invite.put' || op === 'applications.get' || op === 'applications.put' || op === 'content.get' || op === 'content.getMany' || op === 'content.put' || op === 'issuer.facet.put') {
+    if (op === 'inbox.get' || op === 'gateway.inbox.get' || op === 'inbox.put' || op === 'inbox.body.get' || op === 'inbox.body.getMany' || op === 'internal.deliver' || op === 'internal.dm.body.put' || op === 'internal.channels.read' || op === 'internal.channels.post' || op === 'internal.channels.create' || op === 'internal.assistantSkill.get' || op === 'internal.invite.decline' || op === 'internal.library.skillMd' || op === STATE_OP || op === NETWORK_AUTH_OP || op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.lease' || op === 'internal.library.catalogEdit' || op === 'internal.library.paged' || op === 'internal.readgrant.list' || op === 'internal.readgrant.wire' || op === 'internal.studygrant.wire' || op === 'internal.profile.merge' || op === 'internal.household.record' || op === 'internal.friend.request' || op === 'internal.email.admit' || op === 'internal.coordination.vaultSurvey' || op === 'internal.coordination.vaultQuery' || op === 'internal.inbox.read' || op === 'internal.inbox.post' || op === 'internal.consult.context' || op === 'internal.consult.eligible' || op === 'internal.consult.orgWire' || op === 'internal.session.leaf' || op === 'internal.consult.grant' || op === 'internal.member.current' || op === NETWORK_MEMBER_OP || op === 'internal.member.recorded' || op === 'internal.member.role' || op === 'internal.member.setRole' || op === 'internal.archetype.grant' || op === 'internal.archetype.hosts' || op === 'internal.library.packages' || op === 'internal.endeavor.request' || op === 'internal.endeavor.proposePlan' || op === 'internal.endeavor.state' || op === 'internal.endeavor.create' || op === 'internal.endeavor.adoptPlan' || op === 'internal.endeavor.satisfyStep' || op === 'internal.endeavor.satisfy' || op === 'internal.endeavor.post' || op === 'internal.applications.append' || op === 'internal.resolution.request' || op === 'internal.resolution.settle' || op === 'internal.resolution.grant' || op === 'internal.resolution.approve' || op === 'internal.resolution.revoke' || op === 'internal.resolution.status' || op === 'internal.resolution.project' || op === 'internal.runtime.wake.put' || op === 'internal.runtime.pairing.claim' || op === 'internal.runtime.pairing.take' || op === 'internal.search.query' || op === 'internal.grants.audit' || op === 'internal.grant.byDigest' || op === 'internal.wire.current' || op === 'internal.op.lookup' || op === 'controlevents.append' || op === 'dm.body.put' || op === 'invite.get' || op === 'invite.put' || op === 'applications.get' || op === 'applications.put' || op === 'content.get' || op === 'content.getMany' || op === 'content.put' || op === 'issuer.facet.put') {
       // Owner-facing residency ops accept the OWNER's session OR the bridge (spec 323 W4 — a portable
       // Home needs no secret). invite.* are substrate steward/redeem flows → bridge only. internal.*
       // are in-Worker (a2a deliver skill / spec 327 assistant pipeline) → no external gate.
@@ -3203,6 +3229,29 @@ export class InteractionsDO {
       }
       const st0 = ((await this.state.storage.get('state')) ?? {}) as StoredState;
       let g = st0.grant;
+      if (op === STATE_OP || op === NETWORK_AUTH_OP) {
+        const storageApproved = !!g && g.delegator.toLowerCase() === principal &&
+          (!this.env.TIMESTAMP_ENFORCER || this.leafWindowLive(g) === true) &&
+          this.grantCoversStrict(g, scopeRequirement([NETWORK_GRANT_SCOPE], APP_NETWORK_SCOPES));
+        const enabled = storageApproved && await this.networkSessionReady(st0, g!);
+        // Internal-only enrollment, independent of the narrower vault grant.
+        // This object is the sole writer and the only process signing with this key.
+        if (body.enrollment || op === NETWORK_AUTH_OP) {
+          if (!selfService(this.env)) return json({ok:false},403);
+          return this.serialize(async () => {
+            try {
+              const result = await networkEnrollment(this.state.storage,principal as Address,body.enrollment as Record<string,unknown>,
+                (owner,digest,signature)=>this.deps?.erc1271?.(owner,digest,signature) ??
+                  verifySignatureClassified(this.pub(),{signer:owner,digest,signature},{usv:this.env.UNIVERSAL_SIGNATURE_VALIDATOR}),
+                enabled,op===NETWORK_AUTH_OP);
+              return json({ok:true,...result,...(storageApproved && !enabled ? {storageApproved:true} : {})});
+            } catch { return json({ok:false,error:'Network authorization unavailable'},403); }
+          });
+        }
+        // Only the verified owner's approval screen can request this private status.
+        if (body.consentStatus === true) return json({ok:true, enabled});
+        if (!enabled) return json({ok:false, error:'network_storage_approval_required'}, 428);
+      }
       if (!g) return json({ error: 'no interactions grant — enable interactions for this agent first' }, 409);
       if (!this.grantIsCurrent(g)) return json({ error: 'interactions grant is stale — re-enable (scope widened this wave)' }, 409);
       // spec 341 §4.3 — WHICH grant this read runs under is decided by WHO the verified caller is, once,
@@ -3461,6 +3510,28 @@ export class InteractionsDO {
           }
         }
 
+        if (op === STATE_OP) {
+          // The same in-Worker gate and active per-owner vault grant as the
+          // inbox. A peer exchange never holds the writer between messages.
+          return this.serialize(async () => {
+            try {
+              // Recheck under the same writer lock as revocation. A pending
+              // read or commit cannot resume under a removed or replaced key.
+              if (selfService(this.env)) {
+                const status = await networkEnrollment(this.state.storage,principal as Address,{kind:'read'},
+                  async()=>false,true,false);
+                if (!status.active || status.active.keyId !== body.keyId || !status.witness ||
+                    status.witness.expiresAt <= Date.now()) return json({ok:false,error:'Network unavailable'},403);
+              }
+              const out = await networkState(principal.toLowerCase(), body, (key) => this.readDoc(g!, key, null),
+                (key, value) => this.writeDoc(g!, key, value));
+              return json(out);
+            } catch {
+              return json({ok:false, error:'Network record unavailable'}, 503);
+            }
+          });
+        }
+
         if (op === 'internal.coordination.vaultWrite') {
           const recordType = String(body.recordType ?? '').trim();
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
@@ -3480,7 +3551,15 @@ export class InteractionsDO {
             return json({ ok: false, error: `a service keeps no "${recordType}" of its own — a client's study records live in the client's vault, under the client's grant` }, 403);
           }
           try {
-            await this.writeDoc(g, recordType, body.record);
+            if (recordType === PREFERENCES_RECORD) {
+              await this.serialize(async () => {
+                const current = await this.readDoc<unknown>(g, recordType, null);
+                const merged = mergePreferences(current, body.record, body.namingOnly === true);
+                await this.writeDoc(g, recordType, merged);
+              });
+            } else {
+              await this.writeDoc(g, recordType, body.record);
+            }
             await this.recordOperation(body, 'write', recordType); // spec 410 §3 — so a retry finds this write before writing again
             return json({ ok: true, recordType });
           } catch (e) {
@@ -3953,7 +4032,7 @@ export class InteractionsDO {
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
           try {
             const records = await this.vaultFor(g).list('');
-            const rows = records.map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
+            const rows = records.filter(r => !privateNetworkKey(r.resource)).map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
             return json({ ok: true, records: rows, count: rows.length });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
@@ -4453,6 +4532,35 @@ export class InteractionsDO {
             current.push(addr);
           }
           return json({ ok: true, current });
+        }
+        if (op === NETWORK_MEMBER_OP) {
+          // Only this governor can prove admission from its own records. No directory
+          // lookup, role claim, raw delegation, invitation or personal data is returned.
+          if (!selfService(this.env)) return json({ok:false},403);
+          // Current Fabric grants put invitation READ on the organization's interactions
+          // grant. Earlier split grants put it on delivery. Select by signed read scope on
+          // this estate before making a call. A failed read cannot switch grants.
+          const canRead = (wire: IncomingDelegation | undefined, resource: string): wire is IncomingDelegation =>
+            !!wire && wire.delegator.toLowerCase() === principal &&
+            this.grantCoversStrict(wire, [{ resource, ops: ['read'] }]);
+          try {
+            const witness = await recordedNetworkWitness(this.env, principal, body.member,
+              resource => {
+                if (!canRead(g, 'vault:org.membership:*')) throw new GovernorWitnessUnavailable('grantRequired');
+                return this.readDoc(g, resource, null);
+              },
+              resource => {
+                const wire = canRead(g, 'vault:org.invite:*') ? g : st0.deliveryGrant;
+                if (!canRead(wire, 'vault:org.invite:*')) throw new GovernorWitnessUnavailable('grantRequired');
+                return this.readDoc(wire, resource, null);
+              });
+            return json({ok:true,witness});
+          } catch (error) {
+            const reason = error instanceof GovernorWitnessUnavailable ? error.reason :
+              error instanceof Error && /^(?:session_leaf_required|record_scope_denied)(?: |$)/.test(error.message)
+                ? 'grantRequired' : 'governorReadUnavailable';
+            return json({ok:false,reason}, reason === 'grantRequired' ? 409 : 503);
+          }
         }
         if (op === 'internal.member.recorded') {
           // A GOVERNED WORKSPACE'S BOARD ASKS ITS GOVERNOR (the owner's rule, 2026-10-02): a workspace holds no
@@ -7040,6 +7148,7 @@ export class InteractionsDO {
         if (sessionSa.toLowerCase() !== principal) return json({ error: 'this record belongs to the principal — self access only' }, 403);
         const recordType = String(body.recordType ?? '');
         if (!recordType) return json({ error: 'recordType required' }, 400);
+        if (privateNetworkKey(recordType) && (skillsClientId || op === 'record.put')) return json({ok:false,error:'Owner record'},403);
         // spec 341 §4.3b — A RELYING APP READS UNDER ITS OWN GRANT.
         //
         // This is what lets an app read a person's PRIVATE CAPABILITY RECORD (`skills.data`) without
