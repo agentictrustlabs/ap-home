@@ -1,7 +1,7 @@
 // Personal-agent boundary. Authenticated browser sessions are input only here.
 // Peers get signed envelopes, never a browser token, vault key or address book.
 import { hashTypedData, hexToBytes, type Address, type Hex } from 'viem';
-import { attempt, createAgent, NetworkError, type Vault } from 'ap-network';
+import { active, attempt, createAgent, NetworkError, type Vault } from 'ap-network';
 import { boundedExisting, existingFriendships, includesExisting, type ExistingPort } from './network-existing.js';
 import { type Signer, importPublicKey, keyResolver, validId, validInstant } from 'ap-network/proof';
 import { ethereumNetwork, type EthereumPorts } from 'ap-network/ethereum';
@@ -233,7 +233,7 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
     }
     return { issuer, keyId, publicKey: await publicKey(m.publicKey), validFrom: m.validFrom, retiredAt: m.expiresAt };
   });
-  async function agent(owner: string, targets?: ReadonlySet<string>) {
+  async function agent(owner: string, targets?: ReadonlySet<string> | 'requestCount') {
     const m = await entry(owner);
     check(m && m.endpoint === endpoint && (await member(owner, context)));
     let signer: Signer;
@@ -275,9 +275,17 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
           check(await member(owner, context));
           const state = await vault.read().catch(storageError);
           if (!targets) return state;
-          // For share eligibility check only selected direct links. The ordinary
-          // view also retries deliveries. Suppress those here so this is read-only.
-          const links = state.links.filter((link) => targets.has(link.person));
+          // Keep both background reads free of outbox retries. For the bell,
+          // narrow the same first 100 links as Requests before resolving names.
+          // Leave the actual incoming decision to the ordinary agent view.
+          const at = now();
+          const links = targets === 'requestCount'
+            ? state.links.slice(0, 100).filter((link) => {
+                const peer = link.peer;
+                return peer?.body.state === 'standing' && peer.body.respondsTo === null && peer.expiresAt > at &&
+                  !link.blocked && !link.closed.includes(peer.body.attempt) && !active(link, at);
+              })
+            : state.links.filter((link) => targets.has(link.person));
           check(new Set(links.map((link) => link.person)).size === links.length, 503);
           return { ...state, links, outbox: [] };
         },
@@ -292,6 +300,7 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
         },
       },
       async send(to, envelope): Promise<unknown> {
+        check(targets !== 'requestCount');
         const peer = await entry(to);
         check(peer && (await member(to, context)));
         // Same operator, separate authority. The recipient still verifies the envelope.
@@ -474,6 +483,7 @@ export async function handleNetwork(req: Request, env: NetworkEnv, ports: Networ
     if (who.app !== context || !account(owner)) throw new NetworkProblem('network_account_mismatch');
     const body = await jsonBody(req, 64 * 1024);
     if (body.owner !== owner) throw new NetworkProblem('network_account_mismatch');
+    const countOnly = body.action === 'requestCount';
     let targets: Set<string> | undefined;
     if (body.action === 'shareAccess') {
       const list = body.targets;
@@ -512,10 +522,18 @@ export async function handleNetwork(req: Request, env: NetworkEnv, ports: Networ
           check(ports.directory, 503);
           return reply(await publicProfile(ports.directory(), owner, name));
         }
-        fresh = await personal.op(owner, { kind: 'present', witness }).catch(storageError);
+        // The bell checks current membership and existing vault access without
+        // creating an enrollment or persisting a membership refresh.
+        if (countOnly) {
+          check(witness.app === context && validInstant(witness.expiresAt) && (ports.now ?? Date.now)() < witness.expiresAt);
+          const enrollment = await personal.op(owner, { kind: 'read' }).catch(storageError);
+          fresh = { ...enrollment, witness };
+        } else {
+          fresh = await personal.op(owner, { kind: 'present', witness }).catch(storageError);
+        }
         if (!fresh.enabled || !fresh.active) throw new NetworkApprovalRequired(owner);
       }
-      const agent = await host(env, ports, fresh)(owner, targets);
+      const agent = await host(env, ports, fresh)(owner, countOnly ? 'requestCount' : targets);
       if (body.action === 'inviteTarget') return reply(await agent.inviteTarget(body.name, body.person));
       if (body.action === 'directory') {
         const terms = searchTerms(body.query);
@@ -529,9 +547,13 @@ export async function handleNetwork(req: Request, env: NetworkEnv, ports: Networ
         // the ordinary membership and signed connection checks independently.
         return reply({ owner, ...found });
       }
-      if (targets) {
+      if (countOnly || targets) {
         const view = await agent.execute({ owner, action: 'view' });
         check(view.owner === owner && Array.isArray(view.relationships), 503);
+        if (!targets) {
+          const count = view.relationships.filter((r) => r.status === 'incoming').length;
+          return reply({ owner, action: 'requestCount', count });
+        }
         const verified = new Map(view.relationships.filter((r) => r.status === 'active').map((r) => [r.person, r.name]));
         // Return only currently verified results in caller-supplied order. A
         // missing or unchecked target must never authorize a share.

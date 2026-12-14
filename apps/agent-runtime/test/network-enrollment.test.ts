@@ -89,7 +89,7 @@ function world() {
       throw Error('no peer fetches permitted');
     },
   });
-  const raw = (owner: Address, cmd: unknown = { action: 'view' }) =>
+  const raw = (owner: Address, cmd: unknown = { action: 'view' }, runtime = ports(owner)) =>
     handleNetwork(
       new Request(networkHost + '/network', {
         method: 'POST',
@@ -97,7 +97,7 @@ function world() {
         body: JSON.stringify({ owner, operationId: crypto.randomUUID(), ...(cmd as object) }),
       }),
       env,
-      ports(owner),
+      runtime,
     );
   const run = async (owner: Address, cmd?: unknown) => {
     const r = await raw(owner, cmd);
@@ -403,6 +403,53 @@ describe('Salt networking diagnostics and share eligibility', () => {
     await w.activate(alice);
     await expectFailure({ ...a, check: async () => false }, 403, 'network_authorization_failed');
     await expectFailure({ ...a, vault: () => ({ read: fail, update: fail }) }, 503, 'network_storage_unavailable');
+  });
+  it('returns only the bell owner and incoming count, without enrollment writes, peer checks on active links or delivery retries', async () => {
+    const w = world();
+    const query = { action: 'requestCount' };
+    const ports = w.ports(alice);
+    const authorization = vi.spyOn(ports.personal!, 'op');
+    const count = async (expected: number) => {
+      const response = await w.raw(alice, query, ports);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      expect(await response.json()).toEqual({ ...query, owner: alice, count: expected });
+    };
+    expect((await w.raw(alice, query)).status).toBe(428);
+    expect(w.stores.get(alice)!.size).toBe(0);
+    for (const id of ids) await w.activate(id);
+    expect((await w.raw(alice, { ...query, owner: bob })).status).toBe(403);
+    await count(0);
+    for (const id of [bob, cara]) await w.run(id, { action: 'connect', person: alice });
+    await count(2);
+    expect(await w.run(bob, query)).toEqual({ ...query, owner: bob, count: 0 });
+    const [first, second] = (await w.run(alice)).relationships!;
+    await w.run(alice, { action: 'accept', person: bob, attempt: first.attempt });
+    const state = w.documents.get(alice)!;
+    state.outbox.push(state.links[0].mine!);
+    const before = structuredClone(w.documents);
+    w.time(3600001);
+    const stores = structuredClone(w.stores);
+    authorization.mockClear();
+    await count(1);
+    expect(authorization.mock.calls).toEqual([[alice, { kind: 'read' }], [cara, { kind: 'read' }]]);
+    expect(w.documents).toEqual(before);
+    expect(w.stores).toEqual(stores);
+    w.members.delete(cara);
+    await count(0);
+    w.members.add(cara);
+    await w.run(alice, { action: 'withdraw', person: cara, attempt: second.attempt });
+    await count(0);
+    await w.run(cara, { action: 'connect', person: alice });
+    await count(1);
+    const again = (await w.run(alice)).relationships!.find(r => r.person === cara)!;
+    await w.run(alice, { action: 'block', person: cara, attempt: again.attempt });
+    await count(0);
+    w.members.delete(alice);
+    expect((await w.raw(alice, query)).status).toBe(403);
+    w.members.add(alice);
+    w.grants.delete(alice);
+    expect((await w.raw(alice, query)).status).toBe(428);
   });
   it('checks only requested direct connections, with no public profile, invitation retry, or roster read on any unrelated peer', async () => {
     const w = world();
