@@ -35,6 +35,8 @@ export type Challenge = {
 };
 export type Enrollment = {
   enabled: boolean;
+  /** Internal eligibility for a named join invitation only. No messaging authority. */
+  mayInvite?: true;
   /** An unexpired owner opt-in remains when the vault session needs renewal. */
   storageApproved?: true;
   witness?: MembershipWitness;
@@ -58,6 +60,7 @@ interface Storage {
 }
 export const NETWORK_AUTH_OP = 'internal.network.authorization';
 const storageKey = 'personal-network-enrollment-v1:saltexchange';
+const declinedKey = 'personal-network-invites-declined:saltexchange';
 const endpoint = networkHost + '/network/peer';
 const domain = 'ap-network/statement/v1\0';
 const scoped = new Set(['check', 'status', 'delivered', 'offer', 'query', 'forward']);
@@ -112,6 +115,9 @@ export async function networkEnrollment(
   let saved = (await storage.get(storageKey)) as PrivateRecord | undefined;
   requireValid(!saved || saved.owner === owner);
   if (kind === 'remove') {
+    // Removing access must not make a former participant look like a new
+    // invitee. This flag holds no credentials, names or relationship data.
+    await storage.put(declinedKey, true);
     await storage.delete(storageKey);
     return { enabled };
   }
@@ -136,6 +142,12 @@ export async function networkEnrollment(
     }
   }
   const active = saved?.active && saved.key && saved.active.expiresAt > now ? saved.active : undefined;
+  if (kind === 'invite') {
+    // A failed check, expired mandate or lapsed grant must never turn a
+    // network request into a suggestion to contact the person by message.
+    const mayInvite = !enabled && !saved?.active && !saved?.retired?.length && !(await storage.get(declinedKey));
+    return { enabled, ...(mayInvite ? { mayInvite: true } : {}) };
+  }
   if (kind === 'read' || kind === 'present')
     return { enabled, active, witness: saved?.witness, retired: active ? saved?.retired : undefined };
   requireValid(saved && live(saved.witness));

@@ -1,7 +1,7 @@
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { agentsOfEmailHash } from '../../src/lib/kv-indexer';
-import { origin } from '@ap-home/shared/network-mandate';
-import type { FnContext } from '../_lib/server-broker';
+import { networkHost, origin } from '@ap-home/shared/network-mandate';
+import type { FnContext, KVNamespace } from '../_lib/server-broker';
 import { sendEmail, emailSendingEnabled, esc } from '../_lib/email-sender';
 import type { InviteCaller } from './org-invite';
 
@@ -9,19 +9,145 @@ const lifetime = 14 * 24 * 3600;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const key = (token: string) => 'network-invitation:saltexchange:' + hash(token);
 const join = origin + '/join?community=1';
-const error = (status: number) => Response.json({ ok: false }, { status, headers });
+const error = (status: number, code?: string) => Response.json({ ok: false, code }, { status, headers });
 const headers = { 'access-control-allow-origin': origin, 'cache-control': 'private, no-store' };
 
-// Only the link holder can unlock this temporary envelope, and only a
-// verified recipient can see its contents. No graph, access grant or
-// invitation history is written here. Reopening never creates an offer.
-export async function networkInvitation(
-  { request, env }: Pick<FnContext, 'request' | 'env'>,
-  caller: InviteCaller,
-  body: { network?: string; name?: string; email?: string; token?: string; returnUrl?: string }
-) {
+const handle = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,124}\.me$/i.test(value);
+
+export interface NetworkInvitationBody {
+  network?: string;
+  name?: string;
+  email?: string;
+  token?: string;
+  returnUrl?: string;
+  owner?: string;
+  person?: string;
+  operationId?: string;
+}
+
+type Context = Pick<FnContext, 'request' | 'env'>;
+type Audience = { to: string } | { channel: 'message'; recipient: string };
+
+// Only the link holder can unlock the envelope. A recipient must also prove
+// control of the invited address. Reopening a link never creates an offer.
+async function saveInvitation(kv: KVNamespace, person: string, name: string, audience: Audience) {
+  const token = randomBytes(32).toString('hex');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(token, 'hex'), iv);
+  const payload = cipher.update(JSON.stringify({ person, name, ...audience, until: Date.now() + lifetime * 1000 }));
+  const tail = cipher.final();
+  await kv.put(key(token), Buffer.concat([iv, cipher.getAuthTag(), payload, tail]).toString('base64url'), {
+    expirationTtl: lifetime,
+  });
+  return token;
+}
+
+// A named invitation uses the person's ordinary messaging authority. Only
+// their own agent may select this route and supply the verified sender name.
+async function messageInvitation({ request, env }: Context, caller: InviteCaller, body: NetworkInvitationBody) {
+  const { owner, person, name, operationId } = body;
+  const authorization = request.headers.get('authorization');
+  if (!authorization || !/^Bearer \S+$/.test(authorization)) return error(401);
+  if (owner !== caller.person) return error(403);
+  if (
+    body.returnUrl !== join ||
+    body.email !== undefined ||
+    !handle(name) ||
+    typeof person !== 'string' ||
+    !/^0x[0-9a-f]{40}$/.test(person) ||
+    /^0x0+$/.test(person) ||
+    person === owner ||
+    typeof operationId !== 'string' ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(operationId)
+  )
+    return error(400);
+
+  const kv = env.AUTH_CODES;
+  const sent = () => Response.json({ ok: true, delivery: 'message' }, { headers });
+  const unconfirmed = () => error(502, 'network_messaging_unconfirmed');
+  const options = { method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit' } as const;
+  const id = 'network-invite:' + hash(JSON.stringify([owner, person, name, operationId]));
+  try {
+    const check = await fetch(networkHost + '/network', {
+      ...options,
+      headers: { authorization, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ owner, action: 'inviteTarget', name, person }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!check.ok) {
+      if (check.status === 404 || check.status === 409) return error(409);
+      return error([401, 403, 428, 429].includes(check.status) ? check.status : 503);
+    }
+    const target = await check.json();
+    if (
+      target?.owner !== owner ||
+      target.person !== person ||
+      target.name !== name ||
+      target.mode !== 'message' ||
+      !handle(target.senderName)
+    )
+      return error(409);
+
+    // One send attempt per operation, even across concurrent requests.
+    // Remember only a short-lived opaque key and an acknowledgement bit.
+    if (!kv.incr) return error(503);
+    if ((await kv.incr(id, lifetime)) !== 1) return (await kv.get(id + ':sent')) ? sent() : unconfirmed();
+    const token = await saveInvitation(kv, owner, target.senderName, { channel: 'message', recipient: person }).catch(
+      async (cause) => {
+        await kv.delete(id);
+        throw cause;
+      }
+    );
+    const url = join + '#connect=' + token;
+    const bodyText = `${target.senderName} would like to connect with you in Salt Exchange. Sign in as ${name} to review this invitation. If you’re new, a steward reviews your membership first. You both choose whether to connect. This link is valid for 14 days.\n\n${url}`;
+    try {
+      const result = await fetch(networkHost + '/interactions/' + owner + '/messaging.send', {
+        ...options,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          session: authorization.slice(7),
+          recipient: person,
+          operationId: id,
+          subject: 'An invitation to connect in Salt Exchange',
+          bodyText,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const delivery = await result.json();
+      if (
+        (result.ok &&
+          delivery?.ok === true &&
+          typeof delivery.messageId === 'string' &&
+          delivery.messageId.length > 0) ||
+        (delivery?.delivered === true && delivery.code === 'sender_copy_unrecorded')
+      ) {
+        await kv.put(id + ':sent', '1', { expirationTtl: lifetime }).catch(() => undefined);
+        return sent();
+      }
+      // Only clear the attempt on an explicit refusal before delivery. A
+      // timeout after the recipient saved their copy must leave it usable.
+      if (result.status === 409 && delivery?.delivered !== true) {
+        const approval = delivery?.code === 'wire_absent' || delivery?.code === 'recipient_not_in_wire';
+        const renewal = delivery?.code === 'session_leaf_required' || delivery?.error === 'session_leaf_required';
+        if (approval || renewal) {
+          await Promise.all([kv.delete(key(token)), kv.delete(id)]);
+          return error(409, approval ? 'network_messaging_approval_required' : 'network_messaging_renewal_required');
+        }
+      }
+      return unconfirmed();
+    } catch {
+      return unconfirmed();
+    }
+  } catch {
+    return error(503);
+  }
+}
+
+export async function networkInvitation({ request, env }: Context, caller: InviteCaller, body: NetworkInvitationBody) {
   if (caller.clientId !== 'saltexchange' || request.headers.get('origin') !== origin) return error(403);
   const kv = env.AUTH_CODES;
+  if (body.network === 'message') return messageInvitation({ request, env }, caller, body);
   if (body.network === 'review') {
     const token = body.token;
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return error(400);
@@ -33,8 +159,12 @@ export async function networkInvitation(
       decipher.setAuthTag(bytes.subarray(12, 28));
       const invite = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
       if (!(invite.until > Date.now())) return error(410);
-      if (invite.person === caller.person || !(await agentsOfEmailHash(kv as never, invite.to)).includes(caller.person))
-        return error(403);
+      if (invite.person === caller.person) return error(403);
+      if (invite.channel === 'message') {
+        if (caller.person !== invite.recipient) return error(403);
+        return Response.json({ ok: true, name: invite.name, person: invite.person, channel: 'message' }, { headers });
+      }
+      if (!(await agentsOfEmailHash(kv as never, invite.to)).includes(caller.person)) return error(403);
       return Response.json({ ok: true, name: invite.name, person: invite.person }, { headers });
     } catch {
       return error(503);
@@ -45,23 +175,13 @@ export async function networkInvitation(
   if (
     body.network !== 'invite' ||
     body.returnUrl !== join ||
-    typeof name !== 'string' ||
-    !/^[a-z0-9][a-z0-9._-]{0,124}\.me$/i.test(name) ||
+    !handle(name) ||
     email.length > 254 ||
     !/^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/.test(email)
   )
     return error(400);
   if (!emailSendingEnabled(env)) return Response.json({ ok: true, delivery: 'logged' }, { headers });
-  const token = randomBytes(32).toString('hex');
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', Buffer.from(token, 'hex'), iv);
-  const payload = cipher.update(
-    JSON.stringify({ person: caller.person, name, to: hash(email), until: Date.now() + lifetime * 1000 })
-  );
-  const tail = cipher.final();
-  await kv.put(key(token), Buffer.concat([iv, cipher.getAuthTag(), payload, tail]).toString('base64url'), {
-    expirationTtl: lifetime,
-  });
+  const token = await saveInvitation(kv, caller.person, name, { to: hash(email) });
   // The sender's display name is only a hint until on-chain resolution
   // matches the authenticated sender. Never place unverified names in mail.
   const url = join + '#connect=' + token;

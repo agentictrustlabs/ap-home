@@ -231,6 +231,7 @@ export function DmSlideOver({
             return (
               <MessageBubble
                 key={i.messageId}
+                directMessage
                 mine={mine}
                 body={view?.bodies[i.messageId]}
                 time={new Date(i.lastEventAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}

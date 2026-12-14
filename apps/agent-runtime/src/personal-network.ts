@@ -1,7 +1,7 @@
 // Personal-agent boundary. Authenticated browser sessions are input only here.
 // Peers get signed envelopes, never a browser token, vault key or address book.
 import { hashTypedData, hexToBytes, type Address, type Hex } from 'viem';
-import { createAgent, NetworkError, type Vault } from 'ap-network';
+import { attempt, createAgent, NetworkError, type Vault } from 'ap-network';
 import { boundedExisting, existingFriendships, includesExisting, type ExistingPort } from './network-existing.js';
 import { type Signer, importPublicKey, keyResolver, validId, validInstant } from 'ap-network/proof';
 import { ethereumNetwork, type EthereumPorts } from 'ap-network/ethereum';
@@ -233,7 +233,7 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
     }
     return { issuer, keyId, publicKey: await publicKey(m.publicKey), validFrom: m.validFrom, retiredAt: m.expiresAt };
   });
-  async function agent(owner: string, targets?: ReadonlySet<string>): Promise<ReturnType<typeof createAgent>> {
+  async function agent(owner: string, targets?: ReadonlySet<string>) {
     const m = await entry(owner);
     check(m && m.endpoint === endpoint && (await member(owner, context)));
     let signer: Signer;
@@ -314,6 +314,42 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
     // Existing AP relationships never become links, routes or share authority.
     return {
       ...runtime,
+      // Read-only preflight. A public handle permits neither a network
+      // offer nor a message. The chosen action still needs its own authority.
+      async inviteTarget(name: unknown, expected: unknown) {
+        check(personal && !targets, 404);
+        check(typeof name === 'string', 404);
+        const person = await ethereum.lookup(name);
+        check(person && person !== owner, 404);
+        check(expected === undefined || expected === person, 409);
+        const senderName = await primaryName(owner);
+        check(senderName, 503);
+        const target = { owner, person, name, senderName };
+        // Check the exact pair privately, even if the link fell beyond the
+        // first page of the caller's view. No peer data leaves this agent.
+        async function available(id: string, keyId: string, peer: string) {
+          const state = await ports.vault(id, keyId).read().catch(storageError);
+          check(state.owner === id && (!state.context || state.context === context), 503);
+          for (const link of state.links) {
+            if (link.person !== peer) continue;
+            check(!link.blocked, 404);
+            check(link.closed.includes(attempt(link)), id === owner ? 409 : 404);
+          }
+        }
+        await available(owner, m.keyId, person);
+        const status = await personal.op(person, { kind: 'invite' });
+        if (status.mayInvite === true && status.enabled === false && !status.storageApproved)
+          return { ...target, mode: 'message' };
+        check(status.enabled, 404);
+        // Require the ordinary signed membership and name checks on a
+        // direct request. A refusal or outage never selects another channel.
+        const resolved = await runtime.execute({ action: 'resolve', name });
+        check(resolved.person === person && resolved.name === name, 404);
+        const peer = await entry(person);
+        check(peer, 404);
+        await available(person, peer.keyId, owner);
+        return { ...target, mode: 'connect' };
+      },
       async execute(input: unknown) {
         const view = await runtime.execute(input);
         if (
@@ -480,6 +516,7 @@ export async function handleNetwork(req: Request, env: NetworkEnv, ports: Networ
         if (!fresh.enabled || !fresh.active) throw new NetworkApprovalRequired(owner);
       }
       const agent = await host(env, ports, fresh)(owner, targets);
+      if (body.action === 'inviteTarget') return reply(await agent.inviteTarget(body.name, body.person));
       if (body.action === 'directory') {
         const terms = searchTerms(body.query);
         check(terms.length, 400);

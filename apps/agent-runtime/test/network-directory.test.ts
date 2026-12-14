@@ -265,6 +265,27 @@ describe('Salt Exchange access to public names', () => {
     expect(directory.names).not.toHaveBeenCalled();
   });
 
+  it('requires an affirmative invitation route and never switches to messages after a failed check', async () => {
+    const { run, ports, directory } = portal();
+    const target = { action: 'inviteTarget', name: 'mentor.me', person: other };
+    const prior = ports.personal!.op;
+    expect((await run(target)).status).toBe(404); // Disabled alone is insufficient.
+    ports.personal!.op = async (id, cmd) => {
+      if (id === owner) return prior(id, cmd);
+      throw Error('Enrollment storage unavailable');
+    };
+    expect((await run(target)).status).toBe(503);
+    ports.personal!.op = async (id, cmd) =>
+      id === owner ? prior(id, cmd) : { enabled: false, mayInvite: true };
+    expect((await run({ action: 'inviteTarget', name: 'teacher.me' })).status).toBe(404);
+    expect(await (await run(target)).json()).toEqual({
+      owner, person: other, name: 'mentor.me', mode: 'message', senderName: 'alice.me',
+    });
+    ports.naming.reverseResolve = async person => person === owner ? 'alice.me' : 'renamed.me';
+    expect((await run(target)).status).toBe(404);
+    expect(directory.names).not.toHaveBeenCalled();
+  });
+
   it('filters the owner and blocked targets and keeps public discovery separate from connect eligibility', async () => {
     const { run, directory } = portal();
     expect((await run({ action: 'directory', query: 'x' })).status).toBe(400);

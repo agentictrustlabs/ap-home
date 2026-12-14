@@ -1,7 +1,7 @@
 import { describe, vi, it, expect, afterEach } from 'vitest';
 import { networkInvitation } from './network-invite';
 import { onRequestPost } from './app-invite';
-import { origin } from '@ap-home/shared/network-mandate';
+import { networkHost, origin } from '@ap-home/shared/network-mandate';
 import { recordEmailFacet } from '../../src/lib/kv-indexer';
 
 const send = vi.hoisted(() => vi.fn(async (_env: unknown, _msg: { text: string }) => ({ ok: true })));
@@ -24,6 +24,11 @@ const kv = {
   put: async (k: string, v: string) => {
     db.set(k, v);
   },
+  incr: async (k: string) => {
+    const count = Number(db.get(k) ?? 0) + 1;
+    db.set(k, String(count));
+    return count;
+  },
   delete: async (k: string) => {
     db.delete(k);
   },
@@ -39,6 +44,7 @@ const setup = (from = origin) => ({
 afterEach(() => {
   db.clear();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -78,5 +84,155 @@ describe('community invitation', () => {
     expect([...db]).toEqual(before);
     vi.advanceTimersByTime(14 * 86400000);
     expect((await networkInvitation(setup(), recipient, review)).status).toBe(410);
+  });
+});
+
+describe('private invitation by named agent', () => {
+  const message = {
+    network: 'message',
+    name: 'sam.me',
+    owner: sender.person,
+    person: recipient.person,
+    returnUrl: mail.returnUrl,
+    operationId: crypto.randomUUID(),
+  };
+  const selected = {
+    owner: sender.person,
+    person: recipient.person,
+    name: message.name,
+    senderName: 'alex.me',
+    mode: 'message',
+  };
+  const attempt = (body = message) => {
+    const context = setup();
+    context.request.headers.set('authorization', 'Bearer app-session');
+    return networkInvitation(context, sender, body);
+  };
+  function agent() {
+    const sendMessage = vi.fn(async (_data: Record<string, string>) => Response.json({ ok: true, messageId: 'sent' }));
+    const check = vi.fn(async () => Response.json(selected));
+    const transport = vi.fn(async (url: string, options: RequestInit) => {
+      const data = JSON.parse(String(options.body));
+      if (url === networkHost + '/network') return check();
+      if (url === networkHost + '/interactions/' + sender.person + '/messaging.send') return sendMessage(data);
+      throw new Error('Unexpected route');
+    });
+    vi.stubGlobal('fetch', transport);
+    return { check, sendMessage, transport };
+  }
+  const review = (data: Record<string, string>) => ({ network: 'review', token: data.bodyText.split('#connect=')[1] });
+
+  it('checks both accounts, sends once through the owner and restricts review to the exact recipient', async () => {
+    vi.useFakeTimers();
+    const { transport, sendMessage } = agent();
+    const result = await attempt();
+    expect(await result.json()).toEqual({ ok: true, delivery: 'message' });
+    const check = transport.mock.calls[0]![1];
+    expect(check).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      headers: { authorization: 'Bearer app-session', origin },
+    });
+    expect(JSON.parse(String(check.body))).toEqual({
+      owner: sender.person,
+      action: 'inviteTarget',
+      name: message.name,
+      person: recipient.person,
+    });
+    expect(transport.mock.calls[1]![1]).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit' });
+    const data = sendMessage.mock.calls[0]![0];
+    expect(data).toMatchObject({
+      session: 'app-session',
+      recipient: recipient.person,
+      operationId: expect.any(String),
+    });
+    expect(data.bodyText).toContain(selected.senderName);
+    expect(data.bodyText).toMatch(/https:\/\/saltexchange\.faithnet\.town\/join\?community=1#connect=[a-f0-9]{64}$/);
+    expect(await (await attempt()).json()).toEqual({ ok: true, delivery: 'message' });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    const link = review(data);
+    for (const secret of [
+      sender.person,
+      recipient.person,
+      message.name,
+      selected.senderName,
+      link.token,
+      'app-session',
+      message.operationId,
+    ])
+      expect(JSON.stringify([...db])).not.toContain(secret);
+    expect((await networkInvitation(setup(), sender, link)).status).toBe(403);
+    expect((await networkInvitation(setup(), { ...sender, person: '0x' + '3'.repeat(40) }, link)).status).toBe(403);
+    expect(await (await networkInvitation(setup(), recipient, link)).json()).toEqual({
+      ok: true,
+      name: selected.senderName,
+      person: sender.person,
+      channel: 'message',
+    });
+    vi.advanceTimersByTime(14 * 86400000);
+    expect((await networkInvitation(setup(), recipient, link)).status).toBe(410);
+  });
+
+  it('refuses invalid inputs, changes in invite mode, changed names, and mismatched accounts before sending', async () => {
+    const { check, sendMessage } = agent();
+    expect((await networkInvitation(setup(), sender, message)).status).toBe(401);
+    expect((await attempt({ ...message, owner: recipient.person })).status).toBe(403);
+    expect((await attempt({ ...message, person: sender.person })).status).toBe(400);
+    expect((await attempt({ ...message, returnUrl: 'https://example.org' })).status).toBe(400);
+    expect((await attempt({ ...message, operationId: '' })).status).toBe(400);
+    expect(check).not.toHaveBeenCalled();
+    for (const change of [
+      { mode: 'connect' },
+      { name: 'eve.me' },
+      { owner: recipient.person },
+      { person: sender.person },
+      { senderName: 'bad' },
+    ]) {
+      check.mockResolvedValueOnce(Response.json({ ...selected, ...change }));
+      expect((await attempt()).status).toBe(409);
+    }
+    check.mockResolvedValueOnce(Response.json({ error: 'details' }, { status: 503 }));
+    expect((await attempt()).status).toBe(503);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(db.size).toBe(0);
+  });
+
+  it.each([
+    ['wire_absent', 'network_messaging_approval_required'],
+    ['recipient_not_in_wire', 'network_messaging_approval_required'],
+    ['session_leaf_required', 'network_messaging_renewal_required'],
+  ])('allows retry with the same operation after %s, without exposing details', async (reason, code) => {
+    const { sendMessage } = agent();
+    const refusal = reason === 'session_leaf_required' ? { error: reason } : { code: reason };
+    sendMessage.mockResolvedValueOnce(Response.json({ ...refusal, detail: 'private' }, { status: 409 }));
+    const first = await attempt();
+    expect(first.status).toBe(409);
+    expect(await first.json()).toEqual({ ok: false, code });
+    expect(db.size).toBe(0);
+    expect((await attempt()).ok).toBe(true);
+    expect(sendMessage.mock.calls[1]![0].operationId).toBe(sendMessage.mock.calls[0]![0].operationId);
+  });
+
+  it('keeps a potentially delivered link valid and prevents repeated delivery after a lost response', async () => {
+    const { sendMessage } = agent();
+    sendMessage.mockRejectedValueOnce(new Error('private'));
+    for (const result of await Promise.all([attempt(), attempt()])) {
+      expect(result.status).toBe(502);
+      expect(await result.json()).toEqual({ ok: false, code: 'network_messaging_unconfirmed' });
+    }
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const link = review(sendMessage.mock.calls[0]![0]);
+    expect((await networkInvitation(setup(), recipient, link)).ok).toBe(true);
+  });
+
+  it('recognizes delivery even if the sender’s own inbox could not save its copy', async () => {
+    const { sendMessage } = agent();
+    sendMessage.mockResolvedValueOnce(
+      Response.json({ code: 'sender_copy_unrecorded', delivered: true }, { status: 409 })
+    );
+    expect(await (await attempt()).json()).toEqual({ ok: true, delivery: 'message' });
+    expect((await networkInvitation(setup(), recipient, review(sendMessage.mock.calls[0]![0]))).ok).toBe(true);
   });
 });

@@ -232,6 +232,70 @@ describe('owner-approved personal agent on the named Faithnet host', () => {
     await expect(w.op(alice, { kind: 'sign', message: 'unknown domain' })).rejects.toThrow();
     await expect(w.op(alice, { kind: 'sign', message: 'ap-network/statement/v1\0{}' })).rejects.toThrow();
   });
+  it('routes exact named invitations using fresh evidence without creating a relationship', async () => {
+    const w = world();
+    const find = { action: 'inviteTarget', name: 'bob.me' };
+    expect((await w.raw(alice, find)).status).toBe(428);
+    await w.activate(alice);
+    const target = { owner: alice, senderName: 'alice.me', name: 'bob.me', person: bob };
+    w.members.delete(bob);
+    expect(await w.run(alice, find)).toEqual({ ...target, mode: 'message' });
+    expect(await w.run(alice, { ...find, person: bob })).toEqual({ ...target, mode: 'message' });
+    expect(w.stores.get(bob)?.size).toBe(0);
+    expect((await w.raw(alice, { action: 'resolve', name: 'bob.me' })).status).toBe(404);
+    expect((await w.raw(alice, { ...find, owner: bob })).status).toBe(403);
+    expect((await w.raw(alice, { ...find, person: cara })).status).toBe(409);
+    for (const name of ['alice.me', 'missing.me', 'bob', 12, null])
+      expect((await w.raw(alice, { ...find, name })).status).toBe(404);
+    w.named.delete(bob);
+    expect((await w.raw(alice, find)).status).toBe(404);
+    w.named.add(bob);
+    w.members.add(bob);
+    await w.activate(bob);
+    expect(await w.run(alice, find)).toEqual({ ...target, mode: 'connect' });
+    expect(w.documents.get(alice)?.links).toEqual([]);
+    expect(w.documents.get(bob)?.links).toEqual([]);
+    w.staleSessions.add(bob);
+    expect((await w.raw(alice, find)).status).toBe(404);
+    w.staleSessions.delete(bob);
+    w.members.delete(bob);
+    expect((await w.raw(alice, find)).status).toBe(404);
+    w.members.add(bob);
+    w.grants.delete(bob);
+    expect((await w.raw(alice, find)).status).toBe(404);
+    expect((await w.consent(bob, { action: 'remove', owner: bob })).status).toBe(200);
+    expect((await w.raw(alice, find)).status).toBe(404);
+  });
+
+  it('respects both endpoints’ changes, including existing requests, withdrawal and blocks', async () => {
+    const w = world();
+    for (const id of [alice, bob]) await w.activate(id);
+    const find = { action: 'inviteTarget', name: 'bob.me', person: bob };
+    await w.run(alice, { action: 'connect', person: bob });
+    expect((await w.raw(alice, find)).status).toBe(409);
+    expect((await w.raw(bob, { action: 'inviteTarget', name: 'alice.me' })).status).toBe(409);
+    const { attempt } = (await w.run(bob)).relationships![0]!;
+    await w.run(bob, { action: 'accept', person: alice, attempt });
+    expect((await w.raw(alice, find)).status).toBe(409);
+    await w.run(bob, { action: 'withdraw', person: alice, attempt });
+    expect(await w.run(alice, find)).toMatchObject({ mode: 'connect' });
+    await w.run(bob, { action: 'block', person: alice, attempt });
+    for (const [from, name] of [[alice, 'bob.me'], [bob, 'alice.me']] as const) {
+      const response = await w.raw(from, { action: 'inviteTarget', name });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Network unavailable' });
+    }
+  });
+
+  it('does not turn an expired enrollment into a message suggestion', async () => {
+    const w = world();
+    await w.activate(bob);
+    w.time(mandateLifetime + 1);
+    await w.activate(alice);
+    w.grants.delete(bob);
+    expect((await w.raw(alice, { action: 'inviteTarget', name: 'bob.me' })).status).toBe(404);
+  });
+
   it('checks peer membership, grants and removal for direct offers and signed forwarded queries', async () => {
     const w = world();
     for (const id of ids) await w.activate(id);
@@ -269,7 +333,7 @@ describe('owner-approved personal agent on the named Faithnet host', () => {
     expect((await w.run(alice)).relationships![0].status).toBe('unavailable');
     expect((await w.consent(bob, { action: 'remove', owner: bob })).status).toBe(200);
     w.members.add(bob);
-    expect(w.stores.get(bob)?.size).toBe(0);
+    expect([...w.stores.get(bob)!]).toEqual([['personal-network-invites-declined:saltexchange', true]]);
     expect((await w.raw(bob)).status).toBe(428);
     expect((await w.run(alice)).relationships![0].status).toBe('unavailable');
   });
