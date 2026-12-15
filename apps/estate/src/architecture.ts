@@ -2622,14 +2622,14 @@ export const POSTS: Post[] = [
 
 const ISSUER_ALT =
   'A sequence picture with six columns: an app (Salt Exchange, or the MyOrgWallet app), Home at faithnet.me, the Organization Agent that holds the badge, ' +
-  'the MyOrgWallet workspace agent at myorgwallet-a2a.faithnet.ai, the SOS MCP server at sos-mcp.faithnet.ai, and the public ' +
+  'the MyOrgWallet workspace agent at myorgwallet-a2a.faithnet.ai, the SOS Lookup MCP server at sos-lookup-mcp.faithnet.ai, and the public ' +
   'registries. The app sends the A2A messages myorgwallet.org.search and myorgwallet.org.registration-draft to the workspace, which ' +
   'calls the MCP tools organization.search and organization.resolve. The app opens Home, where the steward signs the approval. Home ' +
   'sends myorgwallet.credential.issue to the workspace, which resolves the record again, signs an SD-JWT credential and returns it. ' +
   "Home writes the credential to the organization's vault with content.put and returns a receipt to the app.";
 
 const WORKSPACE = 'The MyOrgWallet workspace agent: one Cloudflare Worker at <code>myorgwallet-a2a.faithnet.ai</code> that answers A2A <code>SendMessage</code> on <code>/a2a</code>.';
-const SOS = 'The SOS MCP: one Cloudflare Worker at <code>sos-mcp.faithnet.ai</code>, reached from the workspace through a service binding (<code>SOS</code>), with its copy of the registries in the D1 database <code>sos-mcp</code>.';
+const SOS = 'The SOS Lookup MCP: one Cloudflare Worker (<code>sos-lookup-mcp-faithnet</code>) at <code>sos-lookup-mcp.faithnet.ai</code>, reached from the workspace through a service binding (<code>SOS_LOOKUP</code>), with its copy of the registries in the D1 database <code>sos-mcp</code>.';
 const HOME = 'Home at <code>faithnet.me</code>: the person’s browser for the approval, and Home’s own server for the vault write.';
 
 const ISSUER_STEPS: Step[] = [
@@ -2639,14 +2639,14 @@ const ISSUER_STEPS: Step[] = [
     why: 'A badge is only worth what its source is worth. Starting from the public registry means the person never types a state ID, a status or an EIN: they choose their organization from records the state and the IRS keep.',
     what: [
       'The app sends the A2A message <code>myorgwallet.org.search</code> with a name, and the person’s Home id_token as its bearer.',
-      'The workspace calls the MCP tool <code>organization.search</code>. The SOS MCP answers from its daily copy of the Colorado business register. Until that copy is complete it also asks Colorado’s open data live.',
+      'The workspace calls the MCP tool <code>organization.search</code>. The SOS Lookup MCP answers from its daily copy of the Colorado business register. Until that copy is complete it also asks Colorado’s open data live.',
       'Each candidate comes back with its registrations, its identifiers (state ID, EIN from the IRS exempt-organization list, LEI from GLEIF) and the evidence for each: which source, when, and whether the link is <em>authoritative</em> (the registry states it) or <em>probable</em> (a name match).',
     ],
     where: [WORKSPACE, SOS],
     by: 'Code only. No model chooses the organization; the person does.',
     reads: ['The Colorado Secretary of State business entities (<code>data.colorado.gov</code>), copied once a day, or read live.', 'The IRS exempt-organization list for Colorado.', 'GLEIF’s LEI records and registration authorities.'],
     leaves: ['Nothing. A search signs nothing and saves nothing.'],
-    stops: ['<code>503</code> when the SOS MCP cannot be reached.', 'An empty list when nothing matches: the person can search by another name or by the website.'],
+    stops: ['<code>503</code> when the SOS Lookup MCP cannot be reached.', 'An empty list when nothing matches: the person can search by another name or by the website.'],
   },
   {
     id: 'draft', name: 'Draft', color: '#60a5fa', at: [140, 494],
@@ -2761,7 +2761,7 @@ const ISSUER_BODY = `<h2>What a badge is</h2>
 <li><b>An app</b> asks. MyOrgWallet’s own app at <code>myorgwallet.faithnet.ai</code> does, for every kind of badge. Salt Exchange does too, from inside its own pages, for the state registration badge: the same A2A messages, the same approval at Home.</li>
 <li><b>Home</b> at <code>faithnet.me</code> is where the person signs in, where they approve, and the only party that writes to their vaults.</li>
 <li><b>The MyOrgWallet workspace</b> drafts and issues. Each kind of badge has a check it runs before signing: the registry for a state registration, DNS for a domain, Home’s own proof for an email.</li>
-<li><b>The SOS MCP</b> at <code>sos-mcp.faithnet.ai</code> is an MCP server of read-only <code>organization.*</code> tools: search, resolve, registrations, identifiers, legal status, filing history, officers, evidence. It keeps a daily copy of the Colorado register and the IRS exempt-organization list, imports GLEIF’s registration authorities weekly, and asks GLEIF live for LEIs.</li>
+<li><b>The SOS Lookup MCP</b> at <code>sos-lookup-mcp.faithnet.ai</code> is an MCP server of read-only <code>organization.*</code> tools: search, resolve, registrations, identifiers, legal status, filing history, officers, evidence. It keeps a daily copy of the Colorado register and the IRS exempt-organization list, imports GLEIF’s registration authorities weekly, and asks GLEIF live for LEIs.</li>
 <li><b>The Organization Agent</b> is the badge’s holder: the organization’s own agent, whose vault keeps its badges. A personal badge goes to the person’s agent the same way.</li>
 </ul>
 
@@ -2792,7 +2792,7 @@ const ISSUER_BODY = `<h2>What a badge is</h2>
 <p>The draft is built from the registry, then travels through the app and the browser to Home and back. Nothing on that path is trusted. So when the approval arrives, the workspace resolves the record again and compares. If the state has changed the status in the meantime, or anything in the draft was altered, the answer is <code>409</code> and nothing is signed. The same rule holds for the other organization badges: the domain badge reads the DNS TXT record again, and the email badge checks Home’s signed proof.</p>
 
 <h2>What each identifier is worth</h2>
-<p>Every link the SOS MCP makes carries its evidence. A state ID read from the Colorado register is <em>authoritative</em>. An EIN is authoritative only when a source states it for that same record, as Colorado’s charity register does. An EIN found by matching names against the IRS list is <em>probable</em>: the MCP shows it, but the badge leaves it out.</p>
+<p>Every link the SOS Lookup MCP makes carries its evidence. A state ID read from the Colorado register is <em>authoritative</em>. An EIN is authoritative only when a source states it for that same record, as Colorado’s charity register does. An EIN found by matching names against the IRS list is <em>probable</em>: the MCP shows it, but the badge leaves it out.</p>
 
 <h2>The guide</h2>
 <p>The badges build on one another. A person who signed in with a work email gives away their organization’s domain. The domain’s website names the organization. The name finds the state record. The state registration badge comes first, then the domain and website badge (a DNS TXT record, and the site loading over HTTPS), then the organization’s email. MyOrgWallet’s chat walks a person through them in that order, with the next badge always one button away.</p>
@@ -3024,7 +3024,7 @@ const VT_ENDPOINT = 'The workspace endpoint: one Cloudflare Worker (<code>saltex
 const VT_MCP = 'The pilot MCP: one Cloudflare Worker (<code>saltexchange-vault-faithnet</code>) over a D1 database, reached only from the endpoint through a service binding.';
 const VT_GOV = 'The Salt Exchange organization agent, <code>saltexchange-pilot.org</code>, in the estate’s agent runtime (<code>a2a.faithnet.io</code>). The work is a record in its own vault.';
 const VT_PERSON = 'Each person’s own agent in the estate’s agent runtime. Their inbox and message bodies are in their own vault.';
-const VT_ISSUER = 'The MyOrgWallet workspace at <code>myorgwallet-a2a.faithnet.ai</code>, with the SOS MCP behind it.';
+const VT_ISSUER = 'The MyOrgWallet workspace at <code>myorgwallet-a2a.faithnet.ai</code>, with the SOS Lookup MCP behind it.';
 
 const VETTING_STEPS: Step[] = [
   {
@@ -3038,7 +3038,7 @@ const VETTING_STEPS: Step[] = [
     ],
     where: [VT_APP, VT_ISSUER, HOME],
     by: 'The representative, who is the organization’s steward at Home.',
-    reads: ['The Colorado Secretary of State register, through the SOS MCP.'],
+    reads: ['The Colorado Secretary of State register, through the SOS Lookup MCP.'],
     leaves: ['A <code>StateRegistrationCredential</code> in the organization’s vault at Home.', 'Its hash, in this browser’s list of receipts.'],
     stops: ['A person who does not steward the organization cannot approve the badge.', 'A badge claimed in the MyOrgWallet app is accepted too: the registration can be submitted without adding it again.'],
   },
@@ -3288,7 +3288,7 @@ export const PAPERS: Post[] = [
     title: 'MyOrgWallet: the badge issuer for people and organizations',
     date: '2026-12-10',
     description:
-      'How an app gets a signed badge for a person or an organization: the A2A messages between the app, Home, the MyOrgWallet workspace and the SOS MCP, why the issuer reads the registry twice, and where the badge is kept. Traced for a Secretary of State badge, from the MyOrgWallet app and from inside Salt Exchange.',
+      'How an app gets a signed badge for a person or an organization: the A2A messages between the app, Home, the MyOrgWallet workspace and the SOS Lookup MCP, why the issuer reads the registry twice, and where the badge is kept. Traced for a Secretary of State badge, from the MyOrgWallet app and from inside Salt Exchange.',
     picture: {
       svg: '/architecture/badge-issuer-flow.svg', png: '/architecture/badge-issuer-flow.png', alt: ISSUER_ALT, width: 1460, height: 1340,
       caption: 'Blue arrows are A2A messages. Amber are MCP tool calls. Green is the browser. Purple is a write to a vault. Dashed arrows are replies.',
