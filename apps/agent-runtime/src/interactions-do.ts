@@ -90,7 +90,7 @@ import { generateMessageId, messageBodyResource, type MessageEnvelopeV2 } from '
 import { mentionsIn, resolveMentions, topicThreadId, topicContextRef } from './mentions.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchDocV1, type SearchIndexV1 } from './work-search.js';
 // spec 341 §5.1b — outbound delivery, performed here because this is where the signing key is.
-import { deliverOutbound, OutboundDeliveryFailed, wireTargets } from './outbound-delivery.js';
+import { deliverOutbound, OutboundDeliveryFailed, DeliveryUnconfirmed, wireTargets } from './outbound-delivery.js';
 import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-scope.js';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
@@ -2799,13 +2799,16 @@ export class InteractionsDO {
    * its own Cloudflare account (CF-1042) — the loopback is the deployment's constraint, not a
    * weakening of the check. Nothing here carries a shared secret; the wire is the authority.
    */
-  private a2aTransport(): A2aTransport {
+  private a2aTransport(sender?: string): A2aTransport {
     return {
       rpc: async (target, req) => {
         const t = String(target).toLowerCase();
         const stub = this.env.A2A_TASKS.get(this.env.A2A_TASKS.idFromName(t));
+        // GetTask requires the authenticated sender as a party. Only this worker supplies
+        // the verified principal, using the same in-worker envelope as consult-rail.rpcAs.
+        const payload = sender && req.method === 'GetTask' ? { rpc: req, principal: { agent: sender } } : req;
         const resp = await stub.fetch(new Request(`https://a2a-task-do/rpc?agent=${t}`, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req),
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
         }));
         return (await resp.json()) as never;
       },
@@ -6839,10 +6842,13 @@ export class InteractionsDO {
             },
             payload: { envelope: envelope as never, bodyText: new TextDecoder().decode(bodyBytes), conversation: descriptor },
             skill: MESSAGING_DELIVER_SKILL,
-            transport: this.a2aTransport(),
+            transport: this.a2aTransport(principal),
           });
           taskId = out.taskId;
         } catch (e) {
+          if (e instanceof DeliveryUnconfirmed) {
+            return json({ error: e.message, code: 'delivery_unconfirmed' }, 409);
+          }
           const reason = e instanceof Error ? e.message : String(e);
           await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.messaging.send', outcome: 'denied', actor: { type: 'user', id: sessionSa }, subject: { type: 'message', id: envelope.id }, reason }).catch(() => undefined);
           // NOT caught into a weaker path. The in-Worker `internal.deliver` marker would land this
