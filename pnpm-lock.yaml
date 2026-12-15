@@ -249,8 +249,8 @@ importers:
         specifier: 0.3.7
         version: 0.3.7
       ap-network:
-        specifier: github:agentictrustlabs/ap-network#0a95d6130a57a453d5e270dbd4a09e4790203674
-        version: git+https://git@github.com:agentictrustlabs/ap-network.git#0a95d6130a57a453d5e270dbd4a09e4790203674
+        specifier: github:agentictrustlabs/ap-network#c3976115cf7f8bf34d379215fc6daddb77730a4d
+        version: git+https://git@github.com:agentictrustlabs/ap-network.git#c3976115cf7f8bf34d379215fc6daddb77730a4d
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -2954,9 +2954,9 @@ packages:
     resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
     engines: {node: '>=8'}
 
-  ap-network@git+https://git@github.com:agentictrustlabs/ap-network.git#0a95d6130a57a453d5e270dbd4a09e4790203674:
-    resolution: {commit: 0a95d6130a57a453d5e270dbd4a09e4790203674, repo: git@github.com:agentictrustlabs/ap-network.git, type: git}
-    version: 0.1.2
+  ap-network@git+https://git@github.com:agentictrustlabs/ap-network.git#c3976115cf7f8bf34d379215fc6daddb77730a4d:
+    resolution: {commit: c3976115cf7f8bf34d379215fc6daddb77730a4d, repo: git@github.com:agentictrustlabs/ap-network.git, type: git}
+    version: 0.1.5
     engines: {node: '>=22.18'}
 
   assertion-error@2.0.1:
@@ -8571,7 +8571,7 @@ snapshots:
     dependencies:
       color-convert: 2.0.1
 
-  ap-network@git+https://git@github.com:agentictrustlabs/ap-network.git#0a95d6130a57a453d5e270dbd4a09e4790203674: {}
+  ap-network@git+https://git@github.com:agentictrustlabs/ap-network.git#c3976115cf7f8bf34d379215fc6daddb77730a4d: {}
 
   assertion-error@2.0.1: {}
 
