@@ -7,7 +7,7 @@
 //     the VICTIM's vault with the runtime's grant.
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { decodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
-import { relationshipCredentialDigest, relationshipCredentialRecordType, type RelationshipCredentialV1 } from '@agenticprimitives/agent-relationships';
+import { relationshipCredentialDigest, relationshipCredentialRecordType, relationshipRevocationRecordType, type RelationshipCredentialV1 } from '@agenticprimitives/agent-relationships';
 import app from '../src/index.js';
 
 const ORIGIN = 'https://app.example.test';
@@ -19,6 +19,8 @@ const CHAIN = 84532; const RPC = 'https://rpc.example.test'; const KID = 'k1'; c
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 /** A signature the validator accepts for `signer` (over any digest — what is under test is WHO, not the hash). */
 const sigOf = (signer: string) => (`0x${signer.slice(2).toLowerCase()}${'11'.repeat(45)}`) as Hex;
+// These signatures are valid only for the exact digest passed to the test account.
+const sigOn = (signer: string, digest: string) => (`0x${signer.slice(2).toLowerCase()}${digest.slice(2)}${'22'.repeat(13)}`) as Hex;
 const ISVALID = parseAbi(['function isValidSig(address signer, bytes32 hash, bytes signature) returns (bool)']);
 const IS1271 = parseAbi(['function isValidSignature(bytes32 hash, bytes signature) returns (bytes4)']);
 
@@ -42,9 +44,9 @@ beforeEach(() => {
         // aims-w2 H4: every signer here is a contract account — the read asks its code first, then the ACCOUNT's own ERC-1271.
         if (x.method === 'eth_getCode') return { jsonrpc: '2.0', id: x.id, result: '0x6001' };
         if (x.method === 'eth_call' && String(x.params[0]?.to).toLowerCase() === VALIDATOR) {
-          try { const d = decodeFunctionData({ abi: ISVALID, data: x.params[0]!.data as Hex }); ok = String(d.args[2]).toLowerCase() === sigOf(String(d.args[0])); } catch { ok = false; }
+          try { const d = decodeFunctionData({ abi: ISVALID, data: x.params[0]!.data as Hex }); ok = [sigOf(d.args[0]), sigOn(d.args[0],d.args[1])].includes(d.args[2]); } catch { ok = false; }
         } else if (x.method === 'eth_call') {
-          try { const d = decodeFunctionData({ abi: IS1271, data: x.params[0]!.data as Hex }); ok = String(d.args[1]).toLowerCase() === sigOf(String(x.params[0]!.to)); } catch { ok = false; }
+          try { const d = decodeFunctionData({ abi: IS1271, data: x.params[0]!.data as Hex }); ok = [sigOf(String(x.params[0]!.to)),sigOn(String(x.params[0]!.to),d.args[0])].includes(d.args[1]); } catch { ok = false; }
           if (ok) return { jsonrpc: '2.0', id: x.id, result: '0x1626ba7e' + '00'.repeat(28) };
         }
         return { jsonrpc: '2.0', id: x.id, result: '0x' + (ok ? '1' : '0').padStart(64, '0') };
@@ -126,5 +128,64 @@ describe('/relationships/credential/revoke revokes only a verified credential, f
     expect(r.status).toBe(200);
     expect(vaults.get(Q)!.size).toBe(2);
     expect(vaults.get(O)!.size).toBe(1);
+  });
+});
+
+
+describe('relationship revocation binds the signed preview to a single generation', () => {
+  const member = () => credential(Q, O, { subject: sigOf(Q), object: sigOf(O) });
+  const preview = '/relationships/credential/revoke/preview';
+  const submit = '/relationships/credential/revoke';
+  const request = async () => ({ session: await session(Q), holder: Q, subject: Q, object: O, unilateral: 'subject' });
+
+  it('requires selection when multiple kinds or generations share a pair', async () => {
+    const input = await request();
+    const stewardship = put(Q, { ...member(), kind: 'steward-of' });
+    // The membership departure UI cannot revoke the only unrelated credential it finds.
+    expect((await post(preview, input)).status).toBe(409);
+    const membership = put(Q, member());
+    expect((await post(preview, input)).status).toBe(409);
+    const byKind = await post(preview, { ...input, kind: 'has-member' });
+    expect(await byKind.json()).toMatchObject({ credential: membership, kind: 'has-member' });
+    put(Q, { ...member(), issuedAt: '2026-12-02T00:00:00.000Z' });
+    expect((await post(preview, { ...input, kind: 'has-member' })).status).toBe(409);
+    expect((await post(preview, { ...input, kind: 'has-member', credential: stewardship })).status).toBe(404);
+    expect((await post(preview, { ...input, credential: '0x00' })).status).toBe(400);
+  });
+
+  it('cannot redirect a signature to a later credential or change the signed time, even between preview and submit', async () => {
+    const input = await request();
+    const id = put(Q, member());
+    const response = await post(preview, { ...input, credential: id });
+    const pv = await response.json() as { credential: Hex; digest: Hex; revokedAt: string };
+    expect(pv.credential).toBe(id);
+    const newer = put(Q, { ...member(), issuedAt: '2026-12-02T00:00:00.000Z' });
+    const signatures = { subject: sigOn(Q, pv.digest) };
+    const command = { ...input, signatures, revokedAt: pv.revokedAt };
+    expect((await post(submit, command)).status).toBe(400);
+    expect((await post(submit, { ...command, credential: 'x' })).status).toBe(400);
+    expect((await post(submit, { ...command, credential: newer })).status).toBe(403);
+    expect((await post(submit, { ...command, credential: id, revokedAt:'2000-01-01T00:00:00.000Z' })).status).toBe(403);
+    expect(vaults.get(O)!.size).toBe(0);
+    expect((await post(submit, { ...command, credential: id })).status).toBe(200);
+    for (const party of [Q,O]) {
+      expect(vaults.get(party)!.get(relationshipRevocationRecordType(id))).toMatchObject({ credential: id });
+      expect(vaults.get(party)!.has(relationshipRevocationRecordType(newer))).toBe(false);
+    }
+    expect(surveyed).toEqual([]);
+  });
+
+  it('refuses a substituted vault record, a voided copy, or an unverifiable signature at preview', async () => {
+    const id = put(Q, member());
+    const input = { ...await request(), credential: id };
+    const key = relationshipCredentialRecordType(id);
+    vaults.get(Q)!.set(key, { ...member(), kind:'chartered-under' });
+    expect((await post(preview,input)).status).toBe(409);
+    expect((await post(submit,{...input, signatures:{subject:sigOf(Q)}})).status).toBe(409);
+    vaults.get(Q)!.set(key, { ...member(), voided:'failed shared write' });
+    expect((await post(preview,input)).status).toBe(404);
+    vaults.get(Q)!.set(key, { ...member(), signatures:{subject:sigOf(P),object:sigOf(O)} });
+    expect((await post(preview,input)).status).toBe(403);
+    expect(vaults.get(O)!.size).toBe(0);
   });
 });

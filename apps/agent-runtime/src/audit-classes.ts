@@ -26,6 +26,7 @@ const r = (why: string) => why;
 /** Interactions ops that are AUTHORITY acts — required, recorded before they run. */
 export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Object.freeze({
   'grant': r('stores the principal\'s interactions grant (a delegation)'),
+  'internal.network.authorization': r('activates or removes a scoped personal network signing mandate'),
   'grant.delivery.put': r('stores the delivery grant (a delegation)'),
   'invite.token': r('mints an invitation token — a credential for the invitee'),
   'invite.put': r('a steward writes an invitation — issues a credential'),
@@ -101,6 +102,7 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
   'internal.profile.merge': r('profile merge — vault-recorded'),
   'internal.household.record': r('household record — vault-recorded'),
   'internal.email.admit': r('an inbound email admitted to the inbox'),
+  'internal.network.state': r('private owner record under an existing network mandate — vault-recorded'),
   'internal.friend.request': r('a friend request note beside its signed grant (the grant is minted under a mandate)'),
   'channels.assistantSkill.put': r('a topic playbook — a playbook is never authority (spec 354)'),
   'channels.archetypeAssignment.put': r('an archetype assignment — a playbook is never authority (spec 354)'),
@@ -137,7 +139,7 @@ export const READ_INTERACTIONS_OPS: ReadonlySet<string> = new Set([
   'internal.consult.eligible', 'internal.consult.grant', 'internal.consult.orgWire', 'internal.coordination.vaultQuery',
   'internal.coordination.vaultRead', 'internal.coordination.vaultSurvey', 'internal.endeavor.state', 'internal.grant.byDigest',
   'internal.grants.audit', 'internal.inbox.read', 'internal.library.packages', 'internal.library.paged', 'internal.library.skillMd',
-  'internal.member.current', 'internal.member.recorded', 'internal.member.role', 'internal.op.lookup', 'internal.readgrant.list',
+  'internal.member.current', 'internal.member.networkWitness', 'internal.member.recorded', 'internal.member.role', 'internal.op.lookup', 'internal.readgrant.list',
   'internal.readgrant.wire', 'internal.resolution.status', 'internal.search.query', 'internal.session.leaf', 'internal.signing.wire',
   'internal.studygrant.wire', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
   'org.membership.mine', 'org.membership.role', 'readgrant.list', 'record.get', 'record.list', 'relationships.get', 'runtime.host.get', 'runtime.pairing.list',

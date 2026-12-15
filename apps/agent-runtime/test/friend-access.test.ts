@@ -52,11 +52,18 @@ function setup() {
     nameOf: async a => a === bob ? 'bob.me' : 'cara.me',
     writeSubjectRecord: vi.fn(() => {throw Error('No writes');}),
   };
-  return {env,deps,stores,setReply:(v:unknown) => {reply=v;}};
+  return {env,deps,stores,records,setReply:(v:unknown) => {reply=v;}};
 }
 afterEach(()=>vi.useRealTimers());
 
 describe('app relationship projections', () => {
+  it('prevents a relying token from retrieving private network approval status',async()=>{
+    const {env} = setup();
+    const result=await app.fetch(new Request('https://a2a.test/presence/network-consent?app=saltexchange',
+      {headers:{authorization:'Bearer app-token'}}),env as never);
+    expect(result.status).toBe(401);
+    expect(result.headers.get('cache-control')).toContain('no-store');
+  });
   it('requires a Home session and explicit choice even for the allowed app',async()=>{
     const {env} = setup();
     const call = async(token:string, body?:unknown, target=client) => app.fetch(new Request(
@@ -77,7 +84,7 @@ describe('app relationship projections', () => {
     const {env,deps,stores} = setup();
     const read = () => relationshipView(env,deps,who,'relationships');
     const before = await read();
-    expect(before).toMatchObject({requestsAtHome:true, friends:[{agent:bob}]});
+    expect(before).toMatchObject({requestsAtHome:true,coverage:'partial',friends:[{agent:bob,checked:true}]});
     expect(before).not.toHaveProperty('requested');
     expect(await friendAccess({...env,ESTATE_ID:'other'},me,client,true)).toBeNull();
     expect(await relationshipView(env,deps,{...who,app:'other'},'relationships')).toBeNull();
@@ -93,6 +100,13 @@ describe('app relationship projections', () => {
     expect(stores.get(me)!.size).toBe(0);
     expect(deps.writeSubjectRecord).not.toHaveBeenCalled();
   });
+  it('does not use a mismatched offer key or a legacy payload as fresh evidence',async()=>{
+    const {env,deps,records}=setup();
+    for(const unsafe of [offer(cara),{...offer(bob),type:'ap.contact.v1',contact:bob,role:'friend',status:'contact'}]) {
+      records.set(friendOfferRecordType(bob),unsafe);
+      expect(await relationshipView(env,deps,who,'mutual')).toMatchObject({friends:[]});
+    }
+  });
   it('requires both current offers for sharing and omits requests, display evidence, photos and private grants',async()=>{
     const {env,deps,setReply} = setup();
     const read = () => relationshipView(env,deps,who,'mutual');
@@ -101,6 +115,6 @@ describe('app relationship projections', () => {
       setReply(reply);
       expect(await read()).toMatchObject({friends:[]});
     }
-    expect(await relationshipView(env,deps,who,'relationships')).toMatchObject({friends:[{agent:bob}]});
+    expect(await relationshipView(env,deps,who,'relationships')).toMatchObject({friends:[{agent:bob,checked:false}]});
   });
 });

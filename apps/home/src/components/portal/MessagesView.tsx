@@ -447,19 +447,20 @@ export function MessagesView({ targetAgent }: { targetAgent?: Address }) {
   const selfAvatar = useAvatar(selfAvatarKey);
 
   const sendReply = async (body: string) => {
-    if (!replyTo || !body.trim()) return;
-    await send({ recipient: replyTo, bodyText: body }, `reply:${activeKey}`);
+    if (!replyTo || !body.trim()) return false;
+    return send({ recipient: replyTo, bodyText: body }, `reply:${activeKey}`);
   };
 
   // Always by ADDRESS — the SA is the identity (ADR-0010); a nameless org member has nothing else.
   const sendNew = async (body: string) => {
-    if (!toRecipient || !body.trim()) return;
+    if (!toRecipient || !body.trim()) return false;
     const ok = await send({ recipient: toRecipient.address as Address, bodyText: body }, 'compose');
     if (ok) {
       setComposeBody('');
       await refresh();
       openDm(directMessageKey([toRecipient.address]));
     }
+    return ok;
   };
 
   const approveWithMandate = useCallback(
@@ -715,7 +716,6 @@ export function MessagesView({ targetAgent }: { targetAgent?: Address }) {
                 onSend={sendNew}
                 busy={busy === 'compose'}
                 disabled={!toRecipient}
-                rows={3}
                 placeholder={toRecipient ? `Message ${recipientTitle}…` : 'Choose a recipient first'}
               />
             </>
@@ -769,6 +769,7 @@ export function MessagesView({ targetAgent }: { targetAgent?: Address }) {
                         </div>
                       )}
                       <MessageBubble
+                        directMessage
                         mine={mine}
                         body={view?.bodies[i.messageId]}
                         time={new Date(i.lastEventAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -785,7 +786,7 @@ export function MessagesView({ targetAgent }: { targetAgent?: Address }) {
               </div>
 
               {replyTo ? (
-                <MessageComposer value={draft} onChange={setDraft} onSend={sendReply} busy={busy === `reply:${activeKey}`} rows={3} placeholder={`Message ${titleFor(activeDm)}…`} />
+                <MessageComposer value={draft} onChange={setDraft} onSend={sendReply} busy={busy === `reply:${activeKey}`} placeholder={`Message ${titleFor(activeDm)}…`} />
               ) : (
                 <div style={{ padding: '0.75rem 1rem', fontSize: '0.75rem', opacity: 0.6, borderTop: '1px solid var(--color-border)' }}>
                   {activeCase ? 'Respond with the request actions above.' : 'Replies are two-party — this thread has several participants.'}

@@ -6,17 +6,22 @@ import { whitelabel } from '../whitelabel/config';
 export interface AppRequest {
   /** A friend act, a profile change the app proposed (`/profile-update?p=…&from=<app>`), or the inviter's half of an
    *  email invitation the app just sent (`/friend-invitation?t=…&from=<app>`). */
-  act: 'add' | 'remove' | 'profile' | 'invitation' | 'membership' | 'household' | 'steward' | 'wallet-record';
+  act: 'add' | 'remove' | 'profile' | 'invitation' | 'membership' | 'household' | 'steward' | 'wallet-record' | 'networking';
   /** How the app named the friend, when it did. */
   name: string | null;
   from: string;
 }
 
 const RETURN_KEY = 'ap-app-request-return';
+const NETWORK_APPROVAL_PATH = '/approve-networking?app=saltexchange';
+const networkEnabled = whitelabel.relyingApps.some((a) => a.client_id === 'saltexchange');
 /** The registered apps that may ask at /wallet-record (their `walletRecordConfig`). */
 const walletRequesters = whitelabel.relyingApps.filter((a) => a.walletRecordConfig).map((a) => a.client_id);
 
 export function appRequestOf(loc: Pick<Location, 'pathname' | 'search'> = window.location): AppRequest | null {
+  if (networkEnabled && loc.pathname === '/approve-networking' && loc.search === '?app=saltexchange') {
+    return { act: 'networking', name: null, from: 'saltexchange' };
+  }
   const q = new URLSearchParams(loc.search);
   const from = q.get('from');
   if (loc.pathname === '/wallet-record' && from && (from === 'myorgwallet' || walletRequesters.includes(from))) return { act: 'wallet-record', name: null, from };
@@ -43,6 +48,7 @@ export function takeAppRequestReturn(): string | null {
   try {
     const to = sessionStorage.getItem(RETURN_KEY);
     sessionStorage.removeItem(RETURN_KEY);
+    if (networkEnabled && to === NETWORK_APPROVAL_PATH) return to;
     return to && (to.startsWith('/wallet-record?') || to.startsWith('/friends?') || to.startsWith('/contacts?') || to.startsWith('/profile-update?') || to.startsWith('/friend-invitation?') || to.startsWith('/organization-invitation?') || to.startsWith('/household-setup?') || to.startsWith('/household-steward-invitation?')) ? to : null;
   } catch {
     return null;

@@ -15,7 +15,7 @@ import { initRemoteSigner } from '../../lib/remote-signer';
 import { whitelabel } from '../../whitelabel/config';
 import { knownRelyingClient } from '../../lib/relying-clients';
 import { hasSessionHandoff, useSession } from '../../context/session';
-import { appRequestOf, rememberAppRequest } from '../../lib/app-request';
+import { appRequestOf } from '../../lib/app-request';
 import { EmailAuthCard } from '../portal/EmailAuthCard';
 import { PhoneAuthCard } from '../portal/PhoneAuthCard';
 import { readSsoCookie } from '../../lib/sso-cookie';
@@ -611,7 +611,6 @@ function NameStart({ onStart, enrollApi, reason }: { onStart: (name: string, exi
       : undefined;
     // Heading to Google — warn a popup opener (COOP severs it) so it waits for the relay, not close.
     enrollApi?.postToOpener({ type: 'AC_PROGRESS', msg: 'Continuing with Google…', idp: true });
-    rememberAppRequest();
     continueWithGoogle(label ? toAgentName(label) : undefined, stash);
   };
   const onYouVersion = () => {
@@ -751,7 +750,6 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
     // Tell a popup opener we're leaving for Google BEFORE we navigate (COOP will sever the opener):
     // it must stop trusting `popup.closed` and wait for the relay channel instead. No-op otherwise.
     enrollApi?.postToOpener({ type: 'AC_PROGRESS', msg: 'Continuing with Google…', idp: true });
-    rememberAppRequest();
     continueWithGoogle(undefined, stash);
   };
   const onYouVersion = () => {
@@ -871,7 +869,9 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
       <h1 className="onboarding-h1">{appRequest ? 'Confirm it’s you' : reviewName ? `Review ${reviewName}` : hintedEmail ? 'Confirm your email' : enroll && appName ? `Continue to ${appName}` : whitelabel.copy.arrivalTitle}</h1>
       <p className="onboarding-sub">
         {appRequest
-          ? appRequest.act === 'wallet-record'
+          ? appRequest.act === 'networking'
+            ? 'Sign in with the same account you use for Salt Exchange to review Networking access. You choose whether to approve.'
+            : appRequest.act === 'wallet-record'
             ? `Sign in to review the request from ${whitelabel.relyingApps.find((a) => a.client_id === appRequest.from)?.name ?? 'MyOrgWallet'}.`
             : appRequest.act === 'membership'
             ? 'Sign in to review the membership invitation. No access changes until you approve.'

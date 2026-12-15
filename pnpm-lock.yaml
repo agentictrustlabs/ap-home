@@ -248,6 +248,9 @@ importers:
       '@cloudflare/containers':
         specifier: 0.3.7
         version: 0.3.7
+      ap-network:
+        specifier: 0.1.5
+        version: 0.1.5
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -2950,6 +2953,10 @@ packages:
   ansi-styles@4.3.0:
     resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
     engines: {node: '>=8'}
+
+  ap-network@0.1.5:
+    resolution: {integrity: sha512-X6Y7pUJHX62kA0H88UhtgLEQAHaHBcONHjK6FTYVl7+euWKK56wC6XUIK1H2KTJW1L6p712TrH58J+aujfYGdg==}
+    engines: {node: '>=22.18'}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -8562,6 +8569,8 @@ snapshots:
   ansi-styles@4.3.0:
     dependencies:
       color-convert: 2.0.1
+
+  ap-network@0.1.5: {}
 
   assertion-error@2.0.1: {}
 

@@ -25,16 +25,15 @@ import { isInvitationToken, redeemInvitation, revocableGrantOf, type RedeemResul
 import { verifyAllowingSettle } from './chain-settle.js';
 import { redeemOnce } from './redemption-reconcile.js';
 
-export const FRIEND_ADD_CAPABILITY = 'person.friend.add' as const;
-export const FRIEND_REMOVE_CAPABILITY = 'person.friend.remove' as const;
-
-/** What a friend is to you (aporg:FriendType). Declarative; none authorizes anything; every one two-way. */
-export const FRIEND_TYPES = ['friend', 'family', 'coach', 'other'] as const;
-export type FriendType = typeof FRIEND_TYPES[number];
-
-/** What the offer's grant lets the friend read: the offerer's private profile (`vault:impact-profile` is served to a
- *  friend under this resource). The VALUE is signed into every friendship grant ever issued, so it never changes. */
-export const FRIEND_GRANT_SCOPE = 'vault:profile.contact';
+// Shared signed vocabulary. Neutral network connections never grant access to profile.contact.
+import {
+  FRIEND_ADD_CAPABILITY, FRIEND_REMOVE_CAPABILITY, FRIEND_GRANT_SCOPE, FRIEND_TYPES, type FriendType,
+  FRIEND_OFFER_PREFIX, LEGACY_OFFER_PREFIX, friendOfferRecordType, legacyOfferRecordType,
+} from 'ap-network/friends';
+export {
+  FRIEND_ADD_CAPABILITY, FRIEND_REMOVE_CAPABILITY, FRIEND_GRANT_SCOPE, FRIEND_TYPES, type FriendType,
+  FRIEND_OFFER_PREFIX, LEGACY_OFFER_PREFIX, friendOfferRecordType, legacyOfferRecordType,
+};
 
 export const FRIEND_ADD_TOOL: ToolSpec = {
   id: FRIEND_ADD_CAPABILITY,
@@ -97,12 +96,6 @@ export interface FriendOfferRecordV1 {
   mutual?: true;
 }
 
-export const FRIEND_OFFER_PREFIX = 'friend:';
-export const friendOfferRecordType = (them: string): string => `${FRIEND_OFFER_PREFIX}${them.toLowerCase()}`;
-
-/** The pre-2026-10-26 shape, read only to move it (see the header). */
-export const LEGACY_OFFER_PREFIX = 'contact:';
-export const legacyOfferRecordType = (them: string): string => `${LEGACY_OFFER_PREFIX}${them.toLowerCase()}`;
 interface LegacyOfferRecord { type: 'ap.contact.v1'; contact: Address; role: string; delegation: DelegationWireV1; grantDigest: Hex; status: 'contact' | 'removed'; createdAt: number; removedAt?: number; mutual?: boolean }
 
 const asFriendType = (raw: unknown): FriendType => {
@@ -185,6 +178,10 @@ export async function offersOf(deps: Pick<FriendDeps, 'survey' | 'readRecords'>,
     if (!offer) continue;
     const legacy = k.startsWith(LEGACY_OFFER_PREFIX);
     const them = offer.offeredTo.toLowerCase();
+    // An offer must belong to its record key. A legacy contact in a current
+    // slot cannot establish a current reciprocal grant for an app.
+    if (k.toLowerCase() !== (legacy ? legacyOfferRecordType(them) : friendOfferRecordType(them))) continue;
+    if (!legacy && (bodies[k] as {type?:string})?.type !== 'ap.friend-offer.v1') continue;
     if (legacy && out.has(them)) continue;
     out.set(them, { offer, legacy });
   }

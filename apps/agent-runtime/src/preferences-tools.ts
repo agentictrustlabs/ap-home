@@ -3,6 +3,7 @@
 // (`person.preferences`). Refused in a room (an organization's agent keeps no preferences of hers). Never authority.
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import { preferencesOf, setPreferences, PREFERENCES_RECORD } from '@agenticprimitives/context';
+import { mergePreferences } from './public-name-preferences.js';
 import { requirePersonsTurn } from './persons-turn.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 
@@ -32,7 +33,7 @@ export const PREFERENCES_TOOLS: ToolSpec[] = [
 export const PREFERENCES_ACTS = new Set<string>([PREFERENCES_SET]);
 
 export interface PreferencesDeps {
-  readSubjectRecord?: (subject: string, key: string) => Promise<unknown>;
+  readSubjectRecordStatus?: (subject: string, key: string) => Promise<{ ok: boolean; data: unknown }>;
   writeSubjectRecord?: (subject: string, key: string, record: unknown, operationId?: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -40,9 +41,11 @@ export function preferencesInvoker(deps: PreferencesDeps, person: string | undef
   return async (toolId, args, ctx) => {
     if (!person) throw new Error('preferences are kept as you, and there is no signed-in person on this run');
     if (addressee && addressee.toLowerCase() !== person.toLowerCase()) return { refused: 'your preferences are kept by your own agent only — ask at your home, not in this room' };
-    if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('preferences cannot be kept here (the private tier is not configured)');
+    if (!deps.readSubjectRecordStatus || !deps.writeSubjectRecord) throw new Error('preferences cannot be kept here (the private tier is not configured)');
     const me = person.toLowerCase();
-    const prev = preferencesOf(await deps.readSubjectRecord(me, PREFERENCES_RECORD).catch(() => null));
+    const result = await deps.readSubjectRecordStatus(me, PREFERENCES_RECORD);
+    if (!result.ok) throw new Error('Preferences unavailable');
+    const prev = preferencesOf(result.data);
     const words = (p: ReturnType<typeof preferencesOf>) => {
       const a = p.answer ?? {}; const n = p.notify ?? {};
       return [a.style ? `answers ${a.style === 'brief' ? 'briefly' : 'in full'}` : 'answers at the length the question needs', a.language ? `in ${a.language}` : '', a.callMe ? `calls you "${a.callMe}"` : '', n.email === false ? 'never emails you' : `emails you reminders and acts waiting for your signature${n.routines ? ', and routine answers' : ''}`].filter(Boolean).join(' · ');
@@ -60,7 +63,7 @@ export function preferencesInvoker(deps: PreferencesDeps, person: string | undef
     requirePersonsTurn({ ctx, toolId, what: `change your preferences (${Object.keys({ ...change.answer, ...change.notify }).join(', ')})` });
     if (!Object.keys(change.answer).length && !Object.keys(change.notify).length) return { changed: false, refused: 'say what to change — "answer me briefly", "call me Ali", "answer in Spanish", "stop emailing me"', preferences: prev };
     const next = setPreferences(prev, change);
-    const wrote = await deps.writeSubjectRecord(me, PREFERENCES_RECORD, next, ctx.operationId);
+    const wrote = await deps.writeSubjectRecord(me, PREFERENCES_RECORD, mergePreferences(result.data, next), ctx.operationId);
     if (!wrote.ok) throw new Error(/record_scope_denied|scope/i.test(wrote.error ?? '') ? 'your storage grant predates preferences — refresh the grant on Today, then say it again' : (wrote.error ?? 'the preferences could not be kept'));
     return { changed: true, tier: 'private', record: PREFERENCES_RECORD, preferences: next, answer: `Done — your agent ${words(next)}.` };
   };

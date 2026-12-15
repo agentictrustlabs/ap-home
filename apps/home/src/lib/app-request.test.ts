@@ -46,3 +46,51 @@ it('returns a wallet consent request with its private fragment intact after sign
     expect(takeAppRequestReturn()).toBeNull();
   } finally { vi.unstubAllGlobals(); }
 });
+
+describe('Salt Exchange Networking approval', () => {
+  const path = '/approve-networking?app=saltexchange';
+  const location = { pathname: '/approve-networking', search: '?app=saltexchange', hash: '#untrusted' };
+
+  it('returns only to the fixed approval page once after sign-in', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CONNECT_DOMAIN', 'faithnet.me');
+    vi.resetModules();
+    try {
+      const request = await import('./app-request');
+      const data = new Map<string, string>();
+      vi.stubGlobal('window', { location });
+      vi.stubGlobal('sessionStorage', { setItem: (k: string, v: string) => data.set(k, v), getItem: (k: string) => data.get(k), removeItem: (k: string) => data.delete(k) });
+      expect(request.appRequestOf()).toEqual({ act: 'networking', from: 'saltexchange', name: null });
+      request.rememberAppRequest();
+      expect(request.takeAppRequestReturn()).toBe(path);
+      expect(request.takeAppRequestReturn()).toBeNull();
+      for (const search of ['', '?app=other', '?app=saltexchange&app=other', '?app=saltexchange&next=https://example.org']) {
+        expect(request.appRequestOf({ ...location, search })).toBeNull();
+        data.set('ap-app-request-return', location.pathname + search);
+        expect(request.takeAppRequestReturn()).toBeNull();
+      }
+      for (const invalid of ['//example.org' + path, 'https://example.org' + path, path + '#redirect']) {
+        data.set('ap-app-request-return', invalid);
+        expect(request.takeAppRequestReturn()).toBeNull();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it('does not resume a Salt Exchange request on a different estate', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CONNECT_DOMAIN', 'impact-agent.me');
+    vi.resetModules();
+    try {
+      const request = await import('./app-request');
+      vi.stubGlobal('sessionStorage', { getItem: () => path, removeItem: vi.fn() });
+      expect(request.appRequestOf(location)).toBeNull();
+      expect(request.takeAppRequestReturn()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});

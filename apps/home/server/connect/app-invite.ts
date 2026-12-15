@@ -6,6 +6,8 @@
 // This is NOT an org-membership invite. Org membership stays on /connect/org-invite/email
 // (steward + member-access grant). Here Home is only the mailer: SendGrid key never leaves Home,
 // and the join URL origin must be a registered redirect for the calling app.
+import { networkInvitation, type NetworkInvitationBody } from './network-invite';
+import { personFromBearer } from '../_lib/person-bearer';
 import { sendEmail, inviteEmail, emailSendingEnabled } from '../_lib/email-sender';
 import { resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { resolveClient } from '../_lib/oidc-registry';
@@ -22,8 +24,22 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const body = (await request.json().catch(() => null)) as
-    | { email?: string; returnUrl?: string; app?: string; name?: string }
+    | (NetworkInvitationBody & { app?: string })
     | null;
+  // Every network operation checks the same signed-in app identity, including
+  // sign-out. Sending external email also requires a recent sign-in.
+  if (body?.network !== undefined) {
+    const actor = await personFromBearer(request, env, { apps: 'listed', route: 'app-invite' });
+    if (!actor) return json({ error: 'sign in required' }, 401);
+    if (actor.via !== 'app' || actor.client !== 'saltexchange') return json({ error: 'wrong app' }, 403);
+    // The verified ID token has passed expiry and sign-out checks. Preserve
+    // the invitation route's existing clock-skew check on its issue time.
+    const { iat } = JSON.parse(Buffer.from(actor.token.split('.')[1]!, 'base64url').toString());
+    const now = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(iat) || iat > now + 60 || (body.network === 'invite' && now - iat >= 3600))
+      return json({ error: 'sign in required' }, 401);
+    return networkInvitation({ request, env }, { person: actor.person, clientId: actor.client }, body);
+  }
   const email = (body?.email ?? '').trim().toLowerCase();
   const rawReturn = (body?.returnUrl ?? '').trim();
   if (!EMAIL_RE.test(email) || !rawReturn) return json({ error: 'email + returnUrl required' }, 400);
