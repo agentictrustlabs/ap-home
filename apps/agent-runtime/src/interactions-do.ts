@@ -2612,6 +2612,26 @@ export class InteractionsDO {
     } catch { return false; }
   }
 
+  /**
+   * WHY A STORED DELIVERY GRANT CANNOT ADMIT MAIL, or null when it can. The same two bounds `grant.delivery.put`
+   * applies before storing one, re-read at the moment of asking, because both move after the grant was stored: the
+   * estate's delivery agent (NEW-H6 pins it; a grant stored before the pin moved names the old one, and the vault
+   * refuses a session leaf presented to it) and the grant's own window.
+   */
+  private deliveryGrantStale(wire: IncomingDelegation): string | null {
+    const expected = (this.env.DELIVERY_SERVICE_SA ?? this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
+    if (/^0x[0-9a-f]{40}$/.test(expected) && wire.delegate.toLowerCase() !== expected) return 'delivery-agent-changed';
+    const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
+    const cav = (wire.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === ts);
+    if (cav?.terms) {
+      try {
+        const { validUntil } = decodeTimestampTerms(cav.terms as Hex);
+        if (Number(validUntil) !== 0 && Number(validUntil) < Math.floor(Date.now() / 1000)) return 'expired';
+      } catch { return 'window-unreadable'; }
+    }
+    return null;
+  }
+
   /** The owner may have approved Networking for longer than the current vault
    * session. Let Home renew that session without treating expired access as usable. */
   private async networkSessionReady(st: StoredState, grant: IncomingDelegation): Promise<boolean> {
@@ -3134,7 +3154,11 @@ export class InteractionsDO {
             return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].filter(scope=>!APP_NETWORK_SCOPES.includes(scope as typeof APP_NETWORK_SCOPES[number])).sort() : [];
           } catch { return []; }
         })(),
-        deliveryGranted: !!st.deliveryGrant,
+        // USABLE, not merely present (found live 2026-12-15): a delivery grant naming a delivery agent this estate has
+        // since retired stayed "granted", so the Home never re-issued it, while the vault refused every inbound write
+        // under it — nothing sent to that person arrived. A stale grant reports false, and says why.
+        deliveryGranted: !!st.deliveryGrant && this.deliveryGrantStale(st.deliveryGrant) === null,
+        ...(st.deliveryGrant && this.deliveryGrantStale(st.deliveryGrant) ? { deliveryStale: this.deliveryGrantStale(st.deliveryGrant) } : {}),
         // The migration, visible from outside. A ladder whose rungs can only be read by grepping the
         // source is one nobody checks before promoting — and promotion is exactly the decision that
         // needs the evidence in front of it. `divergences` carries outcomes, INCLUDING `equal`: a report

@@ -126,3 +126,35 @@ describe('B6 / spec 450 M14 — storing the grant is an authority op: recorded b
     expect((await put('status', null)).status).not.toBe(503);
   });
 });
+
+// Found live 2026-12-15: a person's delivery grant named a delivery agent the estate had retired. `status` said
+// `deliveryGranted: true` (presence), so the Home never re-issued it, and the vault refused every inbound write under
+// it ("the leaf was issued for other delegates") — mail sent to them never arrived.
+describe('status reports a delivery grant only while it can admit mail', () => {
+  const RETIRED = '0x7777777777777777777777777777777777777777';
+  const status = async (put: ReturnType<typeof make>['put']) => (await (await put('status', null)).json()) as { deliveryGranted?: boolean; deliveryStale?: string };
+
+  it('a grant to the configured delivery agent is granted', async () => {
+    const { put } = make(false);
+    expect((await put('grant.delivery.put', delivery())).status).toBe(200);
+    expect(await status(put)).toMatchObject({ deliveryGranted: true });
+    expect((await status(put)).deliveryStale).toBeUndefined();
+  });
+  it('a stored grant naming a retired delivery agent is not granted, and says why', async () => {
+    const { store, put } = make(false);
+    store.set('state', { deliveryGrant: { ...delivery(), delegate: RETIRED } });
+    expect(await status(put)).toMatchObject({ deliveryGranted: false, deliveryStale: 'delivery-agent-changed' });
+  });
+  it('a stored grant whose window has closed is not granted', async () => {
+    const { store, put } = make(false);
+    const past = Math.floor(Date.now() / 1000) - 60;
+    store.set('state', { deliveryGrant: wire([{ resources: ['vault:message.body:dm:*', 'vault:inbox.data'], ops: ['write'] }], '9', [0, past]) });
+    expect(await status(put)).toMatchObject({ deliveryGranted: false, deliveryStale: 'expired' });
+  });
+  it('no delivery grant is absent, not stale', async () => {
+    const { put } = make(false);
+    const s = await status(put);
+    expect(s.deliveryGranted).toBe(false);
+    expect(s.deliveryStale).toBeUndefined();
+  });
+});
