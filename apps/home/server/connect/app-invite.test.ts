@@ -149,11 +149,58 @@ describe('Salt Exchange private network invitations', () => {
     });
   });
 
+  const email = {
+    network:'invite', name:'alex.me', email:'recipient@example.test', returnUrl:message.returnUrl,
+    owner:PERSON, operationId:crypto.randomUUID(),
+  };
+  it.each([{nonce:'salt-login'}, {nonce:undefined}])('sends once for a fresh Salt session and checks the receipt on retry (nonce $nonce)', async ({nonce}) => {
+    const token = await idToken({...login,ageSec:20,nonce});
+    const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ok:true,via:'cloudflare'}));
+    vi.stubGlobal('fetch', transport);
+    const mailEnv = { A2A_CUSTODY_URL:'https://worker.test', A2A_CUSTODY_BRIDGE_SECRET:'test-only' };
+    const before = env;
+    env = {...env,...mailEnv};
+    try {
+      expect(await (await post(email,token,origin)).json()).toEqual({ok:true,delivery:'sent'});
+      expect(await (await post(email,token,origin)).json()).toEqual({ok:true,delivery:'sent'});
+      expect(transport).toHaveBeenCalledTimes(1);
+      const [url,opts] = transport.mock.calls[0]!;
+      expect(url).toBe('https://worker.test/email/send');
+      expect(new Headers(opts?.headers).get('x-bridge-audience')).toBe('email.send');
+      const mail = JSON.parse(String(opts?.body));
+      expect(mail.to).toBe(email.email);
+      expect(mail.text).toContain(message.returnUrl + '#connect=');
+      expect(mail).not.toHaveProperty('session');
+      await recordSignout(env.AUTH_CODES, PERSON);
+      expect((await post(email, token, origin)).status).toBe(401);
+    } finally { env = before; }
+  });
+  it.each([
+    { status:400, code:'network_email_rejected', retryable:true },
+    { status:503, code:'network_email_unavailable', retryable:true },
+    { status:504, code:'network_email_unconfirmed', retryable:false },
+    { status:200, code:'network_email_unconfirmed', retryable:false },
+  ])('distinguishes a pre-send refusal from an ambiguous Worker response (HTTP $status)', async ({status,code,retryable}) => {
+    const token = await idToken({...login,ageSec:5});
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(status === 200 ? new Response('<html>proxy</html>') : Response.json({ok:false,error:'private'}, {status}))
+      .mockResolvedValueOnce(Response.json({ok:true,via:'cloudflare'}));
+    vi.stubGlobal('fetch',transport);
+    const before = env;
+    env = {...env,A2A_CUSTODY_URL:'https://worker.test',A2A_CUSTODY_BRIDGE_SECRET:'test-only'};
+    try {
+      expect(await (await post(email,token,origin)).json()).toEqual({ok:false,code});
+      expect((await post(email,token,origin)).ok).toBe(retryable);
+      expect(transport).toHaveBeenCalledTimes(retryable ? 2 : 1);
+    } finally { env = before; }
+  });
+
   it('keeps the one-hour rule on all external email sends including Salt network invitations', async () => {
     const token = await idToken(login);
     const mail = { email: 'reader@example.test', returnUrl: message.returnUrl, name: 'alex.me' };
     expect((await post(mail, token, origin)).status).toBe(401);
     expect((await post({ ...mail, network: 'invite' }, token, origin)).status).toBe(401);
+    expect((await post(email, await idToken({...login,nonce:undefined}), origin)).status).toBe(401);
   });
 
   it.each([message, review])('checks account, origin and current session for $network', async (body) => {

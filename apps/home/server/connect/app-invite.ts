@@ -26,22 +26,19 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const body = (await request.json().catch(() => null)) as
     | (NetworkInvitationBody & { app?: string })
     | null;
-  // Named messages and recipient-bound reviews use the same signed-in person
-  // as the agent's network route. The one-hour email rule still applies below.
-  if (body?.network === 'message' || body?.network === 'review') {
+  // Every network operation checks the same signed-in app identity, including
+  // sign-out. Sending external email also requires a recent sign-in.
+  if (body?.network !== undefined) {
     const actor = await personFromBearer(request, env, { apps: 'listed', route: 'app-invite' });
     if (!actor) return json({ error: 'sign in required' }, 401);
     if (actor.via !== 'app' || actor.client !== 'saltexchange') return json({ error: 'wrong app' }, 403);
     // The verified ID token has passed expiry and sign-out checks. Preserve
     // the invitation route's existing clock-skew check on its issue time.
     const { iat } = JSON.parse(Buffer.from(actor.token.split('.')[1]!, 'base64url').toString());
-    if (!Number.isFinite(iat) || iat > Math.floor(Date.now() / 1000) + 60) return json({ error: 'sign in required' }, 401);
+    const now = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(iat) || iat > now + 60 || (body.network === 'invite' && now - iat >= 3600))
+      return json({ error: 'sign in required' }, 401);
     return networkInvitation({ request, env }, { person: actor.person, clientId: actor.client }, body);
-  }
-  if (body?.network !== undefined) {
-    const caller = await callerFromInviteAuth(env, request, { acceptLoginToken: true, appRoute: 'app-invite' });
-    if (!caller) return json({ error: 'sign in required' }, 401);
-    return networkInvitation({ request, env }, caller, body);
   }
   const email = (body?.email ?? '').trim().toLowerCase();
   const rawReturn = (body?.returnUrl ?? '').trim();

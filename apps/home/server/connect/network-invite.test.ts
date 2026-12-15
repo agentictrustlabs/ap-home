@@ -4,7 +4,7 @@ import { onRequestPost } from './app-invite';
 import { networkHost, origin } from '@ap-home/shared/network-mandate';
 import { recordEmailFacet } from '../../src/lib/kv-indexer';
 
-const send = vi.hoisted(() => vi.fn(async (_env: unknown, _msg: { text: string }) => ({ ok: true })));
+const send = vi.hoisted(() => vi.fn(async (_env: unknown, _msg: { text: string }): Promise<{ ok: boolean; failure?: string }> => ({ ok: true })));
 vi.mock('../_lib/email-sender', () => ({
   sendEmail: send,
   emailSendingEnabled: () => true,
@@ -58,9 +58,45 @@ describe('community invitation', () => {
       400
     );
     expect(send).not.toHaveBeenCalled();
-    send.mockResolvedValueOnce({ ok: false });
+    send.mockResolvedValueOnce({ ok: false, failure: 'rejected' });
     expect((await networkInvitation(setup(), sender, mail)).status).toBe(502);
     expect(db.size).toBe(0);
+  });
+  const request = { ...mail, owner: sender.person, operationId: crypto.randomUUID() };
+  const submit = (body = request) => networkInvitation(setup(), sender, body);
+  it('binds each attempt to its owner, refuses invalid operation IDs and sends once under concurrency', async () => {
+    expect((await submit({ ...request, owner: recipient.person })).status).toBe(403);
+    expect((await submit({ ...request, operationId: 'invalid' })).status).toBe(400);
+    expect((await networkInvitation(setup(), sender, { ...mail, operationId: request.operationId })).status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+    const results = await Promise.all([submit(), submit()]);
+    expect(results.some(r => r.ok)).toBe(true);
+    expect(await (await submit({ ...request, email: mail.email.toLowerCase() })).json()).toEqual({ok:true,delivery:'sent'});
+    expect(send).toHaveBeenCalledTimes(1);
+    for (const secret of [request.name, request.owner, request.operationId, mail.email.toLowerCase()])
+      expect(JSON.stringify([...db])).not.toContain(secret);
+    expect((await submit({ ...request, email: 'other@example.test' })).ok).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it('retains the original recipient link after an ambiguous acknowledgement and never resends it', async () => {
+    send.mockRejectedValueOnce(new Error('lost response'));
+    const unknown = {ok:false,code:'network_email_unconfirmed'};
+    expect(await (await submit()).json()).toEqual(unknown);
+    expect(await (await submit()).json()).toEqual(unknown);
+    expect(send).toHaveBeenCalledTimes(1);
+    const token = send.mock.calls[0]![1].text.split('#connect=')[1];
+    await recordEmailFacet(kv as never, mail.email, recipient.person as never);
+    expect((await networkInvitation(setup(), recipient, {network:'review',token})).ok).toBe(true);
+  });
+  it('permits an exact retry when storage or the local mail limit refused before delivery', async () => {
+    vi.spyOn(kv, 'put').mockRejectedValueOnce(new Error('offline'));
+    expect(await (await submit()).json()).toEqual({ok:false,code:'network_invite_storage_unavailable'});
+    expect(send).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce({ ok: false, failure: 'rate_limited' });
+    expect((await submit()).status).toBe(429);
+    expect(db.size).toBe(0);
+    expect((await submit()).ok).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
   });
   it('encrypts the invitation, restricts review to a verified recipient and never creates a connection', async () => {
     vi.useFakeTimers();

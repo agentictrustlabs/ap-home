@@ -32,6 +32,8 @@ export interface OutboundEmail {
   /** A sign-in code: capped by its own limits (email-start), never by the shared mail totals, so invites and other
    *  mail cannot use up the codes people need to get in. */
   signinCode?: boolean;
+  /** Optional deadline for the Worker call. Cancellation cannot recall a message already accepted. */
+  signal?: AbortSignal;
 }
 
 /** True once the rail is configured — the UI shows "email login/invite available" only when this is set. */
@@ -42,7 +44,11 @@ export function emailSendingEnabled(env: EmailEnv): boolean {
 /** Who the mail goes out as, when a steward sends it for an organization through the Worker rail. */
 export interface SendAs { session: string; as: string }
 
-export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: SendAs): Promise<{ ok: boolean; error?: string }> {
+export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: SendAs): Promise<{
+  ok: boolean;
+  error?: string;
+  failure?: 'unavailable' | 'rejected' | 'unconfirmed' | 'rate_limited';
+}> {
   // CAPS ON EVERY MAIL: one recipient, one sender (a person or organization sending under its session), and the whole
   // Home. Sign-in is the only way in, so a sender suspended for volume is an outage; a cap refuses one message instead.
   // The address is counted by its hash. Every limit can be raised per deployment (SIGNIN_LIMIT_*).
@@ -54,10 +60,11 @@ export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: Send
       ...(sendAs?.as ? [['mailPerSenderHour', sendAs.as.toLowerCase()] as [Parameters<typeof countSignin>[2], string]] : []),
     ];
     for (const [name, subject] of checks) {
-      const c = await countSignin(env.AUTH_CODES, limits, name, subject);
+      const c = await countSignin(env.AUTH_CODES, limits, name, subject).catch(() => null);
+      if (!c) return { ok: false, error: 'mail limits unavailable', failure: 'unavailable' };
       if (!c.allowed) {
         console.warn(`[mail] refused: ${name} (${c.count}/${c.max})`);
-        return { ok: false, error: 'rate_limited' };
+        return { ok: false, error: 'rate_limited', failure: 'rate_limited' };
       }
     }
   }
@@ -74,13 +81,22 @@ export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: Send
         ? await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, session: sendAs.session, as: sendAs.as }) })
         : await (async () => {
             const envelope = await signBridgeCall({ secret: env.A2A_CUSTODY_BRIDGE_SECRET!, audience: 'email.send', payload });
-            return fetch(url, { method: 'POST', headers: envelope.headers, body: envelope.body });
+            return fetch(url, { method: 'POST', headers: envelope.headers, body: envelope.body, redirect: 'error', signal: msg.signal });
           })();
       const body = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; via?: string };
-      if (!r.ok || body.ok === false) return { ok: false, error: body.error ?? `worker email ${r.status}` };
+      // A proxy timeout, non-JSON response or lost acknowledgement can arrive
+      // after acceptance. A retry must preserve the original invitation in that case.
+      if (!r.ok || body?.ok !== true) {
+        const refusal = body?.ok === false;
+        const failure = refusal && r.status === 400 ? 'rejected'
+          : refusal && r.status === 429 ? 'rate_limited'
+          : refusal && [401, 403, 503].includes(r.status) ? 'unavailable'
+          : 'unconfirmed';
+        return { ok: false, error: body?.error ?? `worker email ${r.status}`, failure };
+      }
       return { ok: true };
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : 'email send failed' };
+      return { ok: false, error: e instanceof Error ? e.message : 'email send failed', failure: 'unconfirmed' };
     }
   }
   // No rail configured — a local machine. Log it so a developer can read the code out of the console, and

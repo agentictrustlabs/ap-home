@@ -12,6 +12,8 @@ const join = origin + '/join?community=1';
 const error = (status: number, code?: string) => Response.json({ ok: false, code }, { status, headers });
 const headers = { 'access-control-allow-origin': origin, 'cache-control': 'private, no-store' };
 
+const operation = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const handle = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,124}\.me$/i.test(value);
 
@@ -98,8 +100,7 @@ async function messageInvitation({ request, env }: Context, caller: InviteCaller
     !/^0x[0-9a-f]{40}$/.test(person) ||
     /^0x0+$/.test(person) ||
     person === owner ||
-    typeof operationId !== 'string' ||
-    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(operationId)
+    !operation(operationId)
   )
     return error(400);
 
@@ -210,9 +211,35 @@ export async function networkInvitation({ request, env }: Context, caller: Invit
     !/^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/.test(email)
   )
     return error(400);
-  if (!emailSendingEnabled(env)) return Response.json({ ok: true, delivery: 'logged' }, { headers });
+  // Older clients supplied neither owner nor operationId. New attempts are
+  // bound to the signed-in account and normalized address across retries.
+  const { owner, operationId } = body;
+  if (owner !== undefined && owner !== caller.person) return error(403);
+  if ((owner !== undefined || operationId !== undefined) && (!operation(operationId) || !owner)) return error(400);
+  const id = operationId ? 'network-mail:' + hash(JSON.stringify([caller.person, email, operationId])) : null;
+  const sent = () => Response.json({ ok: true, delivery: 'sent' }, { headers });
+  const uncertain = () => error(502, 'network_email_unconfirmed');
+  const unavailable = () => error(503, 'network_email_unavailable');
+  const storage = () => error(503, 'network_invite_storage_unavailable');
+  if (!emailSendingEnabled(env)) return unavailable();
+  if (id) {
+    if (!kv.incr) return storage();
+    try {
+      if ((await kv.incr(id, lifetime)) !== 1)
+        return (await kv.get(id + ':sent')) === '1' ? sent() : uncertain();
+    } catch {
+      // A retry may be checking an earlier delivery. Don't claim it failed.
+      return uncertain();
+    }
+  }
+  const release = async () => {
+    if (id) await kv.delete(id).catch(() => undefined);
+  };
   const token = await saveInvitation(kv, caller.person, name, { to: hash(email) }).catch(() => null);
-  if (!token) return error(503, 'network_invite_storage_unavailable');
+  if (!token) {
+    await release();
+    return storage();
+  }
   // The sender's display name is only a hint until on-chain resolution
   // matches the authenticated sender. Never place unverified names in mail.
   const url = join + '#connect=' + token;
@@ -221,6 +248,7 @@ export async function networkInvitation({ request, env }: Context, caller: Invit
     'Join the Salt Exchange community with this email address. Sign in or choose a .me name for your personal agent. If you’re new, a steward reviews your access request. Once you have access, reopen this email to review who invited you. You both choose whether to connect. This link is valid for 14 days.';
   const delivery = await sendEmail(env, {
     to: email,
+    signal: AbortSignal.timeout(35000),
     subject,
     text: text + '\n\n' + url,
     html:
@@ -230,10 +258,16 @@ export async function networkInvitation({ request, env }: Context, caller: Invit
       esc(url) +
       '">Review invitation</a></div>',
   }).catch(() => null);
-  if (!delivery?.ok) {
-    await kv.delete(key(token));
-    if (delivery?.error === 'rate_limited') return error(429, 'network_invite_rate_limited');
-    return error(502);
+  if (delivery?.ok) {
+    if (id) await kv.put(id + ':sent', '1', { expirationTtl: lifetime }).catch(() => undefined);
+    return sent();
   }
-  return Response.json({ ok: true, delivery: 'sent' }, { headers });
+  // Keep an unconfirmed link usable. A repeated operation can check for
+  // acknowledgement without sending a second copy or creating another link.
+  if (!delivery?.failure || delivery.failure === 'unconfirmed') return uncertain();
+  await kv.delete(key(token)).catch(() => undefined);
+  await release();
+  if (delivery.failure === 'rate_limited') return error(429, 'network_invite_rate_limited');
+  if (delivery.failure === 'unavailable') return unavailable();
+  return error(502, 'network_email_rejected');
 }
