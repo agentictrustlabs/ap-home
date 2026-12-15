@@ -15,6 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  packages: read # the private @agentictrustlabs/ap-network package (GitHub Packages)
   contents: read
 
 jobs:
@@ -41,6 +42,8 @@ jobs:
         with: { node-version: 22 }
       - name: Install ap-home
         run: pnpm install --frozen-lockfile --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Only for an estate this town built
         env: { ESTATE_ID: '${{ inputs.estate_id }}' }

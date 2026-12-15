@@ -13,6 +13,7 @@ on:
 concurrency: estate-deploy
 
 permissions:
+  packages: read # the private @agentictrustlabs/ap-network package (GitHub Packages)
   contents: read
 
 jobs:
@@ -26,6 +27,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: test the site
         run: pnpm --filter ./apps/estate exec vitest run
 
@@ -43,6 +46,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: deploy
         working-directory: apps/estate
         env:
