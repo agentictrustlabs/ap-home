@@ -9,7 +9,6 @@ on:
   pull_request:
 
 permissions:
-  packages: read # the private @agentictrustlabs/ap-network package (GitHub Packages)
   contents: read
 
 jobs:
@@ -23,8 +22,6 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: supply chain held closed (lockfile tracked, frozen installs, SHA-pinned actions)
         run: pnpm check:supply-chain
       - run: pnpm typecheck

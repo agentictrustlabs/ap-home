@@ -38,7 +38,6 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  packages: read # the private @agentictrustlabs/ap-network package (GitHub Packages)
   contents: write # commits estate/<id>, and at the end the estate's configuration to the DEFAULT BRANCH (see header)
   actions: read   # the green-CI check reads this repository's workflow runs
 
@@ -101,16 +100,12 @@ jobs:
       # none yet, so its install still resolves fresh (ap-town owes a lockfile — audit P7-3).
       - name: Install ap-home
         run: pnpm install --frozen-lockfile --ignore-scripts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Check estate readiness provisioning
         run: pnpm exec tsx --test scripts/estate-oneclick/readiness.test.mts
       - name: Install ap-town
         if: env.NEEDS_TOWN == 'true'
         working-directory: ap-town
         run: pnpm install --no-frozen-lockfile --ignore-scripts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The KMS operator steps run on the town's AKCS CVM through `az vm run-command`, as the operator of record. The
       # service principal is THAT operator's identity, scoped to run-command on the CVM and nothing else. Only the town's

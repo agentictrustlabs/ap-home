@@ -249,8 +249,8 @@ importers:
         specifier: 0.3.7
         version: 0.3.7
       ap-network:
-        specifier: npm:@agentictrustlabs/ap-network@0.1.5
-        version: '@agentictrustlabs/ap-network@0.1.5'
+        specifier: 0.1.5
+        version: 0.1.5
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -1060,10 +1060,6 @@ packages:
     hasBin: true
     peerDependencies:
       '@agenticprimitives/types': ^1.0.0-alpha.50
-
-  '@agentictrustlabs/ap-network@0.1.5':
-    resolution: {integrity: sha512-TQ7Wix9/hpD4Np8D2MRwwLLlx4wEOzpOLTHerzdTSjE6uWH31uGzMzwe/W6qiyBciyPOSAQs3kx/g1cr1eB/6Q==, tarball: https://npm.pkg.github.com/download/@agentictrustlabs/ap-network/0.1.5/301d809c9dee4cd8e3302af29a7b880ab47b2d7b}
-    engines: {node: '>=22.18'}
 
   '@antfu/install-pkg@2.1.0':
     resolution: {integrity: sha512-sdg9NxU3zR4Mnawfbc/x6GB5Wf17WYud5qOuEuxXjaKpYpMkISSJEjItGebXJ2bQ4DIcly4NYH23mtkGJjvKUw==}
@@ -2957,6 +2953,10 @@ packages:
   ansi-styles@4.3.0:
     resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
     engines: {node: '>=8'}
+
+  ap-network@0.1.5:
+    resolution: {integrity: sha512-X6Y7pUJHX62kA0H88UhtgLEQAHaHBcONHjK6FTYVl7+euWKK56wC6XUIK1H2KTJW1L6p712TrH58J+aujfYGdg==}
+    engines: {node: '>=22.18'}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -5286,8 +5286,6 @@ snapshots:
   '@agenticprimitives/verification-receipts@0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50)':
     dependencies:
       '@agenticprimitives/types': 1.0.0-alpha.50
-
-  '@agentictrustlabs/ap-network@0.1.5': {}
 
   '@antfu/install-pkg@2.1.0':
     dependencies:
@@ -8571,6 +8569,8 @@ snapshots:
   ansi-styles@4.3.0:
     dependencies:
       color-convert: 2.0.1
+
+  ap-network@0.1.5: {}
 
   assertion-error@2.0.1: {}
 
