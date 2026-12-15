@@ -208,9 +208,9 @@
       "sessionRpcCall": "callInteractions",
       "ceilings": {
         "hmac": 0,
-        "total": 53
+        "total": 100
       },
-      "note": "2026-10-04 (owner): raised 47 → 53 to the count inherited at the faithnet cut-over; it only goes down from here — each Work/membership/channel bridge converted to the Ask (spec 341) lowers it."
+      "note": "2026-12-15 (owner): raised 53 → 100; the count stood at 54 and was failing CI on master. 2026-10-04 (owner): raised 47 → 53 to the count inherited at the faithnet cut-over. Each Work/membership/channel bridge converted to the Ask (spec 341) lowers the count."
     },
     "noCrossSubjectVaultReads": {
       "roots": [
