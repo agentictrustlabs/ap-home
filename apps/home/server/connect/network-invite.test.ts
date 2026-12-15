@@ -44,6 +44,7 @@ const setup = (from = origin) => ({
 afterEach(() => {
   db.clear();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -193,10 +194,62 @@ describe('private invitation by named agent', () => {
       check.mockResolvedValueOnce(Response.json({ ...selected, ...change }));
       expect((await attempt()).status).toBe(409);
     }
-    check.mockResolvedValueOnce(Response.json({ error: 'details' }, { status: 503 }));
-    expect((await attempt()).status).toBe(503);
+    check.mockImplementation(async () => Response.json({ error: 'details' }, { status: 503 }));
+    const failed = await attempt();
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toEqual({ok:false, code:'network_invite_check_unavailable'});
     expect(sendMessage).not.toHaveBeenCalled();
     expect(db.size).toBe(0);
+  });
+
+  it('rechecks a transient lookup only, and gives a slower membership lookup time to finish', async () => {
+    const { check, sendMessage, transport } = agent();
+    const deadline = vi.spyOn(AbortSignal, 'timeout');
+    check.mockResolvedValueOnce(Response.json({}, { status:503 }));
+    expect((await attempt()).ok).toBe(true);
+    expect(deadline.mock.calls[0]![0]).toBeGreaterThan(15000);
+    expect(transport.mock.calls[0]![1].signal).toBe(transport.mock.calls[1]![1].signal);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves specific verification errors without leaking upstream diagnostics or switching channels', async () => {
+    const { check, sendMessage } = agent();
+    const code = 'network_workspace_access_required';
+    check.mockResolvedValueOnce(Response.json({ code, error:'private' }, {status:503}));
+    expect(await (await attempt()).json()).toEqual({ok:false,code});
+    check.mockResolvedValueOnce(Response.json({}, {status:401}));
+    expect((await attempt()).status).toBe(401);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('reports an exhausted check deadline and a storage outage before delivery', async () => {
+    const { check, sendMessage } = agent();
+    vi.spyOn(AbortSignal,'timeout').mockReturnValueOnce(AbortSignal.abort());
+    check.mockRejectedValueOnce(new Error('private'));
+    expect(await (await attempt()).json()).toEqual({ok:false,code:'network_invite_check_timeout'});
+    vi.spyOn(kv,'put').mockRejectedValueOnce(new Error('private'));
+    expect(await (await attempt()).json()).toEqual({ok:false,code:'network_invite_storage_unavailable'});
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(db.size).toBe(0);
+    expect((await attempt()).ok).toBe(true);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a manual retry only on an explicit refusal before delivery', async () => {
+    const { sendMessage } = agent();
+    sendMessage.mockResolvedValueOnce(Response.json({code:'recipient-audit-unrecorded', retryable:true}, {status:503}));
+    expect(await (await attempt()).json()).toEqual({ok:false,code:'network_messaging_recipient_unavailable'});
+    expect(db.size).toBe(0);
+    sendMessage.mockResolvedValueOnce(Response.json({error:'interactions grant is stale — renew'}, {status:409}));
+    expect(await (await attempt()).json()).toEqual({ok:false,code:'network_messaging_renewal_required'});
+    expect(db.size).toBe(0);
+    sendMessage.mockResolvedValueOnce(Response.json({error:'delivery rejected by the recipient: interactions grant is stale'}, {status:409}));
+    expect((await attempt()).status).toBe(502);
+    expect((await attempt()).status).toBe(502);
+    expect(sendMessage).toHaveBeenCalledTimes(3);
   });
 
   it.each([

@@ -43,6 +43,46 @@ async function saveInvitation(kv: KVNamespace, person: string, name: string, aud
   return token;
 }
 
+// Recheck the chosen account under the sender's own authority. Membership
+// alone may take 15s. Share one deadline across at most two read attempts.
+// No send, vault write or invitation reservation is retried here.
+const targetErrors = new Set([
+  'network_account_mismatch', 'network_membership_required', 'network_membership_unavailable',
+  'network_account_links_unavailable', 'network_workspace_access_required', 'network_workspace_unavailable',
+  'network_authority_unavailable', 'network_name_required', 'network_name_unavailable', 'network_storage_unavailable',
+]);
+async function checkTarget(authorization: string, { owner, name, person }: NetworkInvitationBody) {
+  const signal = AbortSignal.timeout(24000);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const check = await fetch(networkHost + '/network', {
+        method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit',
+        headers: { authorization, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ owner, action: 'inviteTarget', name, person }),
+        signal,
+      });
+      const target = await check.json().catch(() => null);
+      signal.throwIfAborted();
+      if (check.ok) {
+        if (!target) return error(503, 'network_invite_check_unavailable');
+        if (target.owner !== owner || target.person !== person || target.name !== name ||
+            target.mode !== 'message' || !handle(target.senderName)) return error(409);
+        return target.senderName as string;
+      }
+      if (check.status === 404 || check.status === 409) return error(409);
+      const code = targetErrors.has(target?.code) ? target.code : undefined;
+      if ([401, 403, 428, 429].includes(check.status)) return error(check.status, code);
+      if (attempt || ![502, 503, 504].includes(check.status) || code === 'network_workspace_access_required')
+        return error(503, code ?? 'network_invite_check_unavailable');
+    } catch {
+      if (signal.aborted) return error(503, 'network_invite_check_timeout');
+      if (attempt) return error(503, 'network_invite_check_unavailable');
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    if (signal.aborted) return error(503, 'network_invite_check_timeout');
+  }
+}
+
 // A named invitation uses the person's ordinary messaging authority. Only
 // their own agent may select this route and supply the verified sender name.
 async function messageInvitation({ request, env }: Context, caller: InviteCaller, body: NetworkInvitationBody) {
@@ -68,39 +108,22 @@ async function messageInvitation({ request, env }: Context, caller: InviteCaller
   const unconfirmed = () => error(502, 'network_messaging_unconfirmed');
   const options = { method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit' } as const;
   const id = 'network-invite:' + hash(JSON.stringify([owner, person, name, operationId]));
+  const senderName = await checkTarget(authorization, body);
+  if (typeof senderName !== 'string') return senderName;
+  const storageError = () => error(503, 'network_invite_storage_unavailable');
   try {
-    const check = await fetch(networkHost + '/network', {
-      ...options,
-      headers: { authorization, origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ owner, action: 'inviteTarget', name, person }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!check.ok) {
-      if (check.status === 404 || check.status === 409) return error(409);
-      return error([401, 403, 428, 429].includes(check.status) ? check.status : 503);
-    }
-    const target = await check.json();
-    if (
-      target?.owner !== owner ||
-      target.person !== person ||
-      target.name !== name ||
-      target.mode !== 'message' ||
-      !handle(target.senderName)
-    )
-      return error(409);
-
     // One send attempt per operation, even across concurrent requests.
     // Remember only a short-lived opaque key and an acknowledgement bit.
-    if (!kv.incr) return error(503);
+    if (!kv.incr) return storageError();
     if ((await kv.incr(id, lifetime)) !== 1) return (await kv.get(id + ':sent')) ? sent() : unconfirmed();
-    const token = await saveInvitation(kv, owner, target.senderName, { channel: 'message', recipient: person }).catch(
+    const token = await saveInvitation(kv, owner, senderName, { channel: 'message', recipient: person }).catch(
       async (cause) => {
         await kv.delete(id);
         throw cause;
       }
     );
     const url = join + '#connect=' + token;
-    const bodyText = `${target.senderName} would like to connect with you in Salt Exchange. Sign in as ${name} to review this invitation. If you’re new, a steward reviews your membership first. You both choose whether to connect. This link is valid for 14 days.\n\n${url}`;
+    const bodyText = `${senderName} would like to connect with you in Salt Exchange. Sign in as ${name} to review this invitation. If you’re new, a steward reviews your membership first. You both choose whether to connect. This link is valid for 14 days.\n\n${url}`;
     try {
       const result = await fetch(networkHost + '/interactions/' + owner + '/messaging.send', {
         ...options,
@@ -112,7 +135,7 @@ async function messageInvitation({ request, env }: Context, caller: InviteCaller
           subject: 'An invitation to connect in Salt Exchange',
           bodyText,
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(20000),
       });
       const delivery = await result.json();
       if (
@@ -129,18 +152,25 @@ async function messageInvitation({ request, env }: Context, caller: InviteCaller
       // timeout after the recipient saved their copy must leave it usable.
       if (result.status === 409 && delivery?.delivered !== true) {
         const approval = delivery?.code === 'wire_absent' || delivery?.code === 'recipient_not_in_wire';
-        const renewal = delivery?.code === 'session_leaf_required' || delivery?.error === 'session_leaf_required';
+        const renewal = delivery?.code === 'session_leaf_required' || (!delivery?.code && !delivery?.retryable &&
+          typeof delivery?.error === 'string' &&
+          /^(session_leaf_required|no interactions grant|interactions grant is stale|interactions storage not enabled)(?:$|\s*[—–:-])/i.test(delivery.error));
         if (approval || renewal) {
           await Promise.all([kv.delete(key(token)), kv.delete(id)]);
           return error(409, approval ? 'network_messaging_approval_required' : 'network_messaging_renewal_required');
         }
+      }
+      if (result.status === 503 && delivery?.code === 'recipient-audit-unrecorded' &&
+          delivery.retryable === true && delivery.delivered !== true) {
+        await Promise.all([kv.delete(key(token)), kv.delete(id)]);
+        return error(503, 'network_messaging_recipient_unavailable');
       }
       return unconfirmed();
     } catch {
       return unconfirmed();
     }
   } catch {
-    return error(503);
+    return storageError();
   }
 }
 
@@ -181,7 +211,8 @@ export async function networkInvitation({ request, env }: Context, caller: Invit
   )
     return error(400);
   if (!emailSendingEnabled(env)) return Response.json({ ok: true, delivery: 'logged' }, { headers });
-  const token = await saveInvitation(kv, caller.person, name, { to: hash(email) });
+  const token = await saveInvitation(kv, caller.person, name, { to: hash(email) }).catch(() => null);
+  if (!token) return error(503, 'network_invite_storage_unavailable');
   // The sender's display name is only a hint until on-chain resolution
   // matches the authenticated sender. Never place unverified names in mail.
   const url = join + '#connect=' + token;
@@ -201,6 +232,7 @@ export async function networkInvitation({ request, env }: Context, caller: Invit
   }).catch(() => null);
   if (!delivery?.ok) {
     await kv.delete(key(token));
+    if (delivery?.error === 'rate_limited') return error(429, 'network_invite_rate_limited');
     return error(502);
   }
   return Response.json({ ok: true, delivery: 'sent' }, { headers });
