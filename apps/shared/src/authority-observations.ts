@@ -17,6 +17,33 @@ import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { createEpochlessLedger, epochlessAccountsAllowed, epochlessAwareCache, epochlessAwareClient, type EpochlessEnv,
   type EpochlessLedger } from './epochless-accounts';
 
+/**
+ * A FAILED CHAIN READ SAYS WHY, in the Worker's log. The reader turns every failure into the same fail-closed refusal
+ * ("revocation check unavailable"), which is right for the caller and useless to an operator: a throttled endpoint
+ * (HTTP 429), a timeout and a bad URL were indistinguishable (2026-12-15). The error is rethrown unchanged.
+ */
+export function saidOnFailure(client: ViemPublicClientLike, source: string, log: (line: string) => void = (l) => console.warn(l)): ViemPublicClientLike {
+  const said = <A extends unknown[], R>(what: string, f: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
+    try { return await f(...a); }
+    catch (e) {
+      const err = e as { status?: unknown; shortMessage?: unknown; message?: unknown; name?: unknown };
+      // A contract that reverted ANSWERED (an epoch-less account's custodyEpoch does, by design): not an endpoint failure.
+      if (/revert/i.test(String(err.shortMessage ?? err.message ?? ''))) throw e;
+      log(`[chain-read] ${source} ${what} failed: ${err.status !== undefined ? `HTTP ${String(err.status)} ` : ''}${String(err.shortMessage ?? err.message ?? e).slice(0, 240)}`);
+      throw e;
+    }
+  };
+  return {
+    getBlock: said('getBlock', (args?: { blockTag?: 'latest' }) => client.getBlock(args)),
+    getCode: said('getCode', (args: { address: Address; blockNumber?: bigint }) => client.getCode(args)),
+    readContract: said('readContract', (args: unknown) => client.readContract(args)),
+  };
+}
+
+/** How many consecutive failed chain reads pause the estate's one provider, and for how long. */
+export const CHAIN_BREAKER_THRESHOLD = 6;
+export const CHAIN_BREAKER_COOLDOWN_MS = 2_000;
+
 export interface AuthorityEnv extends EpochlessEnv {
   CHAIN_ID?: string;
   RPC_URL?: string;
@@ -69,9 +96,15 @@ export function estateAuthority(env: AuthorityEnv, opts: { client?: ViemPublicCl
   // `custodyEpoch()` classified: a proven epoch-less account is answered or refused by the estate's declaration, and a
   // read that failed is still a failure (defect 1; ./epochless-accounts).
   const epochless = createEpochlessLedger(opts.now);
-  const base: ViemPublicClientLike = opts.client ?? (createPublicClient({ transport: http(env.RPC_URL) }) as unknown as ViemPublicClientLike);
+  const base: ViemPublicClientLike = saidOnFailure(opts.client ?? (createPublicClient({ transport: http(env.RPC_URL) }) as unknown as ViemPublicClientLike), providerIdOf(env));
   const reader = createChainAuthorityReader({
     chainId,
+    // ONE PROVIDER, SO THE BREAKER IS THE WHOLE ESTATE'S SWITCH (found live 2026-12-15). With the package defaults
+    // (3 failures, 30 s) a burst the chain endpoint throttled (HTTP 429) opened it, and for the next 30 s every
+    // verification for every person was refused unread — "auth failed" on a page load, for about a minute. A short
+    // pause still backs off a throttling endpoint; refusals stay fail-closed, they just end when the endpoint answers.
+    breakerThreshold: CHAIN_BREAKER_THRESHOLD,
+    breakerCooldownMs: CHAIN_BREAKER_COOLDOWN_MS,
     providers: [createViemChainProvider({
       source: providerIdOf(env),
       delegationManager: env.DELEGATION_MANAGER as Address,
