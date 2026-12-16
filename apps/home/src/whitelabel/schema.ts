@@ -12,7 +12,7 @@
  *  `org-badges` is read-only: the verified MyOrgWallet badges of one organization the person stewards, and nothing else
  *  of its library. */
 export type HomeApiBearerRoute =
-  | 'governing-organizations' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
+  | 'governing-organizations' | 'myorgwallet-admin' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
   | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge' | 'account-badge' | 'org-badges' | 'person-badges' | 'name-search';
 
 /** A relying app registered with this trust site (the OIDC client registry, configured). */

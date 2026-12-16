@@ -198,7 +198,7 @@ const faithImpact: WhiteLabelConfig = {
       redirect_uris: ['https://myorgwallet.com/', 'https://myorgwallet.faithnet.ai/', 'http://localhost:4173/'],
       allowed_scopes: ['openid', 'profile', 'agent'],
       allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'service-agent-wire', 'peer-session'],
-      home_api_bearer: ['governing-organizations', 'linkedin-badge', 'account-badge'],
+      home_api_bearer: ['governing-organizations', 'myorgwallet-admin', 'linkedin-badge', 'account-badge'],
       serviceAgentConfig: { a2aBase: 'https://myorgwallet-a2a.faithnet.ai' },
       walletRecordConfig: { returnPath: '/records' },
       setup_notice: 'MyOrgWallet uses your personal smart account and can show the organizations you belong to so you can choose your wallet.',

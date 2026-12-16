@@ -92,6 +92,23 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
   const view = url.searchParams.get('view');
+  // Use the same verified grants as Salt Exchange's program steward check. The wallet
+  // receives just the decision for its own workspace, without access to anyone's wires.
+  if (view === 'myorgwallet-admin') {
+    const aud = unverifiedAud(token);
+    if (!auth.startsWith('Bearer ') || aud !== 'myorgwallet' || !appMayBear(aud, 'myorgwallet-admin') ||
+        CHAIN_ID !== 34348 || [...url.searchParams.keys()].some(k => k !== 'view'))
+      return jsonCors({ error: 'Use your MyOrgWallet sign-in.' }, request, 403);
+    const person = await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env)).catch(() => null);
+    if (!person) return jsonCors({ error: 'Sign in again.' }, request, 401);
+    const { issuingWorkspace, orgIssuer } = await import('@ap-home/shared/myorgwallet-issuer');
+    const admin = await programSteward(env, {
+      workspace: issuingWorkspace, governor: orgIssuer, purpose: 'myorgwallet',
+    }, person);
+    const response = jsonCors({ person, admin }, request);
+    response.headers.set('cache-control', 'private, no-store');
+    return response;
+  }
   if (view === 'verified-treasuries') {
     const aud = unverifiedAud(token);
     if (!auth.startsWith('Bearer ') || !aud || !getClient(aud)?.verified_treasuries ||
