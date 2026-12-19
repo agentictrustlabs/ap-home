@@ -26,3 +26,7 @@ memberships, failed reads, batching and separation across organizations.
 Existing membership records are required for recovery. This work cannot
 reconstruct a grant that was never recorded. Relying-app and broker grant
 recovery, operator backfill and confirmation on a second Home remain separate.
+
+The issuance and recovery caveat builder belongs to the same spec 450
+`org-resource-access-grant` lifetime class as the enrollment signer. Test both
+with the existing 365-day ceiling. This change grants no additional lifetime.
