@@ -1,6 +1,6 @@
 ap-home | Software licenses
 
-Dependency lock SHA-256 0ea303a42b6f5ff92d5e2fa8052d5e5086b517f91a8252add367313f7a994eb6
+Dependency lock SHA-256 b59316207798ff14c0a7e7c7829b41458c2453c3794f3752d9aae8c985c7ec41
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 

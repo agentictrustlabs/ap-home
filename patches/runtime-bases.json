@@ -1,0 +1,37 @@
+{
+  "audit": {
+    "version": "1.0.0-alpha.50",
+    "integrity": "sha512-RqKcIQNtktYuykjxJF2AQpCq+RMV8h+yqLbROK0CvIkVUBURTyN6nFbQzSN4cfhjMxsYrYu7wbezJzEtmwZgGw==",
+    "manifest": "46790991f7a8b8b128be8f5c187e74ce4fef0452430daf2116488fbd45ba361a",
+    "installedJS": "058b42adf48547ca422e2b5c3ef5eaa77d9e9f76bb9d04e8f378ef9e6f4fcad4",
+    "installedTypes": "9645ff7aec4059ea040b8c6bf1b026bf4ea179d0516dd4a0fe0957b7f13a2203"
+  },
+  "harness": {
+    "version": "0.0.0-alpha.34",
+    "integrity": "sha512-/nmjHvTCpgCsp2kxYD5udKHjg/p9GEGtSyTWqGJ8DZztHzMYm+grBSi7AYj92DX9mlUAIIEXG9D3SDxIDJOjeA==",
+    "manifest": "3edce20757590b0562596b7de9fc079df0751f44156c2fb16e4e6df34f6de440",
+    "originalJS": "04b884fc6befb430ae869f8f54c9913203da54cc722735860cc1c152f54233dc",
+    "originalTypes": "6766bb9d8ad098d91d9224ce5d55edd52c749fb27375c20063da6272941ef51b"
+  },
+  "orchestration": {
+    "version": "0.0.0-alpha.31",
+    "integrity": "sha512-/NlojrbNShmNgPCXnBekFhaWXMCwoq/St72GOojaN2Fyia6OdxaVcof1X1SJh3re20Ucb+SxWJ0X10Kxm3hsVw==",
+    "manifest": "5243f3b834a697ad4bfb47bdcad96b97dffcdb5e11a29fe54d27334805ab29c3",
+    "originalJS": "4b3cd33afc4e574e7fad29139e14eac4edf2f15507a45ffa4ee9f99066af5220",
+    "originalTypes": "1f4c0162aad67d9e017c1765935c784a1950d20c228555401aed6f0aa8a479a3"
+  },
+  "key-custody": {
+    "version": "1.0.0-alpha.50",
+    "integrity": "sha512-++AodMmAQi7wURQ9+pLSJ1vGnYi9COCNyx+3twUOupVju8E3U0Qh7Q07xtenJ3O0tN14ZAya2ieZ7QbQgxzz2g==",
+    "manifest": "361ae2a39b03515e5eabc43abbecb1d64cee7b9fdb220a853a46d0dfb18d8132",
+    "originalJS": "07218bbf8fe774987ed79e81d6d028c833260e59a7a76fd2f4730ed64acd8d6d",
+    "originalTypes": "6b9340dec934f3eecce1dda255f9f826b890014bf20007ccb48bbf5d18555f14"
+  },
+  "coordination": {
+    "version": "0.0.0-alpha.33",
+    "integrity": "sha512-Gb5Ihbdtdp426exhII8m5Mb2VZ6JRNw55KEvVq9Ic1TW8BKCWBJ50aJDIxyMGKNsLwSmZOAvUHtNRjqI/eDToQ==",
+    "manifest": "8bc8245eccc63181af876d1ca7c5e80e9723de7f9e217a23707e13af65ec1255",
+    "originalJS": "61f9c5a4d09b8a30c15e017706dae59b318ef51ccfb1b26f06257a836d6137a8",
+    "originalTypes": "b30e802e8a5f10913440a402d09582946ae29b9cea4a2d93fbbaf8ff9766b9bb"
+  }
+}

@@ -1,0 +1,24 @@
+diff --git a/dist/approval-verifier.js b/dist/approval-verifier.js
+index d4101dc57300..45b71cc10631 100644
+--- a/dist/approval-verifier.js
++++ b/dist/approval-verifier.js
+@@ -25,6 +25,12 @@ export function signedApprovalVerifier(opts) {
+     const rolesOf = async (approver) => {
+         try {
+-            const r = await opts.rolesOf(approver);
+-            return Array.isArray(r) ? r : [];
++            const roles = await opts.rolesOf(approver);
++            if (!Array.isArray(roles) || !roles.length)
++                return null;
++            for (const role of roles) {
++                if (typeof role !== 'string' || !role.trim())
++                    return null;
++            }
++            return roles;
+         }
+         catch {
+@@ -198,3 +204,2 @@ export async function approvalsToSignWithMandate(input) {
+     return out.map(({ purpose, digest }) => ({ purpose, digest }));
+ }
+-//# sourceMappingURL=approval-verifier.js.map
+\ No newline at end of file

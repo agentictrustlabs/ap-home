@@ -1,0 +1,74 @@
+{
+  "base": "73788992aeb44b667b4e687586d69317c2432cee",
+  "beforeSecurity": "cccdb7fa3347a09fa1c2451981fe65e74896efda",
+  "revision": "3f515cc0807682f729cc3601aeab5d1185471a5a",
+  "typescript": "5.7.3",
+  "packages": {
+    "harness": {
+      "sourceFiles": [
+        "packages/harness/src/approval-verifier.ts"
+      ],
+      "changedFiles": [
+        "approval-verifier.js"
+      ],
+      "originalJS": "04b884fc6befb430ae869f8f54c9913203da54cc722735860cc1c152f54233dc",
+      "installedJS": "5f05ca69af2baa1443c6958eaab247ab9b36b5bd453d6bca0a6503c3151c3b10",
+      "installedTypes": "6766bb9d8ad098d91d9224ce5d55edd52c749fb27375c20063da6272941ef51b",
+      "patchSHA256": "cc70783355d0432f416b700bd9f50b759e531904b06942b2e70eff08c8c1ad19"
+    },
+    "orchestration": {
+      "sourceFiles": [
+        "packages/orchestration/src/approval.ts",
+        "packages/orchestration/src/loop.ts",
+        "packages/orchestration/src/provenance.ts"
+      ],
+      "changedFiles": [
+        "approval.js",
+        "loop.js",
+        "provenance.js"
+      ],
+      "originalJS": "4b3cd33afc4e574e7fad29139e14eac4edf2f15507a45ffa4ee9f99066af5220",
+      "installedJS": "f9f30fe20c697459d44c02412db02e7fd6772214be54ab2410a16712f470489b",
+      "installedTypes": "1f4c0162aad67d9e017c1765935c784a1950d20c228555401aed6f0aa8a479a3",
+      "patchSHA256": "e1f6720105fa19420c9b728427a7e259519a1eefb767a415f7aaa767f699cf39"
+    },
+    "key-custody": {
+      "sourceFiles": [
+        "packages/key-custody/src/providers/agentic.ts",
+        "packages/key-custody/src/providers/gcp.ts",
+        "packages/key-custody/src/providers/local.ts",
+        "packages/key-custody/src/relayer-account.ts",
+        "packages/key-custody/src/signing-audit.ts",
+        "packages/key-custody/src/types.ts"
+      ],
+      "changedFiles": [
+        "providers/agentic.js",
+        "providers/gcp.js",
+        "providers/local.d.ts",
+        "providers/local.js",
+        "relayer-account.d.ts",
+        "relayer-account.js",
+        "signing-audit.d.ts",
+        "signing-audit.js",
+        "types.d.ts"
+      ],
+      "originalJS": "07218bbf8fe774987ed79e81d6d028c833260e59a7a76fd2f4730ed64acd8d6d",
+      "installedJS": "33861abb69ee706e23ca7b799b23a0315c7ae3033c265857bee23fb38597fc3a",
+      "installedTypes": "0bdd1c0515906fbe1bdf6d9761720ce494eaabf96b72c89f2bad2d86726afd8d",
+      "patchSHA256": "b6c8a46868a8811f1454a8713024f8899a6462379515238943f62463a995e92e"
+    },
+    "coordination": {
+      "sourceFiles": [
+        "packages/coordination/src/execution/compile.ts"
+      ],
+      "changedFiles": [
+        "execution/compile.d.ts",
+        "execution/compile.js"
+      ],
+      "originalJS": "61f9c5a4d09b8a30c15e017706dae59b318ef51ccfb1b26f06257a836d6137a8",
+      "installedJS": "ae4aa42582ae08f59a43d5dfdd1252a4482cb6bb14ae2d458bfbc10b9e016132",
+      "installedTypes": "e56f0b84693b0661662d9846816a59e73c15195a6fb0604ff55285f1282bb7e0",
+      "patchSHA256": "621a2862f28804e6c0d272beec4950c0d06d77368304aa70e2d5fc081fe50935"
+    }
+  }
+}

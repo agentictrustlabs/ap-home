@@ -1,0 +1,334 @@
+diff --git a/dist/providers/agentic.js b/dist/providers/agentic.js
+index 99ec5ec299bf..2963261e02c8 100644
+--- a/dist/providers/agentic.js
++++ b/dist/providers/agentic.js
+@@ -16,4 +16,5 @@ import { p256 } from '@noble/curves/nist.js';
+ import { secp256k1 } from '@noble/curves/secp256k1.js';
+ import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from '../signing-audit.js';
+ import { unwrapSecret } from '../types.js';
+ /** Dev helper: wrap a fixture token `Secret` as a provider. Never use in production. */
+@@ -317,26 +318,21 @@ export class RemoteAgenticKmsSigner {
+         if (this.#auditSink) {
+             const ctx = input.auditContext ?? {};
+-            try {
+-                await this.#auditSink.write(buildEvent({
+-                    action: 'key-custody.sign',
+-                    outcome: 'success',
+-                    actor: { type: 'system', id: 'agentic-kms' },
+-                    subject: { type: 'sign-digest', id: hex(input.digest) },
+-                    context: {
+-                        keyId,
+-                        keyVersion: String(r['keyVersion']),
+-                        signerAddress,
+-                        provider: 'agentic-kms',
+-                        protectionLevel: String(r['protectionLevel']),
+-                        toolId: ctx.toolId ?? null,
+-                        actionId: ctx.actionId ?? null,
+-                        // Raw sessionId MUST NEVER be logged.
+-                        sessionHash: ctx.sessionId ? hex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18) : null,
+-                    },
+-                }));
+-            }
+-            catch {
+-                /* fail-soft, matching the local signer */
+-            }
++            await writeSigningAudit(this.#auditSink, {
++                action: 'key-custody.sign',
++                outcome: 'success',
++                actor: { type: 'system', id: 'agentic-kms' },
++                subject: { type: 'sign-digest', id: hex(input.digest) },
++                context: {
++                    keyId,
++                    keyVersion: String(r['keyVersion']),
++                    signerAddress,
++                    provider: 'agentic-kms',
++                    protectionLevel: String(r['protectionLevel']),
++                    toolId: ctx.toolId ?? null,
++                    actionId: ctx.actionId ?? null,
++                    // Raw sessionId MUST NEVER be logged.
++                    sessionHash: ctx.sessionId ? hex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18) : null,
++                },
++            });
+         }
+         return { signature, keyId, signerAddress };
+@@ -436,10 +432,5 @@ export class AkcsEs256Signer {
+             throw new Error('[agentic-kms] the ES256 signature does not verify against the key');
+         if (this.#auditSink) {
+-            try {
+-                await this.#auditSink.write(buildEvent({ action: 'key-custody.sign', outcome: 'success', actor: { type: 'system', id: 'agentic-kms' }, subject: { type: 'sign-digest', id: hex(digest) }, context: { keyId: String(r['keyId']), keyVersion: String(r['keyVersion']), kid: this.kid, signingPurpose: this.#purpose, audience: ev.audience, provider: 'agentic-kms', protectionLevel: String(r['protectionLevel']) } }));
+-            }
+-            catch {
+-                /* fail-soft, matching the secp256k1 signer */
+-            }
++            await writeSigningAudit(this.#auditSink, { action: 'key-custody.sign', outcome: 'success', actor: { type: 'system', id: 'agentic-kms' }, subject: { type: 'sign-digest', id: hex(digest) }, context: { keyId: String(r['keyId']), keyVersion: String(r['keyVersion']), kid: this.kid, signingPurpose: this.#purpose, audience: ev.audience, provider: 'agentic-kms', protectionLevel: String(r['protectionLevel']) } });
+         }
+         return signature;
+@@ -485,3 +476,2 @@ function jwkToSec1(jwk) {
+     return out;
+ }
+-//# sourceMappingURL=agentic.js.map
+\ No newline at end of file
+diff --git a/dist/providers/gcp.js b/dist/providers/gcp.js
+index b497aaaee691..c8953a21f779 100644
+--- a/dist/providers/gcp.js
++++ b/dist/providers/gcp.js
+@@ -19,4 +19,5 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
+ import { sha256 } from '@noble/hashes/sha2.js';
+ import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from '../signing-audit.js';
+ import { canonicalContextBytes } from '../aad.js';
+ import { bytesToHex, base64Decode, base64Encode, pemToDer, bigIntTo32Bytes, parseDerEcdsa, normalizeLowS, parseSpkiUncompressedSecp256k1PubKey, publicKeyToAddress, findRecoveryByte, } from '../kms/secp256k1-core.js';
+@@ -96,24 +97,19 @@ export class GcpKmsSigner {
+         if (this.auditSink) {
+             const ctx = input.auditContext ?? {};
+-            try {
+-                await this.auditSink.write(buildEvent({
+-                    action: 'key-custody.sign',
+-                    outcome: 'success',
+-                    actor: { type: 'system', id: 'gcp-kms-signer' },
+-                    subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
+-                    context: {
+-                        keyId: this.keyName,
+-                        signerAddress,
+-                        toolId: ctx.toolId ?? null,
+-                        actionId: ctx.actionId ?? null,
+-                        sessionHash: ctx.sessionId
+-                            ? bytesToHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
+-                            : null,
+-                    },
+-                }));
+-            }
+-            catch {
+-                /* fail-soft */
+-            }
++            await writeSigningAudit(this.auditSink, {
++                action: 'key-custody.sign',
++                outcome: 'success',
++                actor: { type: 'system', id: 'gcp-kms-signer' },
++                subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
++                context: {
++                    keyId: this.keyName,
++                    signerAddress,
++                    toolId: ctx.toolId ?? null,
++                    actionId: ctx.actionId ?? null,
++                    sessionHash: ctx.sessionId
++                        ? bytesToHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
++                        : null,
++                },
++            });
+         }
+         return { signature: sig65, keyId: this.keyName, signerAddress };
+@@ -237,3 +233,2 @@ export class GcpKmsProvider {
+     }
+ }
+-//# sourceMappingURL=gcp.js.map
+\ No newline at end of file
+diff --git a/dist/providers/local.d.ts b/dist/providers/local.d.ts
+index 064449d2964e..04e38b171e1e 100644
+--- a/dist/providers/local.d.ts
++++ b/dist/providers/local.d.ts
+@@ -1,5 +1,5 @@
+ import { hexToBytes, bytesToHex, toHex, type Address, type Hex } from 'viem';
+ import type { A2AKeyProvider, KmsAccountBackend } from '../types.js';
+-import { type AuditSink } from '@agenticprimitives/audit';
++import type { AuditSink } from '@agenticprimitives/audit';
+ export declare class LocalAesProvider implements A2AKeyProvider {
+     readonly keyVersion = "local-v1";
+@@ -108,3 +108,2 @@ export declare function verifyEs256(jwk: {
+     y: string;
+ }, message: Uint8Array, signature: Uint8Array): boolean;
+-//# sourceMappingURL=local.d.ts.map
+\ No newline at end of file
+diff --git a/dist/providers/local.js b/dist/providers/local.js
+index 5fd3e63f92e2..8f35801c32a4 100644
+--- a/dist/providers/local.js
++++ b/dist/providers/local.js
+@@ -21,5 +21,5 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
+ import { hexToBytes, bytesToHex, toHex } from 'viem';
+ import { canonicalContextBytes } from '../aad.js';
+-import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from '../signing-audit.js';
+ const HKDF_INFO = 'agenticprimitives/local-aes:v1';
+ const SALT_BYTES = 16;
+@@ -210,25 +210,20 @@ export class LocalSecp256k1Signer {
+         if (this.auditSink) {
+             const ctx = input.auditContext ?? {};
+-            try {
+-                await this.auditSink.write(buildEvent({
+-                    action: 'key-custody.sign',
+-                    outcome: 'success',
+-                    actor: { type: 'system', id: 'local-secp256k1-signer' },
+-                    subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
+-                    context: {
+-                        keyId: 'local-master-secp256k1',
+-                        signerAddress: this.addr,
+-                        toolId: ctx.toolId ?? null,
+-                        actionId: ctx.actionId ?? null,
+-                        // Hash sessionId — never log raw.
+-                        sessionHash: ctx.sessionId
+-                            ? toHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
+-                            : null,
+-                    },
+-                }));
+-            }
+-            catch {
+-                /* fail-soft */
+-            }
++            await writeSigningAudit(this.auditSink, {
++                action: 'key-custody.sign',
++                outcome: 'success',
++                actor: { type: 'system', id: 'local-secp256k1-signer' },
++                subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
++                context: {
++                    keyId: 'local-master-secp256k1',
++                    signerAddress: this.addr,
++                    toolId: ctx.toolId ?? null,
++                    actionId: ctx.actionId ?? null,
++                    // Hash sessionId — never log raw.
++                    sessionHash: ctx.sessionId
++                        ? toHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
++                        : null,
++                },
++            });
+         }
+         return {
+@@ -302,3 +297,2 @@ export function verifyEs256(jwk, message, signature) {
+     }
+ }
+-//# sourceMappingURL=local.js.map
+\ No newline at end of file
+diff --git a/dist/relayer-account.d.ts b/dist/relayer-account.d.ts
+index 20430bbb4b62..50a74c5acefd 100644
+--- a/dist/relayer-account.d.ts
++++ b/dist/relayer-account.d.ts
+@@ -1,4 +1,4 @@
+ import { type LocalAccount } from 'viem';
+-import { type AuditSink } from '@agenticprimitives/audit';
++import type { AuditSink } from '@agenticprimitives/audit';
+ import type { KmsAccountBackend } from './types.js';
+ /**
+@@ -42,3 +42,2 @@ export interface CreateRelayerAccountOpts {
+  */
+ export declare function createRelayerAccount(backend: KmsAccountBackend, opts: CreateRelayerAccountOpts): Promise<LocalAccount>;
+-//# sourceMappingURL=relayer-account.d.ts.map
+\ No newline at end of file
+diff --git a/dist/relayer-account.js b/dist/relayer-account.js
+index 49eedfe688e0..5f15c234cc48 100644
+--- a/dist/relayer-account.js
++++ b/dist/relayer-account.js
+@@ -37,10 +37,8 @@
+ //                        the digest, never the digest itself
+ //
+-// Fail-soft: audit emission errors are caught and silently dropped so
+-// a logging outage cannot break the relay flow. Consumers who need
+-// fail-hard semantics should wrap the supplied sink with
+-// `composeFailHardSinks` from @agenticprimitives/audit.
++// The relay emits a separate role-tagged event. A failed audit write
++// withholds the signed result unless the sink is explicitly best-effort.
+ import { hashMessage, hashTypedData, keccak256, serializeTransaction, } from 'viem';
+-import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from './signing-audit.js';
+ import { createKmsViemAccount } from './kms-viem-account.js';
+ import { assertTypedDataChainId } from './account.js';
+@@ -54,27 +52,20 @@ async function emitRelaySign(auditSink, role, signerAddress, opType, digest, txC
+     if (!auditSink)
+         return;
+-    try {
+-        await auditSink.write(buildEvent({
+-            action: 'key-custody.relay.sign',
+-            outcome: 'success',
+-            actor: { type: 'system', id: role },
+-            subject: { type: opType, id: digestFingerprint(digest) },
+-            context: {
+-                role,
+-                signerAddress,
+-                opType,
+-                to: txContext?.to ?? null,
+-                // Audit context values must be JSON-serialisable; emit value as
+-                // a decimal string (bigint loses precision on JSON.stringify).
+-                value: txContext?.value !== undefined ? txContext.value.toString() : null,
+-                digestFingerprint: digestFingerprint(digest),
+-            },
+-        }));
+-    }
+-    catch {
+-        // Fail-soft: an audit sink outage cannot break the relay flow.
+-        // Consumers who want fail-hard semantics wrap with
+-        // composeFailHardSinks from @agenticprimitives/audit.
+-    }
++    await writeSigningAudit(auditSink, {
++        action: 'key-custody.relay.sign',
++        outcome: 'success',
++        actor: { type: 'system', id: role },
++        subject: { type: opType, id: digestFingerprint(digest) },
++        context: {
++            role,
++            signerAddress,
++            opType,
++            to: txContext?.to ?? null,
++            // Audit context values must be JSON-serialisable; emit value as
++            // a decimal string (bigint loses precision on JSON.stringify).
++            value: txContext?.value !== undefined ? txContext.value.toString() : null,
++            digestFingerprint: digestFingerprint(digest),
++        },
++    });
+ }
+ /**
+@@ -146,3 +137,2 @@ export async function createRelayerAccount(backend, opts) {
+     };
+ }
+-//# sourceMappingURL=relayer-account.js.map
+\ No newline at end of file
+diff --git a/dist/signing-audit.d.ts b/dist/signing-audit.d.ts
+new file mode 100644
+index 000000000000..31bad220c53f
+--- /dev/null
++++ b/dist/signing-audit.d.ts
+@@ -0,0 +1,2 @@
++import { buildEvent, type AuditSink } from '@agenticprimitives/audit';
++export declare function writeSigningAudit(sink: AuditSink, event: Parameters<typeof buildEvent>[0]): Promise<void>;
+diff --git a/dist/signing-audit.js b/dist/signing-audit.js
+new file mode 100644
+index 000000000000..9a4f659c88db
+--- /dev/null
++++ b/dist/signing-audit.js
+@@ -0,0 +1,21 @@
++// Spec 458, ARCH-H5. A provider may already have signed. Keep its result private
++// until the configured audit sink has accepted this signing event.
++import { buildEvent } from '@agenticprimitives/audit';
++export async function writeSigningAudit(sink, event) {
++    let bestEffort = false;
++    try {
++        // Read the mark once, before a sink can change it during write. A bare sink
++        // may make its own durability choice per action, so honor its rejection.
++        const mode = sink.durability;
++        bestEffort = mode === 'best-effort';
++        const ack = await sink.write(buildEvent(event));
++        if (mode !== 'required' || ack?.stored === true)
++            return;
++    }
++    catch {
++        if (bestEffort)
++            return;
++    }
++    // Backend errors may carry sensitive request details. Do not attach a cause.
++    throw new Error('[key-custody] signing audit failed, signature withheld');
++}
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 7ade7b765877..47a41ad0aca4 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -73,5 +73,6 @@ export interface BuildOpts {
+      * Optional audit sink threaded into signers so every signing op emits
+      * `key-custody.sign`. Consumers share one sink across all primitives
+-     * so rows land in one trail. Fail-soft if the sink throws.
++     * so rows land in one trail. A rejected write withholds the signature
++     * unless the sink is marked best-effort. Required writes must acknowledge storage.
+      */
+     auditSink?: AuditSink;
+@@ -148,3 +149,2 @@ export interface KmsAccountBackend {
+ }
+ export {};
+-//# sourceMappingURL=types.d.ts.map
+\ No newline at end of file

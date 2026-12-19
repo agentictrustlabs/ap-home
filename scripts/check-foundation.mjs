@@ -1,8 +1,10 @@
 import './check-evaluation-install.mjs';
 import './check-home-release.mjs';
+import { verifyRuntime } from './check-runtime-patches.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 
+verifyRuntime({ installed: existsSync('node_modules') });
 const read = (file) => readFileSync(file, 'utf8');
 const json = (file) => JSON.parse(read(file));
 const steward = 'Agentic Primitives Foundation';

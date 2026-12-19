@@ -95,6 +95,12 @@
       "hono@<4.13.16": "4.13.23",
       "@agenticprimitives/provenance-node>@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a"
     },
+    "patchedDependencies": {
+      "@agenticprimitives/coordination@0.0.0-alpha.33": "patches/coordination.patch",
+      "@agenticprimitives/harness@0.0.0-alpha.34": "patches/harness.patch",
+      "@agenticprimitives/orchestration@0.0.0-alpha.31": "patches/orchestration.patch",
+      "@agenticprimitives/key-custody@1.0.0-alpha.50": "patches/key-custody.patch"
+    },
     "onlyBuiltDependencies": [
       "esbuild",
       "workerd"
