@@ -116,7 +116,7 @@ import type { AuditSink, RequiredAuditSink } from '@agenticprimitives/audit';
 import { enforcersFromEnv } from './org-wire.js';
 import { wireToDelegation, type DelegationWireV1 } from '@agenticprimitives/a2a';
 import { withGatewayVariant, routeProvider, routePolicy, meterFor, selectPlanner, selectComposer, defaultProvider, plannerPromptBudget, type LlmProvider, type RoutePolicy, type RouteDecision, type RouteNeed , RULE_BASED_PLANNER } from './orchestration.js';
-import { ASK_DISCOVERY_TOOLS } from '@agenticprimitives/context';
+import { ASK_DISCOVERY_TOOLS } from './ask-kind-listing.js';
 import { recentToolsOf } from './ops-index.js';
 import { structuredCallFor, textStreamFor, logprobChoiceFor, kbRetrievalMode, kbGraphQueriesServed, type StructuredCallRecordV1 } from './context-wiring.js';
 

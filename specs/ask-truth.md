@@ -19,6 +19,13 @@ can establish an empty kind. Compare the reference to `list_agents_by_kind`
 evidence. Graph queries are optional and must stay disabled unless an
 operator explicitly enables them on a graph estate.
 
+The pinned context package at 0.0.0-alpha.32 predates the fixed listing.
+While this pin remains, the Home runtime supplies the public directory
+binding over the existing discovery transport. Filter by kind, declared
+agent type or suffix. Forward only those fields and a bounded page size.
+Distinguish a failed read, an empty listing and a truncated page. Prefer
+the package binding once the package exports this tool.
+
 The nightly task consumes standard output and the process status. Limit the
 report to fixed case identifiers, local failure codes and totals. Do not print
 questions, contact details, addresses, answers, evidence, prompts, credentials

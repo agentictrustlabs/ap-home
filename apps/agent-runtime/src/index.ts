@@ -161,7 +161,8 @@ import {
 } from '@agenticprimitives/audit';
 import { createD1AuditSink, requiredRuntimeStore, requiresRuntimeAudit } from './audit-d1.js';
 import { runOrchestration, llmAllowlist, type LlmProvider } from './orchestration.js';
-import { ASK_DISCOVERY_TOOL_IDS, askDiscoveryInvoker, householdMembers, ownAgentsOfType, choicesFor } from '@agenticprimitives/context';
+import { householdMembers, ownAgentsOfType, choicesFor } from '@agenticprimitives/context';
+import { ASK_DISCOVERY_TOOL_IDS, askDiscoveryInvoker } from './ask-kind-listing.js';
 import { KB_QUESTION_TOOL, kbQuestionInvoker, KB_RETRIEVE_TOOL, kbRetrieveInvoker } from '@agenticprimitives/context';
 import { discoveryFetchFor, structuredCallFor, type StructuredCallRecordV1 } from './context-wiring.js';
 import { VAULT_QUESTION_TOOL, vaultQuestionInvoker, type ReadableVault } from '@agenticprimitives/context';
