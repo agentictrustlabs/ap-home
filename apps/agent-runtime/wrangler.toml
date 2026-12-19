@@ -182,9 +182,7 @@ WARM_AGENTS = "0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4
 # Spec 408 — the contract generation this estate runs: "1" = the contracts deployed today (raw approved hashes,
 # Spec 445 — GENERATION 4 since 2026-11-11 (fresh Deploy.s.sol on faithchain; faithnet re-chartered in place).
 CONTRACTS_GENERATION = "4"
-# Spec 415 A4 — this is a COMPARISON estate: the `variant` knob on /harness/ask is open to an agent's own steward, and
-# runs by test personas may be exported to an eval store inside a capture window. Never on a production estate.
-EVAL_CAPTURE = "on"
+# No EVAL_CAPTURE binding while experimental comparisons are disabled.
 # Spec 400 W1c — the standard runtime image serves acp-stub-agent. See runtime-container/README.md for operator builds.
 # Spec 397 W2 — the ARD registry this deployment's agents find other agents in.
 ARD_REGISTRY_ORIGIN = "https://discovery-a2a.faithnet.io"
@@ -323,7 +321,7 @@ A2A_KMS_BACKEND = "agentic-kms"
 # A single matching subject cannot establish recovery for the whole estate.
 # Keep the existing custody root and binding until an independently verified recovery.
 A2A_CUSTODY_KMS_BACKEND = "local-aes"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+# No general key override. The managed runtime enforces false before dispatch.
 AKCS_BASE_URL = "https://kms.faithnet.io"
 AKCS_TENANT_ID = "faithnet"
 # The SIGNING key the relayer signs userOps with. Its address is 0xf9a98b25…f2c5 — new, and never used
@@ -794,7 +792,7 @@ AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 # `buildCallUserOp failed — relayer on agentic-kms requires AKCS_RELAY_KEY_ID (no fallback)`.
 A2A_RELAYER_KMS_BACKEND = "agentic-kms"  # spec 441 D3 — the relayer signs with an AKCS key, not a Worker secret
 A2A_CUSTODY_KMS_BACKEND = "local-aes"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 # The estate's own service agents, deployed by scripts/bootstrap-estate.mts (salt 0 and salt 1 over its
 # interactions key). Never faithnet's: those are custodied by a key this Worker does not hold.
 INTERACTIONS_SERVICE_SA = "0xaECe2A964bEE8aCe5C80655c408390F3628217b5"
@@ -965,7 +963,7 @@ A2A_CUSTODY_KMS_BACKEND = "local-aes"
 A2A_RELAYER_KMS_BACKEND = "agentic-kms"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 ORCHESTRATION_LLM = "gemini"
 FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
 ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
@@ -1125,7 +1123,7 @@ A2A_CUSTODY_KMS_BACKEND = "local-aes"
 A2A_RELAYER_KMS_BACKEND = "agentic-kms"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 ORCHESTRATION_LLM = "gemini"
 FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
 ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
@@ -1285,7 +1283,7 @@ A2A_CUSTODY_KMS_BACKEND = "local-aes"
 A2A_RELAYER_KMS_BACKEND = "agentic-kms"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 ORCHESTRATION_LLM = "gemini"
 FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
 ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
@@ -1445,7 +1443,7 @@ A2A_CUSTODY_KMS_BACKEND = "local-aes"
 A2A_RELAYER_KMS_BACKEND = "agentic-kms"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 ORCHESTRATION_LLM = "gemini"
 FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
 ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
@@ -1606,7 +1604,7 @@ A2A_CUSTODY_KMS_BACKEND = "local-aes"
 A2A_RELAYER_KMS_BACKEND = "agentic-kms"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 ORCHESTRATION_LLM = "gemini"
 FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
 ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"

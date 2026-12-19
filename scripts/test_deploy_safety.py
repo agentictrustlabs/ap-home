@@ -66,6 +66,8 @@ class SafetyTests(unittest.TestCase):
         worker = self.root / 'apps/agent-runtime/wrangler.toml'
         worker.parent.mkdir()
         base = '[env.production.vars]\nESTATE_STAGE="production"\nA2A_KMS_BACKEND="agentic-kms"\n'
+        base += 'A2A_CUSTODY_KMS_BACKEND="local-aes"\nA2A_ALLOW_LOCAL_MASTER_KEY="false"\n'
+        base += 'AKCS_BASE_URL="https://kms.example"\nAKCS_TENANT_ID="estate"\nAKCS_RELAY_KEY_ID="relay"\n'
         binding = '[[env.production.kv_namespaces]]\nbinding="SUBJECT_SA_MAP"\nid="test-id"\n'
 
         def inspect(text, env=None):
@@ -82,7 +84,14 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual([], inspect(pm + signer + binding + ops))
         self.assertTrue(inspect(base))
         self.assertTrue(inspect(base + binding + binding))
-        for value in ['unknown', '', 'local-aes']:
+        for key in ['A2A_CUSTODY_KMS_BACKEND', 'AKCS_BASE_URL', 'AKCS_TENANT_ID', 'AKCS_RELAY_KEY_ID']:
+            self.assertTrue(inspect(''.join(x for x in base.splitlines(True) if not x.startswith(key)) + binding))
+        self.assertEqual([], inspect(base.replace('A2A_ALLOW_LOCAL_MASTER_KEY="false"', '') + binding))
+        self.assertTrue(inspect(base.replace('https://','http://') + binding))
+        self.assertTrue(inspect(base + 'AKCS_ACCEPTED_PROTECTION_LEVELS="DEV_LOCAL"\n' + binding))
+        self.assertTrue(inspect(base.replace('="false"','="true"') + binding))
+        self.assertTrue(inspect(base + binding, {'A2A_INTERACTIONS_SESSION_PRIVATE_KEY':'synthetic'}))
+        for value in ['unknown', '', 'local-aes', 'aws-kms']:
             self.assertTrue(inspect(base.replace('agentic-kms', value) + binding))
             self.assertTrue(inspect(base + f'A2A_RELAYER_KMS_BACKEND="{value}"\n' + binding))
         self.assertTrue(inspect(base + binding, {'A2A_MASTER_PRIVATE_KEY':'synthetic'}))

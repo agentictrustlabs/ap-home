@@ -360,6 +360,7 @@ import { brokerGrantVerdict } from './broker-grant-gate.js';
 export interface Env extends NetworkEnv {
   ESTATE_STAGE?: string;
   A2A_RELAYER_KMS_BACKEND?: string;
+  A2A_CUSTODY_KMS_BACKEND?: string;
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
@@ -725,10 +726,8 @@ export interface Env extends NetworkEnv {
   /**
    * Opt-in flag to allow LocalSecp256k1Signer (the in-memory secp256k1
    * signer backed by A2A_MASTER_PRIVATE_KEY) under NODE_ENV=production.
-   * Set to "true" in [env.production.vars] so the demo's lazy
-   * smart-account deploy + relayer paths work without standing up a
-   * managed KMS. The signer logs a loud one-time warning when this
-   * flag is in use. Must be removed before real-value keys land.
+   * Workstation only. All estate declarations disable general local
+   * signing. Person custody has a separate scoped derivation path.
    */
   A2A_ALLOW_LOCAL_MASTER_KEY?: string;
   /**
@@ -856,6 +855,9 @@ const MCP_AUDIENCE = 'urn:mcp:server:person';
 // Mirror the Worker env into process.env at request entry so identity-auth +
 // key-custody can resolve them without per-call wiring.
 function bridgeEnvToProcessEnv(env: Env) {
+  const managedEstate = env.ESTATE_STAGE === 'production' ||
+    (env.ESTATE_STAGE === 'development' && env.A2A_CUSTODY_KMS_BACKEND === 'local-aes' &&
+     (env.A2A_KMS_BACKEND === 'agentic-kms' || env.A2A_KMS_BACKEND === 'gcp-kms'));
   const keys = [
     'SESSION_JWT_SECRETS',
     'CSRF_SECRET',
@@ -871,6 +873,8 @@ function bridgeEnvToProcessEnv(env: Env) {
     // to local-aes / GcpKmsSigner throws "GCP_KMS_KEY_NAME is required". This gap was the real
     // reason the a2a KMS relay was deferred (the GCP transport itself is workerd-native).
     'A2A_KMS_BACKEND',
+    'A2A_RELAYER_KMS_BACKEND',
+    'A2A_CUSTODY_KMS_BACKEND',
     'GCP_KMS_KEY_NAME',
     'GCP_KMS_ENCRYPT_KEY_NAME',
     'GCP_SERVICE_ACCOUNT_JSON',
@@ -878,15 +882,20 @@ function bridgeEnvToProcessEnv(env: Env) {
   for (const k of keys) {
     const v = env[k];
     if (typeof v === 'string' && v.length > 0) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (process.env as any)[k] = v;
+      process.env[k] = v;
+    } else if (managedEstate && (k.startsWith('A2A_') || k.startsWith('GCP_'))) {
+      // Never inherit a development key or override from another request.
+      delete process.env[k];
     }
   }
-  // Mark dev so the local-aes production guard doesn't fire on `wrangler dev`.
-  // For real production, set NODE_ENV=production via wrangler.toml [env.production].
-  if (!process.env.NODE_ENV) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (process.env as any).NODE_ENV = 'development';
+  // Named managed estates use the production guards even when the runtime
+  // has no NODE_ENV. Workstation tests keep their own explicit environment.
+  if (managedEstate) {
+    process.env['NODE_ENV'] = 'production';
+    process.env.A2A_ALLOW_LOCAL_MASTER_KEY = 'false';
+    process.env.A2A_ALLOW_LOCAL_ENVELOPE_KEY = 'false';
+  } else if (!process.env.NODE_ENV && env.ESTATE_STAGE === 'development') {
+    process.env['NODE_ENV'] = 'development';
   }
   // Spec 445: a session secret under 32 bytes is refused at the first request of an isolate, not at first mint.
   if (!sessionSecretsChecked && env.SESSION_JWT_SECRETS) { assertSessionSecrets(env.SESSION_JWT_SECRETS); sessionSecretsChecked = true; }
@@ -6715,7 +6724,7 @@ app.post('/account/derive-address', async (c) => {
 // that actually hits the master key, so it's the canonical smoke test for
 // KMS migrations.
 app.get('/agent/identity', async (c) => {
-  const backend = (((process.env.A2A_RELAYER_KMS_BACKEND as KmsBackend | undefined) || (process.env.A2A_KMS_BACKEND as KmsBackend | undefined) || 'local-aes')) as KmsBackend;
+  const backend = (c.env.A2A_RELAYER_KMS_BACKEND || c.env.A2A_KMS_BACKEND || 'local-aes') as KmsBackend;
   try {
     // Read the relayer's address through the same helper the signing paths use, so this smoke test
     // reflects the real relayer backend (AKCS relay key on agentic-kms, LocalSecp256k1Signer on local-aes).
@@ -9110,7 +9119,7 @@ app.post('/custody/oidc/resolve', async (c) => {
   }
   const rotation = body.rotation ?? 0;
   try {
-    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation });
+    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation, auditSink: buildAuditSink(c.env) });
     const agent = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     const drift = await assertSubjectSaStable(c.env, body.iss, body.sub, agent);
     if (drift) return c.json({ ok: false, error: 'custody_root_changed', detail: drift }, 409);
@@ -10542,7 +10551,7 @@ app.post('/custody/youversion/store-token', async (c) => {
     return c.json({ ok: false, error: 'iss + sub + access_token + appKey required' }, 400);
   }
   try {
-    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation: 0 });
+    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation: 0, auditSink: buildAuditSink(c.env) });
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     if (c.env.ESTATE_STAGE === 'production' && await assertSubjectSaStable(c.env, body.iss, body.sub, sa)) {
       return c.json({ ok: false, error: 'custody_root_changed' }, 409);

@@ -167,10 +167,9 @@ for (const d of decls) {
 
   // posture — identical on every estate, and each one a security claim
   for (const [k, { value, why }] of Object.entries(POSTURE)) {
-    // Existing development estates still use local custody. Production requires migration first.
-    if (k === 'A2A_ALLOW_LOCAL_MASTER_KEY' && d.stage !== 'development') {
-      if (runtime[k] !== 'false') add(d.id, 'posture', k, 'production requires local custody signing disabled');
-    } else if (runtime[k] !== value) add(d.id, 'posture', k, `want ${value} · got ${runtime[k] ?? '<unset>'} — ${why}`);
+    // No permission when absent. The deployed managed runtime also sets this to false.
+    if (k === 'A2A_ALLOW_LOCAL_MASTER_KEY' && runtime[k] === undefined) continue;
+    if (runtime[k] !== value) add(d.id, 'posture', k, `want ${value} · got ${runtime[k] ?? '<unset>'} — ${why}`);
   }
   for (const k of REQUIRED_KEY_IDS) {
     if (!runtime[k]) add(d.id, 'posture', k, 'absent — the estate holds no pointer to this key, so something local is signing (441 D3)');

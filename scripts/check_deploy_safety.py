@@ -18,13 +18,13 @@ FLAGS = {
 # and other local-only switches remain forbidden in every deployed environment.
 DEV_ALLOWED = {
     'DEMO_PERSONAS_ENABLED', 'DEMO_PERSONA_SYSTEM_SIGNING', 'DEMO_CONNECT_ENABLED',
-    'NEXT_PUBLIC_ENABLE_DEMO_PEOPLE', 'DEMO_VAULT_PROVISION_ENABLED', 'A2A_ALLOW_LOCAL_MASTER_KEY',
+    'NEXT_PUBLIC_ENABLE_DEMO_PEOPLE', 'DEMO_VAULT_PROVISION_ENABLED',
     'DEMO_APPROVAL_STEWARD', 'LEGACY_VAULT_KEY_BINDINGS',
 }
 # Production relay and session providers are independent of spec 441 D4 person custody.
 ENVELOPE_BACKENDS = {'agentic-kms', 'gcp-kms'}
-RELAY_BACKENDS = ENVELOPE_BACKENDS | {'aws-kms'}
-SECRET_BINDINGS = {'A2A_MASTER_PRIVATE_KEY', 'A2A_CUSTODY_ROOT_KEY', 'A2A_SESSION_SECRET',
+RELAY_BACKENDS = ENVELOPE_BACKENDS
+SECRET_BINDINGS = {'A2A_MASTER_PRIVATE_KEY', 'A2A_INTERACTIONS_SESSION_PRIVATE_KEY', 'A2A_CUSTODY_ROOT_KEY', 'A2A_SESSION_SECRET',
                    'SESSION_JWT_SECRETS', 'A2A_MAC_SECRET', 'AKCS_TOKEN', 'GCP_SERVICE_ACCOUNT_JSON'}
 ROSTER_FLAGS = ('DEMO_PERSONAS_ENABLED', 'DEMO_PERSONA_SYSTEM_SIGNING')
 CREDENTIAL = re.compile(r'^(?:NEXT_PUBLIC_)?DEMO_(?:PERSONA_KEYS.*|.*(?:PRIVATE_KEY|SECRET|PASSWORD|TOKEN|MNEMONIC))$')
@@ -35,7 +35,7 @@ def forbidden(values, development=False, plaintext=False):
     # Report setting names only. Unsupported spellings are never interpreted as false.
     for key, value in values.items():
         if key in SECRET_BINDINGS and value not in (None, ''):
-            if plaintext or (key == 'A2A_MASTER_PRIVATE_KEY' and not development):
+            if plaintext or key in ('A2A_MASTER_PRIVATE_KEY', 'A2A_INTERACTIONS_SESSION_PRIVATE_KEY'):
                 yield key
         elif key == 'A2A_RELAYER_KMS_BACKEND' and not development and value not in RELAY_BACKENDS:
             yield key
@@ -120,6 +120,32 @@ def problems(root, env, app=None, target=None, demo_only=False):
                 yield scope + ': unexpected development stage'
             # Named development estates keep their declared session flows and local custody.
             dev = name in development and values.get('ESTATE_STAGE') == 'development'
+            if product == 'agent-runtime' and name:
+                if values.get('A2A_ALLOW_LOCAL_MASTER_KEY', 'false') != 'false':
+                    yield scope + ': set A2A_ALLOW_LOCAL_MASTER_KEY to false for scoped subject custody'
+                if values.get('A2A_CUSTODY_KMS_BACKEND') != 'local-aes':
+                    yield scope + ': require explicit existing estate subject custody under spec 441 D4'
+                backend = values.get('A2A_KMS_BACKEND')
+                relay = values.get('A2A_RELAYER_KMS_BACKEND', backend)
+                if backend not in ENVELOPE_BACKENDS or relay not in RELAY_BACKENDS:
+                    yield scope + ': missing or unsupported managed envelope or relay provider'
+                required = []
+                if 'agentic-kms' in (backend, relay):
+                    required.extend(['AKCS_BASE_URL', 'AKCS_TENANT_ID'])
+                    if not str(values.get('AKCS_BASE_URL', '')).startswith('https://'):
+                        yield scope + ': require HTTPS for AKCS_BASE_URL'
+                    levels = str(values.get('AKCS_ACCEPTED_PROTECTION_LEVELS', 'CVM_WRAPPED,CVM_DERIVED'))
+                    if any(level.strip() not in ('CVM_WRAPPED','CVM_DERIVED','AZURE_HSM_DIRECT') for level in levels.split(',')):
+                        yield scope + ': invalid AKCS_ACCEPTED_PROTECTION_LEVELS'
+                if relay == 'agentic-kms':
+                    required.append('AKCS_RELAY_KEY_ID')
+                elif relay == 'gcp-kms':
+                    required.append('GCP_KMS_KEY_NAME')
+                if backend == 'gcp-kms':
+                    required.append('GCP_KMS_ENCRYPT_KEY_NAME')
+                for field in required:
+                    if not isinstance(values.get(field), str) or not values[field].strip():
+                        yield scope + ': missing ' + field
             if product == 'agent-runtime' and name and not dev:
                 if 'PAYMASTER' in values:
                     for key in ('PAYMASTER', 'PAYMASTER_VERIFYING_SIGNER'):
@@ -130,8 +156,6 @@ def problems(root, env, app=None, target=None, demo_only=False):
                     if (len(stores) != 1 or not isinstance(stores[0].get('database_id'), str)
                             or not stores[0]['database_id'].strip()):
                         yield scope + ': require one bound OPS database for deployment limits'
-                if values.get('A2A_KMS_BACKEND') not in ENVELOPE_BACKENDS:
-                    yield scope + ': missing or unsupported managed envelope provider'
                 maps = [v for v in block.get('kv_namespaces', []) if v.get('binding') == 'SUBJECT_SA_MAP']
                 if (len(maps) != 1 or not isinstance(maps[0].get('id'), str)
                         or not maps[0]['id'].strip()):

@@ -185,12 +185,20 @@ the method, because a security claim nobody can reproduce is worse than no claim
 W1 is deliberately read-only: it measures before it changes anything, because the only reason this spec exists is
 that nothing was measuring.
 
-### 7.1 What W1 corrected in this spec, before a single deploy
+### 7.1 Current estate signing policy · NEW-C2, December 19
+
+The local person root established in D4 remains in place. The Core subject-only signer now
+accepts that dedicated root and a signing audit with managed relay and envelope settings.
+Each runtime forces `A2A_ALLOW_LOCAL_MASTER_KEY` to `false` even when the binding is absent. Upgrade the installed dependency,
+runtime and setting together. Do not change a live flag on a worker that still depends on it.
+The earlier W1 configuration below documents why older versions required the flag.
+
+#### Earlier W1 decision
 
 Writing the posture table, I set `A2A_ALLOW_LOCAL_MASTER_KEY = "false"`, reasoning that with the relayer and the
 interactions key in the KMS there is nothing local left to sign. The gate flagged both estates, and the code says
 why the flag exists: `key-custody`'s `LocalSecp256k1Signer` refuses `NODE_ENV=production` unless it is true, and
-custody is local on every estate by D4. `false` would have broken custody on both. The shape now carries `true`
+custody is local on every estate by D4. `false` would have broken custody on both. The earlier shape carried `true`
 with the reason written down — **it is the cost of D4 made visible, and it leaves the day custody moves into the
 tenant.** This is the argument for a gate that measures before it converges: the first thing it caught was the
 spec's own mistake.

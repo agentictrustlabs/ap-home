@@ -138,3 +138,18 @@ configured HTTPS broker origin, no redirects and no cache. A failed check denies
 an affirmative response, reject invalid or future issuance times outside the one-minute allowance,
 and leave owner-only and per-app authorization checks in place. Roll out Home's session-status
 route before the runtime. A broker outage pauses relying-app requests.
+
+### NEW-C2 · Keep the estate root and remove the broad local signing permission
+
+Spec 441 D4 keeps person custody with the estate. Disable `A2A_ALLOW_LOCAL_MASTER_KEY` (false or absent) on each
+declared runtime. Use only explicit subject derivation with the existing separate root, declared
+local subject provider, managed envelope and relay providers and audit sink. Operations must stop
+if these conditions fail. The general local signer and local session wrapping remain disabled.
+Do not move custody to a new provider or change any authorization, stored mapping or key material.
+
+Production must reject missing provider details, development protection levels, raw relay or
+interactions keys, an unsupported relay, a stale local override and an ambiguous custody backend
+before a request can act. Check actual Worker bindings as well as static declarations. The
+development workstation with a declared local relay remains available for synthetic tests.
+A single setting change on an older runtime could strand residents. Ship the scoped signer and
+configuration together. Compare account inventories before and after. Retain a known-good version.

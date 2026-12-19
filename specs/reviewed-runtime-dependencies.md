@@ -24,7 +24,7 @@ evaluation dependency review and approval for distribution still apply.
 The exact revisions and affected files are in `patches/runtime-review.json`.
 Home installs the unchanged published versions and archive digests recorded
 in `patches/runtime-bases.json`. The security delta starts after Core
-`cccdb7fa3` and currently ends at `db008880e`. It includes the plan-step
+`cccdb7fa3` and currently ends at `f21724586`. It includes the dedicated subject signer for NEW-C2 and the plan-step
 provenance change for A1202-H-5 in coordination and orchestration. The harness
 base predates a browser export refactor. Only the security changes are merged
 into its pinned source at `73788992a`. A conflicting edit stops generation.

@@ -171,6 +171,8 @@ describe('a production account deploy is metered before sponsorship', () => {
     const quota = { OPS: db, SESSION_DEPLOY_DAILY_CAP: '1', SIGNUP_DEPLOY_DAILY_QUOTA: '1' };
     const runtime = env({
       ...quota, ESTATE_STAGE: 'production', A2A_KMS_BACKEND: 'agentic-kms',
+      A2A_CUSTODY_KMS_BACKEND: 'local-aes', AKCS_BASE_URL: 'https://kms.example', AKCS_TENANT_ID: 'test',
+      AKCS_RELAY_KEY_ID: 'relay', AKCS_TOKEN: 'synthetic',
       PAYMASTER_VERIFYING_SIGNER: WALLET, SUBJECT_SA_MAP: kv(),
     });
     const source = '203.0.113.210';
