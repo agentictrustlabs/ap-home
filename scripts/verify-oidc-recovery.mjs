@@ -9,8 +9,8 @@ class InvalidEvidence extends Error {}
 function check(ok, message) {
   if (!ok) throw new InvalidEvidence(message);
 }
-const address = value => typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) && !/^0x0{40}$/.test(value);
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+export const address = value => typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) && !/^0x0{40}$/.test(value);
+export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fields = ['version', 'kind', 'estate', 'chainId', 'factory', 'capturedAt', 'bindings'];
 
 export function inspect(bytes, kind, expected) {
@@ -36,6 +36,7 @@ export function inspect(bytes, kind, expected) {
     check(!bindings.has(pair[0]), 'Duplicate subject mapping.');
     bindings.set(pair[0], pair[1].toLowerCase());
   }
+  check(new Set(bindings.values()).size === bindings.size, 'Account repeated within a factory inventory.');
   return { bindings, capturedAt: record.capturedAt, sha256: hash(bytes) };
 }
 
@@ -47,7 +48,9 @@ export function compareRecovery(expected, baseline, restored, rederived) {
   check(hash(baseline) === expected.sha256, 'Baseline differs from its independently retained digest.');
   const original = inspect(baseline, 'baseline', expected);
   const summary = ({ capturedAt, sha256 }) => ({ capturedAt, sha256 });
-  const result = { count: expected.count, baseline: summary(original) };
+  const result = { scope: 'current-factory-only', count: expected.count, baseline: summary(original),
+    historyChecked: false, independentDerivationVerified: false, accountAccessVerified: false,
+    fullRecoveryVerified: false, authorizedToWrite: false };
   for (const [kind, bytes] of [['restored', restored], ['rederived', rederived]]) {
     const observed = inspect(bytes, kind, expected);
     check(observed.capturedAt >= original.capturedAt, 'Observation predates the baseline.');
@@ -72,7 +75,7 @@ export function readPrivate(file) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
-    check(st.isFile() && st.nlink === 1 && ownerOnly(st), 'Use owner-only regular recovery files.');
+    check(st.isFile() && st.nlink === 1 && ownerOnly(st) && !(st.mode & 0o100), 'Use owner-only regular recovery files.');
     return readFileSync(fd);
   } finally { closeSync(fd); }
 }

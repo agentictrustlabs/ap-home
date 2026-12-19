@@ -10,14 +10,77 @@ All production users, including first-time users, need a binding before login.
 Check this prerequisite before rollout. Earlier deployments may still write
 on first sight, so hold logins during recovery.
 
-## Offline acceptance checks
+## Evidence boundaries
 
-Compare three independently sourced inventories for one estate, chain, factory
-and agreed enrollment cutoff. Preserve the original records. Use private files
+Preserve the original records at an agreed enrollment cutoff. Use private files
 outside any checkout in an owner-only directory. Restrict directory permissions
 to 0700 and file permissions to 0600 or more restrictive. Never put credentials,
 issuer values, raw subjects, tokens or provider responses in these inventories.
 Treat even the hashed subject keys and account addresses as confidential.
+
+A successful command establishes only agreement among the supplied files and
+pins. The tools cannot authenticate who approved an enrollment, distinguish a
+relabeled copy from independent derivation, prove custody or authorize writes.
+Keep independently approved counts, digests and source provenance outside the
+backup. Computing a digest from the same directory during a rehearsal checks
+internal consistency only. An empty restore never suffices for recovery.
+
+## Full namespace and historical retention
+
+Start with a complete namespace snapshot, including all pages. Obtain the estate,
+chain and current factory independently from the approved deployment record.
+Reconcile counts for each exact key format at the same cutoff. Use only the
+following layouts, where the digest is 64 lowercase hex characters.
+
+| Group | Original KV key | Interpretation |
+| --- | --- | --- |
+| Current | `oidc-sa:<chain>:<lowercase factory>:<digest>` | Current factory population |
+| Chain only | `oidc-sa:<chain>:<digest>` | Historical observation without a factory |
+| Unscoped | `oidc-sa:<digest>` | Historical observation without a chain or factory |
+
+Preserve every key as captured. Never add a missing prefix, infer a factory,
+coalesce records by account, or backfill current bindings using history. Hold
+unknown formats or additional factories for separate review. A historical-only
+subject may already have an account. A subject appearing with different accounts
+across eras requires continuity review even if every restore byte matches.
+
+The private snapshot directory contains nine data files and `checksums.json`.
+The checksum file maps each relative file name below to its lowercase SHA-256
+hex digest. Supply the separately retained digest of `checksums.json` itself.
+
+- `all-bindings.json` contains the complete array of original key/address pairs.
+- `active/baseline.json` and `active/restored.json` are seven-field current factory
+  inventories in the format below. Use the exact current factory keys only.
+- `legacy-chain-current/baseline.json`, `legacy-chain-current/restored.json`,
+  `legacy-unscoped/baseline.json` and `legacy-unscoped/restored.json` each
+  contain a raw pair array for the named group. Retain empty arrays for absent
+  historical groups when independently confirmed.
+- `local-restore.sqlite` is a closed, checkpointed, isolated restore with a
+  single table `subject_sa_map(binding_name TEXT PRIMARY KEY, account TEXT)`.
+  Do not point this command at a live database. The checker opens it read-only.
+- `summary.json` records `estate`, baseline `capturedAt`, binding count `total`,
+  distinct `subjectDigests` and `accountCount`, distinct `historicalDigests`,
+  `historicalWithoutActive` and `activeWithoutHistorical`. These last two count
+  subject digests in only one of the two populations.
+
+```sh
+node scripts/verify-oidc-namespace.mjs "$ESTATE" "$CHAIN_ID" "$FACTORY" \
+  "$SUBJECT_COUNT" "$CHAIN_ONLY_COUNT" "$UNSCOPED_COUNT" "$CHECKSUMS_SHA256" "$SNAPSHOT"
+```
+
+Here and below `SUBJECT_COUNT` counts current factory bindings only. The command
+requires a nonempty active population, checks every file, compares the exact
+current and historical groups to the full snapshot, and checks SQLite integrity
+and every restored pair. It reports population and overlap counts only. A
+successful result does not resolve historical differences or establish when
+the backup was collected relative to an incident.
+
+## Current factory inventory comparison
+
+Compare three independently sourced inventories for the same estate, chain,
+factory and cutoff. Use the two checked active inventories above as the first
+two inputs. A third, independently collected input is still required. If it is
+unavailable, stop after the retention check and record the missing evidence.
 
 1. Use a previously retained **baseline** from the original subject map. Reconcile
    its population against independent enrollment records, including residents
@@ -62,8 +125,8 @@ node scripts/verify-oidc-recovery.mjs "$ESTATE" "$CHAIN_ID" "$FACTORY" "$SUBJECT
 ```
 
 The checker reads local files only and reports counts, capture times and inventory
-checksums. It requires exact agreement for the full nonempty population, accepts
-row reordering and account address case changes, and refuses invalid scope,
+checksums. It requires exact agreement for the nonempty current factory
+population, accepts row reordering and account address case changes, and refuses invalid scope,
 future dates, incomplete captures and any missing, duplicated or changed mapping.
 It does not write bindings, invoke providers, authenticate the evidence or
 establish an acceptable recovery point. Compare the dates with the approved
@@ -72,7 +135,7 @@ recovery window and reconcile subsequent enrollments separately.
 ## First registration in production
 
 The registration check is offline. It needs no credentials or raw identities.
-Keep the four files outside source control with the permissions above. Pause
+Keep all files outside source control with the permissions above. Pause
 enrollment, establish a consistent cutoff and use two independent reviewers.
 If a returning resident lacks a row, follow recovery instead of registration.
 
@@ -86,23 +149,28 @@ If a returning resident lacks a row, follow recovery instead of registration.
    The `approved` inventory contains only the new pairs. The `rederived` inventory
    covers every original and new pair, collected independently after the first
    three records. Keep the chain, factory and estate identical.
-3. Check the proposed addition without altering the live map.
+3. For an existing estate, complete the retention check above first. Supply the
+   exact full `all-bindings.json` from the same cutoff and its separately reviewed
+   SHA-256 digest as `NAMESPACE_SHA256`. Verify the proposed addition without
+   altering the live map. The active slice must match the baseline exactly.
+   Any subject digest or account already seen in history stops enrollment.
 
 ```sh
 node scripts/verify-oidc-enrollment.mjs "$ESTATE" "$CHAIN_ID" "$FACTORY" \
   "$SUBJECT_COUNT" "$BASELINE_SHA256" "$ADD_COUNT" "$APPROVED_SHA256" \
-  "$BASELINE" "$CURRENT" "$APPROVED" "$REDERIVED"
+  "$BASELINE" "$CURRENT" "$APPROVED" "$REDERIVED" \
+  "$CHAIN_ONLY_COUNT" "$UNSCOPED_COUNT" "$NAMESPACE_SHA256" "$SNAPSHOT/all-bindings.json"
 ```
 
 For a demonstrably new estate only, place `--new-estate` before the estate name
-and supply a separately approved empty baseline, count zero and an empty current
-inventory. Never use this mode for lost records, a new factory or a replacement
-root in an existing estate. The checker cannot authenticate approvals or prove
+and omit the four final history arguments. Supply a separately approved empty
+baseline, count zero and an empty current inventory. Never use this mode for lost
+records, a new factory or a replacement root in an existing estate. The checker cannot authenticate approvals or prove
 that an estate has no prior residents.
 
-4. Stop if either digest, count, scope, original population, predicted address or
-   subject differs. Reject reused accounts. A clean result gives counts and
-   checksums only. Confirm the scope and the absence of each new key again
+4. Stop if any digest, count, scope, original population, predicted address or
+   subject differs. Reject reused accounts. The result gives counts, checksums
+   and limits of the check. Confirm the scope and the absence of each new key again
    under exclusive maintenance. After separate approval, the authorized
    operator inserts only the approved new key/value pairs into `SUBJECT_SA_MAP`
    with no expiration, preserving all old entries. The checker never writes them.
