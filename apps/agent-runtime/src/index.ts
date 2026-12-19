@@ -582,6 +582,8 @@ export interface Env extends NetworkEnv {
   DISCOVERY_MCP_BASE?: string;
   /** Spec 413 — `tool` | `playbook` offers passage retrieval over the public tier (see `kbRetrievalMode`); unset = off. */
   KB_RETRIEVAL?: string;
+  /** "on" where the town's knowledge base is a graph store and serves generated queries (ap-town spec 459); unset = `kb.question` is not offered. */
+  KB_GRAPH_QUERIES?: string;
   /** Spec 414 §8 / 415 A4 — `on` on an estate that runs COMPARISONS: unlocks the `variant` knob on `/harness/ask` (for
    *  the agent's own steward) and is the estate's half of the eval-store capture gate. Never on a production estate. */
   EVAL_CAPTURE?: string;
