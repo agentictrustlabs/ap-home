@@ -124,6 +124,17 @@ availability of the referenced keys, or readiness to restore. Scheduling, indepe
 retention, reconciliation of later revocations and recovery rehearsal remain operational
 requirements.
 
+#### Isolated recovery rehearsal
+
+Exercise migrations 0008 and 0016 using an empty in-memory SQLite database. Require the
+intended estate, independently recorded inventory digest and deployment context. Verify
+the wire hash on every authorization and each available signed-content digest against
+the selected chain and manager. Never invent a digest for an older record or approve an
+authorization from a match. Preserve all columns, permanent withdrawals and used nonces
+through readback. Report counts only. No network call, private key, persistent output,
+database target or live restore is permitted in this tool. Previous recovery points and
+data must be retained if any check fails.
+
 ### Production signing and identity continuity
 
 For NEW-C2 and D-P0-1, require a managed relayer and envelope provider and a bound subject-to-account

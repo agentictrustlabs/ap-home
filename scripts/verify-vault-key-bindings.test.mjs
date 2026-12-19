@@ -129,3 +129,42 @@ test('stub-only exporter writes private files, refuses failure, detects edits an
   assert.match(bad.stderr, /checksum mismatch/);
   assert.ok(!(bad.stdout + bad.stderr).includes(marker));
 });
+
+test('an isolated drill preserves signed records, revocations, nonces and case-sensitive references', async t => {
+  const { rehearse } = await import('../apps/vault/scripts/rehearse-key-bindings.mjs');
+  const { createHash } = await import('node:crypto');
+  const { readPinnedInventory } = await import('./verify-vault-key-bindings.mjs');
+  const data = sample();
+  const wire = JSON.parse(JSON.parse(data[0].results.find(r => r.kind === 'bindings').payload).authorization_json);
+  // Known fixture values for the synthetic sample on 31337, with the demo manager.
+  const pin = 'sha256:4eb8794834e36d93d0978eef227e8a61fb780229bb2e7ded92d7ee20418e4f62';
+  const signed = '0xda2521bd391063921b41788aaf78d57c0c344547f60310c25e4be7b331e5aca7';
+  for (const result of data[0].results.filter(r => r.kind === 'bindings')) {
+    const row = JSON.parse(result.payload);
+    row.authorization_hash = pin;
+    if (row.authorization_digest) row.authorization_digest = signed;
+    result.payload = JSON.stringify(row);
+  }
+  patch(data, 'revocations', row => { row.auth_digest = signed; });
+  const dir = mkdtempSync(join(tmpdir(), 'vault-restore-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'records.json');
+  const sum = createHash('sha256').update(bytes(data)).digest('hex');
+  writeFileSync(file, bytes(data), { mode: 0o600 });
+  writeFileSync(file + '.sha256', sum + '\n', { mode: 0o600 });
+  assert.throws(() => readPinnedInventory(file, '1'.repeat(64)));
+  const input = readPinnedInventory(file, sum);
+  const result = await rehearse(input, estate, 31337, other);
+  assert.deepEqual(result, { bindings: 2, revocations: 1, nonces: 1, legacy: 1,
+    wireHashesChecked: 2, deploymentDigestsChecked: 1,
+    restoredInMemory: true, signingAccessVerified: false, decryptionVerified: false });
+  await assert.rejects(rehearse(input, estate, 1, other), /digest mismatch/);
+  await assert.rejects(rehearse(input, estate, 31337, owner), /digest mismatch/);
+  await assert.rejects(rehearse(input, estate, 84532, other), /context/);
+  await assert.rejects(rehearse(input, 'wrong', 31337, other), /header/);
+  patch(data, 'bindings', row => { row.authorization_json = JSON.stringify({ ...wire, signature: '0x02' }); });
+  await assert.rejects(rehearse(bytes(data), estate, 31337, other), /wire hash/);
+  writeFileSync(file, bytes(data));
+  assert.throws(() => readPinnedInventory(file, sum));
+  assert.equal(readdirSync(dir).length, 2);
+});

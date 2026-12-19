@@ -125,6 +125,19 @@ function privatePath(path, directory = false) {
   }
 }
 
+// A recovery drill accepts only a private snapshot and a separately supplied
+// digest. The adjacent checksum alone cannot authenticate an earlier snapshot.
+export function readPinnedInventory(file, expected) {
+  requireValid(typeof expected === 'string' && /^[a-f0-9]{64}$/.test(expected), 'Expected a snapshot SHA-256.');
+  privatePath(dirname(file), true);
+  privatePath(file);
+  privatePath(file + '.sha256');
+  const bytes = readFileSync(file);
+  requireValid(readFileSync(file + '.sha256', 'utf8') === expected + '\n'
+    && createHash('sha256').update(bytes).digest('hex') === expected, 'Inventory checksum mismatch.');
+  return bytes;
+}
+
 function main([file, estate, mode, ...extra]) {
   requireValid(file && estate && extra.length === 0 && (file === '--query' || mode === undefined || mode === '--record-checksum'),
     'Usage: node scripts/verify-vault-key-bindings.mjs FILE ESTATE');

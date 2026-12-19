@@ -68,3 +68,34 @@ an in-memory SQLite database and replaces the provider command with a local stub
 ~~~bash
 node --test scripts/verify-vault-key-bindings.test.mjs
 ~~~
+
+## Prove that the authorization records can be restored offline
+
+Run the rehearsal on an isolated host with the reviewed Home dependencies installed. Use a
+protected copy of the inventory and its adjacent checksum. Obtain the expected SHA-256 and
+capture time from the independent recovery log. Verify the selected chain ID and delegation
+manager against the operator deployment record. Do not supply secrets as arguments.
+
+~~~bash
+node apps/vault/scripts/rehearse-key-bindings.mjs "$INVENTORY_FILE" "$VAULT_D1_ENV" \
+  "$EXPECTED_SHA256" "$CHAIN_ID" "$DELEGATION_MANAGER"
+~~~
+
+The command loads tables 0008 and 0016 into a new memory-only SQLite database. It compares
+every restored field with the input, recomputes the stored authorization hash and verifies
+available deployment digests. It neither fetches encrypted objects nor contacts a signing
+service. Older records without a digest remain visible in the legacy count. A missing
+digest alone does not prove a previous contract generation. Never fill these values from
+a guess, erase older grants or weaken the live verifier to make a replay pass.
+
+If any count, stored hash, digest or field differs, stop. Inspect the original operator
+record and signer history. Keep the working estate untouched. If the only checksum came
+from the snapshot itself, classify the run as a consistency test only. An empty revocation
+table needs independent confirmation of history and changes after capture.
+
+Finally, compare retained object owners with the same estate's binding inventory using
+aggregate counts. A matching owner can have an expired, withdrawn or unusable grant. Use
+the approved recovery environment to demonstrate authenticated read access to an existing
+protected test object through the original account and to reject an unauthorized read.
+Retain only redacted proof. This requires separate access and cannot be inferred from the
+in-memory rehearsal.
