@@ -1,7 +1,8 @@
 // HOME_PORTABILITY_FORGE_OUT points to an existing Forge build. Two isolated
 // Anvil processes, independent Home keys, an in-memory private record transport.
 // No hosted services. Never include wire contents, keys or RPC errors in output.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it, vi } from 'vitest';
@@ -86,11 +87,12 @@ async function deployEstate(id: number, url: string, operator: Key, keys: Key[],
     accounts.push(sa);
   }
   vi.resetModules();
-  for (const [k, v] of Object.entries({
+  const browserConfig = {
     NEXT_PUBLIC_CHAIN_ID: String(id), NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(config), NEXT_PUBLIC_RPC_URL: url,
     NEXT_PUBLIC_ESTATE_NAME: 'estate-' + id, NEXT_PUBLIC_HOME_MCP_ORIGIN: 'https://assistant.test',
     NEXT_PUBLIC_HOME_MCP_DELEGATE: app, NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE: '',
-  })) vi.stubEnv(k, v);
+  };
+  for (const [k, v] of Object.entries(browserConfig)) vi.stubEnv(k, v);
   const { wireRef } = await import('../oidc/app-grant-row');
   const { getServer } = await import('../_lib/server-broker');
   const { verifyDelegation } = await import('../_lib/verify-delegation');
@@ -110,6 +112,11 @@ async function deployEstate(id: number, url: string, operator: Key, keys: Key[],
       AUTH_CODES: {
         async get(k: string) { return store.get(k) ?? null; }, async put(k: string, v: string) { store.set(k, v); },
         async delete(k: string) { store.delete(k); },
+        async compareAndSet(k: string, expected: string | null, replacement: string) {
+          if ((store.get(k) ?? null) !== expected) return false;
+          store.set(k, replacement);
+          return true;
+        },
       },
     } as unknown as Env;
     const token = await mintAgentSession({
@@ -133,7 +140,69 @@ async function deployEstate(id: number, url: string, operator: Key, keys: Key[],
     await mine(await signer.writeContract({ address: delegationManager, abi: artifact('DelegationManager').abi,
       functionName: 'revokeDelegationByOwner', args: [{ ...wire, salt: BigInt(wire.salt) }] }));
   };
-  return { person, org: accounts[1]!, member: accounts[2]!, d, wireRef, MCP_SERVER_ID, makeHome, verifyDelegation, verifyStewardship, delegationManager, renounce };
+  return { person, org: accounts[1]!, member: accounts[2]!, d, wireRef, MCP_SERVER_ID, makeHome, verifyDelegation, verifyStewardship, delegationManager, renounce, browserConfig };
+}
+
+type Estate = Awaited<ReturnType<typeof deployEstate>>;
+type Home = Awaited<ReturnType<Estate['makeHome']>>;
+
+// Optional Chromium rehearsal of the actual controls on two separate browser
+// profiles. Intercept every request and serve only the isolated Home handlers.
+async function browserTransfer(a: Estate, first: Home, second: Home) {
+  const script = execFileSync(join(process.cwd(), 'node_modules/.bin/esbuild'), [
+    '--bundle', '--platform=browser', '--format=iife', '--global-name=demo', '--jsx=automatic', '--log-level=error',
+    '--define:process.env=' + JSON.stringify({ ...a.browserConfig, NODE_ENV: 'production' }),
+  ], {
+    input: [
+      "import { createElement } from 'react';",
+      "import { createRoot } from 'react-dom/client';",
+      "import { AppGrantTransfer } from './src/components/portal/AppGrantTransfer';",
+      "export const render = props => createRoot(document.getElementById('root')).render(createElement(AppGrantTransfer, props));",
+    ].join('\n'),
+    maxBuffer: 8_000_000, encoding: 'utf8', env: { PATH: process.env.PATH, NODE_ENV: 'test' },
+  });
+  const { chromium } = createRequire(import.meta.url)('@playwright/test') as typeof import('@playwright/test');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    let sent = 0;
+    let code = '';
+    const open = async (home: Home, origin: string) => {
+      const page = await browser.newPage({ serviceWorkers: 'block' });
+      page.setDefaultTimeout(4500);
+      await page.route('**/*', async route => {
+        const req = route.request();
+        if (req.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+        if (req.url() !== origin + '/connect/app-grants' || req.headers().authorization !== 'Bearer ' + home.token) return route.abort();
+        const body = req.postData();
+        if (body && (home !== second || !code || body.includes(code) || body.includes(first.token))) return route.abort();
+        if (body) sent++;
+        const response = body ? await home.restore(JSON.parse(body)) : await home.grants();
+        return route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() });
+      });
+      await page.goto(origin);
+      await page.addScriptTag({ content: script });
+      await page.evaluate(props => (window as unknown as { demo: { render(p: unknown): void } }).demo.render(props),
+        { token: home.token, person: a.person });
+      return page;
+    };
+    const source = await open(first, 'https://first.test');
+    const dest = await open(second, 'https://second.test');
+    await source.getByText('Review transferable permissions').click();
+    const [download] = await Promise.all([source.waitForEvent('download'), source.getByText('Download encrypted file').click()]);
+    code = await source.locator('code').innerText();
+    check(code.length === 43, 'transfer code');
+    await source.getByText('Clear transfer code').click();
+    await dest.locator('input[type=file]').setInputFiles(await download.path());
+    await dest.getByLabel('Transfer code').fill(code);
+    await dest.getByText('Review file on this device').click();
+    await dest.getByText('Restore permission', { exact: true }).waitFor();
+    check(sent === 0 && !second.store.size, 'owner review before sending');
+    await dest.getByText('Restore permission', { exact: true }).click();
+    await dest.getByText(/Permission restored for review/).waitFor();
+    check(sent === 1, 'one owner-confirmed import');
+  } finally {
+    await browser.close();
+  }
 }
 
 it.skipIf(!out)('restores grants on a second Home and requires a separate estate decision for the same account', async () => {
@@ -197,7 +266,8 @@ it.skipIf(!out)('restores grants on a second Home and requires a separate estate
     first.store.set(key, JSON.stringify([{ clientId, template, delegate: app.address, delegation: wire, issuedAt: Date.now(), origins: ['https://assistant.test'] }]));
     const source = (await (await first.grants()).json()).grants[0];
     const restore = { template, ref: source.ref, delegation: source.delegation };
-    check((await second.restore({ clientId, restore })).ok, 'restore to second Home');
+    if (process.env.HOME_PORTABILITY_BROWSER === '1') await browserTransfer(a, first, second);
+    else check((await second.restore({ clientId, restore })).ok, 'restore to second Home');
     const row = (await (await second.grants()).json()).grants[0];
     check(row.ref === source.ref && row.delegation.signature === wire.signature && row.askEveryTime && !row.terms &&
       !row.origins && second.store.size === 1 && second.store.has(key), 'exact original app wire without silent renewal');

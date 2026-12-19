@@ -17,6 +17,7 @@ import { wireRef, type AppGrantRow } from '../oidc/app-grant-row';
 import { refsOf } from './logout';
 import { readRecognition } from '../_lib/recognition';
 import { recoverAppGrant } from '../lib/recover-app-grant';
+import { portableGrantClient } from '../../src/lib/portable-grant-client';
 
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store' } });
 
@@ -64,7 +65,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     ...(incomplete ? { incomplete: true } : {}),
     grants: visible.map((r) => ({
       ...r,
-      appName: getClient(r.clientId)?.name ?? r.clientId,
+      appName: (r.restoredRef ? portableGrantClient(r.template, r.delegate, r.restoredRef)?.name : getClient(r.clientId)?.name) ?? r.clientId,
       validUntil: validUntilOf(r.delegation),
       ref: refOf(r.delegation),
       ...(r.wires ? { wires: r.wires.map((w) => ({ ...w, validUntil: validUntilOf(w.wire) })) } : {}),
@@ -89,11 +90,14 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     const grant = await recoverAppGrant(env, person, body.clientId, body.restore);
     if (!grant || grant === 'ended') return json({ error: 'could not verify this app grant on this estate' }, 422);
     // Read after verification. Never evict or replace another row to make room.
-    const prior = JSON.parse((await env.AUTH_CODES.get(key)) ?? '[]') as Row[];
-    if (prior.length >= 50 || prior.some(r => r.clientId === grant.clientId || refOf(r.delegation) === grant.restoredRef))
+    if (!env.AUTH_CODES.compareAndSet) return json({ error: 'atomic grant storage is required' }, 503);
+    const raw = await env.AUTH_CODES.get(key);
+    const prior = JSON.parse(raw ?? '[]') as Row[];
+    if (prior.length >= 50 || prior.some(r => r.clientId === grant.clientId || refsOf(r).some(ref => ref.toLowerCase() === grant.restoredRef)))
       return json({ error: 'reconcile the existing grant list first' }, 409);
     const restored = { ...grant, issuedAt: Date.now(), askEveryTime: true };
-    await env.AUTH_CODES.put(key, JSON.stringify([restored, ...prior]));
+    if (!await env.AUTH_CODES.compareAndSet(key, raw, JSON.stringify([restored, ...prior])))
+      return json({ error: 'the grant list changed during restore' }, 409);
     return json({ ok: true, restoredRef: grant.restoredRef });
   }
   const rows = JSON.parse((await env.AUTH_CODES.get(key)) ?? '[]') as Row[];

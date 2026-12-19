@@ -138,6 +138,9 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
               <div className="connected-app-logo placeholder" aria-hidden="true">{g.appName.slice(0, 1).toUpperCase()}</div>
               <div>
                 <div className="connected-app-name">{g.appName}</div>
+                {g.restoredRef && g.clientId.startsWith('shared-site:') && (
+                  <p>Several sites use this address. Home cannot identify which site received this permission. <code style={{ overflowWrap: 'anywhere' }}>{g.delegate}</code></p>
+                )}
                 <div className="connected-app-domain">{g.restoredRef ? 'restored' : 'since'} {fmt(g.issuedAt)} · until {fmt(g.validUntil)}{g.lastUsedAt ? ` · last signed in ${fmt(g.lastUsedAt)}` : ''}</div>
               </div>
             </div>

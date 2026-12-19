@@ -4,6 +4,7 @@ import { CHAIN_ID } from '../../src/lib/chain';
 import { askAsMeCaveats, siteCaveats } from '../../src/lib/delegation';
 import { wireRef } from '../oidc/app-grant-row';
 import { onRequestGet, onRequestPost } from './app-grants';
+import { encryptGrant, MAX_FILE_BYTES, openGrant, transferChoices } from '../../src/lib/app-grant-transfer';
 
 const fixture = vi.hoisted(() => ({
   owner: '0x1111111111111111111111111111111111111111' as const,
@@ -37,6 +38,11 @@ const env = { AUTH_CODES: {
   get: async (k: string) => cache.get(k) ?? null,
   put: async (k: string, value: string) => { cache.set(k, value); },
   delete: async (k: string) => { cache.delete(k); },
+  compareAndSet: async (k: string, expected: string | null, replacement: string) => {
+    if ((cache.get(k) ?? null) !== expected) return false;
+    cache.set(k, replacement);
+    return true;
+  },
 } } as never;
 const request = (token: string, body?: unknown) => new Request('https://home.test/connect/app-grants', {
   method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined, headers: { authorization: 'Bearer ' + token },
@@ -107,6 +113,57 @@ describe('owner-assisted recovery of an existing app grant', () => {
       expect((await post(body)).status).toBe(409);
       expect(cache.get(key)).toBe(JSON.stringify(rows));
     }
+  });
+
+  it('admits a single concurrent import on an empty or occupied list', async () => {
+    const body = { clientId, restore: make() };
+    for (const prior of [[], [{ clientId: 'other', delegation: { ...body.restore.delegation, salt: '22' } }]]) {
+      if (prior.length) cache.set(key, JSON.stringify(prior));
+      const results = await Promise.all([post(body), post(body)]);
+      expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+      expect(JSON.parse(cache.get(key)!)).toEqual([expect.objectContaining({ clientId }), ...prior]);
+    }
+  });
+
+  it('labels a shared site key only by its digest and refuses to duplicate any existing secondary grant', async () => {
+    const delegation = { ...make().delegation, delegate: '0x3333333333333333333333333333333333333333' as const };
+    const ref = wireRef(delegation);
+    const restore = { template: 'site-login', delegation, ref };
+    expect((await post({ clientId: 'shared', restore })).status).toBe(422);
+    expect((await post({ clientId: 'shared-site:' + ref, restore })).ok).toBe(true);
+    expect((await get()).grants[0]).toMatchObject({ clientId: 'shared-site:' + ref, appName: 'Shared site permission' });
+    const ask = make('ask-as-me');
+    cache.set(key, JSON.stringify([{ clientId: 'other', askDelegation: ask.delegation }]));
+    expect((await post({ clientId, restore: ask })).status).toBe(409);
+  });
+
+  it('exports a companion assistant permission separately from a login and private fields', async () => {
+    const login = make();
+    const assistant = make('ask-as-me');
+    const original = {
+      ...login, appName: 'ignore-this', clientId, delegate: fixture.app, validUntil: null, issuedAt: 1,
+      askDelegation: assistant.delegation, ask: { ref: assistant.ref, validUntil: null },
+      selfVaultGrant: login.delegation, termsDigest: 'private', askEveryTime: true as const,
+    };
+    const choices = transferChoices(fixture.owner, [original]);
+    expect(choices.map(g => g.restore.ref)).toEqual([login.ref, assistant.ref]);
+    const { file, code } = await encryptGrant(choices[1]!);
+    const again = await encryptGrant(choices[1]!);
+    expect(file !== again.file && code !== again.code && !file.includes(fixture.owner)).toBe(true);
+    expect(await openGrant(fixture.owner, file, again.code)).toBeNull();
+    expect(await openGrant(fixture.app, file, code)).toBeNull();
+    expect(await openGrant(fixture.owner, 'x'.repeat(MAX_FILE_BYTES + 1), code)).toBeNull();
+    const selected = await openGrant(fixture.owner, file, code);
+    expect(selected?.restore).toEqual(assistant);
+    expect((await post({ clientId, restore: selected!.restore })).ok).toBe(true);
+    expect(cache.get(key)).not.toMatch(/termsDigest|selfVaultGrant|private|ignore-this/);
+  });
+
+  it('refuses to race an unconditional write on a legacy adapter', async () => {
+    const put = vi.fn();
+    const response = await onRequestPost({ env: { AUTH_CODES: { put } } as never, request: request('owner', { clientId, restore: make() }) });
+    expect(response.status).toBe(503);
+    expect(put).not.toHaveBeenCalled();
   });
 
   it('refuses an unverifiable grant and reports a later chain failure without disclosing or dropping the wire', async () => {

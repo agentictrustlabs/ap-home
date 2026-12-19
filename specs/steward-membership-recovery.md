@@ -45,8 +45,11 @@ source Home credentials or sharing KV between them.
 * Check the destination estate and the original digest, person, root,
   configured delegate, exact site-login or ask-as-me scope, expiry,
   signature and revocation. The signature names the delegate address.
-  Refuse ambiguous shared delegates, missing registrations, unresolved
-  chain reads and any mixed restore and edit request.
+  Refuse attribution to any individual app sharing a site key. For a
+  shared site key, allow only the neutral identifier derived from the
+  verified digest and display the delegate address. Refuse ambiguous
+  assistant delegates, missing registrations, unresolved chain reads and
+  any mixed restore and edit request.
 * Rebuild only the revocable pointer in the existing app list. Never import
   remembered consent, origins, silent renewal, vault grants, act sets or
   history. Keep the original digest and check it again on reads. A failed
@@ -56,8 +59,34 @@ source Home credentials or sharing KV between them.
 * Recovery is owner-assisted. It cannot reconstruct a missing wire, prove
   the history of a shared delegate, or recover an organization-to-broker
   grant. Preserve source data until all outstanding grants are reconciled.
-Perform imports sequentially while the owner is not editing the destination
-list. The existing KV list has no transaction across concurrent updates.
+* Use an atomic compare-and-set on the destination list, including an absent
+  key. A concurrent import must never overwrite another. Return a conflict
+  on a changed list and refuse imports on adapters without atomic writes.
+  Finish editing the destination's app permissions before importing.
+
+## Owner controls in Connected
+
+An owner selects one supported site or assistant permission on the original
+Home. An assistant permission beside a login can travel on its own. Describe
+exactly what is being transferred. Exclude vault access, act sets, prior
+versions, remembered consent and session tokens from the transfer.
+
+Use the pinned JOSE library to encrypt one file in the browser with a fresh
+random key for each download. Keep the code separate from the file. Never
+place either in a URL, browser storage, clipboard automation or logs. The
+owner chooses the file and enters its code in the destination Home. Check
+account, network and app binding locally, then show a review before sending
+the selected grant to the authenticated, same-origin restore endpoint.
+Keep the code and the encrypted file local. The server verifies the signed
+grant again. No import can sign the owner in or approve a new request.
+
+1. Open **Connected → Transfer an app permission** at the original Home.
+   Review transferable permissions and download one encrypted file.
+2. At the new Home sign into the same account and open the same control.
+   Choose the file, enter its transfer code and review the permission.
+3. Confirm **Restore permission**. Check **Apps you signed into** for sites
+   and **Assistants** for assistant permissions. Keep the original Home
+   until everything is reconciled. Delete the file and clear the code.
 
 ## Isolated verification
 
@@ -70,10 +99,13 @@ Foreign membership admission from projected roots and delivery of a receipt
 to a different estate's vault require separate integration evidence.
 
 Set `HOME_PORTABILITY_FORGE_OUT` to the absolute path of the current
-Generation 5 Forge output directory and run
+Generation 5 Forge output directory. For a browser rehearsal also set
+`HOME_PORTABILITY_BROWSER=1` with Playwright Chromium installed. Run
 `pnpm --filter @ap-home/home exec vitest run server/connect/portability-anvil.test.ts`.
 The test creates separate local chains and deploys the contracts with fresh
 synthetic keys. The private record transport uses fixtures. The third Home,
 on the second estate, needs both local stewardship and a local member grant.
 Renouncing the first estate's app grant leaves the second estate's grant live.
+The optional Chromium step runs the transfer controls in two browser profiles,
+downloads an encrypted file and checks that local review precedes the write.
 This drill does not contact deployed Homes or production storage.
