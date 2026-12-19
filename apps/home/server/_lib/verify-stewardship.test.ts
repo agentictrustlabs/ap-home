@@ -11,7 +11,15 @@ import {
 } from '@agenticprimitives/delegation';
 
 vi.mock('./verify-delegation', () => ({ verifyDelegation: async () => ({ ok: true, digest: `0x${'11'.repeat(32)}` }) }));
-vi.mock('viem', async (orig) => ({ ...(await orig<typeof import('viem')>()), createPublicClient: () => ({ readContract: async () => false }) }));
+const chain = vi.hoisted(() => ({
+  code: vi.fn(async (): Promise<string | undefined> => '0x6001'),
+  valid: vi.fn(async () => true),
+  revoked: vi.fn(async (): Promise<boolean | undefined> => false),
+}));
+vi.mock('viem', async (orig) => ({ ...(await orig<typeof import('viem')>()), createPublicClient: () => ({
+  getCode: chain.code,
+  readContract: ({ functionName }: { functionName: string }) => functionName === 'isValidSig' ? chain.valid() : chain.revoked(),
+}) }));
 
 import { verifyStewardship } from './verify-stewardship';
 import { siteCaveats } from '../../src/lib/delegation';
@@ -31,6 +39,24 @@ const check = (w: IncomingDelegation) => verifyStewardship({}, ORG, PERSON, w);
 describe('verifyStewardship — positive identity (spec 445, RUNC-1)', () => {
   it('the oversight wire the Home mints IS stewardship', async () => {
     expect(await check(wire(siteCaveats(UNTIL)))).toBe(true);
+  });
+
+  it('requires an organization contract, confirmed signature and confirmed non-revocation', async () => {
+    const signed = wire(siteCaveats(UNTIL));
+    for (const code of [undefined, '0x', '0xef0100' + '11'.repeat(20)]) {
+      chain.code.mockResolvedValueOnce(code);
+      expect(await check(signed)).toBe(false);
+    }
+    chain.code.mockRejectedValueOnce(new Error('offline'));
+    expect(await check(signed)).toBe(false);
+    chain.valid.mockResolvedValueOnce(false);
+    expect(await check(signed)).toBe(false);
+    chain.revoked.mockResolvedValueOnce(true);
+    expect(await check(signed)).toBe(false);
+    chain.revoked.mockResolvedValueOnce(undefined);
+    expect(await check(signed)).toBe(false);
+    expect(await check({ ...signed, delegator: 1 } as unknown as IncomingDelegation)).toBe(false);
+    expect(await check(signed)).toBe(true);
   });
 
   it('an organization PAYMENT mandate is not stewardship', async () => {

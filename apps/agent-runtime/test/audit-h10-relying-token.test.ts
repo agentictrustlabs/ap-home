@@ -57,6 +57,7 @@ beforeEach(() => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url);
     if (url.includes('jwks')) return ok(jwks);
+    if (url === BROKER_ISS + '/connect/session-status') return ok({ active: true });
     return ok({ ok: true });
   }) as typeof fetch;
   restore = () => { globalThis.fetch = original; };

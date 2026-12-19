@@ -33,7 +33,7 @@ import { whitelabel } from '../src/whitelabel/config';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient, isAllowedRelyingOriginAsync } from './_lib/oidc-registry';
 import { CONNECT_DOMAIN } from '../src/lib/domain';
-import { demoPersonaFor, signDigestAsDemoPersona } from './_lib/demo-custody';
+import { demoPersonaFor, demoPersonaMaySign, signDigestAsDemoPersona } from './_lib/demo-custody';
 import { issueSiteDelegation, siteCaveats, toWire } from '../src/lib/delegation';
 import { covers, mintsPaymentAtSignIn, termsFor } from '../src/lib/consent-terms';
 import { getClient } from '../src/lib/oidc-clients';
@@ -184,10 +184,10 @@ async function verifyHomeSession(env: FnContext['env'], request: Request): Promi
   const expectedIss = (iss: string) => iss === reqOrigin || isOwnConnectOrigin(iss);
   // The home session token's aud is the home's own; if a session was minted with a different aud, retry
   // with the token's own aud (the signature is still verified, so this can't be forged).
-  let v = await verifySession(token, { keys, expectedAud: HOME_AUD, expectedIss }, env.AUTH_CODES);
+  let v = await verifySession(token, { keys, expectedAud: HOME_AUD, expectedIss }, env);
   if (!v.ok) {
     const selfAud = decodeAud(token);
-    if (selfAud && selfAud !== HOME_AUD) v = await verifySession(token, { keys, expectedAud: selfAud, expectedIss }, env.AUTH_CODES);
+    if (selfAud && selfAud !== HOME_AUD) v = await verifySession(token, { keys, expectedAud: selfAud, expectedIss }, env);
   }
   if (!v.ok) return { ok: false, reason: `session_verify_failed:${v.reason ?? 'unknown'}` };
   const session = v.session;
@@ -411,7 +411,7 @@ export const onFedcmGrant = async ({ request, env }: FnContext): Promise<Respons
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
   const iss = resolveOrigin(request, env);
-  const v = await verifySession(body.id_token, { keys, expectedAud: body.client_id, expectedIss: iss }, env.AUTH_CODES);
+  const v = await verifySession(body.id_token, { keys, expectedAud: body.client_id, expectedIss: iss }, env);
   if (!v.ok) {
     audit('reject', { reason: `id_token_invalid:${v.reason ?? 'unknown'}` });
     return json({ error: `id_token_invalid:${v.reason ?? 'unknown'}` }, 401, cors);
@@ -464,7 +464,8 @@ export const onFedcmGrant = async ({ request, env }: FnContext): Promise<Respons
   // demo-custody.ts: only registered personas resolve, and only for the session's OWN subject.
   const persona = demoPersonaFor(env, addr);
   if (persona) {
-    const signHash = (digest: Parameters<typeof signDigestAsDemoPersona>[1]) => signDigestAsDemoPersona(persona, digest);
+    if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role' }, 403, cors);
+    const signHash = (digest: Parameters<typeof signDigestAsDemoPersona>[2]) => signDigestAsDemoPersona(env, persona, digest);
     const delegation = await issueSiteDelegation(addr as Address, client.delegate as Address, signHash, 12 * 3600);
     audit('granted', { sub: hs.sub, delegate: client.delegate, persona: persona.handle });
     const slp = loginStatusHeader('logged-in');

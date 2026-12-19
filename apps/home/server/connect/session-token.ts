@@ -62,18 +62,18 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const { jwks, signer, directory } = await getServer(env);
   const keys = await importJwks(jwks);
   const iss = ownIssuer(request, env);
-  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env.AUTH_CODES);
+  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env);
   // A token minted from an app's token expires no later than the token presented.
   let notAfter: number | null = null;
   // Spec 448 rule 3 — a token minted from a demo-made session or a demo-marked app token is marked too.
   let demo = v.ok && principalIsDemo(env, (v.session as { principal?: { kind?: string; id?: string; madeBy?: string } }).principal);
   if (!v.ok) {
     const aud = unverifiedAud(token);
+    // Spec 426 allows a typed app session to renew only for that same app.
+    // An ID token also needs the curated session-token permission.
     if (aud && (await resolveClient(env, aud))) {
-      // A relying app's bearer is an ID TOKEN (typ JWT), never an agent session — verifySession requires
-      // `agent-session+jwt` since spec 445 ING-4 and refused every one of them (Field, Game Night: 401). Verify it as
-      // what it is: our signature, our issuer, a registered client as audience.
-      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env.AUTH_CODES);
+      // Verify a signed app session first, then the app's distinct ID token type.
+      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env);
       // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`).
       const sa = v.ok || !appMayBear(aud, 'session-token') ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss);
       if (sa) v = { ok: true, session: { ...(v as { session?: object }).session, sub: sa } } as unknown as typeof v;

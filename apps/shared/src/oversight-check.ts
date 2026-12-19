@@ -17,6 +17,10 @@ import { decodeAllowedTargetsTerms, decodeTimestampTerms, hashDelegation } from 
 import { OVERSIGHT_DELEGATION, oversightCaveatRule } from '@agenticprimitives/ontology';
 import { oversightCheckInputs, type OversightContracts } from './oversight-targets';
 
+// Home also runs the full package check with its actual chain reader.
+export { chainStewardshipCheck } from '@agenticprimitives/context';
+export { oversightCheckInputs };
+
 type Addr = `0x${string}`;
 
 /**
@@ -34,7 +38,7 @@ export function oversightShapeCheck(
   domain: { chainId: number; delegationManager: string | undefined; now?: () => number },
 ): (input: { org: string; person: string; wire: unknown }) => Promise<boolean> {
   const input = oversightCheckInputs(contracts);
-  const low = (v: string | undefined): string => (v ?? '').toLowerCase();
+  const low = (v: unknown): string => typeof v === 'string' ? v.toLowerCase() : '';
   const isAddr = (v: string): boolean => /^0x[0-9a-f]{40}$/.test(v);
   const kindOf = new Map<string, 'allowedTargets' | 'timestamp' | 'value'>();
   for (const [kind, enforcer] of [['allowedTargets', input.allowedTargetsEnforcer], ['timestamp', input.timestampEnforcer], ['value', input.valueEnforcer]] as const) {
@@ -73,6 +77,7 @@ export function oversightShapeCheck(
   return async ({ org, person, wire }) => {
     const w = wire as { signature?: unknown; caveats?: unknown; delegator?: string; delegate?: string; salt?: unknown } | null | undefined;
     if (!w?.signature || !Array.isArray(w.caveats)) return false;
+    if (!isAddr(low(org)) || !isAddr(low(person))) return false;
     if (low(w.delegator) !== low(org) || low(w.delegate) !== low(person)) return false;
     if (!isOversightDelegation(w.caveats)) return false;
     // A record in someone's vault is data, not a promise of a well-formed delegation: hashing malformed input throws.

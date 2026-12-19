@@ -59,21 +59,15 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<stri
   const keys = await importJwks(jwks);
   const iss = ownIssuer(request, env);
   // 1) the Home's own portal session (aud = demo-sso).
-  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env.AUTH_CODES);
-  // 2) fall back to a REGISTERED relying-app id_token (e.g. skills-app), so an app can drive the
-  //    person's LIBRARY on their behalf — same person, same vault, same per-artifact grants
-  //    downstream. This mirrors /connect/channels exactly; the library route was written without it,
-  //    which is why a relying app could manage a person's channels but not their own library.
-  //    Only auds of registered clients are accepted; everything else is refused, so this widens WHO
-  //    MAY ASK and not WHAT MAY BE ASKED — scope, ownership and every gate below are unchanged.
+  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env);
+  // Both app-scoped sessions and ID tokens require the curated route permission (spec 448 rule 3).
   if (!v.ok) {
     const aud = unverifiedAud(token);
-    if (aud && (await resolveClient(env, aud))) {
-      // A relying app's bearer: a session minted for it, or (the usual case) an ID TOKEN, which verifySession refuses
-      // since spec 445 ING-4 — so an id_token is verified as one.
-      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env.AUTH_CODES);
+    if (aud && appMayBear(aud, 'library') && (await resolveClient(env, aud))) {
+      // Verify a signed app session first, then the app's distinct ID token type.
+      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env);
       // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`, person-bearer `appMayBear`).
-      { const sa = v.ok || !appMayBear(aud, 'library') ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss); if (sa) v = { ok: true, session: { sub: sa } } as unknown as typeof v; }
+      { const sa = v.ok ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss); if (sa) v = { ok: true, session: { sub: sa } } as unknown as typeof v; }
     }
   }
   if (!v.ok) return null;
@@ -122,7 +116,7 @@ async function mintEntitlementCredential(env: FnContext['env'], owner: string, i
       issuerAddress: owner as Address,
       chainId: CHAIN_ID,
       verifyingContract: owner as Address,
-      signDigest: (d: Hex) => signDigestAsDemoPersona(persona, d),
+      signDigest: (d: Hex) => signDigestAsDemoPersona(env, persona, d),
     });
     return { credential: vc, signed: true };
   } catch {
@@ -139,7 +133,7 @@ async function mintAccessDelegation(env: FnContext['env'], owner: string, grante
   if (!persona) return undefined;
   const validitySeconds = validUntil ? Math.max(60, Math.floor((validUntil - Date.now()) / 1000)) : undefined;
   try {
-    const d = await issueLibraryAccessDelegation(owner as Address, grantee as Address, MCP_SERVER_ID, scope, (dig: Hex) => signDigestAsDemoPersona(persona, dig), validitySeconds);
+    const d = await issueLibraryAccessDelegation(owner as Address, grantee as Address, MCP_SERVER_ID, scope, (dig: Hex) => signDigestAsDemoPersona(env, persona, dig), validitySeconds);
     return toWire(d);
   } catch {
     return undefined;
@@ -226,7 +220,7 @@ async function mintRelease(env: FnContext['env'], owner: string, art: LibraryArt
   let signature: string | undefined;
   let signed = false;
   if (persona) {
-    try { signature = await signDigestAsDemoPersona(persona, releaseId as Hex); signed = true; } catch { /* unsigned in demo */ }
+    try { signature = await signDigestAsDemoPersona(env, persona, releaseId as Hex); signed = true; } catch { /* unsigned in demo */ }
   }
   return { canonicalId, version, bundleRoot, owner, publisher: owner, riskTier: 'low', releaseId, signature, signed, publishedAt: Date.now() };
 }

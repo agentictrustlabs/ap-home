@@ -44,7 +44,7 @@ async function homeSession(sub: string, kind = 'siwe-eoa', id = PERSONA_EOA, mad
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }
 
-const env = { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD };
+const env = { ESTATE_STAGE: 'development', RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD };
 /** On chain: the persona's seeded EOA custodies the persona, and nothing else. */
 const isCustodian = async (account: string, credential: string) => account.toLowerCase() === PERSONA && credential.toLowerCase() === PERSONA_EOA;
 

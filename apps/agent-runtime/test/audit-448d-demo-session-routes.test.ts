@@ -4,7 +4,7 @@
 // persona's key custodies ON CHAIN, and refused otherwise. Each route family is asked both ways.
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import app from '../src/index.js';
-import { verifyHomeSession, DEMO_SESSION_MARK } from '../src/custody-oidc.js';
+import { verifyHomeSession, verifyRelyingIdToken, DEMO_SESSION_MARK } from '../src/custody-oidc.js';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { withRealAudit } from './helpers/audit-store.js';
 
@@ -39,6 +39,7 @@ beforeEach(() => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url);
     const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (url === BROKER_ISS + '/connect/session-status') return json({ active: true });
     if (url.includes('jwks')) return json(jwks);
     if (url.startsWith(RPC)) {
       const raw = init?.body ? String(init.body) : await (input as Request).text();
@@ -68,7 +69,7 @@ async function session(sub: string, principal: Record<string, unknown>) {
 const demo = (sub: string) => session(sub, { kind: 'siwe-eoa', id: PERSONA_EOA, madeBy: DEMO_SESSION_MARK });
 const wallet = (sub: string) => session(sub, { kind: 'siwe-eoa', id: WALLET_EOA });
 
-const ENV = { CHAIN_ID: String(CHAIN), RPC_URL: RPC, ALLOWED_ORIGINS: 'https://app.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD, MCP_URL: 'https://mcp.example.test' };
+const ENV = { ESTATE_STAGE: 'development', CHAIN_ID: String(CHAIN), RPC_URL: RPC, ALLOWED_ORIGINS: 'https://app.example.test', BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD, MCP_URL: 'https://mcp.example.test' };
 const env = () => ({ ...ENV }) as unknown as Parameters<typeof app.fetch>[1];
 const ORIGIN = 'https://app.example.test';
 afterEach(() => { delete process.env.CSRF_SECRET; });
@@ -82,6 +83,66 @@ async function post(path: string, body: unknown) {
 const errorOf = async (r: Response) => String(((await r.clone().json().catch(() => ({}))) as { error?: unknown }).error ?? '');
 
 describe('verifyHomeSession reads the demo mark, not the credential kind (spec 448 §D)', () => {
+  it.each([undefined, 'production', 'development ', 'undeclared'])('refuses a marked session at stage %s before any custody read', async (stage) => {
+    const estate = { ...ENV, ESTATE_STAGE: stage };
+    expect(await verifyHomeSession(await demo(PERSONA), estate)).toMatchObject({ ok: false, status: 403 });
+    expect((await verifyHomeSession(await wallet(VICTIM), estate)).ok).toBe(true);
+    expect(chainReads).toBe(0);
+  });
+  it('checks present custody on every use of the same signed demo session', async () => {
+    const token = await demo(ORG);
+    let count = 0;
+    const isCustodian = async () => {
+      count++;
+      if (count === 3) throw new Error('read unavailable');
+      return count === 1;
+    };
+    expect((await verifyHomeSession(token, ENV, { isCustodian })).ok).toBe(true);
+    expect(await verifyHomeSession(token, ENV, { isCustodian })).toMatchObject({ ok: false, status: 403 });
+    expect(await verifyHomeSession(token, ENV, { isCustodian })).toMatchObject({ ok: false, status: 403 });
+    expect(count).toBe(3);
+  });
+
+  it('distinguishes a marked relying-app identity token from an ordinary token at the production boundary', async () => {
+    const identity = async (marked: boolean, age = 0) => {
+      const now = Math.floor(Date.now() / 1000);
+      const encode = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
+      const claims = { iss: BROKER_ISS, aud: 'sample-client', sub: caip(PERSONA), iat: now - age, exp: now + 60,
+        ...(marked ? { made_by: DEMO_SESSION_MARK } : {}) };
+      const input = encode({ alg: 'ES256', kid: KID, typ: 'JWT' }) + '.' + encode(claims);
+      const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, new TextEncoder().encode(input));
+      return input + '.' + b64url(new Uint8Array(signature));
+    };
+    const cutoff = { ...ENV, SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now()/1000) - 60) };
+    expect(await verifyRelyingIdToken(await identity(false, 120), cutoff)).toMatchObject({ ok: false, status: 401 });
+    expect(await verifyRelyingIdToken(await identity(false), cutoff)).toMatchObject({ ok: true });
+    const marked = await identity(true);
+    const production = { ...ENV, ESTATE_STAGE: 'production' };
+    expect(await verifyRelyingIdToken(marked, production)).toMatchObject({ ok: false, status: 403 });
+    expect(await verifyRelyingIdToken(marked, ENV)).toMatchObject({ ok: true });
+    expect(await verifyRelyingIdToken(await identity(false), production)).toMatchObject({ ok: true });
+    const original = globalThis.fetch;
+    const requests: string[] = [];
+    let response = Response.json({ active: true });
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('jwks')) return original(input, init);
+      requests.push(String(input));
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('manual');
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + marked);
+      return response;
+    }) as typeof fetch;
+    expect((await verifyRelyingIdToken(marked, ENV)).ok).toBe(true);
+    for (response of [
+      Response.json({ active: false }), Response.json({ active: 'true' }), Response.json({ active: true }, { status: 503 }),
+      new Response(null, { status: 302, headers: { location: 'https://untrusted.example.test' } }), new Response('not json'),
+    ]) expect((await verifyRelyingIdToken(marked, ENV)).ok).toBe(false);
+    expect((await verifyRelyingIdToken(marked, { ...ENV, BROKER_ISS: 'http://home.example.test' })).ok).toBe(false);
+    expect((await verifyRelyingIdToken(await identity(false, -3600), ENV)).ok).toBe(false);
+    expect(requests).toEqual(Array(6).fill(BROKER_ISS + '/connect/session-status'));
+    globalThis.fetch = (async () => { throw new Error('unavailable'); }) as typeof fetch;
+    expect((await verifyRelyingIdToken(marked, ENV)).ok).toBe(false);
+  });
   it('a demo-marked session stands for the persona and for what her key custodies; for anyone else it is refused', async () => {
     expect((await verifyHomeSession(await demo(PERSONA), ENV)).ok).toBe(true);
     expect((await verifyHomeSession(await demo(ORG), ENV)).ok).toBe(true);

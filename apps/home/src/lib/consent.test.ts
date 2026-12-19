@@ -1,5 +1,8 @@
 // Audit 2026-12-02 H-14 (P6-1) — /consent-sign signs only a consent the Home builds from fields it shows.
 import { describe, it, expect } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ConsentDetails } from '../components/portal/ConsentDetails';
 import { hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import { consentExpired, jointConsentDigest, jointIssuerDigest, parseConsentRequest } from './consent';
 
@@ -87,5 +90,86 @@ describe('the consent names the assertion it is for (audit H-14 review)', () => 
       expect(a.request.digest).toBe(b.request.digest); // the registry's consent does not cover the issuer (waits on the contract)
       expect(a.request.issuerDigest).not.toBe(b.request.issuerDigest);
     }
+  });
+});
+
+describe('review through signature and callback (audit H-14)', () => {
+  const signature = '0x1234' as const;
+  function review(href = base, now = deps.now) {
+    const result = parseConsentRequest(href, { ...deps, now });
+    if (!result.ok) throw new Error(result.error);
+    return result.request;
+  }
+
+  it('sends the selected party and displayed registry digest to the credential and returns that same consent', async () => {
+    const href = base.replace('party=' + P1, 'party=' + P2) + '&status=0x' + '95'.repeat(32) + '&label=Description';
+    const request = review(href);
+    expect(Object.isFrozen(request)).toBe(true);
+    expect(Object.isFrozen(request.fields)).toBe(true);
+    expect(Object.isFrozen(request.assertion)).toBe(true);
+    const [covered, context] = renderToStaticMarkup(createElement(ConsentDetails, { request }))
+      .split('Additional details outside your signature');
+    for (const field of Object.values(request.fields)) expect(covered).toContain(String(field));
+    expect(covered).toContain(P2 + ' — signing here');
+    for (const field of [ISSUER, request.assertion.statusList, request.assertion.schemaId, request.assertion.credentialType,
+      request.issuerDigest, request.appLabel, 'Description']) {
+      expect(context).toContain(field);
+      expect(covered).not.toContain(field);
+    }
+    const signed: string[] = [];
+    const result = await request.signAndReturn(() => href, async (party) => {
+      expect(party).toBe(P2);
+      return async (digest) => { signed.push(digest); return signature; };
+    });
+    const callback = new URL(result);
+    expect(callback.origin + callback.pathname).toBe('https://jp.example/done');
+    expect(signed).toEqual(['0x8389538c5830de438070de11503fb9a39f997412bb137c969864dd8a40467dd7']);
+    expect(covered).toContain(signed[0]);
+    expect(Object.fromEntries(callback.searchParams)).toEqual({
+      consent_state: request.state, consent_party: P2, consent_digest: signed[0],
+      consent_sig: signature, consent_issuer_digest: jointIssuerDigest(request.fields, request.assertion),
+    });
+  });
+
+  it('rejects ambiguous requests and supplied digest variants', () => {
+    for (const suffix of ['&party=' + P2, '&state=x', '&Digest=0xab', '&%64igest=']) {
+      expect(parseConsentRequest(base + suffix, deps).ok).toBe(false);
+    }
+  });
+
+  it('requires a fresh review if the URL changes, including unsigned context and callback fields', async () => {
+    const request = review();
+    let prompted = false;
+    for (const key of ['party', 'party1', 'party2', 'agreement', 'credential', 'issuer', 'schema', 'type',
+      'expires', 'status', 'label', 'app', 'state', 'return', 'digest']) {
+      const changed = new URL(base);
+      changed.searchParams.set(key, 'changed');
+      await expect(request.signAndReturn(() => changed.href, async () => {
+        prompted = true;
+        return async () => signature;
+      })).rejects.toThrow(/changed/);
+    }
+    expect(prompted).toBe(false);
+  });
+
+  it('rechecks expiry before selecting the credential, before signing and before returning', async () => {
+    for (const expiryStage of [0, 1, 2]) {
+      let stage = -1;
+      const request = review(base, () => deps.now() + (stage === expiryStage ? 600 : 0));
+      stage = 0;
+      await expect(request.signAndReturn(() => base, async () => {
+        stage = 1;
+        return async () => { stage = 2; return signature; };
+      })).rejects.toThrow(/expired/);
+      expect(stage).toBe(expiryStage);
+    }
+  });
+
+  it('withholds the callback if the issuer changes during the credential prompt', async () => {
+    let current = base;
+    await expect(review().signAndReturn(() => current, async () => async () => {
+      current = base.replace(ISSUER, P2);
+      return signature;
+    })).rejects.toThrow(/changed/);
   });
 });

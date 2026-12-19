@@ -142,7 +142,7 @@ export interface SubjectCustodian {
 
 /**
  * Derive the per-subject custodian for a verified OIDC subject. `masterHex` is
- * `A2A_MASTER_PRIVATE_KEY` from the Worker env (passed explicitly — Workers
+ * `A2A_CUSTODY_ROOT_KEY` from the Worker env (passed explicitly — Workers
  * don't populate `process.env` for the master). The production guard on
  * `LocalSecp256k1Signer` still applies (refuses NODE_ENV=production unless
  * `A2A_ALLOW_LOCAL_MASTER_KEY=true`).
@@ -194,9 +194,6 @@ export function chainCustodianReader(env: { RPC_URL?: string }): CustodianCheck 
   };
 }
 
-/** Positive custody answers, briefly (30 s): `sa:eoa` → expiry. A refusal is never remembered. */
-const demoCustodyMemo = new Map<string, number>();
-
 /**
  * A DEMO-MARKED session stands for its subject only when the persona's key (the session's `siwe-eoa` credential)
  * custodies that subject ON CHAIN (spec 448 §D, audit CR-5): the persona itself, or any organization, treasury or
@@ -207,11 +204,10 @@ export async function demoSessionHolds(sa: Address, principal: { kind: string; i
   if (principal.madeBy !== DEMO_SESSION_MARK) return true;
   const eoa = principal.kind === 'siwe-eoa' ? principal.id.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() : undefined;
   if (!eoa || !isCustodian) return false;
-  const key = `${sa.toLowerCase()}:${eoa}`;
-  if ((demoCustodyMemo.get(key) ?? 0) > Date.now()) return true;
-  const ok = await isCustodian(sa, eoa as Address).catch(() => false);
-  if (ok) demoCustodyMemo.set(key, Date.now() + 30_000);
-  return ok;
+  // CR-5. Custody may change between requests, even within a single Worker isolate.
+  // Do not reuse an earlier successful read after a revocation or a reader failure.
+  try { return (await isCustodian(sa, eoa as Address)) === true; }
+  catch { return false; }
 }
 
 /**
@@ -220,7 +216,7 @@ export async function demoSessionHolds(sa: Address, principal: { kind: string; i
  * unmarked session is not judged by `demoSessionHolds`. With `SESSION_PROVENANCE_CUTOVER` set to the Home's deploy
  * instant (unix seconds or an ISO date), a session carrying NO provenance claim and issued before it must sign in again.
  * Unset: no cut-over. It is declared per estate (`runtimeSettings` in the estate declaration, written into the runtime's
- * vars by `deriveVars`); it covers the runtime's routes only, so the deploy also rotates the Home's session-signing key,
+ * vars by `deriveVars`); it covers runtime sessions and relying tokens. The deploy also rotates the Home's session-signing key,
  * which is what ends the Home's own sessions and old relying-app id_tokens. A value that does not parse refuses every
  * unmarked session rather than none (fail closed).
  */
@@ -239,7 +235,7 @@ export function predatesProvenance(madeBy: unknown, iat: number | undefined, cut
  *  once, for all of them: a demo-marked session is a session exactly for what the persona's key custodies on chain. */
 export async function verifyHomeSession(
   token: string,
-  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
+  env: { ESTATE_STAGE?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
   opts: { isCustodian?: CustodianCheck } = {},
 ): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string; role?: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
@@ -276,6 +272,9 @@ export async function verifyHomeSession(
   if (predatesProvenance(raw?.madeBy, v.session.iat, env.SESSION_PROVENANCE_CUTOVER)) return { ok: false, status: 401, error: 'this session was issued before sessions said how they were made — sign in again' };
   // `role` says whether the principal is a custody credential at all (`custody-grade`); `stands-for.ts` reads it.
   const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}), ...(typeof raw?.role === 'string' ? { role: raw.role } : {}) };
+  if (principal.madeBy === DEMO_SESSION_MARK && env.ESTATE_STAGE !== 'development') {
+    return { ok: false, status: 403, error: 'demo sessions require a development estate' };
+  }
   if (!(await demoSessionHolds(sa, principal, opts.isCustodian ?? chainCustodianReader(env)))) {
     return { ok: false, status: 403, error: 'a demo persona\'s session stands only for an agent her key custodies on chain' };
   }
@@ -289,7 +288,7 @@ export async function verifyHomeSession(
  */
 export async function verifyOwnRecordsSession(
   token: string,
-  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
+  env: { ESTATE_STAGE?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
   isCustodian: CustodianCheck,
 ): Promise<{ ok: true; sa: Address; caip: string } | { ok: false; status: number; error: string }> {
   const who = await verifyHomeSession(token, env, { isCustodian });
@@ -297,15 +296,33 @@ export async function verifyOwnRecordsSession(
   return { ok: true, sa: who.sa, caip: who.caip };
 }
 
-/** Verify a REGISTERED relying app's OIDC id_token (e.g. the uupg tracker driving the org's discussion
- *  board over the standard a2a path). The Home mints these with `aud=<client_id>` — NOT `DEMO_SSO_AUD`
- *  — so `verifyHomeSession` rejects them. Here the SIGNATURE against the Home JWKS + the issuer-is-this-
- *  Home check are the real proof of identity; `aud` is a client_id (accepted as-is, since AUTHORIZATION
- *  is enforced downstream on-chain by the steward/member gate — the token only asserts *who* the person
- *  is, and can only ever act as that person). Same registrable-domain issuer rule as sessions. */
+// Only send an already verified token back to the configured Home. Never derive
+// the destination from the token. Workers support manual redirect handling.
+async function activeRelyingSession(broker: string, token: string): Promise<boolean> {
+  try {
+    const home = new URL(broker);
+    if (home.protocol !== 'https:' || home.username || home.password || home.pathname !== '/' ||
+        home.search || home.hash) return false;
+    const response = await fetch(home.origin + '/connect/session-status', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'cache-control': 'no-store' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status !== 200 || response.redirected) return false;
+    const status: unknown = await response.json();
+    return !!status && typeof status === 'object' && 'active' in status && status.active === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Home confirms that the signed audience is a registered client, the session
+ * is still active and any demo subject is still eligible. Downstream handlers
+ * separately check which operations this particular app may perform. */
 export async function verifyRelyingIdToken(
   token: string,
-  env: { BROKER_JWKS_URL?: string; BROKER_ISS?: string },
+  env: { ESTATE_STAGE?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; SESSION_PROVENANCE_CUTOVER?: string },
   // spec 341 §4.3 — `clientId` is the VERIFIED `aud`: which relying app is calling. It was already
   // verified here (`expectedAud`) and then thrown away, which is why per-app anything was impossible.
   // It is the key a per-app read grant is stored and revoked under; without it every app is
@@ -351,10 +368,22 @@ export async function verifyRelyingIdToken(
   // attention read on faithnet, 2026-11-15 (the Home's twin, person-bearer.ts, fixed in #149).
   const r = await verifyIdToken(token, { keys, expectedIss: iss!, expectedAud: aud, expectedNonce: nonce });
   if (!r.ok) return { ok: false, status: 401, error: `invalid id_token: ${r.reason}` };
+  if (!Number.isSafeInteger(r.claims.iat) || r.claims.iat <= 0 || r.claims.iat > Math.floor(Date.now() / 1000) + 60) {
+    return { ok: false, status: 401, error: 'invalid identity token issue time' };
+  }
+  if (predatesProvenance(madeBy, r.claims.iat, env.SESSION_PROVENANCE_CUTOVER)) {
+    return { ok: false, status: 401, error: 'identity token predates session provenance — sign in again' };
+  }
+  if (madeBy === DEMO_SESSION_MARK && env.ESTATE_STAGE !== 'development') {
+    return { ok: false, status: 403, error: 'demo tokens require a development estate' };
+  }
   if (aud === 'wanderwell-studio' && madeBy === DEMO_SESSION_MARK)
     return {ok:false,status:403,error:'Studio business custody requires a personal connection.'};
   const sub = (r.claims.canonical_agent_id ?? r.claims.sub ?? '') as string;
   const sa = sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in id_token sub' };
+  if (!(await activeRelyingSession(env.BROKER_ISS, token))) {
+    return { ok: false, status: 401, error: 'Home did not confirm an active app session' };
+  }
   return { ok: true, sa, caip: sub, clientId: aud! };
 }

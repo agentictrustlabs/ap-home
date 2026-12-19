@@ -4,6 +4,7 @@ import { sessionEnded } from './signout-time';
 // person may then do is still each endpoint's (and the agent's) to decide.
 import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import { verifySession } from './home-session';
+import { demoSubjectAllowed } from './demo-subject';
 import { getServer, ownIssuer, type FnContext } from './server-broker';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
 import { resolveClient } from './oidc-registry';
@@ -47,7 +48,7 @@ export async function personFromBearer(request: Request, env: FnContext['env'], 
   if (!token) return null;
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   if (v.ok) {
     const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
     return person ? { person, token, via: 'session' } : null;
@@ -104,7 +105,7 @@ export async function verifyIdTokenForRelyingClient(
   } catch { return null; }
   if (!iss || !isOwnIss(iss) || !aud || !(await resolveClient(env, aud))) return null;
   const r = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce: nonce });
-  if (!r.ok) return null;
+  if (!r.ok || !(await demoSubjectAllowed(env, r.claims, 'id-token'))) return null;
   const sub = (r.claims.canonical_agent_id ?? r.claims.sub ?? '') as string;
   const person = sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
   return person && !(await sessionEnded(env.AUTH_CODES, person, r.claims.iat)) ? person : null;

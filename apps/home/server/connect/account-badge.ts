@@ -248,7 +248,7 @@ async function signInBadge(ctx: FnContext, body: Body): Promise<Response> {
   const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
   const { jwks } = await getServer(env);
   const v = token
-    ? await verifySession(token, { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? "demo-sso", expectedIss: ownIssuer(request, env) }, env.AUTH_CODES)
+    ? await verifySession(token, { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? "demo-sso", expectedIss: ownIssuer(request, env) }, env)
     : null;
   const person = v?.ok ? v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase() : undefined;
   if (!v?.ok || !person) return response({ error: "Sign in to your FaithNet Home." }, 401);

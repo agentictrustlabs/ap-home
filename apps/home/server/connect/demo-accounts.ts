@@ -18,7 +18,7 @@
 // Cross-app by construction: the registry is keyed by Smart Agent, so Nathan is the SAME person —
 // same vault, same relationships, same org memberships — in every app that asks for him.
 //
-// Boundaries: OFF unless DEMO_PERSONAS_ENABLED=true and DEMO_PERSONA_KEYS is set; a session is minted only
+// Boundaries: a development estate with DEMO_PERSONAS_ENABLED=true and a roster is required; a session is minted only
 // for a roster persona or a Smart Agent the persona's key custodies ON CHAIN (read at sign-in) — never for an
 // address a Home-side record (a `self` link) or the roster's `custodies` hint points at; every Home session
 // minted here carries `principal.madeBy = "demo-persona"` and every id_token `made_by` (spec 448 rule 3); the delegate
@@ -86,13 +86,13 @@ export const onRequestOptions = async (): Promise<Response> => new Response(null
  *  declaration (spec 448 §D): each exactly "true" or reported "false". Booleans only — no key, no persona. */
 export const demoSettingsOf = (env: FnContext['env']): { DEMO_PERSONAS_ENABLED: 'true' | 'false'; DEMO_PERSONA_SYSTEM_SIGNING: 'true' | 'false' } => ({
   DEMO_PERSONAS_ENABLED: demoPersonasEnabled(env) ? 'true' : 'false',
-  DEMO_PERSONA_SYSTEM_SIGNING: env.DEMO_PERSONA_SYSTEM_SIGNING === 'true' ? 'true' : 'false',
+  DEMO_PERSONA_SYSTEM_SIGNING: env.ESTATE_STAGE === 'development' && env.DEMO_PERSONA_SYSTEM_SIGNING === 'true' ? 'true' : 'false',
 });
 export const onRequestGet = async ({ env }: FnContext): Promise<Response> =>
   !demoPersonasEnabled(env) ? json({ error: 'demo personas are not enabled on this Home', settings: demoSettingsOf(env) }, 404) : json({
     ok: true,
     settings: demoSettingsOf(env),
-    personas: listDemoPersonas(env).map((p) => ({
+    personas: listDemoPersonas(env).filter((p) => demoPersonaMaySign(env, p)).map((p) => ({
       handle: p.handle,
       sa: p.sa,
       name: p.name ?? p.handle,
@@ -124,7 +124,7 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   const digest = (body?.digest ?? '').trim();
   if (!/^0x[0-9a-fA-F]{64}$/.test(digest)) return json({ error: 'digest must be a 32-byte hex string' }, 400);
   try {
-    return json({ ok: true, handle: persona.handle, agent: persona.sa, custodian: demoCustodianAddress(persona), signature: await signDigestAsDemoPersona(persona, digest as Hex) });
+    return json({ ok: true, handle: persona.handle, agent: persona.sa, custodian: demoCustodianAddress(persona), signature: await signDigestAsDemoPersona(env, persona, digest as Hex) });
   } catch (e) {
     return json({ error: `could not sign: ${e instanceof Error ? e.message : String(e)}` }, 500);
   }
@@ -142,8 +142,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // resolves the CUSTODIAN on chain: a roster persona whose key custodies `as` (a persona listing `as` under its
   // `custodies` hint is asked first, then the rest). A record in the Home never answers this (spec 448 §D).
   const wantsAs = (body?.as ?? '').trim().toLowerCase();
+  const requested = wantsAs && demoPersonaFor(env, wantsAs);
+  if (requested && !demoPersonaMaySign(env, requested)) return json({ error: 'system_role' }, 403);
   if (!key && /^0x[0-9a-f]{40}$/.test(wantsAs)) {
-    const all = listDemoPersonas(env);
+    const all = listDemoPersonas(env).filter((p) => demoPersonaMaySign(env, p));
     const hinted = (x: DemoPersona) => (x.custodies ?? []).some((c) => String(c?.sa ?? '').toLowerCase() === wantsAs);
     const ordered = [...all.filter(hinted), ...all.filter((x) => !hinted(x))];
     const self = all.find((x) => x.sa.toLowerCase() === wantsAs);
@@ -158,6 +160,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!key) return json({ error: 'handle or sa required' }, 400);
   const persona = demoPersonaFor(env, key);
   if (!persona) return json({ error: 'unknown demo account' }, 404);
+
+  // Sign-in itself issues a delegation, so check the key before any session is issued.
+  if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role' }, 403);
 
   // SIGN IN AS AN AGENT THIS DEMO PERSON CUSTODIES (persona.ttl pn:PersonaAgent — a trail name, a character in a
   // play — or an organization, treasury or service agent the persona chartered). `as` is allowed when the persona's
@@ -181,7 +186,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const sub = toCanonicalAgentId(CHAIN_ID, sa);
   const iss = resolveOrigin(request, env);
   const { signer } = await getServer(env);
-  const signHash = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(persona, digest);
+  const signHash = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(env, persona, digest);
 
   // The authority half: the person's own site-login delegation to THIS app's registered delegate,
   // signed by their custodian — the same artifact the consent screen produces for a real user.

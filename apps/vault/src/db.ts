@@ -97,7 +97,7 @@ export function createD1JtiStore(db: D1Database, table: string = 'token_usage'):
  * application code has no UPDATE/DELETE path.
  *
  * A REQUIRED sink (audit H-6 / spec 448 rule 7, `createRequiredAuditSink`): a write resolves `{ stored: true }` only
- * when D1 reports exactly one row inserted, and rejects otherwise — a failed insert, or an insert D1 did not count.
+ * when D1 reports success and exactly one row inserted, and rejects otherwise — a failed insert, or an insert D1 did not count.
  * Whether that failure breaks the request is the composer's decision, never the sink's: `composeSinks` (fail-soft
  * telemetry) logs it; `composeFailHardSinks` (required events — a key release, an authority accept) rethrows it, so
  * the caller refuses the sensitive operation when nothing was stored.
@@ -133,7 +133,7 @@ export function createD1AuditSink(
       )
       .run()) as { success?: boolean; meta?: { changes?: number } } | null;
     const changes = r?.meta?.changes;
-    if (r?.success === false || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
+    if (r?.success !== true || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
     return { stored: true } as const;
   });
 }

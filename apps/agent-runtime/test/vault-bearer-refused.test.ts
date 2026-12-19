@@ -3,6 +3,7 @@
 // key AND whose delegator is the verified caller; `/agent-cards/:op` and `/intent` take no request-supplied grant; the
 // `/mcp/*` routes no longer accept a bare `{delegation, requester}` body: the delegate presents its own token.
 import { describe, it, expect, afterEach } from 'vitest';
+import { withRealAudit, realChainEnv } from './helpers/audit-store.js';
 import app, { callMcpToolWithProof, interactionsSessionAccount } from '../src/index.js';
 
 const SESSION_KEY = `0x${'5a'.repeat(32)}`;
@@ -23,7 +24,7 @@ function wire(delegate: string) {
 }
 
 function envWithVault(seen: Request[]) {
-  return {
+  return withRealAudit({
     CHAIN_ID: '34348',
     RPC_URL: 'http://rpc.invalid',
     A2A_INTERACTIONS_SESSION_PRIVATE_KEY: SESSION_KEY,
@@ -33,7 +34,7 @@ function envWithVault(seen: Request[]) {
     SEPARATION_OF_DUTIES: 'off',
     AGENT_NAME_REGISTRY: '0x8888888888888888888888888888888888888888',
     MCP: { fetch: async (r: Request) => { seen.push(r); return new Response(JSON.stringify({ ok: true, data: null, records: [] }), { status: 200 }); } },
-  } as never;
+  }) as never;
 }
 const runtimeKey = async () => String((await interactionsSessionAccount(envWithVault([]))).address);
 
@@ -73,6 +74,22 @@ describe('the runtime presents only its own delegations, for the caller that iss
     const body = (await seen[0]!.json()) as { token: string };
     const claims = JSON.parse(Buffer.from(body.token.split('.')[0]!, 'base64url').toString()) as { sessionKeyAddress: string; delegation: { delegate: string } };
     expect(claims.sessionKeyAddress.toLowerCase()).toBe(claims.delegation.delegate.toLowerCase());
+  });
+
+  it('requires a durable service authorization row before forwarding a vault call, including a retry', async () => {
+    const seen: Request[] = [];
+    const audit = await realChainEnv();
+    const env = Object.assign(envWithVault(seen), audit.env);
+    const delegation = wire(await runtimeKey());
+    const call = () => callMcpToolWithProof({
+      env, toolName: 'get_vault_record', delegation, toolArgs: { recordType: 'notes' }, caller: PRINCIPAL,
+    });
+    expect((await call()).status).toBe(200);
+    expect(audit.actions()).toContain('mcp-runtime.service-mac.issue');
+    audit.d.sqlite.exec(`CREATE TRIGGER refuse_issue BEFORE INSERT ON audit_events
+        WHEN NEW.action='mcp-runtime.service-mac.issue' BEGIN SELECT RAISE(ABORT, 'unavailable'); END;`);
+    await expect(call()).rejects.toThrow('required runtime audit');
+    expect(seen).toHaveLength(1);
   });
 
   it('/agent-cards/:op mints nothing for a copy of a grant addressed to this runtime, with no session (audit CR-3, the reviewer\'s case)', async () => {

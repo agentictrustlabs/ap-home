@@ -3,6 +3,8 @@ import { generateBrokerKeypair, importJwks, mintAgentSession, mintIdToken, verif
 import { CONNECT_DOMAIN } from '../../src/lib/domain';
 import { resolveOrigin } from '../_lib/origin';
 import { onRequestPost } from './session-token';
+import { onRequestPost as sessionStatus } from './session-status';
+import { recordSignout } from '../_lib/signout-time';
 import { verifyRelyingIdToken } from '../../../agent-runtime/src/custody-oidc';
 
 // Spec 426 §5 — the production session seam. A Home session (the same JWT /connect/demo-signin and the
@@ -130,9 +132,13 @@ describe('/connect/session-token — spec 426 §5 production seam', () => {
     expect((await verifyIdToken(body.id_token, { keys, expectedIss: iss, expectedAud: clientId, expectedNonce: null })).ok).toBe(true);
     expect((await verifyAgentSession(body.id_token, { keys, expectedIss: iss, expectedAud: clientId })).ok).toBe(false);
 
-    // Real verifier, real signed tokens. Mock only the broker's public JWKS transport.
+    // The real status route checks both the client registry and the sign-out cutoff.
+    const statusEnv = { ...env, AUTH_CODES: makeKV() };
     const jwksUrl = 'https://home.test/unit-family-api-jwks';
-    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === iss + '/connect/session-status') {
+        return sessionStatus({ request: new Request(String(input), init), env: statusEnv });
+      }
       if (String(input) !== jwksUrl) throw new Error('Unexpected request in bearer contract test');
       return Response.json(jwks);
     });
@@ -142,6 +148,13 @@ describe('/connect/session-token — spec 426 §5 production seam', () => {
       // the existing exchange, not the old runtime refusal that exposed it.
       expect(await verifyRelyingIdToken(login, gate)).toMatchObject({ ok: true, sa: SA, clientId });
       expect(await verifyRelyingIdToken(body.id_token, gate)).toMatchObject({ ok: true, sa: SA, clientId });
+      const unknownApp = await mintIdToken({
+        iss, sub: `eip155:34348:${SA}` as Parameters<typeof mintIdToken>[0]['sub'], aud: 'not-a-client', ttlSeconds: 600,
+      }, signer);
+      expect(await verifyRelyingIdToken(unknownApp, gate)).toMatchObject({ ok: false, status: 401 });
+      await recordSignout(statusEnv.AUTH_CODES, SA);
+      expect(await verifyRelyingIdToken(login, gate)).toMatchObject({ ok: false, status: 401 });
+      expect(await verifyRelyingIdToken(body.id_token, gate)).toMatchObject({ ok: false, status: 401 });
     } finally { fetch.mockRestore(); }
     expect((await post({ client_id: clientId, as: '0x2222222222222222222222222222222222222222' }, login)).status).toBe(403);
     expect((await post({ client_id: clientId, as: SA }, login.slice(0, -4) + 'xxxx')).status).toBe(401);

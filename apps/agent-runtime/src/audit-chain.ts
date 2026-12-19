@@ -249,7 +249,7 @@ export class AuditChainWriter {
         if ((await computeAuditEntryHash(back, ev.chain!.seq, ev.chain!.prevHash)) !== ev.chain!.entryHash) throw new Error(`audit event ${ev.id} does not round-trip through its stored row`);
         const cols = Object.keys(row);
         const r = await this.db.prepare(`INSERT INTO audit_events (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).bind(...cols.map((c) => row[c])).run();
-        if (r?.success === false || r?.meta?.changes !== 1) throw new Error(`audit event ${ev.id} was not stored (changes=${String(r?.meta?.changes)})`);
+        if (r?.success !== true || r?.meta?.changes !== 1) throw new Error(`audit event ${ev.id} was not stored (changes=${String(r?.meta?.changes)})`);
         stamp = ev.chain!;
         return { stored: true } as const;
       });

@@ -25,7 +25,7 @@ import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapte
 import { DEMO_MARK } from '../_lib/demo-provenance';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { demoCustodianAddress } from '../_lib/demo-custody';
-import { demoPersonaFor, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
+import { demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
 import { bearerMatches } from './demo-accounts';
 import { issueInboxDeliveryDelegation, issueInteractionsDelegation, issueSessionDelegation, toWire } from '../../src/lib/delegation';
 import { DELIVERY_SERVICE_SA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } from '../../src/lib/inbox-delivery';
@@ -50,11 +50,15 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   const persona = demoPersonaFor(env, (body?.agent ?? body?.handle ?? '').trim());
   if (!persona) return json({ error: 'unknown demo account' }, 404);
 
+  if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role' }, 403);
+
   // The principal is the demo person, or an org THEY custody — never an unrelated agent.
   const target = (body?.target ?? '').trim().toLowerCase();
   let principal = persona.sa as Address;
   if (target) {
     if (!/^0x[0-9a-f]{40}$/.test(target)) return json({ error: 'target must be an address' }, 400);
+    const requested = demoPersonaFor(env, target);
+    if (requested && !demoPersonaMaySign(env, requested)) return json({ error: 'system_role' }, 403);
     // The seed's `custodies` list is a CACHE of what this person held when they were seeded — an org
     // they created since (a new hotspot) can't be in it. The chain is the authority: ask the account
     // whether this demo custodian is one of its custodians. Fail-closed on a read error.
@@ -79,7 +83,7 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   const interactionsSa = serviceSa(INTERACTIONS_SERVICE_SA);
   const deliverySa = serviceSa(DELIVERY_SERVICE_SA ?? env.DELIVERY_SERVICE_SA);
   const base = a2aBase(env);
-  const sign = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(persona, digest);
+  const sign = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(env, persona, digest);
   // The grant store requires the Home session of the account it is for (spec 448 §0). There is no person here — the
   // shared secret is the caller — so the Home mints the same short, demo-MARKED session demo-signin would give this
   // persona for `principal` (whose custody by the persona's key was just read on chain).

@@ -75,3 +75,36 @@ describe('/connect/session-token', () => {
     expect(out.expires_in).toBe(3600);
   });
 });
+
+describe('app-scoped credential sessions (spec 448 rule 3)', () => {
+  const appSession = (aud: string) => mintAgentSession({
+    sub: SUB, principal: { kind: 'email', id: 'h', assurance: 'asserted', role: 'login-grade' },
+    assurance: 'asserted', aud, iss: ISS, ttlSeconds: 120,
+  } as Parameters<typeof mintAgentSession>[0], signer);
+
+  it('preserves same-client renewal without granting a token for another app', async () => {
+    const token = await appSession('other-app');
+    expect((await post(token, 'other-app')).status).toBe(200);
+    expect((await post(token, 'family-field')).status).toBe(403);
+  });
+
+  it('requires explicit curated route permissions before reading owner data', async () => {
+    const session = await appSession('other-app');
+    const idToken = await mintIdToken({ iss: ISS, sub: SUB, aud: 'other-app', ttlSeconds: 120, nonce: 'n' }, signer);
+    const routes = [await import('./channels'), await import('./library'), await import('./related-orgs')];
+    for (const route of routes) for (const token of [session, idToken]) {
+      const request = new Request(ISS + '/connect/protected', { headers: { authorization: 'Bearer ' + token } });
+      const response = await route.onRequestGet({ request, env: { AUTH_CODES: { get: async () => null } } } as never);
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it('never lets a client_id choose the audience for the owner grant graph', async () => {
+    const { onRequestGet } = await import('./received-delegations');
+    const request = new Request(ISS + '/connect/received-delegations?client_id=gather-app', {
+      headers: { authorization: 'Bearer ' + await appSession('gather-app') },
+    });
+    const result = await onRequestGet({ request, env: { AUTH_CODES: { get: async () => null } } } as never);
+    expect(result.status).toBe(401);
+  });
+});

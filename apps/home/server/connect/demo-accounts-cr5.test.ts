@@ -3,11 +3,17 @@
 // system-role persona's key not signing.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { FakeChain } from '../_lib/fake-chain.test-support';
-import { generateBrokerKeypair, importJwks, verifyAgentSession } from '@agenticprimitives/connect';
+import { generateBrokerKeypair, importJwks, mintAgentSession, verifyAgentSession } from '@agenticprimitives/connect';
 import { privateKeyToAccount } from 'viem/accounts';
 import { onRequestGet, onRequestPost, onRequestPut } from './demo-accounts';
 import { onRequestPost as personaSign } from './persona-sign';
 import { getServer } from '../_lib/server-broker';
+import { demoPersonaFor, signDigestAsDemoPersona, signTypedDataAsDemoPersona } from '../_lib/demo-custody';
+import { isDemoKey } from '../_lib/demo-provenance';
+import { verifySession } from '../_lib/home-session';
+import { verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
+import { demoSubjectAllowed } from '../_lib/demo-subject';
+import { CHAIN_ID } from '../../src/lib/chain';
 import { resolveOrigin } from '../_lib/origin';
 
 const ALICE = '0x1111111111111111111111111111111111111111';
@@ -53,12 +59,22 @@ beforeEach(() => {
   chain.install();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
-const envOf = (extra: Record<string, unknown> = {}) => ({ ...base, AUTH_CODES: makeKV(), DEMO_PERSONAS_ENABLED: 'true', ...extra }) as never;
+const envOf = (extra: Record<string, unknown> = {}) => ({ ...base, AUTH_CODES: makeKV(), ESTATE_STAGE: 'development', DEMO_PERSONAS_ENABLED: 'true', ...extra }) as never;
 const post = (env: never, body: unknown) => onRequestPost({ request: new Request(URL_, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), env } as never);
 
 describe('demo personas are OFF unless DEMO_PERSONAS_ENABLED=true (audit CR-5)', () => {
+  it.each([undefined, 'undeclared', 'production', 'development '])('disables every demo route for stage %s even with both flags on', async (stage) => {
+    const env = envOf({ ESTATE_STAGE: stage, DEMO_PERSONA_SYSTEM_SIGNING: 'true' });
+    const roster = await onRequestGet({ env } as never);
+    expect(roster.status).toBe(404);
+    expect(await roster.json()).toMatchObject({ settings: { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false' } });
+    expect((await post(env, { handle: 'townclerk', client_id: CLIENT })).status).toBe(404);
+    const request = new Request(URL_, { method: 'PUT', headers: { authorization: 'Bearer the-shared-secret' } });
+    expect((await onRequestPut({ request, env } as never)).status).toBe(404);
+    expect((await personaSign({ request, env } as never)).status).toBe(404);
+  });
   it('keys alone enable no route', async () => {
-    const env = { ...base, AUTH_CODES: makeKV() } as never;
+    const env = { ...base, AUTH_CODES: makeKV(), ESTATE_STAGE: 'development' } as never;
     expect((await onRequestGet({ env } as never)).status).toBe(404);
     expect((await post(env, { handle: 'alice', client_id: CLIENT })).status).toBe(404);
     const put = await onRequestPut({ request: new Request(URL_, { method: 'PUT', headers: { authorization: 'Bearer the-shared-secret' }, body: JSON.stringify({ handle: 'alice', digest: `0x${'ab'.repeat(32)}` }) }), env } as never);
@@ -128,8 +144,98 @@ describe('demo-sign / persona-sign (audit CR-5)', () => {
     expect((await putSign(envOf({ DEMO_PERSONA_SYSTEM_SIGNING: 'true' }), 'Bearer the-shared-secret', 'townclerk')).status).toBe(200);
 
     const env = envOf();
-    const s = (await (await post(env, { handle: 'townclerk', client_id: CLIENT })).json()) as { homeSession: string };
+    const enabled = envOf({ DEMO_PERSONA_SYSTEM_SIGNING: 'true', AUTH_CODES: (env as { AUTH_CODES: unknown }).AUTH_CODES });
+    // A session minted before disabling system signing cannot keep using that privilege.
+    const s = (await (await post(enabled, { handle: 'townclerk', client_id: CLIENT })).json()) as { homeSession: string };
+    expect(s.homeSession).toBeTruthy();
     const ps = await personaSign({ request: new Request('https://home.test/connect/persona-sign', { method: 'POST', headers: { authorization: `Bearer ${s.homeSession}`, 'content-type': 'application/json' }, body: JSON.stringify({ digest: `0x${'ab'.repeat(32)}` }) }), env } as never);
     expect(ps.status).toBe(403);
+  });
+});
+
+
+describe('system-role sign-in and server-side signing', () => {
+  it.each([undefined, 'false', 'TRUE', ' true '])('requires an exact opt-in before issuing a session (%s)', async (flag) => {
+    const env = envOf({ DEMO_PERSONA_SYSTEM_SIGNING: flag });
+    for (const target of [{ handle: 'townclerk' }, { sa: CLERK }, { as: CLERK }, { handle: 'alice', as: CLERK }]) {
+      const response = await post(env, { ...target, client_id: CLIENT });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'system_role' });
+    }
+    const roster = await (await onRequestGet({ env } as never)).json() as { personas: Array<{ sa: string }> };
+    expect(roster.personas.map((p) => p.sa)).toEqual([ALICE]);
+    expect(isDemoKey(env, privateKeyToAccount(CLERK_KEY as `0x${string}`).address)).toBe(true);
+  });
+
+  it('restricts an alias of a system key at both signing boundaries', async () => {
+    const env = envOf({ DEMO_PERSONA_KEYS_EXTRA: JSON.stringify({ alternate: { sa: VICTIM, eoaPrivateKey: CLERK_KEY } }) });
+    const alias = demoPersonaFor(env, VICTIM)!;
+    expect((await post(env, { handle: 'alternate', client_id: CLIENT })).status).toBe(403);
+    await expect(signDigestAsDemoPersona(env, alias, '0x00')).rejects.toThrow('demo signing disabled');
+    await expect(signTypedDataAsDemoPersona(env, alias, { domain: {}, message: {}, types: {}, primaryType: 'Example' })).rejects.toThrow('demo signing disabled');
+  });
+
+  it('rejects a malformed role declaration instead of treating it as an ordinary key', async () => {
+    const env = envOf({ DEMO_PERSONA_KEYS: JSON.stringify({ person: { sa: ALICE, eoaPrivateKey: ALICE_KEY, systemRole: 'true' } }) });
+    expect((await post(env, { handle: 'person', client_id: CLIENT })).status).toBe(404);
+  });
+});
+
+describe('session-time custody (spec 448 §D)', () => {
+  async function signedIn(as: string) {
+    const env = envOf();
+    const response = await post(env, { handle: 'alice', as, client_id: CLIENT });
+    expect(response.status).toBe(200);
+    const { homeSession, id_token } = await response.json() as { homeSession: string; id_token: string };
+    const keys = await importJwks((await getServer(env)).jwks);
+    const issuer = resolveOrigin(new Request(URL_), env);
+    return async (at = env) => ({
+      home: (await verifySession(homeSession, { keys, expectedAud: 'demo-sso', expectedIss: issuer }, at)).ok,
+      app: await verifyIdTokenForRelyingClient(at, id_token, keys, iss => iss === issuer),
+    });
+  }
+
+  it('permits the roster person, then rejects both signed tokens after removing demo access', async () => {
+    const read = await signedIn(ALICE);
+    expect(await read()).toEqual({ home: true, app: ALICE });
+    for (const patch of [{ ESTATE_STAGE: 'production' }, { DEMO_PERSONAS_ENABLED: 'false' }, { DEMO_PERSONA_KEYS: '{}' }]) {
+      expect(await read(envOf(patch))).toEqual({ home: false, app: null });
+    }
+  });
+
+  it('rechecks the chartered account even when the original roster still lists it', async () => {
+    const read = await signedIn(ALICE_ORG);
+    expect(await read()).toEqual({ home: true, app: ALICE_ORG });
+    const changed = new FakeChain();
+    changed.account(ALICE_ORG, { custodians: [VICTIM] });
+    changed.install();
+    expect(await read()).toEqual({ home: false, app: null });
+  });
+
+  it('does not use a demo key merely because an ordinary session names the same account', async () => {
+    const env = envOf();
+    const { signer } = await getServer(env);
+    const session = await mintAgentSession({
+      sub: `eip155:${CHAIN_ID}:${ALICE}` as Parameters<typeof mintAgentSession>[0]['sub'],
+      principal: { kind: 'siwe-eoa', id: VICTIM, role: 'custody-grade', assurance: 'onchain-confirmed' },
+      assurance: 'onchain-confirmed', aud: 'demo-sso', iss: resolveOrigin(new Request(URL_), env), ttlSeconds: 60,
+    }, signer);
+    const request = new Request('https://home.test/connect/persona-sign', {
+      method: 'POST', headers: { authorization: 'Bearer ' + session }, body: JSON.stringify({ digest: '0x' + 'aa'.repeat(32) }),
+    });
+    const response = await personaSign({ request, env } as never);
+    expect(await response.json()).toEqual({ ok: true, persona: false });
+  });
+
+  it('requires the signed session credential and the exact chain, and preserves ordinary non-demo subjects', async () => {
+    const env = envOf();
+    const sub = `eip155:${CHAIN_ID}:${ALICE}`;
+    const principal = { kind: 'siwe-eoa', madeBy: 'demo-persona', id: privateKeyToAccount(ALICE_KEY as `0x${string}`).address };
+    expect(await demoSubjectAllowed(env, { principal, sub }, 'session')).toBe(true);
+    expect(await demoSubjectAllowed(env, { principal, sub: `eip155:${CHAIN_ID + 1}:${ALICE}` }, 'session')).toBe(false);
+    expect(await demoSubjectAllowed(env, { principal: { ...principal, id: VICTIM }, sub }, 'session')).toBe(false);
+    expect(await demoSubjectAllowed(env, { principal: { ...principal, madeBy: undefined }, sub }, 'session')).toBe(false);
+    expect(await demoSubjectAllowed(env, { sub, canonical_agent_id: VICTIM, made_by: 'demo-persona' }, 'id-token')).toBe(false);
+    expect(await demoSubjectAllowed(env, { principal: { kind: 'siwe-eoa', id: VICTIM }, sub }, 'session')).toBe(true);
   });
 });

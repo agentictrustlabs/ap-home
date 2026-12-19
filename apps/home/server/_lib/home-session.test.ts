@@ -10,7 +10,7 @@ vi.mock('@agenticprimitives/connect', () => ({
 
 import { verifySession } from './home-session';
 
-const store = { get: async () => null } as never;
+const store = { AUTH_CODES: { get: async () => null } } as never;
 const opts = (expectedAud: string) => ({ keys: [], expectedAud, expectedIss: 'https://home.test' });
 
 describe('verifySession', () => {

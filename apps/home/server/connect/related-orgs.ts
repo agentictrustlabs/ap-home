@@ -137,19 +137,16 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     if (all && !await programSteward(env, program, person)) return jsonCors({ error: 'Only the program steward can read the partner roster.' }, request, 403);
     return jsonCors(await partnerPage(env, program, person, all, url.searchParams.get('cursor') || undefined), request);
   }
-  let v = await verifySession(token, { keys, expectedAud: clientId ?? homeAud, expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
-  // Person's-own-view (no client_id): also accept a REGISTERED relying-app token (e.g.
-  // skills-app), so an app can list the connected person's own orgs — same person, their
-  // own links. Mirrors the /connect/channels relying-token fallback.
+  let v = await verifySession(token, { keys, expectedAud: clientId ?? homeAud, expectedIss: ownIssuer(request, env) }, env);
+  // The personal view and governor picker each require their own curated app permission.
+  // The explicit client view below remains scoped to that client's requested links.
   if (!v.ok && !clientId) {
     const aud = unverifiedAud(token);
-    if (aud && (await resolveClient(env, aud))) {
-      // A relying app's bearer is an ID TOKEN (typ JWT), never an agent session — verifySession requires
-      // `agent-session+jwt` since spec 445 ING-4 and refused every one of them (Field, Game Night: 401). Verify it as
-      // what it is: our signature, our issuer, a registered client as audience.
-      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+    if (aud && appMayBear(aud, picker ? 'governing-organizations' : 'related-orgs') && (await resolveClient(env, aud))) {
+      // Verify a signed app session first, then the app's distinct ID token type.
+      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: ownIssuer(request, env) }, env);
       // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`, person-bearer `appMayBear`).
-      const sa = v.ok || !appMayBear(aud, picker ? 'governing-organizations' : 'related-orgs') ? null : await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
+      const sa = v.ok ? null : await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env));
       if (sa) v = { ok: true, session: { ...(v as { session?: object }).session, sub: sa } } as unknown as typeof v;
     }
   }
@@ -600,7 +597,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     const homeAud = env.DEMO_SSO_AUD ?? 'demo-sso';
     const { jwks } = await getServer(env);
     const keys = await importJwks(jwks);
-    const v = await verifySession(bearer, { keys, expectedAud: homeAud, expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+    const v = await verifySession(bearer, { keys, expectedAud: homeAud, expectedIss: ownIssuer(request, env) }, env);
     if (!v.ok) return jsonCors({ error: `invalid session token: ${v.reason}` }, request, 401);
     const sessionPerson = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
     if (!sessionPerson || sessionPerson !== person) {

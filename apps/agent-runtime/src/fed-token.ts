@@ -5,6 +5,7 @@
 // the data. AAD binds each record to its (sa, provider) so a ciphertext can't be moved to another person.
 import { buildKeyProvider, type A2AKeyProvider, type KmsBackend } from '@agenticprimitives/key-custody';
 import type { Address } from '@agenticprimitives/types';
+import { assertEnvelopeBackend, type EnvelopeSettings } from './production-keys.js';
 import { agenticKmsConfig, type AkcsEnv } from './akcs.js';
 
 export interface FederatedTokens {
@@ -32,13 +33,14 @@ interface FedEnv { FED_TOKENS?: KVNamespace }
 
 /** The envelope-encryption provider, selected by env exactly like `sessionManagerFor` — GCP KMS in
  *  production, local-aes in dev (which fail-closes under NODE_ENV=production per its own guard). */
-type EnvelopeEnv = AkcsEnv & { GCP_KMS_ENCRYPT_KEY_NAME?: string; GCP_SERVICE_ACCOUNT_JSON?: string };
+type EnvelopeEnv = AkcsEnv & EnvelopeSettings;
 
 /** AKCS ENVELOPE key purpose for federated tokens (an ACTIVE envelope key with this purpose must exist). */
 export const FED_TOKEN_ENVELOPE_PURPOSE = 'fed-token';
 
 function envelopeProvider(env: EnvelopeEnv): A2AKeyProvider {
-  const backend = (env.A2A_KMS_BACKEND as KmsBackend | undefined) || ((process.env.A2A_KMS_BACKEND as KmsBackend | undefined) || 'local-aes');
+  const backend = (env.A2A_KMS_BACKEND as KmsBackend | undefined) ?? ((process.env.A2A_KMS_BACKEND as KmsBackend | undefined) || 'local-aes');
+  assertEnvelopeBackend(env, backend);
   if (backend === 'agentic-kms') {
     // Envelope data keys wrapped inside AKCS; no fallback if it is unreachable (ADR-0013).
     return buildKeyProvider({ backend: 'agentic-kms', agenticKms: agenticKmsConfig(env, { envelopePurpose: FED_TOKEN_ENVELOPE_PURPOSE }) });

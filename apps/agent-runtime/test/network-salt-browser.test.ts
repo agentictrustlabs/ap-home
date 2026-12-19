@@ -107,6 +107,7 @@ it.skipIf(!root)(
       if (init?.redirect && !['manual', 'follow'].includes(init.redirect))
         throw new TypeError('Unsupported redirect mode in Workers');
       if (url === env.BROKER_JWKS_URL) return Response.json(jwks);
+      if (url === env.BROKER_ISS + '/connect/session-status') return Response.json({ active: true });
       const id = tokens.findIndex((t) => new Headers(init?.headers).get('authorization') === 'Bearer ' + t);
       if (url === env.BROKER_ISS + '/connect/related-orgs' && id >= 0) {
         redirects.push(init?.redirect);

@@ -7,6 +7,21 @@
 
 import { asBestEffortAuditSink, createRequiredAuditSink, type AuditEvent, type BestEffortAuditSink, type RequiredAuditSink } from '@agenticprimitives/audit';
 
+// These are the action names emitted by the pinned signing, delegation and
+// MCP packages. An authority event must be stored even when this request also
+// emits deferred telemetry. Keep the operation-specific spec 450 gates intact.
+const REQUIRED_RUNTIME_ACTIONS = new Set([
+  'key-custody.sign', 'key-custody.relay.sign',
+  'delegation.mint', 'delegation.revoke', 'delegation.verify.accept',
+  'mcp-runtime.service-mac.issue', 'mcp-runtime.service-mac.accept',
+  'mcp-runtime.with-delegation.accept', 'mcp-runtime.verify-resource.accept',
+  'mcp-runtime.invocation-proof.accept',
+  'key_release.approved', 'read',
+]);
+export function requiresRuntimeAudit(action: string): boolean {
+  return REQUIRED_RUNTIME_ACTIONS.has(action);
+}
+
 /**
  * THE REQUIRED FORM (audit H-6, spec 448 rule 7): a sink composed as required rejects when nothing was stored. Built on
  * the package's `createRequiredAuditSink`: the store resolves `{ stored: true }` only when D1 reports exactly one row
@@ -16,7 +31,7 @@ export function createRequiredD1AuditSink(db: D1Database, table = 'audit_events'
   return createRequiredAuditSink(async (event: AuditEvent) => {
     const r = (await insertAuditRow(db, table, event)) as { success?: boolean; meta?: { changes?: number } } | null;
     const changes = r?.meta?.changes;
-    if (r?.success === false || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
+    if (r?.success !== true || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
     return { stored: true } as const;
   });
 }

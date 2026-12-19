@@ -54,7 +54,7 @@ export function demoEntitlementResolver(verify: CredentialVerifier): Entitlement
 // ─── Issued-entitlement LEDGER (spec 277 Phase 3, org → member; ported from impact-mcp) ────────────
 //
 // Cross-principal grants an ORG issues to a MEMBER (a different SA that does NOT custody the org),
-// stored in D1 (`entitlements_issued` / `entitlement_groups` — migrations 0013/0014). The ledger IS
+// stored in D1 (`entitlements_issued` / `entitlement_groups` — migrations 0013–0015). The ledger IS
 // the trusted authority for these grants: the issue path authenticates the org as its own custodian
 // (withDelegation recovers token principal == the org) before any row is written, so a granted row is
 // a valid grant and the matching engine deliberately checks no signature (InMemoryEntitlementResolver).
@@ -94,7 +94,7 @@ export async function writeOwnedGroupRoster(db: D1Database, owner: string, group
 }
 
 /** Load the granted, unexpired entitlement credentials an OWNER (principal) issued to a GRANTEE — both
- *  DIRECT grants (actor == the reader) and GROUP-conferred grants (actor == `group:<g>` for a group the
+ *  DIRECT grants (actor == the reader) and GROUP-conferred grants (actor == `group:<owner>:<g>` for a group the
  *  reader is in, D2). An empty set ⇒ fail-closed deny. Group credentials carry a `group:` subject
  *  id; we rewrite it to the concrete reader so the matching engine (which compares credentialSubject.id
  *  to query.actor) accepts them — the group membership check IS the authorization. */
@@ -115,8 +115,10 @@ async function loadIssuedCredentials(db: D1Database, principal: string, actor: s
   for (const row of res.results ?? []) {
     try {
       const cred = JSON.parse(row.credential) as AgenticEntitlementCredentialV1;
-      // Group-conferred: rewrite the group subject id to the concrete reader so matching accepts it.
-      if (typeof row.actor === 'string' && row.actor.startsWith('group:') && cred.credentialSubject) {
+      // H-11: only translate the group subject after both the grant and current
+      // roster name the same owner-qualified group. An inconsistent row confers nothing.
+      if (typeof row.actor === 'string' && row.actor.startsWith('group:')) {
+        if (!groupKeys.includes(row.actor) || cred.credentialSubject?.id !== row.actor) continue;
         cred.credentialSubject.id = actor;
       }
       out.push(cred);

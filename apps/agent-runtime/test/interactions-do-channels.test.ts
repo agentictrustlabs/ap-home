@@ -21,13 +21,16 @@ import { createHash } from 'node:crypto';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { REQUIRED_SCOPES as SOURCE_REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms, encodeValueTerms } from '@agenticprimitives/delegation';
-import { observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
+import { privateReadsOf } from '@ap-home/shared/authority-observations';
+import { testAuthorityEnv, stubChainClient, observedActReads, observedChecksFrom, observedWireChecksFrom, observedFromReadContract } from './helpers/observed-chain.js';
 import { withRealAudit } from './helpers/audit-store.js';
 
 const ORG = '0x1111111111111111111111111111111111111111';
 const MEMBER = '0x2222222222222222222222222222222222222222';
 const OUTSIDER = '0x9999999999999999999999999999999999999999';
 const CHAIN = 84532;
+const ACCESS_TS = '0x00000000000000000000000000000000000000e1';
+const ACCESS_VAL = '0x00000000000000000000000000000000000000e2';
 const BROKER_ISS = 'https://home.example.test';
 const AUD = 'demo-sso';
 const JWKS_URL = 'https://home.example.test/.well-known/jwks.json';
@@ -138,6 +141,7 @@ beforeEach(async () => {
       async delete(k: string) { m.delete(k); },
     } } as unknown as DurableObjectState,
     withRealAudit({ RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), MCP_URL: 'https://mcp.example.test',
+      DELEGATION_MANAGER: testAuthorityEnv.DELEGATION_MANAGER, TIMESTAMP_ENFORCER: ACCESS_TS, VALUE_ENFORCER: ACCESS_VAL,
       BROKER_ISS, BROKER_JWKS_URL: JWKS_URL, DEMO_SSO_AUD: AUD }) as unknown as ConstructorParameters<typeof InteractionsDO>[1],
     depsFor(w),
   );
@@ -186,7 +190,20 @@ describe("org.recordMembership needs the organization's side", () => {
   });
 });
 
+function accessWire(member = MEMBER, resource = 'vault:org.profile', ttl = 3600) {
+  return {
+    delegator: ORG, delegate: member, authority: '0x' + 'f'.repeat(64),
+    caveats: [
+      buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: [resource], ops: ['read'] }]),
+      buildCaveat(ACCESS_TS, encodeTimestampTerms(0, Math.floor(Date.now() / 1000) + ttl)),
+      buildCaveat(ACCESS_VAL, encodeValueTerms(0n)),
+    ],
+    salt: '15', signature: '0x' + 'ab'.repeat(65),
+  };
+}
+
 function seedListing(displayName: string, subject: string) {
+  w.records.set('org.invite:agent:' + subject.toLowerCase(), { delegation: accessWire(subject) });
   const rows = (w.records.get('directory.data') as unknown[]) ?? [];
   w.records.set('directory.data', [...rows, {
     listing: {
@@ -217,6 +234,54 @@ async function call(op: string, asSa: string, extra: Record<string, unknown> = {
     headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
   }));
 }
+
+describe('NEW-H3 private reads check the organization grant beyond the listing memo', () => {
+  it.each(['channels.list', 'channels.read', 'directory.list'])('%s shares observations but stops on revocation without a tombstone', async op => {
+    seedListing('Alice', MEMBER);
+    seedOpenTopic();
+    let now = Date.now();
+    let polls = 0;
+    const reads = privateReadsOf(testAuthorityEnv, {
+      client: stubChainClient({ isValidSig: () => true, isRevoked: () => { polls++; return !!w.revoked; } }),
+      now: () => now,
+    });
+    (doInstance as unknown as { authorityReads: () => typeof reads }).authorityReads = () => reads;
+    const read = () => call(op, MEMBER, { channelId: 'conv_abc' });
+    expect((await read()).status).toBe(200);
+    expect((await read()).status).toBe(200);
+    expect(polls).toBe(1);
+    w.revoked = true;
+    now += 13_000;
+    expect((await read()).status).toBe(403);
+    expect(polls).toBe(2);
+  });
+
+  it('honors a steward removal for a legacy listing even if the member retains a live wire', async () => {
+    seedListing('Alice', MEMBER);
+    const memberAccess = accessWire();
+    expect((await call('channels.list', MEMBER, { memberAccess })).status).toBe(200);
+    (doInstance as unknown as { isSteward: (org: string, person: string) => Promise<boolean> }).isSteward =
+      async (_, person) => person === OUTSIDER;
+    expect((await call('directory.remove', OUTSIDER, { subject: MEMBER })).status).toBe(200);
+    expect((await call('channels.list', MEMBER, { memberAccess })).status).toBe(403);
+  });
+
+  it('requires evidence even for a valid listing and rechecks the forwarded private link', async () => {
+    seedListing('Alice', MEMBER);
+    w.records.delete('org.invite:agent:' + MEMBER);
+    const read = (readMemberAccess?: unknown) => call('directory.list', MEMBER, { readMemberAccess });
+    expect((await read()).status).toBe(403);
+    expect((await read(accessWire())).status).toBe(200);
+    expect((await read(accessWire(OUTSIDER))).status).toBe(403);
+    expect((await read(accessWire(MEMBER, 'vault:content.catalog'))).status).toBe(403);
+    expect((await read(accessWire(MEMBER, 'vault:org.profile', -1))).status).toBe(403);
+    expect((await read(accessWire(MEMBER, 'vault:directory.data'))).status).toBe(200);
+    expect((await read({})).status).toBe(403);
+    const reads = observedActReads({ isValidSig: () => true, isRevoked: () => { throw new Error('unavailable'); } });
+    (doInstance as unknown as { authorityReads: () => typeof reads }).authorityReads = () => reads;
+    expect((await read(accessWire())).status).toBe(403);
+  });
+});
 
 describe('membership is a re-verified proof, not an index entry (spec 322 §4)', () => {
   it('REFUSES a caller with no directory listing', async () => {
@@ -517,7 +582,7 @@ describe('a role on a membership (spec 427)', () => {
     seedListing('Olive', OUTSIDER);
     invited(offer);
     await call('org.recordMembership', MEMBER, { memberAccess: MAD, record: { ...base, roleAssignment: { materializedByDelegation: wire } } });
-    const body = (await (await call('directory.list', MEMBER)).json()) as { listings: Array<{ listing: { subject: string; orgRole?: string }; role?: { assignedRole: string; roleName?: string } }> };
+    const body = (await (await call('directory.list', MEMBER, { readMemberAccess: accessWire() })).json()) as { listings: Array<{ listing: { subject: string; orgRole?: string }; role?: { assignedRole: string; roleName?: string } }> };
     const alice = body.listings.find((l) => l.listing.subject === caip(MEMBER));
     const olive = body.listings.find((l) => l.listing.subject === caip(OUTSIDER));
     expect(alice?.role).toMatchObject({ assignedRole: 'field-worker', roleName: 'Field worker' });

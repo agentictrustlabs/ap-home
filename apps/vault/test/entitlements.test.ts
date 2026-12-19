@@ -175,6 +175,14 @@ describe('the ledger IS the authority (org → member grants)', () => {
     expect(d.decision).toBe('allow');
   });
 
+  it('DENIES when the credential and stored membership name different owners of the same group id (H-11)', async () => {
+    const db = fakeDb(
+      [{ credential: JSON.stringify(credential({ subject: 'group:' + READER + ':staff' })), actor: 'group:' + OWNER + ':staff' }],
+      [{ member: READER, owner: OWNER, group_id: 'staff' }],
+    );
+    expect((await ledgerEntitlementResolver({ DB: db }).resolve(query())).decision).toBe('deny');
+  });
+
   it('DENIES a group grant when the reader is not in the group', async () => {
     const db = fakeDb(
       [{ credential: JSON.stringify(credential({ subject: 'group:staff' })), actor: 'group:staff' }],

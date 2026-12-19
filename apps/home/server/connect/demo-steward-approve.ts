@@ -54,7 +54,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return json({ error: 'session required' }, 401);
   const { jwks } = await getServer(env);
-  const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   if (!v.ok) return json({ error: 'invalid session' }, 401);
   const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   if (!person) return json({ error: 'no person address in token sub' }, 401);
@@ -82,7 +82,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const wire = await verifiedStewardship(env as never, steward, person).catch(() => null);
   if (!wire) return json({ error: 'no_stewardship', detail: 'the demo steward holds no stewardship of you that verifies on chain — the estate has not provisioned it' }, 403);
 
-  const signature = await signDigestAsDemoPersona(stewardPersona, digest as Hex);
+  const signature = await signDigestAsDemoPersona(env, stewardPersona, digest as Hex);
   console.log(`[demo-steward-approve] ${steward} approved ${digest} for ${person} (run ${runRef} on ${addressee})`);
   return json({ ok: true, signer: steward, signature, approvedBy: 'demo-steward' });
 };

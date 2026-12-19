@@ -149,6 +149,7 @@ describe('Salt Exchange owner-scoped grant witness',()=>{
     let admitted = true;
     vi.stubGlobal('fetch',async (url:string,init?:RequestInit)=>{
       if (url === env.BROKER_JWKS_URL) return Response.json(jwks);
+      if (url === env.BROKER_ISS + '/connect/session-status') return Response.json({ active: true });
       if (url === env.BROKER_ISS+'/connect/related-orgs' && new Headers(init?.headers).get('authorization')==='Bearer '+jwt)
         return Response.json({orgs:admitted?[row(d)]:[{orgAgent:governor,relationship:'member',role:'vetter'}]});
       throw Error('Unexpected test request');

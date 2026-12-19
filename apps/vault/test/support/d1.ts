@@ -14,7 +14,7 @@ export function migratedD1(): { db: D1Database; sqlite: InstanceType<NonNullable
       let params: unknown[] = [];
       const stmt = {
         bind(...args: unknown[]) { params = args; return stmt; },
-        async run() { const r = sqlite.prepare(sql).run(...(params as never[])); return { meta: { changes: Number(r.changes) } }; },
+        async run() { const r = sqlite.prepare(sql).run(...(params as never[])); return { success: true, meta: { changes: Number(r.changes) } }; },
         async first<T>() { return (sqlite.prepare(sql).get(...(params as never[])) as T | undefined) ?? null; },
         async all<T>() { return { results: sqlite.prepare(sql).all(...(params as never[])) as T[] }; },
       };

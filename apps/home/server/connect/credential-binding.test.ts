@@ -57,7 +57,7 @@ beforeAll(async () => {
     BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)),
     BROKER_KID: 'test-broker', DEMO_SSO_AUD: 'demo-sso', RPC_URL: 'http://chain.test',
     NAMING_GATE_PRIVATE_KEY: `0x${'42'.repeat(32)}`,
-    DEMO_PERSONAS_ENABLED: 'true',
+    ESTATE_STAGE: 'development', DEMO_PERSONAS_ENABLED: 'true',
     DEMO_PERSONA_KEYS: JSON.stringify({ dana: { sa: DEMO, eoaPrivateKey: DEMO_KEY, name: 'Dana' } }),
   };
 });
@@ -110,7 +110,7 @@ describe('step-up and with-name: a supplied passkey id is never the session\'s c
     const { verifySession } = await import('../_lib/home-session');
     const { jwks } = await getServer(env);
     const { importJwks } = await import('@agenticprimitives/connect');
-    const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: 'demo-sso', expectedIss: resolveOrigin(new Request(HOME), env) }, (env as import('../_lib/server-broker').Env).AUTH_CODES);
+    const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: 'demo-sso', expectedIss: resolveOrigin(new Request(HOME), env) }, env as import('../_lib/server-broker').Env);
     expect(v.ok).toBe(true);
     if (v.ok) expect(await sessionCustodies(env as never, v.session, token, HOME, VICTIM)).toBe(false);
   });

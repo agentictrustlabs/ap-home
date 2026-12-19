@@ -40,7 +40,7 @@ beforeAll(async () => {
   const kp = await generateBrokerKeypair('ES256');
   env = {
     BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)), BROKER_KID: 'k', DEMO_SSO_AUD: 'demo-sso',
-    RPC_URL: 'http://chain.test', DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true',
+    RPC_URL: 'http://chain.test', ESTATE_STAGE: 'development', DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true',
     DEMO_PERSONA_KEYS: JSON.stringify({ nathan: { sa: NATHAN, eoaPrivateKey: NATHAN_KEY, name: 'Nathan' } }), AUTH_CODES: makeKV(),
   };
 });

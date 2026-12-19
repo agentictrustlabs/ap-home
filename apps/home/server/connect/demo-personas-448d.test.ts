@@ -43,7 +43,7 @@ beforeAll(async () => {
     BROKER_KID: 'test-broker',
     DEMO_SSO_AUD: 'demo-sso',
     RPC_URL: 'http://chain.test',
-    DEMO_PERSONAS_ENABLED: 'true',
+    ESTATE_STAGE: 'development', DEMO_PERSONAS_ENABLED: 'true',
     DEMO_PERSONA_SYSTEM_SIGNING: 'true',
     DEMO_PERSONA_KEYS: JSON.stringify({ alice: { sa: ALICE, eoaPrivateKey: ALICE_KEY, name: 'Alice', custodies: [{ sa: HINT_ONLY, name: 'Hinted Org' }] } }),
   };

@@ -143,6 +143,12 @@ import {
   type Caveat,
 } from '@agenticprimitives/delegation';
 import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtime';
+import {
+  reserveDeploy, type DeployCaller, SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT,
+  SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR, SESSION_DEPLOY_DAILY_CAP_DEFAULT,
+} from './sponsorship-limits.js';
+export { SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT, SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR, SESSION_DEPLOY_DAILY_CAP_DEFAULT };
+import { assertEnvelopeBackend, productionKeysReady } from './production-keys.js';
 import { isAgenticKms, agenticKmsConfig, custodyDerivationOpts, holderKmsConfig } from './akcs';
 import type { BudgetDoNamespace } from '@agenticprimitives/rate-control-cloudflare';
 import {
@@ -151,7 +157,7 @@ import {
   createPiiGuardrailSink,
   type AuditSink,
 } from '@agenticprimitives/audit';
-import { createD1AuditSink } from './audit-d1.js';
+import { createD1AuditSink, createRequiredD1AuditSink, requiresRuntimeAudit } from './audit-d1.js';
 import { runOrchestration, llmAllowlist, type LlmProvider } from './orchestration.js';
 import { ASK_DISCOVERY_TOOL_IDS, askDiscoveryInvoker, householdMembers, ownAgentsOfType, choicesFor } from '@agenticprimitives/context';
 import { KB_QUESTION_TOOL, kbQuestionInvoker, KB_RETRIEVE_TOOL, kbRetrieveInvoker } from '@agenticprimitives/context';
@@ -307,34 +313,36 @@ function getInMemoryNonceStore(): NonceStore {
 }
 
 /**
- * Audit sink for demo-a2a (spec 291 §6c). Unifies the A2A audit destination with
- * MCP: when a D1 `DB` binding is present, A2A persists to the SAME `audit_events`
- * schema demo-mcp uses (PII-guarded before the durable write), so both halves of
- * the trail are queryable together. Without the binding (no infra yet) it falls
- * back to console-only — no behavior change. Activate by creating the D1 DB +
- * adding the `[[d1_databases]] binding="DB"` to wrangler.toml + applying the
- * migration in `migrations/`.
- *
- * composeSinks isolates per-sink failures (fail-soft telemetry). Security-
- * critical events should be emitted through a composeFailHardSinks wrapper at
- * their call site, as on the MCP key-release path.
+ * ARCH-H5. The estate's chained store acknowledges sensitive events before
+ * the writer resolves. An incomplete or unavailable chain is a refusal.
+ * Standalone installations with only a DB binding use the required D1 sink.
+ * Only telemetry may use waitUntil or console alone.
  */
 export function buildAuditSink(env: Env, opts: { deferVia?: { waitUntil(p: Promise<unknown>): void } } = {}): AuditSink {
-  const console = createConsoleAuditSink({ prefix: '[AUDIT a2a]' });
-  if (env.DB) {
-    const durable = createPiiGuardrailSink(createD1AuditSink(env.DB), { mode: 'redact' });
-    // WRITTEN AFTER THE REPLY, NOT BEFORE IT. A run writes several audit rows — step executed, receipt,
-    // run completed — and each D1 write was awaited in line before the answer could go back: about three
-    // seconds of a person waiting on a card table's clock for bookkeeping that concerns them not at all.
-    // `waitUntil` keeps the Worker alive until every row has landed; nothing is dropped, and the row is
-    // as durable as it was. Only where a caller hands over its execution context; a caller with none
-    // (an alarm, a test) waits as before.
-    const deferred: AuditSink = opts.deferVia
-      ? { write: async (event) => { opts.deferVia!.waitUntil(durable.write(event)); } }
-      : durable;
-    return composeSinks(console, deferred);
-  }
-  return composeSinks(console);
+  const required = env.OPS || env.AUDIT_CHAIN
+    ? chainedAuditSinkFor(env)
+    : env.DB ? createPiiGuardrailSink(createRequiredD1AuditSink(env.DB), { mode: 'redact' }) : null;
+  const mirror = createPiiGuardrailSink(createConsoleAuditSink({ prefix: '[AUDIT a2a]' }), { mode: 'redact' });
+  const telemetry = env.DB
+    ? composeSinks(mirror, createPiiGuardrailSink(createD1AuditSink(env.DB), { mode: 'redact' }))
+    : composeSinks(mirror);
+  return {
+    async write(event) {
+      if (requiresRuntimeAudit(event.action)) {
+        try {
+          if (!required) throw new Error('no required runtime audit store bound');
+          return await required.write(event);
+        } catch {
+          // Some signing providers catch rejected audit writes. Signal the
+          // outage here without exposing the event, backend error or signer.
+          console.error('[audit a2a] required runtime audit write failed');
+          throw new Error('required runtime audit write failed');
+        }
+      }
+      if (opts.deferVia && env.DB) opts.deferVia.waitUntil(telemetry.write(event));
+      else await telemetry.write(event);
+    },
+  };
 }
 
 export { SessionStoreDO };
@@ -349,6 +357,8 @@ export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env extends NetworkEnv {
+  ESTATE_STAGE?: string;
+  A2A_RELAYER_KMS_BACKEND?: string;
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
@@ -695,7 +705,7 @@ export interface Env extends NetworkEnv {
   A2A_CUSTODY_ROOT_KEY?: string;
   // Phase A / D-P0-1: durable (iss,sub)→SA map. If a resolve re-derivation yields a DIFFERENT SA than the one
   // recorded for this subject, the resolve FAILS CLOSED (the custody root changed — refuse to silently orphan).
-  // Optional/inert until the KV namespace is provisioned (deploy-safe during migration).
+  // Required in production. Provision and check existing mappings before switching a root.
   SUBJECT_SA_MAP?: KVNamespace;
   /**
    * R5.12d — Per-tx cap (in wei) for the paymaster top-up signer.
@@ -1108,6 +1118,9 @@ app.use('*', async (c, next) => {
 });
 
 app.use('*', async (c, next) => {
+  if (!productionKeysReady(c.env)) {
+    return c.json({ ok: false, error: 'production_key_configuration_incomplete' }, 503);
+  }
   bridgeEnvToProcessEnv(c.env);
   await next();
 });
@@ -5675,12 +5688,9 @@ app.post('/harness/ask', async (c) => {
     budgetGate,
   ]);
   if (budgetRefusal) return budgetRefusal; // P1.4 — over budget: said, 429, before any model or step
-  // Spec 366 §6 — A PERSON'S AGENT ANSWERS ONLY ITS OWN PERSON. A routed ask whose addressee is a person-class agent and
-  // whose asker is anyone else is refused HERE, before a plan exists: there is no standing a stranger can hold at a
-  // person (a person has no members), so nothing of hers may be read for him. The incident (2026-10-01): bob's agent,
-  // for Muse, `engage`d carol.me with "this is a direct message from muse"; carol's agent planned an inbox listing,
-  // read 22 of her message bodies and narrated them to bob. The refusal names the right door — a message to her is
-  // sent by HIS agent and lands in her inbox — and is signed as the subject's own answer like any routed refusal.
+  // Spec 366 section 6. Refuse a routed ask from another person's agent before planning.
+  // A person can receive a message through the sender's agent. This does not authorize
+  // the sender to query the recipient's records. The addressed agent signs the refusal.
   if (inResponseTo && !ownAgent && String(addresseeKind ?? '').toLowerCase() === 'person') {
     const askerName = await (askDeps.nameOf?.(String(who.sa).toLowerCase() as Address).catch(() => null) ?? Promise.resolve(null));
     const mine = await (askDeps.nameOf?.(addressee).catch(() => null) ?? Promise.resolve(null));
@@ -6214,17 +6224,12 @@ app.post('/harness/ask', async (c) => {
     // own comment and required fields, a verdict of delivered · missing · unknown (cantTell, out of the denominator);
     // `pooled` keeps v3 (one call for every class) for a comparison that measures the judge change itself.
     const goldExpected = trace.expectedDeliversGold?.expected ?? [];
-    // 2026-10-15 — AN OUTCOME CHECK THAT DID NOT RUN SAYS WHY. Three held-out runs came back with no outcome and no error
-    // (fh7-record-live-6) and nothing on the record could say whether the judge, the reply or the gold was the reason.
+    // Keep the reason on the trace when the requested outcome check cannot run.
     if (variantReq?.toggles?.['quality/judge'] === 'outcome' && !(reply?.kind === 'answer' && typeof (reply as { text?: unknown }).text === 'string' && (goldExpected.length || trace.expectedDelivers?.length))) {
       (trace as { outcomeCheck?: unknown }).outcomeCheck = { skipped: reply?.kind !== 'answer' ? `the reply was ${String(reply?.kind ?? 'nothing')}, not an answer${typeof (reply as { error?: unknown })?.error === 'string' ? `: ${String((reply as { error: string }).error).slice(0, 160)}` : ''}` : typeof (reply as { text?: unknown }).text !== 'string' ? 'the answer had no text' : 'no expected classes (neither the gold plan nor the agent plan produces any)' };
     }
     if (variantReq?.toggles?.['quality/judge'] === 'outcome' && reply?.kind === 'answer' && typeof (reply as { text?: unknown }).text === 'string' && (goldExpected.length || trace.expectedDelivers?.length)) {
-      // 2026-10-01 — `quality/judge-repeats` (env QUALITY_JUDGE_REPEATS_DEFAULT; 1 until the Lab measures 2): the same
-      // answer judged N times, averaged, with the spread on the trace — the judge's own movement between repeats
-      // (Haiku 0.025 mean on a fixed answer) is then a number on the record, not noise inside the score. The repeats run
-      // ONE AFTER ANOTHER: `outcomeCheck.ms` is subtracted from the post-run phase below, so it must be the wall time the
-      // check took, which the sum of sequential calls is and the sum of parallel ones is not. Tokens are summed over them.
+      // Run checks sequentially so their summed duration matches the time excluded from the post-run phase.
       let usage: { tokensIn?: number; tokensOut?: number } | undefined;
       // 2026-10-15 — WHICH JUDGE SCORED IT is on the record: a run's `models` line lists the run's own calls, and the outcome
       // judge runs after the run, so without this a result read as "judged by Haiku" could have been Flash Lite. The model
@@ -6277,10 +6282,8 @@ app.post('/harness/ask', async (c) => {
           const rt = recordTypeOfClass(x.iri, goldPlaybook?.domainRecords);
           recordTypes[x.iri] = rt;
           const rec = await askDeps.readSubjectRecord(asker, rt).catch(() => null) as { runRef?: unknown } | null;
-          // THIS RUN'S record, not the last run's. The vault holds one record per type per asker, so the record a case left
-          // on an earlier run is still there when the next run of the same case leaves none — and the check read it as this
-          // run's (ol-smoke-records-1: an intake question "passed" on the LOI a previous run had written). A record stamped
-          // with another runRef is stale: read as absent, and said.
+          // The vault keeps the latest record of this type for each asker. Ignore records
+          // written by earlier runs when checking the result of this run.
           if (rec && typeof rec.runRef === 'string' && rec.runRef !== runRef) { stale[x.iri] = rec.runRef; records[x.iri] = null; }
           else records[x.iri] = rec;
         }
@@ -7938,6 +7941,7 @@ function sessionManagerFor(env: Env, accountAddress: Address): SessionManager {
   // `undefined` where every other selector in this file sees the configured backend.
   const backend = (env.A2A_KMS_BACKEND as KmsBackend | undefined)
     ?? ((process.env.A2A_KMS_BACKEND as KmsBackend | undefined) || 'local-aes');
+  assertEnvelopeBackend(env, backend);
   let keyCustody;
   if (backend === 'agentic-kms') {
     // No fallback: AKCS unreachable or unconfigured is an error, never a quiet downgrade (ADR-0013).
@@ -8218,18 +8222,8 @@ async function sponsoredSessionRefusal(env: Env, session: unknown, account: stri
   return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
 }
 
-/** The per-estate cap on sign-up sponsorship (spec 448 §0). It counts ONE thing: a sign-up deploy actually SUBMITTED
- *  for sponsorship (`/session/deploy/submit` that is not an authenticated deploy, below), per UTC day against
- *  `SIGNUP_DEPLOY_DAILY_QUOTA` (the estate's declaration; 200 when the estate declares none) in the estate's KV. Each
- *  source address is also limited (`SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR`), so one address cannot spend the estate's day
- *  in minutes. A build relays nothing and is limited per source address (`checkRateLimit`). No KV bound: no count can be
- *  kept, so a sign-up submit is refused. */
-export const SIGNUP_DEPLOY_DAILY_QUOTA_DEFAULT = 200;
-/** Sign-up submits from one source address, per hour. In-memory (`checkRateLimit`): it bounds one address within one
- *  isolate, not across isolates or colos and not across a restart; the estate-wide KV quota is the cross-isolate bound. */
-export const SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR = 10;
-/** Authenticated deploys per verified person per UTC day when the estate declares no `SESSION_DEPLOY_DAILY_CAP`. */
-export const SESSION_DEPLOY_DAILY_CAP_DEFAULT = 50;
+// Development estates keep the existing submit-only limits. Production
+// reserves both phases atomically in OPS before any deployment signing.
 const declaredLimit = (v: string | undefined, dflt: number): number => { const n = Number(v ?? ''); return Number.isFinite(n) && n > 0 ? Math.floor(n) : dflt; };
 async function dailyCountRefusal(env: Env, key: string, limit: number, over: string, unbound: string): Promise<{ status: 429 | 503; error: string } | null> {
   const kv = env.BRIDGE_NONCES;
@@ -8278,7 +8272,7 @@ function initCodeCustody(env: Env, initCode: string): DeployCustody | null {
  * asks sponsorship for an account that is not hers. A presented session that does not verify is refused, never treated
  * as a sign-up (one mechanism, ADR-0013).
  */
-async function deployCaller(env: Env, session: unknown, custody: DeployCustody | null): Promise<{ person: string } | 'sign-up' | { status: number; error: string }> {
+async function deployCaller(env: Env, session: unknown, custody: DeployCustody | null): Promise<DeployCaller | { status: number; error: string }> {
   if (session === undefined || session === null || session === '') return 'sign-up';
   if (typeof session !== 'string') return { status: 400, error: 'session must be a Home session token' };
   const who = await verifyHomeSession(session, env);
@@ -8286,7 +8280,8 @@ async function deployCaller(env: Env, session: unknown, custody: DeployCustody |
   const cred = (await actorOfSession(env, who, session)).credential;
   if (!cred) return 'sign-up';
   const hers = !!custody && (cred.kind === 'eoa' ? custody.custodians.includes(cred.address.toLowerCase()) : custody.passkey === cred.digest.toLowerCase());
-  return hers ? { person: who.sa.toLowerCase() } : { status: 403, error: 'this deploy does not install the credential you signed in with as its custodian: a session asks sponsorship only for an account its own credential will custody' };
+  const credential = cred.kind === 'eoa' ? 'eoa:' + cred.address.toLowerCase() : 'passkey:' + cred.digest.toLowerCase();
+  return hers ? { person: who.sa.toLowerCase(), credential } : { status: 403, error: 'this deploy does not install the credential you signed in with as its custodian: a session asks sponsorship only for an account its own credential will custody' };
 }
 const clientAddress = (c: { req: { header(n: string): string | undefined } }): string =>
   c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'unknown';
@@ -8337,14 +8332,11 @@ app.post('/session/deploy', async (c) => {
       400,
     );
   }
-  {
-    const custody: DeployCustody = { custodians: custodians.map((x) => String(x).toLowerCase()), passkey: passkeyInput?.credentialIdDigest && !ZERO_DIGEST.test(String(passkeyInput.credentialIdDigest)) ? String(passkeyInput.credentialIdDigest).toLowerCase() : null };
-    const caller = await deployCaller(c.env, (body as { session?: unknown }).session, custody);
-    if (typeof caller === 'object' && 'status' in caller) return c.json({ error: caller.error }, caller.status as 401);
-    // A build relays nothing: a sign-up's is limited per source address, an authenticated one per person; the counts are at submit.
-    const key = caller === 'sign-up' ? `signup-build:${clientAddress(c)}` : `session-build:${caller.person}`;
-    if (!checkRateLimit(key)) return c.json({ error: 'rate limit exceeded' }, 429);
-  }
+  const custody: DeployCustody = { custodians: custodians.map((x) => String(x).toLowerCase()), passkey: passkeyInput?.credentialIdDigest && !ZERO_DIGEST.test(String(passkeyInput.credentialIdDigest)) ? String(passkeyInput.credentialIdDigest).toLowerCase() : null };
+  const caller = await deployCaller(c.env, (body as { session?: unknown }).session, custody);
+  if (typeof caller === 'object' && 'status' in caller) return c.json({ error: caller.error }, caller.status as 401);
+  const key = caller === 'sign-up' ? `signup-build:${clientAddress(c)}` : `session-build:${caller.person}`;
+  if (!checkRateLimit(key)) return c.json({ error: 'rate limit exceeded' }, 429);
   // **Orphan-registry guard (ADR-0013 single mechanism, 2026-06-01).** The
   // on-chain factory mixes `rpIdHash` into the CREATE2 salt for passkey-direct
   // SAs, so the address derived client-side (predict step, used as the
@@ -8369,6 +8361,10 @@ app.post('/session/deploy', async (c) => {
     );
   }
 
+  if (c.env.ESTATE_STAGE === 'production') {
+    const refusal = await reserveDeploy(c.env, caller, c.req.header('cf-connecting-ip'), 'build');
+    if (refusal) return c.json({ error: refusal.error }, refusal.status);
+  }
   try {
     // Audit C2: when PAYMASTER_VERIFYING_SIGNER env is set (production
     // deploys), the paymaster is in verifying-paymaster mode and every
@@ -8449,7 +8445,10 @@ app.post('/session/deploy/submit', async (c) => {
   {
     const caller = await deployCaller(c.env, body.session, initCodeCustody(c.env, String(body.userOp.initCode)));
     if (typeof caller === 'object' && 'status' in caller) return c.json({ error: caller.error }, caller.status as 401);
-    if (caller === 'sign-up') {
+    if (c.env.ESTATE_STAGE === 'production') {
+      const refusal = await reserveDeploy(c.env, caller, c.req.header('cf-connecting-ip'), 'submit');
+      if (refusal) return c.json({ error: refusal.error }, refusal.status);
+    } else if (caller === 'sign-up') {
       // A sign-up's submit: limited per source address, then counted against the estate's day.
       if (!checkRateLimit(`signup-submit:${clientAddress(c)}`, SIGNUP_SUBMITS_PER_ADDRESS_PER_HOUR, 3_600_000)) return c.json({ error: 'too many sign-ups from this address; try again in an hour' }, 429);
       const q = await signupQuotaRefusal(c.env); if (q) return c.json({ error: q.error }, q.status);
@@ -9089,11 +9088,14 @@ function custodyGateConfig(env: Env): { jwksUrl: string; expectedIss: (iss: stri
  * Phase A / D-P0-1 — the OIDC-custodied SA address is a pure function of the custody-derivation root, and this
  * resolver keeps a durable (iss,sub)→SA map. If a re-derivation yields a DIFFERENT SA than the one first
  * recorded for this subject, the custody root has CHANGED — routing the user to the new (empty) SA would
- * silently orphan the old account + all its vault data. Fail closed instead of orphaning. Inert until
- * SUBJECT_SA_MAP is provisioned (deploy-safe). Records the SA on first sight; returns an error string on drift.
+ * silently orphan the old account + all its vault data. Production requires the map.
+ * Records the SA on first sight and refuses drift.
  */
-async function assertSubjectSaStable(env: Env, iss: string, sub: string, agent: string): Promise<string | null> {
-  if (!env.SUBJECT_SA_MAP) return null; // inert until the KV namespace is provisioned
+export async function assertSubjectSaStable(env: Env, iss: string, sub: string, agent: string): Promise<string | null> {
+  if (!env.SUBJECT_SA_MAP) {
+    if (env.ESTATE_STAGE === 'production') throw new Error('subject mapping unavailable');
+    return null;
+  }
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${iss} ${sub}`));
   // KEYED BY CHAIN (W4, 2026-10-15). A Smart Agent is CREATE2 over the chain's factory and the custodian, so the same
   // custodian derives a DIFFERENT account on another chain. When impact-agent moved to hopechain, every social-login
@@ -9105,10 +9107,10 @@ async function assertSubjectSaStable(env: Env, iss: string, sub: string, agent: 
   // person with this error. A rotated root under the SAME (chain, factory) is still refused.
   const key = `oidc-sa:${env.CHAIN_ID}:${String(env.AGENT_ACCOUNT_FACTORY ?? '').toLowerCase()}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
   const prior = await env.SUBJECT_SA_MAP.get(key);
-  if (prior && prior.toLowerCase() !== agent.toLowerCase()) {
-    return `this identity previously resolved to Smart Agent ${prior} but now derives ${agent}: the custody-derivation root (A2A_CUSTODY_ROOT_KEY) changed. It must NEVER rotate (D-P0-1) — refusing to route to a new, empty account.`;
+  if (prior !== null && prior.toLowerCase() !== agent.toLowerCase()) {
+    return 'Stored identity and derived account disagree. Stop and verify the custody root before retrying.';
   }
-  if (!prior) await env.SUBJECT_SA_MAP.put(key, agent);
+  if (prior === null) await env.SUBJECT_SA_MAP.put(key, agent);
   return null;
 }
 
@@ -9159,9 +9161,9 @@ app.post('/custody/oidc/resolve', async (c) => {
     const drift = await assertSubjectSaStable(c.env, body.iss, body.sub, agent);
     if (drift) return c.json({ ok: false, error: 'custody_root_changed', detail: drift }, 409);
     return c.json({ ok: true, agent, agentId: caip10(Number(c.env.CHAIN_ID), agent), custodian: cSub });
-  } catch (e) {
-    console.error('[demo-a2a] custody/google/resolve failed:', e);
-    return c.json({ ok: false, error: 'resolve_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
+  } catch {
+    console.error('[demo-a2a] custody resolution unavailable');
+    return c.json({ ok: false, error: 'resolve_failed' }, 503);
   }
 });
 
@@ -11261,6 +11263,8 @@ async function forwardMcpToken(args: {
     ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(args.env), auditSink: args.auditSink })
     : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: args.env.A2A_MAC_SECRET ?? '' }, auditSink: args.auditSink });
   const macHeaders = await generateServiceMac({
+    auditSink: args.auditSink,
+    correlationId: args.correlationId,
     ctx: {
       audience: MCP_AUDIENCE,
       service: 'a2a-to-mcp',
@@ -12243,6 +12247,8 @@ app.post('/tools/:name', async (c) => {
     ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(c.env), auditSink })
     : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: c.env.A2A_MAC_SECRET ?? '' }, auditSink });
   const macHeaders = await generateServiceMac({
+    auditSink,
+    correlationId,
     ctx: {
       audience: MCP_AUDIENCE,
       service: 'a2a-to-mcp',

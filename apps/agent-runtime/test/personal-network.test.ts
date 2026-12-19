@@ -449,6 +449,7 @@ it('reaches the owner approval boundary with a signed Salt ID token through the 
   try {
     vi.stubGlobal('fetch', async (url: string) => {
       if (url === keyUrl) return Response.json(jwks);
+      if (url === issuer + '/connect/session-status') return Response.json({ active: true });
       throw new Error('Unexpected request');
     });
     vi.spyOn(membership, 'networkMembership').mockResolvedValue({

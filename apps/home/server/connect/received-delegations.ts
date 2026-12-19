@@ -10,7 +10,7 @@
 // only org↔org grants.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
+import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 import { verifyStewardship } from '../_lib/verify-stewardship';
 import type { IncomingDelegation } from '../_lib/verify-delegation';
@@ -30,16 +30,15 @@ export const onRequestOptions = async ({ request }: FnContext): Promise<Response
 
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
   const url = new URL(request.url);
-  const clientId = url.searchParams.get('client_id');
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('id_token') ?? '';
   if (!token) return jsonCors({ error: 'id_token required' }, request, 400);
 
-  const iss = resolveOrigin(request, env);
+  // The full incoming grant graph is an owner read. A query parameter cannot choose its audience.
   const homeAud = env.DEMO_SSO_AUD ?? 'demo-sso';
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: clientId ?? homeAud, expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(token, { keys, expectedAud: homeAud, expectedIss: ownIssuer(request, env) }, env);
   if (!v.ok) return jsonCors({ error: `invalid session token: ${v.reason}` }, request, 401);
 
   const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();

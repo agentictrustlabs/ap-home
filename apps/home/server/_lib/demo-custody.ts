@@ -19,7 +19,7 @@
 // `demo-personas.secret.json` the apps use.
 //
 // Boundaries, deliberately narrow:
-//   · OFF unless DEMO_PERSONAS_ENABLED is exactly "true" AND DEMO_PERSONA_KEYS is set. Keys alone enable
+//   · Only a development estate with DEMO_PERSONAS_ENABLED="true" can access a roster. Keys alone enable
 //     nothing: a roster pasted into a Home that never said "this estate has demo people" stays inert.
 //   · A caller can only ever sign as the SA in its OWN verified Home session — never another's.
 //   · Only the listed SAs resolve; anything else falls through to the real wallet path.
@@ -63,8 +63,10 @@ function parseRegistry(raw: string | undefined): Map<string, DemoPersona> {
       }
       continue;
     }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     const v = value as { sa?: string; eoaPrivateKey?: string; privateKey?: string; name?: string; blurb?: string; demoGroup?: string; publicOnlyClients?: string[]; archetypeId?: string; custodies?: { sa: string; name: string }[]; systemRole?: unknown };
-    const sa = (v.sa ?? '').toLowerCase();
+    if (typeof v.sa !== 'string' || (v.systemRole !== undefined && typeof v.systemRole !== 'boolean')) continue;
+    const sa = v.sa.toLowerCase();
     const pk = v.eoaPrivateKey ?? v.privateKey ?? '';
     if (!/^0x[0-9a-f]{40}$/.test(sa) || !/^0x[0-9a-fA-F]{64}$/.test(pk)) continue;
     out.set(sa, { handle: key, sa, name: v.name, blurb: v.blurb, demoGroup: typeof v.demoGroup === 'string' ? v.demoGroup : undefined, archetypeId: typeof v.archetypeId === 'string' ? v.archetypeId : undefined, publicOnlyClients: Array.isArray(v.publicOnlyClients) ? v.publicOnlyClients.filter((x): x is string => typeof x === 'string') : undefined, custodies: Array.isArray(v.custodies) ? v.custodies : undefined, ...(v.systemRole === true ? { systemRole: true } : {}), privateKey: pk as Hex });
@@ -93,14 +95,19 @@ export function mergeRegistries(primary: string | undefined, extra: string | und
  *  `homeSettings`, spec 448 §D), written to the Home by the builder; `check:estate-shape` fails a production estate
  *  that declares it on. */
 export function demoPersonasEnabled(env: Env): boolean {
-  return env.DEMO_PERSONAS_ENABLED === 'true';
+  // Enforce the deployment boundary at runtime too. An omitted or malformed stage never enables a public key.
+  return env.ESTATE_STAGE === 'development' && env.DEMO_PERSONAS_ENABLED === 'true';
 }
 
-/** May this persona's custodian sign through /connect/persona-sign or /connect/demo-sign? The ESTATE decides
+/** May this persona's custodian sign through any Home route? The estate decides
  *  (`DEMO_PERSONA_SYSTEM_SIGNING`, exactly "true", declared per estate — on for every development estate): with it on,
  *  every roster persona signs; with it off, a persona whose roster entry carries `systemRole` (data, kept) does not. */
 export function demoPersonaMaySign(env: Env, persona: DemoPersona): boolean {
-  return env.DEMO_PERSONA_SYSTEM_SIGNING === 'true' || !persona.systemRole;
+  if (!demoPersonasEnabled(env)) return false;
+  if (env.DEMO_PERSONA_SYSTEM_SIGNING === 'true') return true;
+  // Two handles can use the same custodian. Restrict that key across the whole merged roster.
+  return !persona.systemRole && !listDemoPersonas(env).some((entry) =>
+    entry.systemRole && entry.privateKey.toLowerCase() === persona.privateKey.toLowerCase());
 }
 
 let cached: { raw: string | undefined; extra: string | undefined; additional: string | undefined; isl: string | undefined; family: string | undefined; steward: string | undefined; map: Map<string, DemoPersona> } | null = null;
@@ -131,7 +138,8 @@ export function listDemoPersonas(env: Env): DemoPersona[] {
 /** EIP-191 personal_sign over the RAW 32-byte digest — the same recovery a wallet produces
  *  (`AgentAccount._verifyEcdsa` accepts raw-or-EIP-191), so delegations, userOps and
  *  authorizations all verify unchanged. */
-export async function signDigestAsDemoPersona(persona: DemoPersona, digest: Hex): Promise<Hex> {
+export async function signDigestAsDemoPersona(env: Env, persona: DemoPersona, digest: Hex): Promise<Hex> {
+  if (!demoPersonaMaySign(env, persona)) throw new Error('demo signing disabled for this account');
   return privateKeyToAccount(persona.privateKey).signMessage({ message: { raw: digest } });
 }
 
@@ -164,10 +172,12 @@ function coerceEip712Value(value: any, type: string, types: Record<string, { nam
 }
 
 export async function signTypedDataAsDemoPersona(
+  env: Env,
   persona: DemoPersona,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   typedData: { domain: any; types: any; primaryType: string; message: any },
 ): Promise<Hex> {
+  if (!demoPersonaMaySign(env, persona)) throw new Error('demo signing disabled for this account');
   const types = typedData.types as Record<string, { name: string; type: string }[]>;
   const message = coerceEip712Value(typedData.message, typedData.primaryType, types) as Record<string, unknown>;
   // Drop EIP712Domain from `types` (viem derives it) and coerce a stringified chainId back to a number.

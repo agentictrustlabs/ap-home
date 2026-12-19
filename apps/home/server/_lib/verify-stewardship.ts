@@ -5,8 +5,8 @@
 // person cannot forge the ORG's ERC-1271 signature, so the wire's SOURCE (the untrusted KV link) no
 // longer matters. Mirrors the DO's isSteward: delegator/delegate bind + the POSITIVE oversight-delegation
 // shape (one definition, in `@agenticprimitives/context`) + ERC-1271 + unrevoked.
-import { createPublicClient, http, type Hex } from 'viem';
-import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
+import { createPublicClient, http, isAddress, parseAbi, type Hex } from 'viem';
+import { chainStewardshipCheck, oversightCheckInputs, oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import type { Address } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL, OVERSIGHT_CONTRACTS } from '../../src/lib/chain';
 import { verifyDelegation, type IncomingDelegation } from './verify-delegation';
@@ -25,16 +25,33 @@ export async function verifyStewardship(
   person: string,
   wire: IncomingDelegation | null | undefined,
 ): Promise<boolean> {
-  if (!wire?.signature || !Array.isArray(wire.caveats)) return false;
-  if (wire.delegator?.toLowerCase() !== org.toLowerCase()) return false;
-  if (wire.delegate?.toLowerCase() !== person.toLowerCase()) return false;
-  // POSITIVE identity (spec 445, audit RUNC-1 / STEWARD-SHAPE-CONFUSION-1). This used to ask what the wire was
-  // NOT ("an allowedTargets caveat and no record scope") — which an organization's payment mandate and its A2A
-  // message grant also are not, so either read as stewardship here. The one definition is the package's
-  // (`chainStewardshipCheck` over the ontology's OVERSIGHT_DELEGATION): every caveat is allowedTargets ·
-  // timestamp · value, the targets are the governance contracts `siteCaveats` mints and nothing else.
-  if (!(await isOversightShape({ org, person, wire }))) return false;
-  return liveAndSignedByOrg(env, wire);
+  try {
+    // Cheap positive shape filter before any chain read. Hold on to the Home's
+    // bounded retries, approval evidence and custody-epoch checks as well.
+    if (!isAddress(org, { strict: false }) || !isAddress(person, { strict: false })) return false;
+    if (!wire || !(await isOversightShape({ org, person, wire }))) return false;
+    if (!(await verifyDelegation(env, wire)).ok) return false;
+    // Spec 445, A1110-N-1. The authoritative package check includes the
+    // organization's account class, the exact signed wire and revocation.
+    const client = createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) });
+    const check = chainStewardshipCheck({
+      ...oversightCheckInputs(OVERSIGHT_CONTRACTS),
+      chainId: CHAIN_ID,
+      delegationManager: CONTRACTS.delegationManager,
+      validator: CONTRACTS.universalSignatureValidator,
+      validatorAbi: parseAbi(['function isValidSig(address signer, bytes32 digest, bytes signature) returns (bool)']),
+      isRevokedAbi: IS_REVOKED_ABI,
+      getCode: args => client.getCode(args),
+      readContract: async args => {
+        const value = await client.readContract(args);
+        if (typeof value !== 'boolean') throw new Error('Missing stewardship check result');
+        return value;
+      },
+    });
+    return await check({ org, person, wire });
+  } catch {
+    return false;
+  }
 }
 
 /** ERC-1271 (the delegator signed) + timestamp window + unrevoked on chain. Fail-closed. */
@@ -51,7 +68,7 @@ async function liveAndSignedByOrg(env: { RPC_URL?: string }, wire: IncomingDeleg
       functionName: 'isRevoked',
       args: [v.digest as Hex],
     })) as boolean;
-    return !revoked;
+    return revoked === false;
   } catch {
     return false; // fail-closed on chain-read failure
   }

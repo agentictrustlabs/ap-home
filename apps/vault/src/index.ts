@@ -751,9 +751,8 @@ async function legacyVaultKeyHealth(env: Env): Promise<Record<string, unknown>> 
 //   - Nonce single-use via the D1 JTI store (replay protection)
 //   - Clock skew bounded (default 60s)
 //
-// Fail-closed: missing/invalid → 401. In production the shared secret must be present: enforced HERE, per
-// request (401 + an audit event below). No deploy-time preflight enforces it — the script once cited for that
-// (`scripts/check-production-deploy.ts`) does not exist in this repository.
+// Fail closed in every environment. A valid service envelope is required before the
+// delegation can be considered, including when the local MAC provider is unconfigured.
 app.use('/tools/*', async (c, next) => {
   if (c.req.method !== 'POST') return next();
   const auditSink = buildAuditSink(c.env);
@@ -782,24 +781,15 @@ app.use('/tools/*', async (c, next) => {
     return c.json({ error: 'service-mac headers required' }, 401);
   }
   // agentic-kms: the MAC key is derived inside AKCS (ap-mac-v1) — no shared A2A_MAC_SECRET needed.
-  if (!c.env.A2A_MAC_SECRET && !isAgenticKms(c.env)) {
-    if (process.env.NODE_ENV === 'production') {
-      console.error('[demo-mcp] A2A_MAC_SECRET is not set in production — fail-closed');
-      await auditSink
-        .write(
-          buildEvent({
-            action: 'mcp-runtime.service-mac.reject',
-            outcome: 'error',
-            correlationId,
-            audience: c.env.MCP_AUDIENCE,
-            reason: 'A2A_MAC_SECRET unset in production',
-          }),
-        )
-        .catch(() => {});
-      return c.json({ error: 'service-mac unavailable' }, 401);
-    }
-    console.warn('[demo-mcp] A2A_MAC_SECRET unset — dev bypass; production would 401');
-    return next();
+  if (!c.env.A2A_MAC_SECRET?.trim() && !isAgenticKms(c.env)) {
+    await auditSink.write(buildEvent({
+      action: 'mcp-runtime.service-mac.reject',
+      outcome: 'error',
+      correlationId,
+      audience: c.env.MCP_AUDIENCE,
+      reason: 'service MAC provider is not configured',
+    })).catch(() => {});
+    return c.json({ error: 'service-mac unavailable' }, 401);
   }
   // Buffer the body once: the MAC verifier needs the EXACT wire bytes
   // (so the sha256 matches what demo-a2a computed), and Hono's body
@@ -1618,7 +1608,7 @@ app.post('/tools/list_vault_record', async (c) => {
 //   • issue/revoke/list  — the ORG presents its own authority (token principal == the org) to mint,
 //     revoke, and list grants in `entitlements_issued`.
 //   • manage_entitlement_group — D2: the group OWNER (e.g. an Alliance SA) maintains the roster of
-//     member SAs that count as readers of any grant issued to `group:<groupId>`.
+//     member SAs that count as readers of any grant issued to `group:<owner>:<groupId>`.
 //   • get_entitled_record — the MEMBER presents THEIR OWN session delegation (token principal == the
 //     member = the entitlement's actor), names the org as `owner`, and reads iff a matching, granted,
 //     unexpired grant exists. demo-mcp wields the OWNER's KEK (the org's own vault-key binding) to
@@ -1697,7 +1687,10 @@ app.post('/tools/issue_org_entitlement', async (c) => {
         // roster the grant trusts (`subjectGroupOwner`, default the issuer) and its id; the resolver matches a reader
         // only where that owner enrolled it (audit H-11).
         const subjectGroup = typeof args?.subjectGroup === 'string' && args.subjectGroup.trim() ? args.subjectGroup.trim().toLowerCase() : undefined;
-        const groupOwner = typeof args?.subjectGroupOwner === 'string' ? args.subjectGroupOwner.trim().toLowerCase() : org.toLowerCase();
+        // Only an omitted owner means the issuer's own roster. Never replace an invalid
+        // explicit owner with a different account's roster.
+        const groupOwner = args?.subjectGroupOwner === undefined ? org.toLowerCase()
+          : typeof args.subjectGroupOwner === 'string' ? args.subjectGroupOwner.trim().toLowerCase() : '';
         let subject: string, actorKey: string;
         if (subjectGroup) {
           if (!/^0x[0-9a-f]{40}$/.test(groupOwner)) return { ok: false, error: 'subjectGroupOwner must be a 0x address' };
@@ -1834,12 +1827,15 @@ app.post('/tools/manage_entitlement_group', async (c) => {
   const binding = holderBinding(body.token, 'entitlement-admin');
   if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
-  type Args = { args?: { groupId?: string; members?: string[]; op?: 'set' | 'add' } };
+  type Args = { args?: { owner?: string; groupId?: string; members?: string[]; op?: 'set' | 'add' } };
   try {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('manage_entitlement_group');
+        if (args?.owner !== undefined && (typeof args.owner !== 'string' || args.owner.toLowerCase() !== principal.toLowerCase())) {
+          return { ok: false, error: 'group_owner_mismatch' };
+        }
         const groupId = typeof args?.groupId === 'string' ? args.groupId.trim().toLowerCase() : '';
         if (!groupId) return { ok: false, error: 'groupId required' };
         const op = args?.op === 'add' ? 'add' : 'set';

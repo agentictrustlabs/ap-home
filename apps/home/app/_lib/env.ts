@@ -16,6 +16,10 @@ import { kv } from './kv';
 const t = (v: string | undefined): string | undefined => (v == null ? v : v.trim());
 
 export function makeEnv(): Env {
+  // Keep demo credentials outside the broker environment on undeclared or production estates,
+  // even if a dashboard entry was added after the build.
+  const development = process.env.VERCEL_ENV !== 'preview' && process.env.ESTATE_STAGE === 'development';
+  const demos = development && process.env.DEMO_PERSONAS_ENABLED === 'true';
   // Don't throw here — only routes that actually mint/verify tokens need the key,
   // and `getServer()` throws on an empty key on demand (matching the original
   // Cloudflare broker). This lets key-free routes (e.g. openid-configuration
@@ -59,7 +63,7 @@ export function makeEnv(): Env {
     // NEVER echoes). FAIL-CLOSED DEFAULT (audit 2026-07-13 CRIT-1): defaults OFF so a missing/misconfigured
     // provider is a fail-closed OUTAGE (no code delivered), NOT an OTP disclosure that mints a session/custody.
     // A developer testing with no provider must OPT IN explicitly via DEV_OTP_ECHO=true (never in production).
-    DEV_OTP_ECHO: t(process.env.DEV_OTP_ECHO) ?? 'false',
+    DEV_OTP_ECHO: development && process.env.DEV_OTP_ECHO === 'true' ? 'true' : 'false',
     DEMO_SSO_AUD: t(process.env.DEMO_SSO_AUD),
     // How long a minted id_token lives. Unset → 7 days (see server/_lib/session-ttl.ts). Set it
     // LOWER in a deployment with real users: the token is a bearer credential with no revocation.
@@ -68,22 +72,22 @@ export function makeEnv(): Env {
     // own portal can run ceremonies without a wallet. Demo keys only — never a real person's.
     // Off unless exactly "true" (audit 2026-12-02 CR-5): keys alone enable nothing. Passed UNTRIMMED, deliberately:
     // the builder writes these from the estate declaration (spec 448 §D), so " true " is a hand edit and reads as off.
-    DEMO_PERSONAS_ENABLED: process.env.DEMO_PERSONAS_ENABLED,
-    DEMO_PERSONA_SYSTEM_SIGNING: process.env.DEMO_PERSONA_SYSTEM_SIGNING,
+    DEMO_PERSONAS_ENABLED: development ? process.env.DEMO_PERSONAS_ENABLED : 'false',
+    DEMO_PERSONA_SYSTEM_SIGNING: development ? process.env.DEMO_PERSONA_SYSTEM_SIGNING : 'false',
     // What the estate is FOR and its demo steward (aims-w2 review B1): written by the builder from the declaration, read
     // only server-side by /connect/demo-steward-approve. Untrimmed like the two above: a hand edit reads as off.
     ESTATE_STAGE: process.env.ESTATE_STAGE,
     // The estate's pre-reset allowance (w2 defect 1), written by the builder from `vaultSettings` on a development estate
     // only: the delegation checks serve an account with no custody epoch only when this AND the stage say so. Untrimmed.
     LEGACY_VAULT_KEY_BINDINGS: process.env.LEGACY_VAULT_KEY_BINDINGS,
-    DEMO_APPROVAL_STEWARD: t(process.env.DEMO_APPROVAL_STEWARD),
-    DEMO_PERSONA_KEYS_STEWARD: t(process.env.DEMO_PERSONA_KEYS_STEWARD),
-    DEMO_PERSONA_KEYS: t(process.env.DEMO_PERSONA_KEYS),
-    DEMO_PERSONA_KEYS_EXTRA: t(process.env.DEMO_PERSONA_KEYS_EXTRA),
-    DEMO_PERSONA_KEYS_ADDITIONAL: t(process.env.DEMO_PERSONA_KEYS_ADDITIONAL),
-    DEMO_PERSONA_KEYS_ISL: t(process.env.DEMO_PERSONA_KEYS_ISL),
-    DEMO_PERSONA_KEYS_FAMILY: t(process.env.DEMO_PERSONA_KEYS_FAMILY),
-    DEMO_SIGNER_SECRET: t(process.env.DEMO_SIGNER_SECRET),
+    DEMO_APPROVAL_STEWARD: demos ? t(process.env.DEMO_APPROVAL_STEWARD) : undefined,
+    DEMO_PERSONA_KEYS_STEWARD: demos ? t(process.env.DEMO_PERSONA_KEYS_STEWARD) : undefined,
+    DEMO_PERSONA_KEYS: demos ? t(process.env.DEMO_PERSONA_KEYS) : undefined,
+    DEMO_PERSONA_KEYS_EXTRA: demos ? t(process.env.DEMO_PERSONA_KEYS_EXTRA) : undefined,
+    DEMO_PERSONA_KEYS_ADDITIONAL: demos ? t(process.env.DEMO_PERSONA_KEYS_ADDITIONAL) : undefined,
+    DEMO_PERSONA_KEYS_ISL: demos ? t(process.env.DEMO_PERSONA_KEYS_ISL) : undefined,
+    DEMO_PERSONA_KEYS_FAMILY: demos ? t(process.env.DEMO_PERSONA_KEYS_FAMILY) : undefined,
+    DEMO_SIGNER_SECRET: demos ? t(process.env.DEMO_SIGNER_SECRET) : undefined,
     ALLOWED_ISSUER_HOSTS: t(process.env.ALLOWED_ISSUER_HOSTS),
     // The sign-in limits' per-deployment overrides (server/_lib/signin-limits.ts limitFor): every SIGNIN_LIMIT_* as set.
     ...(Object.fromEntries(
