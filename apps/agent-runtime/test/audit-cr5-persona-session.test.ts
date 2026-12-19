@@ -6,6 +6,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
 import { verifyOwnRecordsSession } from '../src/custody-oidc.js';
 import { withRealAudit } from './helpers/audit-store.js';
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 
 const VICTIM = '0x2222222222222222222222222222222222222222';
 const PERSONA = '0x3333333333333333333333333333333333333333';
@@ -30,6 +31,7 @@ beforeEach(() => {
     const url = String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url);
     return new Response(JSON.stringify(url.includes('jwks') ? jwks : { ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [VICTIM]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());
@@ -54,9 +56,9 @@ describe('the own-records routes refuse a session whose credential does not cust
     expect(forged.ok).toBe(false);
     const own = await verifyOwnRecordsSession(await homeSession(PERSONA), env, isCustodian);
     expect(own.ok).toBe(true);
-    // An unmarked session — a passkey, or an ordinary wallet's siwe-eoa — is not a demo session and passes on the
-    // session alone (spec 448 §D: the mark is read, never the credential kind).
-    const passkey = await verifyOwnRecordsSession(await homeSession(VICTIM, 'passkey', 'cred-1', null), env, isCustodian);
+    // The person's unmarked passkey must be held by the original account,
+    // independently of which accounts a demo EOA controls.
+    const passkey = await verifyOwnRecordsSession(await homeSession(VICTIM, 'passkey', fixturePasskey(VICTIM), null), env, isCustodian);
     expect(passkey.ok).toBe(true);
     const walletSession = await verifyOwnRecordsSession(await homeSession(VICTIM, 'siwe-eoa', '0x' + '8'.repeat(40), null), env, isCustodian);
     expect(walletSession.ok).toBe(true);

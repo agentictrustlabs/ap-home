@@ -16,6 +16,7 @@
 // writable under the execution grant — so the interesting test is the same listing ceasing to count
 // the moment its proof stops verifying.
 
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { InteractionsDO, type InteractionsDeps } from '../src/interactions-do.js';
@@ -28,6 +29,7 @@ import { withRealAudit } from './helpers/audit-store.js';
 const ORG = '0x1111111111111111111111111111111111111111';
 const MEMBER = '0x2222222222222222222222222222222222222222';
 const OUTSIDER = '0x9999999999999999999999999999999999999999';
+const STEWARD = '0x3333333333333333333333333333333333333333';
 const CHAIN = 84532;
 const ACCESS_TS = '0x00000000000000000000000000000000000000e1';
 const ACCESS_VAL = '0x00000000000000000000000000000000000000e2';
@@ -52,7 +54,7 @@ async function mint(privateKey: CryptoKey, sub: string) {
   const now = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(
-    enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred-1', assurance: 'onchain-confirmed', role: 'custody-grade' } })),
+    enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } })),
   )}`;
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, enc.encode(si));
   return `${si}.${b64url(new Uint8Array(sig))}`;
@@ -124,12 +126,13 @@ beforeAll(async () => {
 beforeEach(async () => {
   w = { records: new Map(), proofsValid: true };
   const original = globalThis.fetch;
-  // Only the JWKS is still served over fetch — it is part of the session gate, which stays real.
+  // The session gate checks both the broker JWKS and the original account's passkey.
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url);
     if (url.includes('jwks')) return new Response(JSON.stringify(jwks), { status: 200, headers: { 'Content-Type': 'application/json' } });
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [MEMBER, OUTSIDER, STEWARD]);
   restoreFetch = () => { globalThis.fetch = original; };
 
   const m = new Map<string, unknown>();
@@ -474,7 +477,6 @@ describe('org.endMembership', () => {
 // membership the member writes. The member cannot choose it; a steward may change it; the member may read their own.
 // Nothing reads it as authority, which is why nothing below is a gate test.
 describe('a role on a membership (spec 427)', () => {
-  const STEWARD = '0x3333333333333333333333333333333333333333';
   const offer = {
     type: 'ap.org.role-offer.v1', roleDefinitionId: `roledef:${ORG}:field-worker@1`, name: 'Field worker',
     description: 'Records the work among a people.', scope: 'team', accessRole: 'field-recorder',

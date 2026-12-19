@@ -4,6 +4,7 @@
 // the factory's `createAgentAccount` init params decoded from the initCode at submit). Any other deploy is a sign-up:
 // counted against the estate's quota and the per-address limit, or refused when it names custody that is not the
 // caller's. Authenticated deploys are capped per verified person per UTC day (`SESSION_DEPLOY_DAILY_CAP`, default 50).
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { encodeFunctionData, type Address, type Hex } from 'viem';
 import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
@@ -42,6 +43,7 @@ beforeEach(() => {
       : { jsonrpc: '2.0', id: x.id, error: { code: -32000, message: 'not in this test' } };
     return json(Array.isArray(m) ? m.map(one) : one(m));
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [[PERSON, PASSKEY], [OTHER_PERSON, PASSKEY]]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());

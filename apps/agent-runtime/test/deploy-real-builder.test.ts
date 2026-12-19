@@ -4,6 +4,7 @@
 // Here a passkey session builds through `/session/deploy` and submits exactly what came back: it must reach the relay (no
 // 401/403/429), and the same built op submitted under a session whose passkey it does not install must be refused.
 // Faked: the chain (the factory's counterfactual address, a block) and no bundler (a relay attempt answers 500).
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { encodeAbiParameters } from 'viem';
 import app from '../src/index.js';
@@ -35,6 +36,7 @@ beforeEach(() => {
     };
     return json(Array.isArray(m) ? m.map(one) : one(m));
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [[PERSON, PASSKEY], [PERSON, OTHER_PASSKEY]]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());

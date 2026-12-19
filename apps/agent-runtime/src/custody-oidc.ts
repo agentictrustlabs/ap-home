@@ -201,6 +201,23 @@ export function chainCustodianReader(env: { RPC_URL?: string }): CustodianCheck 
   };
 }
 
+/** Every passkey session must still control the original account. A successful
+ * result applies only to this request, including after an account recovery. */
+async function passkeySessionCurrent(env: RecoveryEnv, sub: string, sa: Address, digest: unknown): Promise<boolean> {
+  const chain = Number(env.CHAIN_ID);
+  if (!env.RPC_URL || !Number.isSafeInteger(chain) || chain <= 0 || String(chain) !== env.CHAIN_ID ||
+      sub !== `eip155:${chain}:${sa}` || /^0x0{40}$/.test(sa) ||
+      typeof digest !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(digest)) return false;
+  try {
+    const client = createPublicClient({ transport: http(env.RPC_URL, { retryCount: 0 }), cacheTime: 0 });
+    if (await client.getChainId() !== chain) return false;
+    const abi = [{ type: 'function', name: 'hasPasskey', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
+    return (await client.readContract({ address: sa, abi, functionName: 'hasPasskey', args: [digest as Hex], blockTag: 'latest' })) === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A DEMO-MARKED session stands for its subject only when the persona's key (the session's `siwe-eoa` credential)
  * custodies that subject ON CHAIN (spec 448 §D, audit CR-5): the persona itself, or any organization, treasury or
@@ -273,7 +290,7 @@ export async function verifyHomeSession(
   };
   const v = await verifyAgentSession(token, { keys, expectedIss: issOk, expectedAud: env.DEMO_SSO_AUD });
   if (!v.ok) return { ok: false, status: 401, error: `invalid session: ${v.reason}` };
-  const sa = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
+  const sa = (typeof v.session.sub === 'string' ? v.session.sub : '').match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in session sub' };
   const raw = v.session.principal as { kind?: unknown; id?: unknown; madeBy?: unknown; role?: unknown } | undefined;
   if (predatesProvenance(raw?.madeBy, v.session.iat, env.SESSION_PROVENANCE_CUTOVER)) return { ok: false, status: 401, error: 'this session was issued before sessions said how they were made — sign in again' };
@@ -290,6 +307,9 @@ export async function verifyHomeSession(
   }
   if (!(await demoSessionHolds(sa, principal, opts.isCustodian ?? chainCustodianReader(env)))) {
     return { ok: false, status: 403, error: 'a demo persona\'s session stands only for an agent her key custodies on chain' };
+  }
+  if (principal.kind === 'passkey' && !(await passkeySessionCurrent(env, v.session.sub, sa, raw?.id))) {
+    return { ok: false, status: 403, error: 'session passkey custody unavailable' };
   }
   return { ok: true, sa, caip: v.session.sub, principal };
 }

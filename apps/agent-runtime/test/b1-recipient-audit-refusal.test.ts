@@ -8,6 +8,7 @@
 // the recipient's `auditedIngress` over a real store (`AuditChainDO` + writer over SQLite) and the a2a package's own
 // 1.0 task projection (`delegatedTaskAsV1`). Stand-ins: the vault (a map), the A2A_TASKS namespace (it hands the
 // SendMessage to the wrapped recipient handler and answers with the projected task), the chain (erc1271/revocation).
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
@@ -36,11 +37,16 @@ beforeAll(async () => {
   jwks = { keys: [{ ...(await crypto.subtle.exportKey('jwk', kp.publicKey)), kid: KID, alg: 'ES256', use: 'sig' }] }; signer = kp.privateKey;
 });
 afterAll(() => sender.d.sqlite.close());
-beforeEach(() => { const o = globalThis.fetch; globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch; restore = () => { globalThis.fetch = o; }; });
+beforeEach(() => {
+  const o = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  installPasskeyRpc(CHAIN, [ALICE]);
+  restore = () => { globalThis.fetch = o; };
+});
 afterEach(() => restore());
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
-  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred', assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }

@@ -4,6 +4,7 @@
 // stewardship wire is presented or held on the person's own record. These exercise the session kinds the Home issues
 // (passkey, key service, wallet) and the runtime's own team / organization genesis (`provisionPlanes`), which stores the
 // new agent's planes in-Worker for the run's verified asker and was refused 401 by the store gate.
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeAllowedTargetsTerms, encodeTimestampTerms, encodeValueTerms, type Caveat } from '@agenticprimitives/delegation';
 import { oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
@@ -36,6 +37,7 @@ beforeAll(async () => {
 beforeEach(() => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  installPasskeyRpc(CHAIN, [[PERSON, PASSKEY]]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());

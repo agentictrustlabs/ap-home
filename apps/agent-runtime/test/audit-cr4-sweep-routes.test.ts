@@ -6,6 +6,7 @@
 // a passkey session (principal = its credentialIdDigest), a custody-grade key-service session (principal = iss#sub, the
 // custodian C_sub derived from the session), and a wallet session — each against accounts that credential custodies on
 // chain, and accounts it does not.
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import app from '../src/index.js';
 import { deriveSubjectCustodian } from '../src/custody-oidc.js';
@@ -48,6 +49,7 @@ beforeEach(() => {
     }
     return json({});
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [[PERSON, PASSKEY]]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());

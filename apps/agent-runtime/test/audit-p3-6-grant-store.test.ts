@@ -3,6 +3,7 @@
 // denial of service), a revoked or expired one, or one this object had already replaced. Now: the principal's own session
 // (or its custodian's or steward's), a live wire, not superseded, whose scope set is complete per server and per op, to a
 // configured delegate.
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms } from '@agenticprimitives/delegation';
@@ -22,12 +23,13 @@ beforeAll(async () => {
 beforeEach(() => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  installPasskeyRpc(CHAIN, [ALICE, MALLORY]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
-  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred', assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }

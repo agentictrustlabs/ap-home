@@ -5,6 +5,7 @@
 //   /relationships/credential/revoke took `holder` from the body and never verified the credential it read there, so a
 //     person could write a fabricated credential naming a victim into her own vault and have a revocation written into
 //     the VICTIM's vault with the runtime's grant.
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { decodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 import { relationshipCredentialDigest, relationshipCredentialRecordType, relationshipRevocationRecordType, type RelationshipCredentialV1 } from '@agenticprimitives/agent-relationships';
@@ -55,13 +56,14 @@ beforeEach(() => {
     }
     return json({});
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [P, Q]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());
 
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
-  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: '0x' + 'a1'.repeat(32), assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }

@@ -2,6 +2,7 @@
 // `madeBy` and live up to 12 hours, and an unmarked session is not judged by the demo rule — so `as=<anyone>` sessions
 // minted before the deploy kept working after it. With SESSION_PROVENANCE_CUTOVER set to the deploy instant, a session
 // with no provenance claim issued before it must sign in again.
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { verifyHomeSession, predatesProvenance } from '../src/custody-oidc.js';
 
@@ -12,7 +13,12 @@ beforeAll(async () => {
   const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   jwks = { keys: [{ ...(await crypto.subtle.exportKey('jwk', kp.publicKey)), kid: KID, alg: 'ES256', use: 'sig' }] }; signer = kp.privateKey;
 });
-beforeEach(() => { const o = globalThis.fetch; globalThis.fetch = (async () => new Response(JSON.stringify(jwks))) as typeof fetch; restore = () => { globalThis.fetch = o; }; });
+beforeEach(() => {
+  const o = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify(jwks))) as typeof fetch;
+  installPasskeyRpc(84532, [[SA, '0x' + 'a1'.repeat(32)]]);
+  restore = () => { globalThis.fetch = o; };
+});
 afterEach(() => restore());
 async function session(iat: number, principal: Record<string, unknown>) {
   const enc = new TextEncoder();
@@ -22,7 +28,7 @@ async function session(iat: number, principal: Record<string, unknown>) {
 }
 const now = Math.floor(Date.now() / 1000);
 const CUT = String(now - 600);
-const env = (cut?: string) => ({ BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ...(cut ? { SESSION_PROVENANCE_CUTOVER: cut } : {}) });
+const env = (cut?: string) => ({ CHAIN_ID: '84532', RPC_URL: 'https://rpc.example.test', BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ...(cut ? { SESSION_PROVENANCE_CUTOVER: cut } : {}) });
 
 describe('sessions issued before the provenance cut-over sign in again (audit CR-5 tail)', () => {
   it('an unmarked session from before the cut-over is refused; one issued after it is not', async () => {

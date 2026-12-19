@@ -33,3 +33,23 @@ invalid grant, missing revocation history, count regression, stale capture or di
 reference for the same owner. Protect archives and keep every previous copy on failure.
 Do not give the job decryption credentials. Check decryption and reconstruction independently.
 This metadata cannot replace encrypted object storage, key service backups or the custody root.
+
+## One demo account on an isolated chain
+
+Exercise the original account, vault-key authorization and a private record delegation together.
+Use an ephemeral deployment, an in-memory migrated database, a simulated wrapping service
+and synthetic data. Record the original encrypted object, account, key reference, grant
+scope and expiry. Exercise a permitted action and a denied action through the vault Worker.
+After credential loss, reject both a previously accepted session and a new presentation of
+the retired grant, including immediately after the vault is reauthorized. Check warmed and
+fresh caches without waiting for a timeout. Confirm a retained key version opens the exact
+prior ciphertext. Recovery requires reviewed reissuance of both grants under current account
+authority. Compare the new scope to the old and keep evidence of the old decisions. Do not
+treat the old signed delegation itself as live authority or give the new grant a longer term.
+
+A current vault-key authorization cannot validate an old delegate. Ask the estate's
+authority reader for current custody, signatures and revocation on every protected
+request. Use the act policy for the signature and critical freshness for revocation.
+Do not reuse an earlier positive decision during the interval between retirement
+and reauthorization, or after a new binding is in place. Preserve the estate's
+epochless-account checks and audit evidence. Confirmed revocations stay denied.

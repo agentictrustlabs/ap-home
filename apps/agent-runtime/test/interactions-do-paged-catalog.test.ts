@@ -3,6 +3,7 @@
 // catalog-store.ts) — never a mock that reimplements them. An owner switched to pages is read and written as pages; an
 // owner who is not is read and written exactly as before; the switch copies, verifies and only then flips; the rollback
 // carries every later save back and refuses rather than overwrite a legacy record that moved.
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
@@ -490,13 +491,14 @@ beforeEach(() => {
     if (url.includes('jwks')) return new Response(JSON.stringify(jwks), { status: 200, headers: { 'Content-Type': 'application/json' } });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [PERSON], 'https://rpc.test');
   restoreFetch = () => { globalThis.fetch = original; };
 });
 afterEach(() => restoreFetch());
 async function session(sub: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
-  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'test', assurance: 'onchain-confirmed' } })))}`;
+  const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify({ iss: BROKER_ISS, aud: AUD, sub, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed' } })))}`;
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si));
   return `${si}.${b64url(new Uint8Array(sig))}`;
 }

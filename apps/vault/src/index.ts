@@ -576,14 +576,10 @@ function stage2Config(env: Env): { stage2RateLimiter?: SoftRateLimiter; rateLimi
 /**
  * THE VAULT'S CHAIN READS (aims-w2 H1; spec 450 §4.2). One estate reader + observation cache
  * (`@ap-home/shared/authority-observations`, provider id `<estate>-rpc`), and nothing kept by the product:
- *  - revocation and session acceptance: chain-state's reader, which applies Ring 0's bounded not-revoked policy and
- *    never caches a refusal;
- *  - the delegator's signature: the observation cache's PRIVATE-READ class — a verdict is served for at most the
- *    policy's 5 min and only under the custody epoch it was read at (re-read ≤ 12 s), so a retired custodian's
- *    signature stops counting within the epoch bound. Every answer carries a real block (never a zero-evidence stub).
- * Removed: SIG_VERDICT_MEMO_MS (5 min isolate memo), AUTHORITY_MEMO_MS (15 s), `withAuthorityMemo`,
- * `withDurableSigCache` and its block-0 "remembered" evidence. (The D1 table `delegation_sig_verdicts` remains, read
- * only by the vault-key binding's own verdict — see vault-key.ts.)
+ *  - every protected request requires current revocation, session acceptance and signer evidence.
+ *    A new vault-key binding can restore access to the same encrypted records immediately after
+ *    recovery. A positive verdict from even the short epoch cache could admit a retired credential.
+ *  - preserve the estate's epoch checks and audit evidence. Confirmed revocations remain final.
  */
 export interface VaultChainReaders {
   chainRevocationReader: NonNullable<McpResourceVerifyConfig['chainRevocationReader']>;
@@ -595,21 +591,21 @@ export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders
     // AIMS M16 — each answer is also noted for the request's audit posture (src/audit-posture.ts); no extra read.
     chainRevocationReader: {
       async isDelegationRevoked(hash) {
-        const r = await authority.reader.isDelegationRevoked(hash);
+        const r = await authority.reader.isDelegationRevoked(hash, 'critical');
         noteObservation(fromEvidence('revocation', r.revoked, r.evidence));
         return r;
       },
     },
     chainAcceptanceReader: {
       async isSessionDelegationAccepted(principal, hash) {
-        const r = await authority.reader.isSessionDelegationAccepted(principal, hash);
+        const r = await authority.reader.isSessionDelegationAccepted(principal, hash, 'critical');
         noteObservation(fromEvidence('acceptance', r.accepted, r.evidence));
         return r;
       },
     },
     chainSignatureReader: {
       async verifySmartAgentSignature(input) {
-        const r = await authority.cache.verifySignature(input, 'private-read');
+        const r = await authority.cache.act.verifySignature(input);
         noteObservation(fromEvidence('signature', r.valid, r.observation));
         return { valid: r.valid, deployed: r.deployed, evidence: r.observation };
       },
