@@ -118,7 +118,7 @@ import { wireToDelegation, type DelegationWireV1 } from '@agenticprimitives/a2a'
 import { withGatewayVariant, routeProvider, routePolicy, meterFor, selectPlanner, selectComposer, defaultProvider, plannerPromptBudget, type LlmProvider, type RoutePolicy, type RouteDecision, type RouteNeed , RULE_BASED_PLANNER } from './orchestration.js';
 import { ASK_DISCOVERY_TOOLS } from '@agenticprimitives/context';
 import { recentToolsOf } from './ops-index.js';
-import { structuredCallFor, textStreamFor, logprobChoiceFor, kbRetrievalMode, type StructuredCallRecordV1 } from './context-wiring.js';
+import { structuredCallFor, textStreamFor, logprobChoiceFor, kbRetrievalMode, kbGraphQueriesServed, type StructuredCallRecordV1 } from './context-wiring.js';
 
 /** Spec 415 A4 — the estate's retrieval mode, unless a comparison run toggled it (`retrieval/kb`). */
 const kbModeOf = (env: { KB_RETRIEVAL?: string }, variant: HarnessRunInput['variant']): ReturnType<typeof kbRetrievalMode> => {
@@ -6848,7 +6848,9 @@ step is then handed to that agent under authority the person grants; leave it ou
     ...(input.faithCollaborationRole === 'synthesis' ? [FAITH_CONTRIBUTIONS_TOOL] : []),
     ...(deps.readSubjectRecordStatus ? FAITH_CONTEXT_TOOLS.filter(t=>offersFaithContext(t.id,deps.addresseeKind,playbook?.capabilityIds)).map(t=>mergeContractTool(t,playbook?.tools?.[t.id])) : []),
     ...scopedActionTools(input.surface, playbook), ...catalogTools, ...peopleGroupTools, ...mcpTools, ...ASK_DISCOVERY_TOOLS,
-    ...(kbQuestionAvailable({ call: structuredCallFor(env as never, input.provider) }) ? [KB_QUESTION_TOOL] : []),
+    // …and only where the estate declares its town's knowledge base serves graph queries (ap-town spec 459): on a SQL
+    // index the query route answers "not served here", and a tool that can only refuse is not listed.
+    ...(kbGraphQueriesServed(env as never) && kbQuestionAvailable({ call: structuredCallFor(env as never, input.provider) }) ? [KB_QUESTION_TOOL] : []),
     // Spec 413 — passages from the public tier (released shelf works + agent descriptions), where the estate binds an index.
     ...(kbModeOf(env as never, input.variant) !== 'off' ? [KB_RETRIEVE_TOOL] : []),
     // Spec 379 — an outside A2A 1.0 agent may ANSWER inside a run; its words are an observation.
