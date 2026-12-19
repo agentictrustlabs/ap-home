@@ -10,7 +10,6 @@ import { ExplorerLink } from '../shared/ExplorerLink';
 import { FleetLines } from './FleetLines';
 import { fundThroughHarness } from '../../home/fund-harness';
 import { createPublicClient, http, formatUnits } from 'viem';
-import { baseSepolia } from 'viem/chains';
 import { typedTldForKind, tldOfKind, createManagedAgent, nameManagedAgent, personSignHash, listManagedAgents, peekManagedAgents, invalidateRelatedOrgs, signsWithoutPrompt, type AgentKind, type ManagedAgent, type CreateManagedAgentResult } from '../../connect-client';
 import { BusyButton } from '../shared/BusyButton';
 import { PrimaryPayee } from './PrimaryPayee';
@@ -26,7 +25,7 @@ import type { DelegationWire } from '../../lib/delegation';
 import { ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS } from '../../lib/delegation';
 import { vaultReadWithDelegation, vaultWriteWithDelegation } from '../../lib/vault-client';
 import { COINS, FUNDING_COIN, shown, type Coin } from '../../lib/coins';
-import { CONTRACTS } from '../../lib/chain';
+import { CHAIN, CONTRACTS } from '../../lib/chain';
 import { AddressChip } from '../shared/AddressChip';
 import { BuildingIcon, LandmarkIcon, UserIcon } from '../shared/Icons';
 import { useRegisteredName } from '../../lib/reverse-name';
@@ -109,7 +108,7 @@ function useCoinBalances(address?: string, refreshKey?: number): { coin: Coin; a
   useEffect(() => {
     if (!address) return;
     let cancelled = false;
-    const pub = createPublicClient({ chain: baseSepolia, transport: http('/a2a/rpc') });
+    const pub = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
     void Promise.all(
       COINS.map(async (coin) => {
         try {

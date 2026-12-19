@@ -1109,16 +1109,17 @@ async function buildClaimCallData(
   return { ok: true, callData: buildExecuteBatchCallData(calls), calls, reveal, name: picked.name };
 }
 
-/** spec 253 — `ContractCall` for `ApprovedHashRegistry.approveHash(key)`. Batched into the delegator's
- *  DEPLOY userOp so a counterfactual org/person pre-approves its outbound grants' digests; each grant then
- *  validates via the SA's ERC-1271 `0x03` approved-hash branch. R917-C-2 (spec 408 §1.2): what is approved
- *  is the EPOCH-BOUND key — a counterfactual account is at custody epoch 0, which is the only epoch this
- *  deploy-time builder may assume. A DEPLOYED account approves through `approveGrantHashes`, which reads
- *  its current epoch first. */
-function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
-  // Spec 410 §1 (generation 3): a self-call on the account being deployed — it derives the key on chain.
-  const scheme = CONTRACTS_GENERATION === 1 ? { generation: 1 as const } : CONTRACTS_GENERATION === 3 ? { generation: 3 as const, account } : CONTRACTS_GENERATION === 4 ? { generation: 4 as const, account } : { generation: 2 as const, epoch: 0n };
-  return buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, digest, scheme);
+// Specs 445/447. Both supported generations derive approval keys on the account,
+// including when these calls are batched into the counterfactual account's deployment.
+function accountScheme(account: Address) {
+  if (CONTRACTS_GENERATION !== 4 && CONTRACTS_GENERATION !== 5) {
+    throw new Error('Unsupported Home account generation');
+  }
+  return { generation: CONTRACTS_GENERATION, account } as const;
+}
+
+export function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
+  return buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, digest, accountScheme(account));
 }
 
 /** B4 — pre-approve a set of the DELEGATOR's own grant digests in ONE userOp on the delegator SA: batch an
@@ -3242,7 +3243,7 @@ export async function executeCalls(
 // Rotation = add the new credential → retire the old → re-approve every standing approved-digest wire under the new
 // custody epoch, in ONE userOp signed by the OLD credential as its last act. The batch's order is the SDK's
 // (`buildRotationBatch`), the key derivation is the account's (`approveDigest`), and this estate must run contracts
-// generation 3 or later (4 also re-affirms the kept modules) — an older estate has no `approveDigest`, and pretending with a computed future-epoch key is the
+// generation 4 or 5 (both re-affirm the kept modules) — an older estate has no `approveDigest`, and pretending with a computed future-epoch key is the
 // exact hole generation 3 closes (THESIS-1a). Governed accounts (custody mode > 0) rotate through the custody
 // policy's `RotateCredential` action under quorum, which is not this ceremony.
 
@@ -3266,18 +3267,21 @@ export async function readCustodyMode(personAgent: Address): Promise<number> {
 
 /** Whether THIS estate can perform the rotation ceremony at all, and why not when it cannot. */
 export function rotationAvailability(): { ok: true } | { ok: false; reason: string } {
-  if (CONTRACTS_GENERATION !== 3 && CONTRACTS_GENERATION !== 4) return { ok: false, reason: `rotation is not available on this estate yet — its contracts are generation ${CONTRACTS_GENERATION}, and the ceremony needs generation 3 or later (spec 410 §1)` };
+  if (CONTRACTS_GENERATION !== 4 && CONTRACTS_GENERATION !== 5) {
+    return { ok: false, reason: 'Home credential rotation requires contracts generation 4 or 5' };
+  }
   return { ok: true };
 }
 
-/** What a rotation RE-AFFIRMS besides the wires (spec 445 §1.3, generation 4): on generation 4 a credential retirement
+/** What a rotation RE-AFFIRMS besides the wires (specs 445/447). On generations 4 and 5 retirement
  *  EXPELS every non-canonical executor module and a non-canonical delegation manager unless the rotation re-stamps
  *  them under the new custody epoch. Read from the account itself — the installed executor modules that are still
  *  current, minus the canonical custody policy (exempt), and the delegation manager when it is not this deployment's
- *  canonical one and is current. Generation 3 has no such concept: nothing to keep. RECOVERY re-affirms nothing. */
+ *  canonical one and is current. Recovery re-affirms nothing. */
 export interface KeptModules { modules: Address[]; delegationManager: Address | null }
 export async function readKeptModules(personAgent: Address): Promise<KeptModules> {
-  if (CONTRACTS_GENERATION !== 4) return { modules: [], delegationManager: null };
+  const available = rotationAvailability();
+  if (!available.ok) throw new Error(available.reason);
   const pc = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
   const abi = [
     { type: 'function', name: 'getInstalledModules', stateMutability: 'view', inputs: [{ name: 'moduleTypeId', type: 'uint256' }], outputs: [{ type: 'address[]' }] },
@@ -3306,7 +3310,7 @@ export async function rotateCredential(
      *  where every verifier reads it, not only implied by the missing re-approval. */
     revoke?: readonly DelegationWire[];
     /** The modules + delegation manager the person KEEPS (the reviewed list's "kept modules" section). Read from the
-     *  account when omitted — re-affirmed under the new custody epoch in the same batch (generation 4). */
+     *  account when omitted — re-affirmed under the new custody epoch in the same batch (generation 4 or 5). */
     kept?: KeptModules },
 ): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
   const avail = rotationAvailability();
@@ -3314,10 +3318,9 @@ export async function rotateCredential(
   let calls: ContractCall[];
   try {
     const kept = input.kept ?? (await readKeptModules(personAgent));
-    const generation = CONTRACTS_GENERATION === 4 ? 4 : 3;
     calls = buildRotationBatch({
-      scheme: { generation, account: personAgent }, add: input.add, retire: input.retire, reapprove: input.reapprove,
-      ...(generation === 4 ? { reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null } : {}),
+      scheme: accountScheme(personAgent), add: input.add, retire: input.retire, reapprove: input.reapprove,
+      reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null,
     });
     for (const w of input.revoke ?? []) {
       const d: Delegation = { delegator: w.delegator, delegate: w.delegate, authority: w.authority, caveats: w.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })), salt: BigInt(String(w.salt)), signature: w.signature };
