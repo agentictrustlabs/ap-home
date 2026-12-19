@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { submitOrganizationGrant } from '../../home/studio-business';
 import { openHome, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, continueWithGoogle, continueWithYouVersion, resolveVia, signHashFor, secureHomeWalletNoName, type Via, type Auth } from '../../home/onboarding';
-import { passkeyLogin, fetchProfile, siweLogin, claimName, resolveHomeNameForLabel } from '../../connect-client';
+import { passkeyLogin, linkedPasskeyLogin, fetchProfile, siweLogin, claimName, resolveHomeNameForLabel } from '../../connect-client';
 import { loadPasskey } from '../../lib/passkey';
 import { hasWallet } from '../../lib/wallet';
 import { initRemoteSigner } from '../../lib/remote-signer';
@@ -721,7 +721,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   appName?: string;
   reviewName?: string;
 }) {
-  const [busy, setBusy] = useState<'passkey' | 'wallet' | null>(null);
+  const [busy, setBusy] = useState<'passkey' | 'backup' | 'wallet' | null>(null);
   const [err, setErr] = useState('');
   // Email / phone sign-in / bootstrap: reveal an inline EmailAuthCard / PhoneAuthCard. Both call the SAME
   // useSession().openSession this front door is mounted under (portal Gate), so a verified/bootstrapped
@@ -761,8 +761,22 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   };
   // spec 257 W3 — when a passkey resolves an EXISTING home, show the "We found your Impact home"
   // confirmation beat before issuing the session (display only; the token is already minted).
-  const [resolved, setResolved] = useState<{ token: string; name: string | null; address: Address | null; via: string; fresh?: boolean } | null>(null);
+  const [resolved, setResolved] = useState<{ token: string; name: string | null; address: Address | null; via: string; fresh?: boolean; backup?: boolean } | null>(null);
   const [busyStep, setBusyStep] = useState('');
+
+  async function withBackupPasskey() {
+    setBusy('backup');
+    setErr('');
+    try {
+      const out = await linkedPasskeyLogin();
+      if (out.status === 'rejected') { setErr(out.reason); return; }
+      setResolved({ token: out.token, name: null, address: out.agent, via: 'passkey', backup: true });
+    } catch {
+      setErr('Backup sign-in did not complete. Use the site where you created this passkey and try again.');
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function withPasskey() {
     setBusy('passkey');
@@ -843,6 +857,12 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
         knownName={resolved.name}
         address={resolved.address}
         token={resolved.token}
+        autoAdvanceMs={resolved.backup ? 0 : undefined}
+        note={resolved.backup && <>
+          Check that this is your original Home address before continuing.<br />
+          <code style={{ overflowWrap: 'anywhere' }}>{resolved.address}</code><br />
+          <button className="btn-ghost onboarding-secondary" onClick={() => setResolved(null)}>Choose another sign-in</button>
+        </>}
         onContinue={() => { void onSession(resolved.token, resolved.via); }}
       />
     );
@@ -960,6 +980,11 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
               disabled={busy !== null}
             >
               {busy === 'passkey' ? 'Checking your device…' : 'Continue with a passkey'}
+            </button>
+          )}
+          {passkeyEnabled && (
+            <button className="btn-ghost onboarding-secondary" onClick={withBackupPasskey} disabled={busy !== null}>
+              {busy === 'backup' ? 'Checking your backup…' : 'Use a backup passkey'}
             </button>
           )}
           {emailEnabled && (
@@ -1089,7 +1114,7 @@ function SignInView({ name, onSession, onCreate }: { name: string; onSession: (t
     info?.connectionKind === 'google' || info?.connectionKind === 'youversion' ||
     info?.connectionKind === 'email' || info?.connectionKind === 'phone' ? info.connectionKind : null;
   // Which social buttons the door shows — the published kind's own as primary, else (kind unpublished, EOA
-  // custodian, no passkey) the deployment's open social ways in as a secondary fallback: `named-home-door.ts`.
+  // custodian, possibly with a backup) the deployment's open social methods in `named-home-door.ts`.
   // Wallet stays offered on the fallback (it may genuinely be an EOA home).
   const socialButtons = info ? socialButtonsForNamedHome({ connectionKind: info.connectionKind, hasEoa: info.hasEoa, hasPasskey: info.hasPasskey, methods: whitelabel.onboarding.credentialMethods }) : [];
   // PASSKEY-FIRST DEVICE: this browser holds a local passkey for this host AND the home has a

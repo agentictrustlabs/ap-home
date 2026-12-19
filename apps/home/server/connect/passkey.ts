@@ -16,7 +16,7 @@ import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapte
 import type { Address, CredentialPrincipal, Hex } from '@agenticprimitives/types';
 import { getServer, json, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { withRecognition } from '../_lib/recognition';
-import { recordCredentialFacet, readCredentialFacet } from '../../src/lib/kv-indexer';
+import { recordCredentialFacet, readCredentialFacet, listCredentialAgents } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { candidateCredentials } from '../_lib/signing-credential';
 import { createPublicClient, http } from 'viem';
@@ -33,10 +33,14 @@ async function isDeployedSoon(accounts: AgentAccountClient, sa: Address): Promis
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const body = (await request.json().catch(() => null)) as
-    | { credentialIdDigest?: string; pubKeyX?: string; pubKeyY?: string; challenge?: string; signature?: string; aud?: string }
+    | { credentialIdDigest?: string; pubKeyX?: string; pubKeyY?: string; challenge?: string; signature?: string; aud?: string; linkedOnly?: boolean }
     | null;
-  if (!body?.credentialIdDigest || !body.pubKeyX || !body.pubKeyY || !body.challenge || !body.signature || !body.aud) {
-    return json({ error: 'credentialIdDigest, pubKeyX, pubKeyY, challenge, signature, aud required' }, 400);
+  if (!body || typeof body.credentialIdDigest !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(body.credentialIdDigest) ||
+      typeof body.challenge !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(body.challenge) ||
+      typeof body.signature !== 'string' || !body.signature || typeof body.aud !== 'string' || !body.aud ||
+      (body.linkedOnly !== undefined && typeof body.linkedOnly !== 'boolean') ||
+      (body.linkedOnly ? body.aud !== (env.DEMO_SSO_AUD ?? 'demo-sso') : !body.pubKeyX || !body.pubKeyY)) {
+    return json({ error: 'invalid passkey sign-in request' }, 400);
   }
   // SEC-024: gate iss through the Host allowlist (closes the gap SEC-006 left on the
   // Connect-auth code path; the broker must NEVER sign sessions with a foreign Host).
@@ -67,13 +71,23 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   //       NOT derived from the passkey. That mapping lives in the credential facet (recorded on add via
   //       /connect/passkey/link). Check it FIRST; only derive when there's no facet.
   // The facet is only a CANDIDATE — the on-chain `hasPasskey` + ERC-1271 proof-of-possession below are the
-  // real gate (a wrong/forged facet fails `hasPasskey` → bootstrap), so this is not a weaker-mechanism
+  // real gate (a stale link cannot bootstrap), so this is not a weaker-mechanism
   // fallback (ADR-0013): authority is always the on-chain check, regardless of how `sa` was found.
   let sa: Address;
-  const linked = await readCredentialFacet(env.AUTH_CODES, 'passkey', body.credentialIdDigest);
+  // A fresh device has no cached public key. Never derive an address or
+  // choose the first of several possible accounts during a backup login.
+  const refused = () => json({ error: 'This passkey could not open a linked Home.' }, 401);
+  const candidates = body.linkedOnly
+    ? await listCredentialAgents(env.AUTH_CODES, 'passkey', body.credentialIdDigest)
+    : undefined;
+  if (candidates && candidates.length !== 1) return refused();
+  const linked = candidates ? candidates[0] : await readCredentialFacet(env.AUTH_CODES, 'passkey', body.credentialIdDigest);
   if (linked) {
-    sa = (linked.split(':').pop() ?? '') as Address; // CAIP-10 tail
+    const match = /^eip155:(\d+):(0x[0-9a-fA-F]{40})$/.exec(linked);
+    if (!match || match[1] !== String(CHAIN_ID)) return refused();
+    sa = match[2] as Address;
   } else {
+    if (body.linkedOnly || !body.pubKeyX || !body.pubKeyY) return refused();
     try {
       sa = await accounts.getAddressForAgentAccount({
         mode: 0,
@@ -86,8 +100,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     }
   }
 
-  if (!(await isDeployedSoon(accounts, sa))) return json({ status: 'bootstrap' });
-  if (!(await accounts.hasPasskey(sa, body.credentialIdDigest as Hex))) return json({ status: 'bootstrap' });
+  if (!(await isDeployedSoon(accounts, sa)) || !(await accounts.hasPasskey(sa, body.credentialIdDigest as Hex))) {
+    return linked ? refused() : json({ status: 'bootstrap' });
+  }
 
   // Proof-of-possession: the registered passkey must have signed THIS challenge.
   const valid = await verifySignatureClassified(createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) }), { signer: sa, digest: body.challenge, signature: body.signature }).catch(() => false);

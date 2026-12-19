@@ -5,8 +5,8 @@
 // primary button, whether or not this deployment still opens that door for NEW members: it is the credential that
 // opens this home, and hiding it would lock the member out.
 //
-// When the kind is UNPUBLISHED (faithnet publishes it best-effort) and the home looks like a plain EOA home
-// (hasEoa, no passkey), the social sign-ins are offered as a secondary fallback — they resolve THIS home via its
+// When the kind is UNPUBLISHED and the home looks like a plain EOA home, or a mixed one with a backup on
+// a passkey-enabled deployment, the social sign-ins remain available. They resolve THIS home via its
 // OIDC facet. That fallback is bounded by the deployment's own ways in: a door that opens Google · email must not
 // grow a YouVersion button on every named home because the fallback listed every provider it knew
 // (carol.faithnet.me, 2026-09-21).
@@ -25,7 +25,8 @@ export function socialButtonsForNamedHome(i: NamedHomeDoorInput): ReadonlyArray<
   const kind: SocialProvider | null = i.connectionKind === 'google' || i.connectionKind === 'youversion' ? i.connectionKind : null;
   if (kind) return [{ provider: kind, primary: true }];
   const isSocialKind = i.connectionKind === 'email' || i.connectionKind === 'phone';
-  const fallback = !isSocialKind && !!i.hasEoa && !i.hasPasskey;
+  const mixedBackup = !i.connectionKind && i.methods.includes('passkey');
+  const fallback = !isSocialKind && !!i.hasEoa && (!i.hasPasskey || mixedBackup);
   if (!fallback) return [];
   return (['youversion', 'google'] as const).filter((p) => i.methods.includes(p)).map((provider) => ({ provider, primary: false }));
 }

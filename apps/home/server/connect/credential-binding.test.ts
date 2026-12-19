@@ -181,3 +181,29 @@ describe('naming ticket: custody is asked of the session\'s credential, for its 
     expect((await ticket(env, s, ATTACKER)).status).toBe(403);
   });
 });
+
+describe('linked passkey sign-in from a clean browser', () => {
+  const open = async (env: never, proof: Hex) => post(passkeySignIn as never, '/connect/passkey', env,
+    { linkedOnly: true, aud: 'demo-sso', credentialIdDigest: OWN_PASSKEY, challenge: proof, signature: webauthn(OWN_PASSKEY) });
+  const link = (env: { AUTH_CODES: never }, subject: string) =>
+    recordCredentialFacet(env.AUTH_CODES, { kind: 'passkey', id: OWN_PASSKEY } as never, subject as never);
+
+  it('requires one existing link, fresh proof and an active credential without ever requesting bootstrap', async () => {
+    const env = envOf();
+    expect((await open(env, await challenge(env))).status).toBe(401);
+    await link(env, 'eip155:34348:' + ATTACKER);
+    const proof = await challenge(env);
+    const result = await open(env, proof);
+    expect(await result.json()).toMatchObject({ status: 'issued', agent: ATTACKER });
+    expect((await open(env, proof)).status).toBe(400);
+    chain.account(ATTACKER, { custodians: [ATTACKER_EOA] });
+    expect((await open(env, await challenge(env))).status).toBe(401);
+  });
+  it('refuses a link on another network or two candidate accounts', async () => {
+    const env = envOf();
+    await link(env, 'eip155:1:' + ATTACKER);
+    expect((await open(env, await challenge(env))).status).toBe(401);
+    await link(env, 'eip155:34348:' + ATTACKER);
+    expect((await open(env, await challenge(env))).status).toBe(401);
+  });
+});

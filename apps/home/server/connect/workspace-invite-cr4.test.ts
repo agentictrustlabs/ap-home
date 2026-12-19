@@ -4,10 +4,15 @@
 // member, verified on chain).
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && ([ATTACKER, MEMBER, OWNER, WS].some(a => sub === 'eip155:28190:' + a)),
+}));
 vi.mock('@agenticprimitives/connect', async (orig) => ({
   ...(await orig<object>()),
   importJwks: async () => [],
-  verifyAgentSession: async (token: string) => (token.startsWith('tok:') ? { ok: true, session: { sub: `eip155:28190:${token.slice(4)}`, principal: { kind: 'passkey' } } } : { ok: false, reason: 'bad' }),
+  verifyAgentSession: async (token: string) => (token.startsWith('tok:') ? { ok: true, session: { sub: `eip155:28190:${token.slice(4)}`, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32) } } } : { ok: false, reason: 'bad' }),
 }));
 vi.mock('../_lib/server-broker', async (orig) => ({ ...(await orig<object>()), getServer: async () => ({ jwks: {} }), ownIssuer: () => () => true }));
 /** The chain: only a grant whose signature is the workspace's verifies. */

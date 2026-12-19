@@ -16,7 +16,7 @@ import { canPerformSecurityAct, type SecurityAct } from '@agenticprimitives/conn
 import { useSession } from '../../../../src/context/session';
 import { whitelabel } from '../../../../src/whitelabel/config';
 import { stepUpToAgent, rotationAvailability } from '../../../../src/connect-client';
-import { addCredentialCeremony, labelCredentialCeremony, recordLinkedChannel, unlinkChannelCeremony, type CeremonyCtx } from '../../../../src/home/security-ceremonies';
+import { addCredentialCeremony, labelCredentialCeremony, recordLinkedChannel, unlinkChannelCeremony, retryPasskeyLink, passkeyLinkWarning, type PendingPasskeyLink, type CeremonyCtx } from '../../../../src/home/security-ceremonies';
 import { loadPasskey } from '../../../../src/lib/passkey';
 import { sessionGrade } from '../../../../src/lib/security-grade';
 import { reviewedList, rotateThisDevicePasskey, type ReviewedWire, type RotationOutcome } from '../../../../src/home/rotation';
@@ -83,7 +83,7 @@ export default function SignInPage() {
   useEffect(() => { void reload(); }, [reload]);
 
   // ── Add (a passkey or a wallet) ──────────────────────────────────────────────────────────────────────
-  const [add, setAdd] = useState<{ open?: boolean; kind?: 'passkey' | 'wallet'; label?: string; step?: string; done?: string; error?: string }>({});
+  const [add, setAdd] = useState<{ open?: boolean; kind?: 'passkey' | 'wallet'; label?: string; step?: string; done?: string; error?: string; pendingLink?: PendingPasskeyLink }>({});
   const currentAuthorizer = () => {
     if (!personAgent || !session) throw new Error('no active session');
     return signHashFor(resolveVia(profile?.credential, via), personAgent, { token: session.token });
@@ -93,9 +93,15 @@ export default function SignInPage() {
     if (!personAgent || !session || !add.kind) return;
     setAdd((a) => ({ ...a, step: 'Starting…', error: undefined }));
     try {
+      if (add.pendingLink) {
+        const linked = await retryPasskeyLink(ceremonyCtx(), add.pendingLink);
+        setAdd(linked ? { open: true, kind: 'passkey', done: 'Passkey linked to this Home' }
+          : (a) => ({ ...a, step: undefined, error: passkeyLinkWarning }));
+        return;
+      }
       const r = await addCredentialCeremony(ceremonyCtx(), { kind: add.kind, ...(add.label ? { label: add.label } : {}) });
-      setAdd(r.ok ? { open: true, kind: add.kind, done: r.said } : (a) => ({ ...a, step: undefined, error: r.error }));
-      if (r.ok) void reload();
+      setAdd(r.ok ? { open: true, kind: add.kind, done: r.said } : (a) => ({ ...a, step: undefined, error: r.error, pendingLink: r.pendingLink }));
+      if (r.ok || r.pendingLink) void reload();
     } catch (e) { setAdd((a) => ({ ...a, step: undefined, error: e instanceof Error ? e.message : 'add failed' })); }
   };
 
@@ -213,6 +219,11 @@ export default function SignInPage() {
               side={<FlexRow gap={0.4}>
                 <Chip tone={STATE_TONE[r.state]}>{STATE_WORDS[r.state]}</Chip>
                 <Button size="sm" onClick={() => setRename({ row: r, label: r.label })}>Rename</Button>
+                {r.ref?.kind === 'passkey' && r.onChain && personAgent && whitelabel.onboarding.credentialMethods.includes('passkey') && (
+                  <Button size="sm" onClick={() => {
+                    if (r.ref?.kind === 'passkey') setAdd({ open: true, kind: 'passkey', pendingLink: { person: personAgent, credentialIdDigest: r.ref.credentialIdDigest } });
+                  }}>Retry sign-in link</Button>
+                )}
                 {r.kind === 'passkey' && r.thisDevice && thisDevicePasskey && (
                   <Button size="sm" onClick={() => void openRotation(false)} disabled={!!retireReason} title={retireReason}>Replace</Button>
                 )}
@@ -283,13 +294,27 @@ export default function SignInPage() {
       )}
 
       {/* ── Dialogs ─────────────────────────────────────────────────────────────────────────────────── */}
-      <Dialog open={!!add.open} onClose={() => { if (!add.step) setAdd({}); }} title={add.kind === 'wallet' ? 'Add a wallet' : 'Add a passkey'} description="Keep your current credential. Choose a spare you control independently and approve the addition with your current signer.">
+      <Dialog open={!!add.open} onClose={() => { if (!add.step) setAdd({}); }} title={add.pendingLink ? 'Link a registered passkey' : add.kind === 'wallet' ? 'Add a wallet' : 'Add a passkey'} description={add.pendingLink
+        ? 'Confirm the sign-in link for the existing passkey without adding a new credential.'
+        : 'Keep your current credential. Choose a spare you control independently and approve the addition with your current signer.'}>
         {add.done ? (
-          <Stack gap={0.5}><p className="onboarding-hint ok">✓ {add.done}.</p><Note>{testSpare}</Note><FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow></Stack>
+          <Stack gap={0.5}>
+            <p className="onboarding-hint ok">✓ {add.done}.</p>
+            <Note>{testSpare}</Note>
+            {add.kind === 'passkey' && whitelabel.onboarding.credentialMethods.includes('passkey') && (
+              <Note>Visit the same site where you created the passkey. Compare the Home address before continuing.<br /><code style={{ overflowWrap: 'anywhere' }}>{personAgent}</code></Note>
+            )}
+            <FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow>
+          </Stack>
         ) : !can('credential.add').ok ? (
           <StepUp act="credential.add" onDone={() => { /* the session re-opened custody-grade; the dialog stays */ }} />
         ) : add.step ? (
           <FlexRow gap={0.4} className="muted"><span className="spinner" /> {add.step}</FlexRow>
+        ) : add.pendingLink ? (
+          <FlexRow gap={0.5} justify="flex-end">
+            <Button onClick={() => setAdd({})}>Close</Button>
+            <Button variant="primary" onClick={() => void runAdd()}>Retry link</Button>
+          </FlexRow>
         ) : (
           <Stack gap={0.6}>
             {add.kind && !whitelabel.onboarding.credentialMethods.includes(add.kind) && <Note>This method is unavailable at sign-in here. Adding a signer alone cannot establish backup access.</Note>}

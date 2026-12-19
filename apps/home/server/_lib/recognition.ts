@@ -1,4 +1,5 @@
 import { sessionEnded } from './signout-time';
+import { currentPasskey, type SessionCustodyEnv } from './session-custody';
 // THE RECOGNITION COOKIE (spec 445 §3.2): did this browser prove a credential as this person, and when.
 //
 // Set by the server and unreadable by script. It is the proof /oidc/remembered takes, in place of the session token any
@@ -27,6 +28,7 @@ const MAX_TTL_SECONDS = 12 * 3600;
 export interface Recognition {
   sub: string;
   cred: string;
+  passkeyDigest?: string;
   /** When the credential was proved, in seconds. */
   auth_time: number;
   epoch?: string;
@@ -35,7 +37,7 @@ export interface Recognition {
 }
 
 type Ctx = { request: Request; env: Pick<Env, 'AUTH_CODES'> & Partial<Env> };
-type Proved = { sub: string; principal: { kind: string; madeBy?: string }; assurance: string; ttlSeconds: number };
+type Proved = { sub: string; principal: { kind: string; id?: string; madeBy?: string }; assurance: string; ttlSeconds: number };
 
 async function hashOf(sid: string): Promise<string> {
   const d = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(sid));
@@ -77,7 +79,7 @@ function withCookie(res: Response, cookie: string): Response {
 }
 
 /** The record this request's cookie names, or null: no cookie, an ended one, or one from before a full-reset redeploy. */
-export async function readRecognition(request: Request, kv: KVNamespace): Promise<Recognition | null> {
+export async function readRecognition(request: Request, kv: KVNamespace, env: SessionCustodyEnv = {}): Promise<Recognition | null> {
   const sid = readSid(request);
   if (!sid) return null;
   const raw = await kv.get(KEY(await hashOf(sid)));
@@ -85,6 +87,7 @@ export async function readRecognition(request: Request, kv: KVNamespace): Promis
   const rec = JSON.parse(raw) as Recognition;
   if (DEPLOYMENT_EPOCH && rec.epoch !== DEPLOYMENT_EPOCH) return null;
   if (await sessionEnded(kv, rec.sub, rec.auth_time)) return null;
+  if (rec.cred === 'passkey' && !await currentPasskey(env, rec.sub, rec.passkeyDigest)) return null;
   return rec;
 }
 
@@ -142,6 +145,7 @@ export async function withRecognition(res: Response, ctx: Ctx, proved: Proved): 
       ? HOME_SIGN_IN_TTL : Math.min(proved.ttlSeconds, MAX_TTL_SECONDS);
     const sid = newSid();
     const rec: Recognition = { sub: proved.sub, cred: proved.principal.kind, auth_time: Math.floor(Date.now() / 1000), ...(DEPLOYMENT_EPOCH ? { epoch: DEPLOYMENT_EPOCH } : {}), ...(proved.principal.madeBy ? { made_by: proved.principal.madeBy } : {}) };
+    if (rec.cred === 'passkey') rec.passkeyDigest = proved.principal.id;
     await env.AUTH_CODES.put(KEY(await hashOf(sid)), JSON.stringify(rec), { expirationTtl: ttl });
     const old = readSid(request);
     if (old) await env.AUTH_CODES.delete(KEY(await hashOf(old)));

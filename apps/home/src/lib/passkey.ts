@@ -63,11 +63,6 @@ export function isUvMissingError(e: unknown): boolean {
   return e instanceof Error && /skipped user verification/i.test(e.message);
 }
 
-// [pk-probe] TEMPORARY: which build is this tab actually running? A tab opened before a Vercel
-// deploy keeps its OLD chunks until reload — this line in the console settles it instantly.
-const PK_PROBE_BUILD = 'created-transports v2 (2026-07-17)';
-try { console.log('[pk-probe] module', { build: PK_PROBE_BUILD }); } catch { /* */ }
-
 export interface DemoPasskey {
   credentialIdDigest: Hex; // keccak256(credentialId)
   credentialIdB64: string;
@@ -171,8 +166,8 @@ function bytesToHex(bytes: Uint8Array): Hex {
   return hex as Hex;
 }
 
-/** Register a new passkey (TouchID/FaceID/etc.) + persist (x,y) + digest. */
-export async function registerPasskey(label: string): Promise<DemoPasskey> {
+/** A backup registration can leave its active signer's cache untouched until authorization. */
+export async function registerPasskey(label: string, opts: { cache?: boolean } = {}): Promise<DemoPasskey> {
   if (typeof navigator === 'undefined' || !navigator.credentials) {
     throw new Error('WebAuthn unavailable — this browser does not support passkeys.');
   }
@@ -229,7 +224,6 @@ export async function registerPasskey(label: string): Promise<DemoPasskey> {
   const response = credential.response as AuthenticatorAttestationResponse;
   const parsed = parseAttestationObject(new Uint8Array(response.attestationObject));
   // Reject missing user verification before caching the credential or attempting deployment.
-  try { console.log('[pk-probe] created flags', { uv: parsed.flagUserVerified, up: parsed.flagUserPresent }); } catch { /* */ }
   if (!parsed.flagUserVerified) {
     throw new Error(UV_MISSING_MESSAGE);
   }
@@ -242,9 +236,7 @@ export async function registerPasskey(label: string): Promise<DemoPasskey> {
     label,
     ...(createdTransports.length ? { transports: createdTransports } : {}),
   };
-  // Inspect the reported attachment and available transports.
-  try { console.log('[pk-probe] created', { attachment: credential.authenticatorAttachment, transports: (response as AuthenticatorAttestationResponse).getTransports?.() ?? null, rpId, host: window.location.hostname, credId: passkey.credentialIdB64.slice(0, 16) }); } catch { /* */ }
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(toStored(passkey)));
+  if (opts.cache !== false) storePasskey(passkey);
   return passkey;
 }
 
@@ -361,8 +353,8 @@ export async function connectAssertionDiscoverable(
     await new Promise((r) => setTimeout(r, 2000));
   }
   if (!credential) throw new Error('no passkey available on this device');
-  const credentialIdDigest = cacheAssertionCredential(credential.rawId);
-  return { signature: signAssertionFromCredential(credential), credentialIdDigest };
+  const signature = signAssertionFromCredential(credential);
+  return { signature, credentialIdDigest: cacheAssertionCredential(credential.rawId) };
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<Hex> {
@@ -398,9 +390,6 @@ async function signAssertion(digest: Hex, credentialIdBytes: Uint8Array, opts: S
   const UV_RETRY_DELAYS = [2000, 4000];
   // Prefer transports recorded at registration. A cache from an assertion may lack these.
   const transports = (opts.transports?.length ? opts.transports : PASSKEY_TRANSPORTS) as AuthenticatorTransport[] | undefined;
-  // [pk-probe] TEMPORARY: what is the deploy get() asking for? reqCredId must equal the [pk-probe] created
-  // credId (else loadPasskey returned a STALE cache); rpId must equal the create rpId.
-  try { console.log('[pk-probe] signAssertion get()', { rpId: passkeyRpId(), host: window.location.hostname, reqCredId: bytesToHex(credentialIdBytes).slice(0, 18), justCreated, transports }); } catch { /* */ }
   for (let attempt = 0; ; attempt++) {
     const startedAt = Date.now();
     let credential: PublicKeyCredential | null;
@@ -416,9 +405,6 @@ async function signAssertion(digest: Hex, credentialIdBytes: Uint8Array, opts: S
         },
       })) as PublicKeyCredential | null;
     } catch (e) {
-      // [pk-probe] TEMPORARY: exact failure shape. errName='NotAllowedError' + fast elapsed ⇒ indexing race
-      // (retried); + slow elapsed ⇒ the OS sheet was shown and dismissed (retried once when justCreated).
-      try { console.log('[pk-probe] signAssertion FAIL', { attempt, errName: e instanceof Error ? e.name : String(e), errMsg: e instanceof Error ? e.message.slice(0, 90) : '', elapsedMs: Date.now() - startedAt, justCreated, slowRetried }); } catch { /* */ }
       const notAllowed = e instanceof DOMException && e.name === 'NotAllowedError';
       if (notAllowed && Date.now() - startedAt < 900 && attempt < fastDelays.length) {
         await new Promise((r) => setTimeout(r, fastDelays[attempt]));
@@ -445,7 +431,6 @@ async function signAssertion(digest: Hex, credentialIdBytes: Uint8Array, opts: S
     if (!assertionHasUv(credential) && uvRetries < UV_RETRY_DELAYS.length) {
       const delay = UV_RETRY_DELAYS[uvRetries]!;
       uvRetries += 1;
-      try { console.log('[pk-probe] UV missing — re-prompting', { uvRetries, delay }); } catch { /* */ }
       onRetry?.('Your device skipped the PIN/biometric check — asking again to verify properly…');
       await new Promise((r) => setTimeout(r, delay));
       continue;
@@ -461,7 +446,6 @@ function signAssertionFromCredential(credential: PublicKeyCredential): Hex {
   // Mirror the contract's WebAuthnLib requireUv gate before submission (audit F9).
   // The assertion must include the User Verified flag (bit 0x04 of authData[32]).
   const flags = authenticatorData.length > 32 ? (authenticatorData[32] ?? 0) : 0;
-  try { console.log('[pk-probe] assertion flags', { flags: `0x${flags.toString(16)}`, uv: (flags & 0x04) !== 0, backedUp: (flags & 0x10) !== 0 }); } catch { /* */ }
   if ((flags & 0x04) === 0) {
     throw new Error(UV_MISSING_MESSAGE);
   }

@@ -15,16 +15,17 @@
 // SUBDOMAIN, offer to create a device passkey — added on-chain as a custodian under the email KMS
 // session (addPasskeyCredential: server-signed authorization, ONE device prompt) — so subsequent
 // visits sign in with face/fingerprint/PIN instead of an emailed code (the welcome-back screen
-// offers passkey once `hasPasskey` is true on-chain). Email stays the fallback: when a passkey
-// breaks, the member signs in by code and the offer re-appears — the fresh key OVERWRITES the
-// broken one in the authenticator (stable userHandle per (rpId, label)). Subdomain-gated because
+// offers passkey once `hasPasskey` is true on-chain). Keep the email method available and link
+// the new credential to the original account without replacing a prior key. Subdomain-gated because
 // passkeys are RP-scoped (spec 229 P5): a key created here is only findable on THIS host, so the
 // offer shows only where the member will return.
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
 import { WorkingBar } from '../onboarding/WorkingBar';
 import { secureHomeNoName, activateVault, signHashFor } from '../../home/onboarding';
-import { addPasskeyCredential, claimName, fetchProfile } from '../../connect-client';
+import { claimName, fetchProfile } from '../../connect-client';
+import { addCredentialCeremony, retryPasskeyLink, passkeyLinkWarning, type CeremonyCtx, type PendingPasskeyLink } from '../../home/security-ceremonies';
+import { sessionGrade } from '../../lib/security-grade';
 import { CENTRAL_AUTH_DOMAIN, nameLabel } from '../../lib/domain';
 import { seedImpactProfileFields } from '../../profile-store';
 import type { Address } from '@agenticprimitives/types';
@@ -76,8 +77,8 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
   const [existingAddr, setExistingAddr] = useState<string>('');
   /** Held while the passkey-offer step is up (the session opens AFTER the offer resolves —
    *  opening it first would navigate away and unmount this card). */
-  const [pkToken, setPkToken] = useState<string | null>(null);
-  const [pkAgent, setPkAgent] = useState<string>('');
+  const [pkCtx, setPkCtx] = useState<CeremonyCtx | null>(null);
+  const [pendingLink, setPendingLink] = useState<PendingPasskeyLink>();
 
   const start = async () => {
     setBusy(true); setErr(null); setNote(null);
@@ -119,19 +120,17 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
    *  before opening the session; elsewhere / after "not now", sign straight in. Re-runs on every
    *  email sign-in — a broken passkey's owner falls back to the code and gets a fresh key here. */
   const routeAfterIssued = async (token: string, hint?: { name?: string | null; addr?: string | null }) => {
-    let name = hint?.name ?? null;
-    let addr = hint?.addr ?? '';
-    if (!addr) {
+    if (passkeyOfferHost(hint?.name)) {
       const p = await fetchProfile(token).catch(() => null);
-      name = p?.name ?? null;
-      addr = p?.agent?.split(':').pop() ?? '';
-    }
-    if (addr && passkeyOfferHost(name)) {
-      setPkToken(token);
-      setPkAgent(addr);
-      setNote(null);
-      setStep('passkey-offer');
-      return;
+      const addr = p?.agent?.split(':').pop();
+      if (p?.deployed && addr && sessionGrade(p) === 'custody-grade' && passkeyOfferHost(p.name) &&
+          (!hint?.addr || addr.toLowerCase() === hint.addr.toLowerCase())) {
+        setPkCtx({ person: addr as Address, session: { token, via: 'email' }, profile: p, onStep: setNote });
+        setPendingLink(undefined);
+        setNote(null);
+        setStep('passkey-offer');
+        return;
+      }
     }
     await finishSignIn(token);
   };
@@ -140,25 +139,31 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
    *  on-chain addPasskey (server-signed, no second gesture). Failure keeps the session path open:
    *  the member continues with email and the offer returns next time. */
   const createPasskeyNow = async () => {
-    if (!pkToken || !pkAgent) return;
+    if (!pkCtx) return;
     setBusy(true); setErr(null);
     try {
       setNote('Confirm with your device…');
-      const authorize = await signHashFor('email', pkAgent as Address, { token: pkToken });
-      const res = await addPasskeyCredential(pkAgent as Address, authorize, (s) => setNote(s));
-      if (!res.ok) throw new Error(res.error);
-      setNote('Passkey ready — next time this device signs you in with a tap.');
-      await finishSignIn(pkToken);
+      if (pendingLink) {
+        if (!await retryPasskeyLink(pkCtx, pendingLink)) throw new Error(passkeyLinkWarning);
+      } else {
+        const res = await addCredentialCeremony(pkCtx, { kind: 'passkey' });
+        if (!res.ok) { setPendingLink(res.pendingLink); throw new Error(res.error); }
+        // If opening the email session is interrupted, only retry the link.
+        if (res.ref.kind === 'passkey') setPendingLink({ person: pkCtx.person, credentialIdDigest: res.ref.credentialIdDigest });
+      }
+      setNote('Passkey linked. Check that it opens this same Home from a separate browser.');
+      await finishSignIn(pkCtx.session.token);
     } catch (e) {
+      setNote(null);
       setErr(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   };
 
   const skipPasskey = async () => {
-    if (!pkToken) return;
+    if (!pkCtx) return;
     setBusy(true); setErr(null);
     try {
-      await finishSignIn(pkToken);
+      await finishSignIn(pkCtx.session.token);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); setBusy(false); }
   };
 
@@ -248,12 +253,11 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
       {step === 'passkey-offer' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '.6rem' }}>
           <p style={{ fontSize: '.85rem', margin: 0, lineHeight: 1.5 }}>
-            <strong>You&rsquo;re in.</strong> Create a passkey so next time this device signs you in with a
-            face, fingerprint, or PIN — no emailed code. If it ever stops working, the code always gets you
-            back in and you can set a fresh one.
+            <strong>You&rsquo;re in.</strong> Add a passkey for this Home or continue with email. Keep your
+            current sign-in until you have checked the passkey on a separate device.
           </p>
           <button className="btn-primary" disabled={busy} onClick={() => void createPasskeyNow()}>
-            {busy ? <><span className="spinner" aria-hidden /> Creating…</> : 'Create a passkey'}
+            {busy ? <><span className="spinner" aria-hidden /> Working…</> : pendingLink ? 'Retry link' : 'Create a passkey'}
           </button>
           <button className="btn-ghost" disabled={busy} onClick={() => void skipPasskey()}>
             Not now — continue with email

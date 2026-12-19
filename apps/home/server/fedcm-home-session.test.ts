@@ -6,6 +6,11 @@ import { generateBrokerKeypair, mintAgentSession, mintIdToken, publishJwks, type
 const ISS = 'https://www.faithnet.me';
 const SUB = 'eip155:34348:0xeef5ed02e052ee221afcbbd2708919473c4e2b28';
 const h = vi.hoisted(() => ({ jwks: null as unknown }));
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('./_lib/session-custody', async (original) => ({
+  ...await original<typeof import('./_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && (sub === SUB),
+}));
 vi.mock('./_lib/server-broker', () => ({
   getServer: async () => ({ jwks: h.jwks, directory: { agent: async () => ({ facets: { name: 'ruth.me' } }) } }),
   resolveOrigin: () => 'https://www.faithnet.me',
@@ -30,7 +35,7 @@ beforeAll(async () => {
 
 describe('what /fedcm takes as a Home session', () => {
   it('takes a real session', async () => {
-    const t = await mintAgentSession({ sub: SUB as never, principal: { kind: 'passkey', id: 'x', assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 3600 }, signer);
+    const t = await mintAgentSession({ sub: SUB as never, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32), assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 3600 }, signer);
     expect((await accounts(t)).status).toBe(200);
   });
   it('refuses an id_token issued to an app, though it is signed by the same key', async () => {

@@ -83,7 +83,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // TURNING "ASK ME EVERY TIME" OFF LOOSENS A CONTROL, so it needs the proof the skip itself needs: the recognition cookie
   // of this person, which script cannot read. The bearer alone is the script-readable session; a copy of it must not be
   // able to switch the sheet back off. Turning it ON, and forget, only tighten, and stay on the bearer.
-  if (body.askEveryTime === false && !(await readRecognition(request, env.AUTH_CODES))?.sub.toLowerCase().endsWith(person)) return json({ error: 'recognition_required' }, 403);
+  if (body.askEveryTime === false && !(await readRecognition(request, env.AUTH_CODES, env))?.sub.toLowerCase().endsWith(person)) return json({ error: 'recognition_required' }, 403);
   if (typeof body.askEveryTime === 'boolean') return save(({ askEveryTime: _a, ...r }) => (body.askEveryTime ? { ...r, askEveryTime: true as const } : r));
   // A wire she revoked on chain, forgotten here. The chain already refuses it; this keeps the list honest.
   if (body.revoked === true && (body.part === 'ask' || body.part === 'vault')) return save(({ askDelegation, selfVaultGrant, ...r }) => ({ ...r, ...(body.part === 'ask' ? {} : { askDelegation }), ...(body.part === 'vault' ? {} : { selfVaultGrant }) }) as Row);

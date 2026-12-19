@@ -209,8 +209,8 @@ export async function readCredentialSet(person: Address, opts: {
 
 /** Upsert one label (by ref) in the person's vault. */
 export async function writeCredentialLabel(person: Address, item: CredentialLabelV1): Promise<void> {
-  let items: CredentialLabelV1[] = [];
-  try { items = await readLabels(person); } catch { /* first write */ }
+  // An absent record yields an empty list. A failed read must never erase other labels.
+  const items = await readLabels(person);
   const k = refKey(item.ref);
   const next = items.filter((l) => refKey(l.ref) !== k);
   next.push({ ...(items.find((l) => refKey(l.ref) === k) ?? {}), ...item });

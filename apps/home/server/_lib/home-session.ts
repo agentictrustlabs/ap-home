@@ -1,4 +1,5 @@
 import { sessionEnded } from './signout-time';
+import { currentPasskey } from './session-custody';
 import type { Env } from './server-broker';
 import { demoSubjectAllowed } from './demo-subject';
 // ONE PLACE WHERE A BEARER IS VERIFIED AS A SESSION (spec 445 §8).
@@ -21,5 +22,8 @@ export async function verifySession(token: string, opts: VerifyOpts, env: Env): 
   });
   if (v.ok && (isHomeAudience(opts.expectedAud) || opts.expectedAud === env.DEMO_SSO_AUD) && !v.session.principal?.kind) return { ok: false, reason: 'not_a_home_session' };
   if (v.ok && !(await demoSubjectAllowed(env, v.session, 'session'))) return { ok: false, reason: 'demo_access_denied' };
+  if (v.ok && v.session.principal?.kind === 'passkey' && !await currentPasskey(env, v.session.sub, v.session.principal.id)) {
+    return { ok: false, reason: 'passkey_not_current' };
+  }
   return v;
 }

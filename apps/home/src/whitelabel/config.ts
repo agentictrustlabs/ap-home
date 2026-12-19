@@ -147,8 +147,8 @@ const faithImpact: WhiteLabelConfig = {
     ]),
   },
   onboarding: {
-    // The ways in, in the order the front door offers them (2026-09-13: Google · email; wallet, passkey, phone
-    // and YouVersion are OFF — a passkey cannot sign on faithchain, and the door stays two doors, both nameless).
+    // Passkey pilot builds set NEXT_PUBLIC_CREDENTIAL_METHODS=google,email,passkey.
+    // The default stays Google and email for existing deployments.
     credentialMethods: credentialMethods(process.env.NEXT_PUBLIC_CREDENTIAL_METHODS, ['google', 'email']),
   },
   services: { devices: true, connectedApps: true },

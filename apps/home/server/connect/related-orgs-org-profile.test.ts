@@ -16,6 +16,11 @@ const PERSON = '0xeef5ed02e052ee221afcbbd2708919473c4e2b28';
 const ORG = '0xe26157068af46629691e2ab19726bf61476e6b6c';
 const CLIENT = 'gc-engage';
 
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && (sub === 'eip155:1:' + PERSON),
+}));
 vi.mock('../_lib/server-broker', () => ({
   getServer: async () => ({ jwks: { keys: [] } }),
   resolveOrigin: () => 'https://home.test',
@@ -23,7 +28,7 @@ vi.mock('../_lib/server-broker', () => ({
 }));
 vi.mock('@agenticprimitives/connect', () => ({
   importJwks: async () => [],
-  verifyAgentSession: async () => ({ ok: true, session: { sub: `eip155:1:${PERSON}`, principal: { kind: 'passkey' } } }),
+  verifyAgentSession: async () => ({ ok: true, session: { sub: `eip155:1:${PERSON}`, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32) } } }),
 }));
 
 import { onRequestGet, onRequestPost } from './related-orgs';

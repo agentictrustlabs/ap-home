@@ -170,7 +170,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const req = body as RememberedBody & { client_id: string; redirect_uri: string; code_challenge: string; delegation_template: string };
   const mode = client.remembered_consent ?? 'off';
 
-  const rec = await readRecognition(request, env.AUTH_CODES);
+  const rec = await readRecognition(request, env.AUTH_CODES, env);
   const person = (rec?.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   if (!rec || !person) {
     await count(env, req.client_id, mode, 'login_required');

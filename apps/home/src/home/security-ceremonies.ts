@@ -29,16 +29,31 @@ export interface CeremonyCtx {
 const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 // Index the passkey → home mapping so passkey sign-in resolves THIS home (a KMS/social home's SA is not derived from
-// the passkey). Best-effort with a short retry: the add userOp just mined, but the link route re-reads `hasPasskey`
-// on-chain and 409s until the RPC sees it.
-export async function linkPasskeyToHome(agent: Address, credentialIdDigest: Hex, token: string): Promise<void> {
+// the passkey). A mined addition can precede the RPC read used by the link route. Retry only
+// the link, never the on-chain operation. Only a positive broker acknowledgement counts.
+export async function linkPasskeyToHome(agent: Address, credentialIdDigest: Hex, token: string): Promise<boolean> {
   for (let i = 0; i < 4; i++) {
     try {
-      const r = await fetch('/connect/passkey/link', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ credentialIdDigest, agent }) });
-      if (r.ok || r.status !== 409) return;
+      const r = await fetch('/connect/passkey/link', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ credentialIdDigest, agent }),
+      });
+      if (r.ok) return (await r.json().catch(() => null))?.ok === true;
+      if (r.status !== 409) return false;
     } catch { /* network hiccup — retry */ }
-    await new Promise((res) => setTimeout(res, 2500));
+    if (i < 3) await new Promise((res) => setTimeout(res, 2500));
   }
+  return false;
+}
+
+export type PendingPasskeyLink = { person: Address; credentialIdDigest: Hex };
+export const passkeyLinkWarning = 'The passkey was added on chain, but its Home sign-in link is unconfirmed. Keep your original sign-in. Retry the link in Security → Sign-in without creating another passkey.';
+
+export async function retryPasskeyLink(ctx: CeremonyCtx, link: PendingPasskeyLink): Promise<boolean> {
+  requireGrade(ctx, 'credential.add');
+  if (ctx.person.toLowerCase() !== link.person.toLowerCase()) throw new Error('Return to the original Home to retry this link.');
+  return linkPasskeyToHome(ctx.person, link.credentialIdDigest, ctx.session.token);
 }
 
 /** The signer for a custody act: the home's ACTUAL on-chain credential (a wallet home → MetaMask; a KMS/Google/email home →
@@ -53,7 +68,7 @@ function requireGrade(ctx: CeremonyCtx, act: 'credential.add'): void {
 }
 
 /** ADD a passkey (this device) or a wallet. */
-export async function addCredentialCeremony(ctx: CeremonyCtx, input: { kind: 'passkey' | 'wallet'; label?: string }): Promise<{ ok: true; ref: CredentialRef; label: string; said: string } | { ok: false; error: string }> {
+export async function addCredentialCeremony(ctx: CeremonyCtx, input: { kind: 'passkey' | 'wallet'; label?: string }): Promise<{ ok: true; ref: CredentialRef; label: string; said: string } | { ok: false; error: string; pendingLink?: PendingPasskeyLink }> {
   requireGrade(ctx, 'credential.add');
   const step = ctx.onStep ?? (() => {});
   const label = (input.label ?? '').trim() || (input.kind === 'passkey' ? 'Passkey' : 'Wallet');
@@ -70,11 +85,12 @@ export async function addCredentialCeremony(ctx: CeremonyCtx, input: { kind: 'pa
   const r = await addPasskeyCredential(ctx.person, authorizer, step);
   if (!r.ok) return { ok: false, error: r.error };
   step('Linking the passkey to your home…');
-  await linkPasskeyToHome(ctx.person, r.credentialIdDigest, ctx.session.token);
+  const linked = await linkPasskeyToHome(ctx.person, r.credentialIdDigest, ctx.session.token);
   const ref: CredentialRef = { kind: 'passkey', credentialIdDigest: r.credentialIdDigest };
   await writeCredentialLabel(ctx.person, { ref, label, device: 'This device', createdAt: new Date().toISOString() }).catch(() => {});
   void emitControlEvent(ctx.session.token, 'credential-added');
-  return { ok: true, ref, label, said: 'Passkey added — it signs for you from this device' };
+  if (!linked) return { ok: false, error: passkeyLinkWarning, pendingLink: { person: ctx.person, credentialIdDigest: r.credentialIdDigest } };
+  return { ok: true, ref, label, said: 'Passkey added and linked to this Home' };
 }
 
 /** RENAME — a label in her vault. */

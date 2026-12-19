@@ -51,7 +51,7 @@ import { fastPollMs } from './lib/fast-poll';
 import { encodeFunctionData, createPublicClient, http, keccak256, toBytes } from 'viem';
 import { x402, computeMandateId, type PaymentMandate, type Hex32 } from '@agenticprimitives/payments';
 import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, recallHomeEoa, connectedAccountsSilent, rememberSessionCustodian, recallSessionCustodian } from './lib/wallet';
-import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
+import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, storePasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
 import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
 import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES } from './lib/chain';
 import { homeStanding, RETIRED_ACCOUNT_NOTICE } from './lib/home-standing';
@@ -774,6 +774,41 @@ export async function secureHomeGoogleNoName(
     return { ok: false, error: [body.error, body.detail].filter(Boolean).join(' — ') || `secure-home failed (HTTP ${res.status})` };
   }
   return { ok: true, agent: body.agent };
+}
+
+/** A backup can be the only credential available on a fresh device. Resolve its existing
+ *  Home on this origin, without any path to registration or account derivation. */
+export async function linkedPasskeyLogin(): Promise<
+  { status: 'issued'; token: string; agent: Address } | { status: 'rejected'; reason: string }
+> {
+  const r = await fetch('/connect/passkey-challenge', { cache: 'no-store', redirect: 'error' });
+  const challenge: unknown = r.ok ? (await r.json())?.challenge : null;
+  if (typeof challenge !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(challenge)) {
+    throw new Error('Could not start backup sign-in. Try again at the Home where you added the passkey.');
+  }
+  const previous = loadPasskey();
+  const { credentialIdDigest, signature } = await connectAssertionDiscoverable(challenge as Hex, { preferLocalDevice: false });
+  let issued = false;
+  try {
+    const response = await fetch('/connect/passkey', {
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ linkedOnly: true, credentialIdDigest, challenge, signature, aud: AUD }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.status !== 'issued' || typeof body.token !== 'string' || !body.token ||
+        typeof body.agent !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(body.agent)) {
+      return { status: 'rejected', reason: 'Could not verify this backup passkey. Use the same site where you added it or check the sign-in link from your original Home.' };
+    }
+    issued = true;
+    return { status: 'issued', token: body.token, agent: body.agent as Address };
+  } finally {
+    // The chooser caches the selected ID. A failed attempt must not replace an existing
+    // local signer, including when the broker cannot be reached.
+    if (!issued && loadPasskey()?.credentialIdDigest === credentialIdDigest) {
+      if (previous) storePasskey(previous);
+      else clearPasskey();
+    }
+  }
 }
 
 /** Sign in with a passkey (registering one first if none on this device), then resolve. */
@@ -2580,7 +2615,10 @@ export async function addPasskeyCredential(
   onStep?: (s: string) => void,
 ): Promise<{ ok: true; credentialIdDigest: Hex } | { ok: false; error: string }> {
   onStep?.('Creating the passkey to add…');
-  const pk = await registerPasskey(`${personAgent.slice(0, 8)}… passkey`); // fresh passkey, stored on this device
+  // registerPasskey derives a resident credential's user handle from the label. A backup
+  // must have a distinct handle even when the same authenticator holds another signer.
+  // The existing signer must authorize the add. Never replace its cached credential.
+  const pk = await registerPasskey(`${personAgent.slice(0, 8)}… backup ${crypto.randomUUID()}`, { cache: false });
 
   const rpIdHash = await derivePasskeyRpIdHash(); // must match the value used at registration (sha256(passkeyRpId()))
   const inner = encodeFunctionData({
@@ -2592,6 +2630,9 @@ export async function addPasskeyCredential(
   onStep?.('Adding the passkey — confirming with your current sign-in…');
   const res = await executeCall(personAgent, authorizerSignHash, callData, { attempts: 5 });
   if (!res.ok) return { ok: false, error: res.error };
+  // Discovery works without a cache. After a confirmed transaction even a storage
+  // failure must continue to linking, never invite a second registration.
+  try { if (!loadPasskey()) storePasskey(pk); } catch { /* device storage unavailable */ }
   return { ok: true, credentialIdDigest: pk.credentialIdDigest };
 }
 

@@ -8,6 +8,11 @@ const SUB = `eip155:34348:${SA}` as Parameters<typeof mintIdToken>[0]['sub'];
 const signer = await generateBrokerKeypair();
 const jwks = await publishJwks([signer]);
 
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && (sub === SUB),
+}));
 vi.mock('../_lib/server-broker', () => ({
   getServer: async () => ({ jwks, signer, directory: { agent: async () => null } }),
   ownIssuer: () => (iss: string) => iss === ISS,
@@ -70,7 +75,7 @@ describe('/connect/session-token', () => {
     }
   });
   it('the person’s Home session still mints the full hour', async () => {
-    const home = await mintAgentSession({ sub: SUB, principal: { kind: 'passkey', id: 'p', assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 120 }, signer);
+    const home = await mintAgentSession({ sub: SUB, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32), assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 120 }, signer);
     const out = (await (await post(home, 'gather-app')).json()) as { expires_in: number };
     expect(out.expires_in).toBe(3600);
   });
