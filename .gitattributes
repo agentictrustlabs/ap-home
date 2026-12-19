@@ -25,3 +25,8 @@
 /apps/*/wrangler.jsonc export-ignore
 /estates export-ignore
 /.agentic/definitions export-ignore
+# Live review records belong with the operator. Keep the public record contract.
+/docs/faith/acceptance.md export-ignore
+/docs/faith/browser-evidence.json export-ignore
+/docs/faith/live-intent-evidence.json export-ignore
+/docs/faith/native-record-evidence.json export-ignore

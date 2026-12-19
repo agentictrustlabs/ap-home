@@ -8,8 +8,8 @@
 import { useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { cardUriForName } from '../../lib/studio-view';
-import { A2A_DOMAIN, AGENT_NAME_PARENT, AGENT_NAME_PARENTS, HOME_MCP_ORIGIN, nameLabel } from '../../lib/domain';
-import { whitelabel } from '../../whitelabel/config';
+import { A2A_DOMAIN, AGENT_NAME_PARENT, AGENT_NAME_PARENTS, nameLabel } from '../../lib/domain';
+import { REGISTERED_HOME_MCP_ORIGIN, whitelabel } from '../../whitelabel/config';
 
 /** What the live card answered — the endpoint it names, or why there is none to name (398 §6.3: the read failing
  *  is said in its place, never rendered as "no endpoint"). */
@@ -83,7 +83,7 @@ export function AgentReachFold({ name, agent }: { name: string; agent: Address }
   const label = nameLabel(name);
   // The Home MCP's connector URL, PRINTED for the person to paste into Claude — this page never calls it (the browser
   // reaches MCP only through /a2a/*, ADR-0044; check:no-direct-mcp-in-web reads a literal ending in /mcp as a call).
-  const mcpUrl = [HOME_MCP_ORIGIN, 'mcp'].join('/');
+  const mcpUrl = REGISTERED_HOME_MCP_ORIGIN && [REGISTERED_HOME_MCP_ORIGIN, 'mcp'].join('/');
   const homeHost = typeof window !== 'undefined' ? window.location.host : `${label}.…`;
   const row = (k: string, v: React.ReactNode) => (
     <div style={{ display: 'grid', gridTemplateColumns: '6.2rem 1fr', gap: '.35rem', alignItems: 'baseline', margin: '.25rem 0' }}>
@@ -126,7 +126,7 @@ export function AgentReachFold({ name, agent }: { name: string; agent: Address }
           <span aria-hidden className="demo-people-fold__chev" style={{ display: 'inline-block', transition: 'transform .15s' }}>›</span> Talk to this agent from Claude
         </summary>
         <div style={{ margin: '.5rem 0 0', display: 'grid', gap: '.6rem' }}>
-          <div>
+          {mcpUrl && <div>
             <div style={{ fontWeight: 600 }}>If {label} is you</div>
             <ol style={{ margin: '.25rem 0 0', paddingLeft: '1.1rem', display: 'grid', gap: '.3rem' }}>
               <li>
@@ -140,7 +140,7 @@ export function AgentReachFold({ name, agent }: { name: string; agent: Address }
                 Try <i>“what organizations am I part of?”</i> or <i>“send the field team a note”</i>. If a request needs your signature, review it at <code style={mono}>{homeHost}/you</code>.
               </li>
             </ol>
-          </div>
+          </div>}
           <div>
             <div style={{ fontWeight: 600 }}>If you have a Home of your own</div>
             <p style={{ margin: '.25rem 0 0' }}>

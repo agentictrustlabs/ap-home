@@ -38,9 +38,15 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const put = (target: string) => onRequestPut({ request: new Request('https://home.test/connect/demo-provision', { method: 'PUT', headers: { authorization: 'Bearer s3cret', 'content-type': 'application/json' }, body: JSON.stringify({ handle: 'alice', target, force: true }) }), env: { ...base, AUTH_CODES: {} } } as never);
+const put = (target: string, env = base) => onRequestPut({ request: new Request('https://home.test/connect/demo-provision', { method: 'PUT', headers: { authorization: 'Bearer s3cret', 'content-type': 'application/json' }, body: JSON.stringify({ handle: 'alice', target, force: true }) }), env: { ...env, AUTH_CODES: {} } } as never);
 
 describe('demo-provision (spec 448 §D)', () => {
+  it('refuses to provision when the selected runtime is blank', async () => {
+    const r = await put(ORG, { ...base, A2A_CUSTODY_URL: '' });
+    expect(r.status).toBe(503);
+    expect(await r.json()).toEqual({ error: 'runtime_not_configured' });
+    expect(grantBodies).toEqual([]);
+  });
   it('a roster-hinted account the persona\'s key does not custody on chain is refused', async () => {
     expect((await put(HINT_ONLY)).status).toBe(403);
     expect(grantBodies).toEqual([]);

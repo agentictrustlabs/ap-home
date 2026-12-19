@@ -93,8 +93,8 @@ export interface Env {
 
   // ─── Vault message-body path (spec 317) ───────────────────────────
   /** The Agentic Edge origin (assertion signer) the server-side vault body-store routes `/mcp/vault/*`
-   *  through. Defaults to the prod edge (`DEMO_EDGE_ORIGIN_DEFAULT`, mirroring `next.config`) — you do NOT
-   *  set it on Vercel; override only for an edge-less local dev. */
+   *  through. Configure the deployment origin explicitly. Without either edge setting,
+   *  `DEMO_EDGE_ORIGIN_DEFAULT` points to a reserved host. */
   DEMO_EDGE_URL?: string;
   /** Direct demo-a2a origin serving `/mcp/vault/*` — used ONLY for an edge-less deploy (`DEMO_EDGE_URL=''`). */
   A2A_VAULT_URL?: string;

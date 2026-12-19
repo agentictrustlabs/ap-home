@@ -5,6 +5,7 @@
 // new config, not a code change.
 import { A2A_DOMAIN, AGENT_NAME_PARENT, CONNECT_DOMAIN, HOME_MCP_ORIGIN, VAULT_SERVER_ID } from '../lib/domain';
 import type { WhiteLabelConfig } from './schema';
+import { isAddress, zeroAddress } from 'viem';
 
 /** The estate's brand, per deployment (NEXT_PUBLIC_BRAND_NAME): "Faithnet" on faithnet.me, "Hopenet" on the hopenet estate. */
 const BRAND_NAME = process.env.NEXT_PUBLIC_BRAND_NAME || 'Faithnet';
@@ -91,6 +92,35 @@ export function footerLinks(raw: string | undefined, defaults: ReadonlyArray<{ l
   }
   return parsed as ReadonlyArray<{ label: string; href: string }>;
 }
+
+// Spec 397. Both clients use the deployment's exact callback. The act ceremony
+// also issues the ask wire, so it needs the separate ask key.
+function homeMcpClients(): WhiteLabelConfig['relyingApps'] {
+  const ask = process.env.NEXT_PUBLIC_HOME_MCP_DELEGATE?.trim();
+  const act = process.env.NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE?.trim();
+  if (!HOME_MCP_ORIGIN || !ask || !isAddress(ask) || ask === zeroAddress || ask.toLowerCase() === act?.toLowerCase()) return [];
+  const callback = HOME_MCP_ORIGIN + '/oauth/callback';
+  const clients: WhiteLabelConfig['relyingApps'] = [{
+    client_id: 'home-mcp',
+    name: 'Assistant via Home MCP',
+    redirect_uris: [callback],
+    allowed_scopes: ['openid', 'agent'],
+    allowed_delegation_templates: ['ask-as-me'],
+    delegate: ask,
+  }];
+  if (act && isAddress(act) && act !== zeroAddress) clients.push({
+    client_id: 'home-mcp-act',
+    name: 'Assistant via Home MCP (acts you pre-authorized)',
+    redirect_uris: [callback],
+    allowed_scopes: ['openid', 'agent'],
+    allowed_delegation_templates: ['act-as-me'],
+    delegate: act,
+    ask_delegate: ask,
+  });
+  return clients;
+}
+const mcpClients = homeMcpClients();
+export const REGISTERED_HOME_MCP_ORIGIN = mcpClients.length ? HOME_MCP_ORIGIN : undefined;
 
 const faithImpact: WhiteLabelConfig = {
   id: 'faith-impact',
@@ -284,45 +314,7 @@ const faithImpact: WhiteLabelConfig = {
     // them. One org per domain, deployed by the member's own credential in a single consent — the app
     // cannot mint it, which is the point. Requests arrive name-deferred (empty `agent_name`) with
     // `org_base=<domain label>`, so they route through RecognizedEnroll's org-create leg.
-    // Spec 397 — THE HOME MCP connects assistants to a person's own agent. A registered relying app like any
-    // other (it never runs a credential ceremony of its own); the ONE template it may request is `ask-as-me`,
-    // a delegation from the person to the Home MCP's key pinned to `harness.ask` — the right to put a question
-    // to their agent as them, revocable on chain, and nothing more. `delegate` is that key (the Worker's
-    // secret's address), the same shape as an agent's session wire.
-    // Which Worker and which key are THIS deployment's: `HOME_MCP_ORIGIN` (src/lib/domain.ts — its origin, the same
-    // one the front door prints as the connector URL) and `NEXT_PUBLIC_HOME_MCP_DELEGATE` (its key's address); unset
-    // ⇒ faithnet's, the estate Ring 0 deploys.
-    {
-      client_id: 'home-mcp',
-      name: 'Assistant via Home MCP',
-      redirect_uris: [
-        `${HOME_MCP_ORIGIN}/oauth/callback`,
-        // The Worker's workers.dev host — the connector URL until 2026-09-21; a connection made under it still completes there.
-        'https://home-mcp-faithnet.richardpedersen3.workers.dev/oauth/callback',
-        'http://localhost:8797/oauth/callback',
-      ],
-      allowed_scopes: ['openid', 'agent'],
-      allowed_delegation_templates: ['ask-as-me'],
-      delegate: (process.env.NEXT_PUBLIC_HOME_MCP_DELEGATE || '0x2D16473370b654D75FCf9cC37649BBd86B9Aff70') as `0x${string}`,
-    },
-    // Spec 397 §11 — THE SAME WORKER AS AN ACT CLIENT. A second registration, not a second scope on the first: the
-    // `home-mcp` is limited to ask-as-me. The Worker checks client permission for `act` separately.
-    // `delegate` is the Worker's ACT key (a second secret, never the ask key). Every
-    // standing wire of the set names it. `ask_delegate` is still the ask key — the ask-as-me wire that admits the
-    // ask rides the same ceremony. A stolen ask key still cannot pay.
-    {
-      client_id: 'home-mcp-act',
-      name: 'Assistant via Home MCP (acts you pre-authorized)',
-      redirect_uris: [
-        `${HOME_MCP_ORIGIN}/oauth/callback`,
-        'https://home-mcp-faithnet.richardpedersen3.workers.dev/oauth/callback',
-        'http://localhost:8797/oauth/callback',
-      ],
-      allowed_scopes: ['openid', 'agent'],
-      allowed_delegation_templates: ['act-as-me'],
-      delegate: (process.env.NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE || '0x0eE38D01753149EE75f68f42FcBCA5eDb94B3434') as `0x${string}`,
-      ask_delegate: (process.env.NEXT_PUBLIC_HOME_MCP_DELEGATE || '0x2D16473370b654D75FCf9cC37649BBd86B9Aff70') as `0x${string}`,
-    },
+    ...mcpClients,
     {
       // THE TOWN PORTAL (ap-town) — a relying app like any other, and deliberately the thinnest one here.
       //

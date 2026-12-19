@@ -36,8 +36,6 @@ const json = (b: unknown, s = 200): Response =>
 
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
-const a2aBase = (env: FnContext['env']): string =>
-  (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL ?? 'https://demo-a2a-production.richardpedersen3.workers.dev').replace(/\/$/, '');
 const serviceSa = (v: string | undefined): Address | undefined =>
   v && /^0x[0-9a-fA-F]{40}$/.test(v.trim()) ? (v.trim() as Address) : undefined;
 
@@ -52,6 +50,8 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
 
   if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role' }, 403);
 
+  const base = (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL)?.trim().replace(/\/+$/, '');
+  if (!base) return json({ error: 'runtime_not_configured' }, 503);
   // The principal is the demo person, or an org THEY custody — never an unrelated agent.
   const target = (body?.target ?? '').trim().toLowerCase();
   let principal = persona.sa as Address;
@@ -82,7 +82,6 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   // silently reported "service-not-configured" for every principal.
   const interactionsSa = serviceSa(INTERACTIONS_SERVICE_SA);
   const deliverySa = serviceSa(DELIVERY_SERVICE_SA ?? env.DELIVERY_SERVICE_SA);
-  const base = a2aBase(env);
   const sign = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(env, persona, digest);
   // The grant store requires the Home session of the account it is for (spec 448 §0). There is no person here — the
   // shared secret is the caller — so the Home mints the same short, demo-MARKED session demo-signin would give this

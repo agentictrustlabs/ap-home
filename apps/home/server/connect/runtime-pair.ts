@@ -5,12 +5,11 @@
 // it is part of what the runtime signed, so a proof made for another Home does not verify.
 export const runtime = 'nodejs';
 
-const a2aOrigin = (env: { A2A_CUSTODY_URL?: string }): string =>
-  (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL ?? 'https://demo-a2a-production.richardpedersen3.workers.dev').replace(/\/$/, '');
-
 export async function onRequestPost(move: 'claim' | 'take', { request, env }: { request: Request; env: { A2A_CUSTODY_URL?: string } }): Promise<Response> {
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body || typeof body.code !== 'string' || typeof body.address !== 'string') return Response.json({ ok: false, error: 'code and address are required' }, { status: 400 });
-  const r = await fetch(`${a2aOrigin(env)}/runtime/pair/${move}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, home: new URL(request.url).origin }) });
+  const base = (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL)?.trim().replace(/\/+$/, '');
+  if (!base) return Response.json({ ok: false, error: 'runtime_not_configured' }, { status: 503 });
+  const r = await fetch(`${base}/runtime/pair/${move}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, home: new URL(request.url).origin }) });
   return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json' } });
 }

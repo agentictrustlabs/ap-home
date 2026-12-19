@@ -91,6 +91,13 @@ describe('/connect/demo-steward-approve — the development estate\'s demo stewa
     const r = await call(base, {});
     expect(await r.json()).toEqual({ ok: true, steward: STEWARD });
   });
+  it('refuses an approval before forwarding the session when the selected runtime is blank', async () => {
+    const r = await call({ ...base, A2A_CUSTODY_URL: '' }, ask);
+    expect(r.status).toBe(503);
+    expect(await r.json()).toEqual({ error: 'runtime_not_configured' });
+    expect(runtimeCalls).toHaveLength(0);
+    expect(stewardshipAsks).toHaveLength(0);
+  });
   it('NEGATIVE TWIN: a PRODUCTION-declared estate has no such behaviour — 404, nothing read, nothing signed', async () => {
     for (const stage of ['production', undefined, ' development', 'Development']) {
       const env = { ...base, ESTATE_STAGE: stage };

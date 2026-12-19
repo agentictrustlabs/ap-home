@@ -33,8 +33,6 @@ import { verifiedStewardship } from '../_lib/steward-record';
 
 const ADDR = /^0x[0-9a-f]{40}$/;
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json' } });
-const a2aOrigin = (env: { A2A_CUSTODY_URL?: string }): string =>
-  (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL ?? 'https://demo-a2a-production.richardpedersen3.workers.dev').replace(/\/$/, '');
 
 /** The estate's declared demo steward, or null when this Home is not a development estate that declares one. Server-side
  *  only: the stage and the steward are the estate declaration's, written to the Home by the builder. */
@@ -67,9 +65,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const digest = String(body.digest).toLowerCase();
   if (!ADDR.test(addressee) || !runRef || !/^0x[0-9a-f]{64}$/.test(digest)) return json({ error: 'addressee, runRef and a 32-byte digest are required' }, 400);
 
+  const base = (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL)?.trim().replace(/\/+$/, '');
+  if (!base) return json({ error: 'runtime_not_configured' }, 503);
   // 3 — the runtime's own record of what this parked run of HERS is waiting on.
   const q = new URLSearchParams({ session: token, addressee, runRef });
-  const r = await fetch(`${a2aOrigin(env)}/harness/run?${q}`).catch(() => null);
+  const r = await fetch(`${base}/harness/run?${q}`).catch(() => null);
   const run = r ? ((await r.json().catch(() => null)) as { ok?: boolean; awaiting?: { kind?: string; digest?: string; signer?: string; expiresAt?: number } | null } | null) : null;
   if (!r || !r.ok || !run?.ok) return json({ error: 'run_unreadable', detail: `the run could not be read under your session (${r?.status ?? 'unreachable'})` }, r && r.status >= 400 && r.status < 500 ? 403 : 503);
   const awaiting = run.awaiting;

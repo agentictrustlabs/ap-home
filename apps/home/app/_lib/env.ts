@@ -42,8 +42,8 @@ export function makeEnv(): Env {
     // KMS-custodied SA. Without these the callback degrades to login-grade (no custody).
     A2A_CUSTODY_URL: t(process.env.A2A_CUSTODY_URL),
     A2A_CUSTODY_BRIDGE_SECRET: t(process.env.A2A_CUSTODY_BRIDGE_SECRET),
-    // Vault message-body path (spec 317). The edge defaults to the prod origin (mirrors next.config), so it
-    // needs no Vercel var; `''` disables it (edge-less dev). The server enable-flag SA falls back to the
+    // Vault message-body path (spec 317). Set the edge origin or use an explicitly empty URL for
+    // edge-less local development. The server enable-flag SA falls back to the
     // public var, so setting ONLY `NEXT_PUBLIC_DELIVERY_SERVICE_SA` turns on BOTH the client onboarding grant
     // and the server body-store — one variable, no drift between the two.
     DEMO_EDGE_URL: t(process.env.DEMO_EDGE_URL) ?? DEMO_EDGE_ORIGIN_DEFAULT,
