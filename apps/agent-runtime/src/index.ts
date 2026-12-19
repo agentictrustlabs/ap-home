@@ -112,6 +112,7 @@ import {
   timingSafeEqual,
   caip10,
 } from './custody-oidc';
+import { oidcAccount, OidcBindingConflict } from './custody-oidc-recovery.js';
 import { checkOidcBinding, validOidcSubject } from './custody-oidc-continuity.js';
 import { mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { originAllowed, hostnameAllowed } from './origins';
@@ -705,6 +706,8 @@ export interface Env extends NetworkEnv {
   // recorded for this subject, the resolve FAILS CLOSED (the custody root changed — refuse to silently orphan).
   // Required in production. Provision and check existing mappings before switching a root.
   SUBJECT_SA_MAP?: KVNamespace;
+  /** Optional private, reviewed cutover approvals. Never generated during login. */
+  OIDC_RECOVERY_APPROVALS?: string;
   /**
    * R5.12d — Per-tx cap (in wei) for the paymaster top-up signer.
    * Defaults to 0.002 ETH when unset (matches the route's documented
@@ -3052,13 +3055,18 @@ const keyServiceCustodianMemo = new Map<string, { cSub: Address; until: number }
  * verified custody-grade and on-chain-confirmed. Null when the session is not that, or the key service cannot answer.
  */
 export async function keyServiceCustodianOf(env: Env, token: string): Promise<Address | null> {
-  const hit = keyServiceCustodianMemo.get(token);
+  const protectedCustody = env.ESTATE_STAGE === 'production' || env.OIDC_RECOVERY_APPROVALS !== undefined;
+  const hit = protectedCustody ? undefined : keyServiceCustodianMemo.get(token);
   if (hit && hit.until > Date.now()) return hit.cSub;
   const gateCfg = custodyGateConfig(env);
   if (!gateCfg || !token) return null;
   const gate = await verifyCustodySession(token, gateCfg);
   if (!gate.ok) return null;
   const { cSub } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: buildAuditSink(env), rotation: gate.rotation });
+  if (protectedCustody) {
+    try { await custodySessionAccount(env, gate, cSub); return cSub; }
+    catch { return null; }
+  }
   if (keyServiceCustodianMemo.size > 512) keyServiceCustodianMemo.clear();
   keyServiceCustodianMemo.set(token, { cSub, until: Date.now() + 30_000 });
   return cSub;
@@ -9035,10 +9043,16 @@ function ownConnectIssuer(brokerIss: string): (iss: string) => boolean {
   };
 }
 
+function custodySessionAccount(env: Env, gate: Extract<Awaited<ReturnType<typeof verifyCustodySession>>, { ok: true }>,
+  custodian: Address, purpose: 'session' | 'bootstrap' | 'ancillary' = 'session') {
+  return oidcAccount(env, gate.subject, gate.rotation, custodian,
+    credential => accountClient(env).getAddressForAgentAccount({ custodians: [credential], salt: 0n }), purpose, gate);
+}
+
 /** Gate config for the client-facing custody endpoints (JWKS + iss predicate + aud). */
-function custodyGateConfig(env: Env): { jwksUrl: string; expectedIss: (iss: string) => boolean; expectedAud: string } | null {
+function custodyGateConfig(env: Env) {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return null;
-  return { jwksUrl: env.BROKER_JWKS_URL, expectedIss: ownConnectIssuer(env.BROKER_ISS), expectedAud: env.DEMO_SSO_AUD };
+  return { jwksUrl: env.BROKER_JWKS_URL, expectedIss: ownConnectIssuer(env.BROKER_ISS), expectedAud: env.DEMO_SSO_AUD, recovery: env };
 }
 
 /**
@@ -9118,11 +9132,11 @@ app.post('/custody/oidc/resolve', async (c) => {
   const rotation = body.rotation ?? 0;
   try {
     const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation, auditSink: buildAuditSink(c.env) });
-    const agent = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
-    const drift = await assertSubjectSaStable(c.env, body.iss, body.sub, agent);
-    if (drift) return c.json({ ok: false, error: 'custody_root_changed', detail: drift }, 409);
+    const agent = await oidcAccount(c.env, { iss: body.iss, sub: body.sub }, rotation, cSub,
+      credential => accountClient(c.env).getAddressForAgentAccount({ custodians: [credential], salt: 0n }), 'resolve');
     return c.json({ ok: true, agent, agentId: caip10(Number(c.env.CHAIN_ID), agent), custodian: cSub });
-  } catch {
+  } catch (e) {
+    if (e instanceof OidcBindingConflict) return c.json({ ok: false, error: 'custody_root_changed' }, 409);
     console.error('[demo-a2a] custody resolution unavailable');
     return c.json({ ok: false, error: 'resolve_failed' }, 503);
   }
@@ -9160,7 +9174,7 @@ app.post('/custody/oidc/bootstrap-and-claim', async (c) => {
       auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
-    const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const sa = await custodySessionAccount(c.env, gate, cSub, 'bootstrap');
     // INVARIANT (spec 235 §5.4): act ONLY for the SA the session proves.
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived SA' }, 403);
@@ -9286,7 +9300,7 @@ app.post('/custody/oidc/bootstrap', async (c) => {
       auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
-    const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const sa = await custodySessionAccount(c.env, gate, cSub, 'bootstrap');
     // INVARIANT (spec 235 §5.4): act ONLY for the SA the session proves.
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived SA' }, 403);
@@ -9480,6 +9494,11 @@ async function recoverCustodian(
     auditSink: buildAuditSink(env),
     rotation: descriptor.custody.rotation,
   });
+  if (env.OIDC_RECOVERY_APPROVALS !== undefined || env.ESTATE_STAGE === 'production') {
+    if (descriptor.custody.rotation !== gate.rotation) return { ok: false, error: 'custody_rotation_mismatch', status: 403 };
+    try { await custodySessionAccount(env, gate, cSub, 'ancillary'); }
+    catch { return { ok: false, error: 'custody_continuity_unavailable', status: 403 }; }
+  }
   const derived = await accountClient(env).getAddressForAgentAccount({ custodians: [cSub], salt: BigInt(descriptor.salt) });
   // RC-INV-2 / ADR-0035 pillar-2 caller-auth — only an owner whose C_sub + the stored salt reproduce
   // targetSA may recover it. A wrong-owner session (different C_sub) cannot.
@@ -9568,7 +9587,7 @@ app.post('/custody/oidc/bootstrap-org', async (c) => {
       rotation: gate.rotation,
     });
     // Person-binding (spec 235 §5.4): the session must prove the PERSON whose C_sub custodies the org.
-    const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const person = await custodySessionAccount(c.env, gate, cSub);
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived person SA' }, 403);
     }
@@ -9873,7 +9892,7 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
       rotation: gate.rotation,
     });
     // Person-binding (spec 235 §5.4): the session must prove the PERSON whose C_sub custodies the agent.
-    const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const person = await custodySessionAccount(c.env, gate, cSub);
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived person SA' }, 403);
     }
@@ -9995,6 +10014,7 @@ app.post('/custody/oidc/name-agent', async (c) => {
       auditSink: buildAuditSink(c.env),
       rotation: gate.rotation,
     });
+    await custodySessionAccount(c.env, gate, cSub);
     // Authorization: the agent must be custodied by THIS session's C_sub.
     if (!(await accountClient(c.env).isCustodian(body.agent, cSub))) {
       return c.json({ ok: false, error: 'not_custodian', detail: 'agent is not custodied by this session' }, 403);
@@ -10063,7 +10083,7 @@ app.post('/custody/oidc/sign', async (c) => {
       auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
-    const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const sa = await custodySessionAccount(c.env, gate, cSub);
     // The session proves control of the person SA (salt 0) — confirm that binding first.
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
@@ -10141,7 +10161,7 @@ app.post('/reader-pass/buy', async (c) => {
   try {
     // Her person account — whose vault keeps the key and the credential. Proven by the session, as /custody/oidc/sign does.
     const { cSub, sign: personSign } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: audit, rotation: gate.rotation });
-    const person = await acct.getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const person = await custodySessionAccount(env, gate, cSub, 'ancillary');
     if (gate.sessionSub.toLowerCase() !== caip10(Number(env.CHAIN_ID), person).toLowerCase()) return c.json({ ok: false, error: 'sa_mismatch' }, 403);
 
     // 1. THE PURSE — its own custodian, its own address.
@@ -10238,6 +10258,7 @@ app.post('/custody/oidc/custodian', async (c) => {
       auditSink: buildAuditSink(c.env),
       rotation: gate.rotation,
     });
+    await custodySessionAccount(c.env, gate, cSub);
     return c.json({ ok: true, custodian: cSub });
   } catch (e) {
     return c.json({ ok: false, error: 'derive_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
@@ -10302,7 +10323,7 @@ app.post('/custody/oidc/sign-site-delegation', async (c) => {
       auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation,
     });
-    const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const person = await custodySessionAccount(c.env, gate, cSub);
     // INVARIANT (spec 235 §5.4): only ever sign for the SA the session proves.
     if (body.sender.toLowerCase() !== person.toLowerCase()) {
       return c.json({ ok: false, error: 'sender_mismatch', detail: 'requested sender ≠ session SA' }, 403);
@@ -10389,7 +10410,7 @@ app.post('/custody/oidc/activate-vault', async (c) => {
       auditSink: buildAuditSink(c.env),
       rotation: gate.rotation,
     });
-    const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    const person = await custodySessionAccount(c.env, gate, cSub);
     // INVARIANT (spec 235 §5.4): only ever sign for the SA the session proves.
     if (body.owner.toLowerCase() !== person.toLowerCase()) {
       return c.json({ ok: false, error: 'owner_mismatch', detail: 'requested owner ≠ session SA' }, 403);
@@ -10550,16 +10571,15 @@ app.post('/custody/youversion/store-token', async (c) => {
   }
   try {
     const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation: 0, auditSink: buildAuditSink(c.env) });
-    const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
-    if (c.env.ESTATE_STAGE === 'production' && await assertSubjectSaStable(c.env, body.iss, body.sub, sa)) {
-      return c.json({ ok: false, error: 'custody_root_changed' }, 409);
-    }
+    const sa = await oidcAccount(c.env, { iss: body.iss, sub: body.sub }, 0, cSub,
+      credential => accountClient(c.env).getAddressForAgentAccount({ custodians: [credential], salt: 0n }), 'store');
     await storeFederatedToken(
       c.env, sa, { access: body.access_token, refresh: body.refresh_token ?? null },
       body.expires_in ?? null, body.scope ?? null, body.appKey,
     );
     return c.json({ ok: true, agent: sa });
-  } catch {
+  } catch (e) {
+    if (e instanceof OidcBindingConflict) return c.json({ ok: false, error: 'custody_root_changed' }, 409);
     console.error('[demo-a2a] OIDC token storage unavailable');
     return c.json({ ok: false, error: 'store_failed' }, 503);
   }

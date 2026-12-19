@@ -7,6 +7,11 @@ import app, { assertSubjectSaStable, type Env } from '../src/index.js';
 const doubles = vi.hoisted(() => ({
   predict: vi.fn(), derive: vi.fn(), store: vi.fn(),
 }));
+vi.mock('viem', async load => ({
+  ...await load<typeof import('viem')>(),
+  createPublicClient: () => ({ getChainId: async () => 31337, getBlockNumber: async () => 1n,
+    request: async () => '0x6000', readContract: async () => true }),
+}));
 vi.mock('../src/bridge-hmac.js', async load => ({
   ...await load<typeof import('../src/bridge-hmac.js')>(), verifyBridgeCall: async () => ({ ok:true }),
 }));
@@ -39,7 +44,7 @@ function context(prior: string | null) {
   const get = vi.fn(async (k: string) => k === key ? prior : null);
   const put = vi.fn();
   const env = {
-    ESTATE_STAGE: 'production', CHAIN_ID: '31337', AGENT_ACCOUNT_FACTORY: address('B'),
+    ESTATE_STAGE: 'production', CHAIN_ID: '31337', RPC_URL: 'https://synthetic.invalid', AGENT_ACCOUNT_FACTORY: address('B'),
     A2A_CUSTODY_KMS_BACKEND: 'local-aes', A2A_CUSTODY_BRIDGE_SECRET: 'test-stub',
     ALLOWED_ORIGINS: 'https://broker.invalid', SUBJECT_SA_MAP: { get, put }, FED_TOKENS: {},
   } as unknown as Env;

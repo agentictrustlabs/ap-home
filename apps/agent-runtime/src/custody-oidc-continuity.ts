@@ -1,6 +1,11 @@
 // D-P0-1. The runtime may consult a production enrollment. Only an operator
 // can establish it after checking the full inventory and the proposed delta.
-import type { Env } from './index.js';
+export interface OidcBindingEnv {
+  ESTATE_STAGE?: string;
+  CHAIN_ID: string;
+  AGENT_ACCOUNT_FACTORY?: string;
+  SUBJECT_SA_MAP?: { get(key: string): Promise<string | null>; put(key: string, value: string): Promise<void> };
+}
 
 const account = (s: unknown): s is string =>
   typeof s === 'string' && /^0x[0-9a-fA-F]{40}$/.test(s) && !/^0x0{40}$/.test(s);
@@ -10,7 +15,7 @@ export function validOidcSubject(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && !value.includes('\0');
 }
 
-export async function checkOidcBinding(env: Env, key: string, derived: string): Promise<string | null> {
+export async function checkOidcBinding(env: OidcBindingEnv, key: string, derived: string): Promise<string | null> {
   const map = env.SUBJECT_SA_MAP;
   const production = env.ESTATE_STAGE === 'production';
   if (!account(derived) || (production && (

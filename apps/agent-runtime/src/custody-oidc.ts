@@ -23,6 +23,7 @@ import { createKmsViemAccount } from '@agenticprimitives/key-custody/kms-viem';
 import type { AuditSink } from '@agenticprimitives/audit';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { createPublicClient, http } from 'viem';
+import { recoveredSessionCurrent, type RecoveryEnv } from './custody-oidc-recovery.js';
 
 export interface OidcSubject {
   iss: string;
@@ -85,10 +86,11 @@ async function brokerKeys(jwksUrl: string): Promise<VerifyKey[]> {
 }
 
 export type GateResult =
-  | { ok: true; subject: OidcSubject; sessionSub: string; rotation: number }
+  | { ok: true; subject: OidcSubject; sessionSub: string; rotation: number; issuedAt: number }
   | { ok: false; status: number; error: string };
 
 export interface VerifyCustodySessionOpts {
+  recovery?: RecoveryEnv;
   jwksUrl: string;
   // A predicate (or string / string[]) — the broker signs the apex AND every `<label>.<domain>` home
   // with the SAME key, so a custody session minted on a per-handle subdomain must verify here too
@@ -126,8 +128,12 @@ export async function verifyCustodySession(token: string, opts: VerifyCustodySes
   const subject = parseOidcPrincipalId(s.principal.id);
   if (!subject) return { ok: false, status: 400, error: 'malformed oidc principal id' };
   // Rotation (spec 235 §5b) is a broker-signed derivation input — derive the matching key.
-  const rotation = typeof s.rotation === 'number' && s.rotation >= 0 ? s.rotation : 0;
-  return { ok: true, subject, sessionSub: s.sub, rotation };
+  const rotation = s.rotation === undefined ? 0 : s.rotation;
+  if (!Number.isSafeInteger(rotation) || rotation < 0 || !Number.isSafeInteger(s.iat)
+    || (opts.recovery && !(await recoveredSessionCurrent(opts.recovery, s.sub, s.iat, subject, rotation)))) {
+    return { ok: false, status: 403, error: 'custody session continuity unavailable' };
+  }
+  return { ok: true, subject, sessionSub: s.sub, rotation, issuedAt: s.iat };
 }
 
 // ─── Per-subject custodian ─────────────────────────────────────────────────
@@ -236,7 +242,7 @@ export function predatesProvenance(madeBy: unknown, iat: number | undefined, cut
  *  once, for all of them: a demo-marked session is a session exactly for what the persona's key custodies on chain. */
 export async function verifyHomeSession(
   token: string,
-  env: { ESTATE_STAGE?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
+  env: RecoveryEnv & { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
   opts: { isCustodian?: CustodianCheck } = {},
 ): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string; role?: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
@@ -273,6 +279,12 @@ export async function verifyHomeSession(
   if (predatesProvenance(raw?.madeBy, v.session.iat, env.SESSION_PROVENANCE_CUTOVER)) return { ok: false, status: 401, error: 'this session was issued before sessions said how they were made — sign in again' };
   // `role` says whether the principal is a custody credential at all (`custody-grade`); `stands-for.ts` reads it.
   const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}), ...(typeof raw?.role === 'string' ? { role: raw.role } : {}) };
+  if (env.OIDC_RECOVERY_APPROVALS !== undefined) {
+    const subject = principal.kind === 'oidc' ? parseOidcPrincipalId(principal.id) : undefined;
+    if (subject === null || !(await recoveredSessionCurrent(env, v.session.sub, v.session.iat, subject, v.session.rotation))) {
+      return { ok: false, status: 403, error: 'session continuity unavailable' };
+    }
+  }
   if (principal.madeBy === DEMO_SESSION_MARK && env.ESTATE_STAGE !== 'development') {
     return { ok: false, status: 403, error: 'demo sessions require a development estate' };
   }
@@ -289,7 +301,7 @@ export async function verifyHomeSession(
  */
 export async function verifyOwnRecordsSession(
   token: string,
-  env: { ESTATE_STAGE?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
+  env: RecoveryEnv & { BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
   isCustodian: CustodianCheck,
 ): Promise<{ ok: true; sa: Address; caip: string } | { ok: false; status: number; error: string }> {
   const who = await verifyHomeSession(token, env, { isCustodian });
@@ -323,7 +335,7 @@ async function activeRelyingSession(broker: string, token: string): Promise<bool
  * separately check which operations this particular app may perform. */
 export async function verifyRelyingIdToken(
   token: string,
-  env: { ESTATE_STAGE?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; SESSION_PROVENANCE_CUTOVER?: string },
+  env: RecoveryEnv & { BROKER_JWKS_URL?: string; BROKER_ISS?: string; SESSION_PROVENANCE_CUTOVER?: string },
   // spec 341 §4.3 — `clientId` is the VERIFIED `aud`: which relying app is calling. It was already
   // verified here (`expectedAud`) and then thrown away, which is why per-app anything was impossible.
   // It is the key a per-app read grant is stored and revoked under; without it every app is
@@ -383,6 +395,9 @@ export async function verifyRelyingIdToken(
   const sub = (r.claims.canonical_agent_id ?? r.claims.sub ?? '') as string;
   const sa = sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in id_token sub' };
+  if (!(await recoveredSessionCurrent(env, sub, r.claims.iat))) {
+    return { ok: false, status: 403, error: 'session continuity unavailable' };
+  }
   if (!(await activeRelyingSession(env.BROKER_ISS, token))) {
     return { ok: false, status: 401, error: 'Home did not confirm an active app session' };
   }
