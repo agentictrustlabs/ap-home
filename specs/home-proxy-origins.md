@@ -32,3 +32,9 @@ Runtime pairing, demo provisioning and steward approvals prefer `A2A_CUSTODY_URL
 over `DEMO_A2A_URL`. A missing or blank selected runtime returns HTTP 503 before
 forwarding pairing data or credentials. Test the configuration and refusal paths
 with synthetic requests and no external services.
+
+## Build without a font service
+
+The release archive must build without a network request for typography or an
+extra font binary in the bundle. Use Inter when installed on the device and
+fall back to the system UI face. Keep the existing brand CSS variable.
