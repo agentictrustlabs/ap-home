@@ -21,7 +21,7 @@
 
 import { chmodSync, lstatSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { localAnvil, localOrigin } from './lib/local-anvil.js';
 
 const REPO_ROOT = join(import.meta.dirname ?? __dirname, '..');
@@ -37,7 +37,7 @@ const homeEnvPath = join(REPO_ROOT, 'apps/home/.env.local');
 for (const file of [runtimeFile, vaultFile, edgeFile, homeEnvPath]) {
   const info = lstatSync(file, { throwIfNoEntry: false });
   if (info && !info.isFile()) throw new Error(`Expected a regular development file at ${file}`);
-  for (const [key, value] of Object.entries({ CHAIN_ID: '31337', NEXT_PUBLIC_CHAIN_ID: '31337', ESTATE_STAGE: 'development' })) {
+  for (const [key, value] of Object.entries({ CHAIN_ID: '31337', NEXT_PUBLIC_CHAIN_ID: '31337', ESTATE_STAGE: 'development', CONTRACTS_GENERATION: String(deployments.contractsGeneration) })) {
     const previous = readDotEnvValue(file, key);
     if (previous && previous !== value) throw new Error(`Refusing to reuse ${file} for Anvil. Existing ${key} differs.`);
   }
@@ -50,6 +50,7 @@ const LOCAL_ORIGINS = [
 ];
 
 interface Deployments {
+  contractsGeneration: 4 | 5;
   chainId: number;
   entryPoint: string;
   delegationManager: string;
@@ -80,16 +81,9 @@ interface Deployments {
 }
 
 const d = deployments as Deployments;
-const chainVars = { CHAIN_ID: String(d.chainId), RPC_URL: LOCAL_RPC_URL };
-
-// Spec 311 — same derivation as packages/contracts/scripts/build-deployments.mjs, so a locally
-// injected table carries an epoch exactly like the published ones.
-if (!d.deploymentEpoch) {
-  const authority = ['agentAccountFactory', 'agentAccountImplementation', 'delegationManager', 'universalSignatureValidator']
-    .map((k) => String(deployments[k] ?? '').toLowerCase())
-    .join('|');
-  d.deploymentEpoch = 'ep_' + createHash('sha256').update(`${d.chainId ?? ''}|${authority}`).digest('hex').slice(0, 16);
-}
+const chainVars = {
+  CHAIN_ID: String(d.chainId), CONTRACTS_GENERATION: String(d.contractsGeneration), RPC_URL: LOCAL_RPC_URL,
+};
 
 /** Read one KEY=value from an existing dotenv file (to keep a generated secret stable across runs). */
 function readDotEnvValue(filePath: string, key: string): string | undefined {
@@ -254,6 +248,7 @@ const homeVars: Record<string, string> = {
   DEMO_SSO_AUD: HOME_AUD,
   // Chain + contracts (src/lib/chain.ts): the local deployment table is injected, not imported.
   NEXT_PUBLIC_CHAIN_ID: String(d.chainId),
+  CONTRACTS_GENERATION: String(d.contractsGeneration),
   NEXT_PUBLIC_RPC_URL: LOCAL_RPC_URL,
   RPC_URL: LOCAL_RPC_URL,
   NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(d),

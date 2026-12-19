@@ -36,7 +36,10 @@ and non-loopback endpoints before writing files or using credentials. Generate l
 keep the same values on subsequent runs and share them only between the intended components.
 The pre-funded Anvil relay is a public test account. Keep generated files owner-only and preserve
 unrelated local settings. Removing the private local roster must also turn off the demo signer.
-Use temporary fixtures for offline acceptance tests.
+Require a numeric generation 5 manifest for a new deployment. An existing local generation 4
+record may still be used. Validate nonzero authority addresses and the supplied session epoch
+against the manifest. Pass the same generation to all local services. Fail before writing settings
+if the selected generation conflicts with an existing setting. Use temporary fixtures for offline acceptance tests.
 
 ### Evaluation provenance and packaging checks
 

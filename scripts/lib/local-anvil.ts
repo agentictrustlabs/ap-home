@@ -1,5 +1,6 @@
 // Shared boundary for the local Home generator and its persona provisioning script.
 // No network calls here. Provisioning also checks the RPC's actual chain before signing.
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -31,11 +32,23 @@ export function localAnvil(root: string) {
   if (!existsSync(path)) throw new Error('Set ANVIL_DEPLOYMENTS_PATH to the deployments-anvil.json from your local Forge deployment.');
   const deployments = JSON.parse(readFileSync(path, 'utf8'));
   if (deployments?.chainId !== 31337) throw new Error('The local Anvil manifest must declare chainId 31337.');
-  for (const key of ['entryPoint', 'delegationManager', 'agentAccountFactory', 'timestampEnforcer',
+  if (![4, 5].includes(deployments.contractsGeneration)) throw new Error('Expected numeric contractsGeneration 4 or 5 for Anvil');
+  if (env.CONTRACTS_GENERATION !== undefined && env.CONTRACTS_GENERATION !== String(deployments.contractsGeneration)) {
+    throw new Error('CONTRACTS_GENERATION differs from the local manifest');
+  }
+  const authority = ['agentAccountFactory', 'agentAccountImplementation', 'delegationManager', 'universalSignatureValidator'];
+  for (const key of [...authority, 'entryPoint', 'timestampEnforcer',
     'allowedTargetsEnforcer', 'allowedMethodsEnforcer', 'valueEnforcer']) {
-    if (typeof deployments[key] !== 'string' || !/^0x[0-9a-f]{40}$/i.test(deployments[key])) {
+    if (typeof deployments[key] !== 'string' || !/^0x(?!0{40}$)[0-9a-f]{40}$/i.test(deployments[key])) {
       throw new Error(`Missing or invalid Anvil contract address for ${key}`);
     }
   }
+  // Spec 311. The installed contracts pin predates the standalone epoch helper.
+  const inputs = [deployments.chainId, ...authority.map((key) => deployments[key].toLowerCase())];
+  const epoch = 'ep_' + createHash('sha256').update(inputs.join('|')).digest('hex').slice(0, 16);
+  if (deployments.deploymentEpoch !== undefined && deployments.deploymentEpoch !== epoch) {
+    throw new Error('Anvil deploymentEpoch differs from its authority addresses');
+  }
+  deployments.deploymentEpoch = epoch;
   return { deployments, rpc, vault };
 }

@@ -17,9 +17,9 @@ function fixture(t: TestContext) {
   }
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
   const manifest = join(dir, 'chain.json');
-  const addresses = Object.fromEntries(['agentAccountFactory', 'entryPoint', 'delegationManager', 'timestampEnforcer',
+  const addresses = Object.fromEntries(['agentAccountFactory', 'agentAccountImplementation', 'universalSignatureValidator', 'entryPoint', 'delegationManager', 'timestampEnforcer',
     'allowedTargetsEnforcer', 'allowedMethodsEnforcer', 'valueEnforcer'].map((name) => [name, '0x' + '1'.repeat(40)]));
-  writeFileSync(manifest, JSON.stringify({ chainId: 31337, ...addresses }));
+  writeFileSync(manifest, JSON.stringify({ chainId: 31337, contractsGeneration: 5, ...addresses }));
   const paths = ['agent-runtime/.dev.vars', 'vault/.dev.vars', 'edge/.dev.vars', 'home/.env.local'].map((f) => join(dir, 'apps', f));
   const run = (extra: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath,
     ['--import', import.meta.resolve('tsx'), 'scripts/gen-dev-vars.ts'], {
@@ -44,6 +44,28 @@ test('rejects nonlocal network, URLs, manifest and injected settings before any 
   assert.equal(paths.some(existsSync), false);
 });
 
+test('checks generation and authority before writing and keeps existing settings intact', (t) => {
+  const { manifest, paths, run, read } = fixture(t);
+  const record = JSON.parse(readFileSync(manifest, 'utf8'));
+  for (const delta of [
+    ...[undefined, '5', 1, 2, 3, 6].map(contractsGeneration => ({ contractsGeneration })),
+    { deploymentEpoch: 'ep_0000000000000000' }, { agentAccountImplementation: '0x' + '0'.repeat(40) },
+    { universalSignatureValidator: undefined },
+  ]) {
+    writeFileSync(manifest, JSON.stringify({ ...record, ...delta }));
+    assert.equal(run().status, 1);
+    assert.equal(paths.some(existsSync), false);
+  }
+  writeFileSync(manifest, JSON.stringify({ ...record, contractsGeneration: 4 }));
+  assert.equal(run({ CONTRACTS_GENERATION: '5' }).status, 1);
+  assert.equal(run().status, 0);
+  const previous = read();
+  for (const env of previous) assert.equal(env.CONTRACTS_GENERATION, '4');
+  writeFileSync(manifest, JSON.stringify(record));
+  assert.match(run().stderr, /Existing CONTRACTS_GENERATION differs/);
+  assert.deepEqual(read(), previous);
+});
+
 test('refuses to mix existing remote credentials or public persona metadata with local settings', (t) => {
   const { dir, paths, run } = fixture(t);
   writeFileSync(paths[3]!, 'NEXT_PUBLIC_CHAIN_ID=34348\n');
@@ -65,7 +87,11 @@ test('writes consistent private settings from a local file, keeps custom values 
   const settings = read();
   for (const file of paths) assert.equal(statSync(file).mode & 0o777, 0o600);
   for (const env of settings) assert.equal(env.RPC_URL, local.LOCAL_RPC_URL);
+  for (const env of settings) assert.equal(env.CONTRACTS_GENERATION, '5');
   const [runtime, vault, edge, home] = settings;
+  const config = JSON.parse(home!.NEXT_PUBLIC_CONTRACTS_JSON!);
+  assert.equal(config.contractsGeneration, 5);
+  assert.match(config.deploymentEpoch, /^ep_[a-f0-9]{16}$/);
   assert.equal(runtime!.AKCS_BASE_URL, 'http://localhost:8383');
   assert.equal(home!.GOOGLE_CLIENT_ID, 'local-id');
   assert.equal(home!.NEXT_PUBLIC_CHAIN_ID, '31337');
