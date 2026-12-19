@@ -46,8 +46,8 @@ publishing the files locally. Investigate any failure and preserve the last succ
 
 Assign an operator and a backup operator. Set a capture interval and maximum acceptable age based on the service's
 recovery requirements. Capture again after enrollment or revocation changes. Monitor completion, independent
-versioned retention outside the primary provider, missing or stale copies and significant count changes. These
-scripts do not schedule, replicate, alert or restore.
+versioned retention outside the primary provider, missing or stale copies and significant count changes. The manual
+exporter does not schedule or replicate. The scheduled AKCS procedure is below.
 
 ## Recovery decision
 
@@ -99,3 +99,41 @@ the approved recovery environment to demonstrate authenticated read access to an
 protected test object through the original account and to reject an unauthorized read.
 Retain only redacted proof. This requires separate access and cannot be inferred from the
 in-memory rehearsal.
+
+## Schedule encrypted AKCS inventory copies
+
+This is for current AKCS deployments. The alternative GCP adapter remains available for future deployments.
+A custody change requires fresh authorization on the existing account with the same vault and exact key
+reference. A normal rebind cannot move data to a different key. Keep every key version that protects retained
+objects and reconcile the key service database, its protected root and encrypted object backups separately.
+A binding inventory contains none of them.
+
+1. Use a private host outside the primary provider with Node 24, the locked vault installation, GnuPG 2.4
+   and a read-only operator identity where supported. Pin a reviewed checkout with the correct Wrangler DB,
+   chain ID and manager. Prevent automatic updates to the service code. Run from a private working directory.
+2. Create an owner-only directory outside the checkout. Save only the recovery operator's exported public
+   encryption certificate as `recipient.gpg`. Check its fingerprint out of band. Never provide the private
+   key or a signing credential to this job. For production keep recovery keys on a separate protected system.
+3. Write `config.json` with `estate`, numeric `chainId`, `manager`, `recipientSha256` and `wranglerSha256`
+   (lowercase SHA-256 of the public certificate and vault Wrangler file respectively), and `minimumBindings`
+   from an independently checked enrollment inventory. Use 0700 for directories and 0600 for files.
+4. Schedule the first command daily and the second from an independently monitored check. Use an exclusive
+   service instance. Check after any enrollment or withdrawal and repeat the capture when the history changes.
+
+~~~bash
+node apps/vault/scripts/archive-bindings.mjs capture "$PRIVATE_DIR"
+node apps/vault/scripts/archive-bindings.mjs health "$PRIVATE_DIR"
+~~~
+
+The capture verifies a fresh inventory, reconstructs it in memory, checks previous key references and replay
+history and publishes an encrypted file and a private receipt together. It fails on regressing history.
+Health checks the newest archive digest and requires a recovery point within 30 hours. A stopped host cannot
+monitor itself. Alert on a failed or missing run. Check capacity and credential renewal. Keep copies versioned.
+A receipt includes stable hashes of sensitive metadata. Protect it as private data, retain its own digest
+independently and reconcile the full history before accepting a restored copy. Local hashes alone prove no provenance.
+
+On an isolated recovery host verify the receipt against that separate record and check the ciphertext SHA-256
+against `encrypted`. Decrypt `inventory.gpg` with GnuPG into a new private file with no overwrite. Use `original`
+from the trusted receipt as both expected SHA-256 and the content of its .sha256 file with a trailing newline.
+Run the offline rehearsal above. Verify later revocations before activation. A failure calls for investigation,
+never deleting the last known copy or replacing the original key.

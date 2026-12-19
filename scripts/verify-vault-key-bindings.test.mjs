@@ -168,3 +168,44 @@ test('an isolated drill preserves signed records, revocations, nonces and case-s
   assert.throws(() => readPinnedInventory(file, sum));
   assert.equal(readdirSync(dir).length, 2);
 });
+
+test('AKCS backup detects references or withdrawal history dropped since the previous run', async () => {
+  const { continuity } = await import('../apps/vault/scripts/archive-bindings.mjs');
+  const data = sample();
+  for (const result of data[0].results.filter(row => row.kind === 'bindings')) {
+    const row = JSON.parse(result.payload);
+    row.kms_key_ref = 'akcs:vault-kek:' + owner;
+    result.payload = JSON.stringify(row);
+  }
+  const previous = continuity(bytes(data));
+  assert.throws(() => continuity(bytes(data), previous));
+  assert.throws(() => continuity(bytes(data), null, Date.now() + 3600_000));
+  assert.throws(() => continuity(bytes(data), null, Date.now() - 3600_000));
+  previous.time = '2000-01-01T00:00:00Z';
+  assert.deepEqual(continuity(bytes(data), previous).markers, previous.markers);
+  for (const kind of ['bindings', 'nonces', 'revocations']) {
+    const next = structuredClone(data);
+    next[0].results.splice(next[0].results.findIndex(r => r.kind === kind), 1);
+    assert.throws(() => continuity(bytes(next), previous));
+  }
+  patch(data, 'bindings', b => { b.kms_key_ref = 'akcs:vault-kek:' + other; });
+  assert.throws(() => continuity(bytes(data), previous));
+});
+
+test('backup health rejects missing, stale, corrupted and wrong-estate archives', async t => {
+  const { latest, sha } = await import('../apps/vault/scripts/archive-bindings.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'binding-archive-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(latest(root, 'test', 30), null);
+  const time = new Date(Date.now() - 2 * 3600_000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const folder = join(root, time.replaceAll(':', '-'));
+  mkdirSync(folder, { mode: 0o700 });
+  writeFileSync(join(folder, 'receipt.json'), JSON.stringify({ time, markers: ['one'], context: 'test', encrypted: sha('data') }), { mode: 0o600 });
+  assert.throws(() => latest(root, 'test', 30));
+  writeFileSync(join(folder, 'inventory.gpg'), 'data', { mode: 0o600 });
+  assert.equal(latest(root, 'test', 30).time, time);
+  assert.throws(() => latest(root, 'test', 1));
+  assert.throws(() => latest(root, 'wrong', 30));
+  writeFileSync(join(folder, 'inventory.gpg'), 'changed');
+  assert.throws(() => latest(root, 'test', 30));
+});
