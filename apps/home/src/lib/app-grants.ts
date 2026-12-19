@@ -5,12 +5,14 @@ import type { ConsentTermsV1 } from './consent-terms';
 
 /** Spec 397 §11 — one standing wire of an act-as-me set, as the Home lists it. */
 export interface AppGrantWire { v: 1; template: string; capability: string; wire: DelegationWire; ref: `0x${string}`; requirement: { type: string; actions: string[]; validUntil: number; limits?: Record<string, unknown> }; validUntil: number | null }
-export interface AppGrant { clientId: string; appName: string; template: string; delegate: string; delegation: DelegationWire; issuedAt: number; validUntil: number | null; /** Spec 445 §4 — what the Allow agreed to; absent on a row with no remembered consent. */ terms?: ConsentTermsV1; lastUsedAt?: number; askEveryTime?: true; ref?: string | null; askDelegation?: DelegationWire; selfVaultGrant?: DelegationWire; ask?: { ref: string | null; validUntil: number | null }; vault?: { ref: string | null; validUntil: number | null }; /** Older wires for this app, still live on chain until their own expiry. */ superseded?: Array<{ ref: string; kind: 'site' | 'ask' | 'vault'; validUntil: number | null; wire: DelegationWire }>; /** Spec 397 §11 — present on an act-as-me row. */ wires?: AppGrantWire[] }
+export interface AppGrant { restoredRef?: string; clientId: string; appName: string; template: string; delegate: string; delegation: DelegationWire; issuedAt: number; validUntil: number | null; /** Spec 445 §4 — what the Allow agreed to; absent on a row with no remembered consent. */ terms?: ConsentTermsV1; lastUsedAt?: number; askEveryTime?: true; ref?: string | null; askDelegation?: DelegationWire; selfVaultGrant?: DelegationWire; ask?: { ref: string | null; validUntil: number | null }; vault?: { ref: string | null; validUntil: number | null }; /** Older wires for this app, still live on chain until their own expiry. */ superseded?: Array<{ ref: string; kind: 'site' | 'ask' | 'vault'; validUntil: number | null; wire: DelegationWire }>; /** Spec 397 §11 — present on an act-as-me row. */ wires?: AppGrantWire[] }
 
-export async function listAppGrants(token: string): Promise<AppGrant[]> {
+export async function listAppGrants(token: string, onIncomplete?: (incomplete: boolean) => void): Promise<AppGrant[]> {
   const r = await fetch('/connect/app-grants', { headers: { authorization: `Bearer ${token}` } });
-  const b = (await r.json().catch(() => ({}))) as { grants?: AppGrant[] };
-  return b.grants ?? [];
+  const b = (await r.json().catch(() => ({}))) as { incomplete?: boolean; grants?: AppGrant[] };
+  if (!r.ok || !Array.isArray(b.grants)) throw new Error('Could not load connected apps.');
+  onIncomplete?.(b.incomplete === true);
+  return b.grants;
 }
 
 const post = (token: string, body: Record<string, unknown>) =>

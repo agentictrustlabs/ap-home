@@ -46,6 +46,10 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // carry the organization's copy of each member grant. Directory listings stay public.
   const { readRelationshipsDoc } = await import('../lib/relationships-doc');
   const doc = await readRelationshipsDoc(env, person, token);
+  const configured = interactionsBridgeConfigured(env);
+  if (configured && (!doc?.orgs || typeof doc.orgs !== 'object' || Array.isArray(doc.orgs))) {
+    return jsonCors({ received: [], incomplete: true }, request);
+  }
   // CANDIDATES ONLY. Both sources are the person's OWN writes (their vault doc, their `related:<person>:<org>` link), so
   // naming an organization there proves nothing: anyone signed in could write a steward link to any organization and
   // read its member roster here. Each candidate is kept only once its org→person STEWARDSHIP wire verifies on chain
@@ -82,7 +86,6 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     if (!stewardship) continue;
     const via = { viaOrg: org, viaOrgName: candidate.orgName };
     let covered = new Set<string>();
-    const configured = interactionsBridgeConfigured(env);
     if (configured) {
       try {
         const rebuilt = await recoverMembershipGrants(env, org, token, stewardship);

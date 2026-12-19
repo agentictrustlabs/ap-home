@@ -11,22 +11,26 @@ import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { getClient } from '../../src/lib/oidc-clients';
-import { CONTRACTS } from '../../src/lib/chain';
+import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
 import { wireValidUntil } from '../../src/lib/consent-terms';
 import { wireRef, type AppGrantRow } from '../oidc/app-grant-row';
 import { refsOf } from './logout';
 import { readRecognition } from '../_lib/recognition';
+import { recoverAppGrant } from '../lib/recover-app-grant';
 
-const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json' } });
+const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store' } });
 
-async function personFrom(request: Request, env: FnContext['env']): Promise<string | null> {
+async function personFrom(request: Request, env: FnContext['env']) {
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return null;
   const { jwks } = await getServer(env);
   const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   if (!v.ok) return null;
-  return (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() || null;
+  const person = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
+  if (!person) return null;
+  return { person, canRestore: v.session.sub.toLowerCase() === `eip155:${CHAIN_ID}:${person}` &&
+    v.session.assurance === 'onchain-confirmed' && v.session.principal?.role === 'custody-grade' };
 }
 
 const validUntilOf = (wire: Parameters<typeof wireValidUntil>[0]): number | null => wireValidUntil(wire, CONTRACTS.timestampEnforcer);
@@ -34,15 +38,31 @@ const validUntilOf = (wire: Parameters<typeof wireValidUntil>[0]): number | null
 const refOf = (wire: Parameters<typeof wireRef>[0] | undefined): string | null => { try { return wire ? wireRef(wire) : null; } catch { return null; } };
 
 interface ActWire { v: 1; template: string; capability: string; wire: { delegator?: string; delegate?: string; caveats?: Array<{ enforcer: string; terms: string }> }; ref: string; requirement: Record<string, unknown> }
-type Row = Omit<AppGrantRow, 'wires'> & { /** Spec 397 §11 — the act set, one wire per capability. */ wires?: ActWire[] };
+type Row = Omit<AppGrantRow, 'wires'> & { restoredRef?: string; /** Spec 397 §11 — the act set, one wire per capability. */ wires?: ActWire[] };
 
 export const onRequestGet = async ({ request, env }: FnContext): Promise<Response> => {
-  const person = await personFrom(request, env);
-  if (!person) return json({ error: 'session required' }, 401);
+  const actor = await personFrom(request, env);
+  if (!actor) return json({ error: 'session required' }, 401);
+  const { person } = actor;
   const rows = JSON.parse((await env.AUTH_CODES.get(`app-grants:${person}`)) ?? '[]') as Row[];
+  const visible: Row[] = [];
+  let incomplete = false;
+  for (const row of rows) {
+    if (row.restoredRef !== undefined) {
+      const verified = await recoverAppGrant(env, person, row.clientId, {
+        template: row.template, delegation: row.delegation, ref: row.restoredRef,
+      });
+      if (verified === 'ended') continue;
+      if (!verified) { incomplete = true; continue; }
+    }
+    visible.push(row);
+  }
   return json({
-    ok: true,
-    grants: rows.map((r) => ({
+    // A rotation requires a complete inventory. An unavailable chain is
+    // different from a confirmed expiry or revocation.
+    ok: !incomplete,
+    ...(incomplete ? { incomplete: true } : {}),
+    grants: visible.map((r) => ({
       ...r,
       appName: getClient(r.clientId)?.name ?? r.clientId,
       validUntil: validUntilOf(r.delegation),
@@ -57,11 +77,25 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
 };
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
-  const person = await personFrom(request, env);
-  if (!person) return json({ error: 'session required' }, 401);
+  const actor = await personFrom(request, env);
+  if (!actor) return json({ error: 'session required' }, 401);
+  const { person } = actor;
   const body = (await request.json().catch(() => null)) as { clientId?: string; revoked?: boolean; ref?: string; delegation?: Row['delegation']; forget?: boolean; askEveryTime?: boolean; part?: 'ask' | 'vault'; supersededRef?: string } | null;
   if (!body?.clientId) return json({ error: 'clientId is required' }, 400);
   const key = `app-grants:${person}`;
+  if ('restore' in body) {
+    if (!actor.canRestore) return json({ error: 'current estate custody session required' }, 403);
+    if (Object.keys(body).length !== 2) return json({ error: 'restore one grant without other edits' }, 400);
+    const grant = await recoverAppGrant(env, person, body.clientId, body.restore);
+    if (!grant || grant === 'ended') return json({ error: 'could not verify this app grant on this estate' }, 422);
+    // Read after verification. Never evict or replace another row to make room.
+    const prior = JSON.parse((await env.AUTH_CODES.get(key)) ?? '[]') as Row[];
+    if (prior.length >= 50 || prior.some(r => r.clientId === grant.clientId || refOf(r.delegation) === grant.restoredRef))
+      return json({ error: 'reconcile the existing grant list first' }, 409);
+    const restored = { ...grant, issuedAt: Date.now(), askEveryTime: true };
+    await env.AUTH_CODES.put(key, JSON.stringify([restored, ...prior]));
+    return json({ ok: true, restoredRef: grant.restoredRef });
+  }
   const rows = JSON.parse((await env.AUTH_CODES.get(key)) ?? '[]') as Row[];
   const save = async (change: (r: Row) => Row): Promise<Response> => {
     if (!rows.some((r) => r.clientId === body.clientId)) return json({ error: 'no grant row for that client' }, 404);
@@ -120,6 +154,13 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     // The replacement is the SAME wire re-issued: same delegator (this person), same delegate; only the signature
     // (now the sentinel) may differ. Anything else is a new grant, which is not what this door is for.
     if (String(body.delegation.delegator ?? '').toLowerCase() !== person || String(body.delegation.delegate ?? '').toLowerCase() !== String(row.delegate).toLowerCase()) return json({ error: 'the replacement must be the same wire re-issued (same delegator and delegate)' }, 400);
+    if (row.restoredRef !== undefined) {
+      const grant = await recoverAppGrant(env, person, body.clientId, {
+        template: row.template, ref: row.restoredRef, delegation: body.delegation,
+      });
+      if (!grant || grant === 'ended') return json({ error: 'could not verify the re-issued app grant' }, 422);
+      return save(r => ({ ...r, ...grant }));
+    }
     await env.AUTH_CODES.put(key, JSON.stringify(rows.map((r) => (r.clientId === body.clientId ? { ...r, delegation: body.delegation } : r))));
     return json({ ok: true, replaced: true });
   }

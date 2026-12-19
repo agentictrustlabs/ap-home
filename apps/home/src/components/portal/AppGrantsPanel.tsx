@@ -29,11 +29,13 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
   const heading = kind === 'apps' ? 'What each app may do' : 'Connected assistants';
   const { session, agentAddress } = useSession();
   const [grants, setGrants] = useState<AppGrant[] | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
+  const warning = incomplete && <p role="alert">Home could not verify all restored app permissions. Refresh before changing your credentials.</p>;
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     if (!session?.token) return;
-    void listAppGrants(session.token)
+    void listAppGrants(session.token, setIncomplete)
       .then((all) => setGrants(all.filter((g) => ASSISTANT_TEMPLATES.has(g.template) === (kind === 'assistants'))))
       .catch((e: unknown) => { setGrants(null); setErr(`Connected assistants could not be read: ${e instanceof Error ? e.message : 'the listing failed'}`); });
   }, [session?.token, kind]);
@@ -56,6 +58,7 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
     </div>
   );
   if (grants.length === 0) {
+    if (incomplete) return warning;
     if (!showEmpty) return null;
     return (
       <div className="ui-empty" data-testid="app-grants-empty">
@@ -124,6 +127,7 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
       <p className="muted" style={{ margin: '0 0 .6rem', fontSize: '.82rem' }}>
         {kind === 'apps' ? <>Each holds a permission you signed, on any device. Revoking one disables it on chain.</> : <>Apps you let speak to your agent <b>as you</b>. Each holds a wire you signed; revoking it here disables the wire on chain.</>}
       </p>
+      {warning}
       {grants.map((g) => {
         const what = WHAT[g.template] ?? { can: 'Know who you are when you sign in.', cannot: 'Anything you did not allow.' };
         const tpl = whitelabel.delegationTemplates[g.template];
@@ -134,7 +138,7 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
               <div className="connected-app-logo placeholder" aria-hidden="true">{g.appName.slice(0, 1).toUpperCase()}</div>
               <div>
                 <div className="connected-app-name">{g.appName}</div>
-                <div className="connected-app-domain">since {fmt(g.issuedAt)} · until {fmt(g.validUntil)}{g.lastUsedAt ? ` · last signed in ${fmt(g.lastUsedAt)}` : ''}</div>
+                <div className="connected-app-domain">{g.restoredRef ? 'restored' : 'since'} {fmt(g.issuedAt)} · until {fmt(g.validUntil)}{g.lastUsedAt ? ` · last signed in ${fmt(g.lastUsedAt)}` : ''}</div>
               </div>
             </div>
             {agreed ? (
