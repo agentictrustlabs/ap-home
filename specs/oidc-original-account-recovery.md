@@ -24,3 +24,13 @@ never request data. Rehearse without external services, real credentials or
 production state. Use synthetic signing keys, actual account and SDK operations
 on an isolated chain, positive and denied login and signing tests, and verify
 continued control of the same account. Vault recovery requires separate proof.
+
+## Measure coverage before an incident
+
+Use the reviewed current inventory, factory and custody policy on the operator's gateway.
+Inspect deployed code, credential and trustee counts and mode for each account at one
+block, with a second check of that block's hash. Report aggregate counts only. Preserve
+counterfactual rows as a distinct review group. Any unexplained account or missing second
+credential blocks a blanket claim of mode-zero readiness. A complete count still does not
+demonstrate independent possession, authority to sign, or access to the user's existing data.
+No transaction or enrollment occurs. The report has no effect on development sign-in.

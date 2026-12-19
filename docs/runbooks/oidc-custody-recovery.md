@@ -222,3 +222,27 @@ operator configuration is needed.
 node --test scripts/verify-oidc-recovery.test.mjs scripts/verify-oidc-enrollment.test.mjs
 node --import tsx --test scripts/verify-custody-derivation.test.mts
 ```
+
+## Check whether accounts have a second credential
+
+Use the current factory's private baseline and the operator-approved HTTPS gateway in `RPC_URL`.
+Protect gateway credentials and run this in a private shell without command tracing. Do not use
+an older namespace as the current baseline. Get the baseline digest, expected count, custody policy
+and factory from the separate enrollment and deployment records.
+
+~~~bash
+node scripts/check-oidc-recovery-coverage.mjs "$ESTATE" "$CHAIN_ID" "$FACTORY" "$CUSTODY_POLICY" \
+  "$GENERATION" "$EXPECTED_COUNT" "$BASELINE_SHA256" "$BASELINE_FILE"
+~~~
+
+The report uses a single block number with a repeat block-hash check. Exit 2 means incomplete
+evidence. Exit 1 means at least one row is undeployed, has only one credential, or uses a different
+custody policy mode. Exit 0 indicates at least two credentials on each deployed mode-zero account.
+Counts cannot prove that a second person or device can actually sign. The command does not change
+the contract, login, vault, enrollment or recovery approval.
+
+While the original credential works, have the account holder add a separately controlled recovery
+credential and prove control from another device. Retain the original until a recovery exercise
+confirms the same address and access to a pre-existing protected test record. For a different
+policy mode follow that account's own recovery rules. Investigate undeployed addresses separately.
+Do not rotate a common root based on a successful test of a single account.

@@ -175,3 +175,37 @@ test('namespace CLI rejects altered or public evidence without exposing the file
   writeFileSync(file, 'private-marker');
   run(1);
 });
+
+test('coverage distinguishes undeployed, single-credential, policy and spare accounts at one pinned block', async () => {
+  const { coverage } = await import('./check-oidc-recovery-coverage.mjs');
+  const { hash } = await import('./verify-oidc-recovery.mjs');
+  const { toFunctionSelector } = await import('viem');
+  const addr = n => '0x' + String(n).repeat(40);
+  const scope = { estate: 'synthetic', chainId: 31337, factory: addr(1) };
+  const baseline = Buffer.from(JSON.stringify({ ...scope, kind:'baseline', version:1,
+    capturedAt:'2026-01-01T00:00:00.000Z', bindings:[3,4,5,6].map(n => ['oidc-sa:31337:' + addr(1) + ':' + String(n).repeat(64), addr(n)]) }));
+  const pins = { ...scope, policy: addr(2), generation:5, count:4, baselineSha256:hash(baseline) };
+  const word = n => '0x' + BigInt(n).toString(16).padStart(64,'0');
+  let changed = false, reads = 0;
+  async function rpc(method, args) {
+    if (method === 'eth_chainId') return '0x7a69';
+    if (method === 'eth_blockNumber') return '0x5';
+    if (method === 'eth_getBlockByNumber') return { number:'0x5', hash:word(changed ? ++reads : 1) };
+    assert.equal(args[1], '0x5');
+    if (method === 'eth_getCode') return args[0] === addr(3) ? '0x' : '0x6001';
+    assert.equal(method, 'eth_call');
+    const { data, to } = args[0];
+    if (to === addr(1)) return word(addr(2));
+    if (to === addr(2)) return word(data.endsWith(addr(6).slice(2)) ? 1 : 0);
+    if (data === toFunctionSelector('passkeyCount()')) return word(to === addr(5) ? 1 : 0);
+    return word(to === addr(4) ? 1 : 2);
+  }
+  assert.deepEqual(await coverage(pins, baseline, rpc), { block:'5', total:4, deployed:3, undeployed:1,
+    singleCredential:1, passkeyPresent:1, trusteesPresent:1, otherMode:1, modeZeroWithSpare:1, possessionVerified:false });
+  for (const patch of [{ count:3 }, { factory:addr(9) }, { policy:addr(7) }, { generation:3 }, { baselineSha256:'0'.repeat(64) }]) {
+    await assert.rejects(coverage({ ...pins, ...patch }, baseline, rpc));
+  }
+  await assert.rejects(coverage(pins, baseline, async () => undefined));
+  changed = true;
+  await assert.rejects(coverage(pins, baseline, rpc));
+});
