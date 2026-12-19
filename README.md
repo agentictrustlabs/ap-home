@@ -1,9 +1,10 @@
 # ap-home — Home
 
-> **Private review build.** The frozen lock requires a private evaluation package. Keep this
-> candidate off public registries and live networks. A public installation requires approved
-> replacement packages and operator-owned configuration.
-
+> **Release candidate under review.** Install from the public registry with
+> `pnpm install --frozen-lockfile --ignore-scripts`. Verify the package patches with
+> `pnpm check:foundation`. [Run observations](specs/reviewed-runtime-dependencies.md)
+> and signed assessments work independently of the [disabled experiment runner](specs/optional-experiments.md).
+> Check for active jobs before deployment. Keep this candidate private pending release review.
 
 > The **[Agentic Primitives Foundation](GOVERNANCE.md)** stewards this project.
 > Original software is available under the [MIT License](LICENSE).

@@ -2,7 +2,6 @@
   "lockVersion": 1,
   "packages": {
     "@agenticprimitives/devkit": "0.0.0-alpha.38",
-    "@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "@agenticprimitives/service-host": "0.0.0-alpha.31",

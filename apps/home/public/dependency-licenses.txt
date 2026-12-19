@@ -1,6 +1,6 @@
 ap-home | Software licenses
 
-Dependency lock SHA-256 b59316207798ff14c0a7e7c7829b41458c2453c3794f3752d9aae8c985c7ec41
+Dependency lock SHA-256 ce26b797f8c9a0cccf40a8dfc5f1be0d91b1277962451cf47847bc8ed130d134
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 
@@ -3175,7 +3175,6 @@ SOFTWARE.
 @agenticprimitives/edge-cloudflare@0.0.0-alpha.25
 @agenticprimitives/edge-runtime@0.0.0-alpha.25
 @agenticprimitives/entitlements@0.0.0-alpha.6
-@agenticprimitives/evaluation@0.0.0-alpha.13.review.ha7afcca64c169d1a
 @agenticprimitives/fabric@0.0.0-alpha.43
 @agenticprimitives/fedcm-idp@1.0.0-alpha.9
 @agenticprimitives/fulfillment@0.0.0-alpha.47

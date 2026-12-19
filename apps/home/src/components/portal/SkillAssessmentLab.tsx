@@ -70,7 +70,7 @@ export function SkillAssessmentLab() {
       {R.synthetic && (
         <div data-testid="lab-synthetic"><Note>
           <strong>Illustrative report.</strong> These fictional outcomes show how the scoring works.
-          {' '}<a href="/developer/evals/run">Run a comparison</a> to measure your agent.
+          {' '}<a href="/developer/evals/run">Check runner availability</a>.
         </Note></div>
       )}
       <Card quiet>

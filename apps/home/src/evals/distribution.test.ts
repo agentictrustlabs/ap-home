@@ -3,7 +3,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { casesOf, replaySetDigest, validateReplaySet, type SelectionCriterionV1 } from '@agenticprimitives/evaluation';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '@agenticprimitives/orchestration';
 import { GET as getManifest } from '../../app/connect/eval-sets/route';
 import { GET as getSet } from '../../app/connect/eval-sets/[id]/route';
 import { ActLaboratory } from '../components/portal/ActLaboratory';
@@ -39,15 +40,23 @@ describe('public evaluation catalog', () => {
     for (const row of manifest.sets) {
       const response = await fetchSet(row.id);
       expect(response.status, row.id).toBe(200);
-      const data = await response.json() as { id: string; replay: unknown; gold: SelectionCriterionV1; fixtures?: unknown };
+      const data = await response.json() as {
+        id: string; fixtures?: unknown;
+        replay: { type: string; id: string; version: string; intents: { id: string; message: string; provenance: string; split: string }[] };
+        gold: { type: string; replaySetDigest: string; cases: Record<string, unknown> };
+      };
       expect(data.id).toEqual(row.id);
       expect(data.fixtures).toEqual(row.fixtures ? { 'no-history': {} } : undefined);
-      const checked = validateReplaySet(data.replay);
-      if (!checked.ok) throw new Error(checked.errors.join(', '));
-      expect(checked.set.intents.every((i) => i.provenance === (row.recommended ? 'synthetic' : 'authored'))).toBe(true);
-      expect(await replaySetDigest(checked.set), row.id).toBe(data.gold.replaySetDigest);
-      expect(casesOf(checked.set, data.gold, 'all').cases).toHaveLength(row.cases);
-      expect(casesOf(checked.set, data.gold, 'held-out').cases.length).toBeGreaterThan(0);
+      const { replay, gold } = data;
+      expect(replay).toMatchObject({ type: 'ap.replay-set.v1', id: row.id, version: '1' });
+      expect(gold.type).toBe('ap.selection-criterion.v1');
+      expect(replay.intents).toHaveLength(row.cases);
+      expect(replay.intents.every((i) => i.provenance === (row.recommended ? 'synthetic' : 'authored'))).toBe(true);
+      expect(replay.intents.every((i) => i.id.trim() && i.message.trim() && ['development', 'held-out'].includes(i.split))).toBe(true);
+      expect(replay.intents.some((i) => i.split === 'held-out')).toBe(true);
+      expect(replay.intents.map((i) => i.id).sort()).toEqual(Object.keys(gold.cases).sort());
+      const digest = createHash('sha256').update(canonicalJson(replay)).digest('hex');
+      expect('sha256:' + digest, row.id).toBe(gold.replaySetDigest);
       const raw = readFileSync(new URL('./sets/' + row.id + '.json', import.meta.url), 'utf8');
       expect(raw).not.toMatch(/0x[0-9a-f]{40}|https?:\/\/|[\w.-]+@[\w.-]+\.[a-z]+|"transcript"\s*:/i);
     }

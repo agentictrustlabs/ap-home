@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { evidenceStatusOf, type RunRecordV1 } from '@agenticprimitives/orchestration';
 import { findingsOf } from '@agenticprimitives/harness';
-import { validateAssessment, verifyAssessment, signAssessment, type AssessmentV1 } from '@agenticprimitives/evaluation';
+import { validateAssessment, verifyAssessment, signAssessment, type AssessmentV1 } from '@agenticprimitives/provenance/observations';
 
 const step = (stepRef: string, over: Record<string, unknown> = {}) => ({ stepRef, toolId: 't.a', args: {}, ok: true, ...over });
 const record = (over: Partial<RunRecordV1> = {}): RunRecordV1 =>

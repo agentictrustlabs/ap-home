@@ -2,8 +2,8 @@
 
 Before approving Home's private candidate, test its locked runtime against
 the reviewed Core approval and signing-audit fixes (A1202-H-9 and ARCH-H5).
-Preserve the exact registry pins, archive integrity and original dependency
-graph. Use pnpm's version-specific patch support. No aliases, install-time
+Preserve the exact registry pins, archive integrity and existing dependency
+graph except for the explicit evaluator removal described below. Use pnpm's version-specific patch support. No aliases, install-time
 builds, unpublished version labels, generated bundles or registry changes.
 
 Generate minimal JavaScript and declaration diffs by compiling the pinned
@@ -24,21 +24,25 @@ evaluation dependency review and approval for distribution still apply.
 The exact revisions and affected files are in `patches/runtime-review.json`.
 Home installs the unchanged published versions and archive digests recorded
 in `patches/runtime-bases.json`. The security delta starts after Core
-`cccdb7fa3` and currently ends at `3f515cc08`. It includes the plan-step
+`cccdb7fa3` and currently ends at `db008880e`. It includes the plan-step
 provenance change for A1202-H-5 in coordination and orchestration. The harness
 base predates a browser export refactor. Only the security changes are merged
 into its pinned source at `73788992a`. A conflicting edit stops generation.
 
-With the private registry artifacts already cached and pnpm 9.15.0, run from
-a clean candidate checkout using Node 24 and the pinned TypeScript 5.7.3.
+Four packages backport security fixes. Two additional patches expose the provenance
+observations entry and replace the Node conformance fixture. Both manifest edits are
+hashed. A deletion override removes the obsolete evaluator edge during resolution.
+The developer kit's historical peer is optional and must remain uninstalled.
+Use pnpm 9.15.0, Node 24 and TypeScript 5.7.3 from a clean checkout. The public npm
+registry supplies all registry dependencies.
 
 ```sh
-pnpm install --offline --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm check:foundation
 pnpm --filter @ap-home/agent-runtime exec vitest run test/runtime-security-backports.test.ts test/audit-448-h5-arrival-marked.test.ts test/audit-h9-second-party.test.ts test/audit-448-h9-self-acting-ladder.test.ts test/audit-448-m1-standing-approval.test.ts test/audit-448-m2-handoff-approval.test.ts test/audit-h6-required-d1.test.ts test/audit-h10-required-chained.test.ts test/kms-backend-selectors.test.ts
 ```
 
-With an installed Core checkout containing the reviewed commits, run
+With an installed private Core checkout containing the reviewed revision and built declarations, run
 `python3 -B scripts/render-runtime-patches.py "$CORE"`. This optional
 maintainer check reads committed sources, builds the original and patched
 trees in a temporary directory and checks the resulting diffs and digests.
@@ -62,3 +66,8 @@ To retire the backport, move all affected pins together through the standard
 byte checks to the new archives, refresh the lock and notices and repeat
 the tests above. Reverting to the original unpatched packages reopens the
 security gaps. The tests use synthetic inputs and local signing only.
+
+The maintainer renderer recreates the prior conformance declarations using the private
+workspace's type information only. The frozen install, normal test run and build require
+no private dependencies. Retire the patches only when new official versions support the
+same interfaces and all affected tests pass on the published artifacts.

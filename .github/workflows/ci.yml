@@ -23,7 +23,7 @@ jobs:
           node-version: 24
       - name: Check lockfile tracking, frozen installs and action pins before installing
         run: |
-          node --test scripts/install-policy.test.mjs
+          node --test scripts/evaluation-install.test.mjs scripts/install-policy.test.mjs
           node scripts/check-supply-chain.mjs
           python3 -I -B scripts/check_deploy_safety.py
           python3 -B scripts/test_deploy_safety.py
@@ -32,6 +32,7 @@ jobs:
       - name: Verify that installation preserved the checked-in lockfile
         run: git diff --exit-code HEAD -- pnpm-lock.yaml
       - run: pnpm check:foundation
+      - run: pnpm test:release-tools
       - run: pnpm exec tsx --test scripts/gen-dev-vars.test.mts scripts/estate-demo-settings.test.mts
       - run: pnpm typecheck
       - run: pnpm test

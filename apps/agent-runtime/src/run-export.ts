@@ -11,7 +11,7 @@ import { estateIdOf } from '@agenticprimitives/estate-projection';
 import { isArtifactRef, engagementsOf, assertFirewalled, assertMetricsFirewalled, metricsOf, provenanceOf, runProvenanceRecordKey, spansOf, summarizeOutput, type RunRecordV1, type RunExportReportV1, type RunMetricsV1, type SpanV1 } from '@agenticprimitives/orchestration';
 import { agentIri, projectHarnessRunProvenance, toJsonLd, toProvN, type ProvenanceRecordV1, projectPublicProvenance, type PublicProvenanceProjection } from '@agenticprimitives/provenance';
 import { RUN_PROVENANCE_CONTEXT, RUN_MEASURES_CONTEXT } from '@agenticprimitives/ontology';
-import { measureRun, measuresToJsonLd, runMeasuresRecordKey } from '@agenticprimitives/evaluation/evidence';
+import { measureRun, measuresToJsonLd, runMeasuresRecordKey } from '@agenticprimitives/provenance/observations';
 import type { ProvenanceStorePort } from '@agenticprimitives/provenance';
 import type { TraceExporterPort } from '@agenticprimitives/orchestration';
 import { otlpHttpExporter } from './provenance-bindings.js';

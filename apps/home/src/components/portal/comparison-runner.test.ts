@@ -4,10 +4,17 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ExperimentProgress } from './ComparisonRunner';
+import { ComparisonRunner, ExperimentProgress } from './ComparisonRunner';
 import type { ExperimentProgressV1 } from '../../home/experiments';
 
 const running: ExperimentProgressV1 = { planId: 'demo-rooms', status: 'running', total: 20, done: 6, failed: 1, byOutcome: { tp: 3, tn: 1, miss: 1, failed: 1 }, startedAt: '2025-01-01T13:00:00Z', recent: [{ intentId: 'find-room', variant: 'control', repeat: 0, status: 'ok', outcome: 'tp', selected: ['skill:venue/room-capacity'], ms: 320 }] };
+
+it('presents an explicit unavailable state with no submission or upload controls', () => {
+  const html = renderToStaticMarkup(createElement(ComparisonRunner));
+  expect(html).toContain('Experiment runner unavailable.');
+  expect(html).toContain('href="/connect/eval-sets"');
+  expect(html).not.toMatch(/<(?:input|button|form|select)\b/);
+});
 
 describe('ExperimentProgress', () => {
   it('renders a running experiment with its counts and newest runs, in the projected state vocabulary', () => {

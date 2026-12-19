@@ -9,15 +9,15 @@ import { Panel } from '../../../src/ui/panel';
 
 export default function DeveloperOverviewPage() {
   return (
-    <SectionShell title="Developer tools" description="For the person building on this Home: the apps you register, the evals that say what the agent actually did, and the kit a coding agent starts from.">
+    <SectionShell title="Developer tools" description="Register apps, inspect example evaluations and find developer tools.">
       <Panel title="What is here" icon={<CodeIcon size={18} />} state="ready" testId="developer-overview">
         <List>
           <Row href="/developer/apps" title="Your apps" meta="Register an app you are building so it can send people to this Home to sign in. Each registration is yours to edit or remove." side={<GlobeIcon size={16} />} />
-          <Row href="/developer/evals" title="Skill selection" meta="Did the agent choose the right skill for what people asked? Per intent: expected versus chosen, per skill: the results, and comparisons between playbooks." side={<DatabaseIcon size={16} />} />
-          <Row href="/developer/evals/acts" title="Acts" meta="Did the Home reach the act that was asked for, under the domain's principles? Every Ask and every button as a case, judged on the act reached." side={<BotIcon size={16} />} />
-          <Row href="/developer/evals/techniques" title="Techniques" meta="The technique ledger: a default changes only on a paired, pre-registered comparison with no regression on the panel." side={<DatabaseIcon size={16} />} />
-          <Row href="/developer/evals/gates" title="Live gates" meta="What the nightly live gates said, night by night — each one a script against the running estate, with its twin that must fail." side={<ShieldIcon size={16} />} />
-          <Row href="/developer/evals/run" title="Run a comparison" meta="Start a comparison from here: pick an organization you steward, upload a replay set and its gold, build the arms, watch it run, read the scores." side={<CodeIcon size={16} />} />
+          <Row href="/developer/evals/skills" title="Capability selection" meta="Explore a fictional report showing how an agent selected a capability or declined a request." side={<DatabaseIcon size={16} />} />
+          <Row href="/developer/evals/acts" title="Acts" meta="Review example requests, the intended actions and the authority each action needs." side={<BotIcon size={16} />} />
+          <Row href="/developer/evals/techniques" title="Techniques" meta="Inspect two example plans for comparing agent behavior." side={<DatabaseIcon size={16} />} />
+          <Row href="/developer/evals/gates" title="Live gates" meta="Check whether nightly results have been published." side={<ShieldIcon size={16} />} />
+          <Row href="/developer/evals/run" title="Comparison availability" meta="See which experiment features are available in this build." side={<CodeIcon size={16} />} />
         </List>
       </Panel>
       <Panel title="The kit" icon={<LinkIcon size={18} />} state="ready">

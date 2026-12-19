@@ -33,5 +33,19 @@
     "manifest": "8bc8245eccc63181af876d1ca7c5e80e9723de7f9e217a23707e13af65ec1255",
     "originalJS": "61f9c5a4d09b8a30c15e017706dae59b318ef51ccfb1b26f06257a836d6137a8",
     "originalTypes": "b30e802e8a5f10913440a402d09582946ae29b9cea4a2d93fbbaf8ff9766b9bb"
+  },
+  "provenance": {
+    "version": "0.0.0-alpha.7",
+    "integrity": "sha512-GqaQRd7lrBh0ns5Ex0ZE2nygl5dyaYTGjt2SftK3gsr77oJ7VCRgNdymcATo6CNlSGKVVMj2xcOpq6aNjUiEqA==",
+    "manifest": "45d405a7018162b764a56e9df405928ac9e9c4f2f8f68815bf44acb72427849f",
+    "originalJS": "5f9676d10f296b5a89adeb66ad2d975bff581c67a02cb0be3c51e0fcbfcee137",
+    "originalTypes": "72ff6e0b52d8ba184e32c149a9f768da9bf6e6ca3dc5bc95f1867f2570a981e4"
+  },
+  "provenance-node": {
+    "version": "0.0.0-alpha.29",
+    "integrity": "sha512-vlaI8cwluYvHQ5sPtoCZHE76H7Lh/DKVHjxKYrNKK5gSNVJrGRMq9xL5QM860uc8Ty6rWysMOxszOaPUOVMxjA==",
+    "manifest": "a4955c61751ba15ac49618878e6e1d3f9d2bea36ac3fb490247a174a78c24b10",
+    "originalJS": "d96009818bf85dff602371cf485ff9fa1845dd259d8cc402b7f907c78391f381",
+    "originalTypes": "db06780b6cfe7d2452ba86f8dd49f9f2ddab51a18b086f9d5cfc19ff79b60ed6"
   }
 }

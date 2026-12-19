@@ -3,10 +3,9 @@ name: Live gates (nightly)
 # Spec 392 — every wave's live verify script and its authority twin, run as one job against the LIVE
 # faithnet estate (scripts/live-gates.json is the ledger; scripts/live-gates.mts runs it).
 #
-# Like the ask-truthfulness nightly it is ARTIFACT-ONLY at first (continue-on-error): a red gate is a red
-# line in the morning's summary, visible without breaking the bar, and graduates to blocking once the
-# track record earns it. No secrets: the demo personas sign in openly and sign through the Home.
-#
+# Required failures block this workflow. Reports contain fixed diagnostic categories.
+# The nightly retains its session and playbook pre-steps. The operator's pnpm live-gates
+# command runs only selected gates.
 # The gates are paced (a metered model plan), so the job takes minutes, not seconds.
 
 on:
@@ -21,6 +20,7 @@ on:
 
 jobs:
   live-gates:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     # R917-A-5 (spec 408 §3): NO job-level continue-on-error. A red night is red — a required gate's
     # `exit 1` from live-gates.mts fails this workflow. Only the trend/artifact steps below tolerate
@@ -31,6 +31,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (R917-A-12: SHA-pinned)
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -40,12 +42,13 @@ jobs:
         # Spec 395 W2 — a read-only app token for the chain's RPC gateway, so the counterparty gate confirms the
         # transaction and the mandate's revocation state from the chain itself (rate control, never authority).
         env:
+          ONLY: ${{ github.event.inputs.only }}
           RPC_URL: ${{ secrets.FAITHCHAIN_RPC_URL }}
         # `set -o pipefail`: `tee` must not swallow the gate's exit code (R917-A-5).
         run: |
           set -o pipefail
-          if [ -n "${{ github.event.inputs.only }}" ]; then
-            pnpm check:live-gates --only "${{ github.event.inputs.only }}" | tee live-gates.txt
+          if [ -n "$ONLY" ]; then
+            pnpm check:live-gates --only "$ONLY" | tee live-gates.txt
           else
             pnpm check:live-gates | tee live-gates.txt
           fi
@@ -63,8 +66,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p live-gates-reports
-          for id in $(gh run list --workflow=live-gates-nightly.yml --status completed --json databaseId --limit 14 --jq '.[].databaseId'); do
-            gh run download "$id" -n live-gates-report -D "live-gates-reports/$id" 2>/dev/null && mv "live-gates-reports/$id/live-gates-report.json" "live-gates-reports/$id.json" 2>/dev/null || true
+          for id in $(gh run list --workflow=live-gates-nightly.yml --branch "$GITHUB_REF_NAME" --status completed --json databaseId --limit 14 --jq '.[].databaseId'); do
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            if gh run download "$id" -n live-gates-report -D "live-gates-reports/$id" 2>/dev/null; then
+              # Prior reports may predate output redaction. Project them onto known IDs and fixed classes.
+              node --import tsx --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { safeHistory } from "./scripts/live-gates.mts";
+                process.stdout.write(JSON.stringify(safeHistory(readFileSync(0, "utf8"))));
+              ' < "live-gates-reports/$id/live-gates-report.json" > "live-gates-reports/$id.json" 2>/dev/null || rm -f "live-gates-reports/$id.json"
+            fi
             rm -rf "live-gates-reports/$id"
           done
           ls live-gates-reports || true

@@ -319,7 +319,7 @@ export function developerPane(): SettingsGroup[] {
       { id: 'dev-evals-acts', label: 'Acts', href: '/developer/evals/acts', Icon: BotIcon, status: 'live' },
       { id: 'dev-evals-techniques', label: 'Techniques', href: '/developer/evals/techniques', Icon: DatabaseIcon, status: 'live' },
       { id: 'dev-evals-gates', label: 'Live gates', href: '/developer/evals/gates', Icon: ShieldIcon, status: 'live' },
-      { id: 'dev-evals-run', label: 'Run a comparison', href: '/developer/evals/run', Icon: CodeIcon, status: 'live' },
+      { id: 'dev-evals-run', label: 'Comparison availability', href: '/developer/evals/run', Icon: CodeIcon, status: 'live' },
     ] },
     { heading: 'The kit', items: [
       { id: 'dev-registry', label: 'Component registry', href: '/registry', Icon: LinkIcon, status: 'live', crossLink: true },

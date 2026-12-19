@@ -24,7 +24,7 @@ overrides:
   nanoid@3: ^3.3.18
   zod@>=4.0.0 <4.6.6: ^4.6.7
   hono@<4.13.16: 4.13.23
-  '@agenticprimitives/provenance-node>@agenticprimitives/evaluation': 0.0.0-alpha.13.review.ha7afcca64c169d1a
+  '@agenticprimitives/provenance-node>@agenticprimitives/evaluation': '-'
 
 patchedDependencies:
   '@agenticprimitives/coordination@0.0.0-alpha.33':
@@ -39,6 +39,12 @@ patchedDependencies:
   '@agenticprimitives/orchestration@0.0.0-alpha.31':
     hash: bziegwomdgcitizgkxhgktzyry
     path: patches/orchestration.patch
+  '@agenticprimitives/provenance-node@0.0.0-alpha.29':
+    hash: cgkcf66ndtizkotcn6xwvvyxbu
+    path: patches/provenance-node.patch
+  '@agenticprimitives/provenance@0.0.0-alpha.7':
+    hash: g5nge2hsxpfiq6we2lf3zpdtrm
+    path: patches/provenance.patch
 
 importers:
 
@@ -70,10 +76,7 @@ importers:
         version: 1.0.0-alpha.50(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/devkit':
         specifier: 0.0.0-alpha.38
-        version: 0.0.0-alpha.38(rcjdubv6mtf5vohyx24gfnzstm)
-      '@agenticprimitives/evaluation':
-        specifier: 0.0.0-alpha.13.review.ha7afcca64c169d1a
-        version: 0.0.0-alpha.13.review.ha7afcca64c169d1a
+        version: 0.0.0-alpha.38(c6ypcvw3hdbxlv7nzoyny75ewu)
       '@agenticprimitives/fabric':
         specifier: 0.0.0-alpha.43
         version: 0.0.0-alpha.43(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
@@ -176,9 +179,6 @@ importers:
       '@agenticprimitives/edge-runtime':
         specifier: 0.0.0-alpha.25
         version: 0.0.0-alpha.25(@agenticprimitives/rate-control@0.0.0-alpha.6)(@agenticprimitives/surface-catalog@0.0.0-alpha.6)(@agenticprimitives/types@1.0.0-alpha.50)
-      '@agenticprimitives/evaluation':
-        specifier: 0.0.0-alpha.13.review.ha7afcca64c169d1a
-        version: 0.0.0-alpha.13.review.ha7afcca64c169d1a
       '@agenticprimitives/fabric':
         specifier: 0.0.0-alpha.43
         version: 0.0.0-alpha.43(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
@@ -221,6 +221,9 @@ importers:
       '@agenticprimitives/privacy-credentials-openac':
         specifier: 0.0.0-alpha.13
         version: 0.0.0-alpha.13(@agenticprimitives/privacy-credentials@0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50))
+      '@agenticprimitives/provenance':
+        specifier: 0.0.0-alpha.7
+        version: 0.0.0-alpha.7(patch_hash=g5nge2hsxpfiq6we2lf3zpdtrm)
       '@agenticprimitives/rate-control':
         specifier: 0.0.0-alpha.6
         version: 0.0.0-alpha.6
@@ -279,12 +282,9 @@ importers:
       '@agenticprimitives/estate-projection':
         specifier: 0.0.0-alpha.25
         version: 0.0.0-alpha.25(@agenticprimitives/verifiable-credentials@0.0.0-alpha.47(@agenticprimitives/ontology@1.0.0-alpha.50)(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(typescript@5.7.3)(zod@4.6.7)
-      '@agenticprimitives/provenance':
-        specifier: 0.0.0-alpha.7
-        version: 0.0.0-alpha.7
       '@agenticprimitives/provenance-node':
         specifier: 0.0.0-alpha.29
-        version: 0.0.0-alpha.29(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)
+        version: 0.0.0-alpha.29(patch_hash=cgkcf66ndtizkotcn6xwvvyxbu)(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)
       '@cloudflare/workers-types':
         specifier: 4.20260605.1
         version: 4.20260605.1
@@ -515,6 +515,9 @@ importers:
         specifier: 2.52.2
         version: 2.52.2(typescript@5.7.3)(zod@4.6.7)
     devDependencies:
+      '@agenticprimitives/provenance':
+        specifier: 0.0.0-alpha.7
+        version: 0.0.0-alpha.7(patch_hash=g5nge2hsxpfiq6we2lf3zpdtrm)
       '@types/node':
         specifier: 20.19.41
         version: 20.19.41
@@ -875,10 +878,6 @@ packages:
 
   '@agenticprimitives/estate-projection@0.0.0-alpha.25':
     resolution: {integrity: sha512-zTgz1+VcJ2SIiGriICskDjGUUXPppgc8vWyflefNN48xbyciUaGjfLrhcW60C7ki6dCo0Xn4Dc4OFau5t6EBog==}
-
-  '@agenticprimitives/evaluation@0.0.0-alpha.13.review.ha7afcca64c169d1a':
-    resolution: {integrity: sha512-3N3EIUY375/FQXOYvF3DAqojgSYEIouxp9GW8sspyTifY8n0VmOOXEd+B3n0Pzm++v6zYmjdg/yMgKh7uQO2lg==}
-    hasBin: true
 
   '@agenticprimitives/fabric@0.0.0-alpha.43':
     resolution: {integrity: sha512-eG+9uANUADlIXOAHHx60p80IT82i/5qgMXHFqndzGwfVZxZqd/EPVZJWhlAFfnkoTBDJlApnetoClGzL0Lpatw==}
@@ -4917,17 +4916,16 @@ snapshots:
       '@noble/hashes': 2.4.0
       viem: 2.52.2(typescript@5.7.3)(zod@4.6.7)
 
-  '@agenticprimitives/devkit@0.0.0-alpha.38(rcjdubv6mtf5vohyx24gfnzstm)':
+  '@agenticprimitives/devkit@0.0.0-alpha.38(c6ypcvw3hdbxlv7nzoyny75ewu)':
     dependencies:
       '@agenticprimitives/capability-claims': 0.0.0-alpha.50(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/mcp-protocol': 0.0.0-alpha.5
       '@agenticprimitives/registry-kit': 0.0.0-alpha.31(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
     optionalDependencies:
       '@agenticprimitives/a2a': 0.0.0-alpha.52(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
-      '@agenticprimitives/evaluation': 0.0.0-alpha.13.review.ha7afcca64c169d1a
       '@agenticprimitives/harness': 0.0.0-alpha.34(patch_hash=hco6vblvvdpyieuv537p6hd2de)(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(typescript@5.7.3)(zod@4.6.7)
       '@agenticprimitives/orchestration': 0.0.0-alpha.31(patch_hash=bziegwomdgcitizgkxhgktzyry)(@agenticprimitives/types@1.0.0-alpha.50)
-      '@agenticprimitives/provenance-node': 0.0.0-alpha.29(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)
+      '@agenticprimitives/provenance-node': 0.0.0-alpha.29(patch_hash=cgkcf66ndtizkotcn6xwvvyxbu)(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)
     transitivePeerDependencies:
       - '@agenticprimitives/ontology'
       - '@agenticprimitives/types'
@@ -4962,8 +4960,6 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@agenticprimitives/evaluation@0.0.0-alpha.13.review.ha7afcca64c169d1a': {}
-
   '@agenticprimitives/fabric@0.0.0-alpha.43(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))':
     dependencies:
       '@agenticprimitives/audit': 1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)
@@ -4971,7 +4967,7 @@ snapshots:
       '@agenticprimitives/fulfillment': 0.0.0-alpha.47(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/ontology': 1.0.0-alpha.50
       '@agenticprimitives/orchestration': 0.0.0-alpha.31(patch_hash=bziegwomdgcitizgkxhgktzyry)(@agenticprimitives/types@1.0.0-alpha.50)
-      '@agenticprimitives/provenance': 0.0.0-alpha.7
+      '@agenticprimitives/provenance': 0.0.0-alpha.7(patch_hash=g5nge2hsxpfiq6we2lf3zpdtrm)
       '@agenticprimitives/tool-policy': 1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)
       '@agenticprimitives/types': 1.0.0-alpha.50
       '@agenticprimitives/vault': 0.0.0-alpha.6
@@ -5171,11 +5167,10 @@ snapshots:
     dependencies:
       '@agenticprimitives/types': 1.0.0-alpha.50
 
-  '@agenticprimitives/provenance-node@0.0.0-alpha.29(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)':
+  '@agenticprimitives/provenance-node@0.0.0-alpha.29(patch_hash=cgkcf66ndtizkotcn6xwvvyxbu)(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)':
     dependencies:
-      '@agenticprimitives/evaluation': 0.0.0-alpha.13.review.ha7afcca64c169d1a
       '@agenticprimitives/ontology': 1.0.0-alpha.50
-      '@agenticprimitives/provenance': 0.0.0-alpha.7
+      '@agenticprimitives/provenance': 0.0.0-alpha.7(patch_hash=g5nge2hsxpfiq6we2lf3zpdtrm)
       '@zazuko/env-node': 2.1.5(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)
       shacl-engine: 1.1.3
     transitivePeerDependencies:
@@ -5192,7 +5187,7 @@ snapshots:
       - '@types/rdfjs__term-set'
       - '@types/rdfjs__traverser'
 
-  '@agenticprimitives/provenance@0.0.0-alpha.7': {}
+  '@agenticprimitives/provenance@0.0.0-alpha.7(patch_hash=g5nge2hsxpfiq6we2lf3zpdtrm)': {}
 
   '@agenticprimitives/rate-control-cloudflare@0.0.0-alpha.6(@agenticprimitives/rate-control@0.0.0-alpha.6)':
     dependencies:
@@ -5245,7 +5240,7 @@ snapshots:
       '@agenticprimitives/delegation': 1.0.0-alpha.50(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/harness': 0.0.0-alpha.34(patch_hash=hco6vblvvdpyieuv537p6hd2de)(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(patch_hash=alatc3oviqmihruakbv6bsw6ui)(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(typescript@5.7.3)(zod@4.6.7)
       '@agenticprimitives/orchestration': 0.0.0-alpha.31(patch_hash=bziegwomdgcitizgkxhgktzyry)(@agenticprimitives/types@1.0.0-alpha.50)
-      '@agenticprimitives/provenance': 0.0.0-alpha.7
+      '@agenticprimitives/provenance': 0.0.0-alpha.7(patch_hash=g5nge2hsxpfiq6we2lf3zpdtrm)
       '@agenticprimitives/types': 1.0.0-alpha.50
     transitivePeerDependencies:
       - '@agenticprimitives/agent-account'

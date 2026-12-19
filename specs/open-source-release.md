@@ -40,17 +40,17 @@ Use temporary fixtures for offline acceptance tests.
 
 ### Evaluation provenance and packaging checks
 
-Keep the public comparison catalog restricted to reviewed Home data and independently written examples. Require a fixed inventory and content hashes for each release. Check both source and generated browser and server files for references to excluded datasets, their benchmark identifiers and known source text. Do not copy historical data into the checks. Replace domain-specific test scenarios with fictional venue and workshop examples while preserving the behaviors under test. Remove obsolete record scopes from new grants and runtime effect writes without broadening another scope. Local checks must not silently select a sibling skills repository. The product still accepts a user's own authorized evaluation data.
+Keep the public comparison catalog restricted to reviewed Home data and independently written examples. Require a fixed inventory and content hashes for each release. Check both source and generated browser and server files for references to excluded datasets, their benchmark identifiers and known source text. Do not copy historical data into the checks. Replace domain-specific test scenarios with fictional venue and workshop examples while preserving the behaviors under test. Remove obsolete record scopes from new grants and runtime effect writes without broadening another scope. Local checks must not silently select a sibling skills repository. The public catalog is read-only. The experimental comparison runner is unavailable.
 
 Review packaged executable and browser dependencies separately. Supply the applicable notices, links to corresponding source and instructions for replacing bundled libraries. Never put optional commercial tooling in the default runtime image. Document image distribution limits and verify the default build context.
 
-## Private dependency review
+## Install without the evaluator
 
-The isolated release candidate pins an exact private evaluation build through the developer kit.
-The old scorer must not resolve through the CLI, application, or any transitive package. Reinstall
-with the frozen lock and verify the resolved versions. Keep this build and its source archive private.
-An approved public replacement and refreshed lock, notices, integration tests and deployment review
-are required before distribution. Never fall back to the historical version on an install failure.
+Build from a frozen lock using the public npm registry. The evaluator must be absent from the CLI,
+application and every transitive installation. See [optional experiments](optional-experiments.md)
+for the scoring boundary and [reviewed dependencies](reviewed-runtime-dependencies.md) for the
+temporary source patches. Check the installation and notices before distribution. A failed install
+must never trigger an automatic substitution or a change of registry.
 
 The snapshot omits operator Worker configuration. Start with `wrangler.example.toml` and provide
 your own bindings, routes, migrations, environment values and accounts. Treat any demonstration

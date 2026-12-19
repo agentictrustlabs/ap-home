@@ -1,9 +1,9 @@
 # Home evaluation data
 
-The Lab at `/developer/evals` can compare the choices of different agents and
-display published reports. The included results are deliberately limited.
+The Lab at `/developer/evals` displays illustrative reports. The experiment
+runner is unavailable in this build.
 
-- **Run a comparison** offers one synthetic example and 27 Home sets of authored
+- **The catalog** contains one synthetic example and 27 Home sets of authored
   test sentences. The example tests a membership lookup and an unsupported
   physical task. The additional sets assume the sample estate's roles. Use
   only isolated development identities and data for comparisons.
@@ -12,11 +12,9 @@ display published reports. The included results are deliberately limited.
 - **Acts** retains the Home case definitions and checks without run history,
   deployment notes or actual judgments. **Live gates** starts empty.
 
-Use the comparison page's upload option for your own `.replay.json` and
-`.gold.json` pair, or select files from your organization's evaluations
-library. The selected data goes to the configured runtime for evaluation.
-Check permissions and remove sensitive data before submitting it. Keep
-transcripts and evaluation archives outside this source tree.
+The comparison page accepts no submissions. Keep transcripts and evaluation
+archives outside this source tree. See [optional experiments](../../../../specs/optional-experiments.md)
+for the boundary between these examples and a private experiment deployment.
 
 ## Publishing changes
 
@@ -29,7 +27,7 @@ digests against their original criteria. Do not change a registered digest to
 force a mismatched set to pass.
 
 This release omits the 19 external sets and the historical assessment
-and deployment reports. It also omits Home acts 1 and 4-ux from the runnable
+and deployment reports. It also omits Home acts 1 and 4-ux from the public
 catalog because their stored replay digests differ from their criteria.
 Earlier repository snapshots retain the originals. Rebuild the Home from
 a clean output directory and purge obsolete public caches when replacing

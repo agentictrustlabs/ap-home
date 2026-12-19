@@ -9,7 +9,7 @@ const read = file => readFileSync(file, 'utf8');
 const json = file => JSON.parse(read(file));
 const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const scope = '@agenticprimitives';
-const required = ['audit', 'coordination', 'harness', 'key-custody', 'orchestration'];
+const required = ['audit', 'coordination', 'harness', 'key-custody', 'orchestration', 'provenance', 'provenance-node'];
 
 function tree(dist, extension) {
   const h = createHash('sha256');
@@ -56,7 +56,7 @@ export function verifyRuntime({ installed = true } = {}) {
     if (!installed) continue;
     const root = realpathSync(join('apps/agent-runtime/node_modules', id));
     paths.set(name, root);
-    assert.equal(sha(join(root, 'package.json')), base.manifest, id + ' package entry points changed');
+    assert.equal(sha(join(root, 'package.json')), active.installedManifest ?? base.manifest, id + ' package entry points changed');
     assert.equal(tree(join(root, 'dist'), '.js'), active.installedJS, id + ' runtime differs from review');
     assert.equal(tree(join(root, 'dist'), '.d.ts'), active.installedTypes, id + ' declarations differ from review');
   }

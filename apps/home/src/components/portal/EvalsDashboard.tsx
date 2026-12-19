@@ -15,7 +15,7 @@ const tone = (s: string): 'ok' | 'warn' | 'danger' | undefined => (s === 'passed
 export function EvalsDashboard() {
   const { nightly, eval: ev } = D;
   if (!nightly.nights.length && !ev) {
-    return <Empty title="No nightly results published">This build has no deployment history. You can <a href="/developer/evals/run">run a comparison</a> with your own test cases.</Empty>;
+    return <Empty title="No nightly results published">This build has no deployment history. <a href="/developer/evals">Browse example reports</a>.</Empty>;
   }
   return (
     <>

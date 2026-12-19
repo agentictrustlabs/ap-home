@@ -178,8 +178,7 @@ import { isPublisherSkill, publisherRead } from './publisher-contract.js';
 import { PULSE_PUBLIC_ASK, publicPulseAsk, COMPOSE_RULES } from './pulse-public';
 import { studioClient, studioProfileAsk } from './studio-library.js';
 import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-marker.js';
-import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
-import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
+import { experimentsAvailable, experimentsUnavailable } from './experiment-do.js';
 export { MyOrgWalletIssuance } from "./myorgwallet-issuance.js";
 import { verifyWorkspaceCredential, type WorkspaceCredential } from '@ap-home/shared/myorgwallet-issuer';
 import { personPublication, publicationMessage } from './myorgwallet-publication.js';
@@ -256,17 +255,16 @@ import { signAsAgent } from './consult-rail.js';
 import { grantedReadSender } from './library-granted-fetch.js';
 import { exportRun, firewalledSpans, recordRetention, hasProvenanceRef, provenanceGraphOf, provenanceProvNOf, provenanceViewOf, firewalledMetrics, publicProvenanceOf, runAnchorRecordKey, type RunExportDeps } from './run-export.js';
 import { vaultProvenanceStore, readCarriedProvenance } from './provenance-bindings.js';
-import { runMeasuresRecordKey } from '@agenticprimitives/evaluation/evidence';
 import { doorFromBody, modelCallsOf, variantOf, engagedFromTrace, operationalOf, parseVariantRequest, VARIANT_TOGGLES, type VariantRequestV1 , SELECTION_ARMS } from './run-trace.js';
 import { averageOutcomeChecks, judgeRepeatsOf } from './outcome-check-repeats.js';
 import { provenanceLinkHeader } from '@agenticprimitives/a2a';
 import { runProvenanceRecordKey, evidenceStatusOf, type RunRecordV1 } from '@agenticprimitives/orchestration';
 // Spec 438 §13 — the five stages joined per agent. The projection is Ring 0's; this app supplies the facts.
 import {
-  agentRecordOf, agentRecordWords, assessmentDigest, outcomeCriteriaDigest, runAssessmentRecordKey,
+  agentRecordOf, agentRecordWords, assessmentDigest, outcomeCriteriaDigest, runAssessmentRecordKey, runMeasuresRecordKey,
   standingAssessments, validateAssessment, verifyAssessment,
   type AgentRunFactsV1, type AssessmentOutcomeV1, type AssessmentV1, type SignedAssessmentV1,
-} from '@agenticprimitives/evaluation/evidence';
+} from '@agenticprimitives/provenance/observations';
 /** A run's outcome as the ending vocabulary the record counts by. An outcome this build does not know is
  *  `unknown` rather than dropped: a run that happened and was not counted is the one error to avoid. */
 const RUN_ENDING_OF = (outcome: string): AgentRunFactsV1['ending'] =>
@@ -408,8 +406,7 @@ export interface Env extends NetworkEnv {
   AUDIT_CHAIN?: DurableObjectNamespace;
   /** aims-w2 H10 — this estate's runtime audit archive (`<estate>-runtime-audit-archive`); absent ⇒ not pruned. */
   AUDIT_ARCHIVE?: R2Bucket;
-  /** Spec 415 A5 — the Lab's experiments: one object per plan id, a comparison run on this deployment one case per
-   *  alarm (experiment-do.ts). Unbound ⇒ `/harness/experiments` answers 503 and comparisons run from the CLI only. */
+  /** Existing experiment namespace retained for migration compatibility. This build never starts jobs. */
   EXPERIMENTS?: DurableObjectNamespace;
   /** Spec 388 — the third offered provider: OpenAI's cheapest tool-calling model, between the free tier
    *  and Haiku. */
@@ -594,8 +591,7 @@ export interface Env extends NetworkEnv {
   DISCOVERY_MCP_BASE?: string;
   /** Spec 413 — `tool` | `playbook` offers passage retrieval over the public tier (see `kbRetrievalMode`); unset = off. */
   KB_RETRIEVAL?: string;
-  /** Spec 414 §8 / 415 A4 — `on` on an estate that runs COMPARISONS: unlocks the `variant` knob on `/harness/ask` (for
-   *  the agent's own steward) and is the estate's half of the eval-store capture gate. Never on a production estate. */
+  /** Legacy deployments may set this. It cannot enable the optional runner in this build. */
   EVAL_CAPTURE?: string;
   /** The runtime's build (a deployment version id or commit), named on every run's Variant when the deploy sets it. */
   HARNESS_BUILD?: string;
@@ -4097,59 +4093,12 @@ app.post('/harness/assess', async (c) => {
 
 // POST /harness/spans { session, addressee, runRef } — spec 381. The run as a firewalled trace: step names,
 // verdicts, receipt digests, timings — never a payee, an argument or the words. What a collector receives.
-// ── Spec 415 A5 — THE LAB RUNS A COMPARISON HERE. `POST /harness/experiments { session, addressee, set, criterion,
-// variants, split?, repeats?, planId?, fixtures?, window? }` submits a job the experiment object drives one case per
-// alarm through the deployment's own ask route (the same gates as every ask; the variant is the steward's to send).
-// `GET /harness/experiments/:id?session=&addressee=` is its progress and, when done, its scores; `…/:id/cancel` stops it.
-// Only the agent's steward may start, read or cancel one — the same claim the variant knob requires. ─────────────────
-/** One object per (agent, plan) — never one per plan id across the estate (audit P3c-3): oversight of one agent never
- *  reaches another agent's job, and the object refuses an operation for an agent other than the job's own. */
+// Keep the per-agent object key for compatibility with archived jobs (P3c-3).
 export const experimentObjectName = (addressee: string, planId: string): string => `${addressee.toLowerCase()}:${planId}`;
-const experimentStub = (env: Env, addressee: string, planId: string) => env.EXPERIMENTS!.get(env.EXPERIMENTS!.idFromName(experimentObjectName(addressee, planId)));
-async function experimentOp(env: Env, addressee: string, planId: string, op: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
-  const res = await experimentStub(env, addressee, planId).fetch(new Request('https://experiment-do/', { method: 'POST', headers: internalHeaders(env, { 'content-type': 'application/json' }), body: JSON.stringify({ ...op, addressee: addressee.toLowerCase() }) }));
-  return { status: res.status, body: (await res.json().catch(() => ({ ok: false, error: `the experiment object answered ${res.status}` }))) as Record<string, unknown> };
-}
-async function experimentGate(c: { env: Env; req: { json(): Promise<unknown>; query(k: string): string | undefined } }, body: { session?: unknown; addressee?: unknown }): Promise<{ ok: true; sa: Address; addressee: Address } | { ok: false; status: number; body: Record<string, unknown> }> {
-  if (!c.env.EXPERIMENTS) return { ok: false, status: 503, body: { ok: false, error: 'experiments_not_configured' } };
-  if (String(c.env.EVAL_CAPTURE ?? '').trim().toLowerCase() !== 'on') return { ok: false, status: 403, body: { ok: false, error: 'this estate does not run comparisons (EVAL_CAPTURE is not on)', refused: 'variant.estate.capture-off' } };
-  if (typeof body.session !== 'string' || !body.session || typeof body.addressee !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(body.addressee)) return { ok: false, status: 400, body: { ok: false, error: 'session and addressee (0x…) are required' } };
-  const who = await verifyHomeSession(body.session, c.env);
-  if (!who.ok) return { ok: false, status: who.status, body: { ok: false, error: who.error } };
-  const addressee = body.addressee.toLowerCase() as Address;
-  if (!(await mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), addressee).catch(() => false))) return { ok: false, status: 403, body: { ok: false, error: 'only the agent itself or its steward may run a comparison on it', refused: 'variant.not-steward' } };
-  return { ok: true, sa: who.sa, addressee };
-}
-app.post('/harness/experiments', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body) return c.json({ ok: false, error: 'a JSON body is required' }, 400);
-  const gate = await experimentGate(c, body);
-  if (!gate.ok) return c.json(gate.body, gate.status as 400);
-  const parsed = await parseExperimentRequest(body, new Date());
-  if (!parsed.ok) return c.json({ ok: false, error: parsed.error }, 400);
-  let window = null;
-  if (body['window'] !== undefined && body['window'] !== null) { const v = validateCaptureWindow(body['window']); if (!v.ok) return c.json({ ok: false, error: `window: ${v.errors.join('; ')}` }, 400); window = v.window; }
-  const job: ExperimentJobV1 = {
-    type: 'ap.lab-experiment-job.v1', planId: parsed.plan.id, plan: parsed.plan, set: parsed.request.set, criterion: parsed.request.criterion, ...(parsed.request.fixtures ? { fixtures: parsed.request.fixtures } : {}), ...(parsed.request.outcomeGold ? { outcomeGold: parsed.request.outcomeGold } : {}), ...(parsed.request.rubrics ? { rubrics: parsed.request.rubrics } : {}),
-    asker: String(gate.sa).toLowerCase(), addressee: gate.addressee, session: body['session'] as string, origin: new URL(c.req.url).origin, submittedAt: new Date().toISOString(),
-    ...(Array.isArray(body['allowedProviders']) ? { allowedProviders: (body['allowedProviders'] as unknown[]).map((p) => String(p)) } : {}),
-  };
-  const r = await experimentOp(c.env, gate.addressee, job.planId, { op: 'start', job, window });
-  return c.json(r.body, r.status as 200);
-});
-app.get('/harness/experiments/:id', async (c) => {
-  const gate = await experimentGate(c, { session: c.req.query('session') ?? '', addressee: c.req.query('addressee') ?? '' });
-  if (!gate.ok) return c.json(gate.body, gate.status as 400);
-  const r = await experimentOp(c.env, gate.addressee, c.req.param('id'), { op: c.req.query('record') === '1' ? 'record' : 'status' });
-  return c.json(r.body, r.status as 200);
-});
-app.post('/harness/experiments/:id/cancel', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  const gate = await experimentGate(c, body ?? {});
-  if (!gate.ok) return c.json(gate.body, gate.status as 400);
-  const r = await experimentOp(c.env, gate.addressee, c.req.param('id'), { op: 'cancel' });
-  return c.json(r.body, r.status as 200);
-});
+// Spec optional-experiments. The public runtime cannot start, read or mutate experiment jobs.
+app.post('/harness/experiments', experimentsUnavailable);
+app.get('/harness/experiments/:id', experimentsUnavailable);
+app.post('/harness/experiments/:id/cancel', experimentsUnavailable);
 
 app.post('/harness/spans', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string; addressee?: Address; runRef?: string } | null;
@@ -4180,10 +4129,8 @@ app.post('/harness/spans', async (c) => {
 // asker: the same JSON-LD document the acting agent's vault holds (rebuilt from the run record, so it is served
 // even when the vault write failed — the export report says which), or PROV-N on request. The asker's own runs
 // only (P6's rule). Evidence, never authority: nothing here is read by a gate.
-// GET /harness/comparison — spec 415 A4. WHETHER THIS ESTATE RUNS COMPARISONS, and what its `variant` knob knows: a
-// comparison runner reads it before it asks (the estate's half of the eval-store capture gate). Public and secret-free:
-// that an estate is a comparison estate is a fact about the estate, not about anyone's records.
-app.get('/harness/comparison', (c) => c.json({ ok: true, evalCapture: String(c.env.EVAL_CAPTURE ?? '').trim().toLowerCase() === 'on' ? 'on' : 'off', plannerKinds: ['model', 'rule-based'], selections: [...SELECTION_ARMS], toggles: VARIANT_TOGGLES,
+// Preserve the discovery response shape so existing clients can display availability.
+app.get('/harness/comparison', (c) => c.json({ ok: true, evalCapture: experimentsAvailable() ? 'on' : 'off', experimentsAvailable: experimentsAvailable(), plannerKinds: ['model', 'rule-based'], selections: [...SELECTION_ARMS], toggles: VARIANT_TOGGLES,
   // Per-area providers (2026-10-01): the roles a variant may put on their own provider, and what this deployment offers.
   providerRoles: ['provider', 'selectionProvider', 'answerProvider', 'judgeProvider'], providers: llmAllowlist(c.env), ...(String(c.env.HARNESS_BUILD ?? '').trim() ? { build: String(c.env.HARNESS_BUILD).trim() } : {}) }));
 
@@ -5488,13 +5435,13 @@ app.post('/harness/ask', async (c) => {
   // Spec 377 — which model this turn runs on, decided BEFORE any run state is touched. A listed-but-keyless
   // provider throws here (a configuration error, loud), an unoffered one is refused with the offer named.
   // Spec 415 A4 — THE VARIANT KNOB, admitted before anything else is decided: parsed (unknown ⇒ 400 by name), then
-  // the estate (EVAL_CAPTURE=on) and the standing (the agent itself or its steward — `mayOverseeAgent`), each a 403
+  // runner availability and the standing (the agent itself or its steward — `mayOverseeAgent`), each a 403
   // that names itself. A requested provider is the turn's provider; a `model` that disagrees is a 400, not a guess.
   let variantReq: VariantRequestV1 | undefined;
   if (body.variant !== undefined) {
     const parsed = parseVariantRequest(body.variant);
     if (!parsed.ok) return c.json({ ok: false, error: `variant: ${parsed.error}`, refused: 'variant.unknown' }, 400);
-    if (String(c.env.EVAL_CAPTURE ?? '').trim().toLowerCase() !== 'on') return c.json({ ok: false, error: 'variant: refused — this estate does not run comparisons (EVAL_CAPTURE is not on)', refused: 'variant.estate.capture-off' }, 403);
+    if (!experimentsAvailable() || String(c.env.EVAL_CAPTURE ?? '').trim().toLowerCase() !== 'on') return c.json({ ok: false, error: 'This build does not run comparisons.', refused: 'variant.estate.capture-off' }, 403);
     // Remembered a minute per (caller, agent) — the same derivation the harness memoises for its receipts; a comparison
     // paid it on every run (1.5–2 s of chain reads, measured 2026-09-27 as the largest part of the pre-run phase).
     if (!body.addressee || !(await marks.time('admit:variant-steward', () => remembered(`oversee:${String(who.sa).toLowerCase()}:${String(body.addressee).toLowerCase()}`, async () => mayOverseeAgent(c.env, await actorOfSession(c.env, who, String(body.session)), String(body.addressee).toLowerCase() as Address))).catch(() => false))) return c.json({ ok: false, error: 'variant: refused — only the agent itself or its steward may choose how it runs', refused: 'variant.not-steward' }, 403);

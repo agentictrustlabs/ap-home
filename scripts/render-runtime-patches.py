@@ -43,6 +43,13 @@ def backport(repo, revision, name, tmp):
     root = tmp / prefix
     root.mkdir(parents=True)
     (root/'node_modules').symlink_to(repo/prefix/'node_modules', target_is_directory=True)
+    if name == 'provenance-node':
+        # Only the immutable, pre-change conformance fixture needs this type
+        # declaration to reproduce its base. No evaluator is run or packaged.
+        (root/'src').mkdir(exist_ok=True)
+        local = root/'src/node_modules/@agenticprimitives'
+        local.mkdir(parents=True)
+        (local/'evaluation').symlink_to(repo/'packages/evaluation', target_is_directory=True)
     src = prefix + '/src'
     files = git(repo, 'ls-tree', '-r', '--name-only', BASE, src).decode().splitlines()
     for f in files + [prefix + '/tsconfig.json', prefix + '/tsconfig.build.json', prefix + '/package.json']:
@@ -72,6 +79,8 @@ def backport(repo, revision, name, tmp):
             require(not old, 'Source absent from pinned package: ' + f)
             dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(reviewed)
+    if name == 'provenance-node':
+        shutil.rmtree(root/'src/node_modules')
     updated = compile_dist(root)
     require(base.keys() <= updated.keys(), 'Review removed runtime files for ' + name)
     work = tmp / ('delta-' + name)
@@ -87,16 +96,42 @@ def backport(repo, revision, name, tmp):
                 out = work / side / 'dist' / path
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(content)
+    manifests = {}
+    if name in ('provenance', 'provenance-node'):
+        # Reproduce the registry manifest from the base checkout. The hashes
+        # in runtime-bases.json came from the original public archives.
+        m = json.loads((root / 'package.json').read_text())
+        m['scripts'] = m.pop('scripts')
+        if name == 'provenance-node':
+            deps = m['dependencies']
+            for dep, version in [('evaluation','0.0.0-alpha.13'), ('provenance','0.0.0-alpha.7'), ('ontology','1.0.0-alpha.50')]:
+                key = '@agenticprimitives/' + dep
+                require(deps.pop(key) == 'workspace:*', 'Unexpected base dependency')
+                deps[key] = version
+        def serialize():
+            return json.dumps(m, indent=2, ensure_ascii=False).encode()
+        original = serialize()
+        require(digest(original) == BASES[name]['manifest'], 'Published manifest differs for ' + name)
+        desired = json.loads(git(repo, 'show', revision + ':' + prefix + '/package.json'))
+        if name == 'provenance':
+            m['exports']['./observations'] = desired['exports']['./observations']
+        else:
+            require('@agenticprimitives/evaluation' not in desired['dependencies'], 'Review dependency closure')
+            del m['dependencies']['@agenticprimitives/evaluation']
+        for side, content in [('a', original), ('b', serialize())]:
+            (work/side).mkdir(parents=True, exist_ok=True)
+            (work/side/'package.json').write_bytes(content)
+        manifests['installedManifest'] = digest(serialize())
     patch = subprocess.run(['git', '-c', 'core.autocrlf=false', 'diff', '--no-index', '--no-prefix',
                             '--no-ext-diff', '--no-textconv', '--no-color', '--diff-algorithm=myers',
-                            '--abbrev=12', '--unified=2', 'a/dist', 'b/dist'], cwd=work, stdout=subprocess.PIPE)
+                            '--abbrev=12', '--unified=2', 'a', 'b'], cwd=work, stdout=subprocess.PIPE)
     require(patch.returncode == 1, 'Could not generate diff for ' + name)
     js = {p: data for p, data in updated.items() if p.endswith('.js')}
     # Git's no-index form uses b/ twice for new files. pnpm requires a/ and b/.
     body = patch.stdout.replace(b'diff --git b/dist/', b'diff --git a/dist/')
     return body, dict(sourceFiles=changes, changedFiles=changed, originalJS=BASES[name]['originalJS'],
                               installedJS=tree(js), installedTypes=tree({p: data for p, data in updated.items() if p.endswith('.d.ts')}),
-                              patchSHA256=digest(body))
+                              patchSHA256=digest(body), **manifests)
 
 def main():
     parser = ArgumentParser(description=__doc__)

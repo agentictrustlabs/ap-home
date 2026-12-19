@@ -1,7 +1,7 @@
 {
   "base": "73788992aeb44b667b4e687586d69317c2432cee",
   "beforeSecurity": "cccdb7fa3347a09fa1c2451981fe65e74896efda",
-  "revision": "3f515cc0807682f729cc3601aeab5d1185471a5a",
+  "revision": "db008880e4b2cdb33fe6cdeda36d781870166b29",
   "typescript": "5.7.3",
   "packages": {
     "harness": {
@@ -69,6 +69,52 @@
       "installedJS": "ae4aa42582ae08f59a43d5dfdd1252a4482cb6bb14ae2d458bfbc10b9e016132",
       "installedTypes": "e56f0b84693b0661662d9846816a59e73c15195a6fb0604ff55285f1282bb7e0",
       "patchSHA256": "621a2862f28804e6c0d272beec4950c0d06d77368304aa70e2d5fc081fe50935"
+    },
+    "provenance": {
+      "sourceFiles": [
+        "packages/provenance/src/observations.ts",
+        "packages/provenance/src/observations/agent-record.ts",
+        "packages/provenance/src/observations/assessment.ts",
+        "packages/provenance/src/observations/canonical.ts",
+        "packages/provenance/src/observations/measure.ts",
+        "packages/provenance/src/observations/rollup.ts"
+      ],
+      "changedFiles": [
+        "observations.d.ts",
+        "observations.js",
+        "observations/agent-record.d.ts",
+        "observations/agent-record.js",
+        "observations/assessment.d.ts",
+        "observations/assessment.js",
+        "observations/canonical.d.ts",
+        "observations/canonical.js",
+        "observations/measure.d.ts",
+        "observations/measure.js",
+        "observations/rollup.d.ts",
+        "observations/rollup.js"
+      ],
+      "originalJS": "5f9676d10f296b5a89adeb66ad2d975bff581c67a02cb0be3c51e0fcbfcee137",
+      "installedJS": "7be76085e54605797c69180e4f31f67990182426e37a2f38ac761f6d273eed77",
+      "installedTypes": "418fb4fe2ddc854772aa23c19172c51b1bb2ccb326cae4bbdda30a58b1d3ea4f",
+      "patchSHA256": "8d8de78e866a47a3ff1e38db664929f4af0add09493e727aa109dd4dd71658f3",
+      "installedManifest": "bc96058acfd1d1211c68f434fbeaf95981003710039f15ffd459531070005faf"
+    },
+    "provenance-node": {
+      "sourceFiles": [
+        "packages/provenance-node/src/conform.ts",
+        "packages/provenance-node/src/numeric-fixture.ts"
+      ],
+      "changedFiles": [
+        "conform.d.ts",
+        "conform.js",
+        "numeric-fixture.d.ts",
+        "numeric-fixture.js"
+      ],
+      "originalJS": "d96009818bf85dff602371cf485ff9fa1845dd259d8cc402b7f907c78391f381",
+      "installedJS": "8d787d90657c5fc8987dcc635b79eed2500727455f449b7e2c3633f293395908",
+      "installedTypes": "d131ef526b98b98d37fb56442ca964c4ce7a97470f63ade0e3712b7c3b9e256b",
+      "patchSHA256": "f5c008ce12a35d2ff3501115febeca5125a672a8828173ac5765e97cf6ce4d18",
+      "installedManifest": "f11c9bac709835f979fba1935144e9e9980c3a028916ca26c3bbcacc6f791766"
     }
   }
 }

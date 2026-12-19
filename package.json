@@ -23,7 +23,7 @@
     "build": "pnpm -r build",
     "check:public-links": "node scripts/check-public-links.mjs",
     "check": "pnpm typecheck && pnpm test && ap doctor",
-    "live-gates": "ap test --live-gates scripts/live-gates.json",
+    "live-gates": "tsx scripts/live-gates-runner.mts",
     "conform:a2a": "ap conform a2a",
     "conform:mcp": "ap conform mcp",
     "upgrade:canary": "ap upgrade --canary",
@@ -44,7 +44,8 @@
     "check:live-gates": "tsx scripts/live-gates.mts",
     "check:live-gates-trend": "tsx scripts/live-gates-trend.mts",
     "check:live-gates:runner": "tsx scripts/live-gates-runner.mts",
-    "pins:bump": "ap upgrade --pin newest"
+    "pins:bump": "ap upgrade --pin newest",
+    "test:release-tools": "node --test scripts/evaluation-install.test.mjs scripts/verify-oidc-recovery.test.mjs scripts/verify-vault-key-bindings.test.mjs && tsx --test scripts/verify-custody-derivation.test.mts scripts/ask-truth.test.mts scripts/live-gates.test.mts"
   },
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
@@ -56,7 +57,6 @@
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "@agenticprimitives/devkit": "0.0.0-alpha.38",
-    "@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a",
     "@agenticprimitives/fabric": "0.0.0-alpha.43",
     "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
@@ -93,13 +93,15 @@
       "nanoid@3": "^3.3.18",
       "zod@>=4.0.0 <4.6.6": "^4.6.7",
       "hono@<4.13.16": "4.13.23",
-      "@agenticprimitives/provenance-node>@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a"
+      "@agenticprimitives/provenance-node>@agenticprimitives/evaluation": "-"
     },
     "patchedDependencies": {
       "@agenticprimitives/coordination@0.0.0-alpha.33": "patches/coordination.patch",
       "@agenticprimitives/harness@0.0.0-alpha.34": "patches/harness.patch",
       "@agenticprimitives/orchestration@0.0.0-alpha.31": "patches/orchestration.patch",
-      "@agenticprimitives/key-custody@1.0.0-alpha.50": "patches/key-custody.patch"
+      "@agenticprimitives/key-custody@1.0.0-alpha.50": "patches/key-custody.patch",
+      "@agenticprimitives/provenance@0.0.0-alpha.7": "patches/provenance.patch",
+      "@agenticprimitives/provenance-node@0.0.0-alpha.29": "patches/provenance-node.patch"
     },
     "onlyBuiltDependencies": [
       "esbuild",
