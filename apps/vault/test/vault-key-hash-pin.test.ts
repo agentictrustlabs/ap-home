@@ -1,8 +1,4 @@
-// Guards the vault-key hardening invariant (2026-07-11): the per-op ERC-1271 RPC short-circuit fires
-// only if the authorization read back from D1 hashes to the SAME `authorization_hash` pinned at bind
-// time. If this round-trip ever drifts, the short-circuit silently stops firing (every op falls back
-// to the on-chain RPC — the exact flakiness we removed). This pins the round-trip: canonicalize the
-// wire at "bind time" and after a JSON store→load→re-wire cycle; the sha256 pins MUST be equal.
+// A stored grant must reproduce the pinned digest before each fresh authority check.
 import { describe, it, expect } from 'vitest';
 import { canonicalize, sha256Hex } from '@agenticprimitives/key-authorization';
 
@@ -27,7 +23,7 @@ describe('vault-key authorization hash pin — bind-time vs read-back round-trip
     expect(readPin).toBe(bindPin); // short-circuit fires → no per-op RPC
   });
 
-  it('a DIFFERENT authorization produces a different pin (mismatch → real on-chain verify)', async () => {
+  it('a DIFFERENT authorization produces a different pin (mismatch → refuse)', async () => {
     const a = await sha256Hex(canonicalize(toWire(authorization)));
     const b = await sha256Hex(canonicalize(toWire({ ...authorization, signature: '0xdeadbeef' })));
     expect(a).not.toBe(b);

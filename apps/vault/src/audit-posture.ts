@@ -2,7 +2,7 @@
 // rested on. Built ONLY from the observations the vault already makes (no new chain read):
 //   - the delegation verifier's three readers (`vaultChainReaders`: revocation, session acceptance, the delegator's
 //     signature through the estate observation cache);
-//   - the vault-key authorization verdict (`vault-key.ts`): a live chain read, or a verdict served from D1 (B3).
+//   - the vault-key authorization verdict (`vault-key.ts`): a fresh chain read and local withdrawal check.
 // A request-scoped collector (AsyncLocalStorage; concurrent requests never share one) is entered by a middleware,
 // filled by the readers as they answer, and read by the audit sinks when an event is written.
 //

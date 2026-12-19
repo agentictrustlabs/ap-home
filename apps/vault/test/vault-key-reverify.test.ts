@@ -3,13 +3,13 @@
 // It used to be pinned at bind time and never asked about again: a revoked authorization, or one whose signing
 // credential a recovery retired, kept licensing this host to unwrap the person's records until an unsigned expiry up
 // to 400 days out, and no route could withdraw it. Now: a use re-asks the chain (signature still valid AND hash not
-// revoked) once the verdict term (SIG_VERDICT_TTL_SECONDS, the delegation-signature term) has passed; the owner can
+// revoked) at every use; the owner can
 // withdraw the binding (`/custody/vault-key/revoke`, proof of control); a signed validity window bounds the expiry.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildVaultKeyUseCaveat, buildCaveat, encodeTimestampTerms, hashDelegation } from '@agenticprimitives/delegation';
 import { canonicalize, sha256Hex } from '@agenticprimitives/key-authorization';
 import { buildVaultKeyVerifier, verifyAndStoreBinding, type VaultKeyEnv } from '../src/vault-key';
-import { getVaultKeyBindingRow, SIG_VERDICT_TTL_SECONDS } from '../src/db';
+import { getVaultKeyBindingRow, putVaultKeyBindingRow } from '../src/db';
 import { migratedD1, d1Available } from './support/d1.js';
 
 const OWNER = '0x6239a50bf724eae48e2d86af5df21ba294c27330';
@@ -77,15 +77,17 @@ describe.skipIf(!d1Available)('the vault-key authorization is re-verified on cha
     expect(await useOnce()).toBe(false);
   });
 
-  it('accepts it while the chain does, remembers that for one verdict term, then asks again (audit P1-3)', async () => {
+  it.each(['revoked', 'retired'])('refuses the very next operation once %s, including pre-upgrade cache entries', async (mode) => {
     expect(await useOnce()).toBe(true);
     const asked = chain.calls;
     expect(asked).toBeGreaterThan(0);
-    chain.revoked = true;              // revoked after the verdict was taken …
-    expect(await useOnce()).toBe(true); // … within the term the remembered verdict stands, with no chain read
-    expect(chain.calls).toBe(asked);
-    sqlite.prepare("UPDATE delegation_sig_verdicts SET verified_at = datetime('now', ?)").run(`-${SIG_VERDICT_TTL_SECONDS + 1} seconds`);
-    expect(await useOnce()).toBe(false); // … and once it has passed, the chain's answer wins
+    const pin = await sha256Hex(canonicalize({ ...(authorization() as object), salt: '777' } as never));
+    sqlite.prepare('INSERT OR REPLACE INTO delegation_sig_verdicts(verdict_key, chain_id, verified_at) VALUES (?, ?, CURRENT_TIMESTAMP)')
+      .run('vault-key-authorization:' + pin, 28191);
+    if (mode === 'revoked') chain.revoked = true;
+    else chain.signed = false;
+    expect(await useOnce()).toBe(false);
+    expect(chain.calls).toBeGreaterThan(asked);
   });
 
   it('bounds the stored expiry by the validity window the owner signed (audit P1-3)', async () => {
@@ -113,6 +115,18 @@ describe.skipIf(!d1Available)('the owner withdraws the binding (audit P1-3)', ()
     const app = (await import('../src/index.js')).default as { fetch: (r: Request, e: never) => Promise<Response> };
     return app.fetch(new Request('https://mcp.test/custody/vault-key/revoke', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), env as never);
   };
+
+  it('never changes the vault or its case-sensitive wrapping key during a rebind, even after withdrawal', async () => {
+    await bound();
+    const original = (await getVaultKeyBindingRow(env.DB, OWNER, 'home-vault-test'))!;
+    const fresh = { ...original, authorization_digest: '0x' + 'aa'.repeat(32) };
+    expect(await putVaultKeyBindingRow(env.DB, { ...fresh, vault_id: 'different' })).toBe(false);
+    sqlite.exec('UPDATE vault_key_bindings SET revoked_at=CURRENT_TIMESTAMP');
+    expect(await putVaultKeyBindingRow(env.DB, { ...fresh, kms_key_ref: 'KEK-1' })).toBe(false);
+    expect(await getVaultKeyBindingRow(env.DB, OWNER, 'home-vault-test')).toBeNull();
+    expect(await putVaultKeyBindingRow(env.DB, fresh)).toBe(true);
+    expect((await getVaultKeyBindingRow(env.DB, OWNER, 'home-vault-test'))!.kms_key_ref).toBe('kek-1');
+  });
 
   it('sets revoked_at on proof of control, and the binding stops resolving (audit P1-3)', async () => {
     await bound();

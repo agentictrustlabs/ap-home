@@ -469,7 +469,8 @@ export async function getAnyVaultKeyBindingRow(
 
 /** Upsert a vault-key binding (created by the connected-custodian ceremony, P5) — unless its authorization's digest has
  *  been revoked. The revocation test is IN the statement, so a revoke that lands between a bind's checks and this write
- *  still wins (audit P1-3). Returns false when the digest is revoked and nothing was written. */
+ *  still wins (audit P1-3). A recovered account must keep its original vault and case-sensitive key reference.
+ *  A concurrent rebind cannot replace either value. Returns false if no change was allowed. */
 export async function putVaultKeyBindingRow(
   db: D1Database,
   row: Omit<VaultKeyBindingRow, 'created_at' | 'updated_at' | 'revoked_at' | 'authorization_digest'> & { authorization_digest: string },
@@ -490,7 +491,9 @@ export async function putVaultKeyBindingRow(
          authorization_hash = excluded.authorization_hash,
          authorization_digest = excluded.authorization_digest,
          updated_at = CURRENT_TIMESTAMP,
-         revoked_at = NULL`,
+         revoked_at = NULL
+       WHERE vault_key_bindings.vault_id = excluded.vault_id
+         AND vault_key_bindings.kms_key_ref = excluded.kms_key_ref`,
     )
     .bind(
       row.owner_address.toLowerCase(),

@@ -2051,7 +2051,7 @@ app.post('/custody/vault-key/bind', async (c) => {
 // revokeChallengeHash(owner, this server, issuedAt) — verified by ERC-1271 through the UniversalSignatureValidator, ±300 s.
 // The binding's `revoked_at` is set, so every vault op for her fails closed until she signs a NEW authorization (a
 // revoked one is never bound again). Revoking the authorization's hash on the DelegationManager has the same effect
-// within one verdict term (SIG_VERDICT_TTL_SECONDS), because every use re-asks the chain after that term.
+// on the next operation once the chain reports it. Prior D1 verdicts grant no access.
 app.post('/custody/vault-key/revoke', async (c) => {
   let body: Record<string, unknown> = {};
   try { body = (await c.req.json()) as Record<string, unknown>; } catch { return c.json({ error: 'malformed body' }, 400); }
