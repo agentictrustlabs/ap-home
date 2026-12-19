@@ -34,7 +34,7 @@ vi.mock('../_lib/verify-delegation', () => ({ verifyDelegation: fixture.verify }
 const clientId = 'local';
 const key = 'app-grants:' + fixture.owner;
 const cache = new Map<string, string>();
-const env = { AUTH_CODES: {
+const storage = {
   get: async (k: string) => cache.get(k) ?? null,
   put: async (k: string, value: string) => { cache.set(k, value); },
   delete: async (k: string) => { cache.delete(k); },
@@ -43,7 +43,8 @@ const env = { AUTH_CODES: {
     cache.set(k, replacement);
     return true;
   },
-} } as never;
+};
+const env = { AUTH_CODES: storage } as never;
 const request = (token: string, body?: unknown) => new Request('https://home.test/connect/app-grants', {
   method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined, headers: { authorization: 'Bearer ' + token },
 });
@@ -123,6 +124,33 @@ describe('owner-assisted recovery of an existing app grant', () => {
       expect(results.map(r => r.status).sort()).toEqual([200, 409]);
       expect(JSON.parse(cache.get(key)!)).toEqual([expect.objectContaining({ clientId }), ...prior]);
     }
+  });
+
+  it.each(['forget', 'remove', 'remove act', 'replace act', 'rotate'])('preserves a concurrent import during %s', async action => {
+    const existing = make();
+    const delegation = { ...existing.delegation, salt: '22' };
+    const ref = wireRef(delegation);
+    const prior = { clientId: 'other', delegate: fixture.app, delegation, wires: [{ ref, wire: delegation }] };
+    const raw = JSON.stringify([prior], null, 2);
+    cache.set(key, raw);
+    const edit = action === 'forget' ? { forget: true }
+      : action === 'remove' ? { revoked: true }
+      : action === 'remove act' ? { revoked: true, ref }
+      : action === 'replace act' ? { delegation, ref, nextRef: ref }
+      : { delegation };
+    // Complete the other Home's restore just before the stale write reaches storage.
+    const compareAndSet = vi.fn(async (k: string, prev: string | null, next: string) => {
+      expect(prev).toBe(raw);
+      expect((await post({ clientId, restore: existing })).status).toBe(200);
+      return storage.compareAndSet(k, prev, next);
+    });
+    const response = await onRequestPost({
+      request: request('owner', { clientId: 'other', ...edit }),
+      env: { AUTH_CODES: { ...storage, compareAndSet } } as never,
+    });
+    expect(response.status).toBe(409);
+    expect(compareAndSet).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(cache.get(key)!)).toEqual([expect.objectContaining({ clientId, restoredRef: existing.ref }), prior]);
   });
 
   it('labels a shared site key only by its digest and refuses to duplicate any existing secondary grant', async () => {

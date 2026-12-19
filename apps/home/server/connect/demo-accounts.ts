@@ -32,6 +32,7 @@ import { buildActAsMeSet, signActAsMeSet, PAYMENT_CAPABILITY, type ActChoice } f
 import type { Address, CredentialPrincipal, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { clientSessionTtl } from '../_lib/session-ttl';
+import { commitAppGrantRows } from '../oidc/app-grant-row';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { demoCustodianAddress, demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, listDemoPersonas, signDigestAsDemoPersona, type DemoPersona } from '../_lib/demo-custody';
 import { issueAskAsMeDelegation, issueSiteDelegation, toWire } from '../../src/lib/delegation';
@@ -211,10 +212,18 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // so the demo persona can see and REVOKE what their assistant holds. A rebuildable pointer; the chain is the record.
   if (isAsk) {
     const key = `app-grants:${sa.toLowerCase()}`;
-    const rows = JSON.parse((await env.AUTH_CODES.get(key)) ?? '[]') as Array<{ clientId: string }>;
-    const next = rows.filter((r) => r.clientId !== clientId);
-    next.unshift({ clientId, template, delegate: template === 'act-as-me' ? client.delegate : askDelegate, delegation: toWire(delegation), issuedAt: Date.now(), ...(actSet ? { wires: actSet } : {}) } as never);
-    await env.AUTH_CODES.put(key, JSON.stringify(next.slice(0, 50)));
+    const snapshot = await env.AUTH_CODES.get(key);
+    const rows = JSON.parse(snapshot ?? '[]') as Array<{ clientId: string; restoredRef?: string }>;
+    // The automatic demo flow has no consent sheet to reconcile a restored grant for this same client.
+    if (rows.some(r => r.clientId === clientId && r.restoredRef !== undefined)) {
+      return json({ error: 'Review the restored app permission in Connected before trying demo sign-in again.' }, 409);
+    }
+    const others = rows.filter((r) => r.clientId !== clientId);
+    if (others.length >= 50) return json({ error: 'Review your connected apps before starting a new sign-in. The list is full.' }, 409);
+    const row = { clientId, template, delegate: template === 'act-as-me' ? client.delegate : askDelegate, delegation: toWire(delegation), issuedAt: Date.now(), ...(actSet ? { wires: actSet } : {}) };
+    if (!await commitAppGrantRows(env.AUTH_CODES, key, snapshot, [row, ...others])) {
+      return json({ error: 'Your connected apps changed. Retry demo sign-in.' }, 409);
+    }
   }
 
   // The identity half. Binding the digest to this client keeps silent re-auth (/token

@@ -13,7 +13,7 @@ import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { getClient } from '../../src/lib/oidc-clients';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
 import { wireValidUntil } from '../../src/lib/consent-terms';
-import { wireRef, type AppGrantRow } from '../oidc/app-grant-row';
+import { commitAppGrantRows, wireRef, type AppGrantRow } from '../oidc/app-grant-row';
 import { refsOf } from './logout';
 import { readRecognition } from '../_lib/recognition';
 import { recoverAppGrant } from '../lib/recover-app-grant';
@@ -100,11 +100,16 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       return json({ error: 'the grant list changed during restore' }, 409);
     return json({ ok: true, restoredRef: grant.restoredRef });
   }
-  const rows = JSON.parse((await env.AUTH_CODES.get(key)) ?? '[]') as Row[];
+  const original = await env.AUTH_CODES.get(key);
+  const rows = JSON.parse(original ?? '[]') as Row[];
+  const commit = async (next: Row[], result: { remaining?: number; replaced?: true } = {}) => {
+    if (!await commitAppGrantRows(env.AUTH_CODES, key, original, next))
+      return json({ error: 'the grant list changed during this edit' }, 409);
+    return json({ ok: true, ...result });
+  };
   const save = async (change: (r: Row) => Row): Promise<Response> => {
     if (!rows.some((r) => r.clientId === body.clientId)) return json({ error: 'no grant row for that client' }, 404);
-    await env.AUTH_CODES.put(key, JSON.stringify(rows.map((r) => (r.clientId === body.clientId ? change(r) : r))));
-    return json({ ok: true });
+    return commit(rows.map((r) => (r.clientId === body.clientId ? change(r) : r)));
   };
   // Spec 445 §7 — the person's own controls over remembered consent.
   // FORGET drops what the Allow agreed to, so the next sign-in shows the sheet. The row stays: its wires are still live on
@@ -137,20 +142,17 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!row || !w) return json({ error: 'no act wire with that ref' }, 404);
     if (body.revoked === true) {
       const wires = row.wires!.filter((x) => x.ref.toLowerCase() !== body.ref!.toLowerCase());
-      await env.AUTH_CODES.put(key, JSON.stringify(rows.map((r) => (r.clientId === body.clientId ? { ...r, wires } : r))));
-      return json({ ok: true, remaining: wires.length });
+      return commit(rows.map((r) => (r.clientId === body.clientId ? { ...r, wires } : r)), { remaining: wires.length });
     }
     const rep = body.delegation as (Row['delegation'] & { delegator?: string; delegate?: string }) | undefined;
     const nextRef = typeof (body as { nextRef?: unknown }).nextRef === 'string' ? (body as { nextRef: string }).nextRef : '';
     if (!rep || !nextRef) return json({ error: 'revoked: true, or a replacement delegation with its nextRef, is required' }, 400);
     if (String(rep.delegator ?? '').toLowerCase() !== String(w.wire.delegator ?? '').toLowerCase() || String(rep.delegate ?? '').toLowerCase() !== String(w.wire.delegate ?? '').toLowerCase()) return json({ error: 'the replacement must be the same wire re-issued (same delegator and delegate)' }, 400);
     const wires = row.wires!.map((x) => (x.ref.toLowerCase() === body.ref!.toLowerCase() ? { ...x, wire: rep, ref: nextRef } : x));
-    await env.AUTH_CODES.put(key, JSON.stringify(rows.map((r) => (r.clientId === body.clientId ? { ...r, wires } : r))));
-    return json({ ok: true, replaced: true });
+    return commit(rows.map((r) => (r.clientId === body.clientId ? { ...r, wires } : r)), { replaced: true });
   }
   if (body.revoked === true) {
-    await env.AUTH_CODES.put(key, JSON.stringify(rows.filter((r) => r.clientId !== body.clientId)));
-    return json({ ok: true });
+    return commit(rows.filter((r) => r.clientId !== body.clientId));
   }
   if (body.delegation && typeof body.delegation === 'object') {
     const row = rows.find((r) => r.clientId === body.clientId);
@@ -165,8 +167,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       if (!grant || grant === 'ended') return json({ error: 'could not verify the re-issued app grant' }, 422);
       return save(r => ({ ...r, ...grant }));
     }
-    await env.AUTH_CODES.put(key, JSON.stringify(rows.map((r) => (r.clientId === body.clientId ? { ...r, delegation: body.delegation } : r))));
-    return json({ ok: true, replaced: true });
+    const delegation = body.delegation;
+    return commit(rows.map((r) => (r.clientId === body.clientId ? { ...r, delegation } : r)), { replaced: true });
   }
   return json({ error: 'revoked: true or a replacement delegation is required' }, 400);
 };

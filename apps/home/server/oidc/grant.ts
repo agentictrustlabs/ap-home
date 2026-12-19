@@ -34,7 +34,7 @@ import { programMember, recordPartner } from '../_lib/partner-roster';
 import { isMarkedMember, linkMaySteward } from '../_lib/steward-record';
 import { isRememberedTemplate, termsFor } from '../../src/lib/consent-terms';
 import { resolveClient } from '../_lib/oidc-registry';
-import { nextAppGrantRow, readRows } from './app-grant-row';
+import { commitAppGrantRows, nextAppGrantRow, type AppGrantRow } from './app-grant-row';
 import { readRecognition } from '../_lib/recognition';
 import { DEMO_MARK, demoKeySigned, mintIdTokenWithProvenance } from '../_lib/demo-provenance';
 
@@ -208,21 +208,6 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     demo,
   );
 
-  // SEC-002 closure: bind the canonical delegation digest to its originating client.
-  // /token grant_type=delegation re-verifies that any silent-reauth request with this
-  // delegation matches this client_id, so a leaked delegation can't be replayed to
-  // mint id_tokens for a DIFFERENT relying app.
-  await env.AUTH_CODES.put(
-    `oidc-deleg:${v.digest.toLowerCase()}`,
-    // The profile name rides the binding too: /token's SILENT RE-AUTH mints from this record, not
-    // from a grant, so without it a nameless member would have a name on their first token and none
-    // on every one after — the seat label would vanish the moment the app refreshed its session.
-    // The email rides it for exactly the same reason as the name: a silent re-auth mints from this
-    // record, so leaving it off would put the claim on the first token and on none of the ones after.
-    JSON.stringify({ client_id: grant.client_id, agent_name: grant.agent_name, profile_name: profileName, profile_email: profileEmail, ...(demo ? { made_by: DEMO_MARK } : {}) }),
-    { expirationTtl: ttl },
-  );
-
   // ADR-0025 / spec 246: persist the private related-agent link into the person's
   // vault (Connect-home KV) during this authenticated, home-origin-only ceremony.
   // `requestedBy` is the SERVER-authoritative client_id (not from the request body).
@@ -331,7 +316,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!body.org && body.delegation?.delegator) {
     const person = String(body.delegation.delegator).toLowerCase();
     const key = `app-grants:${person}`;
-    const rows = await readRows(env.AUTH_CODES, person);
+    const snapshot = await env.AUTH_CODES.get(key);
+    const rows = JSON.parse(snapshot ?? '[]') as AppGrantRow[];
+    const others = rows.filter((r) => r.clientId !== grant.client_id);
+    if (others.length >= 50) return json({ error: 'Review your connected apps before starting a new sign-in. The list is full.' }, 409);
     // Spec 445 §4 — what this Allow agreed to: computed here from the registry, never taken from the request.
     // AND ONLY WHEN THE PERSON IS PROVED. This endpoint checks `Origin`, which only a browser cannot fake, and a wire, which
     // an app already holds. Replayed from a server, that would write today's terms over a signature made under narrower
@@ -355,8 +343,25 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       origin: new URL(grant.redirect_uri).origin,
       now: Date.now(),
     });
-    await env.AUTH_CODES.put(key, JSON.stringify([row, ...rows.filter((r) => r.clientId !== grant.client_id)].slice(0, 50)));
+    if (!await commitAppGrantRows(env.AUTH_CODES, key, snapshot, [row, ...others])) {
+      return json({ error: 'Your connected apps changed. Reload the list before restarting sign-in. Do not repeat a completed transaction.' }, 409);
+    }
   }
+
+  // SEC-002 closure: bind the canonical delegation digest to its originating client.
+  // /token grant_type=delegation re-verifies that any silent-reauth request with this
+  // delegation matches this client_id, so a leaked delegation can't be replayed to
+  // mint id_tokens for a DIFFERENT relying app.
+  await env.AUTH_CODES.put(
+    `oidc-deleg:${v.digest.toLowerCase()}`,
+    // The profile name rides the binding too: /token's SILENT RE-AUTH mints from this record, not
+    // from a grant, so without it a nameless member would have a name on their first token and none
+    // on every one after — the seat label would vanish the moment the app refreshed its session.
+    // The email rides it for exactly the same reason as the name: a silent re-auth mints from this
+    // record, so leaving it off would put the claim on the first token and on none of the ones after.
+    JSON.stringify({ client_id: grant.client_id, agent_name: grant.agent_name, profile_name: profileName, profile_email: profileEmail, ...(demo ? { made_by: DEMO_MARK } : {}) }),
+    { expirationTtl: ttl },
+  );
 
   // spec 272 — WHY NOTHING WAS CHARGED, said out loud.
   //

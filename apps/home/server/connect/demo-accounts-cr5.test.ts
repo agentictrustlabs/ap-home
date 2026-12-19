@@ -99,6 +99,38 @@ describe('demo personas are OFF unless DEMO_PERSONAS_ENABLED=true (audit CR-5)',
 });
 
 describe('demo-signin mints only for a roster persona or what its key custodies on chain (audit CR-5, spec 448 §D)', () => {
+  it('retains the restored row and returns no session if the app list changes during demo consent', async () => {
+    const kv = makeKV();
+    const key = `app-grants:${ALICE}`;
+    const restored = JSON.stringify([{ clientId: 'restored', restoredRef: 'prior' }]);
+    const compareAndSet = vi.fn(async (name: string) => { await kv.put(name, restored); return false; });
+    const env = envOf({ AUTH_CODES: { ...kv, compareAndSet } });
+    const response = await post(env, { handle: 'alice', client_id: 'ap-church', delegation_template: 'ask-as-me' });
+    expect(response.status).toBe(409);
+    expect(compareAndSet).toHaveBeenCalledExactlyOnceWith(key, null, expect.any(String));
+    expect(await kv.get(key)).toBe(restored);
+    const reply = await response.json();
+    expect(reply).not.toHaveProperty('homeSession');
+    expect(reply).not.toHaveProperty('id_token');
+  });
+  it('does not drop the oldest grant when a new demo app would exceed capacity', async () => {
+    const kv = makeKV();
+    const key = `app-grants:${ALICE}`;
+    const full = JSON.stringify([...Array.from({ length: 49 }, (_, i) => ({ clientId: String(i) })), { clientId: 'restored', restoredRef: 'prior' }]);
+    await kv.put(key, full);
+    const env = envOf({ AUTH_CODES: kv });
+    expect((await post(env, { handle: 'alice', client_id: 'ap-church', delegation_template: 'ask-as-me' })).status).toBe(409);
+    expect(await kv.get(key)).toBe(full);
+  });
+  it('requires reconciliation before automatic demo consent can replace a restored permission for the same app', async () => {
+    const kv = makeKV();
+    const key = `app-grants:${ALICE}`;
+    const restored = JSON.stringify([{ clientId: 'ap-church', restoredRef: 'prior' }]);
+    await kv.put(key, restored);
+    const env = envOf({ AUTH_CODES: kv });
+    expect((await post(env, { handle: 'alice', client_id: 'ap-church', delegation_template: 'ask-as-me' })).status).toBe(409);
+    expect(await kv.get(key)).toBe(restored);
+  });
   it('a self link written in the Home does not make a non-roster address signable (the P5-1 chain)', async () => {
     const env = envOf();
     // Step 2 of the forgery wrote exactly this record through /connect/related-orgs.

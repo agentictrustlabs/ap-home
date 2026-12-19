@@ -15,8 +15,26 @@ export async function listAppGrants(token: string, onIncomplete?: (incomplete: b
   return b.grants;
 }
 
-const post = (token: string, body: Record<string, unknown>) =>
-  fetch('/connect/app-grants', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+export class AppGrantUpdateError extends Error {
+  constructor(readonly status: number, recognitionRequired = false) {
+    super(status === 409 ? 'The permission list changed before Home could save this update.'
+      : recognitionRequired ? 'Sign in again to turn off Ask me every time.'
+      : 'Home could not confirm the update to your permission list.');
+  }
+}
+
+// A chain receipt and Home's acknowledgement are separate. Never retry a
+// write against a changed list or treat an error page as an acknowledgement.
+async function post(token: string, body: Record<string, unknown>): Promise<void> {
+  const r = await fetch('/connect/app-grants', {
+    method: 'POST', redirect: 'error',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  }).catch(() => null);
+  if (!r?.ok || (await r.json().catch(() => null))?.ok !== true) {
+    throw new AppGrantUpdateError(r?.status ?? 0, r?.status === 403 && body.askEveryTime === false);
+  }
+}
 
 /** Spec 445 §7 — the next sign-in shows the sheet. The row and its wires stay, so they can still be revoked. */
 export const forgetAppConsent = (token: string, clientId: string) => post(token, { clientId, forget: true });
@@ -34,10 +52,10 @@ export async function listRememberedSignIns(token: string): Promise<RememberedSi
 }
 
 export async function forgetAppGrant(token: string, clientId: string): Promise<void> {
-  await fetch('/connect/app-grants', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ clientId, revoked: true }) });
+  await post(token, { clientId, revoked: true });
 }
 
 /** Spec 397 §11 — forget ONE act wire after she revoked it on chain; the row (and its ask wire) stays. */
 export async function forgetAppGrantWire(token: string, clientId: string, ref: string): Promise<void> {
-  await fetch('/connect/app-grants', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ clientId, ref, revoked: true }) });
+  await post(token, { clientId, ref, revoked: true });
 }

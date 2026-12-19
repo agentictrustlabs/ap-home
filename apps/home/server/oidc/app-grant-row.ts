@@ -6,6 +6,7 @@ import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
 import { termsDigest, wireValidUntil, type ConsentTermsV1 } from '../../src/lib/consent-terms';
+import type { KVNamespace } from '../_lib/server-broker';
 import type { IncomingDelegation } from '../_lib/verify-delegation';
 
 export type WireKind = 'site' | 'ask' | 'vault';
@@ -116,6 +117,18 @@ export function nextAppGrantRow(prev: AppGrantRow | undefined, a: NewAllow): App
     .slice(0, MAX_SUPERSEDED);
   if (stillLive.length) row.superseded = stillLive;
   return row;
+}
+
+/** HOME-PORT-1. Compare the original bytes, including null for an absent list.
+ * Legacy adapters cannot import grants and retain their existing write path.
+ * Never retry a contested edit against a different list. */
+export async function commitAppGrantRows(
+  kv: Pick<KVNamespace, 'put' | 'compareAndSet'>, key: string, expected: string | null, next: unknown[],
+): Promise<boolean> {
+  const replacement = JSON.stringify(next);
+  if (kv.compareAndSet) return kv.compareAndSet(key, expected, replacement);
+  await kv.put(key, replacement);
+  return true;
 }
 
 export const readRows = async (kv: { get(k: string): Promise<string | null> }, person: string): Promise<AppGrantRow[]> =>

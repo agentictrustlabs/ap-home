@@ -44,6 +44,7 @@ vi.mock('@agenticprimitives/connect', async (orig) => ({ ...(await orig<object>(
 vi.mock('./app-grant-row', async (orig) => ({ ...(await orig<object>()), wireRef: () => '0xdigest' }));
 
 import { onRequestPost } from './remembered';
+import type { KVNamespace } from '../_lib/server-broker';
 import { onRequestPost as tokenPost } from '../token';
 import { termsDigest, termsFor } from '../../src/lib/consent-terms';
 import { askAsMeCaveats, siteCaveats } from '../../src/lib/delegation';
@@ -67,8 +68,9 @@ const rowFor = (over: Record<string, unknown> = {}) => {
 };
 
 let store: Map<string, string>;
-const env = () => ({
+const env = (compareAndSet?: KVNamespace['compareAndSet']) => ({
   AUTH_CODES: {
+    compareAndSet,
     async get(k: string) { return store.get(k) ?? null; },
     async put(k: string, v: string) { store.set(k, v); },
     async delete(k: string) { store.delete(k); },
@@ -76,13 +78,13 @@ const env = () => ({
 }) as never;
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'; // RFC 7636 appendix B
 const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
-const ask = (over: Record<string, unknown> = {}, headers: Record<string, string> = { origin: ISS }) =>
+const ask = (over: Record<string, unknown> = {}, headers: Record<string, string> = { origin: ISS }, compareAndSet?: KVNamespace['compareAndSet']) =>
   onRequestPost({
     request: new Request(`${ISS}/oidc/remembered`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({ client_id: 'reader', redirect_uri: REDIRECT, code_challenge: CHALLENGE, code_challenge_method: 'S256', delegation_template: 'site-login', nonce: 'n', person: PERSON, agent_name: '', profile_name: 'Ruth', ...over }),
     }),
-    env: env(),
+    env: env(compareAndSet),
   });
 const reason = async (r: Response) => (await r.json() as { consent_required?: string }).consent_required;
 
@@ -127,6 +129,16 @@ describe('when every line holds', () => {
   it('checks every wire on chain, now', async () => {
     await ask();
     expect(h.verify).toHaveBeenCalledTimes(2);
+  });
+  it('skips a stale visit timestamp when a concurrent grant edit wins', async () => {
+    const key = `app-grants:${PERSON}`;
+    const snapshot = JSON.stringify([rowFor()], null, 2);
+    store.set(key, snapshot);
+    const updated = JSON.stringify([rowFor({ askEveryTime: true })]);
+    const write = vi.fn(async (name: string) => { store.set(name, updated); return false; });
+    expect((await ask({}, { origin: ISS }, write)).status).toBe(200);
+    expect(write).toHaveBeenCalledExactlyOnceWith(key, snapshot, expect.stringContaining('lastUsedAt'));
+    expect(store.get(key)).toBe(updated);
   });
   it('renews the binding the app\'s silent re-auth runs on, and records the visit', async () => {
     await ask();

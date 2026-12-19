@@ -60,9 +60,14 @@ source Home credentials or sharing KV between them.
   the history of a shared delegate, or recover an organization-to-broker
   grant. Preserve source data until all outstanding grants are reconciled.
 * Use an atomic compare-and-set on the destination list, including an absent
-  key. A concurrent import must never overwrite another. Return a conflict
-  on a changed list and refuse imports on adapters without atomic writes.
-  Finish editing the destination's app permissions before importing.
+  key. Every writer on a Home that allows imports must compare the exact
+  bytes it read. This includes ordinary edits, revocation cleanup, rotation,
+  sign-in, demo grants and remembered sign-in timestamps. Return a conflict
+  for a stale edit or grant. A stale activity timestamp may be discarded.
+  Do not replay a chain transaction on a list conflict. Reload the list
+  before reconciling. A new grant must not evict a restored permission.
+  Legacy storage without atomic updates retains the existing editing path
+  and refuses imports. Never retry a failed atomic write as a plain write.
 
 ## Owner controls in Connected
 
