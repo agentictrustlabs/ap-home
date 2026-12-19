@@ -41,7 +41,7 @@ describe('the runtime requires durable signing and delegation events (ARCH-H5)',
   });
 
   it.each([
-    'key-custody.sign', 'key-custody.relay.sign', 'delegation.mint', 'delegation.revoke',
+    'key-custody.sign', 'key-custody.relay.sign', 'credential.issuance-evidence.mint', 'delegation.mint', 'delegation.revoke',
     'delegation.verify.accept', 'mcp-runtime.service-mac.issue', 'mcp-runtime.service-mac.accept',
     'mcp-runtime.with-delegation.accept', 'mcp-runtime.verify-resource.accept',
     'mcp-runtime.invocation-proof.accept', 'key_release.approved', 'read',

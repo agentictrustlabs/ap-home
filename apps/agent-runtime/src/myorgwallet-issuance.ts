@@ -5,6 +5,8 @@ import {
   type SignedIssuerKeyFacetV1,
 } from "@agenticprimitives/privacy-credentials";
 import { createEs256EvidenceMinter } from "@agenticprimitives/delegation";
+import { requiredRuntimeStore, type RuntimeAuditEnv } from "./audit-d1.js";
+import { mintAuditedIssuanceEvidence } from "./credential-issuance-audit.js";
 import { classifiedSignatureVerifier } from "@ap-home/shared/classified-signature";
 import {
   issuingWorkspace,
@@ -28,7 +30,7 @@ import {
   type Hex,
 } from "viem";
 
-type Env = InternalMarkerEnv & {
+type Env = RuntimeAuditEnv & {
   INTERACTIONS?: DurableObjectNamespace;
   RPC_URL: string;
   CHAIN_ID: string;
@@ -214,7 +216,7 @@ export class MyOrgWalletIssuance extends WorkerEntrypoint<Env> {
       sdClaims: { subject, draft: { type, statement, claims, validFrom } },
       sign: async (bytes) => {
         input = new TextDecoder().decode(bytes);
-        evidenceToken = await minter.mint(orgIssuer, {
+        evidenceToken = await mintAuditedIssuanceEvidence(requiredRuntimeStore(this.env), () => minter, orgIssuer, {
           digest: sha256(bytes),
           issuer_key_id: grant.facet.keyId,
           credential_type: statementVct,

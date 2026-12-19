@@ -158,7 +158,7 @@ import {
   createPiiGuardrailSink,
   type AuditSink,
 } from '@agenticprimitives/audit';
-import { createD1AuditSink, createRequiredD1AuditSink, requiresRuntimeAudit } from './audit-d1.js';
+import { createD1AuditSink, requiredRuntimeStore, requiresRuntimeAudit } from './audit-d1.js';
 import { runOrchestration, llmAllowlist, type LlmProvider } from './orchestration.js';
 import { ASK_DISCOVERY_TOOL_IDS, askDiscoveryInvoker, householdMembers, ownAgentsOfType, choicesFor } from '@agenticprimitives/context';
 import { KB_QUESTION_TOOL, kbQuestionInvoker, KB_RETRIEVE_TOOL, kbRetrieveInvoker } from '@agenticprimitives/context';
@@ -320,9 +320,7 @@ function getInMemoryNonceStore(): NonceStore {
  * Only telemetry may use waitUntil or console alone.
  */
 export function buildAuditSink(env: Env, opts: { deferVia?: { waitUntil(p: Promise<unknown>): void } } = {}): AuditSink {
-  const required = env.OPS || env.AUDIT_CHAIN
-    ? chainedAuditSinkFor(env)
-    : env.DB ? createPiiGuardrailSink(createRequiredD1AuditSink(env.DB), { mode: 'redact' }) : null;
+  const required = requiredRuntimeStore(env);
   const mirror = createPiiGuardrailSink(createConsoleAuditSink({ prefix: '[AUDIT a2a]' }), { mode: 'redact' });
   const telemetry = env.DB
     ? composeSinks(mirror, createPiiGuardrailSink(createD1AuditSink(env.DB), { mode: 'redact' }))
