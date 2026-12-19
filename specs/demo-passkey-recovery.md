@@ -24,6 +24,14 @@ The command runs the browser and vault exercise followed by a separate synthetic
 
 The browser exercise uses the Home client and route handlers. The test replaces the sponsored transaction relay with a local EntryPoint submission. Two independent Chromium profiles simulate devices. The authenticator is virtual. Before the primary signer is retired, the original grant must still work and its data must remain intact. After retirement, require both Home and the runtime to refuse old sessions. Reapprove the same site and vault permissions explicitly and check revocation again.
 
+## Planned passkey replacement on generation 5
+
+When the original passkey still works, the person can review their standing grants and choose which to keep. Require a complete inventory of apps, agent grants and kept modules before asking for approval. Only replace a passkey on a verified self-governing account using this ceremony. A lost credential follows the recovery path above, with no automatic reapproval.
+
+Keep the old signer selected until it signs the single operation that adds the replacement, retires the original, reapproves the selected digests and revokes excluded grants held by Home. After confirmation, index the new passkey through the on-chain claim route and request a fresh proof using that exact credential. Only a session on the original account can update grant pointers and lineage. If sign-in or record updates fail after confirmation, report the change on chain and the unfinished steps separately.
+
+The isolated exercise uses a third browser profile for planned replacement. Verify the custody epoch advances once, a selected standing approval survives, a selected key-signed grant is reissued on the same terms, an excluded approval expires and a disconnected app’s grant is revoked on chain. Confirm that Home and the runtime accept the replacement and reject the retired credential. Check a new approval from the replacement afterwards. The local relay, grant audit and lineage store are test fixtures.
+
 ## Operator pilot
 
 Build a private, independent development Home with `NEXT_PUBLIC_CREDENTIAL_METHODS=google,email,passkey`. Use one origin for both devices. Use only disposable accounts on this estate. Do not add a personal passkey to a shared demo account.

@@ -778,7 +778,7 @@ export async function secureHomeGoogleNoName(
 
 /** A backup can be the only credential available on a fresh device. Resolve its existing
  *  Home on this origin, without any path to registration or account derivation. */
-export async function linkedPasskeyLogin(): Promise<
+export async function linkedPasskeyLogin(expected?: { credentialIdDigest: Hex; agent: Address }): Promise<
   { status: 'issued'; token: string; agent: Address } | { status: 'rejected'; reason: string }
 > {
   const r = await fetch('/connect/passkey-challenge', { cache: 'no-store', redirect: 'error' });
@@ -787,7 +787,14 @@ export async function linkedPasskeyLogin(): Promise<
     throw new Error('Could not start backup sign-in. Try again at the Home where you added the passkey.');
   }
   const previous = loadPasskey();
-  const { credentialIdDigest, signature } = await connectAssertionDiscoverable(challenge as Hex, { preferLocalDevice: false });
+  // A planned replacement has both the retired and the new passkey on this device.
+  // Use the new credential's allow-list instead of asking the person to guess.
+  if (expected && previous?.credentialIdDigest.toLowerCase() !== expected.credentialIdDigest.toLowerCase()) {
+    return { status: 'rejected', reason: 'The replacement passkey is no longer selected.' };
+  }
+  const { credentialIdDigest, signature } = expected
+    ? { credentialIdDigest: expected.credentialIdDigest, signature: await signWithPasskey(challenge as Hex) }
+    : await connectAssertionDiscoverable(challenge as Hex, { preferLocalDevice: false });
   let issued = false;
   try {
     const response = await fetch('/connect/passkey', {
@@ -796,7 +803,8 @@ export async function linkedPasskeyLogin(): Promise<
     });
     const body = await response.json().catch(() => null);
     if (!response.ok || body?.status !== 'issued' || typeof body.token !== 'string' || !body.token ||
-        typeof body.agent !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(body.agent)) {
+        typeof body.agent !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(body.agent) ||
+        (expected && body.agent.toLowerCase() !== expected.agent.toLowerCase())) {
       return { status: 'rejected', reason: 'Could not verify this backup passkey. Use the same site where you added it or check the sign-in link from your original Home.' };
     }
     issued = true;
@@ -3288,10 +3296,10 @@ export async function executeCalls(
 // exact hole generation 3 closes (THESIS-1a). Governed accounts (custody mode > 0) rotate through the custody
 // policy's `RotateCredential` action under quorum, which is not this ceremony.
 
-/** Register a NEW passkey on this device and return it as the credential the rotation adds. Overwrites this
- *  device's stored passkey (as `registerPasskey` always has) — the caller keeps the old one to restore on failure. */
-export async function registerPasskeyCredentialRef(label: string): Promise<{ ref: Extract<CredentialRef, { kind: 'passkey' }>; passkey: DemoPasskey }> {
-  const pk = await registerPasskey(label);
+/** Only a destination Home can select the new key immediately. A local rotation must
+ *  keep the old credential selected until it has authorized the on-chain replacement. */
+export async function registerPasskeyCredentialRef(label: string, options: { cache?: boolean } = {}): Promise<{ ref: Extract<CredentialRef, { kind: 'passkey' }>; passkey: DemoPasskey }> {
+  const pk = await registerPasskey(label, options);
   const rpIdHash = await derivePasskeyRpIdHash();
   return { ref: { kind: 'passkey', credentialIdDigest: pk.credentialIdDigest, x: pk.pubKeyX, y: pk.pubKeyY, rpIdHash }, passkey: pk };
 }

@@ -30,7 +30,7 @@ interface RecoveryVault {
 type Handler = (context: FnContext) => Promise<Response>;
 const origin = 'http://localhost:5373';
 
-it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium passkey and retires both credentials in turn', async () => {
+it.skipIf(!out)('Nathan recovers his original Home, retires both credentials, then replaces a working passkey with reviewed grants', async () => {
   let browser: Browser | undefined;
   let vault: RecoveryVault | undefined;
   const chain = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--chain-id', '31337',
@@ -92,7 +92,7 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
     stage = 'deploy local Home';
     const contracts = {
       chainId: 31337, contractsGeneration: 5, entryPoint, universalSignatureValidator: validator,
-      agentAccountFactory: factory, delegationManager, custodyPolicy: policy,
+      agentAccountFactory: factory, delegationManager, custodyPolicy: policy, approvedHashRegistry: registry,
       agentAccountImplementation: await rpc.readContract({ address: factory, abi: artifact('AgentAccountFactory').abi, functionName: 'accountImplementation' }),
       timestampEnforcer: await deploy('TimestampEnforcer'), allowedTargetsEnforcer: await deploy('AllowedTargetsEnforcer'),
       allowedMethodsEnforcer: await deploy('AllowedMethodsEnforcer'), valueEnforcer: await deploy('ValueEnforcer'),
@@ -116,15 +116,22 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
     const valid = async (message: Hex, signature: Hex) => await rpc.readContract({ ...sa,
       functionName: 'isValidSignature', args: [message, signature] }) === '0x1626ba7e';
     const challenge = keccak256(stringToHex('demo-recovery|' + account + '|' + randomBytes(32).toString('hex')));
-    const transact = async (callData: Hex, sign: (digest: Hex) => Promise<Hex>) => {
-      const nonce = await rpc.readContract({ ...entry, functionName: 'getNonce', args: [account, 0n] });
+    const buildOp = async (callData: Hex) => {
+      const nonce = await rpc.readContract({ ...entry, functionName: 'getNonce', args: [account, 0n] }) as bigint;
       const op = { sender: account, nonce, initCode: '0x', callData, preVerificationGas: 80_000n,
         accountGasLimits: toHex((1_500_000n << 128n) | 2_000_000n, { size: 32 }),
         gasFees: toHex((1_000_000_000n << 128n) | 20_000_000_000n, { size: 32 }),
         paymasterAndData: '0x', signature: '0x' };
       const digest = await rpc.readContract({ ...entry, functionName: 'getUserOpHash', args: [op] }) as Hex;
-      op.signature = await sign(digest);
-      await mine(await wallet.writeContract({ ...transaction, ...entry, functionName: 'handleOps', args: [[op], operator] }));
+      return { op, digest };
+    };
+    const submitOp = async (op: Awaited<ReturnType<typeof buildOp>>['op'], signature: Hex) => {
+      const receipt = await mine(await wallet.writeContract({ ...transaction, ...entry, functionName: 'handleOps', args: [[{ ...op, signature }], operator] }));
+      return receipt.transactionHash;
+    };
+    const transact = async (callData: Hex, sign: (digest: Hex) => Promise<Hex>) => {
+      const { op, digest } = await buildOp(callData);
+      await submitOp(op, await sign(digest));
     };
 
     const act = (functionName: string, args: unknown[]) => buildExecuteBatchCallData([{ to: account, value: 0n,
@@ -153,6 +160,7 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
       '/connect/persona-sign': (await import('./persona-sign')).onRequestPost,
       '/connect/passkey-challenge': (await import('./passkey-challenge')).onRequestGet,
       '/connect/passkey/link': (await import('./passkey-link')).onRequestPost,
+      '/connect/passkey/claim': (await import('./passkey-claim')).onRequestPost,
       '/connect/passkey': (await import('./passkey')).onRequestPost,
     };
     const { jwks } = await getServer(env);
@@ -183,7 +191,9 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
     ], {
       input: [
         "export { registerPasskey, signWithPasskey } from './src/lib/passkey';",
-        "export { linkedPasskeyLogin, derivePasskeyRpIdHash } from './src/connect-client';",
+        "export { linkedPasskeyLogin, derivePasskeyRpIdHash, passkeySignHash } from './src/connect-client';",
+        "export { reviewedList, rotateThisDevicePasskey } from './src/home/rotation';",
+        "export { SESSION_STORAGE_KEY } from './src/lib/home-session';",
         "export { linkPasskeyToHome } from './src/home/security-ceremonies';",
         "export { whitelabel } from './src/whitelabel/config';",
       ].join('\n'),
@@ -244,12 +254,15 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
     vault = evidence;
     stage = 'register WebAuthn on an independent browser profile';
     const second = await profile();
-    const cdp = await second.context().newCDPSession(second);
-    await cdp.send('WebAuthn.enable');
-    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
-      protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-      isUserVerified: true, automaticPresenceSimulation: true,
-    } });
+    const authenticator = async (page: Page) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+        protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
+        isUserVerified: true, automaticPresenceSimulation: true,
+      } });
+    };
+    await authenticator(second);
     check(await second.evaluate(() => pilot.whitelabel.onboarding.credentialMethods.join(',') === 'google,email,passkey'));
     const key = await second.evaluate(async () => {
       const p = await pilot.registerPasskey('Nathan backup', { cache: false });
@@ -313,6 +326,116 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
     check(await valid(challenge, await replace(challenge)));
     stage = 'check revoked vault permissions';
     await evidence.confirmRetired();
+
+    // Separate, planned rotation on the same Gen5 account. Both passkeys are available
+    // during the operation. No grant is carried over from the lost-credential exercise.
+    stage = 'prepare the owner for a planned replacement';
+    const third = await profile();
+    await authenticator(third);
+    const current = await third.evaluate(async () => {
+      const p = await pilot.registerPasskey('Nathan current');
+      return { digest: p.credentialIdDigest, x: p.pubKeyX, y: p.pubKeyY, rpIdHash: await pilot.derivePasskeyRpIdHash() };
+    });
+    await transact(act('addPasskey', [current.digest, current.x, current.y, current.rpIdHash]), replace);
+    check((await post('/connect/passkey/claim', { agent: account, credentialIdDigest: current.digest })).ok);
+    const before = await third.evaluate(() => pilot.linkedPasskeyLogin());
+    if (before.status !== 'issued') throw new Error('planned sign-in failed');
+    check(await authorized(before.token) && await acceptedByRuntime(before.token));
+    const deviceSign: Sign = digest => third.evaluate(hash => pilot.signWithPasskey(hash), digest);
+    const term = (n: bigint) => ({ ...delegation, salt: BigInt(delegation.salt) + n });
+    const grant = (n: bigint) => hashDelegation(term(n), 31337, delegationManager);
+    const [keep, drop, app, later, revoke] = [grant(2n), grant(3n), grant(4n), grant(5n), grant(6n)] as const;
+    const appSignature = await deviceSign(app);
+    const appKey = 'app-grants:' + account.toLowerCase();
+    const appWire = { ...term(4n), salt: String(term(4n).salt), signature: appSignature };
+    const row = { clientId: user.client_id, issuedAt: Date.now(), template: 'ask-as-me',
+      delegate: delegation.delegate, delegation: appWire };
+    kv.set(appKey, JSON.stringify([row, { ...row, clientId: 'disconnected-local-app',
+      delegation: { ...appWire, salt: String(term(6n).salt), signature: '0x03' } }]));
+    const revoked = async (digest: Hex) => await rpc.readContract({ address: delegationManager,
+      abi: artifact('DelegationManager').abi, functionName: 'isRevoked', args: [digest] });
+    stage = 'create standing approvals';
+    for (const digest of [keep, drop, revoke]) {
+      await transact(act('approveDigest', [digest]), deviceSign);
+      check(await valid(digest, '0x03') && !await revoked(digest));
+    }
+    check(await valid(app, appSignature) && !await valid(app, '0x03') && !await valid(later, '0x03'));
+    const epoch = async () => await rpc.readContract({ ...sa, functionName: 'custodyEpoch' }) as bigint;
+    const priorEpoch = await epoch();
+
+    // Local fixture for the runtime's read projection, record sink and relay. Home's
+    // app-grant routes, session checks, browser signer, SDK and EntryPoint are real.
+    const appGrants = await import('./app-grants');
+    endpoints['/connect/app-grants'] = ctx => ctx.request.method === 'GET' ? appGrants.onRequestGet(ctx) : appGrants.onRequestPost(ctx);
+    endpoints['/a2a/auth/csrf'] = async () => Response.json({ token: btoa(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })) + '.local' });
+    endpoints['/a2a/rpc'] = async ({ request }) => {
+      const body = await request.json() as { method: string };
+      check(body.method === 'eth_call');
+      return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    };
+    endpoints['/a2a/grants/audit'] = async ({ request }) => {
+      check(await acceptedByRuntime((await request.json() as { session: string }).session));
+      return Response.json({ ok: true, audit: { subject: account, grants: [keep, drop].map((digest, i) => ({
+        digest, signed: 'approved-digest', revoked: false, kind: 'runtime', source: 'standing.grant',
+        holder: delegation.delegate, what: i ? 'End this grant' : 'Keep this grant',
+      })) } });
+    };
+    let recorded = false;
+    endpoints['/a2a/interactions/' + account.toLowerCase() + '/record.put'] = async ({ request }) => {
+      const { session, recordType, record } = await request.json() as { session: string; recordType: string; record: { supersedes: string } };
+      recorded = session !== before.token && await acceptedByRuntime(session) &&
+        recordType === 'delegation.lineage:' + app && record.supersedes === app;
+      return Response.json({ ok: recorded }, { status: recorded ? 200 : 403 });
+    };
+    let pending: Awaited<ReturnType<typeof buildOp>> | undefined;
+    let batches = 0;
+    endpoints['/a2a/account/build-call-userop'] = async ({ request }) => {
+      const { sender, callData, session } = await request.json() as { sender: string; callData: Hex; session: string };
+      check(sender.toLowerCase() === account.toLowerCase() && await acceptedByRuntime(session));
+      pending = await buildOp(callData);
+      return Response.json({ ok: true, userOpHash: pending.digest, userOp: { nonce: String(pending.op.nonce) } });
+    };
+    endpoints['/a2a/account/submit-call-userop'] = async ({ request }) => {
+      const { userOp, session } = await request.json() as { userOp: { signature: Hex }; session: string };
+      if (!pending || !await acceptedByRuntime(session)) return Response.json({ ok: false }, { status: 403 });
+      const transactionHash = await submitOp(pending.op, userOp.signature);
+      pending = undefined;
+      batches++;
+      return Response.json({ ok: true, transactionHash });
+    };
+    stage = 'review and replace the selected device passkey';
+    const result = await third.evaluate(async ({ person, token, keep, app }) => {
+      const save = async (token: string) => localStorage.setItem(pilot.SESSION_STORAGE_KEY, JSON.stringify({ token, via: 'passkey' }));
+      await save(token);
+      const list = await pilot.reviewedList({ person, session: { token } });
+      if (!list.ok || list.wires.length !== 4 || list.warnings.length) throw new Error('review incomplete');
+      const rotation = await pilot.rotateThisDevicePasskey({
+        person, session: { token }, signHash: pilot.passkeySignHash,
+        wires: list.wires, keep: new Set([keep, app]), kept: list.keptModules, label: 'Nathan replacement', onSession: save,
+      });
+      return { rotation, token: JSON.parse(localStorage.getItem(pilot.SESSION_STORAGE_KEY)!).token as string };
+    }, { person: account, token: before.token, keep, app });
+    stage = 'confirm reviewed rotation';
+    if (!result.rotation.ok) throw new Error('rotation failed');
+    const { outcome } = result.rotation;
+    check(batches === 1 && await epoch() === priorEpoch + 1n);
+    check(outcome.reapproved === 1 && outcome.reissued === 1 && outcome.struck === 2);
+    check(await client.hasPasskey(account, outcome.newCredentialIdDigest) && !await client.hasPasskey(account, current.digest));
+    stage = 'verify only the reviewed grants on the same account';
+    check(await valid(keep, '0x03') && !await valid(drop, '0x03') && !await valid(app, appSignature));
+    check(!await revoked(keep) && !await revoked(app) && await revoked(revoke) && !await valid(revoke, '0x03'));
+    check(await valid(app, '0x03') && !await valid(later, '0x03'));
+    stage = 'confirm replacement session and lineage';
+    check(!await authorized(before.token) && !await acceptedByRuntime(before.token));
+    check(await authorized(result.token) && await acceptedByRuntime(result.token));
+    check(recorded && outcome.warnings.length === 1 && outcome.warnings[0]!.includes('excluded'));
+    const grants = JSON.parse(kv.get(appKey)!);
+    check(grants.length === 1 && grants[0].clientId === user.client_id);
+    const refreshed = grants[0].delegation as DelegationWire;
+    check(refreshed.signature === '0x03' && hashDelegation({ ...refreshed, salt: BigInt(refreshed.salt) }, 31337, delegationManager) === app);
+    stage = 'approve a new grant using the replacement on the original account';
+    await transact(act('approveDigest', [later]), deviceSign);
+    check(await valid(later, '0x03') && !await valid(drop, '0x03') && !await valid(renewedDigest, renewedSignature));
     check(!blocked.length);
   } catch (error) {
     // Do not include browser payloads, generated credentials, signed operations or provider errors.
@@ -329,6 +452,8 @@ it.skipIf(!out)('Nathan recovers his original Home with an independent Chromium 
 }, 60_000);
 
 declare const pilot: Pick<typeof import('../../src/lib/passkey'), 'registerPasskey' | 'signWithPasskey'>
-  & Pick<typeof import('../../src/connect-client'), 'linkedPasskeyLogin' | 'derivePasskeyRpIdHash'>
+  & Pick<typeof import('../../src/home/rotation'), 'reviewedList' | 'rotateThisDevicePasskey'>
+  & Pick<typeof import('../../src/lib/home-session'), 'SESSION_STORAGE_KEY'>
+  & Pick<typeof import('../../src/connect-client'), 'linkedPasskeyLogin' | 'derivePasskeyRpIdHash' | 'passkeySignHash'>
   & Pick<typeof import('../../src/home/security-ceremonies'), 'linkPasskeyToHome'>
   & Pick<typeof import('../../src/whitelabel/config'), 'whitelabel'>;
