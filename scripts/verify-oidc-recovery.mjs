@@ -13,7 +13,7 @@ const address = value => typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fields = ['version', 'kind', 'estate', 'chainId', 'factory', 'capturedAt', 'bindings'];
 
-function inspect(bytes, kind, expected) {
+export function inspect(bytes, kind, expected) {
   let record;
   try { record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { throw new InvalidEvidence('Inventory must be valid UTF-8 JSON.'); }
@@ -60,7 +60,7 @@ export function compareRecovery(expected, baseline, restored, rederived) {
   return result;
 }
 
-function readPrivate(file) {
+export function readPrivate(file) {
   const directory = dirname(file);
   const ownerOnly = s => s.uid === process.getuid?.() && !(s.mode & 0o077);
   const parent = lstatSync(directory);

@@ -45,7 +45,7 @@
     "check:live-gates-trend": "tsx scripts/live-gates-trend.mts",
     "check:live-gates:runner": "tsx scripts/live-gates-runner.mts",
     "pins:bump": "ap upgrade --pin newest",
-    "test:release-tools": "node --test scripts/evaluation-install.test.mjs scripts/verify-oidc-recovery.test.mjs scripts/verify-vault-key-bindings.test.mjs && tsx --test scripts/verify-custody-derivation.test.mts scripts/ask-truth.test.mts scripts/live-gates.test.mts"
+    "test:release-tools": "node --test scripts/evaluation-install.test.mjs scripts/verify-oidc-recovery.test.mjs scripts/verify-oidc-enrollment.test.mjs scripts/verify-vault-key-bindings.test.mjs && tsx --test scripts/verify-custody-derivation.test.mts scripts/ask-truth.test.mts scripts/live-gates.test.mts"
   },
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",

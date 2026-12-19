@@ -57,7 +57,9 @@ describe('production key controls', () => {
     expect(await assertSubjectSaStable(base as unknown as Env,'issuer','person',example)).toBeNull();
     const put = vi.fn();
     const env = {...base,SUBJECT_SA_MAP:{get:async () => null,put}} as unknown as Env;
-    expect(await assertSubjectSaStable(env,'issuer','person',example)).toBeNull();
+    await expect(assertSubjectSaStable(env,'issuer','person',example)).rejects.toThrow(/unavailable/);
+    expect(put).not.toHaveBeenCalled();
+    expect(await assertSubjectSaStable({ ...env, ESTATE_STAGE:'development' },'issuer','person',example)).toBeNull();
     expect(put).toHaveBeenCalledOnce();
   });
 });

@@ -2,9 +2,13 @@
 
 D-P0-1 remains open. Spec 441 D4 keeps the existing OIDC custody root in place.
 Do not move, replace or regenerate it during release, relayer rotation, a provider
-change or this exercise. A missing map entry is especially dangerous because the
-runtime records an unseen identity on first resolution. An empty restored map
-could accept a new account for a returning resident.
+change or this exercise. Production resolution and derived token
+storage now require a valid, previously approved subject-to-account binding.
+A missing or unreadable row stops resolution. A conflicting row stops it as
+well. Neither action repairs the map. Development retains first-use enrollment.
+All production users, including first-time users, need a binding before login.
+Check this prerequisite before rollout. Earlier deployments may still write
+on first sight, so hold logins during recovery.
 
 ## Offline acceptance checks
 
@@ -65,6 +69,49 @@ It does not write bindings, invoke providers, authenticate the evidence or
 establish an acceptable recovery point. Compare the dates with the approved
 recovery window and reconcile subsequent enrollments separately.
 
+## First registration in production
+
+The registration check is offline. It needs no credentials or raw identities.
+Keep the four files outside source control with the permissions above. Pause
+enrollment, establish a consistent cutoff and use two independent reviewers.
+If a returning resident lacks a row, follow recovery instead of registration.
+
+1. Verify each new subject through the approved enrollment process. Check both
+   current and historical enrollment records for any prior account. Obtain the
+   expected account from the approved, unchanged derivation environment and
+   record the scoped subject key and address. Independently retain the reviewed
+   addition count and the exact SHA-256 of this approval file.
+2. Use the seven-field inventory format above. The `baseline` is the independently
+   retained prior map. The `current` inventory is a fresh complete observation.
+   The `approved` inventory contains only the new pairs. The `rederived` inventory
+   covers every original and new pair, collected independently after the first
+   three records. Keep the chain, factory and estate identical.
+3. Check the proposed addition without altering the live map.
+
+```sh
+node scripts/verify-oidc-enrollment.mjs "$ESTATE" "$CHAIN_ID" "$FACTORY" \
+  "$SUBJECT_COUNT" "$BASELINE_SHA256" "$ADD_COUNT" "$APPROVED_SHA256" \
+  "$BASELINE" "$CURRENT" "$APPROVED" "$REDERIVED"
+```
+
+For a demonstrably new estate only, place `--new-estate` before the estate name
+and supply a separately approved empty baseline, count zero and an empty current
+inventory. Never use this mode for lost records, a new factory or a replacement
+root in an existing estate. The checker cannot authenticate approvals or prove
+that an estate has no prior residents.
+
+4. Stop if either digest, count, scope, original population, predicted address or
+   subject differs. Reject reused accounts. A clean result gives counts and
+   checksums only. Confirm the scope and the absence of each new key again
+   under exclusive maintenance. After separate approval, the authorized
+   operator inserts only the approved new key/value pairs into `SUBJECT_SA_MAP`
+   with no expiration, preserving all old entries. The checker never writes them.
+5. Wait for replication and reconcile every binding against the approved union.
+   Retain the verified complete inventory as the next `baseline` with an
+   independent count and pinned checksum. Repeat the offline recovery check
+   with fresh observations before reopening access. Never reset or overwrite a
+   binding to make the check pass.
+
 ## Operator decision
 
 Hold sign-ins and writes on any discrepancy. Preserve the original map, backups,
@@ -104,6 +151,6 @@ These tests use synthetic fixtures and in-memory provider responses. No live
 operator configuration is needed.
 
 ```sh
-node --test scripts/verify-oidc-recovery.test.mjs
+node --test scripts/verify-oidc-recovery.test.mjs scripts/verify-oidc-enrollment.test.mjs
 node --import tsx --test scripts/verify-custody-derivation.test.mts
 ```

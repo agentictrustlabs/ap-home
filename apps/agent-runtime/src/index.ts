@@ -112,6 +112,7 @@ import {
   timingSafeEqual,
   caip10,
 } from './custody-oidc';
+import { checkOidcBinding, validOidcSubject } from './custody-oidc-continuity.js';
 import { mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { originAllowed, hostnameAllowed } from './origins';
 import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
@@ -9047,13 +9048,10 @@ function custodyGateConfig(env: Env): { jwksUrl: string; expectedIss: (iss: stri
  * resolver keeps a durable (iss,sub)→SA map. If a re-derivation yields a DIFFERENT SA than the one first
  * recorded for this subject, the custody root has CHANGED — routing the user to the new (empty) SA would
  * silently orphan the old account + all its vault data. Production requires the map.
- * Records the SA on first sight and refuses drift.
+ * Production requires a previously approved binding, including on the first login.
  */
 export async function assertSubjectSaStable(env: Env, iss: string, sub: string, agent: string): Promise<string | null> {
-  if (!env.SUBJECT_SA_MAP) {
-    if (env.ESTATE_STAGE === 'production') throw new Error('subject mapping unavailable');
-    return null;
-  }
+  if (!validOidcSubject(iss) || !validOidcSubject(sub)) throw new Error('subject mapping unavailable');
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${iss} ${sub}`));
   // KEYED BY CHAIN (W4, 2026-10-15). A Smart Agent is CREATE2 over the chain's factory and the custodian, so the same
   // custodian derives a DIFFERENT account on another chain. When impact-agent moved to hopechain, every social-login
@@ -9064,12 +9062,7 @@ export async function assertSubjectSaStable(env: Env, iss: string, sub: string, 
   // factory derives a new account for an unchanged root, and faithnet's generation-4 re-charter refused every social-login
   // person with this error. A rotated root under the SAME (chain, factory) is still refused.
   const key = `oidc-sa:${env.CHAIN_ID}:${String(env.AGENT_ACCOUNT_FACTORY ?? '').toLowerCase()}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
-  const prior = await env.SUBJECT_SA_MAP.get(key);
-  if (prior !== null && prior.toLowerCase() !== agent.toLowerCase()) {
-    return 'Stored identity and derived account disagree. Stop and verify the custody root before retrying.';
-  }
-  if (prior === null) await env.SUBJECT_SA_MAP.put(key, agent);
-  return null;
+  return checkOidcBinding(env, key, agent);
 }
 
 /**
@@ -9111,8 +9104,11 @@ app.post('/custody/oidc/resolve', async (c) => {
   if (!ev.ok) return c.json({ ok: false, error: `unauthorized: ${ev.reason}` }, 401);
 
   const body = (() => { try { return JSON.parse(rawBody); } catch { return null; } })() as { iss?: string; sub?: string; rotation?: number } | null;
-  if (!body?.iss || !body?.sub) return c.json({ ok: false, error: 'iss + sub required' }, 400);
-  const rotation = typeof body.rotation === 'number' && body.rotation >= 0 ? body.rotation : 0;
+  if (!validOidcSubject(body?.iss) || !validOidcSubject(body?.sub) ||
+      (body.rotation !== undefined && (!Number.isSafeInteger(body.rotation) || body.rotation < 0))) {
+    return c.json({ ok: false, error: 'invalid_custody_subject' }, 400);
+  }
+  const rotation = body.rotation ?? 0;
   try {
     const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation });
     const agent = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
@@ -10542,20 +10538,23 @@ app.post('/custody/youversion/store-token', async (c) => {
   if (!ev.ok) return c.json({ ok: false, error: `unauthorized: ${ev.reason}` }, 401);
   const body = (() => { try { return JSON.parse(rawBody); } catch { return null; } })() as
     { iss?: string; sub?: string; access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; appKey?: string } | null;
-  if (!body?.iss || !body?.sub || !body?.access_token || !body?.appKey) {
+  if (!validOidcSubject(body?.iss) || !validOidcSubject(body?.sub) || !body?.access_token || !body?.appKey) {
     return c.json({ ok: false, error: 'iss + sub + access_token + appKey required' }, 400);
   }
   try {
     const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation: 0 });
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
+    if (c.env.ESTATE_STAGE === 'production' && await assertSubjectSaStable(c.env, body.iss, body.sub, sa)) {
+      return c.json({ ok: false, error: 'custody_root_changed' }, 409);
+    }
     await storeFederatedToken(
       c.env, sa, { access: body.access_token, refresh: body.refresh_token ?? null },
       body.expires_in ?? null, body.scope ?? null, body.appKey,
     );
     return c.json({ ok: true, agent: sa });
-  } catch (e) {
-    console.error('[demo-a2a] custody/youversion/store-token failed:', e);
-    return c.json({ ok: false, error: 'store_failed', detail: e instanceof Error ? e.message : String(e) }, 500);
+  } catch {
+    console.error('[demo-a2a] OIDC token storage unavailable');
+    return c.json({ ok: false, error: 'store_failed' }, 503);
   }
 });
 
