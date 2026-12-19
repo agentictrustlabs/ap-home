@@ -23,8 +23,8 @@
 //
 // It DRIVES the existing tools rather than restating them: bootstrap-estate.mts for the custody root and service
 // agents; set-estate-secrets.sh for the secrets; rotate-custodian.mts for the harness agent's custody;
-// add-estate-agent.mts for the estate agent; check-estate-shape.mts last. The key-vault ceremonies are kms.mts — the
-// same commands estate-new runs, held to them by test/kms.test.mts.
+// add-estate-agent.mts for the estate agent; check-estate-shape.mts last. The key-vault ceremonies are kms.mts — tested only under --dry-run.
+// A real town build uses the approved estate-specific worker grant.
 //
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
@@ -41,6 +41,7 @@ import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeEstateVars, deriveHomeVars, deriveVars, readDeclarations, wranglerVars } from '../estate-shape.mts';
+import { approvedWorkers } from './worker-grant.mts';
 import { loadTown } from './town.mts';
 import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -48,6 +49,10 @@ import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate } from './naming-gate.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
+// Remove the handoff before any build command can inherit it.
+const workerRecord = { grant: process.env.ESTATE_WORKER_GRANT,
+  sha256: process.env.ESTATE_WORKER_GRANT_SHA256, issuerSpki: process.env.AKCS_ISSUER_SPKI };
+delete process.env.ESTATE_WORKER_GRANT;
 const argv = process.argv.slice(2);
 const arg = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 const DRY = argv.includes('--dry-run');
@@ -143,6 +148,7 @@ function makeCtx(): Ctx {
     return {
       recorded,
       sh: (cmd, args, o = {}) => {
+        if (cmd === 'az') throw new Error('Cloud administration is not a deployment step');
         try {
           return execFileSync(cmd, args, { cwd: o.cwd, input: o.input, env: { ...process.env, ...(o.env ?? {}) }, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', o.secret ? 'pipe' : 'inherit'] });
         } catch (e) {
@@ -259,9 +265,20 @@ const deployWorker = (app: App) => {
   if (!DRY) execFileSync('python3', ['-I', '-B', 'scripts/check_deploy_safety.py', '--app', cwd.split('/').pop()!, '--target', request.id], { stdio: 'inherit' });
   return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd });
 };
-/** One script on the town's key-custody CVM. */
-const cvm: CvmRun = (script, o) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret });
-const az: AzRun = (args) => ctx.sh('az', args);
+// Only the synthetic rehearsal exercises the local operator ceremony.
+const reviewedWorkers = !DRY && (PART === 'all' || (PART === 'town' && !request.townPackage))
+  ? approvedWorkers(request, TOWN, workerRecord) : undefined;
+function workerAccess() {
+  if (!DRY) {
+    if (!reviewedWorkers) throw new Error('A reviewed worker grant is required');
+    return reviewedWorkers;
+  }
+  const cvm: CvmRun = (script, o) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret });
+  const az: AzRun = (args) => ctx.sh('az', args);
+  const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id));
+  return { ids, vaultToken: mintToken(cvm, TOWN.kms, request.id, request.id + '-vault'),
+    runtimeToken: mintToken(cvm, TOWN.kms, request.id, request.id + '-runtime') };
+}
 
 /** Set (or replace) one var in this estate's [env.<id>.vars] of a wrangler.toml. */
 function setVar(app: App, key: string, value: string) {
@@ -381,9 +398,7 @@ const steps: Record<string, Step> = {
     title: 'Open its key vault and its chain access (the town)',
     run: async () => {
       if (request.townPackage) return 'done'; // delivered already; the owner's build has it
-      const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id));
-      const vaultToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`);
-      const runtimeToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`);
+      const { ids, vaultToken, runtimeToken } = workerAccess();
       const chain = mintChainToken();
       try {
         const p: TownPackage = { v: 1, estate: request.id, relayKeyId: ids.relay, interactionsKeyId: ids.interactions, vaultToken, runtimeToken, chainToken: chain.token, chainId: TOWN.chain.id, gateway: GATEWAY };
@@ -477,9 +492,9 @@ const steps: Record<string, Step> = {
   'key-vault': {
     title: 'Open its own key vault',
     run: async () => {
-      // HOSTED: the town's own build runs the ceremonies (kms.mts). OWN: the town already ran them (town-access) and
+      // HOSTED: the town operator supplied the reviewed grant. OWN: the town already ran them (town-access) and
       // sealed the results to this build. Either way the two key ids go into the runtime's vars, and each Worker gets
-      // ITS OWN caller token — read into memory and piped straight into `wrangler secret put`, never printed.
+      // ITS OWN caller token — piped directly into `wrangler secret put`, never printed.
       let ids: { relay: string; interactions: string };
       let tokens: { vault: string; runtime: string };
       if (OWN) {
@@ -487,8 +502,9 @@ const steps: Record<string, Step> = {
         ids = { relay: p.relayKeyId, interactions: p.interactionsKeyId };
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
-        ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id));
-        tokens = { vault: mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`), runtime: mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`) };
+        const grant = workerAccess();
+        ids = grant.ids;
+        tokens = { vault: grant.vaultToken, runtime: grant.runtimeToken };
       }
       setVar('runtime', 'AKCS_RELAY_KEY_ID', ids.relay);
       setVar('runtime', 'AKCS_INTERACTIONS_KEY_ID', ids.interactions);

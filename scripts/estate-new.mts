@@ -235,7 +235,7 @@ const steps: Step[] = [
     kind: 'operator',
     title: `mint the two caller tokens and set them as AKCS_TOKEN on each Worker`,
     why: 'one credential per Worker, never shared — the finding that took ap-federation condition 1 a day to close',
-    command: `${OPERATOR.replace('operator', 'dev')} mint-token --signing-key /etc/akcs/issuer/issuer-signing-key.pem --kid akcs-pilot-1 --issuer ${ISSUER} --audience akcs-pilot --subject ${ID}-vault --ttl-secs 31536000\n` +
+    command: `${OPERATOR.replace('operator', 'dev')} mint-token --signing-key /etc/akcs/issuer/issuer-signing-key.pem --kid akcs-pilot-1 --issuer ${ISSUER} --audience akcs-pilot --subject ${ID}-vault --ttl-secs 604800\n` +
       `  (then: cd apps/vault && pnpm exec wrangler secret put AKCS_TOKEN --env ${ID}; same for ${ID}-runtime in apps/agent-runtime)`,
     // A secret's VALUE is never readable back, but its NAME is — which is enough to know whether the step
     // was done, and is all this tool ever asks for.

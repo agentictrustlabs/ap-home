@@ -113,15 +113,6 @@ jobs:
         working-directory: ap-town
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      # The KMS operator steps run on the town's AKCS CVM through `az vm run-command`, as the operator of record. The
-      # service principal is THAT operator's identity, scoped to run-command on the CVM and nothing else. Only the town's
-      # parts ever sign in: an owner's GitHub has no Azure credential and needs none.
-      - name: Sign in to Azure as the KMS operator
-        id: azlogin
-        if: inputs.part == 'all' || inputs.part == 'town'
-        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
-        with: { creds: '${{ secrets.AZURE_CREDENTIALS }}' }
-
       - name: Build the estate
         env:
           ESTATE_ID: ${{ inputs.estate_id }}
@@ -137,6 +128,10 @@ jobs:
           VERCEL_TEAM_ID: ${{ vars.VERCEL_TEAM_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.ESTATE_GEMINI_API_KEY }}
+          # The town operator supplies only the reviewed grant for this request.
+          ESTATE_WORKER_GRANT: ${{ (inputs.part == 'all' || inputs.part == 'town') && secrets.ESTATE_WORKER_GRANT || '' }}
+          ESTATE_WORKER_GRANT_SHA256: ${{ vars.ESTATE_WORKER_GRANT_SHA256 }}
+          AKCS_ISSUER_SPKI: ${{ vars.AKCS_ISSUER_SPKI }}
           # The town's only.
           WORKERS_SUBDOMAIN: ${{ vars.WORKERS_SUBDOMAIN }}
           INFERENCE_APP_KEY: ${{ secrets.ESTATE_INFERENCE_APP_KEY }}
@@ -153,22 +148,7 @@ jobs:
           ESTATE_EMAIL_FROM: ${{ vars.ESTATE_EMAIL_FROM }}
           # The owner's only: the build key file the createestate page gave them.
           ESTATE_BUILD_KEY: ${{ secrets.ESTATE_BUILD_KEY }}
-        run: npx tsx scripts/estate-oneclick/run.mts --estate "$ESTATE_ID" --part "$PART" ${REQUEST_ID:+--request-id "$REQUEST_ID"}
-
-      - name: Never leave the key custody open
-        # The builder opens a temporary NAT gateway for the key-vault ceremony and always removes it; this catches a
-        # cancelled run. A no-op when nothing is there.
-        if: always() && steps.azlogin.outcome == 'success'
-        env: { TOWN: "${{ vars.TOWN || 'faithchain' }}" }
-        run: |
-          P="scripts/estate-oneclick/towns/${TOWN}.json"
-          RG=$(jq -r .kms.resourceGroup "$P"); VNET=$(jq -r '.kms.egress.vnet // empty' "$P"); SUBNET=$(jq -r '.kms.egress.subnet // empty' "$P")
-          [ -n "$VNET" ] || exit 0
-          if az network nat gateway show -g "$RG" -n nat-akcs-skr-build -o none 2>/dev/null; then
-            az network vnet subnet update -g "$RG" --vnet-name "$VNET" -n "$SUBNET" --remove natGateway -o none
-            az network nat gateway delete -g "$RG" -n nat-akcs-skr-build
-          fi
-          az network public-ip show -g "$RG" -n pip-akcs-skr-build -o none 2>/dev/null && az network public-ip delete -g "$RG" -n pip-akcs-skr-build || true
+        run: node --import tsx scripts/estate-oneclick/run.mts --estate "$ESTATE_ID" --part "$PART" ${REQUEST_ID:+--request-id "$REQUEST_ID"}
 
       - name: Never keep the custody file on the runner
         if: always()

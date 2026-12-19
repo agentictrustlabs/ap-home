@@ -308,3 +308,17 @@ not parse, and a wish to rename both estates' legacy callers (now recorded in th
   package would own is the derive function if a second product ever needs it (ADR-0021).
 - It does not promise the builder charters agents unattended. Chartering spends authority and signs as a custodian;
   the builder prepares and the human signs, as everywhere else.
+
+## Isolate key service administration from deployment (A1202-H-19 and H-20)
+
+A town or hosted one-click build consumes an operator-prepared grant. No cloud VM login, remote
+commands, network administration or token minting in an Actions runner. Retain local operator
+tooling as a separate privileged action. Require the approved estate and request, two distinct
+key identifiers and two distinct, time-limited worker credentials. Verify the exact grant hash
+against the reviewed deployment record and both signatures against the configured Ed25519 issuer.
+The test build uses only synthetic data. The owner deployment still consumes the sealed package.
+Do not change existing worker secrets, key material or account state during this source change.
+
+Limit new static pilot handoffs to seven days with at least two hours remaining on delivery.
+Allow shorter lifetimes with timely renewal. A production deployment needs renewable workload
+identity. Track replacement and withdrawal of legacy tokens separately from the build change.

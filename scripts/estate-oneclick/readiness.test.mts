@@ -65,3 +65,45 @@ test("aims-w2 H10 — a stamped RUNTIME gets its own runtime audit archive, the 
   assert.match(block, /\[env.test-estate.triggers\]\ncrons = \["17 \* \* \* \*"\]/);
   assert.doesNotMatch(block, /\*\/2 \* \* \* \*/); // faithnet's cache warmer is not copied
 });
+
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { approvedWorkers } from './worker-grant.mts';
+import type { TownProfile } from './town.mts';
+
+test('only signed, current and separate AKCS callers for the exact town request can be installed', () => {
+  const req = { id: 'demotest', requestId: 'req_demo123' };
+  const town = { town: 'town', chain: { id: 31337 }, kms: { issuer: 'operator', audience: 'workers', kid: 'issuer-1' } } as TownProfile;
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const issuerSpki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const now = 1_800_000_000;
+  function token(role: string, changes = {}) {
+    const encode = (data: object) => Buffer.from(JSON.stringify(data)).toString('base64url');
+    const data = encode({ kid: town.kms.kid, alg: 'EdDSA' }) + '.' + encode({
+      iss: town.kms.issuer, aud: town.kms.audience, sub: req.id + '-' + role, iat: now, nbf: now - 5,
+      exp: now + 86400, jti: randomUUID(), ...changes,
+    });
+    return data + '.' + sign(null, Buffer.from(data), privateKey).toString('base64url');
+  }
+  const issued = { estate: req.id, requestId: req.requestId, town: town.town, chainId: town.chain.id,
+    relayKeyId: randomUUID(), interactionsKeyId: randomUUID(), vaultToken: token('vault'), runtimeToken: token('runtime') };
+  const record = (fields = {}) => {
+    const grant = JSON.stringify({ ...issued, ...fields });
+    return { grant, issuerSpki, sha256: createHash('sha256').update(grant).digest('hex') };
+  };
+  const valid = record();
+  assert.equal(approvedWorkers(req, town, valid, now).ids.relay, issued.relayKeyId);
+  const reject = (fields: object) => assert.throws(() => approvedWorkers(req, town, fields, now),
+    { message: 'Missing or invalid operator grant for this estate request' });
+  reject({});
+  reject({ ...valid, sha256: '0'.repeat(64) });
+  reject({ ...valid, issuerSpki: 'invalid' });
+  for (const fields of [
+    { estate: 'different' }, { town: 'elsewhere' }, { requestId: 'unapproved' }, { chainId: 42 },
+    { relayKeyId: issued.interactionsKeyId }, { runtimeToken: issued.vaultToken },
+    { runtimeToken: issued.runtimeToken + 'a' }, { extra: 'unreviewed' },
+  ]) reject(record(fields));
+  for (const changes of [{ exp: now - 1 }, { exp: now + 31536000 }, { exp: now + 1800 },
+    { aud: 'elsewhere' }, { iss: 'other' }, { sub: 'other-vault' }, { nbf: now + 200 }, { iat: null }]) {
+    reject(record({ vaultToken: token('vault', changes) }));
+  }
+});

@@ -63,3 +63,14 @@ test('the one-click builder keeps Home credentials and its key-value store off p
     assert.match(text, /\['production'\]/);
   }
 });
+
+test('the estate build has no cloud login, remote command or issuer key', {
+  skip: !existsSync('.github/workflows'),
+}, () => {
+  const text = readFileSync('.github/workflows/estate-oneclick.yml', 'utf8');
+  assert.doesNotMatch(text, /AZURE_CREDENTIALS|azure\/login|\baz (?:vm|network)|mint-token|--signing-key/);
+  assert.match(text, /secrets\.ESTATE_WORKER_GRANT/);
+  assert.match(text, /vars\.ESTATE_WORKER_GRANT_SHA256/);
+  assert.match(text, /vars\.AKCS_ISSUER_SPKI/);
+  assert.match(text, /node --import tsx scripts\/estate-oneclick\/run\.mts/);
+});
