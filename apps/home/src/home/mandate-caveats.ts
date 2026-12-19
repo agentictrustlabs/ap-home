@@ -33,13 +33,15 @@ export function mandateCaveats(requirement: MandateRequirementV1, enforcers: Rec
 /** Does this requirement name the checked plan's digest? (A request parked before the pin bump under the retired
  *  hand-off exception does not.) */
 export function isPlanBound(requirement: Pick<MandateRequirementV1, 'planDigest'>): boolean {
-  return /^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''));
+  return typeof requirement.planDigest === 'string' && /^0x[0-9a-fA-F]{64}$/.test(requirement.planDigest);
 }
 
 export function assertPlanBound(requirement: MandateRequirementV1, digestBinding: string): void {
-  if (/^0x0{40}$/i.test(digestBinding)) throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
+  if (typeof digestBinding !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(digestBinding) || /^0x0{40}$/.test(digestBinding)) {
+    throw new Error('This deployment cannot grant a mandate: the enforcer that binds authority to one request is not deployed here.');
+  }
   // No exception: a step the agent hands to a specialist is plan-bound too — the specialist presents the member form.
-  if (/^0x[0-9a-fA-F]{64}$/.test(String(requirement.planDigest ?? ''))) return;
+  if (isPlanBound(requirement)) return;
   throw new Error('the agent asked for a mandate not bound to a checked plan — nothing was signed');
 }
 

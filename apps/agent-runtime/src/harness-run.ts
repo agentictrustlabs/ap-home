@@ -86,7 +86,7 @@ import { MEMBER_CONSULT_TOOL, consultAskOf } from './member-consult.js';
 import { ENGAGEMENT_PROBE_TOOL } from './engagement-probe.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { relationshipCredentialDigest, termsDigestOf, type RelationshipCredentialBodyV1 } from '@agenticprimitives/agent-relationships';
-import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf, planMembershipOf, NotPerformed, valueDigest, type PlanMembershipV1 } from '@agenticprimitives/orchestration';
+import { intentForPlanner, principalWordsOf, replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf, planMembershipOf, NotPerformed, valueDigest, type PlanMembershipV1 } from '@agenticprimitives/orchestration';
 import { holdModeOf, stepsUnderHold } from './skeleton-hold.js';
 import { chainProceedModeOf, stepsUnderChainProceed } from './chain-proceed.js';
 import { recentParties, conversationForPrompt, preferredChoice as pickPreferred, CONFIRMATION_RECORD, standingFor, declareInstruction, forgetInstruction, instructionContextOf, STANDING_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1 } from '@agenticprimitives/context';
@@ -5595,14 +5595,17 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const judged = unseen.size
         ? evidenceWithMemory.map((e) => (unseen.has(e.toolId) && e.citations ? { ...e, citations: undefined } : e))
         : evidenceWithMemory;
-      let text = await composer.compose({ intent: input.intent, observations: stepsWithMemory, evidence: fitted.items });
-      let violations = checkGroundedComposition(text, judged, input.intent.goal);
+      // Spec 448 rule 5. Frame relayed content on both model calls. Keep the original intent for the mandate.
+      const framed = intentForPlanner(input.intent);
+      const principalWords = principalWordsOf(input.intent);
+      let text = await composer.compose({ intent: framed, observations: stepsWithMemory, evidence: fitted.items });
+      let violations = checkGroundedComposition(text, judged, principalWords);
       if (violations.length) {
         text = await composer.compose({
-          intent: input.intent, observations: stepsWithMemory, evidence: fitted.items,
+          intent: framed, observations: stepsWithMemory, evidence: fitted.items,
           corrections: violations.map((v) => v.correction),
         });
-        violations = checkGroundedComposition(text, judged, input.intent.goal);
+        violations = checkGroundedComposition(text, judged, principalWords);
         if (violations.length) text = groundedFallback(evidence);
       }
       return withEvidence(text);
@@ -6093,6 +6096,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   const mandateActChecks = mandateActChecksFor(deps, env);
   const chainVerifier = delegationMandateVerifier({
     actor: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
+    mandateBinding: 'plan',
     principalFor: (req) => principals.get(principalKey(req)) ?? null,
     enforcers,
     // Spec 445 / AUTH-5 — the DURABLE record of a use (a per-isolate map is not a ledger). Keyed by the mandate's ROOT
@@ -6123,11 +6127,17 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     ...(input.runRef ? { runRef: input.runRef } : {}), via: input.via ? `${input.via.client}:${input.via.template}` : null,
   });
   const verifier = auditGate.verifier({
+    // Spec 448 rule 4. Resolving the principal wraps only the decision. Keep the durable
+    // attempt hooks so re-verifying a resumed run cannot repeat a completed step.
+    ...chainVerifier,
     async verify(req) {
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
   } satisfies MandateVerifier);
+  if (typeof verifier.begin !== 'function' || typeof verifier.complete !== 'function' || typeof verifier.release !== 'function') {
+    throw new Error('harness: the verifier must preserve the mandate-use ledger lifecycle');
+  }
   const policy = riskLadderPolicy({ discharge: STEP_APPROVAL_DISCHARGE });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord

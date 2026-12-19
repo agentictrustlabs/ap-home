@@ -21,7 +21,7 @@ vi.mock('../lib/chain', () => ({
 }));
 vi.mock('../csrf', () => ({ ensureCsrfToken: async () => 't', csrfHeaders: () => ({}) }));
 
-const { mintMandate, mintApprovedMandate, mandateCaveats, voiceApproval } = await import('./ask');
+const { mintMandate, mintApprovedMandate, mandateCaveats, voiceApproval, assertPlanBound, isPlanBound } = await import('./ask');
 const { buildApproveHashCall, buildExecuteBatchCallData } = await import('@agenticprimitives/agent-account');
 const { getUserOperationHash } = await import('viem/account-abstraction');
 const { readDigestBindings, deriveMandate, capabilityHandler } = await import('@agenticprimitives/delegation');
@@ -110,6 +110,16 @@ function batchFor(digests: `0x${string}`[], tamper?: (calls: { to: `0x${string}`
 }
 
 describe('a root mandate is plan-bound or it is not minted (audit H-4 review)', () => {
+  it('requires a digest string and a configured binding enforcer before signing', () => {
+    const { requirement } = reply();
+    // A JSON array can stringify to the digest but is not a bytes32 string on the wire.
+    const malformed = { ...requirement, planDigest: [PLAN] } as unknown as typeof requirement;
+    expect(isPlanBound(malformed)).toBe(false);
+    expect(() => assertPlanBound(malformed, DB)).toThrow(/not bound to a checked plan/);
+    for (const enforcer of ['', '0x01', 'undefined', `0x${'00'.repeat(20)}`]) {
+      expect(() => assertPlanBound(requirement, enforcer)).toThrow(/enforcer/);
+    }
+  });
   const unplanned = () => { const r = reply(); delete (r.requirement as { planDigest?: string }).planDigest; return r; };
   it('mintMandate refuses a requirement with no plan digest, and signs nothing', async () => {
     let signed = 0;
