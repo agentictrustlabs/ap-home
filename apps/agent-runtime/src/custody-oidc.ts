@@ -142,17 +142,17 @@ export interface SubjectCustodian {
 
 /**
  * Derive the per-subject custodian for a verified OIDC subject. `masterHex` is
- * `A2A_MASTER_PRIVATE_KEY` from the Worker env (passed explicitly — Workers
+ * `A2A_CUSTODY_ROOT_KEY` from the Worker env (passed explicitly — Workers
  * don't populate `process.env` for the master). The production guard on
- * `LocalSecp256k1Signer` still applies (refuses NODE_ENV=production unless
- * `A2A_ALLOW_LOCAL_MASTER_KEY=true`).
+ * the general local signer still applies for workstation keys. Declared estates
+ * use the explicit-root path with a separate signing audit.
  */
 export async function deriveSubjectCustodian(
   subject: OidcSubject,
   /** The in-process derivation master. Meaningful ONLY for local derivation — under `agentic-kms` the
    *  master lives in AKCS and never enters this process, so callers there pass nothing. */
   masterHex: string | undefined,
-  opts: { backend?: KmsBackend; auditSink?: AuditSink; rotation?: number; agenticKms?: AgenticKmsConfig } = {},
+  opts: { backend?: KmsBackend; localSubjectCustody?: 'explicit-root'; auditSink?: AuditSink; rotation?: number; agenticKms?: AgenticKmsConfig } = {},
 ): Promise<SubjectCustodian> {
   const backend = opts.backend ?? 'local-aes';
   // Fail closed and say which value is missing. A local backend without a master cannot derive anything,
@@ -168,6 +168,7 @@ export async function deriveSubjectCustodian(
   const signerBackend = deriveSubjectSigner({
     subject: { iss: subject.iss, sub: subject.sub, rotation: opts.rotation },
     backend,
+    localSubjectCustody: opts.localSubjectCustody,
     ...(backend === 'agentic-kms' ? { agenticKms: opts.agenticKms } : { config: { derivationSecretHex: masterHex! } }),
     auditSink: opts.auditSink, // G-2: every C_sub signature emits key-custody.sign
   });

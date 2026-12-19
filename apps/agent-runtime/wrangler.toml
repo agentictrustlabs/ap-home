@@ -341,7 +341,7 @@ A2A_KMS_BACKEND = "agentic-kms"
 # `scripts/verify-custody-derivation.mts` (MASTER + AKCS_TOKEN → MATCH) and not before: flipping it
 # on a mismatched seed locks out every member again.
 A2A_CUSTODY_KMS_BACKEND = "local-aes"
-A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "false"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 AKCS_TENANT_ID = "faithnet"
 # The SIGNING key the relayer signs userOps with. Its address is 0xf9a98b25…f2c5 — new, and never used

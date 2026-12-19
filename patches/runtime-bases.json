@@ -1,0 +1,16 @@
+{
+  "audit": {
+    "version": "1.0.0-alpha.50",
+    "integrity": "sha512-RqKcIQNtktYuykjxJF2AQpCq+RMV8h+yqLbROK0CvIkVUBURTyN6nFbQzSN4cfhjMxsYrYu7wbezJzEtmwZgGw==",
+    "manifest": "46790991f7a8b8b128be8f5c187e74ce4fef0452430daf2116488fbd45ba361a",
+    "installedJS": "058b42adf48547ca422e2b5c3ef5eaa77d9e9f76bb9d04e8f378ef9e6f4fcad4",
+    "installedTypes": "9645ff7aec4059ea040b8c6bf1b026bf4ea179d0516dd4a0fe0957b7f13a2203"
+  },
+  "key-custody": {
+    "version": "1.0.0-alpha.50",
+    "integrity": "sha512-++AodMmAQi7wURQ9+pLSJ1vGnYi9COCNyx+3twUOupVju8E3U0Qh7Q07xtenJ3O0tN14ZAya2ieZ7QbQgxzz2g==",
+    "manifest": "361ae2a39b03515e5eabc43abbecb1d64cee7b9fdb220a853a46d0dfb18d8132",
+    "originalJS": "07218bbf8fe774987ed79e81d6d028c833260e59a7a76fd2f4730ed64acd8d6d",
+    "originalTypes": "6b9340dec934f3eecce1dda255f9f826b890014bf20007ccb48bbf5d18555f14"
+  }
+}

@@ -91,6 +91,9 @@
       "zod@>=4.0.0 <4.6.6": "^4.6.7",
       "hono@<4.13.16": "4.13.23"
     },
+    "patchedDependencies": {
+      "@agenticprimitives/key-custody@1.0.0-alpha.50": "patches/key-custody.patch"
+    },
     "onlyBuiltDependencies": [
       "esbuild",
       "workerd"

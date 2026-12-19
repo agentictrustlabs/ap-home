@@ -1,0 +1,39 @@
+{
+  "base": "73788992aeb44b667b4e687586d69317c2432cee",
+  "beforeSecurity": "cccdb7fa3347a09fa1c2451981fe65e74896efda",
+  "revision": "f217245863e73b10fbb22234c0fb95570e022cfe",
+  "typescript": "5.7.3",
+  "packages": {
+    "key-custody": {
+      "sourceFiles": [
+        "packages/key-custody/src/derive-subject.ts",
+        "packages/key-custody/src/providers/agentic.ts",
+        "packages/key-custody/src/providers/gcp.ts",
+        "packages/key-custody/src/providers/local-signing.ts",
+        "packages/key-custody/src/providers/local.ts",
+        "packages/key-custody/src/relayer-account.ts",
+        "packages/key-custody/src/signing-audit.ts",
+        "packages/key-custody/src/types.ts"
+      ],
+      "changedFiles": [
+        "derive-subject.d.ts",
+        "derive-subject.js",
+        "providers/agentic.js",
+        "providers/gcp.js",
+        "providers/local-signing.d.ts",
+        "providers/local-signing.js",
+        "providers/local.d.ts",
+        "providers/local.js",
+        "relayer-account.d.ts",
+        "relayer-account.js",
+        "signing-audit.d.ts",
+        "signing-audit.js",
+        "types.d.ts"
+      ],
+      "originalJS": "07218bbf8fe774987ed79e81d6d028c833260e59a7a76fd2f4730ed64acd8d6d",
+      "installedJS": "4fbf3e140adf3dad2da78cb8090195a63254ecd3d81142abf7bf3385ec4ee1a8",
+      "installedTypes": "0d020acb842b3d8df89de9603dacf84b19148516fb48e985aae15ea65a1b14c5",
+      "patchSHA256": "a0352340405fdda36a3058b56aace3fdde6c1251500be0d61dff185f5828a81a"
+    }
+  }
+}
