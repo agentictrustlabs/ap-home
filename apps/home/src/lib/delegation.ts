@@ -661,6 +661,15 @@ export async function issueLibraryAccessDelegation(
   return d;
 }
 
+/** Admission and steward-side recovery use the same per-organization, read-only scope. */
+export function memberProfileAccessCaveats(orgSA: Address, mcpServerId: string, validUntil: number): Caveat[] {
+  return [
+    buildVaultRecordScopeCaveat([{ server: mcpServerId, resources: [`${MEMBER_PROFILE_RESOURCE_SCOPE}:${orgSA.toLowerCase()}`], ops: ['read'] }]),
+    buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil)),
+    buildCaveat(CONTRACTS.valueEnforcer, encodeValueTerms(0n)),
+  ];
+}
+
 /**
  * spec 321 W1 — the membership delegation `member → org`, signed by the member's connection
  * custodian at invite ACCEPT (spec 246's deferred person→org leg). Read-only over the member's
@@ -679,12 +688,7 @@ export async function issueMemberProfileAccessDelegation(
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let salt = 0n;
   for (const b of bytes) salt = (salt << 8n) | BigInt(b);
-  const caveats: Caveat[] = [
-    // Per-org record (spec 322 W3d): the org reads ONLY the profile card the member keyed to IT.
-    buildVaultRecordScopeCaveat([{ server: mcpServerId, resources: [`${MEMBER_PROFILE_RESOURCE_SCOPE}:${orgSA.toLowerCase()}`], ops: ['read'] }]),
-    buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil)),
-    buildCaveat(CONTRACTS.valueEnforcer, encodeValueTerms(0n)),
-  ];
+  const caveats = memberProfileAccessCaveats(orgSA, mcpServerId, validUntil);
   const d: Delegation = { delegator: member, delegate: orgSA, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const digest = hashDelegation(d, CHAIN_ID, CONTRACTS.delegationManager);
   d.signature = await signHash(digest); // the member's connection custodian consents to org membership
