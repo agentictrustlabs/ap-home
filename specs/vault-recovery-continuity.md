@@ -53,3 +53,24 @@ request. Use the act policy for the signature and critical freshness for revocat
 Do not reuse an earlier positive decision during the interval between retirement
 and reauthorization, or after a new binding is in place. Preserve the estate's
 epochless-account checks and audit evidence. Confirmed revocations stay denied.
+
+## Retained AKCS versions
+
+D-P0-2 applies to every version needed by retained AKCS envelopes, including
+retained backup snapshots and tombstoned rows that still contain ciphertext.
+Collect only the owner, binding purpose, key ID, version and counts from each
+isolated restore. Compare their union with separately pinned evidence for the
+matching estate and tenant. Require each version to be retained, available for
+unwrap and exercised after a restoration of both the service database and its
+protected root. The offline comparison cannot prove that an attestation is
+true or authorize key retirement. Never request a key value or contact a live
+service. Exclude historical Google Cloud KMS versions and keep its adapter.
+
+Exercise a simulated service restore using a restored database and an empty
+key cache. Test multiple versions of one owner's wrapping key, a missing
+prior version, owner separation and recovery of original encrypted content.
+
+Require a nonempty data-key wrapper, an exact key identifier and a positive,
+unambiguous version before a new AKCS envelope replaces an existing object.
+Use the exact recorded key version on a read. Refuse an owner mismatch at this
+boundary, and never substitute the current key for a missing prior version.

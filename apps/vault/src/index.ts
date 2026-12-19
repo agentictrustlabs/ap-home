@@ -93,6 +93,7 @@ import {
   buildInvalidInvocationProofResponse,
   MCP_OAUTH_SCOPES,
 } from '@agenticprimitives/mcp-oauth';
+import { VaultAuditUnavailable } from './required-vault-audit.js';
 import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken, grantControlProofResource } from './oauth';
 import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof, verifyMintProofStillValid, type MintProofInput } from './principal-proof';
 
@@ -109,12 +110,11 @@ import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeC
 // stays fail-soft so a D1 blip never breaks a non-critical flow. Matches the audit package's H7-B.7
 // "security-critical events use composeFailHardSinks" invariant.
 const CRITICAL_AUDIT_ACTION =
-  /^(key_release\.|read$|.*\.with-delegation\.accept$|.*\.service-mac\.accept$|delegation\.(mint|revoke)|custody\.|account-custody\.credential|key-custody\.)/;
+  /^(vault\.(read\.authorized|oauth\.mint)$|key_release\.|read$|.*\.with-delegation\.accept$|.*\.service-mac\.accept$|delegation\.(mint|revoke|verify\.accept)|mcp-runtime\.(verify-resource|invocation-proof)\.accept|custody\.|account-custody\.credential|key-custody\.)/;
 
 export function buildAuditSink(env: Env): AuditSink {
   // Pass 5g (AUD-1): wrap the durable D1 sink with the PII guardrail so accidental secret leaks in emitted
-  // events get redacted at the sink boundary BEFORE they hit the append-only forensics table. Console
-  // intentionally bypasses the guardrail: ops debugging in `wrangler tail` benefits from raw values.
+  // events get redacted at the sink boundary BEFORE they hit the append-only forensics table.
   const durable = createPiiGuardrailSink(createD1AuditSink(env.DB), {
     mode: 'redact',
     onDetect: ({ event, findings }) => {
@@ -2302,6 +2302,7 @@ app.post('/oauth/token', async (c) => {
     });
     return c.json(result);
   } catch (e) {
+    if (e instanceof VaultAuditUnavailable) return c.json({ error: 'audit_required_failed' }, 503);
     // spec 278: minting stores the grant bundle under the principal's per-person KEK,
     // which requires a vault-key binding. No binding ⇒ fail closed (409), not a 500.
     return c.json({ error: 'vault_key_unauthorized', error_description: e instanceof Error ? e.message : String(e) }, 409);

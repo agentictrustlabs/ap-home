@@ -3,8 +3,9 @@
 Apply spec 448 rule 7 and the spec 450 audit store to the runtime's sensitive
 signing, delegation and service authorization events (ARCH-H5). Await positive
 durable acknowledgement before the runtime sink resolves. Require D1 success
-and one changed row. Existing estates use OPS and AUDIT_CHAIN. Refuse a
-partial chain binding or a failed append. Only installations configured
+and one changed row. Existing estates use OPS and AUDIT_CHAIN. Require a
+successful chain append with explicit `stored: true`. Refuse partial chain
+bindings and missing acknowledgements. Only installations configured
 exclusively with the standalone audit DB use its required D1 sink. No store
 means refusal for these events. Keep ordinary telemetry best effort.
 
@@ -33,3 +34,21 @@ acknowledgement must prevent release. Return a bounded failure. Never repeat
 a mint or signature to recover a lost acknowledgement. The backend may have
 performed the signature already. Test both store selection and withholding
 using synthetic evidence and simulated signing services only.
+
+## Token and vault boundaries
+
+The runtime selects the durable audit store from the Worker bindings. A
+caller cannot substitute a telemetry sink for a token mint. Scope the cached
+interactions signer, its audit sink and the cached or in-flight token to
+those bindings. One estate's successful signature or mint cannot satisfy
+a second estate's audit requirement. Preserve the per-hop MAC audit.
+
+Before returning a vault OAuth token, store a digest-only mint decision. For
+each encrypted object read through an owner binding, store approval before
+accessing the data key, including a cache hit. This covers generic, catalog
+and batched records as well as existing sensitive reads. Retain the separate
+sensitive-field release gate. Keep record references, key versions, data,
+tokens and signatures out of the new events. A missing, failed or uncounted
+write prevents release. Simulate independent stores, missing acknowledgements
+and a warm cache in offline tests. No application-level audit can attest that
+an upstream service discarded an already generated result.

@@ -83,3 +83,27 @@ it('requires the relay event even after the local signing event was stored', asy
   await expect(relay.signMessage({ message: 'test' })).resolves.toMatch(/^0x[0-9a-f]{130}$/i);
   expect(writes).toBe(4);
 });
+
+it('keeps the interactions signing audit on its own Worker even with a warm signer in another estate', async () => {
+  const { interactionsSessionAccount } = await import('../src/index.js');
+  const first = await realChainEnv();
+  const next = await realChainEnv();
+  const config = { A2A_INTERACTIONS_SESSION_PRIVATE_KEY: generatePrivateKey() };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const ready = await interactionsSessionAccount({ ...first.env, ...config } as Env);
+    await ready.signMessage({ message: 'synthetic' });
+    expect(first.actions()).toEqual(['key-custody.sign']);
+    next.d.failInserts = true;
+    const isolated = await interactionsSessionAccount({ ...next.env, ...config } as Env);
+    await expect(isolated.signMessage({ message: 'synthetic' })).rejects.toThrow(failAudit);
+    expect(first.actions()).toEqual(['key-custody.sign']);
+    expect(next.actions()).toEqual([]);
+    next.d.failInserts = false;
+    await isolated.signMessage({ message: 'synthetic' });
+    expect(next.actions()).toEqual(['key-custody.sign']);
+  } finally {
+    first.d.sqlite.close();
+    next.d.sqlite.close();
+  }
+});

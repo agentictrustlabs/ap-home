@@ -2,15 +2,18 @@
 
 This guide walks through adopting agenticprimitives' append-only audit trail in your own MCP server (or A2A worker, or any consumer of the platform's primitives). It pairs with [spec 206](../../../../specs/206-audit.md), which is the architect's design doc.
 
-The canonical implementation lives in this app (`apps/vault/`) — `composeSinks(console, d1)` with a PII guardrail wrapped around the D1 sink, correlation-stitched across the a2a → mcp service boundary. You can run the demo, hit `/tools/get_profile`, then `wrangler d1 execute demo-mcp --remote --command "SELECT … FROM audit_events"` to see the trail.
+See [the vault's decision gate](../../src/required-vault-audit.ts) and
+[the runtime audit requirements](../../../../specs/required-runtime-audit.md).
+Use durable storage for security decisions and redact diagnostic logs.
 
 ## What you get
 
-Every authority-bearing operation in the platform writes a structured audit row:
+The platform uses structured audit rows for these operations.
 
 | Emitting package | Actions | Where |
 | --- | --- | --- |
 | `delegation` | `delegation.mint`, `delegation.verify.{accept,reject}` | All flows |
+| Vault | `vault.read.authorized`, `vault.oauth.mint` | Encrypted object access and OAuth issue |
 | `key-custody` | `key-custody.sign` (Local + GCP signers) | Signer ops |
 | `mcp-runtime` | `mcp-runtime.with-delegation.{accept,reject}`, `mcp-runtime.service-mac.{accept,reject}` | MCP route entry |
 
@@ -19,44 +22,26 @@ Rows are correlation-stitched: demo-a2a generates an `X-Correlation-Id` per requ
 ## Doctrine in 30 seconds
 
 - **Append-only by interface.** The `AuditSink` interface has `write` only — no `delete` / `update`. Persistent sinks (D1, Postgres, etc.) enforce this at the schema level.
-- **Fail-soft for the trail, fail-closed for the decision.** Emit failures NEVER throw to the caller. The decision itself is the security boundary, not the audit row.
-- **No secret material in events.** Emitters MUST hash or omit raw secrets. The PII guardrail sink (`createPiiGuardrailSink`) is defense-in-depth, not a substitute for emitter discipline.
-- **Correlation IDs are caller-supplied.** The package never generates correlation IDs on emit; consumers thread `X-Correlation-Id` request-to-emit.
+- **Require a durable decision.** A missing or failed acknowledgement blocks release. Only telemetry may use best-effort logging.
+- **Keep secrets out of events.** Hash or omit sensitive values at the source and redact both stores and console logs.
+- **Carry correlation IDs across service boundaries.** Pass the request's identifier to each relevant event emitter.
 
 ## Setting up audit in your app
 
-Five minutes, three steps. Patterns lifted directly from `apps/vault/src/index.ts`.
+### 1. Require storage for security decisions
 
-### 1. Compose your sinks
+Use the Worker-bound `buildAuditSink` for authorization events in the vault
+and runtime. The runtime requires an acknowledged chain append on estates.
+The vault requires a positive acknowledgement of one D1 insert. It records
+`vault.read.authorized` before each data key lookup, including warm cache
+hits, and `vault.oauth.mint` before releasing a token. These events use
+digests of the decision inputs. A read approval records permission to
+proceed. Decryption can still fail. Keep the separate
+sensitive-field release and delegation acceptance records.
 
-```ts
-import {
-  createConsoleAuditSink,
-  createPiiGuardrailSink,
-  composeSinks,
-  type AuditSink,
-} from '@agenticprimitives/audit';
-import { createD1AuditSink } from './db';
-
-function buildAuditSink(env: Env): AuditSink {
-  return composeSinks(
-    // Console for ops debugging via `wrangler tail`. Raw, unredacted —
-    // log lines roll off.
-    createConsoleAuditSink({ prefix: '[AUDIT mcp]' }),
-    // Durable forensics sink, PII-guardrail-wrapped. D1 rows are forever
-    // so a sloppy emit would otherwise poison the trail permanently.
-    createPiiGuardrailSink(createD1AuditSink(env.DB), {
-      mode: 'redact',
-      onDetect: ({ event, findings }) => {
-        console.warn(
-          `[AUDIT] PII guardrail flagged event ${event.id}:`,
-          findings.map((f) => `${f.path}=${f.reason}`).join(', '),
-        );
-      },
-    }),
-  );
-}
-```
+Budget for an extra row per encrypted object opened and monitor retention,
+archive progress and available database capacity before and after rollout.
+A store at capacity blocks protected operations.
 
 ### 2. Thread the sink into the verifier
 
@@ -202,7 +187,6 @@ Allowlisted context keys (hex passes through unchanged): `signerAddress`, `addre
 
 ## What this guide doesn't cover
 
-- **Cross-app destination unification** — demo-a2a is still console-only (no D1 binding). Spec 206 § 11 open question.
 - **Identity-auth caller-emit pattern** — `identity-auth` itself is forbidden from importing `audit` per the dep doctrine; the consuming app emits at call sites. Demo doesn't exercise this yet.
 - **Cloud Logging / Splunk / Datadog sinks** — straightforward to implement on top of `AuditSink`; not shipped.
 

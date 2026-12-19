@@ -31,6 +31,7 @@ import {
   type Sha256,
 } from '@agenticprimitives/mcp-oauth';
 import { resolvePersonVault, type VaultKeyEnv } from './vault-key.js';
+import { requireVaultDecision } from './required-vault-audit.js';
 import type { MintProofInput } from './principal-proof.js';
 
 // spec 278: the grant bundle is per-person data → stored under the principal's KEK
@@ -253,5 +254,6 @@ export async function mintDemoMcpToken(env: OAuthEnv, input: MintDemoTokenInput)
     ...binding,
   };
   const access_token = await signHs256(claims, env.OAUTH_SIGNING_SECRET);
+  await requireVaultDecision(env.DB, 'vault.oauth.mint', [access_token]);
   return { access_token, token_type: 'Bearer', expires_in: ttl, scope: scopes.join(' '), grant_ref: id };
 }

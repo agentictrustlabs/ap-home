@@ -44,14 +44,17 @@ const {
   signHs256, createHs256Verify, grantBundleResource, createVaultGrantBundleStore, mintDemoMcpToken,
 } = await import('../src/oauth.js');
 
-const env = (over: Record<string, unknown> = {}) => ({ OAUTH_SIGNING_SECRET: SECRET, ...over }) as never;
+const auditDb = (run: () => Promise<unknown>) => ({ prepare: () => ({ bind: () => ({ run }) }) });
+const env = (over: Record<string, unknown> = {}) => ({
+  OAUTH_SIGNING_SECRET: SECRET, DB: auditDb(async () => ({ success: true, meta: { changes: 1 } })), ...over,
+}) as never;
 
 const b64url = (s: string) => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 beforeEach(() => { written.clear(); hasBinding = true; });
 
 describe('HS256 sign and verify', () => {
-  const claims = { iss: ISSUER, sub: PRINCIPAL, aud: AUDIENCE, jti: 'j1', iat: 1, exp: 2 } as never;
+  const claims = { iss: ISSUER, sub: PRINCIPAL, aud: AUDIENCE, jti: 'j1', iat: 1, exp: 2 };
 
   it('round-trips claims', async () => {
     const token = await signHs256(claims, SECRET);
@@ -109,11 +112,24 @@ describe('alg confusion is refused explicitly', () => {
 });
 
 describe('THE ENVELOPE CARRIES NO AUTHORITY (ADR-0041 / spec 277 §8)', () => {
+  const verified = async (token: string) => {
+    const claims = await createHs256Verify(SECRET)(token);
+    if (!claims) throw new Error('expected a valid test token');
+    return claims;
+  };
   const mint = () => mintDemoMcpToken(env(), { principal: PRINCIPAL, audience: AUDIENCE, issuer: ISSUER });
+
+  it.each([undefined, { success: false }, { success: true, meta: { changes: 0 } }])(
+    'withholds the token when the authorization row was not acknowledged (%j)', async result => {
+      await expect(mintDemoMcpToken(env({ DB: auditDb(async () => result) }), {
+        principal: PRINCIPAL, audience: AUDIENCE, issuer: ISSUER,
+      })).rejects.toThrow('Required vault audit unavailable');
+    },
+  );
 
   it('mints a bearer bound to the bundle by ref and hash', async () => {
     const r = await mint();
-    const claims = await createHs256Verify(SECRET)(r.access_token) as Record<string, unknown>;
+    const claims = await verified(r.access_token);
     expect(claims.ap_grant_ref).toBe(r.grant_ref);
     expect(String(claims.ap_grant_hash)).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(claims.ap_principal).toBe(PRINCIPAL);
@@ -123,7 +139,7 @@ describe('THE ENVELOPE CARRIES NO AUTHORITY (ADR-0041 / spec 277 §8)', () => {
   // delegation, a caveat, an entitlement or a field list ever appears in these claims, the bearer has
   // become authority and the Web3 gate has an issuer-shaped bypass.
   it('carries NO delegation, entitlement, caveat or field payload', async () => {
-    const claims = await createHs256Verify(SECRET)((await mint()).access_token) as Record<string, unknown>;
+    const claims = await verified((await mint()).access_token);
     for (const key of Object.keys(claims)) {
       expect(key, `claim "${key}" looks decision-bearing`).not.toMatch(/caveat|entitlement|delegationhash|fields|policyhash|redact/i);
     }
@@ -142,7 +158,7 @@ describe('THE ENVELOPE CARRIES NO AUTHORITY (ADR-0041 / spec 277 §8)', () => {
   // request is for; `ap_policy_profile` is a profile LABEL, not a policy. None of the four decides
   // anything — the server re-runs delegation + entitlement + tool policy off `ap_principal` regardless.
   it('carries EXACTLY the claims the envelope is allowed to carry', async () => {
-    const claims = await createHs256Verify(SECRET)((await mint()).access_token) as Record<string, unknown>;
+    const claims = await verified((await mint()).access_token);
     expect(Object.keys(claims).sort()).toEqual([
       'ap_grant_hash', 'ap_grant_ref', 'ap_policy_profile', 'ap_principal',
       'aud', 'client_id', 'exp', 'iat', 'iss', 'jti', 'resource', 'scope', 'sub',
@@ -162,7 +178,7 @@ describe('THE ENVELOPE CARRIES NO AUTHORITY (ADR-0041 / spec 277 §8)', () => {
   it('scopes are advertised in the token but the bundle is the record', async () => {
     const r = await mintDemoMcpToken(env(), { principal: PRINCIPAL, audience: AUDIENCE, issuer: ISSUER, scopes: ['vault:read'] });
     expect(r.scope).toBe('vault:read');
-    const claims = await createHs256Verify(SECRET)(r.access_token) as Record<string, unknown>;
+    const claims = await verified(r.access_token);
     expect(claims.scope).toBe('vault:read');
     // And it is still not authority: the scope names an intent, the bundle+server decide.
     expect(claims.ap_grant_ref).toBe(r.grant_ref);

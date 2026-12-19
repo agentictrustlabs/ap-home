@@ -331,7 +331,9 @@ export function buildAuditSink(env: Env, opts: { deferVia?: { waitUntil(p: Promi
       if (requiresRuntimeAudit(event.action)) {
         try {
           if (!required) throw new Error('no required runtime audit store bound');
-          return await required.write(event);
+          const ack = await required.write(event);
+          if (ack?.stored !== true) throw new Error('no storage acknowledgement');
+          return ack;
         } catch {
           // Some signing providers catch rejected audit writes. Signal the
           // outage here without exposing the event, backend error or signer.
@@ -11300,12 +11302,13 @@ async function forwardMcpToken(args: {
 // exact proof a relying app produces (mirrors demo-jp memberVaultToken). demo-mcp recovers the session key
 // from the signature and checks the leaf binds it to the principal SA (spec 270 v4). No server-mint. The
 // sibling callMcpToolWithProof does the same for server-side callers via a per-call invocation proof (W3/W6).
-let _interactionsSessionAccount: Awaited<ReturnType<typeof createKmsViemAccount>> | null = null;
+// A signing account captures the Worker audit bindings. Never retain it across environments.
+const sessionAccounts = new WeakMap<Env, Awaited<ReturnType<typeof createKmsViemAccount>>>();
 
-/** The InteractionsDO's DEL-001 session signer — a viem account over the interactions-session KMS key
- *  (GCP_KMS_INTERACTIONS_KEY_NAME). Cached per isolate (the key name is stable). Throws if unset. */
+/** The InteractionsDO's DEL-001 session signer — a viem account over the configured interactions-session KMS key. Cached per Worker environment. Throws if unset. */
 export async function interactionsSessionAccount(env: Env): Promise<Awaited<ReturnType<typeof createKmsViemAccount>>> {
-  if (_interactionsSessionAccount) return _interactionsSessionAccount;
+  const cached = sessionAccounts.get(env);
+  if (cached) return cached;
   const akcsKeyId = (env.AKCS_INTERACTIONS_KEY_ID ?? '').trim();
   const keyName = (env.GCP_KMS_INTERACTIONS_KEY_NAME ?? '').trim();
   const localKey = (env.A2A_INTERACTIONS_SESSION_PRIVATE_KEY ?? '').trim();
@@ -11363,8 +11366,9 @@ export async function interactionsSessionAccount(env: Env): Promise<Awaited<Retu
       auditSink: buildAuditSink(env),
     });
   }
-  _interactionsSessionAccount = await createKmsViemAccount(backend);
-  return _interactionsSessionAccount;
+  const account = await createKmsViemAccount(backend);
+  sessionAccounts.set(env, account);
+  return account;
 }
 
 /** Is an interactions-session signer configured (KMS in production, a local dev key on a workstation)? */
@@ -11409,7 +11413,7 @@ export async function callMcpToolBound(args: {
     sessionDelegation: args.sessionLeaf,
     signerAddress: signer.address as Address,
     signMessage: (msg) => signer.signMessage({ message: msg }),
-    auditSink,
+    env: args.env,
     correlationId,
   });
   const forward = (token: string) => forwardMcpToken({
@@ -11446,6 +11450,9 @@ const MINTED_TOKEN_TTL_SECONDS = 300;
 const MINTED_TOKEN_USAGE_LIMIT = 10;
 const MINTED_TOKEN_SAFE_USES = 6;
 const MINTED_TOKEN_REFRESH_MARGIN_MS = 60_000;
+// The same delegation and signing key may be presented to different Workers.
+// Keep both cached and concurrent mints within the issuing audit boundary.
+const mintScopes = new WeakMap<Env, string>();
 const mintedTokens = new Map<string, { token: string; expiresAt: number; uses: number }>();
 const mintsInFlight = new Map<string, { promise: Promise<string>; sharers: number }>();
 
@@ -11455,16 +11462,20 @@ export async function budgetedDelegationToken(args: {
   sessionDelegation?: IncomingDelegation;
   signerAddress: Address;
   signMessage: (message: string) => Promise<`0x${string}`>;
-  auditSink: ReturnType<typeof buildAuditSink>;
+  env: Env;
   correlationId: string;
 }): Promise<string> {
+  // The runtime chooses the store. A caller cannot supply a console or deferred sink.
+  if (!args.env || !requiredRuntimeStore(args.env)) throw new Error('required runtime audit unavailable');
+  let scope = mintScopes.get(args.env);
+  if (!scope) { scope = crypto.randomUUID(); mintScopes.set(args.env, scope); }
   const principal = args.delegation.delegator as Address;
   const struct = toDelegationStruct(args.delegation);
   const leaf = args.sessionDelegation ? toDelegationStruct(args.sessionDelegation) : undefined;
   // A delegation struct carries BigInts (salt, caveat terms); plain JSON.stringify THROWS on those, so
   // the key is built with an explicit bigint encoding. The suffix keeps 1n distinct from the string "1".
   const key = JSON.stringify(
-    [principal.toLowerCase(), args.signerAddress.toLowerCase(), struct, leaf ?? null],
+    [scope, principal.toLowerCase(), args.signerAddress.toLowerCase(), struct, leaf ?? null],
     (_k, v) => (typeof v === 'bigint' ? `${v.toString()}n` : (v as unknown)),
   );
   const now = Date.now();
@@ -11500,7 +11511,7 @@ export async function budgetedDelegationToken(args: {
         usageLimit: MINTED_TOKEN_USAGE_LIMIT,
       },
       args.signMessage,
-      { auditSink: args.auditSink, correlationId: args.correlationId },
+      { auditSink: buildAuditSink(args.env), correlationId: args.correlationId },
     );
     if (mintedTokens.size > 200) mintedTokens.clear(); // an isolate is not a store; keep it bounded
     mintedTokens.set(key, { token, expiresAt: Date.now() + MINTED_TOKEN_TTL_SECONDS * 1000, uses: 1 });
@@ -11559,7 +11570,7 @@ export async function callMcpToolWithProof(args: {
     delegation: args.delegation,
     signerAddress: signer.address as Address,
     signMessage: (message) => signer.signMessage({ message }),
-    auditSink,
+    env: args.env,
     correlationId,
   });
   // The proof `args` MUST be the EXACT handler arg object demo-mcp reconstructs (`{ args: <toolArgs> }`) so

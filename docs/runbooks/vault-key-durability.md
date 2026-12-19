@@ -137,3 +137,79 @@ against `encrypted`. Decrypt `inventory.gpg` with GnuPG into a new private file 
 from the trusted receipt as both expected SHA-256 and the content of its .sha256 file with a trailing newline.
 Run the offline rehearsal above. Verify later revocations before activation. A failure calls for investigation,
 never deleting the last known copy or replacing the original key.
+
+## Reconcile retained AKCS versions before rotation or retirement
+
+The binding archive alone cannot answer which AKCS key versions still protect
+records. Check the active estate and every retained recovery point, including
+older snapshots. Use a private isolated restore with ordinary vault writes and
+outbound jobs disabled. Never export key material into this inventory. The
+tools below perform no provider calls, restorations, mutations or deletions.
+
+1. Confirm the chain, tenant, vault server and estate against the private
+   deployment configuration. Generate one SQL statement using the first
+   command below. Execute it on each restored vault database through the
+   operator's read-only SQLite tooling. Save one private JSON file per snapshot.
+   The expected result is a single-element array containing an object with
+   `success` set to true and `results` set to the returned rows. The query
+   counts all AKCS ciphertext including soft deletes and omits historical Google
+   Cloud KMS rows. A missing binding is a failure. Keep all metadata private.
+2. Independently confirm restoration of the protected root and service database
+   in the isolated recovery environment. Compare the required versions with
+   the restored tenant's key inventory. For each version, demonstrate a cold
+   read of an approved prior test record through the original account, keeping
+   normal authorization and audit checks active. Record a private receipt of
+   the decision, version, date, result and responsible operator. Include a
+   denied access test. An unavailable version or a missing test record requires
+   investigation. Do not create a new envelope to simulate an old one.
+3. Assemble a local review file from the evidence. This is the review format
+   used by the script. It does not represent a provider API. Keep snapshots
+   and the review file together in an owner-only directory outside Git.
+   Set directory mode 0700 and file mode 0600. Place each file's lowercase
+   SHA-256 plus one newline in its adjacent `.sha256` file. Pin the review
+   file's digest separately in the independent operator log.
+
+~~~bash
+node apps/vault/scripts/verify-retained-versions.mjs --query "$ESTATE" "$CHAIN_ID" "$SERVER_ID" "$TENANT"
+node apps/vault/scripts/verify-retained-versions.mjs "$REVIEW_FILE" "$REVIEW_SHA256"
+~~~
+
+The following example uses placeholders for operator receipt digests. Replace
+each with a distinct, independently reviewed 64-character lowercase SHA-256 value.
+Include each required owner, key and version combination exactly once in
+`versions`. Include a file and digest for each retained point in `snapshots`.
+
+~~~json
+{
+  "schema": "akcs-restored-versions-v1",
+  "estate": "test",
+  "chainId": 31337,
+  "server": "demo-mcp",
+  "tenant": "local",
+  "rootRestoreReceipt": "<root-restore-receipt-digest>",
+  "databaseRestoreReceipt": "<database-restore-receipt-digest>",
+  "snapshots": [{ "file": "before.json", "sha256": "<inventory-digest>" }],
+  "versions": [{
+    "owner": "0x1111111111111111111111111111111111111111",
+    "ref": "akcs:vault-kek:0x1111111111111111111111111111111111111111",
+    "keyId": "fixture-key",
+    "version": "1",
+    "retained": true,
+    "availableForUnwrap": true,
+    "restoredReadReceipt": "<approved-read-receipt-digest>"
+  }]
+}
+~~~
+
+A pass checks metadata consistency and coverage of the supplied snapshots only.
+The script cannot attest receipt authenticity, provider state, operator authority,
+backup completeness or actual decryption. Independently check each receipt,
+verify retention and deletion controls and monitor the backup schedule. A pass
+does not authorize destruction of a version. Retain previous copies on any error.
+
+Rehearse locally with synthetic data only.
+
+~~~bash
+node --test apps/vault/scripts/verify-retained-versions.test.mjs
+pnpm --filter @ap-home/vault exec vitest run test/retained-akcs-versions.test.ts test/required-vault-audit.test.ts
+~~~

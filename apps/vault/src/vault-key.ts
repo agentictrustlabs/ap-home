@@ -32,7 +32,8 @@ import {
 } from '@agenticprimitives/delegation';
 import { selectVaultKeyProvider, akcsVaultKeyRef, AKCS_KEY_REF_PREFIX } from '@agenticprimitives/key-custody';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
-import { cachingDekWrapper } from './dek-cache';
+import { versionedAkcsWrapper } from './akcs-vault-versions.js';
+import { auditedDekWrapper } from './required-vault-audit.js';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
 import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
@@ -219,10 +220,10 @@ export async function resolvePersonVault(env: VaultKeyEnv, owner: string): Promi
       serviceAccountJson: env.GCP_SERVICE_ACCOUNT_JSON,
     });
   }
-  // VL-W3 — memoize the KMS DEK-unwrap in-isolate (cachingDekWrapper). Sits downstream of this
-  // function's callers' per-op vault-key auth gate, so it never bypasses authorization; it only spares
-  // repeat reads the cross-cloud KMS `:decrypt` (the dominant read latency).
-  const wrapper = cachingDekWrapper(provider);
+  // Every object open needs an acknowledged decision, even with a cached data key.
+  const audited = auditedDekWrapper(env.DB, provider);
+  const wrapper = row.kms_key_ref.startsWith(AKCS_KEY_REF_PREFIX)
+    ? versionedAkcsWrapper(row.owner_address, audited) : audited;
   return {
     binding: bindingFromRow(row),
     authorization: delegationFromWire(row.authorization_json), // salt → bigint for hashDelegation

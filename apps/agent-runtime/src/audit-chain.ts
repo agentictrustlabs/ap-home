@@ -360,7 +360,7 @@ export function chainedAuditSinkFor(env: ChainedSinkEnv): RequiredAuditSink | nu
   if (!env.OPS || !env.AUDIT_CHAIN) return null;
   return guard(createRequiredAuditSink(async (event: AuditEvent) => {
     const { status, out } = await callAuditChain(env, { op: 'append', event });
-    if (status !== 200 || out.ok !== true) throw new Error(`audit event ${event.id} was not stored: ${out.code === 'chain-anchor' && !String(out.error ?? '').startsWith('chain-anchor') ? 'chain-anchor: ' : ''}${String(out.error ?? `status ${status}`)}`);
+    if (status !== 200 || out.ok !== true || out.stored !== true) throw new Error(`audit event ${event.id} was not stored: ${out.code === 'chain-anchor' && !String(out.error ?? '').startsWith('chain-anchor') ? 'chain-anchor: ' : ''}${String(out.error ?? `status ${status}`)}`);
     return { stored: true } as const;
   }));
 }

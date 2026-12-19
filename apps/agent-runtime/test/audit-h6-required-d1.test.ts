@@ -89,6 +89,20 @@ describe('the runtime requires durable signing and delegation events (ARCH-H5)',
     expect(fallback).not.toHaveBeenCalled();
   });
 
+  it.each([{ ok: true }, { ok: true, stored: false }, { ok: true, stored: 1 }])(
+    'rejects a successful chain response without an explicit storage acknowledgement (%j)', async out => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { d, env } = await realChainEnv();
+      try {
+        const sink = buildAuditSink({
+          ...env,
+          AUDIT_CHAIN: { idFromName: () => 'test', get: () => ({ fetch: async () => Response.json(out) }) },
+        } as never);
+        await expect(sink.write(authority('key-custody.sign'))).rejects.toThrow('required runtime audit');
+      } finally { d.sqlite.close(); }
+    },
+  );
+
   it('refuses an unacknowledged chain insert without advancing the chain', async () => {
     const d = sqliteD1();
     const prepare = d.db.prepare.bind(d.db);
@@ -118,7 +132,7 @@ describe('the runtime requires durable signing and delegation events (ARCH-H5)',
         delegator: '0x' + '22'.repeat(20), delegate: signer, authority: '0x' + 'ff'.repeat(32),
         caveats: [], signature: '0x03', salt: '76',
       } as never,
-      signerAddress: signer, auditSink: buildAuditSink(env as never), correlationId: 'test',
+      signerAddress: signer, env: env as never, correlationId: 'test',
       signMessage: async () => { attempts++; return '0x03'; },
     });
     d.failInserts = true;
