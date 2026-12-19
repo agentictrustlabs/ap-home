@@ -10,6 +10,7 @@
 // server-held C_sub behind a Google / email / phone home); login-grade = opens the home, signs nothing.
 import { createPublicClient, http } from 'viem';
 import type { Address, Hex } from '@agenticprimitives/types';
+import { splitCredentialCounts } from './recovery-readiness';
 import { CHAIN } from '../lib/chain';
 import { loadPasskey } from '../lib/passkey';
 import { cachedConnectionCustodian, readCredentialCounts, readCustodyMode } from '../connect-client';
@@ -65,6 +66,7 @@ export interface CredentialSet {
   rows: CredentialRow[];
   /** Chain entries no label reaches. Said as a number because the chain gives no more than a count for them. */
   unlabelled: { passkeys: number; custodians: number };
+  /** Separate counts. Custodians here exclude passkey identities. */
   counts: { passkeys: number; custodians: number };
   /** 0 = self-governed (every Home person today); 1–3 = custody-governed (spec 207 §4). */
   custodyMode: number;
@@ -178,7 +180,11 @@ export async function readCredentialSet(person: Address, opts: {
   sessionCredential?: string; via?: string;
 } = {}): Promise<CredentialSet> {
   const unknown: string[] = [];
-  const [counts, custodyMode] = await Promise.all([readCredentialCounts(person), readCustodyMode(person).catch(() => { unknown.push('custody mode'); return 0; })]);
+  const [rawCounts, custodyMode] = await Promise.all([
+    readCredentialCounts(person),
+    readCustodyMode(person, { requireVerified: true }).catch(() => { unknown.push('custody mode'); return 0; }),
+  ]);
+  const counts = splitCredentialCounts(rawCounts);
   let labels: CredentialLabelV1[] = [];
   let channels: ChannelV1[] = [];
   try { labels = await readLabels(person); } catch { unknown.push('credential labels (your vault)'); }

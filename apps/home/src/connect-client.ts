@@ -3256,13 +3256,19 @@ export async function registerPasskeyCredentialRef(label: string): Promise<{ ref
 }
 
 /** The account's custody mode from the canonical CustodyPolicy (0 = self-governing person; 1–3 governed). */
-export async function readCustodyMode(personAgent: Address): Promise<number> {
+export async function readCustodyMode(personAgent: Address, options: { requireVerified?: boolean } = {}): Promise<number> {
   const pc = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
   const cp = CONTRACTS.custodyPolicy;
-  if (!cp || /^0x0{40}$/.test(cp)) return 0;
+  if (!cp || /^0x0{40}$/.test(cp)) {
+    if (options.requireVerified) throw new Error('No custody policy configured');
+    return 0;
+  }
   try {
     return Number(await pc.readContract({ address: cp, abi: [{ type: 'function', name: 'custodyMode', stateMutability: 'view', inputs: [{ name: 'account', type: 'address' }], outputs: [{ type: 'uint8' }] }] as const, functionName: 'custodyMode', args: [personAgent] }));
-  } catch { return 0; }
+  } catch (error) {
+    if (options.requireVerified) throw error;
+    return 0;
+  }
 }
 
 /** Whether THIS estate can perform the rotation ceremony at all, and why not when it cannot. */

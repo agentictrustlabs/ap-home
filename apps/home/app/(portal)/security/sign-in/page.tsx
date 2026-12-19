@@ -24,6 +24,7 @@ import type { KeptModules } from '../../../../src/connect-client';
 import { parseMoveTicket, ticketRefToCredentialRef, type MoveTicketV1, type PasskeyCredentialRef } from '../../../../src/home/move';
 import { resolveVia, signHashFor } from '../../../../src/home/onboarding';
 import { emitControlEvent } from '../../../../src/home/control-plane';
+import { recoveryReadiness, testSpare } from '../../../../src/home/recovery-readiness';
 import { readCredentialSet, writeCredentialLabel, retireCredentialLabel, type CredentialSet, type CredentialRow } from '../../../../src/home/credentials';
 import { SectionShell } from '../../../../src/components/portal/SectionShell';
 import { BasisLine } from '../../../../src/components/portal/BasisLine';
@@ -77,7 +78,7 @@ export default function SignInPage() {
   const reload = useCallback(async () => {
     if (!personAgent) return;
     try { setSet(await readCredentialSet(personAgent, { sessionCredential: profile?.credential, via })); setReadError(null); }
-    catch (e) { setReadError(e instanceof Error ? e.message : 'read failed'); }
+    catch { setSet(null); setReadError('Could not verify on-chain credentials. Check that this Home is deployed and try again'); }
   }, [personAgent, profile?.credential, via]);
   useEffect(() => { void reload(); }, [reload]);
 
@@ -93,7 +94,7 @@ export default function SignInPage() {
     setAdd((a) => ({ ...a, step: 'Starting…', error: undefined }));
     try {
       const r = await addCredentialCeremony(ceremonyCtx(), { kind: add.kind, ...(add.label ? { label: add.label } : {}) });
-      setAdd(r.ok ? { done: r.said } : (a) => ({ ...a, step: undefined, error: r.error }));
+      setAdd(r.ok ? { open: true, kind: add.kind, done: r.said } : (a) => ({ ...a, step: undefined, error: r.error }));
       if (r.ok) void reload();
     } catch (e) { setAdd((a) => ({ ...a, step: undefined, error: e instanceof Error ? e.message : 'add failed' })); }
   };
@@ -178,7 +179,7 @@ export default function SignInPage() {
   const panelState = readError ? 'unknown' : !set ? 'loading' : rows.length === 0 && set.unlabelled.passkeys + set.unlabelled.custodians === 0 ? 'empty' : 'ready';
 
   const retireReason = custodyGoverned
-    ? 'this home is custody-governed — its credentials change through the custody policy under your trustees\' quorum'
+    ? 'This Home uses a custody policy. Check its approval rules first.'
     : !rotationOk.ok ? rotationOk.reason : undefined;
 
   return (
@@ -186,8 +187,8 @@ export default function SignInPage() {
       title="Sign-in"
       description="Which credentials open this home and sign for it, on which devices — and the emails and phones we tell when something changes."
       actions={<FlexRow gap={0.5}>
-        <Button variant="primary" onClick={() => setAdd({ open: true, kind: 'passkey', label: 'Passkey' })} disabled={!session}>Add a passkey</Button>
-        <Button onClick={() => setAdd({ open: true, kind: 'wallet', label: 'Wallet' })} disabled={!session}>Add a wallet</Button>
+        <Button id="add-passkey" variant="primary" onClick={() => setAdd({ open: true, kind: 'passkey', label: 'Passkey' })} disabled={!session}>Add a passkey</Button>
+        <Button id="add-wallet" onClick={() => setAdd({ open: true, kind: 'wallet', label: 'Wallet' })} disabled={!session}>Add a wallet</Button>
       </FlexRow>}
     >
       <BasisLine needs="a credential that signs for you" />
@@ -196,7 +197,7 @@ export default function SignInPage() {
       <Panel
         title="Signs for you"
         icon={<FingerprintIcon size={18} />}
-        count={custody.length}
+        count={total ?? undefined}
         state={panelState}
         aside={total != null && set ? <Meta>{total} on chain{set.unlabelled.passkeys + set.unlabelled.custodians > 0 ? ` · ${set.unlabelled.passkeys + set.unlabelled.custodians} unlabelled` : ''}{custodyGoverned ? ' · custody-governed' : ''}</Meta> : undefined}
         unknown={{ read: readError ?? 'your credentials' }}
@@ -232,7 +233,7 @@ export default function SignInPage() {
         </List>
         <div className="ui-panel-body">
           {set && set.unknown.length > 0 && <Unknown read={set.unknown.join(', ')} partial />}
-          {total === 1 && <Note>One credential opens this home. Lose it and nothing can bring it back — add a second of another kind.</Note>}
+          {set && <Note>{recoveryReadiness(set).advice}</Note>}
           {thisDevicePasskey && !custodyGoverned && (
             <FlexRow gap={0.5} style={{ marginBottom: '.5rem' }}>
               <Button size="sm" onClick={() => setApprove(true)}>Add another device</Button>
@@ -282,15 +283,16 @@ export default function SignInPage() {
       )}
 
       {/* ── Dialogs ─────────────────────────────────────────────────────────────────────────────────── */}
-      <Dialog open={!!add.open} onClose={() => { if (!add.step) setAdd({}); }} title={add.kind === 'wallet' ? 'Add a wallet' : 'Add a passkey'} description="A second credential of another kind is what makes a lost device survivable. Adding one changes nothing you have granted (spec 408 §1.2): your address, your name and every grant stay as they are. You can also say “add a passkey” to your agent.">
+      <Dialog open={!!add.open} onClose={() => { if (!add.step) setAdd({}); }} title={add.kind === 'wallet' ? 'Add a wallet' : 'Add a passkey'} description="Keep your current credential. Choose a spare you control independently and approve the addition with your current signer.">
         {add.done ? (
-          <Stack gap={0.5}><p className="onboarding-hint ok">✓ {add.done}.</p><FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow></Stack>
+          <Stack gap={0.5}><p className="onboarding-hint ok">✓ {add.done}.</p><Note>{testSpare}</Note><FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow></Stack>
         ) : !can('credential.add').ok ? (
           <StepUp act="credential.add" onDone={() => { /* the session re-opened custody-grade; the dialog stays */ }} />
         ) : add.step ? (
           <FlexRow gap={0.4} className="muted"><span className="spinner" /> {add.step}</FlexRow>
         ) : (
           <Stack gap={0.6}>
+            {add.kind && !whitelabel.onboarding.credentialMethods.includes(add.kind) && <Note>This method is unavailable at sign-in here. Adding a signer alone cannot establish backup access.</Note>}
             <Field label={add.kind === 'wallet' ? 'Name for this wallet' : 'Name for this passkey'} hint="Shown in your list — the device or the wallet it lives in.">
               <input className="onboarding-input" value={add.label ?? ''} onChange={(e) => setAdd((a) => ({ ...a, label: e.target.value }))} />
             </Field>
