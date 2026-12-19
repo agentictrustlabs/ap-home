@@ -319,9 +319,9 @@ A2A_KMS_BACKEND = "agentic-kms"
 # `A2A_CUSTODY_ROOT_KEY` is still a secret on this Worker, so pinning custody back to local-aes
 # restores every existing member immediately. This is NOT a return to Google KMS: the root is an
 # in-Worker secret. Everything else — relay signing, interactions-session, service MAC, vault KEKs —
-# stays on AKCS. Remove this line once AKCS derives the same C_sub, proven with
-# `scripts/verify-custody-derivation.mts` (MASTER + AKCS_TOKEN → MATCH) and not before: flipping it
-# on a mismatched seed locks out every member again.
+# stays on AKCS. Follow docs/runbooks/oidc-custody-recovery.md before any change.
+# A single matching subject cannot establish recovery for the whole estate.
+# Keep the existing custody root and binding until an independently verified recovery.
 A2A_CUSTODY_KMS_BACKEND = "local-aes"
 A2A_ALLOW_LOCAL_MASTER_KEY = "true"
 AKCS_BASE_URL = "https://kms.faithnet.io"
