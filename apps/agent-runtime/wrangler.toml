@@ -688,6 +688,8 @@ name = "SEND_EMAIL"
 # on the Azure CVM). Those three lines are what changes when the tenant exists — nothing else.
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════════
 [env.impact-agent]
+# Legacy estate. Keep version-specific preview endpoints disabled.
+preview_urls = false
 name = "imb-runtime"
 workers_dev = true
 

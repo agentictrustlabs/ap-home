@@ -134,6 +134,8 @@ custom_domain = true
 # change when the tenant exists.
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════════
 [env.impact-agent]
+# Legacy estate. Keep version-specific preview endpoints disabled.
+preview_urls = false
 name = "imb-vault"
 workers_dev = true
 
