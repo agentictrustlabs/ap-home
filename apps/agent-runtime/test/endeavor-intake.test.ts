@@ -40,6 +40,7 @@ import {
   ENDEAVOR_STATE_SKILL_ID,
 } from '../src/endeavor-intake.js';
 import { skillSelector } from '@agenticprimitives/a2a';
+import { principalWordsOf } from '@agenticprimitives/orchestration';
 
 const ORG = `0x${'a'.repeat(40)}`;
 const REQUESTER = `0x${'c'.repeat(40)}`;
@@ -164,6 +165,26 @@ describe('A2A task execution binding', () => {
     const wire = JSON.parse(JSON.stringify(input)) as unknown;
     const binding = parseEndeavorTaskBinding(wire);
     expect(binding).toEqual(compiled.intents[0]!.provenance);
+    expect(binding?.goal).toEqual({ kind: 'plan-step', from: ORG });
+  });
+
+  it('preserves the writer on older descriptors and keeps legacy task text out of principal words', () => {
+    if (!compiled.ok) throw new Error(compiled.reason);
+    const descriptor = compiled.intents[0]!;
+    const { goal: _source, ...keys } = descriptor.provenance;
+    const input = buildEndeavorTaskInput({ ...descriptor, provenance: keys });
+    expect(parseEndeavorTaskBinding(input)?.goal).toEqual(descriptor.goalProvenance);
+    const binding = parseEndeavorTaskBinding({ endeavorBinding: keys });
+    expect(binding).toEqual(keys);
+    expect(principalWordsOf({ goal: input.goal, provenance: binding! })).toBe('');
+  });
+
+  it('rejects a malformed source instead of silently dropping it', () => {
+    if (!compiled.ok) throw new Error(compiled.reason);
+    const { endeavorBinding } = buildEndeavorTaskInput(compiled.intents[0]!);
+    for (const goal of [null, {}, { kind: 'message', from: ORG }, { kind: 'plan-step', from: 'invalid' }]) {
+      expect(parseEndeavorTaskBinding({ endeavorBinding: { ...endeavorBinding, goal } })).toBeNull();
+    }
   });
 
   it('rejects a partial binding (a run that cannot bind exactly is unbound, never approximate)', () => {

@@ -8,7 +8,7 @@
 // the recipient's `auditedIngress` over a real store (`AuditChainDO` + writer over SQLite) and the a2a package's own
 // 1.0 task projection (`delegatedTaskAsV1`). Stand-ins: the vault (a map), the A2A_TASKS namespace (it hands the
 // SendMessage to the wrapped recipient handler and answers with the projected task), the chain (erc1271/revocation).
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, encodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
@@ -27,10 +27,15 @@ const SESSION_PK = `0x${'59'.repeat(32)}` as const;
 const SESSION_KEY = privateKeyToAccount(SESSION_PK).address.toLowerCase();
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 let signer: CryptoKey; let jwks: unknown; let restore: () => void;
+// The runtime caches its interactions signer per isolate. Its required signing audit
+// must remain available independently of each recipient's admission audit.
+let sender: Awaited<ReturnType<typeof realChainEnv>>;
 beforeAll(async () => {
+  sender = await realChainEnv();
   const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   jwks = { keys: [{ ...(await crypto.subtle.exportKey('jwk', kp.publicKey)), kid: KID, alg: 'ES256', use: 'sig' }] }; signer = kp.privateKey;
 });
+afterAll(() => sender.d.sqlite.close());
 beforeEach(() => { const o = globalThis.fetch; globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch; restore = () => { globalThis.fetch = o; }; });
 afterEach(() => restore());
 async function session(sub: string) {
@@ -88,7 +93,7 @@ async function world(recipientStoreDown: boolean, opts: { queued?: boolean; noSt
   };
   const dobj = new InteractionsDO(
     { id: { name: ALICE }, storage: { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { store.delete(k); }, async list() { return new Map(); } }, waitUntil() {} } as unknown as DurableObjectState,
-    { RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: '0x' + '3'.repeat(40), INTERACTIONS_SERVICE_SA: SVC, BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ALLOWED_TARGETS_ENFORCER: ATE, A2A_INTERACTIONS_SESSION_PRIVATE_KEY: SESSION_PK, A2A_TASKS } as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
+    { ...sender.env, RPC_URL: 'https://rpc.example.test', CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: '0x' + '3'.repeat(40), INTERACTIONS_SERVICE_SA: SVC, BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', ALLOWED_TARGETS_ENFORCER: ATE, A2A_INTERACTIONS_SESSION_PRIVATE_KEY: SESSION_PK, A2A_TASKS } as unknown as ConstructorParameters<typeof InteractionsDO>[1], deps,
   );
   const send = async () => dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/messaging.send`, { method: 'POST', body: JSON.stringify({ session: await session(ALICE), recipient: BOB, bodyText: 'hello bob' }) }));
   const sentEvents = () => JSON.stringify([...vault.values()]).match(/"eventType":"sent"/g)?.length ?? 0;
@@ -96,6 +101,22 @@ async function world(recipientStoreDown: boolean, opts: { queued?: boolean; noSt
 }
 
 describe('review B1 — a message is never shown as sent that was not delivered', () => {
+  it('withholds delivery before transport if the sender cannot record the signature', async () => {
+    const w = await world(false);
+    sender.d.failInserts = true;
+    try {
+      const r = await w.send();
+      expect(r.status).toBe(409);
+      expect((await r.json() as { error: string }).error).toContain('signing audit failed, signature withheld');
+      expect(w.calls).toEqual([]);
+      expect(w.recipient.actions()).toEqual([]);
+      expect(w.delivered).toEqual([]);
+      expect(w.sentEvents()).toBe(0);
+    } finally {
+      sender.d.failInserts = false;
+    }
+  });
+
   it('confirms the queued task as the original sender before recording one sent event', async () => {
     const w = await world(false, { queued: true });
     const r = await w.send();
@@ -136,10 +157,12 @@ describe('review B1 — a message is never shown as sent that was not delivered'
 
   it('recipient store healthy: delivered once, the sender records it as sent and answers ok', async () => {
     const w = await world(false);
+    const before = sender.actions().length;
     const r = await w.send();
     const body = (await r.json()) as { ok?: boolean; error?: string };
     expect(r.status, JSON.stringify(body)).toBe(200);
     expect(body.ok).toBe(true);
+    expect(sender.actions().slice(before)).toContain('key-custody.sign');
     expect(w.delivered).toHaveLength(1);
     expect(w.sentEvents()).toBe(1);
     expect(w.recipient.actions()).toEqual(['a2a.ingress.begin', 'a2a.ingress.done']);

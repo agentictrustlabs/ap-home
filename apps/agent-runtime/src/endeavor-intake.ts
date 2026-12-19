@@ -134,8 +134,9 @@ export const ENDEAVOR_BINDING_KEY = 'endeavorBinding';
  *  `orchestrate` task: the declarative goal + the adapter-contract provenance keys. */
 export function buildEndeavorTaskInput(
   intent: ExecutionIntentDescriptorV1,
-): { goal: string; endeavorBinding: ExecutionProvenanceKeysV1 } {
-  return { goal: intent.goal, endeavorBinding: intent.provenance };
+): { goal: string; endeavorBinding: ExecutionIntentDescriptorV1['provenance'] } {
+  // Older descriptors carry the source only beside the execution keys (spec 448 rule 5).
+  return { goal: intent.goal, endeavorBinding: { ...intent.provenance, goal: intent.provenance.goal ?? intent.goalProvenance } };
 }
 
 const HEX32_RE = /^0x[0-9a-f]{64}$/;
@@ -144,7 +145,7 @@ const ADDR_RE = /^0x[0-9a-f]{40}$/;
 /** Fail-closed extraction of the binding from a task's input body: every adapter-contract key must
  *  be present and well-formed or the whole binding is absent (never a partial binding — a run that
  *  can't bind exactly is an unbound run, not an approximately-bound one, ADR-0013). */
-export function parseEndeavorTaskBinding(input: unknown): ExecutionProvenanceKeysV1 | null {
+export function parseEndeavorTaskBinding(input: unknown): ExecutionIntentDescriptorV1['provenance'] | null {
   const raw = (input as Record<string, unknown> | null)?.[ENDEAVOR_BINDING_KEY];
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -162,7 +163,16 @@ export function parseEndeavorTaskBinding(input: unknown): ExecutionProvenanceKey
   if (!HEX32_RE.test(planHash) || !stepId.startsWith('step_') || !commitmentRef.startsWith('commit_')) return null;
   if (!ADDR_RE.test(actor) || !ADDR_RE.test(principal)) return null;
   if (contextSnapshotHash !== undefined && !HEX32_RE.test(contextSnapshotHash)) return null;
+  // Legacy task records may lack a source. A present source must name the plan proposer.
+  let goal: ExecutionIntentDescriptorV1['goalProvenance'] | undefined;
+  if (o.goal !== undefined) {
+    const source = o.goal;
+    if (!source || typeof source !== 'object' || !('kind' in source) || source.kind !== 'plan-step'
+      || !('from' in source) || typeof source.from !== 'string' || !ADDR_RE.test(source.from.toLowerCase())) return null;
+    goal = { kind: 'plan-step', from: source.from.toLowerCase() as `0x${string}` };
+  }
   return {
+    ...(goal ? { goal } : {}),
     endeavorId: endeavorId as ExecutionProvenanceKeysV1['endeavorId'],
     planId: planId as ExecutionProvenanceKeysV1['planId'],
     planRevision,
