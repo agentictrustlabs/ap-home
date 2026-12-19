@@ -12,13 +12,13 @@ async function configure(url?: string, askKey?: string, actKey?: string) {
   vi.stubEnv('NEXT_PUBLIC_HOME_MCP_ORIGIN', url);
   vi.stubEnv('NEXT_PUBLIC_HOME_MCP_DELEGATE', askKey);
   vi.stubEnv('NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE', actKey);
-  const { getClient } = await import('../lib/oidc-clients');
+  const { getClient } = await import('../../src/lib/oidc-clients');
   return [getClient('home-mcp'), getClient('home-mcp-act')] as const;
 }
 
 async function instructions() {
   const { GET } = await import('../../app/llms.txt/route');
-  const { AgentReachFold } = await import('../components/onboarding/AgentReachFold');
+  const { AgentReachFold } = await import('../../src/components/onboarding/AgentReachFold');
   return {
     text: await GET(new Request('https://home.test/llms.txt')).text(),
     markup: renderToStaticMarkup(createElement(AgentReachFold, { name: 'alice.me', agent: ask })),
