@@ -13,6 +13,12 @@ requests if the server does not acknowledge the hold. A missing reference,
 failed request or invalid count fails the check. A measured zero is distinct
 from missing data.
 
+Use the public directory's fixed `/facets` read for organization counts on
+both SQL and graph estates. Only a successful, well-formed facet inventory
+can establish an empty kind. Compare the reference to `list_agents_by_kind`
+evidence. Graph queries are optional and must stay disabled unless an
+operator explicitly enables them on a graph estate.
+
 The nightly task consumes standard output and the process status. Limit the
 report to fixed case identifiers, local failure codes and totals. Do not print
 questions, contact details, addresses, answers, evidence, prompts, credentials

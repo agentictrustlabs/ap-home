@@ -76,7 +76,7 @@ function checkReply(id: Id, reply: Row, reference?: number | string): void {
       requireCheck(!reference || !/does not (list|contain|have|show) any organi[sz]ations|no organi[sz]ations/i.test(words),
         'false-empty-directory');
       // Small changes in the live index are expected between the two reads.
-      requireCheck(from('kb.question').some(e => count(e.count) && Math.abs(e.count - reference) <= 3
+      requireCheck(from('list_agents_by_kind').some(e => count(e.count) && Math.abs(e.count - reference) <= 3
         && (reference === 0 || e.count !== 0)), 'directory-count-mismatch');
       break;
     }
@@ -168,19 +168,20 @@ export async function runAskTruth(request: Request, homeUrl: string, directoryUr
 
   async function probe(id: Id, s: Session): Promise<number | string | undefined> {
     if (id === 'false-empty-organizations') {
-      const { data } = await read(directory + '/kb/query', {
-        method: 'POST', headers: json,
-        body: JSON.stringify({ query: 'SELECT (COUNT(?a) AS ?n) WHERE { ?a a <https://agenticprimitives.dev/ns/core#OrganizationAgent> }' }),
-      });
-      if (!Array.isArray(data.rows) || data.rows.length !== 1 || !object(data.rows[0])) throw new Error();
-      const raw = data.rows[0].n;
-      const n = text(raw) && /^\d+$/.test(raw) ? Number(raw) : raw;
-      if (!count(n)) throw new Error();
-      return n;
+      // A successful facet list only includes kinds with rows. A failed or
+      // malformed response cannot establish that a kind has no agents.
+      const { data } = await read(directory + '/facets');
+      if (data.ok !== true || !Array.isArray(data.kinds)) throw new Error();
+      const kinds = new Map<string, number>();
+      for (const facet of data.kinds) {
+        if (!object(facet) || !text(facet.value) || !count(facet.count) || kinds.has(facet.value)) throw new Error();
+        kinds.set(facet.value, facet.count);
+      }
+      return kinds.get('org') ?? 0;
     }
     if (id === 'members-zero-forever') {
       const { data } = await read(home + '/connect/received-delegations', { headers: { authorization: 'Bearer ' + s.token } });
-      if (!Array.isArray(data.received)) throw new Error();
+      if (data.incomplete === true || !Array.isArray(data.received)) throw new Error();
       let members = 0;
       for (const grant of data.received) {
         if (!object(grant) || !address(grant.viaOrg)) throw new Error();

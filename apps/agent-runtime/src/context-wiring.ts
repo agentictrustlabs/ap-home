@@ -38,6 +38,23 @@ export function kbRetrievalMode(env: { KB_RETRIEVAL?: string }): KbRetrievalMode
   return v === 'tool' || v === 'playbook' ? v : 'off';
 }
 
+/**
+ * WHETHER THE TOWN'S KNOWLEDGE BASE ANSWERS GENERATED GRAPH QUERIES — the estate declares it (ap-town spec 459).
+ *
+ * A town keeps its public index in the store it declares. On a SQL index (D1) the base reads — find agents,
+ * offerings, trust, passages — are all there, and the free-form graph query, its grounding schema and the ontology
+ * lookups are not: they are served only by a town (or a domain) that runs a graph store. `kb.question` compiles a
+ * question into exactly such a query, so it is offered only where the estate says its town serves them:
+ *
+ *   KB_GRAPH_QUERIES = "on"   the town's knowledge base is a graph store; `kb.question` may be offered
+ *   (unset / anything else)   not offered — a tool whose only answer is "not served here" is not listed (ADR-0013)
+ *
+ * Opt-in on purpose: a graph store is a domain's choice, never something a base estate is assumed to have.
+ */
+export function kbGraphQueriesServed(env: { KB_GRAPH_QUERIES?: string }): boolean {
+  return (env.KB_GRAPH_QUERIES ?? '').trim().toLowerCase() === 'on';
+}
+
 /** Kept as a name for the env subset the model wiring reads; it IS the planner's env (spec 377). */
 export type ModelEnv = PlannerEnv;
 

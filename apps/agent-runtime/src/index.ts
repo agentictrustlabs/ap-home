@@ -594,6 +594,8 @@ export interface Env extends NetworkEnv {
   DISCOVERY_MCP_BASE?: string;
   /** Spec 413 — `tool` | `playbook` offers passage retrieval over the public tier (see `kbRetrievalMode`); unset = off. */
   KB_RETRIEVAL?: string;
+  /** Town spec 459. Enable kb.question only on estates serving generated graph queries. */
+  KB_GRAPH_QUERIES?: string;
   /** Legacy deployments may set this. It cannot enable the optional runner in this build. */
   EVAL_CAPTURE?: string;
   /** The runtime's build (a deployment version id or commit), named on every run's Variant when the deploy sets it. */

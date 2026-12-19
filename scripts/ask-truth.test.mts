@@ -12,7 +12,7 @@ const secret = 'private-reply-text';
 const answer = (text: string, evidence: unknown[] = []) => ({ kind: 'answer', text, evidence });
 const card = (limits: object) => ({ kind: 'authority_required', requirement: { limits } });
 const replies = [
-  answer('Four organizations', [{ toolId: 'kb.question', count: 4 }]),
+  answer('Four organizations', [{ toolId: 'list_agents_by_kind', count: 4 }]),
   answer('I cannot read those records. ' + secret),
   answer('Bob'),
   { kind: 'prompt', prompt: { prompt: 'How much?' } },
@@ -38,9 +38,10 @@ async function simulate(patch: Patch = {}) {
     const { origin, pathname } = new URL(url);
     if (pathname === patch.reject) throw new Error(token + secret);
     if (origin === 'https://directory.invalid') {
-      assert.equal(pathname, '/kb/query');
+      assert.equal(pathname, '/facets');
+      assert.equal(options.body, undefined);
       assert(!JSON.stringify(options).includes(token));
-      return Response.json(patch.probe ?? { rows: [{ n: '4' }] });
+      return Response.json(patch.probe ?? { ok: true, kinds: [{ value: 'person', count: 12 }, { value: 'org', count: 4 }] });
     }
     assert.equal(origin, 'https://home.invalid');
     const body = JSON.parse(String(options.body ?? '{}'));
@@ -82,7 +83,7 @@ test('all nine incidents run with one session per persona, independent reference
 
 test('each original regression fails on its own and private reply text stays out of the report', async () => {
   const regressions = [
-    answer('No organizations', [{ toolId: 'kb.question', count: 4 }]),
+    answer('No organizations', [{ toolId: 'list_agents_by_kind', count: 4 }]),
     answer('Here are the records Nathan holds. ' + secret),
     answer('Count: 0'), card({ maxAmount: '<UNKNOWN>' }),
     answer('10 groups', [{ toolId: 'engagement.agent.invoke' }, { toolId: 'web.search' }]),
@@ -97,17 +98,21 @@ test('each original regression fails on its own and private reply text stays out
 });
 
 test('missing, malformed and failed probes never become zero, while valid counts can be zero', async () => {
-  for (const probe of [{}, { rows: [] }, { rows: [{ n: null }] }, { rows: [{ n: '-1' }] }, { error: secret, rows: [{ n: 0 }] }]) {
+  for (const probe of [
+    {}, { ok: false, kinds: [] }, { ok: true, kinds: [null] }, { ok: true, kinds: [{ value: 'org', count: -1 }] },
+    { ok: true, kinds: [{ value: 'org', count: 1 }, { value: 'org', count: 2 }] }, { error: secret, kinds: [] },
+  ]) {
     const { report, asks } = await simulate({ probe });
     assert.equal(report[0]?.failure, 'probe-failed');
     assert(!asks.some(a => a.message === questions[0]));
   }
   const missing = await simulate({ members: {} });
   assert.equal(missing.report[2]?.failure, 'probe-failed');
+  assert.equal((await simulate({ members: { received: [], incomplete: true } })).report[2]?.failure, 'probe-failed');
   const unavailable = await simulate({ reject: '/connect/received-delegations' });
   assert.equal(unavailable.report[2]?.failure, 'probe-failed');
-  const empty = await simulate({ probe: { rows: [{ n: '0' }] }, index: 0,
-    reply: answer('No organizations', [{ toolId: 'kb.question', count: 0, reason: 'empty directory' }]) });
+  const empty = await simulate({ probe: { ok: true, kinds: [{ value: 'person', count: 2 }] }, index: 0,
+    reply: answer('No organizations', [{ toolId: 'list_agents_by_kind', count: 0, reason: 'empty directory' }]) });
   assert.equal(empty.report[0]?.failure, null);
 });
 
