@@ -438,7 +438,8 @@
         "(portal)/coaches",
         "(portal)/friend-invitation",
         "(portal)/friends",
-        "invite/friend/[token]"
+        "invite/friend/[token]",
+        "(portal)/approve-networking"
       ],
       "capabilities": [
         "discovery.agents.find",
@@ -830,7 +831,11 @@
         "profile.contact.update"
       ],
       "tests": [
-        "apps/home/src/lib/profile-location.test.ts"
+        "apps/home/src/lib/profile-location.test.ts",
+        "apps/agent-runtime/test/public-name-preferences.test.ts"
+      ],
+      "endpoints": [
+        "/harness/public-name-preferences"
       ]
     },
     {
@@ -1439,8 +1444,11 @@
         "apps/agent-runtime/test/subject-hop-credential.test.ts"
       ],
       "gaps": [
-        "no Home page lists a member's credentials or an organization's issuances; both acts are reached through the Ask (and the org-issuer playbook)",
         "the steward publishes the issuer facet by script (scripts/put-issuer-facet.mts), not from the Home"
+      ],
+      "routes": [
+        "(portal)/credentials",
+        "(portal)/org/[org]/credentials"
       ]
     }
   ]
