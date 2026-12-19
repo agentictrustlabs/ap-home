@@ -284,7 +284,7 @@ const faithImpact: WhiteLabelConfig = {
     // them. One org per domain, deployed by the member's own credential in a single consent — the app
     // cannot mint it, which is the point. Requests arrive name-deferred (empty `agent_name`) with
     // `org_base=<domain label>`, so they route through RecognizedEnroll's org-create leg.
-    // Spec 397 — THE HOME MCP: Claude.ai's entrance to a person's own agent. A registered relying app like any
+    // Spec 397 — THE HOME MCP connects assistants to a person's own agent. A registered relying app like any
     // other (it never runs a credential ceremony of its own); the ONE template it may request is `ask-as-me`,
     // a delegation from the person to the Home MCP's key pinned to `harness.ask` — the right to put a question
     // to their agent as them, revocable on chain, and nothing more. `delegate` is that key (the Worker's
@@ -306,8 +306,8 @@ const faithImpact: WhiteLabelConfig = {
       delegate: (process.env.NEXT_PUBLIC_HOME_MCP_DELEGATE || '0x2D16473370b654D75FCf9cC37649BBd86B9Aff70') as `0x${string}`,
     },
     // Spec 397 §11 — THE SAME WORKER AS AN ACT CLIENT. A second registration, not a second scope on the first: the
-    // `home-mcp` client's allowed templates stay ask-as-me only, so nothing a dynamic registration (Claude's) can
-    // request reaches this one. `delegate` is the Worker's ACT key (a second secret, never the ask key): every
+    // `home-mcp` is limited to ask-as-me. The Worker checks client permission for `act` separately.
+    // `delegate` is the Worker's ACT key (a second secret, never the ask key). Every
     // standing wire of the set names it. `ask_delegate` is still the ask key — the ask-as-me wire that admits the
     // ask rides the same ceremony. A stolen ask key still cannot pay.
     {
@@ -1513,7 +1513,7 @@ const faithImpact: WhiteLabelConfig = {
     // agent-rule `service-agent-signing.md` — you authorize a service's HSM-backed KMS key to act AS
     // an agent you custody (e.g. skills-agent.svc), for ONE kind of message, revocably. The
     // service never holds anything that controls the agent.
-    // Spec 397 — the Home MCP's ask wire: what Claude (or any assistant) holds when it connects as a client of you.
+    // Spec 397 — the Home MCP holds this delegation for the connected person.
     'ask-as-me': {
       canDo: [
         'Put a question to your agent as you — your records, your organizations, your playbook',

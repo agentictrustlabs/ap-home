@@ -74,7 +74,7 @@ describe('model calls and the variant', () => {
 
 describe('the variant knob is parsed, and anything unknown is refused by name', () => {
   it('accepts the five components with known values', () => {
-    expect(parseVariantRequest({ plannerKind: 'rule-based', provider: 'groq', toggles: { 'retrieval/kb': 'off' }, playbook: '0x' + '33'.repeat(32), startingState: { domain: 'cil-commons', scenarioId: 'baseline', digest: 'sha256:' + 'ab'.repeat(32) } })).toEqual({ ok: true, variant: { plannerKind: 'rule-based', provider: 'groq', toggles: { 'retrieval/kb': 'off' }, playbook: '0x' + '33'.repeat(32), startingState: { domain: 'cil-commons', scenarioId: 'baseline', digest: 'sha256:' + 'ab'.repeat(32) } } });
+    expect(parseVariantRequest({ plannerKind: 'rule-based', provider: 'groq', toggles: { 'retrieval/kb': 'off' }, playbook: '0x' + '33'.repeat(32), startingState: { domain: 'venue', scenarioId: 'baseline', digest: 'sha256:' + 'ab'.repeat(32) } })).toEqual({ ok: true, variant: { plannerKind: 'rule-based', provider: 'groq', toggles: { 'retrieval/kb': 'off' }, playbook: '0x' + '33'.repeat(32), startingState: { domain: 'venue', scenarioId: 'baseline', digest: 'sha256:' + 'ab'.repeat(32) } } });
     expect(parseVariantRequest({})).toEqual({ ok: true, variant: {} });
   });
   // Spec 434 §12 — the W3 gate's arm: which carrier takes the run's model calls. `withGatewayVariant` turns it
@@ -96,7 +96,7 @@ describe('the variant knob is parsed, and anything unknown is refused by name', 
     expect(variantOf({} as never, undefined, { judgeProfile: 'fast', toggles: { 'skill-selection/answer': 'off' } }).toggles).toEqual({ 'skill-selection/answer': 'off', 'skill-selection/judge-profile': 'fast' });
   });
   it('spec 416 §4h — a SEEDED asker context is a component (by digest), and which one ran is on the recorded variant', () => {
-    const askerContext = { digest: 'sha256:' + 'ef'.repeat(32), recentSkills: [{ id: 'cic.grants.draft', times: 3 }], memoryTags: ['writes to funders monthly'] };
+    const askerContext = { digest: 'sha256:' + 'ef'.repeat(32), recentSkills: [{ id: 'venue.opening.notice', times: 3 }], memoryTags: ['opens the hall weekly'] };
     expect(parseVariantRequest({ askerContext })).toEqual({ ok: true, variant: { askerContext } });
     expect(parseVariantRequest({ askerContext: { recentSkills: [] } })).toMatchObject({ ok: false });
     expect(parseVariantRequest({ askerContext: { digest: askerContext.digest, recentSkills: [{ id: 'x', times: 0 }] } })).toMatchObject({ ok: false });
@@ -117,10 +117,10 @@ describe('the variant knob is parsed, and anything unknown is refused by name', 
     expect(variantOf({} as never, undefined, { toggles }).toggles).toEqual(toggles);
   });
   it('2026-10-01 — a skeleton that ran is on the operational record as the skill stage', () => {
-    const t = { ...(trace as object), skillStage: 'skeleton', selection: { approach: 'outcome-selective', chose: 'cic.grants.draft', plan: { steps: [{ tool: 'cic.grants.draft' }], missing: ['https://x/#FunderDeadline'] } } } as never;
+    const t = { ...(trace as object), skillStage: 'skeleton', selection: { approach: 'outcome-selective', chose: 'venue.opening.notice', plan: { steps: [{ tool: 'venue.opening.notice' }], missing: ['https://x/#OpeningTime'] } } } as never;
     const op = operationalOf(t, [], { receivedAt: 0, runStartMs: 0, runEndMs: 0 });
     expect(op?.skillStage).toBe('skeleton');
-    expect(op?.selection).toMatchObject({ chose: 'cic.grants.draft', missing: ['https://x/#FunderDeadline'] });
+    expect(op?.selection).toMatchObject({ chose: 'venue.opening.notice', missing: ['https://x/#OpeningTime'] });
   });
   it('2026-10-02 — chain-proceed is an advertised toggle, on the recorded variant, and a run that took it says so', () => {
     expect(VARIANT_TOGGLES['plan/chain-proceed']).toEqual(['off', 'on']);
@@ -129,10 +129,10 @@ describe('the variant knob is parsed, and anything unknown is refused by name', 
     expect(parseVariantRequest({ toggles })).toEqual({ ok: true, variant: { toggles } });
     expect(parseVariantRequest({ toggles: { 'plan/chain-proceed': 'yes' } })).toMatchObject({ ok: false, error: expect.stringMatching(/one of off \| on/) });
     expect(variantOf({} as never, undefined, { toggles }).toggles).toEqual(toggles);
-    const t = { ...(trace as object), chainProceed: true, selection: { approach: 'outcome-selective', chose: 'cic.grants.pipeline', plan: { steps: [{ tool: 'cic.grants.pipeline' }, { tool: 'cic.grants.draft' }], missing: [] } } } as never;
+    const t = { ...(trace as object), chainProceed: true, selection: { approach: 'outcome-selective', chose: 'venue.halls.lookup', plan: { steps: [{ tool: 'venue.halls.lookup' }, { tool: 'venue.opening.notice' }], missing: [] } } } as never;
     const op = operationalOf(t, [], { receivedAt: 0, runStartMs: 0, runEndMs: 0 });
     expect(op?.chainProceed).toBe(true);
-    expect(op?.selection?.chain).toEqual(['cic.grants.pipeline', 'cic.grants.draft']);
+    expect(op?.selection?.chain).toEqual(['venue.halls.lookup', 'venue.opening.notice']);
     expect(operationalOf(trace as never, [], { receivedAt: 0, runStartMs: 0, runEndMs: 0 })?.chainProceed).toBeUndefined();
   });
   it('spec 416 W3 — a conformal map is a component, and which map ran is on the recorded variant', () => {
@@ -199,18 +199,18 @@ describe('spec 415 §3a — the skill-selection engagement', () => {
 describe('judgment in the ontology\'s terms reaches the PROV graph (spec 415 A4)', () => {
   it('the skill-selection/judgment engagement carries the request typed as domain classes', async () => {
     const { engagedFromTrace } = await import('../../src/run-trace.js');
-    const CIC = 'https://skills.demo/cil-commons#';
-    const t = { planner: 'judgment', toolsExposed: ['cic.grants.draft', 'cic.board.packet'], plan: [{ toolId: 'cic.grants.draft', args: {} }],
-      selection: { approach: 'judgment', chose: 'cic.grants.draft', rejected: ['cic.board.packet'], intent: { requests: `${CIC}LetterOfInquiry`, about: [`${CIC}GrantPipeline`] }, offered: ['cic.grants.draft', 'cic.board.packet'], distribution: {}, judge: { name: 'j', kind: 'model' }, params: { floor: 0.5, margin: 0.15 } } } as never;
+    const VENUE = 'https://skills.demo/venue#';
+    const t = { planner: 'judgment', toolsExposed: ['venue.opening.notice', 'venue.room.schedule'], plan: [{ toolId: 'venue.opening.notice', args: {} }],
+      selection: { approach: 'judgment', chose: 'venue.opening.notice', rejected: ['venue.room.schedule'], intent: { requests: `${VENUE}PrintedNotice`, about: [`${VENUE}HallDirectory`] }, offered: ['venue.opening.notice', 'venue.room.schedule'], distribution: {}, judge: { name: 'j', kind: 'model' }, params: { floor: 0.5, margin: 0.15 } } } as never;
     const [e] = engagedFromTrace(t);
-    expect(e).toMatchObject({ capability: 'skill-selection/judgment', effect: 'changed-plan', chose: ['urn:ap:capability:cic.grants.draft'], rejected: ['urn:ap:capability:cic.board.packet'], intent: { requests: `${CIC}LetterOfInquiry`, about: [`${CIC}GrantPipeline`] } });
+    expect(e).toMatchObject({ capability: 'skill-selection/judgment', effect: 'changed-plan', chose: ['urn:ap:capability:venue.opening.notice'], rejected: ['urn:ap:capability:venue.room.schedule'], intent: { requests: `${VENUE}PrintedNotice`, about: [`${VENUE}HallDirectory`] } });
     const ALICE = '0xb0d11ce19b756a682e78b4904cd8d832303b3d11';
-    const record: RunRecordV1 = { type: 'ap.run-record.v1', runRef: 'run-j', at: 1_788_920_800_000, intent: { goal: 'draft an LOI', context: { addressee: ALICE, asker: ALICE } }, plan: { steps: [] }, steps: [], receipts: [], events: [], outcome: 'completed', engaged: engagedFromTrace(t) };
+    const record: RunRecordV1 = { type: 'ap.run-record.v1', runRef: 'run-j', at: 1_788_920_800_000, intent: { goal: 'prepare a printed notice', context: { addressee: ALICE, asker: ALICE } }, plan: { steps: [] }, steps: [], receipts: [], events: [], outcome: 'completed', engaged: engagedFromTrace(t) };
     const doc = await provenanceGraphOf({ CHAIN_ID: '34348' }, ALICE, record) as { graph: Array<Record<string, unknown>> };
     const run = doc.graph.find((n) => n['id'] === 'urn:ap:prov:act:run-j')!;
     const eng = (run['hasEngagement'] as Array<Record<string, unknown>>).find((x) => String(x['ofCapability']).endsWith('hc-skillSelectionJudgment'))!;
-    expect(eng['inferredRequest']).toBe(`${CIC}LetterOfInquiry`);
-    expect(eng['inferredAbout']).toEqual([`${CIC}GrantPipeline`]);
+    expect(eng['inferredRequest']).toBe(`${VENUE}PrintedNotice`);
+    expect(eng['inferredAbout']).toEqual([`${VENUE}HallDirectory`]);
   });
   it('a request the judge reads as outside the domain is typed apexec:OutsideDomain', async () => {
     const { engagedFromTrace } = await import('../../src/run-trace.js');
@@ -220,31 +220,31 @@ describe('judgment in the ontology\'s terms reaches the PROV graph (spec 415 A4)
 });
 
 describe('the ontology arm and the composed arm on the trace (spec 415 A4)', () => {
-  const CIC = 'https://skills.demo/cil-commons#';
+  const VENUE = 'https://skills.demo/venue#';
   it('the ontology arm records the grounded classes; a tie is recorded with the survivors as rejected', async () => {
     const { engagedFromTrace } = await import('../../src/run-trace.js');
-    const t = { planner: 'ontology', toolsExposed: ['cic.grants.draft', 'cic.board.packet'], plan: [{ toolId: 'ask.unsupported', args: {} }],
-      selection: { approach: 'ontology', chose: null, hold: 'ambiguous', survivors: ['cic.board.packet', 'cic.grants.draft'], grounded: [{ iri: `${CIC}BoardReport`, term: 'board packet' }, { iri: `${CIC}GrantProposal`, term: 'grant proposal' }], because: {} } } as never;
-    expect(engagedFromTrace(t)).toEqual([{ capability: 'skill-selection/ontology', effect: 'no-change', offered: ['urn:ap:capability:cic.grants.draft', 'urn:ap:capability:cic.board.packet'], rejected: ['urn:ap:capability:cic.board.packet', 'urn:ap:capability:cic.grants.draft'], intent: { about: [`${CIC}BoardReport`, `${CIC}GrantProposal`] } }]);
+    const t = { planner: 'ontology', toolsExposed: ['venue.opening.notice', 'venue.room.schedule'], plan: [{ toolId: 'ask.unsupported', args: {} }],
+      selection: { approach: 'ontology', chose: null, hold: 'ambiguous', survivors: ['venue.room.schedule', 'venue.opening.notice'], grounded: [{ iri: `${VENUE}RoomSchedule`, term: 'room schedule' }, { iri: `${VENUE}CalendarEntry`, term: 'calendar entry' }], because: {} } } as never;
+    expect(engagedFromTrace(t)).toEqual([{ capability: 'skill-selection/ontology', effect: 'no-change', offered: ['urn:ap:capability:venue.opening.notice', 'urn:ap:capability:venue.room.schedule'], rejected: ['urn:ap:capability:venue.room.schedule', 'urn:ap:capability:venue.opening.notice'], intent: { about: [`${VENUE}RoomSchedule`, `${VENUE}CalendarEntry`] } }]);
   });
   it('the composed arm leaves two engagements — the rule narrowed, the judge picked from the survivors', async () => {
     const { engagedFromTrace } = await import('../../src/run-trace.js');
-    const t = { planner: 'ontology+judgment', toolsExposed: ['cic.grants.draft', 'cic.board.packet', 'cic.entity.advise'], plan: [{ toolId: 'cic.grants.draft', args: {} }],
-      selection: { approach: 'ontology+judgment', chose: 'cic.grants.draft', decidedBy: 'judgment',
-        ontology: { chose: null, hold: 'ambiguous', survivors: ['cic.board.packet', 'cic.grants.draft'], grounded: [{ iri: `${CIC}GrantProposal`, term: 'grant proposal' }], because: {} },
-        judgment: { chose: 'cic.grants.draft', rejected: ['cic.board.packet'], offered: ['cic.board.packet', 'cic.grants.draft'], distribution: {}, judge: { name: 'j', kind: 'model' }, params: { floor: 0.5, margin: 0.15 } } } } as never;
+    const t = { planner: 'ontology+judgment', toolsExposed: ['venue.opening.notice', 'venue.room.schedule', 'venue.equipment.list'], plan: [{ toolId: 'venue.opening.notice', args: {} }],
+      selection: { approach: 'ontology+judgment', chose: 'venue.opening.notice', decidedBy: 'judgment',
+        ontology: { chose: null, hold: 'ambiguous', survivors: ['venue.room.schedule', 'venue.opening.notice'], grounded: [{ iri: `${VENUE}CalendarEntry`, term: 'calendar entry' }], because: {} },
+        judgment: { chose: 'venue.opening.notice', rejected: ['venue.room.schedule'], offered: ['venue.room.schedule', 'venue.opening.notice'], distribution: {}, judge: { name: 'j', kind: 'model' }, params: { floor: 0.5, margin: 0.15 } } } } as never;
     const [rule, judge] = engagedFromTrace(t);
-    expect(rule).toEqual({ capability: 'skill-selection/ontology', effect: 'changed-plan', offered: ['urn:ap:capability:cic.grants.draft', 'urn:ap:capability:cic.board.packet', 'urn:ap:capability:cic.entity.advise'], intent: { about: [`${CIC}GrantProposal`] } });
-    expect(judge).toEqual({ capability: 'skill-selection/judgment', effect: 'changed-plan', offered: ['urn:ap:capability:cic.board.packet', 'urn:ap:capability:cic.grants.draft'], chose: ['urn:ap:capability:cic.grants.draft'], rejected: ['urn:ap:capability:cic.board.packet'] });
+    expect(rule).toEqual({ capability: 'skill-selection/ontology', effect: 'changed-plan', offered: ['urn:ap:capability:venue.opening.notice', 'urn:ap:capability:venue.room.schedule', 'urn:ap:capability:venue.equipment.list'], intent: { about: [`${VENUE}CalendarEntry`] } });
+    expect(judge).toEqual({ capability: 'skill-selection/judgment', effect: 'changed-plan', offered: ['urn:ap:capability:venue.room.schedule', 'urn:ap:capability:venue.opening.notice'], chose: ['urn:ap:capability:venue.opening.notice'], rejected: ['urn:ap:capability:venue.room.schedule'] });
   });
   it('spec 416 W1 — the ontology PROPOSES (its choice is the proposed set, its rejections the vetoed), the judge picks', async () => {
     const { engagedFromTrace } = await import('../../src/run-trace.js');
-    const t = { planner: 'propose+judgment', toolsExposed: ['cic.grants.draft', 'cic.board.packet', 'cic.entity.advise'], plan: [{ toolId: 'cic.grants.draft', args: {} }],
-      selection: { approach: 'propose+judgment', chose: 'cic.grants.draft', grounded: [{ iri: `${CIC}GrantProposal`, term: 'grant proposal' }],
-        proposal: { candidates: ['cic.grants.draft', 'cic.entity.advise'], via: { 'cic.grants.draft': 'direct', 'cic.entity.advise': 'catalog' }, removed: { 'cic.board.packet': [`${CIC}Minutes`] }, params: { smallCatalog: 50 } },
-        judgment: { chose: 'cic.grants.draft', rejected: ['cic.entity.advise'], offered: ['cic.grants.draft', 'cic.entity.advise'], distribution: {}, judge: { name: 'j', kind: 'model' }, params: { floor: 0.5, margin: 0.15 } } } } as never;
+    const t = { planner: 'propose+judgment', toolsExposed: ['venue.opening.notice', 'venue.room.schedule', 'venue.equipment.list'], plan: [{ toolId: 'venue.opening.notice', args: {} }],
+      selection: { approach: 'propose+judgment', chose: 'venue.opening.notice', grounded: [{ iri: `${VENUE}CalendarEntry`, term: 'calendar entry' }],
+        proposal: { candidates: ['venue.opening.notice', 'venue.equipment.list'], via: { 'venue.opening.notice': 'direct', 'venue.equipment.list': 'catalog' }, removed: { 'venue.room.schedule': [`${VENUE}Minutes`] }, params: { smallCatalog: 50 } },
+        judgment: { chose: 'venue.opening.notice', rejected: ['venue.equipment.list'], offered: ['venue.opening.notice', 'venue.equipment.list'], distribution: {}, judge: { name: 'j', kind: 'model' }, params: { floor: 0.5, margin: 0.15 } } } } as never;
     const [rule, judge] = engagedFromTrace(t);
-    expect(rule).toEqual({ capability: 'skill-selection/ontology', effect: 'changed-plan', offered: ['urn:ap:capability:cic.grants.draft', 'urn:ap:capability:cic.board.packet', 'urn:ap:capability:cic.entity.advise'], chose: ['urn:ap:capability:cic.grants.draft', 'urn:ap:capability:cic.entity.advise'], rejected: ['urn:ap:capability:cic.board.packet'], intent: { about: [`${CIC}GrantProposal`] } });
-    expect(judge).toMatchObject({ capability: 'skill-selection/judgment', chose: ['urn:ap:capability:cic.grants.draft'], rejected: ['urn:ap:capability:cic.entity.advise'] });
+    expect(rule).toEqual({ capability: 'skill-selection/ontology', effect: 'changed-plan', offered: ['urn:ap:capability:venue.opening.notice', 'urn:ap:capability:venue.room.schedule', 'urn:ap:capability:venue.equipment.list'], chose: ['urn:ap:capability:venue.opening.notice', 'urn:ap:capability:venue.equipment.list'], rejected: ['urn:ap:capability:venue.room.schedule'], intent: { about: [`${VENUE}CalendarEntry`] } });
+    expect(judge).toMatchObject({ capability: 'skill-selection/judgment', chose: ['urn:ap:capability:venue.opening.notice'], rejected: ['urn:ap:capability:venue.equipment.list'] });
   });
 });

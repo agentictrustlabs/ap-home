@@ -3,6 +3,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalWindowHeaders } from './src/lib/approval-window-headers.mjs';
 
+import { assertHomeDeployment } from './src/lib/deployment-safety.mjs';
+
+assertHomeDeployment(process.env);
+
 /** @type {import('next').NextConfig} */
 const DEMO_A2A_URL = process.env.DEMO_A2A_URL || 'https://demo-a2a-production.richardpedersen3.workers.dev';
 // spec 278 P5: the vault-key ceremony POSTs the signed VaultKeyAuthorization to demo-mcp's

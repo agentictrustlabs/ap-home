@@ -27,8 +27,7 @@ the **AKCS pilot** (`akcs-pilot.faithnet.io`, the KMS operator's).
 | `apps/home-mcp` | `@ap-home/home-mcp` | `home-mcp-faithnet` | `home-mcp.faithnet.io` | " (a Worker, deployed with wrangler. The Vercel project also named `home-mcp`, root `apps/home-mcp`, is not how it deploys: it builds on every push to `master` and serves the static `home-mcp.vercel.app`, which nothing in this repository points to) |
 
 Every value lives in `[env.faithnet.vars]` — no `--var` injection. Dry-run first:
-`wrangler deploy --env faithnet --dry-run --outdir <scratch>`. The runtime's Container image installs
-`@agenticprimitives/runtime-member` + `acp` from npm at the versions pinned in `runtime-container/Dockerfile`.
+`wrangler deploy --env faithnet --dry-run --outdir <scratch>`. The standard runtime image installs the member and its ACP stub from the [runtime npm lock](apps/agent-runtime/runtime-container/package-lock.json). For the optional Claude command, select the [separate operator image](apps/agent-runtime/runtime-container/README.md) before upgrading.
 
 Deploy order (each needs the one before it reachable): vault → agent-runtime → edge → home-mcp → the Home.
 

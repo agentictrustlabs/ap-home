@@ -19,6 +19,7 @@
 //
 //   npx tsx scripts/reissue-interactions-grant.mts --dry-run
 //   npx tsx scripts/reissue-interactions-grant.mts [--org <handle>]
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
@@ -31,7 +32,7 @@ const HOME = (process.env.HOME_URL ?? 'https://www.faithnet.me').replace(/\/$/, 
 const A2A = process.env.A2A_BASE ?? 'https://demo-a2a-production.richardpedersen3.workers.dev';
 const INTERACTIONS_SERVICE_SA = (process.env.INTERACTIONS_SERVICE_SA
   ?? '0x39508624387fed3b9d6dd15ba86d3ace8a3f0a6a') as Address;
-const ACCOUNTS = process.env.TRACKER_ACCOUNTS ?? '/home/barb/uupg/apps/tracker/seed/demo-accounts.json';
+const ACCOUNTS = privateRosterPath(process.env.TRACKER_ACCOUNTS, 'TRACKER_ACCOUNTS');
 
 const args = process.argv.slice(2);
 const DRY = args.includes('--dry-run');

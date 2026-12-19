@@ -495,10 +495,7 @@ export function expectedDeliversOf(steps: ReadonlyArray<{ tool: string; for?: st
   const last = steps[steps.length - 1];
   // A part of a whole the same skill produces (`within`) is not asked for on its own: the person asked for the whole.
   const made = skills.find((x) => x.id === last?.tool)?.produces ?? [];
-  // 2026-10-02 — and a terminal product's ALTERNATIVE GROUP (the definition's `produces[].alternative`, from the data
-  // graph's `skills:alternativeGroup`) rides along, so the outcome check (v3) scores the group once: the drafter writes a
-  // Letter of Inquiry OR a Grant Proposal, and 51 of 68 grant runs on chain panels 1–4 lost ~⅓ for the one it never wrote.
-  // Only the terminal skill's: an intermediate is a specific artifact the plan was built on, never "one of".
+  // Only the final step may supply alternative outputs. Intermediate artifacts are required individually.
   for (const k of made) if (!(k.within && made.some((w) => w.iri === k.within))) { out.set(k.iri, gloss(k.iri, k.label)); if (k.alternative && !required.has(k.iri)) alternative.set(k.iri, k.alternative); }
   // The intermediate artifacts are REQUIRED (the plan was built on them); the terminal skill's products are candidates —
   // the outcome check asks which of them the request wants (spec 418 A2 v2).
@@ -3918,8 +3915,7 @@ export interface PlannerTraceV1 {
    *  `skeleton` (2026-10-01, `skill-selection/hold`): a skill was chosen, a required input was missing, and the skill ran
    *  under the skeleton instruction instead of only asking — a comparison reads this, never the answer, to tell them apart. */
   skillStage?: 'chose' | 'handed-to-planner' | 'clarify' | 'skeleton';
-  /** 2026-10-02 (`plan/chain-proceed`) — a chain's TERMINAL step ran under the proceed-anyway instruction (the grant
-   *  chain paused at the drafter's Stage 1 soft gate in every arm, 0.35–0.46). Absent when it did not run. */
+  /** True if a chained plan used the optional final-step instruction. */
   chainProceed?: boolean;
   /** Spec 418 A2 — what the planned skills should DELIVER (each intermediate step's artifact + the final skill's
    *  products), glossed from the lexicon — the outcome check's expected classes. */
@@ -6475,10 +6471,7 @@ step is then handed to that agent under authority the person grants; leave it ou
           const outcomeStepsUnderHold = (plan: OutcomePlanV1, labelOf: (iri: string) => string, opts?: Parameters<typeof outcomeSteps>[3]) => {
             const r = stepsUnderHold(plan, holdMode, labelOf, (p) => outcomeSteps(p, pin.intent.goal, labelOf, opts));
             if (r.skeleton) trace.skillStage = 'skeleton';
-            // 2026-10-02 — A CHAIN'S TERMINAL STEP PROCEEDS (`plan/chain-proceed`, env PLAN_CHAIN_PROCEED_DEFAULT; `off`
-            // until the Lab measures it). The grant chain scored 0.35–0.46 in every arm because the drafter paused at its
-            // Stage 1 soft gate after the tracker ran (`chain-proceed.ts`). Applied AFTER the hold: a held plan is the
-            // hold's (the skeleton wins — one instruction, never two), so this only ever reaches a plan with nothing missing.
+            // Missing data takes priority over the optional continuation prompt.
             const cp = stepsUnderChainProceed(r.steps, chainProceedMode, plan.missing.length > 0);
             if (cp.chainProceed) trace.chainProceed = true;
             return cp.steps;
@@ -6639,8 +6632,7 @@ step is then handed to that agent under authority the person grants; leave it ou
               // Spec 418 D6 — adopted 2026-09-27 (ledger: pooled +12/−2 over six sets, p = 0.013, no set worse, no extra
               // cost): `SKILL_SELECTION_DEFAULT=selective` — after the pick, one small dataflow call only when the picked
               // skill has a producible upstream input the asker does not hold; the plan may then be a chain.
-              // Spec 418 §11 — adopted 2026-09-27 (chain panel 4: +12/−0, p = 0.0005; regressions not significant): the
-              // deployment's `SKILL_SELECTION_PLAN` (choice | questions); an explicit `skill-selection/plan` toggle wins.
+              // A comparison may override the configured plan selection method.
               const planMode = input.variant?.toggles?.['skill-selection/plan'] ?? ((env as { SKILL_SELECTION_PLAN?: string }).SKILL_SELECTION_PLAN?.trim() || 'questions');
               if (stageDefault === 'selective' && skills.some((x) => x.consumes?.length) && planMode === 'choice') {
                 const pc = await choosePlanAround(rest, r.chose, skills, call, { ...(playbook?.domainLexicon ? { lexicon: playbook.domainLexicon } : {}), ...(askerHeld ? { asker: askerHeld } : {}) });
@@ -7005,10 +6997,7 @@ step is then handed to that agent under authority the person grants; leave it ou
   // Spec 418 A1 — stream the answer (`answer/stream` on, or the deployment's ANSWER_STREAM_DEFAULT); never for the
   // side-by-side's second answer. Drafts go to the progress stream; the first words' time goes on the trace.
   const streamOn = ((input.variant?.toggles?.['answer/stream'] ?? ((env as { ANSWER_STREAM_DEFAULT?: string }).ANSWER_STREAM_DEFAULT?.trim() || 'off')) === 'on');
-  // 2026-10-15 — THE RECORD NEEDS ROOM. The answer's default cap (DEFAULT_ANSWER_TOKENS) is what a CIL document fills; with
-  // `skill/record: on` the record block comes LAST and was the first thing cut. The record arm gets 800 tokens more.
-  // …and a BODY that states its record (the -ol set since 2026-10-15) needs the same room with the toggle off, so the room
-  // follows the playbook: any instruction tool that produces a class gets it.
+  // Reserve room for a structured record when the playbook declares outputs or the caller requests one.
   const recordBodies = Object.values(playbook?.tools ?? {}).some((t) => !!(t as { produces?: unknown[] }).produces?.length);
   const applyWith = (tier: AnswerTier, recorded: boolean) => skillApplyInvoker({ call: undefined, ...(recordsOn || recordBodies ? { maxTokens: 4800 } : {}), callFor: (stepRef) => structuredCallFor(env as never, answerProvider, { purpose: 'answer', ...(recorded ? { onCall: recordStructured('structured', stepRef) } : {}), ...(tier !== 'default' ? { tier } : {}) }),
     ...(streamOn && recorded ? {

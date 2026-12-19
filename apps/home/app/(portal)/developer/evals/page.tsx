@@ -13,9 +13,7 @@ const TAB_PAGES: Record<string, string> = { skills: '/developer/evals/skills', a
 
 export default function EvalsOverviewPage() {
   const router = useRouter();
-  // A `?tab=` link is sent to the page that tab became — WITH the rest of its query. The Lab's link names the agent, the
-  // set, the repeats and the arms; dropping them here is why a click from the skills app opened the Run page on its
-  // defaults (scripture-294b.org and the CIL set) instead of the comparison it named.
+  // Preserve the remaining comparison parameters when forwarding an old tab link.
   useEffect(() => { try {
     const u = new URL(window.location.href); const t = u.searchParams.get('tab');
     if (t && TAB_PAGES[t]) { u.searchParams.delete('tab'); const q = u.searchParams.toString(); router.replace(`${TAB_PAGES[t]!}${q ? `?${q}` : ''}`); }

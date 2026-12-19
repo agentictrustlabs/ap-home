@@ -1,12 +1,12 @@
 // Spec 397 §11 — the act gate: who may request scope act, which wires this Worker accepts, what a parked reply yields.
 import { describe, it, expect } from 'vitest';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { recoverMessageAddress, type Address, type Hex } from 'viem';
 import { buildStandingWire, hashDelegation, registerDefaultSubsetHandlers, type Delegation } from '@agenticprimitives/delegation';
 import { acceptStandingWires, actKeyAddress, clientMayAct, deriveForParked, parkedOf, requestsAct } from '../src/act.js';
 registerDefaultSubsetHandlers();
 
-const KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+const KEY = generatePrivateKey();
 const ADDR = privateKeyToAccount(KEY).address.toLowerCase();
 const ALICE = '0x1111111111111111111111111111111111111111';
 const wire = (over: Partial<Record<string, unknown>> = {}, cap = 'messaging.send', limits?: Record<string, unknown>) => ({ v: 1, template: 'act-as-me', capability: cap, wire: { delegator: ALICE, delegate: ADDR, caveats: [], salt: '1', signature: '0x03', ...over }, ref: '0xabc', requirement: { type: 'x', actions: [cap], validUntil: 1, ...(limits ? { limits } : {}) } });

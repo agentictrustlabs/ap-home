@@ -5,12 +5,24 @@
 // What the Container is given, per member, from the Worker's secrets: the member's record WITHOUT its key
 // (`AP_RUNTIME_RECORD_<NAME>`, what `ap runtime export` prints) and the wire's delegate key (`AP_RUNTIME_KEY_<NAME>`).
 // Compromise the Container and you hold a revocable wire, not the agent: revoke at the Home and its next request is
-// refused. The agent's own credential (`ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`) is the operator's, not ours.
+// refused. Only the optional Claude command receives the configured provider credentials.
 import { Container } from '@cloudflare/containers';
 import type { Env } from './index.js';
 
 /** `goose-1.svc` → `GOOSE_1_SVC` — the suffix of the per-member secrets. */
 export const memberSecretSuffix = (name: string): string => name.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+
+/** The live gate runs the stub, even on a Worker that also hosts an explicitly configured Claude member. */
+export function runtimeAgentEnvironment(secrets: Record<string, string | undefined>, suffix: string): Record<string, string> | null {
+  const agent = secrets[`AP_RUNTIME_AGENT_${suffix}`] ?? secrets.AP_RUNTIME_AGENT ?? 'acp-stub-agent';
+  if (agent === 'acp-stub-agent') return { AP_RUNTIME_AGENT: agent };
+  if (agent !== 'claude-code-acp') return null;
+  return {
+    AP_RUNTIME_AGENT: agent,
+    ...(secrets.CLAUDE_CODE_OAUTH_TOKEN ? { CLAUDE_CODE_OAUTH_TOKEN: secrets.CLAUDE_CODE_OAUTH_TOKEN } : {}),
+    ...(secrets.AP_RUNTIME_ANTHROPIC_API_KEY ? { ANTHROPIC_API_KEY: secrets.AP_RUNTIME_ANTHROPIC_API_KEY } : {}),
+  };
+}
 
 export class RuntimeContainer extends Container<Env> {
   override defaultPort = 8080;
@@ -26,22 +38,17 @@ export class RuntimeContainer extends Container<Env> {
       let rec: { agent?: string; name?: string } = {}; try { rec = JSON.parse(v) as typeof rec; } catch { continue; }
       if (String(rec.agent ?? '').toLowerCase() !== id.toLowerCase()) continue;
       const suffix = k.slice('AP_RUNTIME_RECORD_'.length);
+      const agentEnv = runtimeAgentEnvironment(secrets, suffix);
+      if (!agentEnv) return Response.json({ error: 'unsupported_runtime_agent' }, { status: 503 });
       this.envVars = {
+        ...agentEnv,
         AP_RUNTIME_RECORD: v,
         AP_RUNTIME_MEMBER: String(rec.name ?? ''),
         ...(secrets[`AP_RUNTIME_KEY_${suffix}`] ? { AP_RUNTIME_KEY: secrets[`AP_RUNTIME_KEY_${suffix}`]! } : {}),
-        // The agent, per member (`AP_RUNTIME_AGENT_<NAME>`) else the deployment's default: the gate's member keeps the
-        // deterministic stub while another member runs Claude Code.
-        AP_RUNTIME_AGENT: secrets[`AP_RUNTIME_AGENT_${suffix}`] ?? secrets.AP_RUNTIME_AGENT ?? 'acp-stub-agent',
-        // Claude Code's own credential — the operator's subscription token (`claude setup-token`) or an API key —
-        // under the Container's OWN secret names, never the Worker's planner key. Nothing of ours.
         ...(secrets.AP_RUNTIME_WAKE_SECRET ? { AP_RUNTIME_WAKE_SECRET: secrets.AP_RUNTIME_WAKE_SECRET } : {}),
-        ...(secrets.CLAUDE_CODE_OAUTH_TOKEN ? { CLAUDE_CODE_OAUTH_TOKEN: secrets.CLAUDE_CODE_OAUTH_TOKEN } : {}),
-        ...(secrets.AP_RUNTIME_ANTHROPIC_API_KEY ? { ANTHROPIC_API_KEY: secrets.AP_RUNTIME_ANTHROPIC_API_KEY } : {}),
       };
-      break;
+      return super.fetch(req);
     }
-    if (!this.envVars?.AP_RUNTIME_RECORD) return new Response(JSON.stringify({ error: `no AP_RUNTIME_RECORD_* secret names the member ${id}` }), { status: 404, headers: { 'content-type': 'application/json' } });
-    return super.fetch(req);
+    return new Response(JSON.stringify({ error: `no AP_RUNTIME_RECORD_* secret names the member ${id}` }), { status: 404, headers: { 'content-type': 'application/json' } });
   }
 }

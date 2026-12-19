@@ -1,0 +1,54 @@
+{
+  "id": "example-home-reads",
+  "domain": "agentic-trust",
+  "title": "Synthetic example · what can the agent look up?",
+  "cases": 3,
+  "replay": {
+    "type": "ap.replay-set.v1",
+    "id": "example-home-reads",
+    "title": "Synthetic example · what can the agent look up?",
+    "version": "1",
+    "suiteKind": "regression",
+    "intents": [
+      {
+        "id": "fold",
+        "message": "Fold the paper on the table into a crane by hand.",
+        "split": "development",
+        "bucket": "negative-out",
+        "provenance": "synthetic"
+      },
+      {
+        "id": "memberships",
+        "message": "Which organizations have I joined?",
+        "split": "held-out",
+        "bucket": "explicit",
+        "provenance": "synthetic"
+      },
+      {
+        "id": "books",
+        "message": "Straighten the books on the display shelf by hand.",
+        "split": "held-out",
+        "bucket": "negative-out",
+        "provenance": "synthetic"
+      }
+    ]
+  },
+  "gold": {
+    "type": "ap.selection-criterion.v1",
+    "replaySetDigest": "sha256:1119b7115d5cdcd446fca21f35868c66a2e9129794719a1c6f7a2bb83c4cf1da",
+    "cases": {
+      "fold": {
+        "expected": null,
+        "adjudication": "hypothesis"
+      },
+      "memberships": {
+        "expected": "skill:agentic-trust/person-membership-read",
+        "adjudication": "hypothesis"
+      },
+      "books": {
+        "expected": null,
+        "adjudication": "hypothesis"
+      }
+    }
+  }
+}

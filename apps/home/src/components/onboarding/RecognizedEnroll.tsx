@@ -131,8 +131,7 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
   /** The ordinary sign-in, as opposed to a named ceremony run on the way into one. */
   const plainSignIn = !enroll?.template || enroll.template === 'site-login';
   const appHost = enroll ? hostOf(enroll.redirectUri) : '';
-  // A Home MCP connects on behalf of a HOST (Claude, Muse, …): the consent names the host, and the registered client's
-  // name becomes the "through" line, so the person reads who is asking rather than which relay carries it.
+  // Show the supplied host label and the registered client that relays the request.
   const registeredName = displayAppName(relyingApp?.name, appHost);
   const appName = enroll?.viaHost ? enroll.viaHost : registeredName;
   const appDomain = displayAppDomain(appHost);
@@ -363,7 +362,7 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         setTimeout(() => deliverCollectResult(enroll, api.popupMode, { collected: res.serviceApproved ? 1 : 0, attempted: 1 }, 'workspace-playbook'), 900);
         return;
       }
-      // Spec 397 — `ask-as-me`: the Home MCP (Claude's entrance to this person's agent) asks for ONE thing — a
+      // Spec 397 — `ask-as-me`: the Home MCP asks for ONE thing — a
       // delegation from the person to the Home MCP's key, pinned to `harness.ask` and time-boxed: the right to put
       // a question to their agent as them, and nothing more (every act still parks for their signature). Minted
       // and signed here by the person's own credential, bound to the server-minted grant like a site login; the

@@ -12,7 +12,7 @@ interface Comparison { experiment: string; baseline: string; treatment: string; 
   cost: { pickTokens: Cost; totalTokens: Cost; pickMs: Cost; askMs: Cost; stages: Record<string, Cost> }; verdict: string }
 interface Row { technique: { id: string; name: string; what: string; ontologyDriven: boolean; spec?: string; source?: string; plannedAb?: string; decision?: { status: string; date: string; note: string } };
   comparisons: Comparison[]; pooled?: Array<{ baseline: string; experiments: number; n: number; fixed: number; broken: number; p: number; pickTokensPct: number | null; askMsPct: number | null; verdict: string }>; preferences?: Array<{ experiment: string; n: number; treatmentWins: number; baselineWins: number; ties: number; p: number }>; verdict: string; missing: string[] }
-const L = ledger as unknown as { builtAt: string; rows: Row[]; rule: string };
+const L = ledger as unknown as { synthetic?: boolean; builtAt: string; rows: Row[]; rule: string };
 
 const TONE: Record<string, string> = {
   'better-and-cheaper': '#15803d', better: '#15803d', 'better-costs-more': '#0f766e', 'same-quality-cheaper': '#0f766e',
@@ -31,12 +31,14 @@ export function TechniqueLedger() {
   const rows = L.rows.filter((r) => only === 'all' || (only === 'planned' ? r.verdict === 'planned' : only === 'measured' ? r.verdict !== 'planned' : r.technique.ontologyDriven));
   return (
     <div data-testid="technique-ledger" style={{ display: 'grid', gap: 12 }}>
+      {L.synthetic && <p><strong>Example comparison plans.</strong> No measurements have been recorded for these examples.</p>}
       <p className="ui-micro" style={{ margin: 0 }}>Each technique is measured by paired comparisons on the same test cases: quality (the right skill, or the right plan) and cost (tokens to pick, time to pick, the whole ask). ◆ = driven by the ontology or the asker&apos;s typed context. {L.rule}</p>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {(['all', 'measured', 'planned', 'ontology'] as const).map((k) => (
           <button key={k} type="button" className={`btn ${only === k ? '' : 'ghost'}`} onClick={() => setOnly(k)}>{k === 'ontology' ? '◆ ontology-driven' : k}</button>
         ))}
       </div>
+      {!rows.length && <p>No techniques match this filter.</p>}
       {rows.map((r) => (
         <div key={r.technique.id} className="ui-card" style={{ padding: 12 }} data-testid="technique-row">
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
@@ -91,7 +93,7 @@ export function TechniqueLedger() {
           {r.missing.length > 0 && <div className="ui-micro" style={{ marginTop: 4 }}>not yet run: {r.missing.join(', ')}</div>}
         </div>
       ))}
-      <p className="ui-micro">Built {new Date(L.builtAt).toLocaleString()} by <code>ap eval ledger</code> from the eval store.</p>
+      {!L.synthetic && <p className="ui-micro">Built {new Date(L.builtAt).toLocaleString()} by <code>ap eval ledger</code> from the eval store.</p>}
     </div>
   );
 }

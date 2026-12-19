@@ -9,9 +9,9 @@ const rec: TraceRecordView = {
   door: { kind: 'a2a-message', messageId: 'm-1', contextId: 'ctx-1', taskId: 't-1' },
   variant: { digest: 'sha256:' + 'ab'.repeat(32), plannerKind: 'model', routePolicy: 'budget', toggles: { 'retrieval/kb': 'off' } },
   modelCalls: [{ role: 'plan', provider: 'gemini', model: 'gemini-flash', routeReason: 'fits the minute', startedAt: '2026-09-26T10:00:00.000Z', endedAt: '2026-09-26T10:00:02.500Z' }, { role: 'compose', provider: 'groq', tokensIn: 900, tokensOut: 120 }],
-  engagements: [{ capability: `${EX}hc-skillSelectionModel`, effect: `${EX}ee-changedPlan`, offered: ['urn:ap:capability:a', 'urn:ap:capability:b'], chose: ['urn:ap:capability:cic.board.packet'], rejected: ['urn:ap:capability:cic.stakeholder.update'] }],
+  engagements: [{ capability: `${EX}hc-skillSelectionModel`, effect: `${EX}ee-changedPlan`, offered: ['urn:ap:capability:a', 'urn:ap:capability:b'], chose: ['urn:ap:capability:venue.room.schedule'], rejected: ['urn:ap:capability:venue.directions.write'] }],
   steps: [
-    { stepRef: 's0', toolId: 'cic.board.packet', status: 'completed', startedAt: '2026-09-26T10:00:03.000Z', endedAt: '2026-09-26T10:00:13.000Z', skill: { id: 'skill:cil-commons/board-agenda-reporting-builder', version: '0.1.2', contractDigest: '0xdd' } },
+    { stepRef: 's0', toolId: 'venue.room.schedule', status: 'completed', startedAt: '2026-09-26T10:00:03.000Z', endedAt: '2026-09-26T10:00:13.000Z', skill: { id: 'skill:venue/room-schedule', version: '0.1.2', contractDigest: '0xdd' } },
     { stepRef: 's1', toolId: 'treasury.payment.execute', capability: { id: 'treasury.payment.execute' }, status: 'completed', authority: { decision: 'allow', afterApproval: true, presentedRef: 'mandate-000000000001' }, delegatedTo: '0x2222222222222222222222222222222222222222', delegatedToRun: 'child-run-1' },
   ],
 };
@@ -32,10 +32,10 @@ describe('the run tree', () => {
   });
   it('skill selection says what it was offered, chose and rejected', () => {
     expect(rows[4]!.node.label).toBe('skill-selection/model');
-    expect(rows[4]!.node.facts).toEqual(['changed-plan', '2 offered', 'chose cic.board.packet', 'rejected cic.stakeholder.update']);
+    expect(rows[4]!.node.facts).toEqual(['changed-plan', '2 offered', 'chose venue.room.schedule', 'rejected venue.directions.write']);
   });
   it('each step says its skill and the authority column says what permitted it', () => {
-    expect(rows[5]!.node.facts).toEqual(['10.0s', 'completed', 'skill cil-commons/board-agenda-reporting-builder@0.1.2']);
+    expect(rows[5]!.node.facts).toEqual(['10.0s', 'completed', 'skill venue/room-schedule@0.1.2']);
     expect(rows[5]!.node.authority).toBe('informational — no authority stage');
     expect(rows[6]!.node.authority).toBe('allow after approval under mandate-00…001');
     expect(rows[7]!.node.label).toBe('child run on 0x222222…222');
@@ -50,20 +50,20 @@ describe('words', () => {
     expect(capabilityWord(`${EX}hc-skillSelectionModel`)).toBe('skill-selection/model');
     expect(capabilityWord(`${EX}hc-retrievalKb`)).toBe('retrieval/kb');
     expect(capabilityWord(`${EX}hc-standingInstructions`)).toBe('standing-instructions');
-    expect(skillWord('urn:ap:prov:skill-contract:skill:cil-commons/ai-governance-assessor@0.1.2#0xabc')).toBe('cil-commons/ai-governance-assessor');
+    expect(skillWord('urn:ap:prov:skill-contract:skill:venue/room-capacity@0.1.2#0xabc')).toBe('venue/room-capacity');
   });
 });
 
 describe('the run list: facets and threads', () => {
   const rows: RunRowFacts[] = [
-    { runRef: 'r1', at: 1, outcome: 'completed', door: { kind: 'a2a-message', contextId: 'c1' }, variant: { plannerKind: 'model' }, modelCalls: [{ role: 'plan', provider: 'gemini', model: 'gemini-flash' }], skills: ['skill:cil-commons/a'], tools: ['cic.a'] },
-    { runRef: 'r2', at: 5, outcome: 'completed', door: { kind: 'a2a-message', contextId: 'c1' }, variant: { plannerKind: 'declared' }, skills: ['skill:cil-commons/b'], tools: ['cic.b'] },
+    { runRef: 'r1', at: 1, outcome: 'completed', door: { kind: 'a2a-message', contextId: 'c1' }, variant: { plannerKind: 'model' }, modelCalls: [{ role: 'plan', provider: 'gemini', model: 'gemini-flash' }], skills: ['skill:venue/a'], tools: ['venue.a'] },
+    { runRef: 'r2', at: 5, outcome: 'completed', door: { kind: 'a2a-message', contextId: 'c1' }, variant: { plannerKind: 'declared' }, skills: ['skill:venue/b'], tools: ['venue.b'] },
     { runRef: 'r3', at: 3, outcome: 'failed', door: { kind: 'harness-ask' }, variant: { plannerKind: 'model' }, tools: ['ask.unsupported'] },
   ];
   it('counts every facet value', () => {
     const f = facetsOf(rows);
     expect(f.planner).toEqual([{ value: 'model', count: 2 }, { value: 'declared', count: 1 }]);
-    expect(f.skill).toEqual([{ value: 'cil-commons/a', count: 1 }, { value: 'cil-commons/b', count: 1 }]);
+    expect(f.skill).toEqual([{ value: 'venue/a', count: 1 }, { value: 'venue/b', count: 1 }]);
     expect(f.door).toEqual([{ value: 'a2a-message', count: 2 }, { value: 'harness-ask', count: 1 }]);
     expect(f.model).toEqual([{ value: 'gemini-flash', count: 1 }]);
   });
@@ -85,7 +85,7 @@ describe('spec 418 §3 — every step, every turn', () => {
     expect(rows.map((x) => `${'  '.repeat(x.depth)}${x.node.kind}`)).toEqual(['run', '  model', '  model', '  step', '    model', '  step', '    child']);
     expect(rows[2]!.node.facts).toContain('failed'); expect(rows[2]!.node.tone).toBe('bad');
     expect(rows[4]!.node.facts).toEqual(['600ms', '40 → 8 tokens']);
-    expect(rows[3]!.node.facts).toEqual(['10.0s', 'completed', 'skill cil-commons/board-agenda-reporting-builder@0.1.2', '1 model call', '40 → 8 tokens']);
+    expect(rows[3]!.node.facts).toEqual(['10.0s', 'completed', 'skill venue/room-schedule@0.1.2', '1 model call', '40 → 8 tokens']);
   });
   it('the stage waterfall: the wall phases (after-run only when the whole turn is known), named stages largest first; none recorded is null', () => {
     const w = stageWaterfallOf({ 'phase:pre-run': 400, 'phase:run': 2000, 'read:runs': 90, 'prepare:catalog': 250, 'reply:compose': 900 }, 3600)!;

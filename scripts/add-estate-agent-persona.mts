@@ -1,7 +1,7 @@
 // AN ESTATE AGENT CUSTODIED BY A DEMO PERSONA — the owner's shape for faithnet (2026-10-14): "use a demo user for that
 // agent … a type of .estate for each". The runtime-custodied shape (add-estate-agent.mts: salt 2 over the estate's
 // interactions key) needs a key that is a Cloudflare secret; this one needs a persona's key from
-// demo/personas.local.json and a relay key that pays gas. Everything else is the same as impact-agent's estate agent: a
+// the private roster selected by ROSTER and a relay key that pays gas. Everything else is the same as impact-agent's estate agent: a
 // Smart Agent whose only duties are to BE the estate's stable identity (`<estate>.estate` points at it; the estate
 // id on neutral ground derives from it), to carry the Home URL in `atl:homepage`, and to declare the key that
 // anchors its roots in `atl:projectionSigner`. It is NOT the Pulse context agent (`faith-estate.workspace`), which
@@ -11,6 +11,7 @@
 //   npx tsx scripts/add-estate-agent-persona.mts --estate faithnet --custodian-persona demo-admin --home https://www.faithnet.me [--signer 0x…] [--salt 2] [--dry-run]
 //
 // Then, as the DEPLOYER (it owns the .estate root), Ring 0: ESTATE_LABEL=faithnet ESTATE_AGENT=<addr> forge script script/AddEstateName.s.sol …
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
@@ -28,8 +29,8 @@ const RPC = process.env.RPC_URL ?? (() => { console.error('RPC_URL is required')
 const relayFile = (process.env.RELAY_PRIVATE_KEY_FILE ?? '').replace(/^~/, process.env.HOME ?? '');
 const relayKey = (process.env.RELAY_PRIVATE_KEY ?? (relayFile ? readFileSync(relayFile, 'utf8').trim() : '')) as Hex;
 if (!/^0x[0-9a-fA-F]{64}$/.test(relayKey)) { console.error('RELAY_PRIVATE_KEY or RELAY_PRIVATE_KEY_FILE is required'); process.exit(1); }
-const roster = JSON.parse(readFileSync(process.env.ROSTER ?? 'demo/personas.local.json', 'utf8')) as Record<string, { eoaPrivateKey?: string }>;
-if (!roster[persona]?.eoaPrivateKey) { console.error(`no persona ${persona} with a key in demo/personas.local.json`); process.exit(1); }
+const roster = JSON.parse(readFileSync(privateRosterPath(process.env.ROSTER), 'utf8')) as Record<string, { eoaPrivateKey?: string }>;
+if (!roster[persona]?.eoaPrivateKey) { console.error(`no persona ${persona} with a key in the private roster selected by ROSTER`); process.exit(1); }
 const custodian = privateKeyToAccount(roster[persona]!.eoaPrivateKey as Hex);
 const relay = privateKeyToAccount(relayKey);
 

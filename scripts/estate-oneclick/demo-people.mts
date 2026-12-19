@@ -68,7 +68,7 @@ if (!listed.ok) { console.error(`Vercel would not list ${project}'s settings (${
 const have = new Set(((await listed.json()) as { envs?: { key: string }[] }).envs?.map((e) => e.key) ?? []);
 
 const vars: { key: string; value: string; type: 'sensitive' | 'plain'; target: string[] }[] = [];
-const target = ['production', 'preview'];
+const target = ['production'];
 
 const stewardOnly = process.argv.includes('--steward-only');
 const dep = JSON.parse(readFileSync(createRequire(import.meta.url).resolve(`@agenticprimitives/contracts/deployments-json/${process.env.DEPLOYMENT ?? declaration.deployment ?? declaration.town ?? 'faithchain'}`), 'utf8')) as {

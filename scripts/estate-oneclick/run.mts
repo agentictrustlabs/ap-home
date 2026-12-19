@@ -40,7 +40,7 @@ import { sealForOwner, openSealedWith, keyFingerprint } from './custody.mts';
 import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
-import { deriveHomeVars, deriveVars, readDeclarations, wranglerVars } from '../estate-shape.mts';
+import { deriveHomeEstateVars, deriveHomeVars, deriveVars, readDeclarations, wranglerVars } from '../estate-shape.mts';
 import { loadTown } from './town.mts';
 import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -254,7 +254,11 @@ async function waitForHealth(url: string): Promise<void> {
   }
   throw new Error(`${url} did not answer within 3 minutes of its deploy`);
 }
-const deployWorker = (app: App) => wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
+const deployWorker = (app: App) => {
+  const cwd = dirname(TOML_PATHS[app]);
+  if (!DRY) execFileSync('python3', ['-I', '-B', 'scripts/check_deploy_safety.py', '--app', cwd.split('/').pop()!, '--target', request.id], { stdio: 'inherit' });
+  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd });
+};
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = (script, o) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret });
 const az: AzRun = (args) => ctx.sh('az', args);
@@ -324,7 +328,7 @@ async function homeStore(): Promise<void> {
     save();
   }
   if (!state.kvConnected) {
-    const r = await vercel(`/v1/integrations/installations/${cfg}/resources/${state.kvStoreId}/connections`, { method: 'POST', body: JSON.stringify({ projectId: state.vercelProjectId, envVarEnvironments: ['production', 'preview'], makeEnvVarsSensitive: true }) });
+    const r = await vercel(`/v1/integrations/installations/${cfg}/resources/${state.kvStoreId}/connections`, { method: 'POST', body: JSON.stringify({ projectId: state.vercelProjectId, envVarEnvironments: ['production'], makeEnvVarsSensitive: true }) });
     if (r.status >= 300 && r.status !== 409) throw new Error(`Vercel did not connect the store to the Home (${r.status})`);
     state.kvConnected = true;
     save();
@@ -663,7 +667,8 @@ const steps: Record<string, Step> = {
       // Demo people to sign in as (scripts/estate-oneclick/demo-people.mts): until Google or email is set up for this Home,
       // they are the only way in. Their keys go straight into the Home's DEMO_PERSONA_KEYS secret. Paid by the town's funder.
       const funder = process.env.ESTATE_FUNDER_PRIVATE_KEY;
-      if (funder || DRY) {
+      const demos = deriveHomeVars(d).DEMO_PERSONAS_ENABLED === 'true';
+      if (demos && (funder || DRY)) {
         ctx.sh('npx', ['tsx', 'scripts/estate-oneclick/demo-people.mts', '--estate', request.id, '--project', state.vercelProjectId ?? names.home], {
           env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, // VERCEL_TOKEN / VERCEL_TEAM_ID come from the build's own environment
           secret: true,
@@ -676,7 +681,7 @@ const steps: Record<string, Step> = {
       const sensitive: Record<string, string> = {
         NAMING_GATE_PRIVATE_KEY: v.NAMING_GATE_PRIVATE_KEY,
         RPC_URL: v.RPC_URL, A2A_CUSTODY_URL: d.hosts.runtime, A2A_CUSTODY_BRIDGE_SECRET: v.A2A_CUSTODY_BRIDGE_SECRET ?? '',
-        BROKER_PRIVATE_JWK: v.BROKER_PRIVATE_JWK, ...(v.DEMO_SIGNER_SECRET ? { DEMO_SIGNER_SECRET: v.DEMO_SIGNER_SECRET } : {}),
+        BROKER_PRIVATE_JWK: v.BROKER_PRIVATE_JWK, ...(demos && v.DEMO_SIGNER_SECRET ? { DEMO_SIGNER_SECRET: v.DEMO_SIGNER_SECRET } : {}),
         DEMO_A2A_URL: d.hosts.runtime, DEMO_EDGE_URL: d.hosts.edge, A2A_VAULT_URL: d.hosts.vault,
         // apps/home/next.config.mjs: production MUST set it, or /mcp-bind goes to faithnet's vault (the "demo-mcp" Worker).
         DEMO_MCP_URL: d.hosts.vault,
@@ -696,11 +701,12 @@ const steps: Record<string, Step> = {
         // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
         NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
         // Spec 448 §D — the demo settings are the declaration's (a one-click estate is declared development: both on).
+        ...deriveHomeEstateVars(d),
         ...deriveHomeVars(d),
       };
       const vars = [
-        ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production', 'preview'] })),
-        ...Object.entries(plain).map(([key, value]) => ({ key, value, type: 'plain', target: ['production', 'preview'] })),
+        ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production'] })),
+        ...Object.entries(plain).map(([key, value]) => ({ key, value, type: 'plain', target: ['production'] })),
       ];
       const r = await vercel(`/v10/projects/${state.vercelProjectId}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
       if (r.status >= 300) throw new Error(`Vercel refused the Home's settings (${r.status})`);
@@ -708,7 +714,7 @@ const steps: Record<string, Step> = {
       // THE DEMO STEWARD (development estates, never a manual step): declare it (estates/<id>.estate.json → the
       // runtime's DEMO_APPROVAL_STEWARD + ESTATE_STAGE, the Home's ESTATE_STAGE + DEMO_APPROVAL_STEWARD), redeploy both,
       // then record each demo person's short-lived grant to it (scripts/provision-demo-steward.mts; idempotent).
-      if (d.stage === 'development' && (funder || DRY)) {
+      if (demos && d.stage === 'development' && (funder || DRY)) {
         const provision = () => ctx.sh('npx', ['tsx', 'scripts/provision-demo-steward.mts', '--estate', request.id, '--project', state.vercelProjectId ?? names.home, '--write'], {
           env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, secret: true,
         });

@@ -65,7 +65,7 @@ export interface Person {
 }
 
 /** The wire itself was refused by her agent: revoked or expired at her Home. The server turns this into a 401 with the
- *  resource metadata, so a conformant host re-runs authorization by itself; the words are for a host that shows them. */
+ *  resource metadata. The client can use it to request authorization again. */
 export function wireRefused(error: string): Record<string, unknown> {
   return { error: `the person's agent refused this connection's standing: ${error} — it was revoked or has expired at their Home; they must authorize this connection again`, reauthorize: true };
 }

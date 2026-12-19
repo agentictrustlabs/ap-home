@@ -29,7 +29,9 @@ try {
   const gen = sh(`${CREATE_APP} my-agent-app --template home-client --pin ${PIN}`, root);
   if (!/agentic\.lock\.json/.test(gen) || !existsSync(join(dir, 'src/lib/home-agent.ts'))) fail(`generation did not write the starter: ${gen.slice(-400)}`);
   console.log(`  generated (${gen.split('\n').filter((l) => /^\s{2}\S/.test(l)).length} files)`);
-  sh('pnpm install --silent');
+  // Only a fresh starter may resolve the first lock. An existing lock is always authoritative.
+  if (!existsSync(join(dir, 'pnpm-lock.yaml'))) sh('pnpm install --lockfile-only --ignore-scripts');
+  sh('pnpm install --frozen-lockfile --ignore-scripts --silent');
   console.log('  installed from the registry');
   // The projection is re-made by the PINNED devkit (a generator newer than the pin projects a newer corpus; the doctor then says so).
   sh('pnpm exec ap doctor --rules --write');

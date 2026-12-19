@@ -1,9 +1,6 @@
-// THE SKILL A HOST KEEPS (spec 397 §11.4) — how to ask questions of a person's Home through this connector, written for
-// the assistant that holds the connection (Muse saves a custom connector as a "skill": the instructions it wrote for
-// itself; Claude reads the server's `instructions`). Served at `GET /skill.md` so a host can be told "read this and
-// keep it as the skill", and condensed into `SERVER.instructions` for the initialize handshake. Behaviour, never
-// authority: nothing in these words lets anything happen — the person's wire lets the host ask, her signature (or a
-// standing wire she signed) lets an act happen.
+// Spec 397 §11.4 — connector instructions served at GET /skill.md and summarized in
+// SERVER.instructions during initialization. The person’s delegation permits questions.
+// Actions require a signature or a matching standing grant.
 import { SERVER } from './whitelabel.js';
 
 export function homeSkillMarkdown(origin: string): string {

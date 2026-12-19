@@ -36,15 +36,9 @@ export function passkeyRpId(): string {
 }
 
 /**
- * TEMPORARY TEST DEFAULT (2026-07-17): CHOICE MODE — no authenticator restriction on any ceremony.
- * The OS shows its full picker (Windows Hello / iPhone / security key) at create AND at sign, and
- * routes each signature to wherever the credential actually lives. Chosen after the phone-forced
- * mode (`'cross-platform'`/`['hybrid']`) proved it strands a Hello-created key: the sign step
- * jumped straight to the phone QR with no way to pick the local device.
- * Other modes, for reference:
- *  - local-device (the pre-test shipped default): 'platform' / ['internal'] / ['client-device'] —
- *    exists because Windows members stranded in the phone picker; restore once testing concludes.
- *  - phone-forced: 'cross-platform' / ['hybrid'] / ['hybrid'] — bypasses a polluted Hello store.
+ * Leave authenticator selection to the platform for creation and signing. Examples include
+ * Windows Hello, a phone passkey and a security key. A restriction on the attachment or
+ * transport can hide an existing credential from the chooser.
  * `undefined` means "omit the field" — each is conditionally spread at its use site.
  */
 const PASSKEY_ATTACHMENT: AuthenticatorAttachment | undefined = undefined;
@@ -52,21 +46,17 @@ const PASSKEY_TRANSPORTS: AuthenticatorTransport[] | undefined = undefined;
 const PASSKEY_HINTS: string[] | undefined = undefined;
 
 /** One-shot "create the NEXT passkey on a phone" override (set by the UV-failure recovery UI).
- *  The Microsoft-account SYNCED passkey store on Windows can skip user verification even when
- *  `userVerification:'required'` (assertions come back with UV=0 → rejected on-chain), so the retry
- *  path steers the create() to a phone/security key (`cross-platform` + hybrid hint), whose
- *  authenticators do UV properly. Cleared on the next registerPasskey call. */
+ *  If a response lacks the user verification flag, offer a different authenticator.
+ *  The next registerPasskey call consumes the override. The UV checks still apply. */
 let forcePhoneNextCreate = false;
 export function forcePhonePasskeyOnce(): void {
   forcePhoneNextCreate = true;
 }
 
-/** The signature both ceremony stages throw when the provider skipped user verification. */
+/** Both ceremony stages use this error when the response lacks the UV flag. */
 export const UV_MISSING_MESSAGE =
-  'Your passkey provider skipped user verification (no PIN/biometric attested in the signature), ' +
-  'which custody-grade signing requires — this signature would be rejected on-chain. This is a ' +
-  'known issue with Microsoft-account SYNCED passkeys on Windows. Use a phone passkey, or a ' +
-  'device whose local authenticator (Windows Hello with PIN/biometric, Touch ID) holds the key.';
+  'This attempt skipped user verification. To sign, confirm your identity with a PIN or biometric. ' +
+  'Try a phone passkey or a device authenticator such as Windows Hello or Touch ID.';
 
 /** Recognize a UV-skipped failure (either ceremony stage) so recovery UIs can offer the phone path. */
 export function isUvMissingError(e: unknown): boolean {
@@ -207,8 +197,7 @@ export async function registerPasskey(label: string): Promise<DemoPasskey> {
   const rpId = passkeyRpId();
   const userId = hexToBytes(keccak256(new TextEncoder().encode(`${rpId}|${label}`))).slice(0, 16);
 
-  // One-shot phone override (the UV-failure recovery path): steer this create to a phone/security
-  // key — those authenticators attest UV properly, unlike the Windows Microsoft-synced store.
+  // Offer a phone or security key for this attempt only.
   const phoneForced = forcePhoneNextCreate;
   forcePhoneNextCreate = false;
   const attachment = phoneForced ? ('cross-platform' as AuthenticatorAttachment) : PASSKEY_ATTACHMENT;
@@ -239,10 +228,7 @@ export async function registerPasskey(label: string): Promise<DemoPasskey> {
 
   const response = credential.response as AuthenticatorAttestationResponse;
   const parsed = parseAttestationObject(new Uint8Array(response.attestationObject));
-  // EARLY UV GATE (mirror of the sign-time check below): if the provider skipped user verification
-  // AT CREATION, its assertions will come back UV=0 too and every custody signature will be rejected
-  // on-chain. Fail HERE — before the credential is cached, the SA address derived, or a deploy
-  // attempted — so the recovery UI can steer the user to a phone passkey with nothing lost.
+  // Reject missing user verification before caching the credential or attempting deployment.
   try { console.log('[pk-probe] created flags', { uv: parsed.flagUserVerified, up: parsed.flagUserPresent }); } catch { /* */ }
   if (!parsed.flagUserVerified) {
     throw new Error(UV_MISSING_MESSAGE);
@@ -256,9 +242,7 @@ export async function registerPasskey(label: string): Promise<DemoPasskey> {
     label,
     ...(createdTransports.length ? { transports: createdTransports } : {}),
   };
-  // [pk-probe] TEMPORARY: where did the credential actually land? attachment='cross-platform' or
-  // transports incl. 'hybrid' ⇒ it was saved to a PHONE/security key, so the platform-only deploy get()
-  // can never find it → "No passkeys available". 'platform'/'internal' ⇒ Windows Hello (expected).
+  // Inspect the reported attachment and available transports.
   try { console.log('[pk-probe] created', { attachment: credential.authenticatorAttachment, transports: (response as AuthenticatorAttestationResponse).getTransports?.() ?? null, rpId, host: window.location.hostname, credId: passkey.credentialIdB64.slice(0, 16) }); } catch { /* */ }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(toStored(passkey)));
   return passkey;
@@ -306,7 +290,7 @@ export async function signWithDiscoverablePasskey(
       },
     })) as PublicKeyCredential | null;
     if (!credential || assertionHasUv(credential) || uvAttempt > 0) break;
-    // UV skipped (Windows synced-store bug) — one fresh prompt after a pause forces collection.
+    // Missing UV flag. Pause before requesting a fresh assertion once.
     await new Promise((r) => setTimeout(r, 2000));
   }
   if (!credential) throw new Error('no passkey available on this device');
@@ -333,13 +317,8 @@ function assertionHasUv(credential: PublicKeyCredential): boolean {
  *  custodian of the name-resolved SA, so an unrelated passkey the platform might offer is rejected — no
  *  client-supplied pubkey.
  *
- *  LOCAL-FIRST HINT: when THIS browser cached the credential id, pass it as `allowCredentials` so the
- *  platform uses the LOCAL authenticator directly (Windows Hello / Touch ID) instead of the cross-device
- *  "use a phone" picker an EMPTY list triggers on Windows. Do NOT set `transports`: including `hybrid`
- *  invites the phone flow. A browser with no cache passes `[]` (discoverable — the cross-browser/synced
- *  path 9fd8c03 added), so named sign-in still works anywhere the platform can surface the passkey. One
- *  `get`, one server verify — not a second mechanism/fallback (ADR-0013); the allowCredentials hint only
- *  biases the platform's chooser. */
+ *  A cached id can narrow the chooser via `allowCredentials`. With no cache, an empty list
+ *  lets the platform offer discoverable credentials. The server still verifies the assertion. */
 export async function connectAssertionDiscoverable(
   digest: Hex,
   opts: { preferLocalDevice?: boolean } = {},
@@ -378,7 +357,7 @@ export async function connectAssertionDiscoverable(
       },
     })) as PublicKeyCredential | null;
     if (!credential || assertionHasUv(credential) || uvAttempt > 0) break;
-    // UV skipped (Windows synced-store bug) — one fresh prompt after a pause forces collection.
+    // Missing UV flag. Pause before requesting a fresh assertion once.
     await new Promise((r) => setTimeout(r, 2000));
   }
   if (!credential) throw new Error('no passkey available on this device');
@@ -394,9 +373,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<Hex> {
 }
 
 export interface SignAssertionOpts {
-  /** The credential was created moments ago (onboarding deploy sign). Widens the Windows Hello
-   *  indexing-race handling: longer fast-retry budget, ONE patient retry after a user-dismissed
-   *  "No passkeys available" sheet, and a guided (retry-and-it-works) message on final failure. */
+  /** Allow a longer retry window and show guidance for a newly registered credential. */
   justCreated?: boolean;
   /** Surface retry progress to the UI (e.g. the onboarding busy line). */
   onRetry?: (msg: string) => void;
@@ -406,36 +383,20 @@ export interface SignAssertionOpts {
 }
 
 const JUST_CREATED_GUIDANCE =
-  "Your device didn't offer your new key — Windows can take a few seconds to finish saving a " +
-  'just-created passkey. Your key was created and nothing was lost. Press Try again, then ' +
-  'Approve — after this short wait the key is offered. (If you cancelled the prompt on purpose, ' +
-  'just continue when ready.)';
+  "Your device didn't offer your new key. Wait a few seconds, then press Try again and Approve. " +
+  'If you cancelled the prompt, continue when ready.';
 
 async function signAssertion(digest: Hex, credentialIdBytes: Uint8Array, opts: SignAssertionOpts = {}): Promise<Hex> {
-  // Windows Hello post-create indexing race (the top cause of "No passkeys available" on the onboarding
-  // "Approve my setup" step): this cached-id get() runs seconds after create(), and the platform can fail
-  // with NotAllowedError before it has indexed the just-made credential. Live-confirmed 2026-07-16: the
-  // SAME get() succeeds when manually retried a few moments later, so the credential IS retained — this is
-  // purely a settle-time race. Two failure shapes:
-  //   • FAST NotAllowedError (<900ms, no UI shown) — unambiguous race; retried with backoff.
-  //   • SLOW NotAllowedError — EITHER the user dismissed Windows' own "No passkeys available" sheet
-  //     (the race, surfaced as OS UI) OR a deliberate cancel of the verification prompt. The two are
-  //     indistinguishable (privacy-uniform error). Outside onboarding we honor it as a cancel at once.
-  //     In the `justCreated` window a cancel is unlikely (the user pressed Approve a second earlier), so
-  //     we re-prompt ONCE after a pause, then stop and explain — never an endless prompt loop.
+  // A new credential may take time to become available. NotAllowedError can also mean
+  // the person cancelled. Retry fast failures with backoff and allow only one slower
+  // retry during onboarding. Otherwise respect a slow dismissal as cancellation.
   const { justCreated = false, onRetry } = opts;
   const fastDelays = justCreated ? [500, 1000, 2000, 3000, 4000, 5000] : [350, 700, 1050]; // ms before retry N+1
   let slowRetried = false;
-  // UV-skip retry budget (Windows synced-store bug, live 2026-07-20): when the get() runs moments
-  // after the user verified (e.g. right after create), Windows can SKIP re-collecting the PIN and
-  // (buggily) report UV=0 — observed as create uv:true, assertion uv:false seconds later. A fresh
-  // prompt after a pause forces collection, so a UV-less assertion is retried before failing.
+  // Allow bounded retries when the assertion lacks a UV flag, even if creation included it.
   let uvRetries = 0;
   const UV_RETRY_DELAYS = [2000, 4000];
-  // Target the lookup at where the credential LIVES (registration-time getTransports) — a Hello key
-  // stays a local-only search (fast fail → retries ride out the indexing race instead of Windows
-  // re-routing to the phone QR), a phone key goes straight to hybrid. PASSKEY_* is only the fallback
-  // for records cached from an assertion (no transport info).
+  // Prefer transports recorded at registration. A cache from an assertion may lack these.
   const transports = (opts.transports?.length ? opts.transports : PASSKEY_TRANSPORTS) as AuthenticatorTransport[] | undefined;
   // [pk-probe] TEMPORARY: what is the deploy get() asking for? reqCredId must equal the [pk-probe] created
   // credId (else loadPasskey returned a STALE cache); rpId must equal the create rpId.
@@ -497,12 +458,8 @@ function signAssertionFromCredential(credential: PublicKeyCredential): Hex {
   const credentialIdBytes = new Uint8Array(credential.rawId);
   const response = credential.response as AuthenticatorAssertionResponse;
   const authenticatorData = new Uint8Array(response.authenticatorData);
-  // PRE-FLIGHT the on-chain UV gate (WebAuthnLib `requireUv`, audit F9): every custody signature
-  // must carry the User-Verified flag (bit 0x04 of authData[32]). Some passkey providers violate the
-  // spec and return UV=0 despite `userVerification:'required'` (seen live 2026-07-17: the Windows
-  // Microsoft-account SYNCED passkey store via Edge, flags 0x19 = UP+BE+BS, no UV) — the chain would
-  // reject that as an opaque AA24 after gas estimation, so fail HERE with the real reason instead.
-  // This is an early mirror of the contract's check, not a second mechanism — the chain still enforces.
+  // Mirror the contract's WebAuthnLib requireUv gate before submission (audit F9).
+  // The assertion must include the User Verified flag (bit 0x04 of authData[32]).
   const flags = authenticatorData.length > 32 ? (authenticatorData[32] ?? 0) : 0;
   try { console.log('[pk-probe] assertion flags', { flags: `0x${flags.toString(16)}`, uv: (flags & 0x04) !== 0, backedUp: (flags & 0x10) !== 0 }); } catch { /* */ }
   if ((flags & 0x04) === 0) {

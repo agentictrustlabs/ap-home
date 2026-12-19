@@ -1,19 +1,17 @@
-// `plan/chain-proceed` — a chain's terminal step takes its skill's proceed-anyway path (the grant chain paused at the
-// drafter's Stage 1 soft gate, 2026-10-01/02, 0.35–0.46 in every arm). The decision and the rewrite are pure, so they are
-// pinned here without a model: what a chain is, which step the instruction lands on, and that the skeleton wins.
+// Check the proceed instruction on the terminal step of a chain and the precedence of a skeleton hold.
 import { describe, expect, it } from 'vitest';
 import { outcomeSteps, type OutcomePlanV1 } from '@agenticprimitives/orchestration';
 import { CHAIN_PROCEED_INSTRUCTION, CHAIN_PROCEED_MODES, chainProceedDecision, chainProceedModeOf, isChain, stepsUnderChainProceed } from '../../src/chain-proceed.js';
 import { SKELETON_INSTRUCTION, stepsUnderHold } from '../../src/skeleton-hold.js';
 
-const DEADLINE = 'https://x/#FunderDeadline';
-const INTAKE = 'https://x/#PipelineIntake';
-const labelOf = (iri: string) => ({ [DEADLINE]: 'funder deadline', [INTAKE]: 'pipeline intake' })[iri] ?? iri.split('#').pop()!;
-const ASK = 'Figure out which of our funder deadlines is next and get a first draft of that application going.';
-const single: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'cic.grants.draft' }], satisfied: {}, missing: [], ambiguous: [] };
-const chain: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'cic.grants.pipeline', for: INTAKE }, { tool: 'cic.grants.draft', from: [{ tool: 'cic.grants.pipeline', class: INTAKE }] }], satisfied: { [INTAKE]: { step: 'cic.grants.pipeline' } }, missing: [], ambiguous: [] };
+const DEADLINE = 'https://x/#OpeningTime';
+const INTAKE = 'https://x/#HallAvailability';
+const labelOf = (iri: string) => ({ [DEADLINE]: 'opening time', [INTAKE]: 'hall availability' })[iri] ?? iri.split('#').pop()!;
+const ASK = 'Find a hall for the workshop and prepare an opening notice.';
+const single: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'venue.opening.notice' }], satisfied: {}, missing: [], ambiguous: [] };
+const chain: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'venue.halls.lookup', for: INTAKE }, { tool: 'venue.opening.notice', from: [{ tool: 'venue.halls.lookup', class: INTAKE }] }], satisfied: { [INTAKE]: { step: 'venue.halls.lookup' } }, missing: [], ambiguous: [] };
 const heldChain: OutcomePlanV1 = { ...chain, missing: [DEADLINE] };
-const sideBySide: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'cic.grants.pipeline' }, { tool: 'cic.grants.draft' }], satisfied: {}, missing: [], ambiguous: [] };
+const sideBySide: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'venue.halls.lookup' }, { tool: 'venue.opening.notice' }], satisfied: {}, missing: [], ambiguous: [] };
 const build = (p: OutcomePlanV1) => outcomeSteps(p, ASK, labelOf);
 
 describe('the mode', () => {
@@ -25,12 +23,12 @@ describe('the mode', () => {
     expect(chainProceedModeOf(undefined, 'yes')).toBe('off');
     expect(CHAIN_PROCEED_MODES).toEqual(['off', 'on']);
   });
-  it('the instruction is the measured text: proceed-anyway, named placeholders, never invent, the facts last', () => {
-    expect(CHAIN_PROCEED_INSTRUCTION.startsWith('The person asked for this output in the same request as the step before it')).toBe(true);
-    expect(CHAIN_PROCEED_INSTRUCTION).toContain('[VERIFY: the funder\'s eligibility]');
-    expect(CHAIN_PROCEED_INSTRUCTION).toContain('[MISSING: the deadline and its source]');
-    expect(CHAIN_PROCEED_INSTRUCTION).toContain('Never invent a figure, a funder name, a deadline or a quote.');
-    expect(CHAIN_PROCEED_INSTRUCTION.endsWith('End with the three to five facts that would complete it.')).toBe(true);
+  it('asks for a provisional draft with explicit gaps and no authority', () => {
+    expect(CHAIN_PROCEED_INSTRUCTION).toContain('List assumptions first');
+    expect(CHAIN_PROCEED_INSTRUCTION).toContain('[VERIFY: room availability]');
+    expect(CHAIN_PROCEED_INSTRUCTION).toContain('[MISSING: opening time]');
+    expect(CHAIN_PROCEED_INSTRUCTION).toContain('Do not make up facts or treat a draft as authorization');
+    expect(CHAIN_PROCEED_INSTRUCTION).toContain('three to five questions');
   });
 });
 

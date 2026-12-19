@@ -4,8 +4,8 @@ import { applyWords, defaultArms, defaultDraft, readyWords, armWords, type EvalS
 
 const knobs = { providers: ['gemini', 'groq'], selections: ['model', 'rule-based'], toggles: { 'quality/judge': ['off', 'on', 'pairwise', 'outcome'] } };
 const sets: EvalSetSummary[] = [
-  { id: 'cil-commons-chain-panel-1', domain: 'cil-commons', title: 'Chain panel 1', cases: 12, fixtures: true, recommended: false },
-  { id: 'cil-commons-fresh-heldout', domain: 'cil-commons', title: 'Fresh held-out', cases: 40, fixtures: false, recommended: true },
+  { id: 'example-calendar', domain: 'venue', title: 'Calendar entries', cases: 12, fixtures: true, recommended: false },
+  { id: 'example-seating', domain: 'venue', title: 'Seating test', cases: 6, fixtures: false, recommended: true },
 ];
 
 describe('the defaults', () => {
@@ -15,8 +15,8 @@ describe('the defaults', () => {
   });
   it('the recommended set, held-out, one repeat; the ready line says it all', () => {
     const d = defaultDraft(knobs, sets);
-    expect(d).toMatchObject({ setId: 'cil-commons-fresh-heldout', split: 'held-out', repeats: 1 });
-    expect(readyWords(d, 'Missio Nexus', sets)).toBe('Missio Nexus · Fresh held-out (40 cases) · control vs treatment (provider groq) · held-out · 1 repeat');
+    expect(d).toMatchObject({ setId: 'example-seating', split: 'held-out', repeats: 1 });
+    expect(readyWords(d, 'Missio Nexus', sets)).toBe('Missio Nexus · Seating test (6 cases) · control vs treatment (provider groq) · held-out · 1 repeat');
   });
 });
 
@@ -31,10 +31,10 @@ describe('tell me what to compare', () => {
     expect(r.ignored).toEqual([]);
   });
   it('a lone provider goes to the treatment; "both" applies to both; rules name the selector; a set by its title', () => {
-    const r = applyWords('groq on both arms, rules, chain panel', knobs, sets, base);
+    const r = applyWords('groq on both arms, rules, calendar entries', knobs, sets, base);
     expect(r.draft.rows.map((x) => x.provider)).toEqual(['groq', 'groq']);
     expect(r.draft.rows[1]).toMatchObject({ selection: 'rule-based' });
-    expect(r.draft.setId).toBe('cil-commons-chain-panel-1');
+    expect(r.draft.setId).toBe('example-calendar');
   });
   it('a provider this deployment does not offer is named as ignored, and nothing else moves', () => {
     const r = applyWords('use claude', knobs, sets, base);

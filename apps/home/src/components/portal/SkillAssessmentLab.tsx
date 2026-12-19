@@ -1,8 +1,7 @@
 'use client';
 // THE LAB — spec 415 §5b: what was tested, whether each intent got the right skill, how each skill fares, what the
-// harness did, and what to change. Renders the skill assessment report (`ap eval report`, baked at build time by
-// `scripts/build-evals-dashboard.mts`) — it judges nothing and derives no number. The sentences shown are the replay
-// sets' AUTHORED test intents; a person's words never reach the eval store (spec 414 §8).
+// harness did, and what to change. Only approved publication data belongs in the browser bundle.
+// The source distribution includes a synthetic report. See src/evals/README.md.
 import { useMemo, useRef, useState } from 'react';
 import report from '../../evals/skill-assessment.json';
 import { Section, List, Row, Chip, Stats, Stat, Tabs, FilterChip, Note, Card } from '../../ui';
@@ -18,7 +17,7 @@ interface Cost { medianMs: number | null; medianSelectionMs?: number | null; tok
 interface RiskCoverage { n: number; aurc: number | null; points: Array<{ coverage: number; risk: number; threshold: number }> }
 interface Experiment { id: string; slate: string; split: string; repeats: number; startedAt: string; finishedAt: string; variants: Variant[]; comparisons: Array<{ a: string; b: string; changed: string[]; confounded: boolean; words: string }> }
 interface Recommendation { rule: string; severity: 'act' | 'watch' | 'info'; title: string; detail: string; change: string; skill?: string; experiment: string; variant?: string; evidence: { intents: string[]; numbers: Record<string, number | string> } }
-interface Report { builtAt: string; experiments: Experiment[]; skillContracts: Array<{ skill: string; slates: Array<{ experiment: string; variant: string; asked: number; right: number; accuracy: number | null; wronglyChosen: number; confusedWith: Array<{ skill: string; times: number }> }>; recommendations: number }>; recommendations: Recommendation[]; headline: string[]; glossary: { outcomes: Record<Outcome, { label: string; ok: boolean | null; explain: string }>; approaches: Record<string, string> } }
+interface Report { synthetic?: boolean; builtAt: string; experiments: Experiment[]; skillContracts: Array<{ skill: string; slates: Array<{ experiment: string; variant: string; asked: number; right: number; accuracy: number | null; wronglyChosen: number; confusedWith: Array<{ skill: string; times: number }> }>; recommendations: number }>; recommendations: Recommendation[]; headline: string[]; glossary: { outcomes: Record<Outcome, { label: string; ok: boolean | null; explain: string }>; approaches: Record<string, string> } }
 
 const R = report as unknown as Report;
 /** The skills library (skill-web), where each playbook skill's own Assessment card lives — the deployment's footer link
@@ -28,7 +27,7 @@ const fmtK = (v: number | null | undefined): string => (v === null || v === unde
 const pct = (v: number | null | undefined): string => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}%`);
 const skillName = (s: string | null | undefined): string => (s ? s.replace(/^skill:/, '').replace(/^[^/]+\//, '') : 'no skill');
 const testsTitleFor = (s: string | null | undefined): string => `the tests for ${skillName(s)}`;
-const slateName = (e: Experiment): string => `${e.slate.replace(/^cil-commons-routing-/, '').replace(/@\d+$/, '')} · ${e.split}`;
+const slateName = (e: Experiment): string => `${e.slate.replace(/@\d+$/, '')} · ${e.split}`;
 const outcomeTone = (o: IntentRow): 'ok' | 'warn' | 'danger' | undefined => (o.ok === true ? 'ok' : o.ok === false ? 'danger' : 'warn');
 const SEVERITY: Record<Recommendation['severity'], { label: string; tone?: 'ok' | 'warn' | 'danger' }> = { act: { label: 'act on this', tone: 'danger' }, watch: { label: 'watch', tone: 'warn' }, info: { label: 'good to know' } };
 
@@ -68,11 +67,16 @@ export function SkillAssessmentLab() {
 
   return (
     <div data-testid="skill-assessment-lab">
+      {R.synthetic && (
+        <div data-testid="lab-synthetic"><Note>
+          <strong>Illustrative report.</strong> These fictional outcomes show how the scoring works.
+          {' '}<a href="/developer/evals/run">Run a comparison</a> to measure your agent.
+        </Note></div>
+      )}
       <Card quiet>
         <p style={{ margin: 0 }}>
           <strong>What this tests.</strong> Each test is a sentence a person might say to an agent that holds the skills. For every sentence the
-          test set says which skill <em>should</em> handle it — or that <em>none</em> should. The sentence is sent to the sandbox organization&apos;s agent,
-          the harness records which skill it actually used, and the two are compared. Nothing here grades the answer&apos;s quality — only whether the
+          test set says which skill <em>should</em> handle it — or that <em>none</em> should. In a live comparison, the harness sends the sentence to the sandbox organization&apos;s agent and compares the recorded choice with the expected one. Nothing here grades the answer&apos;s quality — only whether the
           right skill was chosen, and whether the agent declined when no skill fits.
         </p>
         <ul style={{ margin: '8px 0 0', paddingLeft: 18 }} data-testid="lab-headline">
@@ -108,10 +112,10 @@ export function SkillAssessmentLab() {
 
       <Section title="The test sentences, by experiment" count={R.experiments.length} testId="lab-experiments" aside={<span>pick an experiment, then an approach; the sentences it ran are listed</span>}>
         <Tabs label="experiment" value={expId} onChange={(id) => { setExpId(id); setVariantName(R.experiments.find((e) => e.id === id)?.variants[0]?.name ?? ''); setSkillFilter(null); }}
-          items={R.experiments.map((e) => ({ id: e.id, label: `${slateName(e)} · ${new Date(e.startedAt).toLocaleDateString()}${latest.includes(e) ? '' : ' (earlier)'}` }))} />
+          items={R.experiments.map((e) => ({ id: e.id, label: `${slateName(e)} · ${R.synthetic ? 'example' : new Date(e.startedAt).toLocaleDateString()}${latest.includes(e) ? '' : ' (earlier)'}` }))} />
         {exp && (
           <>
-            <p className="ui-micro" style={{ margin: '6px 0' }}>{exp.id} · {exp.variants.reduce((n, v) => n + v.runs, 0)} runs · {exp.repeats} repeat{exp.repeats === 1 ? '' : 's'} · {new Date(exp.startedAt).toLocaleString()}</p>
+            <p className="ui-micro" style={{ margin: '6px 0' }}>{exp.id} · {exp.variants.reduce((n, v) => n + v.runs, 0)} runs · {exp.repeats} repeat{exp.repeats === 1 ? '' : 's'} · {R.synthetic ? 'illustration' : new Date(exp.startedAt).toLocaleString()}</p>
             {exp.variants.length > 1 && <Tabs label="approach" value={variant?.name ?? ''} onChange={setVariantName} items={exp.variants.map((v) => ({ id: v.name, label: v.name }))} />}
             {variant && (
               <div data-testid="lab-variant">
@@ -146,7 +150,7 @@ export function SkillAssessmentLab() {
                       meta={<>
                         <span>should be <strong>{skillName(i.expected)}</strong> · chose <strong>{skillName(i.chosen)}</strong></span>
                         <span style={{ opacity: 0.65 }}> · {i.intentId}{i.bucket ? ` · ${i.bucket}` : ''}{i.askMs !== undefined ? ` · ${(i.askMs / 1000).toFixed(1)}s` : i.ms ? ` · ${(i.ms / 1000).toFixed(0)}s` : ''}{i.selectionMs !== undefined ? ` · pick ${(i.selectionMs / 1000).toFixed(1)}s` : ''}{i.tokens?.pickIn !== undefined ? ` · pick ${fmtTok((i.tokens.pickIn ?? 0) + (i.tokens.pickOut ?? 0))} tok` : ''}</span>
-                        {i.chain && i.chain.length > 0 && <span style={{ opacity: 0.8 }}> · plan {i.chain.map((c) => c.replace(/^cic\./, '')).join(' → ')}</span>}
+                        {i.chain && i.chain.length > 0 && <span style={{ opacity: 0.8 }}> · plan {i.chain.join(' → ')}</span>}
                         {openIntent === i.intentId && (
                           <div style={{ marginTop: 4 }}>
                             <div>{R.glossary.outcomes[i.outcome]?.explain}.</div>
@@ -184,7 +188,7 @@ export function SkillAssessmentLab() {
               side={<>
                 {s.recommendations ? <Chip tone="warn">{s.recommendations} recommendation{s.recommendations === 1 ? '' : 's'}</Chip> : <Chip tone="ok">no open issue</Chip>}
                 <button type="button" className="btn ghost" onClick={() => focusOn({ title: testsTitleFor(s.skill), skill: s.skill })}>Show its tests ↑</button>
-                {SKILLS_WEB && <a className="btn ghost" href={`${SKILLS_WEB}/?skill=${encodeURIComponent(s.skill)}`} target="_blank" rel="noreferrer">in the skills library ↗</a>}
+                {!R.synthetic && SKILLS_WEB && <a className="btn ghost" href={`${SKILLS_WEB}/?skill=${encodeURIComponent(s.skill)}`} target="_blank" rel="noreferrer">in the skills library ↗</a>}
               </>} />
           ))}
         </List>
@@ -196,7 +200,7 @@ export function SkillAssessmentLab() {
             <Row key={k} title={w.label} meta={<>{w.explain}.</>} side={<Chip tone={w.ok === true ? 'ok' : w.ok === false ? 'danger' : 'warn'}>{w.ok === true ? 'counts as right' : w.ok === false ? 'counts as wrong' : 'not counted'}</Chip>} />
           ))}
         </List>
-        <p className="ui-micro">Built {new Date(R.builtAt).toLocaleString()} from the eval store by <code>ap eval report</code>. Numbers only — the intents are the test set&apos;s authored sentences.</p>
+        {!R.synthetic && <p className="ui-micro">Built {new Date(R.builtAt).toLocaleString()} from the eval store by <code>ap eval report</code>. Numbers only — the intents are the test set&apos;s authored sentences.</p>}
       </Section>
     </div>
   );

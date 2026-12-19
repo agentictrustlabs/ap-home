@@ -1,5 +1,7 @@
 // Spec 448 §D — the demo settings are part of the estate declaration. Run: pnpm exec tsx --test scripts/estate-demo-settings.test.mts
 import { test } from 'node:test';
+import { DEMO_PERSONAS, SIGNABLE, privateKeyFor } from '../demo/personas.js';
+import { privateRosterPath } from './lib/private-roster.js';
 import assert from 'node:assert/strict';
 import { DEMO_SETTINGS, demoSettingFindings, deployedHomeSettingFindings, deriveHomeVars, deriveVars, deriveVaultVars, readDeclarations, runtimeSettingFindings, setWranglerVar, vaultSettingFindings, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
@@ -190,4 +192,15 @@ test('w2 defect 1 — the pre-reset allowance reaches the runtime and the Home f
     assert.equal(wranglerVars('apps/vault/wrangler.toml', d.id).ESTATE_STAGE, deriveVaultStage(d).ESTATE_STAGE, d.id);
     assert.equal(wranglerVars('apps/agent-runtime/wrangler.toml', d.id).LEGACY_VAULT_KEY_BINDINGS, derivePreResetAllowance(d).LEGACY_VAULT_KEY_BINDINGS, d.id);
   }
+});
+
+test('the release roster is keyless and cannot be selected for signing', () => {
+  const publicFile = new URL('../demo/personas.json', import.meta.url).pathname;
+  const text = readFileSync(publicFile, 'utf8');
+  assert.ok(!/privateKey|mnemonic|0x[a-f0-9]{64}/i.test(text));
+  assert.ok(Object.keys(DEMO_PERSONAS).length > 0);
+  assert.equal(SIGNABLE.length, 0);
+  assert.throws(() => privateKeyFor('alice'), /No private roster/);
+  assert.throws(() => privateRosterPath(undefined), /Set ROSTER/);
+  assert.throws(() => privateRosterPath(publicFile), /cannot be used/);
 });

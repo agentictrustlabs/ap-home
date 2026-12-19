@@ -192,8 +192,7 @@ export function GoogleSecureHome() {
   }
 
   if (phase === 'error') {
-    // UV-skipped passkey (Windows Microsoft-synced store) — same store fails identically on retry,
-    // so offer a fresh phone-created passkey (see OnboardingJourney's error screen).
+    // Offer a fresh phone passkey when the response lacks user verification.
     const uvSkipped = isUvMissingError(new Error(err));
     return (
       <Shell>

@@ -57,11 +57,11 @@ describe('startExperiment / readExperiment', () => {
 });
 
 describe('prefillFromQuery', () => {
-  const orgs = [{ agent: '0xABC', name: 'cil-commons-1e07.org' }, { agent: '0xdef', name: 'faith.org' }];
-  const sets = [{ id: 'cil-commons-fresh-heldout-8' }, { id: 'long-answer-panel-1' }];
+  const orgs = [{ agent: '0xABC', name: 'cedar-grove.org' }, { agent: '0xdef', name: 'faith.org' }];
+  const sets = [{ id: 'example-seating' }, { id: 'example-calendar' }];
   it('selects the agent by address or name and the set by id, case-insensitively for the agent', () => {
-    expect(prefillFromQuery('?agent=0xabc&set=long-answer-panel-1', orgs, sets)).toEqual({ addressee: '0xABC', setId: 'long-answer-panel-1' });
-    expect(prefillFromQuery('agent=CIL-commons-1e07.org', orgs, sets)).toEqual({ addressee: '0xABC' });
+    expect(prefillFromQuery('?agent=0xabc&set=example-calendar', orgs, sets)).toEqual({ addressee: '0xABC', setId: 'example-calendar' });
+    expect(prefillFromQuery('agent=CEDAR-grove.org', orgs, sets)).toEqual({ addressee: '0xABC' });
   });
   it('ignores what the lists do not hold, and never types a value into the form', () => {
     expect(prefillFromQuery('?agent=0x999&set=nope', orgs, sets)).toEqual({});
@@ -70,16 +70,16 @@ describe('prefillFromQuery', () => {
 });
 
 describe('prefillFromQuery — the whole run (repeats + arms)', () => {
-  const orgs = [{ agent: '0xABC', name: 'cil-commons-1e07.org' }];
-  const sets = [{ id: 'cil-commons-chain-panel-1' }];
+  const orgs = [{ agent: '0xABC', name: 'cedar-grove.org' }];
+  const sets = [{ id: 'example-calendar' }];
   const knobs = { providers: ['gemini', 'anthropic'], selections: ['model', 'outcome'], toggles: { 'quality/judge': ['off', 'on', 'pairwise', 'outcome'], 'plan/chain-proceed': ['off', 'on'], 'skill-selection/hold': ['ask', 'skeleton'], 'quality/judge-repeats': ['1', '2'] } };
   const b64u = (o: unknown) => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url');
   const base = { provider: 'gemini', judgeProvider: 'anthropic', toggles: { 'quality/judge': 'outcome' } };
   const arms = { off: { ...base, toggles: { ...base.toggles, 'plan/chain-proceed': 'off' } }, on: { ...base, toggles: { ...base.toggles, 'plan/chain-proceed': 'on' } } };
 
   it('turns arms into the form\'s rows and reads repeats 1..5; the rows submit as exactly the arms that came in', () => {
-    const p = prefillFromQuery(`?agent=0xabc&set=cil-commons-chain-panel-1&repeats=3&arms=${b64u(arms)}`, orgs, sets, knobs);
-    expect(p).toMatchObject({ addressee: '0xABC', setId: 'cil-commons-chain-panel-1', repeats: 3 });
+    const p = prefillFromQuery(`?agent=0xabc&set=example-calendar&repeats=3&arms=${b64u(arms)}`, orgs, sets, knobs);
+    expect(p).toMatchObject({ addressee: '0xABC', setId: 'example-calendar', repeats: 3 });
     expect(p.notice).toBeUndefined();
     expect(p.rows?.map((r) => [r.name, r.provider, r.judgeProvider, r.judge, r.toggles])).toEqual([['off', 'gemini', 'anthropic', 'outcome', { 'plan/chain-proceed': 'off' }], ['on', 'gemini', 'anthropic', 'outcome', { 'plan/chain-proceed': 'on' }]]);
     expect(Object.fromEntries(p.rows!.map((r) => [r.name, variantFromForm(r)]))).toEqual(arms);

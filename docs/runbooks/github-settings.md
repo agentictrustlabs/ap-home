@@ -24,9 +24,16 @@ are advisory (audit P7-4).
 
 Repository-level secrets are readable by a workflow on ANY branch a write-access account pushes; environment secrets
 only by a job that declares the environment and passes its protection rules. After moving the secrets, delete the
-repository-level copies. Also scope Vercel environment variables for the Home to `production` only (the one-click
-builder sets them for `production` and `preview`, so a preview build of any branch receives the broker signing key,
-the custody bridge secret and the persona keys).
+repository-level copies. New one-click builds target only the Vercel project's `production` environment.
+For existing projects, remove any `preview` access to broker keys, custody secrets, persona credentials and
+the production KV integration. Review previous exposure and rotate affected secrets. The target name
+on Vercel is independent of the estate's stage. Only an explicitly declared development estate can run demos.
+
+Run `python3 -I -B scripts/check_deploy_safety.py` with Python 3.11 or later before deploying. This parses
+the five Worker configurations and the estate declarations locally. Production Worker deployment also
+requires a clean checkout at `origin/master` and successful push CI on that commit, checked with the GitHub CLI.
+Use the supported deploy wrappers. A direct platform command can bypass repository controls. Confirm the
+provider environment protections and inventory the names of existing remote secrets separately.
 
 ## Actions
 

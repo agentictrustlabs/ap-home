@@ -1,21 +1,4 @@
-// AN INSTRUCTION SKILL, APPLIED — `skill.apply` (spec 415 A4; the `playbook.answer` mechanism generalised).
-//
-// THE GAP THIS CLOSES. A SKILL.md that names no tool and asks for no authority — a governance assessor, a decision
-// brief, a grant LOI drafter — is a skill NOTHING PERFORMS but the model under the skill's own body. Compiled into a
-// playbook it used to be an "unprofiled" stub the planner could never choose (spec 415 §4 A4). Now each such skill is
-// an INFORMATIONAL TOOL of its own (`execution: 'instruction'`, `source: {skillId, version, contractDigest}` — the
-// `~/skills` compiler stamps both), the planner chooses among them by their descriptions, and choosing one runs the
-// model ONCE under that skill's body over the person's words. The step is governed by the contract it names
-// (`governedBySkill` on the run's provenance, from `source`), which is what a selection judge reads.
-//
-// WHAT IT IS. A read that reads nothing of the person's: the material is the ask, the judgement is the skill's. The
-// body is read from the skills corpus BY THE DIGEST the playbook pinned — a body that moved is refused, never applied
-// as if it were the pinned one. The answer renders as written (`answer: '{{answer}}'`, spec 371): advice, not a fact
-// read from a record, so the grounded-composition governor has no table to judge it against.
-//
-// WHAT IT IS NOT. Not an act: nothing is performed, certified, submitted or ruled, and no mandate is asked for. Not
-// the playbook's doctrine: the body is NOT in the archetype's instructions (twelve bodies in every planner prompt
-// would be the cost), it is read when chosen. Not a fallback: a skill whose corpus is unbound is not listed.
+// Only apply an instruction capability after checking the pinned digest. It grants no authority to act.
 import type { TextStreamCall } from '@agenticprimitives/orchestration-openai-compat';
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import type { StructuredCall } from '@agenticprimitives/context';
@@ -83,34 +66,23 @@ export interface SkillApplyDeps {
   /** Spec 416 — a comparison measuring the PICK alone: the step is stamped under the skill (so the selection is read
    *  exactly as in a full run) but the skill is not applied — no body read, no model call. Never set outside a variant. */
   pickOnly?: boolean;
-  /** 2026-10-14 (W0, the harness half) — A RUN ENDS BY PRODUCING ITS RECORD. For a tool id, the classes the skill
-   *  produces with the fields their shapes require: the answer is asked to END with a fenced ```record block holding one
-   *  JSON object per class (the prose before it is the rendering), the block is parsed off the answer and returned as
-   *  `records`, and the declared record effect writes each to the asker's vault. Absent ⇒ the answer as before (the
-   *  control arm). CIL's bodies will state the same closing section upstream; this instruction is the harness's until then. */
+  /** Optional record shapes for the structured portion of the response. */
   recordsFor?: (toolId: string) => Array<{ iri: string; label: string; requiredFields: string[]; qualityFields?: string[] }> | undefined;
 }
 
 /** The closing instruction, from the classes and their shapes. Pure, so a test can hold the words. */
 export function recordInstructionOf(specs: ReadonlyArray<{ iri: string; label: string; requiredFields: string[]; qualityFields?: string[] }>): string {
   return [
-    'END YOUR ANSWER WITH ITS RECORD. After the prose, add one fenced block tagged `record` holding a JSON array with one object per artifact below — the typed record the answer renders. Each object has `"@type"` (the class IRI exactly as given), `"label"` (a short title), every REQUIRED field, and the optional fields where the answer has them. A field whose value is a controlled term uses the term exactly; a field that references another artifact gives that artifact\'s label as a string; a field for which the request gave no fact gets a clearly marked placeholder string (never an invented fact). The prose stays the person\'s rendering; the block is the record.',
+    'After the human-readable answer, provide one fenced JSON array using the fence label `record`. Include one object for each requested class. Use its exact IRI for "@type", a short title for "label", all required fields and known optional fields. Preserve controlled terms exactly. Refer to other records by their labels. Mark unknown values with an explicit placeholder and never fabricate evidence.',
     ...specs.map((sp) => `- ${sp.label} — "@type": "${sp.iri}"; required: ${sp.requiredFields.length ? sp.requiredFields.join(', ') : '(label only)'}${sp.qualityFields?.length ? `; optional: ${sp.qualityFields.join(', ')}` : ''}`),
   ].join('\n');
 }
 
-/** The record block off the end of an answer: the prose without it, and the records (one per `@type`). An unparsable
- *  block is reported, never silently dropped — the answer keeps its text either way. */
-/** The instruction answer's output budget. 1400 ended a CIL document mid-sentence (`finish_reason: length`, 2026-10-15 —
- *  on Gemini 3.5 the model's thinking spends the same budget, so 1400 bought 2.6k characters); a complete crosswalk or
- *  playbook is 4–5k characters, and the record block rides after it. `brief` (an intermediate chain step) stays at 600. */
+/** Output token budget for a complete instruction response. */
 export const DEFAULT_ANSWER_TOKENS = 4000;
 
 export function splitRecordBlock(answer: string): { text: string; records: Array<{ class: string; record: Record<string, unknown> }>; error?: string } {
-  // The fenced block the instruction asks for — or, as a structured (tool-call) answer tends to come back (Gemini,
-  // 2026-10-15), the same JSON array BARE at the end of the answer after a rule or a blank line: the record is the record.
-  // …or fenced under any tag (`json`, none): Gemini wrote ```json around the array one ask in two (2026-10-15). The content
-  // decides — a JSON array of `@type` objects at the end of the answer is the record block whatever the fence says.
+  // Accept a terminal array of typed records in a fence or after the rendered answer.
   const m = /\n?```record\s*\n([\s\S]*?)\n```\s*$/.exec(answer)
     ?? /\n?```(?:json|jsonc|)\s*\n(\s*\[[\s\S]*?\])\s*\n```\s*$/.exec(answer)
     ?? /\n(?:---\n)?(\[\s*\{\s*"@type"[\s\S]*\])\s*$/.exec(answer);
@@ -151,13 +123,9 @@ export function skillApplyInvoker(deps: SkillApplyDeps): ToolInvoker {
     // W0 — the record instruction, when the comparison (or the deployment) asked for records and the skill produces classes.
     const specs = deps.recordsFor?.(toolId);
     const recordAsk = specs?.length ? `\n\n---\n\n${recordInstructionOf(specs)}` : '';
-    // The ask rides in the USER turn too: placed only after the skill body in the system prompt, Gemini followed it on
-    // some asks and not others (2026-10-15, two of four). The last line of the request is the one a model answers to.
+    // Name the requested classes in the user turn too.
     const recordNudge = specs?.length ? `\n\n(End with the \`record\` block: ${specs.map((s) => s.label).join(', ')}.)` : '';
-    // 2026-10-15 — THE BODY IS THE PRODUCT (docs/cil-commons/record-first-2026-10-14.md): a skill whose body states its
-    // record ends every answer with the block whether or not the harness appended the ask — `skill/record` only adds the
-    // instruction. So the block is read off EVERY answer and handed to the record effect; "asked" and "no block" are said
-    // only when the harness asked, and an answer with neither ask nor block is returned untouched.
+    // Parse a structured block even when the skill supplies it without a record request.
     const withRecords = (answer: string): { answer: string; recordsAsked?: string[]; records?: Array<{ class: string; record: Record<string, unknown> }>; recordError?: string } => {
       const r = splitRecordBlock(answer);
       if (!specs?.length && !r.records.length && !r.error) return { answer };

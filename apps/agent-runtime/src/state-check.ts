@@ -1,14 +1,4 @@
-// THE OUTCOME IS STATE — 2026-10-14 ("evals article gap" W3). The article's rule: grade the result in the world, not
-// the agent's words. For an instruction skill the result is a TYPED RECORD — a Governance Scorecard, a Decision Brief —
-// written to the asker's vault and valid against its SHACL shape. The shape is the unit test; the ontology is the test
-// environment. No containers.
-//
-// After a run under a comparison that carries the outcome gold, the ask route reads back the record of each class the
-// GOLD plan produces (where the skill's declared RECORD effect put it) and validates it here against the definition's
-// `domainShapes` (W3: the compiler carries each produced class's fields). Per class: exists · valid · errors[] — the
-// REQUIRED fields decide pass; the other fields are handed to the outcome judge as quality dimensions, never pass/fail.
-// A record missing `supportedBy` on a score is the groundedness failure (W5), named by field. Pure; the route binds
-// the vault read.
+// Check stored outputs against their declared shapes and report missing evidence.
 
 /** One field of a class's shape, flat (what the compiler's `domainShapes` carries). */
 export interface ShapeFieldV1 { name: string; path: string; minCount?: number; maxCount?: number; datatype?: string; class?: string; vocabulary?: string; allowed?: string[]; pattern?: string; minLength?: number }
@@ -19,8 +9,7 @@ export interface StateCheckV1 { pass: boolean; classes: Record<string, ClassChec
 
 /** THE RECORD TYPE OF A PRODUCED CLASS — one rule, used by the effect sink that writes it and the check that reads it.
  *  The domain's own mapping (`skills:mapsRecordType`, on the definition's `domainRecords`) wins; otherwise
- *  `<namespace label>.<class local name, kebab-case>` — `https://skills.demo/cil-commons#IncidentPlaybook` →
- *  `cil-commons.incident-playbook`. */
+ *  use the final namespace segment followed by a dot and the class name in kebab case. */
 export function recordTypeOfClass(classIri: string, domainRecords?: ReadonlyArray<{ recordType: string; class: string }>): string {
   const mapped = domainRecords?.find((m) => m.class === classIri)?.recordType;
   if (mapped) return mapped;
@@ -75,10 +64,7 @@ export function stateCheckOf(expected: ReadonlyArray<{ iri: string; alternative?
     const v = validateRecord(rec, shape);
     classes[e.iri] = { exists: true, valid: v.valid, errors: v.errors, ...(v.uncited ? { uncited: v.uncited } : {}) };
   }
-  // ALTERNATIVE OUTPUTS (spec 418, `skills:alternativeGroup`): a drafter delivers a Letter of Inquiry OR a Grant Proposal. A
-  // group is satisfied by any one member that exists and validates; the others are then not failures — they are said
-  // (`satisfiedBy`), and the group fails only when no member is there. Found live 2026-10-15: every grant case read
-  // "GrantProposal absent" beside a valid LOI.
+  // A valid member satisfies its alternative group. Record which output was present.
   const groups = new Map<string, string[]>();
   for (const e of expected) if (e.alternative) groups.set(e.alternative, [...(groups.get(e.alternative) ?? []), e.iri]);
   for (const members of groups.values()) {

@@ -8,7 +8,6 @@
     "runtime": "apps/agent-runtime",
     "runtimeIndex": "apps/agent-runtime/src/index.ts",
     "liveGates": "scripts/live-gates.json",
-    "skillsCorpus": "~/skills",
     "capabilitySources": [
       "apps/agent-runtime/src",
       "apps/agent-runtime/src/connectors",
@@ -432,6 +431,7 @@
         "external-agent",
         "(portal)/find",
         "(portal)/network",
+        "(portal)/approve-networking",
         "(portal)/networks",
         "(portal)/alliances",
         "(portal)/contacts",
@@ -965,6 +965,9 @@
         338
       ],
       "section": "398 \u00a71.1",
+      "endpoints": [
+        "/harness/public-name-preferences"
+      ],
       "routes": [
         "(portal)/names",
         "(portal)/naming",
@@ -1426,6 +1429,10 @@
         442
       ],
       "section": "spec 444 \u00a72.2",
+      "routes": [
+        "(portal)/credentials",
+        "(portal)/org/[org]/credentials"
+      ],
       "capabilities": [
         "credential.issue",
         "credential.request"
@@ -1439,7 +1446,7 @@
         "apps/agent-runtime/test/subject-hop-credential.test.ts"
       ],
       "gaps": [
-        "no Home page lists a member's credentials or an organization's issuances; both acts are reached through the Ask (and the org-issuer playbook)",
+        "the credentials pages list received badges. The organization still uses Ask and the issuer playbook to issue a credential",
         "the steward publishes the issuer facet by script (scripts/put-issuer-facet.mts), not from the Home"
       ]
     }

@@ -72,7 +72,7 @@ export interface EnrollReq {
   /** org-create + a registry: the org's registration (presence, affirmed clauses, contact) as the app sent it,
    *  base64url JSON, parsed and checked by `mission-registry.ts` — see `RelyingApp.missionRegistryConfig`. */
   registryEntry?: string;
-  /** Spec 397 — the HOST connecting through a Home MCP (Claude, Muse, …), as the Worker's registration names it. A
+  /** Spec 397 — the HOST connecting through a Home MCP, as the Worker's registration names it. A
    *  display hint for the consent and the Connected card only; the template and delegate come from the registry. */
   viaHost?: string;
   /** OIDC `login_hint`: who the app expects, as an address or CAIP-10. A silent sign-in needs it (spec 445 §6). */

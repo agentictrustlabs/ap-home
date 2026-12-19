@@ -29,7 +29,7 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
-DEMO_CONNECT_ENABLED = "true"
+DEMO_CONNECT_ENABLED = "false"
 
 # ── FAITHNET (chain 34348) ──
 [env.faithnet]
@@ -65,6 +65,7 @@ ACT_CLIENT_IDS = ""
 # every attempt (Meta Muse) is named by where its authorization code goes, never by a client id it will not keep.
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
 # The demo personas may connect with no browser (the live gates; spec 392's rule: they sign in openly).
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 # Secrets: HOME_MCP_PRIVATE_KEY (the key the ask-as-me wires are made to; its address is `delegate` at the Home),
 #          HOME_MCP_ACT_KEY (spec 397 §11 — the act-as-me key; a second secret; its address is the `home-mcp-act` delegate),
@@ -111,6 +112,7 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── test-one (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -134,6 +136,7 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── test-two (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -157,6 +160,7 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── test-three (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -180,6 +184,7 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── isl-1 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -203,6 +208,7 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── coach-assist (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -226,4 +232,5 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_CLIENT_IDS = ""
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"

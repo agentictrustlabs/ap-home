@@ -11,7 +11,7 @@
 //   - the ACT key is a second secret: a stolen ASK key still cannot derive a mandate (the act wires name the act key);
 //   - one wire per capability, one selector each, never A2A_ANY_SKILL; a wire that does not cover the step derives
 //     nothing, and `grant_link` still works — an act with no matching wire still needs her signature;
-//   - only a client REGISTERED to request scope `act` gets this; Claude's dynamic registration cannot.
+//   - the client registration must be permitted to request scope `act`.
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Hex } from 'viem';
 import { deriveFromStanding, parkedNeedOf, standingFor, type StandingWireV1 } from '@agenticprimitives/delegation';
@@ -24,12 +24,9 @@ export interface ActGrantV1 { v: 1; client_id: string; standing: StandingWireV1[
 
 const listOf = (v: string | undefined): string[] => (v ?? '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
 
-/** A registration may hold scope `act` only when the OPERATOR allowed it: a registration that presented the act
- *  registration secret (`x-act-registration`), a client id named in `ACT_CLIENT_IDS`, or — for a host that registers
- *  itself afresh on every attempt (Meta Muse, 2026-10-01) — a registration whose EVERY redirect URI is in
- *  `ACT_REDIRECT_URIS`. The redirect URI is what an authorization code is sent to, so naming it names the party
- *  (plus PKCE binds the code to the requester). A dynamic registration with none of these — Claude's — cannot
- *  request it (`invalid_scope`). */
+/** A client may request `act` if its registration has the act flag, its id is in `ACT_CLIENT_IDS`,
+ *  or it has at least one redirect URI and every redirect URI is in `ACT_REDIRECT_URIS`.
+ *  The authorization endpoint rejects other requests for this scope with `invalid_scope`. */
 export function clientMayAct(env: { ACT_CLIENT_IDS?: string; ACT_REDIRECT_URIS?: string }, clientId: string, actFlag: boolean | undefined, redirectUris: readonly string[] = []): boolean {
   if (actFlag === true) return true;
   if (listOf(env.ACT_CLIENT_IDS).includes(clientId)) return true;

@@ -8,7 +8,7 @@
 //   --home <url> --by <handle>   the custodian is a persona of that estate, whose key lives at its Home. The address
 //                                is recovered from a probe signature (the Home signs; the key never leaves it), and
 //                                every userOp below is signed the same way.
-//   --persona <handle>           the key is a demo persona's, from demo/personas.local.json (the faithnet roster)
+//   --persona <handle>           the key is a demo persona's, from the private roster selected by ROSTER
 //   CUSTODIAN_KEY_ENV_FILE + …   the key is in a 0600 env file. An estate's INTERACTIONS key works and is the wrong
 //                                choice for anything an estate's people should own: it is the runtime's secret.
 //
@@ -18,6 +18,7 @@
 //   RPC_URL=… RELAY_PRIVATE_KEY_FILE=~/.faithchain-deployer.key \
 //   npx tsx scripts/charter-service-agent.mts --type registry --service-role registry --persona demo-admin --salt 3 --display "faithnet registry"
 //   … --type treasury CUSTODIAN_KEY_ENV_FILE=…/f3-visitor-payee.env CUSTODIAN_KEY_VAR=F3_VISITOR_PAYEE_KEY
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { buildDeclareAgentTypeCalls } from '@agenticprimitives/agent-naming';
@@ -43,8 +44,8 @@ const RPC = process.env.RPC_URL ?? (() => { console.error('RPC_URL is required')
 const relayFile = (process.env.RELAY_PRIVATE_KEY_FILE ?? '').replace(/^~/, process.env.HOME ?? '');
 const relayKey = (process.env.RELAY_PRIVATE_KEY ?? (relayFile ? readFileSync(relayFile, 'utf8').trim() : '')) as Hex;
 const envFile = process.env.CUSTODIAN_KEY_ENV_FILE ?? ''; const varName = process.env.CUSTODIAN_KEY_VAR ?? 'CUSTODIAN_PRIVATE_KEY';
-const fromRoster = persona ? ((JSON.parse(readFileSync(process.env.ROSTER ?? 'demo/personas.local.json', 'utf8')) as Record<string, { eoaPrivateKey?: string }>)[persona]?.eoaPrivateKey ?? '') : '';
-if (persona && !fromRoster) { console.error(`no persona ${persona} with a key in demo/personas.local.json`); process.exit(1); }
+const fromRoster = persona ? ((JSON.parse(readFileSync(privateRosterPath(process.env.ROSTER), 'utf8')) as Record<string, { eoaPrivateKey?: string }>)[persona]?.eoaPrivateKey ?? '') : '';
+if (persona && !fromRoster) { console.error(`no persona ${persona} with a key in the private roster selected by ROSTER`); process.exit(1); }
 const custodianKey = (fromRoster || process.env.CUSTODIAN_PRIVATE_KEY || (envFile ? (new RegExp(`^${varName}=['"]?(0x[0-9a-fA-F]{64})`, 'm').exec(readFileSync(envFile, 'utf8'))?.[1] ?? '') : '')) as Hex;
 
 // THE HOME-CUSTODIED SHAPE. The persona's key stays at its Home; this asks the Home to sign, and recovers the

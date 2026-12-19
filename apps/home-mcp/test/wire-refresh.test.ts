@@ -2,14 +2,14 @@
 // wire is exchanged for the re-issued one, signed DIRECTLY by this Worker's key (never wrapped in the wire in
 // question), and the answer is read as current / superseded / gone.
 import { describe, expect, it } from 'vitest';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { recoverAddress, type Hex } from 'viem';
 import { parseSessionAuthorization, callerAssertionDigest, requestBodyHash } from '@agenticprimitives/a2a/standard';
 import { parseSessionWrappedSignature } from '@agenticprimitives/a2a';
 import { hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import { refreshWire, type PersonIdentity } from '../src/a2a.js';
 
-const KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as Hex;
+const KEY = generatePrivateKey();
 const delegate = privateKeyToAccount(KEY).address;
 const PERSON = '0x0a60000000000000000000000000000000000001' as const;
 const DM = '0x0000000000000000000000000000000000000010' as const;

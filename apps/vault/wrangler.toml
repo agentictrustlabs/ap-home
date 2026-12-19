@@ -34,7 +34,7 @@ DEMO_OAUTH_MINT_ENABLED = "false"
 # spec 278: enable the on-demand KEK provisioning endpoint (/custody/vault-key/provision).
 # Fail-closed — 404s unless 'true'. Testnet-only convenience (wields the admin credential +
 # creates a cost-bearing GCP key per owner); production leaves it unset + provisions out of band.
-DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_ENABLED = "false"
 # mcp-provision-unauth-prod (2026-07-04 self-audit): the provision route now requires an owner-control
 # proof (ERC-1271 over a freshness challenge) by DEFAULT. This testnet-only flag skips that proof so the
 # live ceremony can auto-provision until its client callers sign the challenge. A real deployment leaves

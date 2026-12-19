@@ -1,62 +1,64 @@
-# Demo people
+# Development identities
 
-One roster, managed here. **Testnet only (Base Sepolia).**
+`personas.json` contains public test account metadata. The display helpers in
+`personas.ts` work without a key. The tracked roster cannot sign.
 
-```ts
-import { DEMO_PERSONAS, privateKeyFor, ORG_CUSTODIANS } from '../demo/personas';
+**Treat all keys in older revisions as publicly known.** Earlier test keys
+were associated with deployment and registry roles. Check custody, grants,
+operator access and recovery roles on every network that used these identities.
+Move any real authority to fresh credentials, revoke the original grants and
+review activity. Deleting the keys from a checkout does not revoke them.
+
+## Local testing
+
+Use isolated test accounts with fresh development-only keys. Never connect
+them to real assets, user data, production services or infrastructure roles.
+Keep the signing roster outside source control with owner-only file permissions.
+Set `ROSTER` to its absolute path before running scripts that sign as a persona.
+`scripts/provision-org-planes.mts` also accepts the existing `PERSONAS` path.
+The tracker grant script uses its own format and requires `TRACKER_ACCOUNTS`.
+A standard private roster is a JSON object keyed by handle. Each record has a name,
+a Smart Agent address in `sa` and its own development `eoaPrivateKey`. Include
+`custodies` for an organization only when that account is its actual custodian.
+
+The local provisioning script needs a dedicated `LOCAL_GAS_PAYER_KEY` and a
+local chain deployment. It writes `demo/personas.local.json`, ignored by Git.
+`scripts/gen-dev-vars.ts` loads this private roster for the local Home.
+The Home only enables demo accounts when `ESTATE_STAGE=development` and
+`DEMO_PERSONAS_ENABLED=true`. Keep demo flags off on any public service
+handling real users. Callers with their own key material can sign independently
+of the Home, so these settings cannot contain a previously disclosed key.
+
+### Configure Home for an isolated Anvil chain
+
+Start with a fresh development checkout and the `deployments-anvil.json` from
+your own local contracts deployment. This machine-specific file is excluded
+from the published contracts package. Run these commands from the Home root.
+
+```sh
+export ANVIL_DEPLOYMENTS_PATH=/absolute/path/to/deployments-anvil.json
+pnpm exec tsx scripts/gen-dev-vars.ts
 ```
 
-- `personas.json` — the data. Name, Smart Agent, custodied orgs, and the custodian EOA key.
-- `personas.ts` — types and helpers.
+The generator works offline. Both local scripts require chain ID 31337 and
+accept only loopback HTTP(S) origins. The RPC defaults to
+`http://127.0.0.1:8545` and the vault to `http://127.0.0.1:8788`.
+Override them with `LOCAL_RPC_URL` and `DEMO_MCP_URL`. Keep the stack on
+loopback and avoid proxies to public services. The funded Anvil relayer key
+is public. The generator stores new development secrets in ignored,
+owner-only files and reuses existing values so local identities and
+encrypted data survive restarts. Keep these files separate from hosted credentials.
 
-## The keys are in the repo deliberately
+For optional local personas, supply the private roster and isolated funded
+payer described above. With Anvil and the local vault running, provision the
+accounts, then regenerate the settings before starting Home.
 
-Every app that needed them was copying them into its own gitignored `.dev.vars` — five copies that
-drift. One file is easier and no less safe. **Never fund these on mainnet and never give one
-authority over anything real:** anyone who can read this repo can sign as any of them.
+```sh
+pnpm --filter @ap-home/home exec tsx scripts/provision-demo-personas-local.ts
+pnpm exec tsx scripts/gen-dev-vars.ts
+```
 
-This differs from `tests/e2e-sso/demo-user.ts`, which derives its key from a public seed so no
-literal exists. That is still right for a key nobody needs to look up. These are a fixed cast with
-Smart Agents and organizations already deployed against them — the keys cannot be re-derived, so they
-have to be recorded. `.gitleaks.toml` allowlists this directory for that reason.
-
-## Runtime still goes through the Home
-
-| Need | Use |
-| --- | --- |
-| Which personas exist, at runtime | `GET /connect/demo-personas?client_id=<app>` |
-| Sign one in | `POST /connect/demo-signin` |
-| Sign a digest as one, without a browser | this file |
-
-## Who is here
-
-| handle | name | custodies | key |
-| --- | --- | --- | --- |
-| alice | Alice Okoro | Missio Nexus | ✅ |
-| bob | Bob Tanaka | Reach Laos | ✅ |
-| carol | Carol Mbeki | UUPG+ Alliance | ✅ |
-| dave | Dave Silva | — | ✅ |
-| elena | Elena Voss | — | ✅ |
-| nathan | Nathan | Accelerate | ✅ |
-| david | David | Accelerate | ✅ |
-| town-operator | Town Operator | discovery.registry | ✅ |
-
-All seven people are signable. `town-operator` is the operator persona: its custodian EOA is the
-faithchain contracts deployer (`0x1fcd…03bF`, `deployments-faithchain.json#deployer`), the same key
-that custodies the town's `discovery.registry` service agent — so signing in as it lets you steward
-the town agents from a Home without rotating their custody (2026-10-13; see
-`discovery.registry.faithchain.local.json`). Testnet key, publicly disclosed; never reuse it for
-anything real. Nathan's and David's came from
-`uupg/apps/tracker/seed/demo-accounts.json`, which also carries the **Accelerate** org they share.
-
-## Known gap — and the one that already works
-
-`alice`, `bob` and `carol` custody an organization but are **not stewards** of it, so Home's vault
-gate refuses them (403 "not a steward of this organization") and `/connect/related-orgs` returns
-`[]`.
-
-**Accelerate is the counter-example, and the fix is visible in it:** the tracker seed carries a
-`stewardship` wire for that org, which is exactly what the other three lack. Whatever produced it is
-what needs running for Missio Nexus, Reach Laos and UUPG+ Alliance.
-
-Fix and acceptance criteria: `docs/upstream/mint-demo-stewardship.md` in the engage repo.
+Removing `demo/personas.local.json` and regenerating disables demo sign-in
+and removes the signer credentials from Home's generated settings. Restart
+Home to apply the change. Run `pnpm exec tsx --test scripts/gen-dev-vars.test.mts`
+to check the generator with temporary files and no chain connection.

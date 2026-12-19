@@ -43,6 +43,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: estate-oneclick
@@ -63,12 +64,8 @@ jobs:
         with: { fetch-depth: 0 }
 
       - name: Require green CI on this commit
-        # This job pushes to the default branch and spends cloud credentials; it does not run on a commit CI has not passed.
-        env: { GH_TOKEN: '${{ github.token }}', REPO: '${{ github.repository }}' }
-        run: |
-          concl=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status --jq '[.[] | select(.status=="completed")] | map(.conclusion) | if length==0 then "none" else (if any(.=="success") then "success" else .[0] end) end')
-          [ "$concl" = success ] || { echo "::error::CI has not passed on $GITHUB_SHA (latest: $concl). Fix CI on this commit first."; exit 1; }
-
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh
       - name: Resume from estate/<id> if an earlier attempt made it
         if: inputs.part == 'all' || inputs.part == 'estate'
         env: { ESTATE_ID: '${{ inputs.estate_id }}' }
@@ -78,9 +75,19 @@ jobs:
             # Take this run's master too, so a fix landed since the last attempt reaches the retry.
             git -c user.name="estate-oneclick" -c user.email="estate-oneclick@users.noreply.github.com" \
               merge --no-edit -m "estate: $ESTATE_ID — take master for this attempt" "$GITHUB_SHA"
+            # CI covered master. Only the generated state and deployment configuration may differ on resume.
+            git diff --quiet "$GITHUB_SHA" HEAD -- . \
+              ":(exclude)estates/$ESTATE_ID.estate.json" ":(exclude).estate-oneclick-$ESTATE_ID.json" \
+              ':(exclude)apps/agent-runtime/wrangler.toml' ':(exclude)apps/edge/wrangler.toml' \
+              ':(exclude)apps/vault/wrangler.toml' ':(exclude)apps/home-mcp/wrangler.toml' || {
+                echo "::error::Resume includes changes outside generated estate configuration. Review on master first."
+                exit 1
+              }
             echo "resuming from estate/$ESTATE_ID"
           fi
 
+      - name: Check resumed deployment settings
+        run: python3 -I -B scripts/check_deploy_safety.py
       - name: Check out ap-town (the town listing is committed there)
         if: env.NEEDS_TOWN == 'true'
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -96,8 +103,7 @@ jobs:
 
       # No secret is in the environment for these, and no install script runs at all (`--ignore-scripts`): the next
       # steps execute binaries out of node_modules with the secrets present, so a dependency's install script must
-      # never get to write there. ap-home installs from its committed lockfile (`--frozen-lockfile`); ap-town commits
-      # none yet, so its install still resolves fresh (ap-town owes a lockfile — audit P7-3).
+      # never get to write there. Each workspace must supply its own committed, current lockfile.
       - name: Install ap-home
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Check estate readiness provisioning
@@ -105,7 +111,7 @@ jobs:
       - name: Install ap-town
         if: env.NEEDS_TOWN == 'true'
         working-directory: ap-town
-        run: pnpm install --no-frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       # The KMS operator steps run on the town's AKCS CVM through `az vm run-command`, as the operator of record. The
       # service principal is THAT operator's identity, scoped to run-command on the CVM and nothing else. Only the town's

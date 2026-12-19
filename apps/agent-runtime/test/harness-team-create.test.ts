@@ -214,11 +214,11 @@ describe('the ask reply (what the surface is told)', () => {
     let composed = 0;
     const steps = [
       { step: { toolId: 'kb.retrieve', args: {} }, ok: true, result: { passages: [{ text: 'p' }] } },
-      { step: { toolId: 'cic.governance.crosswalk', args: {} }, ok: true, result: { answer: 'The mapping, under the crosswalk skill.' } },
+      { step: { toolId: 'venue.seating.map', args: {} }, ok: true, result: { answer: 'A seating map for the front room.' } },
     ];
     const reply = await askReplyFor(env2, { intent, addressee: WORKSPACE as `0x${string}`, result: { ...base, outcome: 'completed', result: 'x', steps, receipts: [{ status: 'executed', risk: 'informational' }] } as never,
-      tools: [{ id: 'cic.governance.crosswalk', description: 'd', inputSchema: {}, answer: '{{answer}}' }] as never, composer: { compose: async () => { composed++; return 'recomposed'; } } as never });
-    expect(reply).toMatchObject({ kind: 'answer', text: 'The mapping, under the crosswalk skill.' });
+      tools: [{ id: 'venue.seating.map', description: 'd', inputSchema: {}, answer: '{{answer}}' }] as never, composer: { compose: async () => { composed++; return 'recomposed'; } } as never });
+    expect(reply).toMatchObject({ kind: 'answer', text: 'A seating map for the front room.' });
     expect(composed).toBe(0);
   });
 

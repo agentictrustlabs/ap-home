@@ -6,13 +6,13 @@ import { describe, expect, it } from 'vitest';
 import { outcomeSteps, type OutcomePlanV1 } from '@agenticprimitives/orchestration';
 import { HOLD_MODES, SKELETON_INSTRUCTION, holdDecision, holdModeOf, skeletonInstruction, stepsUnderHold } from '../../src/skeleton-hold.js';
 
-const DEADLINE = 'https://x/#FunderDeadline';
-const BRIEF = 'https://x/#DecisionBrief';
-const labelOf = (iri: string) => ({ [DEADLINE]: 'funder deadline', [BRIEF]: 'decision brief' })[iri] ?? iri.split('#').pop()!;
-const held: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'cic.grants.draft' }], satisfied: {}, missing: [DEADLINE], ambiguous: [] };
-const whole: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'cic.grants.draft' }], satisfied: { [DEADLINE]: 'request' }, missing: [], ambiguous: [] };
-const chain: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'cic.decide', for: BRIEF }, { tool: 'cic.grants.draft', from: [{ tool: 'cic.decide', class: BRIEF }] }], satisfied: { [BRIEF]: { step: 'cic.decide' } }, missing: [DEADLINE], ambiguous: [] };
-const build = (p: OutcomePlanV1) => outcomeSteps(p, 'draft the LOI', labelOf);
+const DEADLINE = 'https://x/#OpeningTime';
+const BRIEF = 'https://x/#HallChoice';
+const labelOf = (iri: string) => ({ [DEADLINE]: 'opening time', [BRIEF]: 'hall choice' })[iri] ?? iri.split('#').pop()!;
+const held: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'venue.opening.notice' }], satisfied: {}, missing: [DEADLINE], ambiguous: [] };
+const whole: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'venue.opening.notice' }], satisfied: { [DEADLINE]: 'request' }, missing: [], ambiguous: [] };
+const chain: OutcomePlanV1 = { kind: 'plan', steps: [{ tool: 'venue.hall.choose', for: BRIEF }, { tool: 'venue.opening.notice', from: [{ tool: 'venue.hall.choose', class: BRIEF }] }], satisfied: { [BRIEF]: { step: 'venue.hall.choose' } }, missing: [DEADLINE], ambiguous: [] };
+const build = (p: OutcomePlanV1) => outcomeSteps(p, 'prepare an opening notice', labelOf);
 
 describe('the hold mode', () => {
   it('a comparison\'s toggle first, then the deployment knob, then ask — and anything unknown is ask', () => {
@@ -31,11 +31,11 @@ describe('the hold mode', () => {
 });
 
 describe('the skeleton instruction', () => {
-  it('is the measured text, verbatim, with the missing facts named by label', () => {
-    expect(SKELETON_INSTRUCTION).toContain('[MISSING: the funder\'s deadline]');
-    expect(SKELETON_INSTRUCTION).toContain('open with three to five one-line questions');
-    expect(SKELETON_INSTRUCTION.endsWith('Never invent a figure.')).toBe(true);
-    expect(skeletonInstruction(['funder deadline', 'budget total'])).toBe(`${SKELETON_INSTRUCTION}\n\n(Not given and not produced here: funder deadline, budget total.)`);
+  it('uses labels and reserves placeholders for missing facts', () => {
+    expect(SKELETON_INSTRUCTION).toContain('[MISSING: opening time]');
+    expect(SKELETON_INSTRUCTION).toContain('Begin with three to five short questions');
+    expect(SKELETON_INSTRUCTION.endsWith('Do not invent facts.')).toBe(true);
+    expect(skeletonInstruction(['opening time', 'budget total'])).toBe(`${SKELETON_INSTRUCTION}\n\n(Not given and not produced here: opening time, budget total.)`);
     expect(skeletonInstruction([])).toBe(SKELETON_INSTRUCTION);
   });
 });
@@ -53,8 +53,8 @@ describe('the steps under the hold', () => {
     expect(r.skeleton).toBe(true);
     const q = String(r.steps[0]!.args.question);
     expect(q.startsWith(SKELETON_INSTRUCTION)).toBe(true);
-    expect(q).toContain('(Not given and not produced here: funder deadline.)');
-    expect(q.endsWith('draft the LOI')).toBe(true);
+    expect(q).toContain('(Not given and not produced here: opening time.)');
+    expect(q.endsWith('prepare an opening notice')).toBe(true);
     expect(q).not.toContain('ask for it rather than invent it');
     expect(r.steps[0]!.args.skeleton).toBe(true);
   });

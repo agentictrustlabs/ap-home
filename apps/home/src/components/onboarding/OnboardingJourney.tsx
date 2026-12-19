@@ -489,10 +489,7 @@ export function OnboardingJourney({
   }
 
   if (screen === 'error') {
-    // The Windows Microsoft-synced passkey store skipped user verification (UV=0 — rejected by the
-    // custody gate). Retrying the same store fails identically, so the primary recovery is a FRESH
-    // passkey created on a phone (QR / hybrid), whose authenticator attests UV properly. Nothing was
-    // deployed, so dropping the local cache and re-creating is safe.
+    // Offer a fresh phone passkey when the response lacks user verification.
     const uvSkipped = isUvMissingError(new Error(error));
     return (
       <Frame>

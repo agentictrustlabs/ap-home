@@ -1,20 +1,4 @@
-// THE SKELETON ON HOLD — `skill-selection/hold` (ask | skeleton).
-//
-// WHAT "HOLD" IS HERE. The outcome plan names REQUIRED consumed classes the request neither gives, the asker holds, nor
-// any skill produces (`OutcomePlanV1.missing`). Today (`ask`) the terminal step's question carries "(Not given and not
-// produced here: X — ask for it rather than invent it.)", the skill runs under it, and the answer is a question back.
-// Measured 2026-10-01 (CIL Commons skills, held-out 8, Gemini answering, Claude Haiku judging): the harness beats a bare
-// model on delivered classes (+0.07) and TRAILS it exactly on these cases — the bare model writes the whole template
-// with placeholders, and the outcome check (`judgeOutcomeDelivered`, `s<i>`: "lays out the <class>'s full structure,
-// filled where the request gave the facts, and names the facts still needed") credits that; a hold that only asks
-// scores 0 on every class it did not deliver.
-//
-// `skeleton` RUNS THE SKILL ANYWAY, with the instruction below in front of its question: the complete structure of each
-// output, filled where the request gave the facts, every missing fact a named `[MISSING: …]` placeholder, and the three
-// to five questions that would complete it FIRST — so the asking is kept, not replaced. Nothing else changes: the skill
-// body, the model tier, the stream, the chain's intermediate steps. The run records that this path ran
-// (`skillStage: 'skeleton'`) so a comparison can tell a skeleton from a delivered answer on the trace, never by reading
-// the answer. Ships OFF (`ask`) until the Lab measures it — the way every default in wrangler.toml's faithnet env was adopted.
+// Offer a partial draft when required facts are missing.
 import type { OutcomePlanV1 } from '@agenticprimitives/orchestration';
 
 export type HoldMode = 'ask' | 'skeleton';
@@ -27,11 +11,9 @@ export function holdModeOf(toggle: string | undefined, envDefault: string | unde
   return v === 'skeleton' ? 'skeleton' : 'ask';
 }
 
-/** The instruction, verbatim (the Lab's arm is this text; change it and the measurement is of something else). */
 export const SKELETON_INSTRUCTION =
-  'The request does not carry every fact this skill needs. Lay out the complete structure of each output this skill '
-  + 'produces, fill in what the request gave, write every missing fact as a named placeholder like [MISSING: the '
-  + 'funder\'s deadline], and open with three to five one-line questions whose answers would complete it. Never invent a figure.';
+  'Begin with three to five short questions about missing inputs. Then outline each requested deliverable. '
+  + 'Use only supplied details and mark gaps by name, for example [MISSING: opening time]. Do not invent facts.';
 
 /** The instruction with the facts the plan found missing named (labels, never IRIs — the answerer reads the person's terms). */
 export function skeletonInstruction(missingLabels: readonly string[]): string {

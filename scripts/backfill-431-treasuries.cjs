@@ -8,7 +8,7 @@
  * and mint the balance. Nothing here signs: the Home does, as the persona. Social-custody people get theirs on
  * their next sign-in by the same effect; passkey and wallet homes at their first purchase.
  */
-const { chromium } = require('/home/barb/ap-home/node_modules/.pnpm/playwright@1.63.0/node_modules/playwright');
+const { chromium } = require('@playwright/test');
 const HOME = process.argv[2] && /^https?:/.test(process.argv[2]) ? process.argv[2] : 'https://www.faithnet.me';
 const only = process.argv.slice(/^https?:/.test(process.argv[2] ?? '') ? 3 : 2);
 

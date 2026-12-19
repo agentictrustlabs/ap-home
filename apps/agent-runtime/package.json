@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-home/agent-runtime",
   "version": "0.0.2-alpha.32",
   "private": true,
@@ -31,7 +33,7 @@
     "@agenticprimitives/coordination": "0.0.0-alpha.33",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
-    "@agenticprimitives/evaluation": "0.0.0-alpha.13",
+    "@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a",
     "@agenticprimitives/fabric": "0.0.0-alpha.43",
     "@agenticprimitives/harness": "0.0.0-alpha.34",
     "@agenticprimitives/home": "0.0.0-alpha.43",

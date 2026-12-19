@@ -16,6 +16,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkWorkerDeployment } from '../../../scripts/worker-preflight.mjs';
 
 export const deploymentArgs = (args: string[]) => args.filter(arg => arg !== '--');
 
@@ -128,6 +129,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const only = args.includes('--preflight-only');
   const skip = args.includes('--skip-vault-preflight') || process.env.VAULT_PREFLIGHT_ACK === 'deploy-without-catalog-door';
   const wranglerArgs = args.filter((a) => a !== '--skip-vault-preflight' && a !== '--preflight-only');
+  checkWorkerDeployment('agent-runtime', envOf(wranglerArgs), wranglerArgs);
   if (args.includes('--skip-vault-preflight') && process.env.VAULT_PREFLIGHT_ACK !== 'deploy-without-catalog-door') {
     console.error('--skip-vault-preflight needs VAULT_PREFLIGHT_ACK=deploy-without-catalog-door');
     process.exit(1);

@@ -13,9 +13,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 EST="${1:?usage: set-estate-secrets.sh <estate>}"
+python3 -I -B scripts/check_deploy_safety.py --target "$EST"
 F=".estate-${EST}.local"
 [ -f "$F" ] || { echo "no $F — run: npx tsx scripts/bootstrap-estate.mts --estate $EST"; exit 1; }
 set -a; . "./$F"; set +a
+python3 -I -B scripts/check_deploy_safety.py --target "$EST"
 put() { local cfg="$1" name="$2" why="$3"; local val="${!name:-}"
   if [ -z "$val" ]; then echo "  skip  $name — $why"; return; fi
   printf '%s' "$val" | pnpm exec wrangler secret put "$name" --env "$EST" -c "$cfg" >/dev/null && echo "  set   $name"; }
