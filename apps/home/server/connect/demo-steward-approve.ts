@@ -29,6 +29,7 @@ import type { Hex } from '@agenticprimitives/types';
 import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
+import { personaMayBe } from '../_lib/demo-subject';
 import { verifiedStewardship } from '../_lib/steward-record';
 
 const ADDR = /^0x[0-9a-f]{40}$/;
@@ -82,6 +83,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const wire = await verifiedStewardship(env as never, steward, person).catch(() => null);
   if (!wire) return json({ error: 'no_stewardship', detail: 'the demo steward holds no stewardship of you that verifies on chain — the estate has not provisioned it' }, 403);
 
+  if (!(await personaMayBe(env, stewardPersona, steward))) return json({ error: 'demo_custody_unverified' }, 403);
   const signature = await signDigestAsDemoPersona(env, stewardPersona, digest as Hex);
   console.log(`[demo-steward-approve] ${steward} approved ${digest} for ${person} (run ${runRef} on ${addressee})`);
   return json({ ok: true, signer: steward, signature, approvedBy: 'demo-steward' });

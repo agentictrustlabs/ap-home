@@ -14,16 +14,14 @@
 // (ERC-1271 against the principal) before it stores them. Idempotent — already-granted planes report
 // `skipped` unless `force` is set.
 //
-// `target` lets one call provision an ORG the demo person custodies (a hotspot org's discussion board
-// needs the org's own planes); it must be in that person's `custodies` list, so this can never be
-// pointed at someone else's agent.
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
+// A separate target also requires current custody of that account.
 import type { Address, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { DEMO_MARK } from '../_lib/demo-provenance';
-import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { CHAIN_ID } from '../../src/lib/chain';
+import { personaMayBe } from '../_lib/demo-subject';
 import { demoCustodianAddress } from '../_lib/demo-custody';
 import { demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
 import { bearerMatches } from './demo-accounts';
@@ -59,23 +57,9 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
     if (!/^0x[0-9a-f]{40}$/.test(target)) return json({ error: 'target must be an address' }, 400);
     const requested = demoPersonaFor(env, target);
     if (requested && !demoPersonaMaySign(env, requested)) return json({ error: 'system_role' }, 403);
-    // The seed's `custodies` list is a CACHE of what this person held when they were seeded — an org
-    // they created since (a new hotspot) can't be in it. The chain is the authority: ask the account
-    // whether this demo custodian is one of its custodians. Fail-closed on a read error.
-    // The roster's `custodies` is a display hint, never the answer (spec 448 §D): only the chain is.
-    let owns = target === persona.sa.toLowerCase();
-    if (!owns) {
-      try {
-        const accounts = new AgentAccountClient({
-          rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL), chainId: CHAIN_ID,
-          entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory,
-        });
-        owns = await accounts.isCustodian(target as Address, demoCustodianAddress(persona) as Address);
-      } catch { owns = false; }
-    }
-    if (!owns) return json({ error: 'that agent is not custodied by this demo account' }, 403);
     principal = target as Address;
   }
+  if (!(await personaMayBe(env, persona, principal))) return json({ error: 'demo_custody_unverified' }, 403);
 
   // Take the service SAs from the shared module, not raw env: the interactions SA is a COMMITTED
   // deployment constant there (only the delivery SA comes from a Vercel var), and reading env alone

@@ -4,9 +4,12 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { FakeChain } from '../_lib/fake-chain.test-support';
 import { generateBrokerKeypair, importJwks, mintAgentSession, verifyAgentSession } from '@agenticprimitives/connect';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { onRequestGet, onRequestPost, onRequestPut } from './demo-accounts';
 import { onRequestPost as personaSign } from './persona-sign';
+import { onRequestPost as sessionToken } from './session-token';
+import { onRequestPost as renewGrant } from '../token';
+import * as grantVerification from '../_lib/verify-delegation';
 import { getServer } from '../_lib/server-broker';
 import { demoPersonaFor, signDigestAsDemoPersona, signTypedDataAsDemoPersona } from '../_lib/demo-custody';
 import { isDemoKey } from '../_lib/demo-provenance';
@@ -17,10 +20,11 @@ import { CHAIN_ID } from '../../src/lib/chain';
 import { resolveOrigin } from '../_lib/origin';
 
 const ALICE = '0x1111111111111111111111111111111111111111';
-const ALICE_KEY = `0x${'11'.repeat(32)}`;
+const ALICE_KEY = `0x${'11'.repeat(32)}` as const;
+const ALICE_EOA = privateKeyToAccount(ALICE_KEY).address;
 const ALICE_ORG = '0x3333333333333333333333333333333333333333';
 const CLERK = '0x4444444444444444444444444444444444444444';
-const CLERK_KEY = `0x${'44'.repeat(32)}`;
+const CLERK_KEY = `0x${'44'.repeat(32)}` as const;
 const VICTIM = '0x9999999999999999999999999999999999999999';
 const CLIENT = 'coach-assist-ws';
 const URL_ = 'https://home.test/connect/demo-signin';
@@ -54,7 +58,9 @@ beforeAll(async () => {
 // on-chain custody, read at sign-in).
 beforeEach(() => {
   const chain = new FakeChain();
-  chain.account(ALICE_ORG, { custodians: [privateKeyToAccount(ALICE_KEY as `0x${string}`).address] });
+  chain.account(ALICE, { custodians: [ALICE_EOA] });
+  chain.account(ALICE_ORG, { custodians: [ALICE_EOA] });
+  chain.account(CLERK, { custodians: [privateKeyToAccount(CLERK_KEY).address] });
   chain.account(VICTIM, { custodians: ['0x7777777777777777777777777777777777777777'] });
   chain.install();
 });
@@ -139,6 +145,22 @@ describe('demo-sign / persona-sign (audit CR-5)', () => {
     expect((await putSign(env, 'Bearer the-shared-secreT', 'alice')).status).toBe(401);
     expect((await putSign(env, 'Bearer the-shared-secret', 'alice')).status).toBe(200);
   });
+  it('requires current personal custody for both the shared signer and persona-sign', async () => {
+    const env = envOf();
+    const { homeSession } = await (await post(env, { handle: 'alice', client_id: CLIENT })).json() as { homeSession: string };
+    const sign = () => personaSign({ request: new Request(URL_, {
+      method: 'POST', headers: { authorization: 'Bearer ' + homeSession },
+      body: JSON.stringify({ digest: '0x' + 'ab'.repeat(32) }),
+    }), env } as never);
+    expect((await sign()).status).toBe(200);
+    const retired = new FakeChain();
+    retired.account(ALICE, { custodians: [VICTIM] });
+    retired.install();
+    for (const response of [await sign(), await putSign(env, 'Bearer the-shared-secret', 'alice')]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).not.toHaveProperty('signature');
+    }
+  });
   it('a persona flagged systemRole signs nothing unless DEMO_PERSONA_SYSTEM_SIGNING=true', async () => {
     expect((await putSign(envOf(), 'Bearer the-shared-secret', 'townclerk')).status).toBe(403);
     expect((await putSign(envOf({ DEMO_PERSONA_SYSTEM_SIGNING: 'true' }), 'Bearer the-shared-secret', 'townclerk')).status).toBe(200);
@@ -207,9 +229,92 @@ describe('session-time custody (spec 448 §D)', () => {
     const read = await signedIn(ALICE_ORG);
     expect(await read()).toEqual({ home: true, app: ALICE_ORG });
     const changed = new FakeChain();
+    changed.account(ALICE, { custodians: [ALICE_EOA] });
     changed.account(ALICE_ORG, { custodians: [VICTIM] });
     changed.install();
     expect(await read()).toEqual({ home: false, app: null });
+  });
+
+  it('rechecks the key when a still-valid organization delegation is used for silent renewal', async () => {
+    const env = envOf();
+    const signedIn = await post(env, { handle: 'alice', as: ALICE_ORG, client_id: CLIENT });
+    const { delegation } = await signedIn.json() as { delegation: unknown };
+    const { keys } = await (env as { AUTH_CODES: ReturnType<typeof makeKV> }).AUTH_CODES.list();
+    const digest = keys.find(k => k.name.startsWith('oidc-deleg:'))!.name.slice('oidc-deleg:'.length) as `0x${string}`;
+    // Hold the grant verifier positive to isolate personal-key eligibility.
+    const grant = vi.spyOn(grantVerification, 'verifyDelegation').mockResolvedValue({ ok: true, digest });
+    const renew = () => renewGrant({ env, request: new Request('https://home.test/token', {
+      method: 'POST', body: JSON.stringify({ client_id: CLIENT, grant_type: 'delegation', delegation }),
+    }) } as never);
+    try {
+      const renewed = await renew();
+      expect(renewed.status).toBe(200);
+      const { id_token } = await renewed.json() as { id_token: string };
+      expect(JSON.parse(Buffer.from(id_token.split('.')[1]!, 'base64url').toString()).demo_custodian).toBe(ALICE_EOA.toLowerCase());
+      const changed = new FakeChain();
+      changed.account(ALICE, { custodians: [VICTIM] });
+      changed.account(ALICE_ORG, { custodians: [ALICE_EOA] });
+      changed.install();
+      const refused = await renew();
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({ error: 'demo_custody_unverified' });
+    } finally {
+      grant.mockRestore();
+    }
+  });
+
+  it.each(['retired', 'unreadable'])('refuses personal and organization access when the personal key is %s', async (state) => {
+    const env = envOf();
+    const me = await signedIn(ALICE);
+    const org = await signedIn(ALICE_ORG);
+    expect(await me()).toEqual({ home: true, app: ALICE });
+    expect(await org()).toEqual({ home: true, app: ALICE_ORG });
+    const changed = new FakeChain();
+    if (state === 'retired') changed.account(ALICE, { custodians: [VICTIM] });
+    changed.account(ALICE_ORG, { custodians: [ALICE_EOA] });
+    changed.install();
+    expect(await me()).toEqual({ home: false, app: null });
+    expect(await org()).toEqual({ home: false, app: null });
+    for (const target of [{ handle: 'alice' }, { sa: ALICE }, { as: ALICE }, { handle: 'alice', as: ALICE_ORG }]) {
+      const response = await post(env, { ...target, client_id: CLIENT });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'demo_custody_unverified' });
+    }
+    expect((await post(env, { as: ALICE_ORG, client_id: CLIENT })).status).toBe(404);
+  });
+
+  it('keeps the original demo custodian bound through token renewal and rejects it after roster rotation', async () => {
+    const old = envOf();
+    const client_id = 'family-field';
+    const exchange = (token: string, env = old) => sessionToken({ request: new Request(URL_, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token }, body: JSON.stringify({ client_id }),
+    }), env } as never);
+    const { homeSession, id_token } = await (await post(old, { handle: 'alice', client_id })).json() as { homeSession: string; id_token: string };
+    const keys = await importJwks((await getServer(old)).jwks);
+    const issuedByHome = (iss: string) => iss === resolveOrigin(new Request(URL_), old);
+    const ids = [id_token];
+    for (const bearer of [homeSession, id_token]) {
+      const renewal = await exchange(bearer);
+      expect(renewal.status).toBe(200);
+      ids.push(((await renewal.json()) as { id_token: string }).id_token);
+    }
+    for (const id of ids) {
+      expect(await verifyIdTokenForRelyingClient(old, id, keys, issuedByHome)).toEqual(ALICE);
+    }
+    const fresh = generatePrivateKey();
+    const updated = envOf({ DEMO_PERSONA_KEYS: JSON.stringify({ alice: { sa: ALICE, eoaPrivateKey: fresh } }) });
+    const changed = new FakeChain();
+    changed.account(ALICE, { custodians: [privateKeyToAccount(fresh).address] });
+    changed.install();
+    for (const id of ids) {
+      expect(await verifyIdTokenForRelyingClient(updated, id, keys, issuedByHome)).toBeNull();
+      expect((await exchange(id, updated)).status).toBe(401);
+    }
+    expect((await exchange(homeSession, updated)).status).toBe(401);
+    const replacement = await post(updated, { handle: 'alice', client_id });
+    expect(replacement.status).toBe(200);
+    const renewed = await replacement.json() as { id_token: string };
+    expect(await verifyIdTokenForRelyingClient(updated, renewed.id_token, keys, issuedByHome)).toEqual(ALICE);
   });
 
   it('does not use a demo key merely because an ordinary session names the same account', async () => {
@@ -236,6 +341,11 @@ describe('session-time custody (spec 448 §D)', () => {
     expect(await demoSubjectAllowed(env, { principal: { ...principal, id: VICTIM }, sub }, 'session')).toBe(false);
     expect(await demoSubjectAllowed(env, { principal: { ...principal, madeBy: undefined }, sub }, 'session')).toBe(false);
     expect(await demoSubjectAllowed(env, { sub, canonical_agent_id: VICTIM, made_by: 'demo-persona' }, 'id-token')).toBe(false);
+    expect(await demoSubjectAllowed(env, { sub, made_by: 'demo-persona', demo_custodian: '' }, 'id-token')).toBe(false);
+    expect(await demoSubjectAllowed(env, { sub, made_by: 'demo-persona', demo_custodian: VICTIM }, 'id-token')).toBe(false);
+    expect(await demoSubjectAllowed(env, { sub, made_by: 'demo-persona' }, 'id-token')).toBe(true);
+    new FakeChain().install();
+    expect(await demoSubjectAllowed(env, { sub, made_by: 'demo-persona' }, 'id-token')).toBe(false);
     expect(await demoSubjectAllowed(env, { principal: { kind: 'siwe-eoa', id: VICTIM }, sub }, 'session')).toBe(true);
   });
 });

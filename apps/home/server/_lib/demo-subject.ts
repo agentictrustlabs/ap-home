@@ -2,7 +2,7 @@
 // roster. A roster hint or an old successful sign-in never establishes custody.
 import type { Address } from 'viem';
 import { CHAIN_ID } from '../../src/lib/chain';
-import { demoCustodianAddress, demoPersonaMaySign, demoPersonasEnabled, listDemoPersonas } from './demo-custody';
+import { demoCustodianAddress, demoPersonaMaySign, demoPersonasEnabled, listDemoPersonas, type DemoPersona } from './demo-custody';
 import { DEMO_MARK } from './demo-provenance';
 import { credentialCustodies } from './session-custody';
 import type { Env } from './server-broker';
@@ -11,12 +11,24 @@ type Verified = {
   sub?: unknown;
   canonical_agent_id?: unknown;
   made_by?: unknown;
+  demo_custodian?: unknown;
   principal?: { kind?: unknown; madeBy?: unknown; id?: unknown };
 };
 
+/** Recheck the person's own custody even when acting for an organization. A
+ * retired demo key may still be listed on that second account. No result is
+ * shared across requests. A missing or unreadable account cannot authorize. */
+export async function personaMayBe(env: Env, persona: DemoPersona, account: string): Promise<boolean> {
+  if (!demoPersonaMaySign(env, persona) || !/^0x[0-9a-f]{40}$/i.test(account)) return false;
+  const credential = { kind: 'eoa', address: demoCustodianAddress(persona) as Address } as const;
+  const subject = account.toLowerCase() as Address;
+  if (!(await credentialCustodies(env, subject, credential))) return false;
+  return subject === persona.sa.toLowerCase() || credentialCustodies(env, persona.sa as Address, credential);
+}
+
 /** Call only after verifying the signed payload, including issuer and audience.
- * A Home session identifies the precise wallet. A relying ID token carries only
- * the demo mark, so require a currently eligible persona for its exact subject. */
+ * Check the exact wallet on sessions and bound ID tokens. Older marked ID
+ * tokens identify only the subject, so check its current eligible custodian. */
 export async function demoSubjectAllowed(env: Env, verified: Verified, kind: 'session' | 'id-token'): Promise<boolean> {
   const principal = verified.principal;
   const marked = principal?.madeBy === DEMO_MARK || verified.made_by === DEMO_MARK;
@@ -39,15 +51,17 @@ export async function demoSubjectAllowed(env: Env, verified: Verified, kind: 'se
     if (kind === 'session') {
       if (principal?.madeBy !== DEMO_MARK || !wallet) return false;
       candidates = byKey(wallet);
+    } else if (verified.demo_custodian !== undefined) {
+      if (typeof verified.demo_custodian !== 'string' || !/^0x[0-9a-f]{40}$/i.test(verified.demo_custodian)) return false;
+      candidates = byKey(verified.demo_custodian.toLowerCase());
+    } else if (self) {
+      candidates = [self];
     }
-    if (self && candidates.includes(self)) return true;
     // Hints can order the reads, but never authorize an account.
-    const eligible = candidates.filter(p => demoPersonaMaySign(env, p));
-    const hinted = (p: typeof eligible[number]) => p.custodies?.some(c => c.sa?.toLowerCase() === subject);
-    const ordered = [...eligible.filter(hinted), ...eligible.filter(p => !hinted(p))];
-    const keys = new Set(ordered.map(p => demoCustodianAddress(p) as Address));
-    for (const address of keys) {
-      if (await credentialCustodies(env, subject, { kind: 'eoa', address })) return true;
+    const hinted = (p: DemoPersona) => p === self || p.custodies?.some(c => c.sa?.toLowerCase() === subject);
+    const ordered = [...candidates.filter(hinted), ...candidates.filter(p => !hinted(p))];
+    for (const persona of ordered) {
+      if (await personaMayBe(env, persona, subject)) return true;
     }
   } catch {
     // Malformed roster or unavailable custody read.

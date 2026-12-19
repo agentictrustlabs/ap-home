@@ -51,6 +51,14 @@ describe('demo-provision (spec 448 §D)', () => {
     expect((await put(HINT_ONLY)).status).toBe(403);
     expect(grantBodies).toEqual([]);
   });
+  it('refuses new grants after personal revocation even while organization custody remains', async () => {
+    const changed = new FakeChain();
+    changed.account(ALICE, { custodians: [] });
+    changed.account(ORG, { custodians: [privateKeyToAccount(ALICE_KEY).address] });
+    changed.install({ other: async (url) => { throw new Error(`Unexpected call to ${url}`); } });
+    for (const target of ['', ALICE, ORG]) expect((await put(target)).status).toBe(403);
+    expect(grantBodies).toEqual([]);
+  });
   it('a custodied organization is provisioned, and every grant-store call carries a demo-marked session for it', async () => {
     expect((await put(ORG)).status).toBe(200);
     const stores = grantBodies.filter((g) => /\/grant(\.delivery\.put)?$/.test(g.url));

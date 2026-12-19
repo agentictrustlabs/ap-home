@@ -19,7 +19,7 @@
 // same vault, same relationships, same org memberships — in every app that asks for him.
 //
 // Boundaries: a development estate with DEMO_PERSONAS_ENABLED=true and a roster is required; a session is minted only
-// for a roster persona or a Smart Agent the persona's key custodies ON CHAIN (read at sign-in) — never for an
+// after verifying current ON-CHAIN custody of the roster person and any separate Smart Agent — never for an
 // address a Home-side record (a `self` link) or the roster's `custodies` hint points at; every Home session
 // minted here carries `principal.madeBy = "demo-persona"` and every id_token `made_by` (spec 448 rule 3); the delegate
 // comes from the CLIENT REGISTRY (never the request); and these are demo keys only — a real person's
@@ -30,7 +30,6 @@ import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapte
 import { hashDelegation, type StandingWireV1 } from '@agenticprimitives/delegation';
 import { buildActAsMeSet, signActAsMeSet, PAYMENT_CAPABILITY, type ActChoice } from '../../src/lib/act-as-me';
 import type { Address, CredentialPrincipal, Hex } from '@agenticprimitives/types';
-import { privateKeyToAccount } from 'viem/accounts';
 import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { clientSessionTtl } from '../_lib/session-ttl';
 import { timingSafeEqual, createHash } from 'node:crypto';
@@ -43,7 +42,7 @@ import { renewPersonaSessionLeafIfLapsed, type PersonaLeafOutcome } from '../_li
 import { recordCredentialFacet } from '../../src/lib/kv-indexer';
 import { clientAllowsTemplate, getClient } from '../../src/lib/oidc-clients';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
-import { credentialCustodies } from '../_lib/session-custody';
+import { personaMayBe } from '../_lib/demo-subject';
 import { DEMO_MARK, mintIdTokenWithProvenance } from '../_lib/demo-provenance';
 
 const ID_TOKEN_TTL = 3600;
@@ -55,16 +54,7 @@ const SITE_DELEGATION_TTL = 12 * 3600;
  *  reaches a person's records refuses a session so marked unless its subject is a roster persona. */
 export const DEMO_SESSION_MARK = DEMO_MARK;
 
-/** May this persona be signed in as `account`? When it IS the persona, or when the persona's key is an on-chain
- *  custodian of `account` — read from the chain now (`isCustodian`), the way every other custody question in the Home
- *  is answered (session-custody.ts). The roster's `custodies` list is a display hint and never the answer; a Home
- *  record (a `self` link) never is either (spec 448 §D, audit 2026-12-02 CR-5). An unreadable chain is "no". */
-export async function personaMayBe(env: FnContext['env'], persona: DemoPersona, account: string): Promise<boolean> {
-  const a = account.toLowerCase();
-  if (a === persona.sa.toLowerCase()) return true;
-  if (!/^0x[0-9a-f]{40}$/.test(a)) return false;
-  return credentialCustodies(env, a as Address, { kind: 'eoa', address: demoCustodianAddress(persona) as Address });
-}
+export { personaMayBe };
 
 /** Constant-time comparison of a presented bearer with the configured secret (hashes first, so lengths match). */
 export function bearerMatches(presented: string, secret: string): boolean {
@@ -123,6 +113,7 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role', detail: 'this persona holds a system role; its key does not sign through the demo routes here' }, 403);
   const digest = (body?.digest ?? '').trim();
   if (!/^0x[0-9a-fA-F]{64}$/.test(digest)) return json({ error: 'digest must be a 32-byte hex string' }, 400);
+  if (!(await personaMayBe(env, persona, persona.sa))) return json({ error: 'demo_custody_unverified' }, 403);
   try {
     return json({ ok: true, handle: persona.handle, agent: persona.sa, custodian: demoCustodianAddress(persona), signature: await signDigestAsDemoPersona(env, persona, digest as Hex) });
   } catch (e) {
@@ -169,20 +160,18 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // key is an on-chain custodian of it, read now — no roster edit for anything a persona charters. The roster's
   // `custodies` entry and a `related:` link only lend the display name (spec 448 §D, audit 2026-12-02 CR-5).
   const asRaw = (body?.as ?? '').trim().toLowerCase();
-  let actingSa = persona.sa as Address;
+  if (asRaw && !/^0x[0-9a-f]{40}$/.test(asRaw)) return json({ error: 'as must be an agent address' }, 400);
+  const sa = (asRaw || persona.sa) as Address;
+  if (!(await personaMayBe(env, persona, sa))) return json({ error: 'demo_custody_unverified' }, 403);
   let actingName: string | undefined = persona.name;
   if (asRaw && asRaw !== persona.sa.toLowerCase()) {
-    if (!/^0x[0-9a-f]{40}$/.test(asRaw)) return json({ error: 'as must be an agent address' }, 400);
-    if (!(await personaMayBe(env, persona, asRaw))) return json({ error: 'not an agent this demo person custodies — its key is not a custodian of that address on chain' }, 403);
     const listed = (persona.custodies ?? []).find((c) => String(c?.sa ?? '').toLowerCase() === asRaw);
     const raw = await env.AUTH_CODES.get(`related:${persona.sa.toLowerCase()}:${asRaw}`);
     let link: { orgName?: string; status?: string } | null = null;
     try { link = raw ? (JSON.parse(raw) as { orgName?: string; status?: string }) : null; } catch { link = null; }
     if (link?.status === 'deleted' || link?.status === 'inactive') return json({ error: 'that name is retired' }, 403);
-    actingSa = asRaw as Address;
     actingName = listed?.name || link?.orgName || undefined;
   }
-  const sa = actingSa;
   const sub = toCanonicalAgentId(CHAIN_ID, sa);
   const iss = resolveOrigin(request, env);
   const { signer } = await getServer(env);
@@ -233,10 +222,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // keeps it FAILING for any other client, so a demo delegation can't be replayed sideways.
   const idTtl = clientSessionTtl(clientId) ?? ID_TOKEN_TTL;
   // Marked like the Home session beside it (spec 448 rule 3): the app learns this sign-in came from a demo key.
-  const idToken = await mintIdTokenWithProvenance({ iss, sub, aud: clientId, agentName: actingName, ttlSeconds: idTtl }, signer, true);
+  const custodian = demoCustodianAddress(persona);
+  const idToken = await mintIdTokenWithProvenance({ iss, sub, aud: clientId, agentName: actingName, ttlSeconds: idTtl }, signer, true, custodian);
   await env.AUTH_CODES.put(
     `oidc-deleg:${digest.toLowerCase()}`,
-    JSON.stringify({ client_id: clientId, agent_name: actingName, made_by: DEMO_MARK }),
+    JSON.stringify({ client_id: clientId, agent_name: actingName, made_by: DEMO_MARK, demo_custodian: custodian.toLowerCase() }),
     { expirationTtl: DELEG_BIND_TTL_SEC },
   );
 
@@ -247,7 +237,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // a session from this route says so, whoever later reads it.
   const principal = {
     kind: 'siwe-eoa',
-    id: privateKeyToAccount(persona.privateKey).address,
+    id: custodian,
     assurance: 'onchain-confirmed',
     role: 'custody-grade',
     madeBy: DEMO_SESSION_MARK,
