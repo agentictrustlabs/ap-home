@@ -576,7 +576,7 @@ ESTATE_STAGE = "development"
 [[env.front-range-faith.d1_databases]]
 binding = "DB"
 database_name = "front-range-faith-db"
-database_id = "__D1_DB__"
+database_id = "0b6db8e3-2da2-4c7b-b553-da28211cb980"
 migrations_dir = "migrations"
 
 [[env.front-range-faith.r2_buckets]]

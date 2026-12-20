@@ -2019,7 +2019,7 @@ bindings = [
 [[env.front-range-faith.d1_databases]]
 binding = "OPS"
 database_name = "front-range-faith-ops"
-database_id = "__D1_OPS__"
+database_id = "e41a3fce-951d-427c-84e7-c932fdc334ce"
 
 [[env.front-range-faith.r2_buckets]]
 binding = "AUDIT_ARCHIVE"
@@ -2042,17 +2042,17 @@ max_concurrency = 2
 
 [[env.front-range-faith.kv_namespaces]]
 binding = "BRIDGE_NONCES"
-id = "__KV_BRIDGE_NONCES__"
+id = "9a9a910780f9449c89fbdba946484482"
 [[env.front-range-faith.kv_namespaces]]
 binding = "SUBJECT_SA_MAP"
-id = "__KV_SUBJECT_SA_MAP__"
+id = "b68710b7e4e94d8cbe42d99c8a8ae6c1"
 [[env.front-range-faith.kv_namespaces]]
 binding = "FED_TOKENS"
-id = "__KV_FED_TOKENS__"
+id = "cfa4b5a074f6452fac2536f45cc8635a"
 
 [[env.front-range-faith.kv_namespaces]]
 binding = "RELEASED_CARDS"
-id = "__KV_RELEASED_CARDS__"
+id = "a0ee6db013a9425284c5c39b114a8e63"
 
 [[env.front-range-faith.services]]
 binding = "MCP"
