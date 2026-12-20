@@ -328,7 +328,31 @@ function removeVar(app: App, key: string) {
  * own services replace faithnet's, and anything left that names faithchain is removed and said — an absent setting
  * fails at boot, a wrong chain's address fails at the first signature.
  */
+/**
+ * A descriptor town's chain gateway and services are workers.dev Workers, often on the SAME Cloudflare account as the
+ * estate: without `global_fetch_strictly_public` Cloudflare refuses that fetch (error 1042), so the vault cannot check
+ * a signature on chain and the runtime's /rpc answers nothing. The flag goes on this estate's env only (an env's
+ * compatibility_flags replace the top level's, so the top level's are kept); faithnet's estates are untouched.
+ */
+function publicFetch(): void {
+  for (const app of Object.keys(TOML_PATHS) as App[]) {
+    const path = TOML_PATHS[app];
+    const toml = readFileSync(path, 'utf8');
+    const head = `[env.${request.id}]`;
+    const at = toml.indexOf(head + '\n');
+    if (at < 0) throw new Error(`${path} has no ${head}`);
+    const end = toml.indexOf('\n[', at + head.length);
+    const block = toml.slice(at, end < 0 ? undefined : end);
+    if (block.includes('global_fetch_strictly_public')) continue;
+    const top = /^compatibility_flags\s*=\s*\[([^\]]*)\]/m.exec(toml)?.[1] ?? '';
+    const flags = [...top.split(',').map((f) => f.trim().replace(/^"|"$/g, '')).filter(Boolean), 'global_fetch_strictly_public'];
+    const line = `compatibility_flags = [${[...new Set(flags)].map((f) => JSON.stringify(f)).join(', ')}]`;
+    writeFileSync(path, toml.slice(0, at + head.length + 1) + line + '\n' + toml.slice(at + head.length + 1));
+  }
+}
+
 function retownVars() {
+  publicFetch();
   const { vars: chain } = townVarsFromDeployment(TOWN.deployment!);
   const own: Record<string, string> = { ...chain, CONTRACTS_GENERATION: '5', ARD_REGISTRY_ORIGIN: TOWN.discoveryA2a, PUBLIC_GRAPH_URL: TOWN.discoveryA2a };
   for (const app of Object.keys(TOML_PATHS) as App[]) {
@@ -1032,6 +1056,9 @@ async function main() {
       console.log('resumed with the custody file from the last attempt');
     }
   }
+  // A resumed build of a descriptor town's estate gets the public-fetch flag even when its Worker settings were written
+  // before the flag was (the first Front Range Town estate): the changed sections then redeploy below.
+  if (TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
   for (const id of stepsFor(PART).filter((s) => s !== 'handover')) {
     const st = steps[id];
     if (!st) throw new Error(`no step ${id}`);
