@@ -2,7 +2,8 @@
   "done": [
     "home-address",
     "declare",
-    "workers-config"
+    "workers-config",
+    "cloud-resources"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\""

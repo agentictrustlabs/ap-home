@@ -527,7 +527,7 @@ ESTATE_STAGE = "development"
 [[env.front-range-churches.d1_databases]]
 binding = "DB"
 database_name = "front-range-churches-db"
-database_id = "__D1_DB__"
+database_id = "f443f887-9b0a-424d-8049-44e13e87b14b"
 migrations_dir = "migrations"
 
 [[env.front-range-churches.r2_buckets]]

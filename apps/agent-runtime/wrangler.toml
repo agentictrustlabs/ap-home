@@ -1859,7 +1859,7 @@ bindings = [
 [[env.front-range-churches.d1_databases]]
 binding = "OPS"
 database_name = "front-range-churches-ops"
-database_id = "__D1_OPS__"
+database_id = "22b3cf00-465e-4adf-b70c-5387e2bb4208"
 
 [[env.front-range-churches.r2_buckets]]
 binding = "AUDIT_ARCHIVE"
@@ -1882,17 +1882,17 @@ max_concurrency = 2
 
 [[env.front-range-churches.kv_namespaces]]
 binding = "BRIDGE_NONCES"
-id = "__KV_BRIDGE_NONCES__"
+id = "6296715f0c264e578b6155375acbd19e"
 [[env.front-range-churches.kv_namespaces]]
 binding = "SUBJECT_SA_MAP"
-id = "__KV_SUBJECT_SA_MAP__"
+id = "b890a6d3f5e74ea988fea75307f60ee3"
 [[env.front-range-churches.kv_namespaces]]
 binding = "FED_TOKENS"
-id = "__KV_FED_TOKENS__"
+id = "1cc4591a5e684a2e82403d9f94c1b520"
 
 [[env.front-range-churches.kv_namespaces]]
 binding = "RELEASED_CARDS"
-id = "__KV_RELEASED_CARDS__"
+id = "5024f129bee44dd387010bfc13ab29fc"
 
 [[env.front-range-churches.services]]
 binding = "MCP"
