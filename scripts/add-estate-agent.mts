@@ -27,7 +27,10 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).
-const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
+// A town not in the published package (one that publishes a descriptor) hands its record over as DEPLOYMENT_FILE.
+const DEP = (process.env.DEPLOYMENT_FILE
+  ? JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE, 'utf8'))
+  : getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never)) as unknown as Record<string, `0x${string}`>;
 
 const arg = (k: string): string | undefined => {
   const i = process.argv.indexOf(`--${k}`);

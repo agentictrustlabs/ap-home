@@ -26,7 +26,7 @@ const vars = Object.fromEntries(raw.split('\n').filter((s) => /^[A-Z_]+=/.test(s
 }));
 const rpc = process.env.TOWN_RPC_URL || vars.RPC_URL;
 if (!rpc) throw new Error('TOWN_RPC_URL or the estate RPC_URL is required');
-const d = getDeployments(town.chain.name as Parameters<typeof getDeployments>[0]) as ReturnType<typeof getDeployments> & {
+const d = (process.env.DEPLOYMENT_FILE ? JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE, 'utf8')) : getDeployments(town.chain.name as Parameters<typeof getDeployments>[0])) as ReturnType<typeof getDeployments> & {
   pricedSubregistries?: Record<string, Address>; contractsGeneration?: number | string;
 };
 const priced = d.pricedSubregistries as Record<string, Address>;
