@@ -521,8 +521,6 @@ STAGE2_VERIFIED_LIMIT = "600"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
 A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
-LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
-LEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
 ESTATE_STAGE = "development"
 
 [[env.front-range-churches.d1_databases]]
