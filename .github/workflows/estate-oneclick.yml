@@ -143,6 +143,9 @@ jobs:
           # Pays a few cents of chain coin to each new estate's own relay key, so it can create its agents.
           ESTATE_FUNDER_PRIVATE_KEY: ${{ secrets.ESTATE_FUNDER_PRIVATE_KEY }}
           TOWN_RPC_URL: ${{ secrets.TOWN_RPC_URL }}
+          # A town that keeps its estates in its own registry (it publishes a descriptor): {"<town>": "<writer token>"}.
+          # The town's parts only; an owner's build never lists an estate.
+          TOWN_REGISTRY_TOKENS: ${{ (inputs.part == 'all' || inputs.part == 'finish') && secrets.TOWN_REGISTRY_TOKENS || '' }}
           # Only the town's hosted/finish jobs approve public gate addresses; never an owner's build.
           NAMING_CLERK_PRIVATE_KEY: ${{ (inputs.part == 'all' || inputs.part == 'finish') && secrets.NAMING_CLERK_PRIVATE_KEY || '' }}
           # An owner on a different account must onboard their own outbound sender there.

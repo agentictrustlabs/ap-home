@@ -71,7 +71,7 @@ const vars: { key: string; value: string; type: 'sensitive' | 'plain'; target: s
 const target = ['production', 'preview'];
 
 const stewardOnly = process.argv.includes('--steward-only');
-const dep = JSON.parse(readFileSync(createRequire(import.meta.url).resolve(`@agenticprimitives/contracts/deployments-json/${process.env.DEPLOYMENT ?? declaration.deployment ?? declaration.town ?? 'faithchain'}`), 'utf8')) as {
+const dep = JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE ?? createRequire(import.meta.url).resolve(`@agenticprimitives/contracts/deployments-json/${process.env.DEPLOYMENT ?? declaration.deployment ?? declaration.town ?? 'faithchain'}`), 'utf8')) as {
   chainId: number; entryPoint: Address; agentAccountFactory: Address;
 };
 const client = new AgentAccountClient({ rpcUrl: RPC, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });

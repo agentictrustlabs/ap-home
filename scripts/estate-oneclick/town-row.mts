@@ -60,6 +60,26 @@ export function townRow(r: TownRowInput): string {
 }
 
 /**
+ * The same row as data, for a town that keeps its estates in its registry (ap-town /api/registry) rather than in a
+ * committed town.yaml. No lanes: such a town's Workers reach a same-account workers.dev host by its address
+ * (global_fetch_strictly_public).
+ */
+export function townRowObject(r: TownRowInput): Record<string, unknown> {
+  return {
+    id: r.id,
+    repo: r.repo ?? 'agentictrustlabs/ap-home',
+    home: r.homeOrigin,
+    edge: r.hosts.edge,
+    a2a: r.hosts.runtime,
+    nameRoots: r.nameRoots ?? DEFAULT_NAME_ROOTS,
+    ...(r.estateName ? { estateName: r.estateName } : {}),
+    kms: { tenant: r.id },
+    workers: [r.workers.runtime, r.workers.vault, r.workers.edge, r.workers.homeMcp, r.workers.approval],
+    vercelProjects: [r.vercelProject],
+  };
+}
+
+/**
  * Insert a row at the end of `estates:` — just before the next top-level key. Refuses a second row for the same id,
  * and a file with no `estates:` list (there is nothing to add to).
  */

@@ -35,13 +35,13 @@ import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { buildDeclaration, workerNames, type Hosts } from './declaration.mts';
 import { stampEnvBlock, appendBlock, fillPlaceholders, TOML_PATHS, commonRuntimeKeys, type App } from './env-blocks.mts';
-import { townRow, addEstateRow } from './town-row.mts';
+import { townRow, townRowObject, addEstateRow } from './town-row.mts';
 import { sealForOwner, openSealedWith, keyFingerprint } from './custody.mts';
 import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
-import { deriveHomeVars, deriveVars, readDeclarations, wranglerVars } from '../estate-shape.mts';
-import { loadTown } from './town.mts';
+import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
+import { loadTown, resolveTown } from './town.mts';
 import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
@@ -54,8 +54,10 @@ const DRY = argv.includes('--dry-run');
 const ONLY = arg('only');
 const PART = (arg('part') ?? 'all') as Part;
 if (!['all', 'town', 'estate', 'finish'].includes(PART)) { console.error(`--part must be all, town, estate or finish (not "${PART}")`); process.exit(2); }
-const TOWN = loadTown();
-const SITE = process.env.CREATE_ESTATE_SITE || (DRY ? undefined : TOWN.site);
+// The site and the request come first (the site is the builder's own town's); the town the estate is FOR is then the
+// request's — a town that publishes a descriptor is named in the approved request, never in the dispatch.
+const BASE_TOWN = loadTown();
+const SITE = process.env.CREATE_ESTATE_SITE || (DRY ? undefined : BASE_TOWN.site);
 const CALLBACK = process.env.BUILD_CALLBACK_SECRET;
 
 // The owner's build signs with its BUILD KEY (made in the owner's browser, kept in their GitHub secret); the town's
@@ -71,6 +73,8 @@ type Request = {
   result?: Result;
   /** Set once the town has delivered the sealed town package. */
   townPackage?: { gatewayTokenHash?: string } | null;
+  /** The town the estate is for, when it is not the builder's own: its signed descriptor and the key that signs it. */
+  town?: { descriptor: string; signer?: string };
 };
 
 async function loadRequest(): Promise<Request> {
@@ -86,7 +90,7 @@ async function loadRequest(): Promise<Request> {
   const a = await fetchApproved(SITE, id, AUTH) as unknown as Request & { approvedBy: { name: string; address: string }; estateName?: string };
   if (a.id !== id || (requestId && a.requestId !== requestId)) throw new Error(`the site's approved request is ${a.id}/${a.requestId}, not ${id}/${requestId}`);
   console.log(`approved by ${a.approvedBy.name} (${a.approvedBy.address})`);
-  if (a.estateName && a.estateName !== `${a.id}.${TOWN.estateNameRoot}`) throw new Error(`the site's estate name ${a.estateName} does not match its short name ${a.id}`);
+  if (a.estateName && a.estateName !== `${a.id}.${BASE_TOWN.estateNameRoot}`) throw new Error(`the site's estate name ${a.estateName} does not match its short name ${a.id}`);
   return { ...a, hosting: a.hosting ?? 'town' };
 }
 
@@ -98,6 +102,14 @@ if (!ID_RE.test(request.id) || RESERVED_IDS.has(request.id)) die(`"${request.id}
 if (!/^0x[0-9a-f]{40}$/.test(String(request.requestedBy))) die('requestedBy must be a lowercased Smart Agent address');
 if (!/^req_[A-Za-z0-9]{6,40}$/.test(String(request.requestId))) die('requestId is malformed');
 if (request.ownerKey?.kty !== 'RSA' || !request.ownerKey.n || (request.ownerKey as { d?: string }).d) die('ownerKey must be an RSA public key');
+if (request.town) {
+  if (!/^https:\/\/[^\s]+$/.test(String(request.town.descriptor))) die('town.descriptor must be an https URL');
+  if (request.town.signer !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(String(request.town.signer))) die('town.signer must be an address');
+  process.env.TOWN_DESCRIPTOR_URL ??= request.town.descriptor;
+  if (request.town.signer) process.env.TOWN_DESCRIPTOR_SIGNER ??= request.town.signer;
+}
+// The town: its profile file, or (TOWN_DESCRIPTOR_URL) its signed descriptor, checked — then every script reads the same.
+const TOWN = await resolveTown();
 const OWN = request.hosting === 'own';
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
@@ -286,6 +298,51 @@ function setVar(app: App, key: string, value: string) {
   writeFileSync(path, s.slice(0, at) + next + (end < 0 ? '' : s.slice(end)));
 }
 
+function varsOf(app: App): Record<string, string> {
+  const s = readFileSync(TOML_PATHS[app], 'utf8');
+  const head = `[env.${request.id}.vars]`;
+  const at = s.indexOf(head);
+  if (at < 0) return {};
+  const end = s.indexOf('\n[', at + head.length);
+  const out: Record<string, string> = {};
+  for (const m of s.slice(at + head.length, end < 0 ? undefined : end).matchAll(/^([A-Z0-9_]+)\s*=\s*"(.*)"\s*$/gm)) out[m[1]] = m[2];
+  return out;
+}
+
+function removeVar(app: App, key: string) {
+  const path = TOML_PATHS[app];
+  const s = readFileSync(path, 'utf8');
+  const head = `[env.${request.id}.vars]`;
+  const at = s.indexOf(head);
+  if (at < 0) return;
+  const end = s.indexOf('\n[', at + head.length);
+  const block = s.slice(at, end < 0 ? undefined : end).replace(new RegExp(`^${key}\\s*=.*\\n?`, 'm'), '');
+  writeFileSync(path, s.slice(0, at) + block + (end < 0 ? '' : s.slice(end)));
+}
+
+/**
+ * THE TOWN'S OWN SETTINGS, NOT THE SIBLING'S. The estate was stamped from the template estate, whose town-wide values
+ * are faithchain's. For a town with its own deployment record, every chain setting is set from that record, the town's
+ * own services replace faithnet's, and anything left that names faithchain is removed and said — an absent setting
+ * fails at boot, a wrong chain's address fails at the first signature.
+ */
+function retownVars() {
+  const { vars: chain } = townVarsFromDeployment(TOWN.deployment!);
+  const own: Record<string, string> = { ...chain, CONTRACTS_GENERATION: '5', ARD_REGISTRY_ORIGIN: TOWN.discoveryA2a, PUBLIC_GRAPH_URL: TOWN.discoveryA2a };
+  for (const app of Object.keys(TOML_PATHS) as App[]) {
+    for (const [k, v] of Object.entries(varsOf(app))) {
+      if (k in own) { if (v !== own[k]) setVar(app, k, own[k]); continue; }
+      if (!isTownBaseline(k)) continue;
+      // Kept: the shared key custody and the town-independent knobs. Removed: anything that points at faithchain.
+      const faithchain = /^0x[0-9a-fA-F]{40}$/.test(v) || /faithnet|faithchain|34348/.test(v) || k === 'FEDERATION_DOORS' || k === 'PAYMASTER_VERIFYING_SIGNER';
+      if (faithchain && k !== 'AKCS_BASE_URL') {
+        removeVar(app, k);
+        state.notes.push(`${app}: ${k} removed — the template's value is faithchain's and ${TOWN.displayName} has none yet`);
+      }
+    }
+  }
+}
+
 /** A resumed build finds what an earlier attempt created instead of failing on "already exists". */
 function existingD1(name: string): string | null {
   if (DRY) return null;
@@ -348,6 +405,7 @@ async function homeStore(): Promise<void> {
  * only its hash is ever written down. A token minted by an earlier attempt that never reached bootstrap is revoked.
  */
 function mintChainToken(previousHash?: string): { token: string; hash: string } {
+  if (TOWN.gatewayTokensKv) return mintChainTokenInStore(TOWN.gatewayTokensKv, previousHash);
   const gw = join(AP_TOWN, TOWN.chainGateway.dir);
   if (previousHash) {
     try { townWrangler(['kv', 'key', 'delete', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${previousHash}`], { cwd: gw }); } catch { /* already gone */ }
@@ -355,6 +413,18 @@ function mintChainToken(previousHash?: string): { token: string; hash: string } 
   const token = randomBytes(32).toString('base64url');
   const hash = createHash('sha256').update(token).digest('hex');
   townWrangler(['kv', 'key', 'put', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${hash}`, JSON.stringify({ app: `${request.id}-runtime`, readRps: 20, writeRps: 20 })], { cwd: gw });
+  return { token, hash };
+}
+
+/** A descriptor town's gateway keeps its tokens in a KV namespace it names: written there directly, no ap-town checkout. */
+function mintChainTokenInStore(kv: string, previousHash?: string): { token: string; hash: string } {
+  const o = { env: { CLOUDFLARE_ACCOUNT_ID: TOWN.hosted.cloudflareAccount } };
+  if (previousHash) {
+    try { townWrangler(['kv', 'key', 'delete', '--namespace-id', kv, '--remote', `t:${previousHash}`], o); } catch { /* already gone */ }
+  }
+  const token = randomBytes(32).toString('base64url');
+  const hash = createHash('sha256').update(token).digest('hex');
+  townWrangler(['kv', 'key', 'put', '--namespace-id', kv, '--remote', `t:${hash}`, JSON.stringify({ app: `${request.id}-runtime`, readRps: 20, writeRps: 20 })], o);
   return { token, hash };
 }
 
@@ -402,7 +472,10 @@ const steps: Record<string, Step> = {
         if (!res.ok) throw new Error(`the site would not take the town package (${res.status})`);
       } catch (e) {
         // Nobody will ever hold this chain token: revoke it, so a retry does not leave a live one behind.
-        try { townWrangler(['kv', 'key', 'delete', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${chain.hash}`], { cwd: join(AP_TOWN, TOWN.chainGateway.dir) }); } catch { /* already gone */ }
+        try {
+          if (TOWN.gatewayTokensKv) townWrangler(['kv', 'key', 'delete', '--namespace-id', TOWN.gatewayTokensKv, '--remote', `t:${chain.hash}`], { env: { CLOUDFLARE_ACCOUNT_ID: TOWN.hosted.cloudflareAccount } });
+          else townWrangler(['kv', 'key', 'delete', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${chain.hash}`], { cwd: join(AP_TOWN, TOWN.chainGateway.dir) });
+        } catch { /* already gone */ }
         throw e;
       }
     },
@@ -455,6 +528,7 @@ const steps: Record<string, Step> = {
         }
         if (OWN) state.notes.push(...r.dropped.filter((x) => x.includes('another Cloudflare account')).map((x) => `${app}: ${x.replace(/^\[[^\]]+\] /, '')} — off until the town offers it over the internet`));
       }
+      if (TOWN.deployment) retownVars();
     },
   },
   'cloud-resources': {
@@ -707,6 +781,8 @@ const steps: Record<string, Step> = {
         ALLOWED_ISSUER_HOSTS: `${d.homeHost},*.${d.homeHost}`,
         NEXT_PUBLIC_HOME_ORIGIN: home, NEXT_PUBLIC_CONNECT_DOMAIN: d.homeHost, NEXT_PUBLIC_BRAND_NAME: d.name, NEXT_PUBLIC_ESTATE_NAME: d.name,
         NEXT_PUBLIC_CHAIN_ID: String(TOWN.chain.id), NEXT_PUBLIC_CHAIN_NAME: TOWN.chain.name, NEXT_PUBLIC_RPC_URL: `${d.hosts.runtime}/rpc`,
+        // A town whose addresses are not built into the Home hands it the whole record (apps/home/src/lib/chain.ts).
+        ...(TOWN.deployment ? { NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(TOWN.deployment) } : {}),
         NEXT_PUBLIC_A2A_DOMAIN: new URL(d.hosts.runtime).host, NEXT_PUBLIC_DEMO_EDGE_ORIGIN: d.hosts.edge, NEXT_PUBLIC_HOME_MCP_ORIGIN: d.hosts.homeMcp,
         NEXT_PUBLIC_INTERACTIONS_SERVICE_SA: d.agents.interactions, NEXT_PUBLIC_DISCOVERY_A2A_URL: TOWN.discoveryA2a,
         NEXT_PUBLIC_TOWN_NAMING_ORIGIN: TOWN.naming, NEXT_PUBLIC_AGENT_NAME_PARENTS: TOWN.nameRoots.join(','),
@@ -778,6 +854,7 @@ const steps: Record<string, Step> = {
       const facts = OWN
         ? (() => { const r = reportedResult(); return { homeOrigin: r.homeOrigin, hosts: r.hosts as unknown as Hosts, estateName: state.nameRegistered ? `${request.id}.${TOWN.estateNameRoot}` : undefined }; })()
         : (() => { const d = decl(); return { homeOrigin: `https://${d.homeHost}`, hosts: d.hosts as Hosts, estateName: d.estateNameRegistered ? d.estateName : undefined }; })();
+      if (TOWN.registry) return listInRegistry(facts);
       const path = join(AP_TOWN, TOWN.manifest);
       const yaml = readFileSync(path, 'utf8');
       if (!new RegExp(`^  - id: ${request.id}\\s*$`, 'm').test(yaml)) {
@@ -806,7 +883,11 @@ const steps: Record<string, Step> = {
   names: {
     title: 'Let its people claim names',
     run: async () => {
-      if (!DRY && !process.env.NAMING_CLERK_PRIVATE_KEY) throw new Error('NAMING_CLERK_PRIVATE_KEY is missing from the town build environment; naming is not ready');
+      if (!DRY && !process.env.NAMING_CLERK_PRIVATE_KEY) {
+        // A descriptor town's naming gate is its governor's to approve; the build asks, it does not hold the key.
+        if (TOWN.registry) { state.operatorNotes.push(`Naming gate for ${request.id}: ${TOWN.displayName}'s governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only.`); return 'waiting'; }
+        throw new Error('NAMING_CLERK_PRIVATE_KEY is missing from the town build environment; naming is not ready');
+      }
       const args = ['tsx', 'scripts/add-naming-gate.mts', '--estate', request.id];
       if (OWN) {
         const gate = reportedResult().namingGate;
@@ -828,6 +909,13 @@ const steps: Record<string, Step> = {
     run: async () => {
       const base = process.env.AP_HOME_REF || 'master';
       persist(`estate: ${request.id} — built (one-click, request ${request.requestId})`);
+      // A town that publishes a descriptor keeps its estates in its own registry, and the Home and Workers were built
+      // from this run: the configuration stays on the estate's own branch. Nothing lands on the default branch, so no
+      // other Home rebuilds and no other estate's settings move.
+      if (TOWN.deployment) {
+        console.log(`  its configuration stays on branch estate/${request.id}; ${base} is unchanged (a ${TOWN.displayName} estate)`);
+        return;
+      }
       // The step state belongs to the estate's branch, not to the default branch.
       ctx.sh('git', ['rm', '--cached', '--quiet', '--ignore-unmatch', STATE_FILE]);
       ctx.sh('git', ['-c', 'user.name=createestate', '-c', `user.email=createestate@${new URL(TOWN.townOrigin).host}`, 'commit', '--allow-empty', '-m', `estate: ${request.id} (one-click, request ${request.requestId})`]);
@@ -844,6 +932,28 @@ const steps: Record<string, Step> = {
     },
   },
 };
+
+/**
+ * A descriptor town lists its estates in its own registry (ap-town /api/registry): the row and the heartbeat token
+ * the town reads the estate's Pulse with. No commit to ap-town, no town redeploy — the town's Workers read it within a minute.
+ */
+async function listInRegistry(facts: { homeOrigin: string; hosts: Hosts; estateName?: string }): Promise<void> {
+  // One secret for every town this builder serves: {"<town>": "<registry writer token>"} (the town's operator
+  // registered the token's sha256 with PUT /api/registry/writers). A new town is a new entry, not a new secret name.
+  const tokens = (() => { try { return JSON.parse(process.env.TOWN_REGISTRY_TOKENS ?? '{}') as Record<string, string>; } catch { return {}; } })();
+  const token = tokens[TOWN.town] ?? '';
+  if (!token && !DRY) throw new Error(`TOWN_REGISTRY_TOKENS has no writer token for ${TOWN.town}: ask its operator for one`);
+  const row = townRowObject({ id: request.id, name: request.name, homeOrigin: facts.homeOrigin, hosts: facts.hosts, workers: names, vercelProject: names.home, repo: REPO, sameAccount: false, townName: TOWN.displayName, nameRoots: TOWN.nameRoots, ...(facts.estateName ? { estateName: facts.estateName } : {}) });
+  if (DRY || !token) { console.log(`[dry] PUT ${TOWN.registry}/estates/${request.id}`); return; }
+  const put = async (path: string, body: unknown) => {
+    const r = await fetch(`${TOWN.registry}${path}`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`${TOWN.displayName} refused ${path} (${r.status}): ${(await r.text()).slice(0, 300)}`);
+  };
+  await put(`/estates/${request.id}`, row);
+  const hb = OWN ? undefined : localVars().TOWN_HEARTBEAT_TOKEN;
+  if (hb) await put(`/estates/${request.id}/heartbeat`, { token: hb });
+  else state.operatorNotes.push(`${request.id}'s heartbeat token is not in ${TOWN.displayName}'s registry: its Pulse shows it as unreadable until the token is written (PUT ${TOWN.registry}/estates/${request.id}/heartbeat).`);
+}
 
 /** The town's half of `<label>.estate`. False (and an operator note) when the contract script or root key is absent. */
 function registerEstateName(agent: string, rpcUrl: string): boolean {
