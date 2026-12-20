@@ -551,6 +551,7 @@ workers_dev = true
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.front-range-faith.vars]
+VAULT_KEY_SERVER_DELEGATE = "0x10114879Fb9933766b6e8bA30224A41e41E8b276"
 AKCS_TENANT_ID = "front-range-faith"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 MCP_AUDIENCE = "urn:mcp:server:person"
