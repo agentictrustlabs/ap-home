@@ -21,7 +21,8 @@
   "operatorNotes": [
     "Naming gate for commons: AP Commons's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only.",
     "Register commons.estate: in agenticprimitives/packages/contracts, as the naming root's owner — ESTATE_LABEL=commons ESTATE_AGENT=0x538f008a5e1c25f4a5f6b980a2114c814ea45790 forge script script/AddEstateName.s.sol:AddEstateName --rpc-url <ap-commons rpc> --broadcast. Until then the estate works; its agent simply has no .estate name.",
-    "Naming gate for commons: AP Commons's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only."
+    "Naming gate for commons: AP Commons's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only.",
+    "Register commons.estate: in agenticprimitives/packages/contracts, as the naming root's owner — ESTATE_LABEL=commons ESTATE_AGENT=0x538f008a5e1c25f4a5f6b980a2114c814ea45790 forge script script/AddEstateName.s.sol:AddEstateName --rpc-url <ap-commons rpc> --broadcast. Until then the estate works; its agent simply has no .estate name."
   ],
   "vercelProjectId": "prj_ChAPIPau5wXJixO9FNsDUWeeyLuo",
   "homeHost": "commons-home.vercel.app",
