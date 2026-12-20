@@ -16,7 +16,9 @@
     "runtime: INFERENCE_URL removed — the template's value is faithchain's and Front Range Town has none yet",
     "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and Front Range Town has none yet"
   ],
-  "operatorNotes": [],
+  "operatorNotes": [
+    "Naming gate for front-range-faith: Front Range Town's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only."
+  ],
   "vercelProjectId": "prj_WKDfPcwkwXNCPLhnqwmuSrbEoScO",
   "homeHost": "front-range-faith-home.vercel.app",
   "gatewayTokenHash": "7fee2565adb671757d51bbf4bbde30f373661d0aee8abb5b6afa7f6fa20ba09d",
