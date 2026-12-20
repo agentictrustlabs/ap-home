@@ -30,7 +30,10 @@
   "_hosts": "Where each Worker answers when there is no zone to put mcp./edge. under. deriveVars reads these (estate-shape.patch).",
   "altZones": [],
   "extraOrigins": [],
-  "agents": {},
+  "agents": {
+    "harness": "0xebC6a003D2066d65629e5a52D008E8c16AB77C44",
+    "interactions": "0x0798aEb11E6026aFF417B6435dd2d46dc9f8682b"
+  },
   "_extras": "This estate's own product choices. ORCHESTRATION_LLM is impact-agent's: the model the harness plans with, paid through the GEMINI_API_KEY the build installs.",
   "extras": {
     "ORCHESTRATION_LLM": "gemini",
