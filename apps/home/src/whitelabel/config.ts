@@ -4,7 +4,20 @@
 // docs/portal-lexicon.md; this config is its single source of truth. Swapping verticals is a
 // new config, not a code change.
 import { A2A_DOMAIN, AGENT_NAME_PARENT, CONNECT_DOMAIN, HOME_MCP_ORIGIN, VAULT_SERVER_ID } from '../lib/domain';
+
 import type { WhiteLabelConfig } from './schema';
+
+/** `<NEXT_PUBLIC_TOWN_AGENT_ORIGIN>/connected`, when that is an https origin (http only for localhost). */
+function ownTownPortal(): string[] {
+  const raw = (process.env.NEXT_PUBLIC_TOWN_AGENT_ORIGIN || '').trim();
+  if (!raw) return [];
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.hostname !== 'localhost') return [];
+    if (u.pathname !== '/' || u.search || u.hash || u.username || u.password) return [];
+    return [`${u.origin}/connected`];
+  } catch { return []; }
+}
 
 /** The estate's brand, per deployment (NEXT_PUBLIC_BRAND_NAME): "Faithnet" on faithnet.me, "Hopenet" on the hopenet estate. */
 const BRAND_NAME = process.env.NEXT_PUBLIC_BRAND_NAME || 'Faithnet';
@@ -363,6 +376,10 @@ const faithImpact: WhiteLabelConfig = {
         'https://faithnet.town/connected',
         'https://faithchain-town-agent.richardpedersen3.workers.dev/connected',
         'http://localhost:8792/connected',
+        // THIS Home's own town, from its settings (the estate build writes it from the town's signed descriptor), so a
+        // Home in a town built after this file was written accepts that town's portal without a code change. Still an
+        // exact match: one address, `<town agent>/connected`, set by whoever deploys this Home.
+        ...ownTownPortal(),
       ],
       allowed_scopes: ['openid', 'agent'],
       allowed_delegation_templates: ['site-login'],
