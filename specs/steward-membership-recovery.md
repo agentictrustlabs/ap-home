@@ -76,6 +76,29 @@ Home. An assistant permission beside a login can travel on its own. Describe
 exactly what is being transferred. Exclude vault access, act sets, prior
 versions, remembered consent and session tokens from the transfer.
 
+Before downloading, show a read-only inventory from the authenticated app
+list. Count distinct exportable digests separately from excluded records.
+List the primary permission and any companion ask, vault permission,
+individual acts and older versions independently. Flag missing material,
+unverified scope or binding, expiry and unsupported kinds. Where a recorded
+permission is missing, do not infer a grant from consent. Review older
+permissions at the original Home. Request fresh consent at the destination
+only for access the owner still wants. Keep shared sites anonymous.
+
+Two files for one registered client are alternatives. The destination can
+accept at most one for that client and may already have an entry. State this
+before export. Never represent an available download as a verified restore
+or as proof of current on-chain authority. Report incomplete reads separately
+without guessing how many grants were withheld. Allow a fresh read and
+discard a stale inventory if that read fails.
+
+The inventory belongs only in the owner's current view. Use registered
+labels or neutral entry numbers. Do not copy the source list, app-provided
+text, signed data, identifiers or consent details into an exclusion report.
+Only the selected signed permission may go in the encrypted download.
+Reviewing must never edit a permission or prompt for a
+signature. Test mixed, duplicate, incomplete and empty lists with fixtures.
+
 Use the pinned JOSE library to encrypt one file in the browser with a fresh
 random key for each download. Keep the code separate from the file. Never
 place either in a URL, browser storage, clipboard automation or logs. The

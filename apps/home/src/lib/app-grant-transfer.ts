@@ -1,26 +1,89 @@
 import { CompactEncrypt, compactDecrypt, exportJWK, generateSecret, importJWK } from 'jose';
 import type { AppGrant } from './app-grants';
 import { parsePortableGrant, type PortableGrant } from './portable-grant-client';
+import { whitelabel } from '../whitelabel/config';
 
 const TYPE = 'ap-home-app-grant+jwe';
 export const MAX_FILE_BYTES = 64 * 1024;
 
-// Present the primary and any companion ask separately. Only the selected
-// signed permission travels. A shared delegate never carries an app name.
-export function transferChoices(person: string, rows: AppGrant[]): PortableGrant[] {
+type Part = 'login' | 'ask' | 'vault' | 'assistant' | 'act' | 'older' | 'other';
+type Reason = 'missing' | 'unverified' | 'expired' | 'unsupported' | 'older';
+type Excluded = { label: string; part: Part; reason: Reason; count: number };
+
+// Never trust the row's label, or name an app on the strength of a shared key.
+function entryLabel(row: AppGrant, index: number) {
+  const fallback = 'Entry ' + (index + 1);
+  const delegate = row.delegation?.delegate;
+  if (typeof delegate !== 'string') return fallback;
+  const matches = whitelabel.relyingApps.filter(c =>
+    [c.delegate, c.ask_delegate].some(address => address?.toLowerCase() === delegate.toLowerCase()));
+  return matches.length === 1 && matches[0]!.client_id === row.clientId ? matches[0]!.name ?? fallback : fallback;
+}
+
+// Count the visible source records, including the ones that cannot travel.
+// A choice is only a local scope check. The destination still verifies it.
+export function reviewTransfer(person: string, rows: AppGrant[], incomplete = false) {
   const choices = new Map<string, PortableGrant>();
-  for (const row of rows) {
-    for (const candidate of [
-      { template: row.template, ref: row.ref, delegation: row.delegation },
-      ...(row.askDelegation ? [{ template: 'ask-as-me', ref: row.ask?.ref, delegation: row.askDelegation }] : []),
-    ]) {
-      const parsed = parsePortableGrant(person.toLowerCase(), candidate);
-      if (!parsed || parsed.until <= Date.now()) continue;
-      if (!parsed.client.shared && parsed.client.clientId !== row.clientId) continue;
-      choices.set(parsed.restore.ref, parsed);
+  const excluded: Excluded[] = [];
+  const now = Date.now();
+  let duplicates = 0;
+  for (const [index, row] of rows.entries()) {
+    if (!row || typeof row !== 'object') { incomplete = true; continue; }
+    const label = entryLabel(row, index);
+    const grouped = new Map<string, Excluded>();
+    const exclude = (part: Part, reason: Reason) => {
+      const key = part + '/' + reason;
+      const current = grouped.get(key);
+      if (current) current.count++;
+      else grouped.set(key, { label, part, reason, count: 1 });
+    };
+    const inspect = (part: Part, wire?: AppGrant['delegation'], ref?: string | null, until?: number | null) => {
+      if (!wire?.signature || !ref) return exclude(part, 'missing');
+      if (part === 'login' || part === 'ask') {
+        const template = part === 'login' ? 'site-login' : 'ask-as-me';
+        const parsed = parsePortableGrant(person.toLowerCase(), { template, ref, delegation: wire });
+        if (!parsed || (!parsed.client.shared && parsed.client.clientId !== row.clientId)) return exclude(part, 'unverified');
+        if (parsed.until <= now) return exclude(part, 'expired');
+        if (choices.has(parsed.restore.ref)) duplicates++;
+        choices.set(parsed.restore.ref, parsed);
+        return;
+      }
+      if (typeof until === 'number' && until <= now) return exclude(part, 'expired');
+      exclude(part, part === 'older' ? 'older' : 'unsupported');
+    };
+    const primary = row.template === 'site-login' ? 'login' : row.template === 'ask-as-me' ? 'ask'
+      : row.template === 'act-as-me' ? 'assistant' : 'other';
+    inspect(primary, row.delegation, row.ref, row.validUntil);
+    if (row.askDelegation || row.ask || (primary === 'login' && row.terms?.ask)) {
+      inspect('ask', row.askDelegation, row.ask?.ref, row.ask?.validUntil);
     }
+    if (row.selfVaultGrant || row.vault || row.terms?.selfVault) {
+      inspect('vault', row.selfVaultGrant, row.vault?.ref, row.vault?.validUntil);
+    }
+    for (const [part, entries] of [['act', row.wires], ['older', row.superseded]] as const) {
+      if (entries === undefined) continue;
+      if (!Array.isArray(entries)) { incomplete = true; continue; }
+      for (const entry of entries) inspect(part, entry?.wire, entry?.ref, entry?.validUntil);
+    }
+    excluded.push(...grouped.values());
   }
-  return [...choices.values()];
+  const available = [...choices.values()];
+  const destinations = new Set<string>();
+  const alternatives = new Set<string>();
+  for (const { client } of available) {
+    if (destinations.has(client.clientId)) alternatives.add(client.name ?? 'Unnamed app');
+    destinations.add(client.clientId);
+  }
+  return {
+    choices: available, alternatives: [...alternatives], excluded, duplicates, incomplete,
+    excludedCount: excluded.reduce((sum, entry) => sum + entry.count, 0),
+    freshCount: excluded.reduce((sum, entry) => sum + (entry.part !== 'older' &&
+      (entry.reason === 'unsupported' || entry.reason === 'expired') ? entry.count : 0), 0),
+  };
+}
+
+export function transferChoices(person: string, rows: AppGrant[]): PortableGrant[] {
+  return reviewTransfer(person, rows).choices;
 }
 
 export async function encryptGrant(permission: PortableGrant) {
