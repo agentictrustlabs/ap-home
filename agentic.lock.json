@@ -94,28 +94,18 @@
       ],
       "allowedWrappers": [
         "classifiedSignatureVerifier",
-        "verifySignatureClassified",
-        "receiptVerifierSa",
-        "receiptVerifierId",
-        "pkceCodeVerifier"
+        "verifySignatureClassified"
       ],
       "allowedIdentityFields": [
-        {
-          "file": "apps/agent-runtime/src/receipts.ts",
-          "symbol": "receiptVerifierSa",
-          "why": "The receipt's verifier IDENTITY field (the serving agent's SA address). Not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        },
-        {
-          "file": "apps/vault/src/receipts.ts",
-          "symbol": "receiptVerifierId",
-          "why": "The receipt's verifier identity (KMS signer address or audience URN). Not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        },
-        {
-          "file": "apps/estate/assets/app.js",
-          "symbol": "pkceCodeVerifier",
-          "why": "The PKCE code_verifier of a login, stored in sessionStorage under the field name verifier. A login code, not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        }
-      ]
+        "apps/agent-runtime/src/receipts.ts:verifier",
+        "apps/vault/src/receipts.ts:verifier",
+        "apps/estate/assets/app.js:verifier"
+      ],
+      "_allowedIdentityFields": {
+        "apps/agent-runtime/src/receipts.ts:verifier": "The receipt's verifier IDENTITY field (the serving agent's SA address). Not a signature check.",
+        "apps/vault/src/receipts.ts:verifier": "The receipt's verifier identity (KMS signer address or audience URN). Not a signature check.",
+        "apps/estate/assets/app.js:verifier": "The PKCE code_verifier of a login, stored in sessionStorage under the field name verifier. A login code, not a signature check."
+      }
     },
     "webNoDirectMcp": {
       "browserApps": [
