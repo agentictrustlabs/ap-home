@@ -205,13 +205,25 @@ function makeCtx(): Ctx {
 }
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
-type State = { done: string[]; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; notes: string[]; operatorNotes: string[] };
+type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
 const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 
 const DECL = `estates/${request.id}.estate.json`;
 const decl = (): any => JSON.parse(readFileSync(DECL, 'utf8'));
 const writeDecl = (d: unknown) => writeFileSync(DECL, `${JSON.stringify(d, null, 2)}\n`);
+/** This estate's own sections of every Worker's wrangler.toml, hashed: what a deploy puts live. */
+function deployedDigest(): string {
+  const envOf = (line: string) => /^\[+env\.([a-z0-9-]+)[.\]]/.exec(line)?.[1];
+  const h = createHash('sha256');
+  for (const app of Object.keys(TOML_PATHS) as App[]) {
+    const lines = readFileSync(TOML_PATHS[app], 'utf8').split('\n');
+    const from = lines.findIndex((l) => envOf(l) === request.id);
+    const to = lines.findIndex((l, i) => i > from && envOf(l) !== undefined && envOf(l) !== request.id);
+    h.update(app + '\n' + (from < 0 ? '' : lines.slice(from, to < 0 ? undefined : to).join('\n')) + '\n');
+  }
+  return h.digest('hex');
+}
 const names = workerNames(request.id);
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
 const ctx = makeCtx();
@@ -623,6 +635,7 @@ const steps: Record<string, Step> = {
       // The runtime's preflight asks the vault's /health — on a first deploy, before its address answers, it would refuse.
       await waitForHealth(`${decl().hosts.vault}/health`);
       for (const app of ['runtime', 'edge', 'homeMcp'] as App[]) deployWorker(app);
+      state.deployedDigest = deployedDigest();
     },
   },
   custody: {
@@ -913,7 +926,11 @@ async function main() {
     if (ONLY && id !== ONLY) continue;
     // The chain token lives only in this process until bootstrap seals it into the local file, so chain access is
     // not "done" across a restart unless that file exists.
-    const done = state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL));
+    // A deploy is done only for the settings it deployed: if this estate's Worker sections changed since (a corrected
+    // setting, say), the run deploys again rather than leave the live estate on the old ones.
+    const done = state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
+      && (id !== 'deploy' || state.deployedDigest === deployedDigest());
+    if (id === 'deploy' && state.done.includes(id) && !done) console.log('its Worker settings changed since they were deployed — deploying again');
     if (done) { await report({ step: id, state: 'done', detail: 'already done' }); continue; }
     await report({ step: id, state: 'running' });
     try {

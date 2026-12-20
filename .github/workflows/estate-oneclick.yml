@@ -20,6 +20,8 @@
 # the `estate-oneclick` environment (required reviewers, deployment branch = master) — see docs/runbooks/github-settings.md.
 # The step "Require green CI on this commit" refuses to run on a commit whose CI is not green.
 name: estate-oneclick
+# The estate and part in the run's title, so a person or their coding agent can find its build in the list.
+run-name: "estate-oneclick ${{ inputs.estate_id }} (${{ inputs.part }})"
 
 on:
   workflow_dispatch:
