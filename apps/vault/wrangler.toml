@@ -489,3 +489,55 @@ class_name = "SmartAgentBudgetDO"
 [[env.coach-assist.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+# ── front-range-churches (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.front-range-churches]
+name = "front-range-churches-vault"
+workers_dev = true
+
+[env.front-range-churches.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
+
+[env.front-range-churches.vars]
+AKCS_TENANT_ID = "front-range-churches"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+MCP_AUDIENCE = "urn:mcp:server:person"
+ESTATE_ID = "front-range-churches"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"
+DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
+TIMESTAMP_ENFORCER = "0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293"
+ALLOWED_TARGETS_ENFORCER = "0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088"
+ALLOWED_METHODS_ENFORCER = "0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e"
+VALUE_ENFORCER = "0x147Bfc8736cC01566896442dac46499987C21E0d"
+CHAIN_ID = "34348"
+DEMO_OAUTH_MINT_ENABLED = "false"
+DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_SKIP_PROOF = "false"
+DEMO_NATIVE_MCP_ENABLED = "true"
+SA_BUDGET_LIMIT_UNITS = "50000"
+STAGE2_VERIFIED_LIMIT = "600"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
+A2A_KMS_BACKEND = "agentic-kms"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
+LEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
+ESTATE_STAGE = "development"
+
+[[env.front-range-churches.d1_databases]]
+binding = "DB"
+database_name = "front-range-churches-db"
+database_id = "__D1_DB__"
+migrations_dir = "migrations"
+
+[[env.front-range-churches.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "front-range-churches-vault-audit-archive"
+
+[[env.front-range-churches.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.front-range-churches.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]

@@ -1,9 +1,12 @@
 {
   "done": [
     "home-address",
-    "declare"
+    "declare",
+    "workers-config"
   ],
-  "notes": [],
+  "notes": [
+    "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\""
+  ],
   "operatorNotes": [],
   "vercelProjectId": "prj_QLOcyHPPfVageVLAo30MtlyCee8H",
   "homeHost": "front-range-churches-home.vercel.app"
