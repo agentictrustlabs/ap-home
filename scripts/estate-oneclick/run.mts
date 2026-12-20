@@ -111,6 +111,8 @@ if (request.town) {
 // The town: its profile file, or (TOWN_DESCRIPTOR_URL) its signed descriptor, checked — then every script reads the same.
 const TOWN = await resolveTown();
 const OWN = request.hosting === 'own';
+// In the shared key custody, a tenant from another town is labelled `<town>/<estate>`; faithnet's stay as they were.
+const tenantLabel = TOWN.deployment ? `${TOWN.town}/${request.id}` : request.id;
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
 if (!OWN && PART !== 'all') die('this estate is hosted by the town: run --part all');
@@ -459,7 +461,7 @@ const steps: Record<string, Step> = {
     title: 'Open its key vault and its chain access (the town)',
     run: async () => {
       if (request.townPackage) return 'done'; // delivered already; the owner's build has it
-      const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id));
+      const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
       const vaultToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`);
       const runtimeToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`);
       const chain = mintChainToken();
@@ -576,7 +578,7 @@ const steps: Record<string, Step> = {
         ids = { relay: p.relayKeyId, interactions: p.interactionsKeyId };
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
-        ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id));
+        ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
         tokens = { vault: mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`), runtime: mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`) };
       }
       setVar('runtime', 'AKCS_RELAY_KEY_ID', ids.relay);

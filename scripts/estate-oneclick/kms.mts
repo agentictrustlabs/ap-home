@@ -21,13 +21,17 @@ const withEnv = (k: Kms, body: string) => `set -a; . ${k.envFile} 2>/dev/null; s
 /** `az` arguments that run a script on the town's CVM. */
 export const azArgs = (k: Kms, script: string) => ['vm', 'run-command', 'invoke', '-g', k.resourceGroup, '-n', k.vm, '--command-id', 'RunShellScript', '--scripts', script, '--query', 'value[0].message', '-o', 'tsv'];
 
-export function commands(k: Kms, id: string, tenant = id) {
+// A tenant's label says which town its estate is in: every town's estates are tenants of the one shared custody.
+const LABEL_RE = /^[a-z][a-z0-9-]{1,40}(\/[a-z][a-z0-9-]{1,30})?$/;
+
+export function commands(k: Kms, id: string, tenant = id, label = id) {
   if (!ID_RE.test(id) || !ID_RE.test(tenant)) throw new Error(`"${id}" is not an estate id`);
+  if (!LABEL_RE.test(label)) throw new Error(`"${label}" is not a tenant label`);
   const op = operatorCmd(k);
   return {
     // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which keys exist (name → id).
     status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; print("KMS "+json.dumps({"tenant": bool(t), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}}))'`),
-    createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${id}" 2>&1 | tail -2`),
+    createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
     bindRuntime: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-runtime --name "${id} agent-runtime" --profile estate-runtime --signing-purposes ${k.runtimeSigningPurposes} 2>&1 | tail -1`),
     createKeys: withEnv(k, `for s in relay interactions-session; do ${op} create-key --tenant-id ${tenant} --name ${id}-$s --kind SIGNING --purpose $s 2>&1 | python3 -c 'import json,sys; t=sys.stdin.read(); i=t.find("{"); d=json.loads(t[i:t.rfind("}")+1]); print(d["purpose"],d["keyId"])' ; done`),
@@ -48,8 +52,8 @@ export function readStatus(run: CvmRun, k: Kms, id: string): KmsState {
 }
 
 /** Tenant, two callers by profile, two signing keys — each only if it is not there yet. Returns the key ids. */
-export function ensureKeyVault(run: CvmRun, k: Kms, id: string): { relay: string; interactions: string } {
-  const c = commands(k, id);
+export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { relay: string; interactions: string } {
+  const c = commands(k, id, id, label);
   let st = readStatus(run, k, id);
   if (!st.tenant) run(c.createTenant);
   if (!st.callers.includes(`${id}-vault`)) run(c.bindVault);

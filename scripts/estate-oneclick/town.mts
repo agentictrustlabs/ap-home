@@ -93,6 +93,7 @@ interface SignedDescriptor {
     services: { agent: string; naming: string; registry: string; estates: string; site?: string };
     names: { roots: string[]; estateRoot: string };
     hosting?: { cloudflareAccount: string; workersSubdomain: string; gatewayTokensKv?: string };
+    keyCustody?: { model: string; issuer: string; audience?: string };
   };
   signature: `0x${string}`;
   signer: `0x${string}`;
@@ -117,6 +118,9 @@ export async function townFromDescriptor(signed: SignedDescriptor, o: { url: str
   if (deploymentEpoch(dep) !== d.chain.deploymentEpoch) throw new Error(`${d.town}'s deployment epoch does not match its record`);
   if (!d.hosting?.gatewayTokensKv) throw new Error(`${d.town}'s descriptor does not say where its chain gateway keeps tokens`);
   const t = o.template;
+  // Every town's estates are tenants of the ONE shared key custody this builder operates: a town declaring another
+  // is refused, rather than opening its tenants somewhere it did not ask for.
+  if (d.keyCustody?.issuer !== t.kms.issuer) throw new Error(`${d.town}'s key custody is ${d.keyCustody?.issuer ?? 'not declared'}; this builder opens tenants in the shared one (${t.kms.issuer})`);
   return {
     town: d.town,
     displayName: d.name,
