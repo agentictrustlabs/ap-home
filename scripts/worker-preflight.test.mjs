@@ -13,33 +13,55 @@ test('inspection cannot be redirected to a different config, target, vars or sec
   assert.throws(() => checkWorkerDeployment('agent-runtime', null, []), /named estate/);
 });
 
-test('success must be for the master push on the selected commit', () => {
-  // Stub both CLIs in a private shell. Do not query a provider or inspect a working tree.
-  function gate(ref, outcome, override = '', mode = '') {
+test('an estate uses only successful CI for the current master of the intended repository', () => {
+  // Both CLIs are stubs. No real repositories or provider calls.
+  const sha = 'a'.repeat(40);
+  function gate(mode, changes = {}) {
     const script = `
       git() {
+        if [[ "$1" == -C ]]; then [[ "$2" == ap-town ]] || return 1; shift 2; fi
         case "$1" in
-          status) return 0 ;;
-          rev-parse) echo sample ;;
+          status) printf '%s' "$DIRTY" ;;
+          rev-parse) echo "$SELECTED" ;;
+          merge-base) [[ "$2" == --is-ancestor && "$3" == "$SELECTED" && "$4" == HEAD ]] ;;
           *) return 1 ;;
         esac
       }
       gh() {
-        [[ "$*" == *"--workflow ci.yml --event push --branch master --commit sample"* ]] || return 1
-        echo "$OUTCOME"
+        case "$1" in
+          repo) echo "$EXPECTED_REPO" ;;
+          api)
+            [[ "$2" == "repos/$EXPECTED_REPO/git/ref/heads/master" ]] || return 1
+            echo "$TIP" ;;
+          run)
+            [[ "$*" == *"--repo $EXPECTED_REPO --workflow ci.yml --event push --branch master --commit $SELECTED --limit 1"* ]] || return 1
+            echo "$OUTCOME" ;;
+          *) return 1 ;;
+        esac
       }
-      source scripts/check-estate-ci.sh "$MODE"
+      source scripts/check-estate-ci.sh "$MODE" "$GITHUB_REPOSITORY"
     `;
-    return spawnSync('bash', ['-c', script], { env: {
-      GITHUB_REF: ref, GITHUB_SHA: 'sample', GITHUB_REPOSITORY: 'example/project',
-      OUTCOME: outcome, AP_DEPLOY_OVERRIDE: override, MODE: mode,
-    } }).status;
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: {
+      GITHUB_REF: 'refs/heads/master', GITHUB_SHA: sha, GITHUB_REPOSITORY: 'example/project', AP_TOWN_REPO: 'example/town',
+      EXPECTED_REPO: mode === '--town' ? 'example/town' : 'example/project',
+      OUTCOME: 'success', SELECTED: sha, TIP: sha, MODE: mode, ...changes,
+    } });
   }
-  assert.equal(gate('refs/heads/master', 'success'), 0);
-  assert.equal(gate('refs/heads/other', 'success'), 1);
-  assert.equal(gate('refs/heads/master', 'failure'), 1);
-  assert.equal(gate('refs/heads/master', 'success', 'override', '--production'), 1);
-  assert.equal(gate('refs/heads/master', 'success', '', '--production'), 0);
+  for (const mode of ['', '--confirm', '--town', '--production', '--local-source']) {
+    const result = gate(mode);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), mode === '--local-source' ? sha : '');
+    for (const changes of [{ OUTCOME: 'failure' }, { OUTCOME: 'cancelled' }, { TIP: 'b'.repeat(40) }, { TIP: '' }]) {
+      assert.notEqual(gate(mode, changes).status, 0, mode);
+    }
+  }
+  assert.notEqual(gate('--confirm', { OUTCOME: 'pending' }).status, 0);
+  assert.notEqual(gate('', { GITHUB_REF: 'refs/heads/other' }).status, 0);
+  assert.notEqual(gate('', { GITHUB_SHA: 'b'.repeat(40) }).status, 0);
+  assert.notEqual(gate('--production', { AP_DEPLOY_OVERRIDE: 'override' }).status, 0);
+  assert.notEqual(gate('--town', { DIRTY: 'modified' }).status, 0);
+  assert.notEqual(gate('--town', { AP_TOWN_REPO: 'example/wrong' }).status, 0);
+  assert.notEqual(gate('--unknown').status, 0);
 });
 
 test('each secret-bearing estate job checks its branch, protected environment and CI', {
@@ -49,6 +71,15 @@ test('each secret-bearing estate job checks its branch, protected environment an
     const text = readFileSync('.github/workflows/estate-' + name + '.yml', 'utf8');
     assert.match(text, /if: github.ref == 'refs\/heads\/master'/);
     assert.match(text, /environment: estate-(deploy|oneclick)/);
+    const confirm = text.indexOf('bash scripts/check-estate-ci.sh --confirm');
+    assert(confirm > text.lastIndexOf('pnpm install --frozen-lockfile'));
+    const action = { 'demo-people': 'Make the demo people', deploy: 'deploy', name: 'Register the name', oneclick: 'Build the estate' }[name];
+    assert(confirm < text.indexOf('- name: ' + action + '\n'));
+    if (name === 'oneclick' || name === 'demo-people') {
+      assert.match(text, /ref: master\s+path: ap-town/);
+      const town = text.indexOf('bash scripts/check-estate-ci.sh --town');
+      assert(town > text.indexOf('path: ap-town') && town < confirm);
+    }
     for (const check of ['bash scripts/check-estate-ci.sh', 'scripts/check_deploy_safety.py']) {
       assert(text.includes(check));
       assert(text.indexOf(check) < text.indexOf('secrets.'));

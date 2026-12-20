@@ -29,6 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
+import { deployHomeRevision, homeSource } from './home-deployment.mts';
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
@@ -132,6 +133,8 @@ const GATEWAY = process.env.CHAIN_GATEWAY_URL || TOWN.chain.gateway;
 const WORKERS_SUBDOMAIN = OWN ? request.workersSubdomain! : (process.env.WORKERS_SUBDOMAIN || TOWN.hosted.workersSubdomain);
 const REPO = OWN ? request.repo! : (process.env.AP_HOME_REPO || TOWN.hosted.repo);
 
+const checkedHome = PART === 'all' || PART === 'estate' ? homeSource(REPO, DRY) : undefined;
+
 // ── the shell and HTTP the steps use: real, or recording ────────────────────────────────────────────────────
 export interface Ctx {
   sh: (cmd: string, args: string[], o?: { cwd?: string; input?: string; env?: Record<string, string>; secret?: boolean }) => string;
@@ -200,7 +203,7 @@ function makeCtx(): Ctx {
       if (url.includes('api.vercel.com') && url.includes('/projects') && init?.method === 'POST') return { status: 200, json: async () => ({ id: 'prj_dry', name: workerNames(request.id).home }) };
       if (url.includes('api.vercel.com') && url.includes('/domains')) return { status: 200, json: async () => ({ domains: [{ name: `${workerNames(request.id).home}.vercel.app` }] }) };
       if (url.includes('api.vercel.com') && url.includes('/deployments') && init?.method === 'POST') return { status: 200, json: async () => ({ id: 'dpl_dry', readyState: 'READY' }) };
-      if (url.includes('api.vercel.com') && url.includes('/deployments/')) return { status: 200, json: async () => ({ readyState: 'READY' }) };
+      if (url.includes('api.vercel.com') && url.includes('/deployments/')) return { status: 200, json: async () => ({ id: 'dpl_dry', readyState: 'READY', gitSource: checkedHome }) };
       if (url.includes('api.vercel.com') && url.includes('/integrations/configurations')) return { status: 200, json: async () => ([{ id: 'icfg_dry', slug: 'upstash' }]) };
       if (url.includes('api.vercel.com') && url.includes('/storage/stores/integration/direct')) { recorded.push(`  home store: ${String(init?.body)}`); return { status: 200, json: async () => ({ store: { id: 'store_dry' } }) }; }
       if (url.includes('api.vercel.com') && url.includes('/connections')) return { status: 201, json: async () => ({}) };
@@ -664,17 +667,9 @@ const steps: Record<string, Step> = {
       await mustCheckpoint('home');
       const v = localVars();
       const home = `https://${d.homeHost}`;
-      const deployHome = async (): Promise<void> => {
-        const [org, repo] = REPO.split('/');
-        const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
-        for (let i = 0; i < 120; i++) {
-          const st = await (await vercel(`/v13/deployments/${dep.id}`)).json();
-          if (st.readyState === 'READY') return;
-          if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') throw new Error(`the Home's build ${st.readyState.toLowerCase()}`);
-          if (!DRY) await new Promise((ok) => setTimeout(ok, 10_000));
-        }
-        throw new Error('the Home did not finish building in 20 minutes');
-      };
+      if (!checkedHome || !state.vercelProjectId) throw new Error('Missing the approved Home source or project.');
+      const projectId = state.vercelProjectId;
+      const deployHome = () => deployHomeRevision(vercel, names.home, projectId, checkedHome);
       // Its OWN, EMPTY key-value store (runbook §5 ⚠: a shared store opens the wrong Home), made through the Vercel
       // account's Upstash integration, as the existing Homes' stores were (an Upstash account Vercel manages cannot
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.

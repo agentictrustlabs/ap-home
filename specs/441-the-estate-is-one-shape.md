@@ -322,3 +322,25 @@ Do not change existing worker secrets, key material or account state during this
 Limit new static pilot handoffs to seven days with at least two hours remaining on delivery.
 Allow shorter lifetimes with timely renewal. A production deployment needs renewable workload
 identity. Track replacement and withdrawal of legacy tokens separately from the build change.
+
+## Deploy the revision that passed CI (A1202-H-19)
+
+For every credentialed estate workflow, require successful push CI on the
+selected master revision. Check the current remote master again after setup,
+before running the operator step. Stop if that revision changed or the latest
+CI run is no longer successful. Preserve the generated-file exception for
+resuming an approved estate. Its Home source is the checked master revision,
+never the generated checkpoint. Check a separate Town checkout against its
+own repository, master revision and push CI before using its tools or files.
+
+Pin the Home GitHub repository and full revision in both the one-click
+and demo rebuild requests. Confirm the deployment ID and source revision
+when the provider reports readiness. An absent or inconsistent receipt
+requires operator reconciliation before proceeding. This check cannot
+reverse a completed deployment. Local operators retain their existing
+credentials. Local rebuilds use the current successful master commit of
+the named repository. A dry run must make no provider calls.
+
+CI checks on this path do not cover direct pushes of generated configuration,
+automatic provider deployments, or an independent review of the configuration.
+Track these separately before publication.

@@ -107,3 +107,40 @@ test('only signed, current and separate AKCS callers for the exact town request 
     reject(record({ vaultToken: token('vault', changes) }));
   }
 });
+
+import { deployHomeRevision, homeSource } from './home-deployment.mts';
+
+const build = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'example/home', GITHUB_REF: 'refs/heads/master', GITHUB_SHA: 'a'.repeat(40) };
+const gitSource = homeSource('example/home', false, build);
+test('Home source is the master push checked by the workflow, including on resume', () => {
+  assert.deepEqual(gitSource, { type: 'github', org: 'example', repo: 'home', ref: 'master', sha: build.GITHUB_SHA });
+  for (const override of [{ GITHUB_SHA: '' }, { GITHUB_REPOSITORY: 'other/home' }, { GITHUB_REF: 'refs/heads/dev' }, { AP_HOME_REF: 'dev' }]) {
+    assert.throws(() => homeSource('example/home', false, { ...build, ...override }));
+  }
+  assert.equal(homeSource('example/home', true, {}).sha, '1'.repeat(40));
+});
+
+function exerciseDeployment(status: object, start = 201, read = 200) {
+  const id = 'dpl_test';
+  return deployHomeRevision(async (path, init) => {
+    if (init?.method === 'POST') {
+      assert.equal(path, '/v13/deployments');
+      assert.deepEqual(JSON.parse(String(init.body)), { name: 'home', project: 'prj_1', target: 'production', gitSource });
+      return { status: start, json: async () => ({ id }) };
+    }
+    assert.equal(path, '/v13/deployments/' + id);
+    return { status: read, json: async () => ({ id, readyState: 'READY', ...status }) };
+  }, 'home', 'prj_1', gitSource);
+}
+
+test('the same deployment must confirm the exact revision, including on a demo rebuild', async () => {
+  await exerciseDeployment({ gitSource });
+  await exerciseDeployment({ meta: { githubCommitSha: gitSource.sha } });
+  for (const status of [{}, { id: 'dpl_other', gitSource }, { gitSource: { ...gitSource, sha: 'b'.repeat(40) } },
+    { gitSource: { ...gitSource, repo: 'other' } }, { gitSource, meta: { githubCommitSha: 'b'.repeat(40) } },
+    { readyState: 'ERROR' }, { readyState: 'CANCELED' }]) {
+    await assert.rejects(exerciseDeployment(status), /build|revision|ID/);
+  }
+  await assert.rejects(exerciseDeployment({ gitSource }, 403), /request failed/);
+  await assert.rejects(exerciseDeployment({ gitSource }, 201, 500), /Cannot confirm/);
+});

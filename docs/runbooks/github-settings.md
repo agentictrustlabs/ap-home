@@ -69,3 +69,23 @@ least two hours for deployment. Provision an automated, renewable workload ident
 Existing caller tokens and Azure role assignments have separate lifecycles. Confirm continuity, replace old
 credentials, revoke obsolete grants at their issuer and remove any remaining repository-level administrative
 secrets. Verify a denied operation with the retired identity through the authorized provider review process.
+
+### Check both source revisions before provisioning
+
+The candidate checks the selected Home commit again after setup. When a
+Town checkout is needed, use its existing repository credential with
+permission to read that repository's Actions results and contents. Confirm
+these permissions in staging before promotion. Owner-only Home provisioning
+does not need Town access. Preserve the separate operator access path.
+
+The Home builder and the demo rebuild send the tested SHA to Vercel and
+wait for that SHA on the same deployment ID. Local rebuilds require an
+authenticated GitHub CLI with read access to master and push CI in the
+named repository. If the response is missing or differs, check the actual
+deployment and the previous healthy revision in the provider console before
+retrying. A failed readback cannot undo a deployment. Check automatic
+promotions and the generated configuration review separately.
+
+For the request and readback shapes see the Vercel
+[deployment endpoint](https://vercel.com/docs/rest-api/deployments/create-a-new-deployment)
+and [API schema](https://openapi.vercel.sh/).

@@ -49,6 +49,9 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Confirm Home master and CI after setup
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh --confirm
       - name: deploy
         working-directory: apps/estate
         env:

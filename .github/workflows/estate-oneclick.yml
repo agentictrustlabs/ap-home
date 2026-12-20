@@ -93,6 +93,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ${{ vars.AP_TOWN_REPO || 'agentictrustlabs/ap-town' }}
+          ref: master
           path: ap-town
           token: ${{ secrets.AP_TOWN_PUSH_TOKEN }}
           persist-credentials: true
@@ -108,11 +109,20 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Check estate readiness provisioning
         run: pnpm exec tsx --test scripts/estate-oneclick/readiness.test.mts
+      - name: Verify Town master and push CI
+        if: env.NEEDS_TOWN == 'true'
+        env:
+          AP_TOWN_REPO: ${{ vars.AP_TOWN_REPO || 'agentictrustlabs/ap-town' }}
+          GH_TOKEN: ${{ secrets.AP_TOWN_PUSH_TOKEN }}
+        run: bash scripts/check-estate-ci.sh --town
       - name: Install ap-town
         if: env.NEEDS_TOWN == 'true'
         working-directory: ap-town
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Confirm Home master and CI after setup
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh --confirm
       - name: Build the estate
         env:
           ESTATE_ID: ${{ inputs.estate_id }}

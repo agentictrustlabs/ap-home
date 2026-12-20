@@ -16,6 +16,7 @@
 //
 //   RPC_URL=<gateway url with a write token> FUNDER_PRIVATE_KEY=… VERCEL_TOKEN=… VERCEL_TEAM_ID=… \
 //     npx tsx scripts/estate-oneclick/demo-people.mts --estate <id> [--project <id>-home] [--redeploy] [--repo org/repo] [--steward-only]
+import { deployHomeRevision, homeSource } from './home-deployment.mts';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -52,6 +53,7 @@ const homeVars = deriveHomeVars(declaration);
 if (homeVars.DEMO_PERSONAS_ENABLED !== 'true') { console.error(`${estate} does not declare demo people (stage ${declaration.stage}) — nothing to do`); process.exit(2); }
 const redeploy = process.argv.includes('--redeploy');
 const repo = arg('repo') ?? 'agentictrustlabs/ap-home';
+const checkedHome = redeploy ? homeSource(repo) : undefined;
 const RPC = need('RPC_URL');
 const funder = need('FUNDER_PRIVATE_KEY') as Hex;
 const token = need('VERCEL_TOKEN');
@@ -115,15 +117,7 @@ const put = await vercel(`/v10/projects/${project}/env?upsert=true`, { method: '
 if (put.status >= 300) { console.error(`Vercel refused the demo-people settings (${put.status})`); process.exit(1); }
 console.log(`set on ${project}: ${vars.map((v) => v.key).join(', ')}`);
 
-if (redeploy) {
-  const [org, name] = repo.split('/');
-  const dep = (await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: project, project, target: 'production', gitSource: { type: 'github', org, repo: name, ref: process.env.AP_HOME_REF || 'master' } }) })).json()) as { id?: string; error?: { message?: string } };
-  if (!dep.id) { console.error(`Vercel would not start the Home's build: ${dep.error?.message ?? 'no deployment id'}`); process.exit(1); }
-  for (let i = 0; i < 120; i++) {
-    const st = (await (await vercel(`/v13/deployments/${dep.id}`)).json()) as { readyState?: string };
-    if (st.readyState === 'READY') { console.log(`${project} rebuilt`); process.exit(0); }
-    if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') { console.error(`the Home's build ${st.readyState.toLowerCase()}`); process.exit(1); }
-    await new Promise((r) => setTimeout(r, 10_000));
-  }
-  console.error('the Home did not finish building in 20 minutes'); process.exit(1);
+if (checkedHome) {
+  await deployHomeRevision(vercel, project, project, checkedHome);
+  console.log(project + ' rebuilt at ' + checkedHome.sha);
 }
