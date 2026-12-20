@@ -7,7 +7,8 @@
     "key-vault",
     "chain-access",
     "agents",
-    "secrets"
+    "secrets",
+    "deploy"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\""
