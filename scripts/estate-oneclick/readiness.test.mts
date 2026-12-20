@@ -65,3 +65,9 @@ test("aims-w2 H10 — a stamped RUNTIME gets its own runtime audit archive, the 
   assert.match(block, /\[env.test-estate.triggers\]\ncrons = \["17 \* \* \* \*"\]/);
   assert.doesNotMatch(block, /\*\/2 \* \* \* \*/); // faithnet's cache warmer is not copied
 });
+test('a new estate\'s vault does not take faithnet\'s declared vault settings', () => {
+  const vaultToml = '[env.faithnet]\nname = "faithnet-vault"\n[env.faithnet.vars]\nLEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"\nLEGACY_VAULT_KEY_DELEGATION_MANAGERS = "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"\nVAULT_KEEP = "yes"\n';
+  const { block } = stampEnvBlock(vaultToml, { ...input, app: 'vault' as const });
+  assert.doesNotMatch(block, /LEGACY_VAULT_KEY/);
+  assert.match(block, /VAULT_KEEP = "yes"/);
+});
