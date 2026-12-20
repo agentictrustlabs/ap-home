@@ -540,3 +540,54 @@ class_name = "SmartAgentBudgetDO"
 [[env.front-range-churches.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+# ── commons (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.commons]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "commons-vault"
+workers_dev = true
+
+[env.commons.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
+
+[env.commons.vars]
+AKCS_TENANT_ID = "commons"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+MCP_AUDIENCE = "urn:mcp:server:person"
+ESTATE_ID = "commons"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xd37D4E8371F5b69484bDCf0bA9c5dA3ad47B6405"
+DELEGATION_MANAGER = "0x622c868A4543e3Cd9cF79414321015838C03a396"
+TIMESTAMP_ENFORCER = "0xEEB0456F5B12b71f1399c33065894B9c98b3c7d1"
+ALLOWED_TARGETS_ENFORCER = "0x2c2EC1f3632e0d913E09815807D677C8E4E9D747"
+ALLOWED_METHODS_ENFORCER = "0x9cfF7869A596aE6Be72DeD87716FcaEA67D32a86"
+VALUE_ENFORCER = "0x961DC06dd03a19AA6c8c8dee2E1FD219f5EcdDc2"
+CHAIN_ID = "3431798"
+DEMO_OAUTH_MINT_ENABLED = "false"
+DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_SKIP_PROOF = "false"
+DEMO_NATIVE_MCP_ENABLED = "true"
+SA_BUDGET_LIMIT_UNITS = "50000"
+STAGE2_VERIFIED_LIMIT = "600"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
+A2A_KMS_BACKEND = "agentic-kms"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
+
+[[env.commons.d1_databases]]
+binding = "DB"
+database_name = "commons-db"
+database_id = "__D1_DB__"
+migrations_dir = "migrations"
+
+[[env.commons.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "commons-vault-audit-archive"
+
+[[env.commons.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.commons.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]

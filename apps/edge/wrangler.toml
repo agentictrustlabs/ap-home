@@ -347,3 +347,39 @@ service = "front-range-churches-vault"
 [[env.front-range-churches.services]]
 binding = "A2A"
 service = "front-range-churches-runtime"
+
+# ── commons (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.commons]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "commons-edge"
+workers_dev = true
+
+[env.commons.vars]
+EDGE_ALLOWED_ORIGINS = "https://commons-home.vercel.app,https://*.commons-home.vercel.app,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3431798"
+ENTRY_POINT = "0x373eF1779EdeBF4bDF63144E68c9c97d677743C5"
+DELEGATION_MANAGER = "0x622c868A4543e3Cd9cF79414321015838C03a396"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xd37D4E8371F5b69484bDCf0bA9c5dA3ad47B6405"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.commons.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.commons.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.commons.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "65272"
+simple = { limit = 120, period = 60 }
+
+[[env.commons.services]]
+binding = "MCP"
+service = "commons-vault"
+
+[[env.commons.services]]
+binding = "A2A"
+service = "commons-runtime"

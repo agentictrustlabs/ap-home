@@ -1921,3 +1921,159 @@ name = "SEND_EMAIL"
 
 [env.front-range-churches.build]
 command = "npx tsx scripts/deploy.mts --preflight-only --env front-range-churches"
+
+# ── commons (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.commons]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "commons-runtime"
+workers_dev = true
+
+[env.commons.triggers]
+crons = ["17 * * * *"]
+[env.commons.ai]
+binding = "AI"
+
+[env.commons.vars]
+ESTATE_ID = "commons"
+ESTATE_STAGE = "development"
+AKCS_TENANT_ID = "commons"
+BROKER_ISS = "https://commons-home.vercel.app"
+BROKER_JWKS_URL = "https://commons-home.vercel.app/jwks"
+MCP_URL = "https://commons-vault.richardpedersen3.workers.dev"
+DEMO_EDGE_URL = "https://commons-edge.richardpedersen3.workers.dev"
+A2A_PUBLIC_BASE_DOMAIN = "commons-runtime.richardpedersen3.workers.dev"
+ALLOWED_ORIGINS = "https://commons-home.vercel.app,https://*.commons-home.vercel.app,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+SESSION_PROVENANCE_CUTOVER = "1797801004"
+SESSION_DEPLOY_DAILY_CAP = "50"
+A2A_KMS_BACKEND = "agentic-kms"
+A2A_CUSTODY_KMS_BACKEND = "local-aes"
+A2A_RELAYER_KMS_BACKEND = "agentic-kms"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+ORCHESTRATION_LLM = "gemini"
+EMAIL_FROM = "invites@faithnet.ai"
+EMAIL_FROM_NAME = "Commons"
+FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
+ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
+CONTRACTS_GENERATION = "5"
+ARD_REGISTRY_ORIGIN = "https://commons-registry.agenticprimitives.foundation"
+CHAIN_ID = "3431798"
+SKILL_SELECTION_DEFAULT = "selective"
+SKILL_SELECTION_ASKER_CONTEXT = "full"
+SKILL_SELECTION_PLAN = "choice"
+OPS_RECORDS_DEFAULT = "cached"
+ANSWER_STREAM_DEFAULT = "on"
+SKILL_ANSWER_MODEL_DEFAULT = "minimal"
+PLAN_REGRESSION_DEFAULT = "on"
+RESOLVE_CONTEXT_DEFAULT = "on"
+PLAN_CONTINUATION_DEFAULT = "on"
+ORCHESTRATION_ROUTE = "budget"
+ORCHESTRATION_GATEWAY = "on"
+COMPOSER_MAX_TOKENS = "2400"
+ASSISTANT_RATE_MAX = "60"
+PUBLIC_GRAPH_URL = "https://commons-registry.agenticprimitives.foundation"
+SA_BUDGET_LIMIT_UNITS = "50000"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+PAYMASTER = "0xC70687DF93098Ba634172eB7d8d14852ce67FB1d"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xd37D4E8371F5b69484bDCf0bA9c5dA3ad47B6405"
+ENTRY_POINT = "0x373eF1779EdeBF4bDF63144E68c9c97d677743C5"
+DELEGATION_MANAGER = "0x622c868A4543e3Cd9cF79414321015838C03a396"
+AGENT_ACCOUNT_FACTORY = "0x2550e528C5c5dc2A31238F4fEE66E40D5F8A8B62"
+TIMESTAMP_ENFORCER = "0xEEB0456F5B12b71f1399c33065894B9c98b3c7d1"
+ALLOWED_TARGETS_ENFORCER = "0x2c2EC1f3632e0d913E09815807D677C8E4E9D747"
+ALLOWED_METHODS_ENFORCER = "0x9cfF7869A596aE6Be72DeD87716FcaEA67D32a86"
+VALUE_ENFORCER = "0x961DC06dd03a19AA6c8c8dee2E1FD219f5EcdDc2"
+CUSTODY_POLICY = "0x2A6b2CD95C7936E35c309AbDeB8b763598970797"
+QUORUM_ENFORCER = "0x9437bAdc3551d2a143A49B60AfF5AccE592255d7"
+APPROVED_HASH_REGISTRY = "0x8f3a5d2E30cA6a9780fB19E93D28Df9a6B98C795"
+AGENT_NAME_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+AGENT_NAME_UNIVERSAL_RESOLVER = "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"
+PROFILE_RESOLVER = "0xC60Da51509e9F4e6f68aF14B18E4ee9158F881AD"
+PERMISSIONLESS_SUBREGISTRIES = '{"me":"0xbfdBCdb1C8C3D6eBf2cA71e98Dd791a2f95E6421","org":"0xe2Ede123F2cb00A808e1fE44FdBE498F9A4500D8","team":"0x59D0D9e041C7c32546341EC37Ab81C8E5403E773","svc":"0xB31cc796C7c03fA512539bc5Cc375d84181D005C","workspace":"0x19F75059c506931622279fe9F02F09321Df7E025","treasury":"0x65d3De43693BC4F17069Eef59ce2b8210a5B12cd","registry":"0x7a56749DBE03AAF998868ACd5054bB9a85293eA4","church":"0x3ac0e53487282C824155753E71561d3874250e09","circle":"0xF9467AdB14501F3D67Dee9262b7Ff333C13C2b89","household":"0x3c881EB821b6d87B8341199d50DF11dd608a87ba"}'
+PRICED_SUBREGISTRIES = '{"me":"0x19B7d8F639e31E7E837AF18f583D9c767450FA86","org":"0xC2817cfE073c1D2D74F66Fe1f2fD87a8859Fc44e","team":"0xC802e24943AE3282563208413a666a0E2370b782","svc":"0x151fcFDBE0519151E6060fD5a5Ef2a54Cbba871a","workspace":"0xe39478C3ef348AE6De7bCC47a44a0A0Df3cDF8C4","treasury":"0xcd44551c278c14785D841018D065D91768d2E1b8","registry":"0x3234b1dEEEee8Ec8132213dD92F08732eE34bEe8","church":"0x8225B12d4A62b62aC10DA6198B8709FDcf8d7090","circle":"0xc4CEdDD6EFb92758cEf83232fe47736F5f4aeB95","household":"0x0996bb5EA5979384c742ed15c1A20F7BB69058DD"}'
+AGENT_RELATIONSHIP = "0x57a62A52Ab8e43DA46c7037C05BFcC59F6aA1513"
+KB_RETRIEVAL = "playbook"
+DEMO_SSO_AUD = "demo-sso"
+DIGEST_BINDING_ENFORCER = "0x8A407Af7099cDB6D9b74c70baa4f62b7FEB1cC91"
+RECEIPT_ANCHOR_REGISTRY = "0x142a6b8261c03ab60815995b35bfb09afd6478cf"
+PAYLOAD_CLASSES_ENFORCER = "0xCdC8C10e4f091bE35A4E639748F64B247e1b0DD3"
+TREASURY_SPEND_POLICY = "0x950cC522a650052CaAAa8De1b7D6E4c0241618DC"
+ONTOLOGY_TERM_REGISTRY = "0x969498bBa11869A25991877bb7f000FD4a3cedfa"
+PAYMENT_ENFORCER = "0xf12f1B3d3E5ABab5C13A0f81b410E89Ee93A8846"
+MOCK_USDC = "0x1415e57013D32a77D00Ac6ea3dE420D32234C38f"
+
+[env.commons.durable_objects]
+bindings = [
+  { name = "SESSIONS", class_name = "SessionStoreDO" },
+  { name = "A2A_TASKS", class_name = "A2aTaskDO" },
+  { name = "INTERACTIONS", class_name = "InteractionsDO" },
+  { name = "HUDDLES", class_name = "HuddleRoomDO" },
+  { name = "PRESENCE", class_name = "PresenceDO" },
+  { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
+  { name = "EXPERIMENTS", class_name = "ExperimentDO" },
+  { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "commons-vault" },
+]
+
+[[env.commons.d1_databases]]
+binding = "OPS"
+database_name = "commons-ops"
+database_id = "__D1_OPS__"
+
+[[env.commons.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "commons-runtime-audit-archive"
+
+[[env.commons.queues.producers]]
+binding = "RUNTIME_WAKE"
+queue = "runtime-wake-commons"
+
+[[env.commons.queues.producers]]
+binding = "SHELF_INDEX"
+queue = "shelf-index-commons"
+
+[[env.commons.queues.consumers]]
+queue = "runtime-wake-commons"
+max_batch_size = 10
+max_batch_timeout = 2
+max_retries = 2
+max_concurrency = 2
+
+[[env.commons.kv_namespaces]]
+binding = "BRIDGE_NONCES"
+id = "__KV_BRIDGE_NONCES__"
+[[env.commons.kv_namespaces]]
+binding = "SUBJECT_SA_MAP"
+id = "__KV_SUBJECT_SA_MAP__"
+[[env.commons.kv_namespaces]]
+binding = "FED_TOKENS"
+id = "__KV_FED_TOKENS__"
+
+[[env.commons.kv_namespaces]]
+binding = "RELEASED_CARDS"
+id = "__KV_RELEASED_CARDS__"
+
+[[env.commons.services]]
+binding = "MCP"
+service = "commons-vault"
+
+[[env.commons.services]]
+binding = "DISCOVERY_MCP"
+service = "demo-discovery-mcp-faithnet"
+
+[[env.commons.services]]
+binding = "SKILLS_MCP"
+service = "skills-mcp"
+
+[[env.commons.workflows]]
+name = "commons-approval"
+binding = "HARNESS_WORKFLOW"
+class_name = "HarnessApprovalWorkflow"
+
+[[env.commons.send_email]]
+name = "SEND_EMAIL"
+
+[env.commons.build]
+command = "npx tsx scripts/deploy.mts --preflight-only --env commons"
