@@ -909,6 +909,13 @@ const steps: Record<string, Step> = {
     run: async () => {
       const base = process.env.AP_HOME_REF || 'master';
       persist(`estate: ${request.id} — built (one-click, request ${request.requestId})`);
+      // A town that publishes a descriptor keeps its estates in its own registry, and the Home and Workers were built
+      // from this run: the configuration stays on the estate's own branch. Nothing lands on the default branch, so no
+      // other Home rebuilds and no other estate's settings move.
+      if (TOWN.deployment) {
+        console.log(`  its configuration stays on branch estate/${request.id}; ${base} is unchanged (a ${TOWN.displayName} estate)`);
+        return;
+      }
       // The step state belongs to the estate's branch, not to the default branch.
       ctx.sh('git', ['rm', '--cached', '--quiet', '--ignore-unmatch', STATE_FILE]);
       ctx.sh('git', ['-c', 'user.name=createestate', '-c', `user.email=createestate@${new URL(TOWN.townOrigin).host}`, 'commit', '--allow-empty', '-m', `estate: ${request.id} (one-click, request ${request.requestId})`]);

@@ -388,7 +388,10 @@ export const ESTATES_DIR = 'estates';
  */
 export const deploymentRecord = (d: EstateDeclaration): { file: string; record: Deployment | null } => {
   const name = d.deployment ?? d.town;
-  const file = join('node_modules', '@agenticprimitives', 'contracts', `deployments-${name}.json`);
+  // A town that publishes a descriptor: its record is the one the build checked against the town's signature
+  // (scripts/estate-oneclick/town.mts sets DEPLOYMENT and DEPLOYMENT_FILE), not one shipped in the npm package.
+  const own = process.env.DEPLOYMENT_FILE && process.env.DEPLOYMENT === name ? process.env.DEPLOYMENT_FILE : null;
+  const file = own ?? join('node_modules', '@agenticprimitives', 'contracts', `deployments-${name}.json`);
   try { return { file, record: JSON.parse(readFileSync(file, 'utf8')) as Deployment }; } catch { return { file, record: null }; }
 };
 
