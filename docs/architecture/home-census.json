@@ -830,7 +830,11 @@
         "profile.contact.update"
       ],
       "tests": [
-        "apps/home/src/lib/profile-location.test.ts"
+        "apps/home/src/lib/profile-location.test.ts",
+        "apps/agent-runtime/test/public-name-preferences.test.ts"
+      ],
+      "endpoints": [
+        "/harness/public-name-preferences"
       ]
     },
     {
