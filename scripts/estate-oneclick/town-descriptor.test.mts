@@ -12,6 +12,7 @@ const descriptor = (over: Record<string, unknown> = {}) => ({
   services: { agent: 'https://agent.example', naming: 'https://naming.example', registry: 'https://registry.example', estates: 'https://agent.example/api/registry' },
   names: { roots: ['me', 'org'], estateRoot: 'estate' },
   hosting: { cloudflareAccount: 'acc', workersSubdomain: 'sub', gatewayTokensKv: 'kv' },
+  keyCustody: { model: 'shared', issuer: 'https://akcs-pilot.faithnet.internal', audience: 'akcs-pilot' },
   ...over,
 });
 const key = generatePrivateKey();
@@ -39,6 +40,8 @@ test('a descriptor is refused when its signature, signer, generation, chain or e
   await assert.rejects(townFromDescriptor(await sign(descriptor({ chain: { ...descriptor().chain, generation: 4 } })), o), /not generation 5/);
   await assert.rejects(townFromDescriptor(await sign(descriptor({ chain: { ...descriptor().chain, id: 1 } })), o), /for chain 3432062, not 1/);
   await assert.rejects(townFromDescriptor(await sign(descriptor({ chain: { ...descriptor().chain, deploymentEpoch: 'ep_0000000000000000' } })), o), /epoch/);
+  await assert.rejects(townFromDescriptor(await sign(descriptor({ keyCustody: { model: 'own', issuer: 'https://kms.elsewhere' } })), o), /shared one/);
+  await assert.rejects(townFromDescriptor(await sign(descriptor({ keyCustody: undefined })), o), /not declared/);
 });
 
 test('the epoch is agenticprimitives\' spec-311 epoch: case-blind over the four authority addresses', () => {
