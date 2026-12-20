@@ -426,6 +426,11 @@ async function homeStore(): Promise<void> {
     save();
   }
   if (!state.kvConnected) {
+    // Already connected by an attempt that failed before saving so: Vercel answers a second connect with a 500.
+    const st = await (await vercel(`/v1/storage/stores/${state.kvStoreId}`)).json().catch(() => ({}));
+    if ((st.store?.projectsMetadata ?? []).some((p: { projectId?: string }) => p.projectId === state.vercelProjectId)) { state.kvConnected = true; save(); }
+  }
+  if (!state.kvConnected) {
     const r = await vercel(`/v1/integrations/installations/${cfg}/resources/${state.kvStoreId}/connections`, { method: 'POST', body: JSON.stringify({ projectId: state.vercelProjectId, envVarEnvironments: ['production', 'preview'], makeEnvVarsSensitive: true }) });
     if (r.status >= 300 && r.status !== 409) throw new Error(`Vercel did not connect the store to the Home (${r.status})`);
     state.kvConnected = true;
