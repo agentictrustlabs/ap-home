@@ -21,7 +21,7 @@
 // Pure text in, text out. The `cloud-resources` step and the deploy run against what this writes.
 
 import { createHash } from 'node:crypto';
-import { POSTURE, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
+import { POSTURE, VAULT_DECLARED_SETTINGS, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
 import { loadTown, type TownProfile } from './town.mts';
 
 export type App = 'runtime' | 'vault' | 'edge' | 'homeMcp';
@@ -152,6 +152,9 @@ function stampVars(body: string[], input: StampInput, dropped: string[]): string
   const kept: Array<[string, string]> = [];
   for (const [k, v] of parseVars(body)) {
     if (k in overrides || LATER.has(k)) continue;
+    // The vault's declared settings (pre-reset key bindings) are each estate's own declaration (spec 448): a new
+    // estate has no pre-reset accounts, and check:estate-shape refuses a vault value its declaration does not carry.
+    if (input.app === 'vault' && (VAULT_DECLARED_SETTINGS as readonly string[]).includes(k)) { dropped.push(`${k} — faithnet's declared vault setting, not this estate's`); continue; }
     if (input.siblingExtras.includes(k)) { dropped.push(`${k} — faithnet's product choice (an extra)`); continue; }
     // The runtime is what check:estate-shape reads, and it flags anything it cannot classify. So the runtime takes
     // only what is the TOWN's (the baseline) or what EVERY estate carries; the sibling's other settings stay its own.

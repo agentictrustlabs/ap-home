@@ -434,6 +434,13 @@ const steps: Record<string, Step> = {
           ...(from ? { outboundEmail: { from, name: request.name } } : {}) });
         writeFileSync(path, appendBlock(toml, r.block));
         state.notes.push(...r.dropped.filter((x) => x.startsWith('REVIEW')).map((x) => `${app}: ${x}`));
+        // The sender the runtime was given is this estate's choice, so it is declared with its other extras —
+        // check:estate-shape refuses a runtime setting that is neither derived, posture, nor a declared extra.
+        if (app === 'runtime' && from) {
+          const dd = decl();
+          dd.extras = { ...(dd.extras ?? {}), EMAIL_FROM: from, EMAIL_FROM_NAME: request.name };
+          writeDecl(dd);
+        }
         if (OWN) state.notes.push(...r.dropped.filter((x) => x.includes('another Cloudflare account')).map((x) => `${app}: ${x.replace(/^\[[^\]]+\] /, '')} — off until the town offers it over the internet`));
       }
     },
