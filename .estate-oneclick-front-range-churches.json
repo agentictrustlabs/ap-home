@@ -10,7 +10,8 @@
     "secrets",
     "deploy",
     "custody",
-    "names"
+    "names",
+    "home"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\""
@@ -18,5 +19,7 @@
   "operatorNotes": [],
   "vercelProjectId": "prj_QLOcyHPPfVageVLAo30MtlyCee8H",
   "homeHost": "front-range-churches-home.vercel.app",
-  "gatewayTokenHash": "6457e4014eb7e101e3b31342eac2cf83539bf63291cb6309c59d173624ab30f3"
+  "gatewayTokenHash": "6457e4014eb7e101e3b31342eac2cf83539bf63291cb6309c59d173624ab30f3",
+  "kvStoreId": "store_ZcP1mrZ65mLJmUA4",
+  "kvConnected": true
 }
