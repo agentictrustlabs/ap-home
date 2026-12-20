@@ -11,7 +11,8 @@
     "deploy",
     "custody",
     "deploy",
-    "deploy"
+    "deploy",
+    "home"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -27,5 +28,7 @@
   "vercelProjectId": "prj_WKDfPcwkwXNCPLhnqwmuSrbEoScO",
   "homeHost": "front-range-faith-home.vercel.app",
   "gatewayTokenHash": "7fee2565adb671757d51bbf4bbde30f373661d0aee8abb5b6afa7f6fa20ba09d",
-  "deployedDigest": "6c56914663c76c959b942f7a15b0a0c4c8a47b24707138670a2e5754a2145a2c"
+  "deployedDigest": "6c56914663c76c959b942f7a15b0a0c4c8a47b24707138670a2e5754a2145a2c",
+  "kvStoreId": "store_pGLzOKLE1X3pKu2c",
+  "kvConnected": true
 }
