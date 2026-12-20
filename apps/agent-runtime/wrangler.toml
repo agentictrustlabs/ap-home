@@ -1921,3 +1921,158 @@ name = "SEND_EMAIL"
 
 [env.front-range-churches.build]
 command = "npx tsx scripts/deploy.mts --preflight-only --env front-range-churches"
+
+# ── front-range-faith (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.front-range-faith]
+name = "front-range-faith-runtime"
+workers_dev = true
+
+[env.front-range-faith.triggers]
+crons = ["17 * * * *"]
+[env.front-range-faith.ai]
+binding = "AI"
+
+[env.front-range-faith.vars]
+ESTATE_ID = "front-range-faith"
+ESTATE_STAGE = "development"
+AKCS_TENANT_ID = "front-range-faith"
+BROKER_ISS = "https://front-range-faith-home.vercel.app"
+BROKER_JWKS_URL = "https://front-range-faith-home.vercel.app/jwks"
+MCP_URL = "https://front-range-faith-vault.richardpedersen3.workers.dev"
+DEMO_EDGE_URL = "https://front-range-faith-edge.richardpedersen3.workers.dev"
+A2A_PUBLIC_BASE_DOMAIN = "front-range-faith-runtime.richardpedersen3.workers.dev"
+ALLOWED_ORIGINS = "https://front-range-faith-home.vercel.app,https://*.front-range-faith-home.vercel.app,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+SESSION_PROVENANCE_CUTOVER = "1797777134"
+SESSION_DEPLOY_DAILY_CAP = "50"
+A2A_KMS_BACKEND = "agentic-kms"
+A2A_CUSTODY_KMS_BACKEND = "local-aes"
+A2A_RELAYER_KMS_BACKEND = "agentic-kms"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+ORCHESTRATION_LLM = "gemini"
+EMAIL_FROM = "invites@faithnet.ai"
+EMAIL_FROM_NAME = "Front Range Churches"
+FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
+ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
+CONTRACTS_GENERATION = "5"
+ARD_REGISTRY_ORIGIN = "https://front-range-town-registry.richardpedersen3.workers.dev"
+CHAIN_ID = "3432062"
+SKILL_SELECTION_DEFAULT = "selective"
+SKILL_SELECTION_ASKER_CONTEXT = "full"
+SKILL_SELECTION_PLAN = "choice"
+OPS_RECORDS_DEFAULT = "cached"
+ANSWER_STREAM_DEFAULT = "on"
+SKILL_ANSWER_MODEL_DEFAULT = "minimal"
+PLAN_REGRESSION_DEFAULT = "on"
+RESOLVE_CONTEXT_DEFAULT = "on"
+PLAN_CONTINUATION_DEFAULT = "on"
+ORCHESTRATION_ROUTE = "budget"
+ORCHESTRATION_GATEWAY = "on"
+COMPOSER_MAX_TOKENS = "2400"
+ASSISTANT_RATE_MAX = "60"
+PUBLIC_GRAPH_URL = "https://front-range-town-registry.richardpedersen3.workers.dev"
+SA_BUDGET_LIMIT_UNITS = "50000"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+PAYMASTER = "0x2C4A591768c0edB8C50C2Ac46241175CEB093de2"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xf850d5F59f86f2B443144ed66024Bf510b73802a"
+ENTRY_POINT = "0xB8Dc3779f82153725078D18Fe7D4D3BD67B3270A"
+DELEGATION_MANAGER = "0xD6697ded7E12B5a83D4d940b3c743C7701C5F279"
+AGENT_ACCOUNT_FACTORY = "0x08Fa0a16602760F2a3883f5542d6c76803ee4841"
+TIMESTAMP_ENFORCER = "0xc6fD5b5Ec8ec558D02548bF78EC2759a8d81F7C4"
+ALLOWED_TARGETS_ENFORCER = "0x80D4eF1ADF2E7D8a5Eae6e462f22EFf62731a91E"
+ALLOWED_METHODS_ENFORCER = "0x65930c8Bb2cC742e14ACEcbEa7f88E8ad6759985"
+VALUE_ENFORCER = "0xfaF28F1d2F34F7786200f4F48aC62FAa38a9dA18"
+CUSTODY_POLICY = "0x309aFF977A7891819Ef8ec259A02aE0a40298d73"
+QUORUM_ENFORCER = "0x9aD2fD328388637eC34F239bB601297E5d1f9A4f"
+APPROVED_HASH_REGISTRY = "0x15DBFceC877DE1560C5A0Ff31D3F51d9A871AE61"
+AGENT_NAME_REGISTRY = "0x419B2451dF283E2EaE5CeE286dc54F4c7b548415"
+AGENT_NAME_UNIVERSAL_RESOLVER = "0x42Ea93Ff739263cccD3AfAB76DC73CF9e3305AcC"
+PROFILE_RESOLVER = "0x3E3858E60B864DcdeF021AA3CCF074B1D206B071"
+PERMISSIONLESS_SUBREGISTRIES = '{"me":"0xbfdBCdb1C8C3D6eBf2cA71e98Dd791a2f95E6421","org":"0xe2Ede123F2cb00A808e1fE44FdBE498F9A4500D8","team":"0x59D0D9e041C7c32546341EC37Ab81C8E5403E773","svc":"0xB31cc796C7c03fA512539bc5Cc375d84181D005C","workspace":"0x19F75059c506931622279fe9F02F09321Df7E025","treasury":"0x65d3De43693BC4F17069Eef59ce2b8210a5B12cd","registry":"0x7a56749DBE03AAF998868ACd5054bB9a85293eA4","church":"0x3ac0e53487282C824155753E71561d3874250e09","circle":"0xF9467AdB14501F3D67Dee9262b7Ff333C13C2b89","household":"0x3c881EB821b6d87B8341199d50DF11dd608a87ba"}'
+PRICED_SUBREGISTRIES = '{"me":"0x19B7d8F639e31E7E837AF18f583D9c767450FA86","org":"0xC2817cfE073c1D2D74F66Fe1f2fD87a8859Fc44e","team":"0xC802e24943AE3282563208413a666a0E2370b782","svc":"0x151fcFDBE0519151E6060fD5a5Ef2a54Cbba871a","workspace":"0xe39478C3ef348AE6De7bCC47a44a0A0Df3cDF8C4","treasury":"0xcd44551c278c14785D841018D065D91768d2E1b8","registry":"0x3234b1dEEEee8Ec8132213dD92F08732eE34bEe8","church":"0x8225B12d4A62b62aC10DA6198B8709FDcf8d7090","circle":"0xc4CEdDD6EFb92758cEf83232fe47736F5f4aeB95","household":"0x0996bb5EA5979384c742ed15c1A20F7BB69058DD"}'
+AGENT_RELATIONSHIP = "0xCE1CA469d4678902E4D81b956BD825eB99A6aeE4"
+KB_RETRIEVAL = "playbook"
+DEMO_SSO_AUD = "demo-sso"
+DIGEST_BINDING_ENFORCER = "0x12d7c5b082951f00136B8eE0F449734518622777"
+RECEIPT_ANCHOR_REGISTRY = "0x6531d9b4c76399afa1f2ec40ba5a097fd5215581"
+PAYLOAD_CLASSES_ENFORCER = "0xf211d63acfF63E462D2eF735DB7c65887eefae49"
+TREASURY_SPEND_POLICY = "0x9E035342430F45426E83634765942e5688d41452"
+ONTOLOGY_TERM_REGISTRY = "0xD1070A377423bb7694B42aBf2C223e18AA0c68A5"
+PAYMENT_ENFORCER = "0x7799247a46A2C8201D3B19716d93401e7C28A4Fd"
+MOCK_USDC = "0x89ed14D13B1e7a32702A29737af26aE6134b905E"
+
+[env.front-range-faith.durable_objects]
+bindings = [
+  { name = "SESSIONS", class_name = "SessionStoreDO" },
+  { name = "A2A_TASKS", class_name = "A2aTaskDO" },
+  { name = "INTERACTIONS", class_name = "InteractionsDO" },
+  { name = "HUDDLES", class_name = "HuddleRoomDO" },
+  { name = "PRESENCE", class_name = "PresenceDO" },
+  { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
+  { name = "EXPERIMENTS", class_name = "ExperimentDO" },
+  { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "front-range-faith-vault" },
+]
+
+[[env.front-range-faith.d1_databases]]
+binding = "OPS"
+database_name = "front-range-faith-ops"
+database_id = "__D1_OPS__"
+
+[[env.front-range-faith.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "front-range-faith-runtime-audit-archive"
+
+[[env.front-range-faith.queues.producers]]
+binding = "RUNTIME_WAKE"
+queue = "runtime-wake-front-range-faith"
+
+[[env.front-range-faith.queues.producers]]
+binding = "SHELF_INDEX"
+queue = "shelf-index-front-range-faith"
+
+[[env.front-range-faith.queues.consumers]]
+queue = "runtime-wake-front-range-faith"
+max_batch_size = 10
+max_batch_timeout = 2
+max_retries = 2
+max_concurrency = 2
+
+[[env.front-range-faith.kv_namespaces]]
+binding = "BRIDGE_NONCES"
+id = "__KV_BRIDGE_NONCES__"
+[[env.front-range-faith.kv_namespaces]]
+binding = "SUBJECT_SA_MAP"
+id = "__KV_SUBJECT_SA_MAP__"
+[[env.front-range-faith.kv_namespaces]]
+binding = "FED_TOKENS"
+id = "__KV_FED_TOKENS__"
+
+[[env.front-range-faith.kv_namespaces]]
+binding = "RELEASED_CARDS"
+id = "__KV_RELEASED_CARDS__"
+
+[[env.front-range-faith.services]]
+binding = "MCP"
+service = "front-range-faith-vault"
+
+[[env.front-range-faith.services]]
+binding = "DISCOVERY_MCP"
+service = "demo-discovery-mcp-faithnet"
+
+[[env.front-range-faith.services]]
+binding = "SKILLS_MCP"
+service = "skills-mcp"
+
+[[env.front-range-faith.workflows]]
+name = "front-range-faith-approval"
+binding = "HARNESS_WORKFLOW"
+class_name = "HarnessApprovalWorkflow"
+
+[[env.front-range-faith.send_email]]
+name = "SEND_EMAIL"
+
+[env.front-range-faith.build]
+command = "npx tsx scripts/deploy.mts --preflight-only --env front-range-faith"

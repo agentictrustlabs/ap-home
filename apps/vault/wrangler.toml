@@ -540,3 +540,53 @@ class_name = "SmartAgentBudgetDO"
 [[env.front-range-churches.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+# ── front-range-faith (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.front-range-faith]
+name = "front-range-faith-vault"
+workers_dev = true
+
+[env.front-range-faith.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
+
+[env.front-range-faith.vars]
+AKCS_TENANT_ID = "front-range-faith"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+MCP_AUDIENCE = "urn:mcp:server:person"
+ESTATE_ID = "front-range-faith"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xf850d5F59f86f2B443144ed66024Bf510b73802a"
+DELEGATION_MANAGER = "0xD6697ded7E12B5a83D4d940b3c743C7701C5F279"
+TIMESTAMP_ENFORCER = "0xc6fD5b5Ec8ec558D02548bF78EC2759a8d81F7C4"
+ALLOWED_TARGETS_ENFORCER = "0x80D4eF1ADF2E7D8a5Eae6e462f22EFf62731a91E"
+ALLOWED_METHODS_ENFORCER = "0x65930c8Bb2cC742e14ACEcbEa7f88E8ad6759985"
+VALUE_ENFORCER = "0xfaF28F1d2F34F7786200f4F48aC62FAa38a9dA18"
+CHAIN_ID = "3432062"
+DEMO_OAUTH_MINT_ENABLED = "false"
+DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_SKIP_PROOF = "false"
+DEMO_NATIVE_MCP_ENABLED = "true"
+SA_BUDGET_LIMIT_UNITS = "50000"
+STAGE2_VERIFIED_LIMIT = "600"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
+A2A_KMS_BACKEND = "agentic-kms"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
+
+[[env.front-range-faith.d1_databases]]
+binding = "DB"
+database_name = "front-range-faith-db"
+database_id = "__D1_DB__"
+migrations_dir = "migrations"
+
+[[env.front-range-faith.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "front-range-faith-vault-audit-archive"
+
+[[env.front-range-faith.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.front-range-faith.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]

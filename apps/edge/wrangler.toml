@@ -347,3 +347,38 @@ service = "front-range-churches-vault"
 [[env.front-range-churches.services]]
 binding = "A2A"
 service = "front-range-churches-runtime"
+
+# ── front-range-faith (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.front-range-faith]
+name = "front-range-faith-edge"
+workers_dev = true
+
+[env.front-range-faith.vars]
+EDGE_ALLOWED_ORIGINS = "https://front-range-faith-home.vercel.app,https://*.front-range-faith-home.vercel.app,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3432062"
+ENTRY_POINT = "0xB8Dc3779f82153725078D18Fe7D4D3BD67B3270A"
+DELEGATION_MANAGER = "0xD6697ded7E12B5a83D4d940b3c743C7701C5F279"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xf850d5F59f86f2B443144ed66024Bf510b73802a"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.front-range-faith.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.front-range-faith.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.front-range-faith.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "44111"
+simple = { limit = 120, period = 60 }
+
+[[env.front-range-faith.services]]
+binding = "MCP"
+service = "front-range-faith-vault"
+
+[[env.front-range-faith.services]]
+binding = "A2A"
+service = "front-range-faith-runtime"
