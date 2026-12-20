@@ -823,7 +823,7 @@ const steps: Record<string, Step> = {
         ...(TOWN.deployment ? { NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(TOWN.deployment) } : {}),
         NEXT_PUBLIC_A2A_DOMAIN: new URL(d.hosts.runtime).host, NEXT_PUBLIC_DEMO_EDGE_ORIGIN: d.hosts.edge, NEXT_PUBLIC_HOME_MCP_ORIGIN: d.hosts.homeMcp,
         NEXT_PUBLIC_INTERACTIONS_SERVICE_SA: d.agents.interactions, NEXT_PUBLIC_DISCOVERY_A2A_URL: TOWN.discoveryA2a,
-        NEXT_PUBLIC_TOWN_NAMING_ORIGIN: TOWN.naming, NEXT_PUBLIC_AGENT_NAME_PARENTS: TOWN.nameRoots.join(','),
+        NEXT_PUBLIC_TOWN_NAMING_ORIGIN: TOWN.naming, NEXT_PUBLIC_TOWN_AGENT_ORIGIN: TOWN.townOrigin, NEXT_PUBLIC_AGENT_NAME_PARENTS: TOWN.nameRoots.join(','),
         // runbook §5 ⚠ — every other default is the first estate's; this one strands a person on sign-out if left.
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
