@@ -9,7 +9,8 @@
     "agents",
     "secrets",
     "deploy",
-    "custody"
+    "custody",
+    "deploy"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -22,5 +23,5 @@
   "vercelProjectId": "prj_WKDfPcwkwXNCPLhnqwmuSrbEoScO",
   "homeHost": "front-range-faith-home.vercel.app",
   "gatewayTokenHash": "7fee2565adb671757d51bbf4bbde30f373661d0aee8abb5b6afa7f6fa20ba09d",
-  "deployedDigest": "1097b6856bbf32c19c4e5fceb9eba6a0fb3fc9d52d49dce8d5a8c2a3e9bec504"
+  "deployedDigest": "850f1667f30fe2a326dc981bd0166ebe600c9dfc725c80a0a8ddee4c60fd6d84"
 }

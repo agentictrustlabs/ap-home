@@ -544,6 +544,7 @@ new_sqlite_classes = ["SmartAgentBudgetDO"]
 # ── front-range-faith (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
 # hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
 [env.front-range-faith]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 name = "front-range-faith-vault"
 workers_dev = true
 
