@@ -4,12 +4,14 @@
     "declare",
     "workers-config",
     "cloud-resources",
-    "key-vault"
+    "key-vault",
+    "chain-access"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\""
   ],
   "operatorNotes": [],
   "vercelProjectId": "prj_QLOcyHPPfVageVLAo30MtlyCee8H",
-  "homeHost": "front-range-churches-home.vercel.app"
+  "homeHost": "front-range-churches-home.vercel.app",
+  "gatewayTokenHash": "6457e4014eb7e101e3b31342eac2cf83539bf63291cb6309c59d173624ab30f3"
 }
