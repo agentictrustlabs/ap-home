@@ -409,6 +409,13 @@ async function homeStore(): Promise<void> {
   const cfg = process.env.VERCEL_UPSTASH_CONFIGURATION_ID || list.find((c) => c.slug === 'upstash')?.id;
   if (!cfg) throw new Error('This Vercel account has no Upstash integration. In Vercel: Storage → Create Database → Upstash for Redis, once; then re-run.');
   if (!state.kvStoreId) {
+    // An attempt that created the store and then failed before its state was saved: find it by name, never make a
+    // second (Vercel refuses the same name: "database with same name already exists").
+    const stores = await (await vercel('/v1/storage/stores')).json().catch(() => ({}));
+    const found = (stores.stores ?? []).find((x: { name?: string; id?: string }) => x.name === `${request.id}-home-kv`);
+    if (found?.id) { state.kvStoreId = found.id as string; save(); }
+  }
+  if (!state.kvStoreId) {
     // Hosted: Pay As You Go, like the town's other Homes. An owner's own account: Vercel picks a free plan unless KV_PLAN names one.
     // Upstash requires a region (Vercel: 'metadata should have required property primaryRegion'). iad1 = Vercel's default function region, next to the Home.
     const plan = process.env.KV_PLAN || (OWN ? '' : 'paid');
