@@ -2020,7 +2020,7 @@ bindings = [
 [[env.commons.d1_databases]]
 binding = "OPS"
 database_name = "commons-ops"
-database_id = "__D1_OPS__"
+database_id = "2c49ebcf-8d79-4010-be4c-c09aa9def11b"
 
 [[env.commons.r2_buckets]]
 binding = "AUDIT_ARCHIVE"
@@ -2043,17 +2043,17 @@ max_concurrency = 2
 
 [[env.commons.kv_namespaces]]
 binding = "BRIDGE_NONCES"
-id = "__KV_BRIDGE_NONCES__"
+id = "f098581e79c940f8a484c95fa52364db"
 [[env.commons.kv_namespaces]]
 binding = "SUBJECT_SA_MAP"
-id = "__KV_SUBJECT_SA_MAP__"
+id = "c14e453a6c984a4c93c2d80245b8afb0"
 [[env.commons.kv_namespaces]]
 binding = "FED_TOKENS"
-id = "__KV_FED_TOKENS__"
+id = "49edce654d704b54abe4fc300205ca72"
 
 [[env.commons.kv_namespaces]]
 binding = "RELEASED_CARDS"
-id = "__KV_RELEASED_CARDS__"
+id = "ccdcad23889d49a69657fb04622848fe"
 
 [[env.commons.services]]
 binding = "MCP"

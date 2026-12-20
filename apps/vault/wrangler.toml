@@ -577,7 +577,7 @@ ESTATE_STAGE = "development"
 [[env.commons.d1_databases]]
 binding = "DB"
 database_name = "commons-db"
-database_id = "__D1_DB__"
+database_id = "c9c6c7f5-41ef-4aae-a3b6-81260db8ab8f"
 migrations_dir = "migrations"
 
 [[env.commons.r2_buckets]]
