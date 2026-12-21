@@ -112,8 +112,8 @@ export function mintToken(run: CvmRun, k: Kms, id: string, subject: string): str
 export type AzRun = (args: string[]) => string;
 
 /** Creating a tenant or a signing key unseals through secure key release; binding callers and minting tokens do not. */
-export function needsUnseal(st: KmsState, id: string): boolean {
-  return !st.tenant || !st.keys[`${id}-relay`] || !st.keys[`${id}-interactions-session`];
+export function needsUnseal(st: KmsState, id: string, keys: readonly string[] = ['relay', 'interactions-session']): boolean {
+  return !st.tenant || keys.some((k) => !st.keys[`${id}-${k}`]);
 }
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -123,9 +123,12 @@ const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuf
  * The CVM's subnet has no way out by design, so this opens a temporary NAT gateway on it (as the town operator did by
  * hand on 2026-10-15) and ALWAYS removes it again — the CVM is closed before this returns, whether `fn` worked or not.
  */
-export function withEgress<T>(az: AzRun, run: CvmRun, k: Kms, id: string, fn: () => T): T {
+/** `keys`: the key names (after `<id>-`) `fn` may create — egress opens only if one of them is missing. Creating a
+ *  key unseals; a caller that creates a key not in the default pair must name it, or the unseal times out
+ *  (fr-estate-7: the home step's `home-gate` key, "secure key release timed out"). */
+export function withEgress<T>(az: AzRun, run: CvmRun, k: Kms, id: string, fn: () => T, keys?: readonly string[]): T {
   const e = k.egress;
-  if (!e || !needsUnseal(readStatus(run, k, id), id)) return fn();
+  if (!e || !needsUnseal(readStatus(run, k, id), id, keys)) return fn();
   const rg = ['-g', k.resourceGroup];
   const pip = 'pip-akcs-skr-build';
   const nat = 'nat-akcs-skr-build';
