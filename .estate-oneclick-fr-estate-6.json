@@ -7,7 +7,8 @@
     "key-vault",
     "chain-access",
     "agents",
-    "secrets"
+    "secrets",
+    "deploy"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -17,5 +18,6 @@
   "operatorNotes": [],
   "vercelProjectId": "prj_WwAT2Q6wgGhlWOBUBaQijw6dkgqc",
   "homeHost": "fr-estate-6-home.vercel.app",
-  "gatewayTokenHash": "3fb20694efb92875fe97a31987887173a62a82a002a9dc22782845c160d28e4c"
+  "gatewayTokenHash": "3fb20694efb92875fe97a31987887173a62a82a002a9dc22782845c160d28e4c",
+  "deployedDigest": "5261f04508d154e5b1da93d126ff5823ce08464bd305b0ba7469907c0a0d6a77"
 }
