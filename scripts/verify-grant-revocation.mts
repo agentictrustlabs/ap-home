@@ -16,7 +16,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME } from './fixture.mts';
+import { fixture as fx, HOME, nameOf } from './fixture.mts';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200), _status: r.status }; } };
 let bad = 0;
@@ -41,7 +41,7 @@ console.log(`── ${fx.people.steward} grants, then withdraws, a way to reach 
   const C = ((await import(`@agenticprimitives/contracts/deployments/${process.env.CHAIN_NAME ?? 'faithchain'}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
   const ENF = { delegationManager: C.delegationManager, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer, payloadClasses: C.payloadClassesEnforcer } as const;
   const ask = async (body: Record<string, unknown>) => j(await fetch(`${HOME}/a2a/harness/ask`, { method: 'POST', headers: H, body: JSON.stringify({ session: nathan.homeSession, addressee: NATHAN, ...body }) })) as { reply?: { kind?: string; error?: string; runRef?: string; requirement?: MandateRequirementV1; delegator?: Address; delegate?: Address; alsoApprove?: Array<{ digest: Hex }> } };
-  let r = await ask({ message: `ask ${fx.people.steward}.me for a way to reach a treasury of theirs (revocation gate ${Date.now().toString(36)})`, plan: { steps: [{ toolId: 'resolution.invitation.request', args: { owner: `${fx.people.steward}.me`, wants: 'treasury', purpose: 'the revocation gate' } }] } });
+  let r = await ask({ message: `ask ${nameOf(fx.people.steward)} for a way to reach a treasury of theirs (revocation gate ${Date.now().toString(36)})`, plan: { steps: [{ toolId: 'resolution.invitation.request', args: { owner: `${fx.people.steward}.me`, wants: 'treasury', purpose: 'the revocation gate' } }] } });
   let rep = r.reply;
   if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
     const caveats: Caveat[] = gateMandateCaveats(rep.requirement as MandateRequirementV1, ENF);   // plan-bound, as the Home mints (scripts/lib/mandate-caveats.mts)

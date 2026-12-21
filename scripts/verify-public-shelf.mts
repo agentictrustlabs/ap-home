@@ -18,7 +18,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { personaCustodian } from '@agenticprimitives/runtime-member';
-import { fixture as fx, HOME, HOME_MCP } from './fixture.mts';
+import { fixture as fx, HOME, HOME_MCP, nameOf } from './fixture.mts';
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
@@ -112,12 +112,12 @@ if (!conn.code) fail(`demo-connect ${fx.people.member}: ${JSON.stringify(conn).s
 const tok = await j(await mcpPost('/oauth/token', new URLSearchParams({ grant_type: 'authorization_code', code: conn.code, client_id: reg.client_id, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: v, resource: `${HOME_MCP}/mcp` }).toString()));
 if (!tok.access_token) fail(`token: ${JSON.stringify(tok).slice(0, 200)}`);
 const mcpCall = async (args: Record<string, unknown>) => { const r = await j(await mcpPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'public_shelf', arguments: args } }, { authorization: `Bearer ${tok.access_token}` })); return (r.result?.structuredContent ?? {}) as Record<string, unknown>; };
-const shelfViaMcp = await mcpCall({ agent: `${fx.people.steward}.me`, folder });
+const shelfViaMcp = await mcpCall({ agent: nameOf(fx.people.steward), folder });
 const mcpFiles = (shelfViaMcp.files ?? []) as Array<{ id: string }>;
 if (!mcpFiles.some((x) => x.id === `ag-${nonce}`) || mcpFiles.some((x) => x.id === `dr-${nonce}`)) fail(`public_shelf through the Home MCP is wrong: ${JSON.stringify(shelfViaMcp).slice(0, 300)}`);
-const docViaMcp = await mcpCall({ agent: `${fx.people.steward}.me`, id: `ag-${nonce}` });
+const docViaMcp = await mcpCall({ agent: nameOf(fx.people.steward), id: `ag-${nonce}` });
 if (docViaMcp.read !== true || !String(docViaMcp.text).includes(`tamarind-${nonce}`) || docViaMcp.untrusted !== true) fail(`public_shelf read through the Home MCP is wrong: ${JSON.stringify(docViaMcp).slice(0, 300)}`);
-const privateViaMcp = await mcpCall({ agent: `${fx.people.steward}.me`, id: `dr-${nonce}` });
+const privateViaMcp = await mcpCall({ agent: nameOf(fx.people.steward), id: `dr-${nonce}` });
 if (privateViaMcp.read !== false || JSON.stringify(privateViaMcp).includes('quince')) fail(`the private draft leaked through the Home MCP: ${JSON.stringify(privateViaMcp).slice(0, 200)}`);
 await mcpPost('/oauth/revoke', new URLSearchParams({ token: tok.access_token, client_id: reg.client_id }).toString()).catch(() => undefined);
 console.log(`  Claude's door · public_shelf as ${fx.people.member}: ${fx.people.steward}'s shelf and the page, the draft not on it`);

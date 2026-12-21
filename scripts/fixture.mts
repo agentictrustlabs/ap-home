@@ -68,6 +68,9 @@ export interface GateFixtureV1 {
   routineAgent: { handle: string; playbook: string } | null;
   /** The skills registry the playbooks are read from (the `~/skills` deployment). */
   skillsRegistry: string;
+  /** A person's NAME by handle, where it is not `<handle>.me`. On a town rooted at AP Commons names are global, so a demo
+   *  person claims one of their own (the e2e claim test makes `maya<random>.me`); Faithnet's are `<handle>.me`. */
+  names?: Record<string, string>;
   /** An outside ACP runtime as a member (spec 400 W1): its `.svc` (chartered by the steward) and the workspace it joined. */
   acpRuntime: { member: string; workspace: string } | null;
   /** Spec 400 W1c — a runtime member whose host is a Container the Worker WAKES (joined once by hand with
@@ -146,6 +149,8 @@ function load(): GateFixtureV1 {
 
 export const fixture: GateFixtureV1 = load();
 export const HOME = fixture.home;
+/** The name a person is addressed by: the fixture's `names[handle]`, else `<handle>.me`. */
+export const nameOf = (handle: string): string => fixture.names?.[handle] ?? `${handle}.me`;
 export const A2A = fixture.a2a;
 export const HOME_MCP = fixture.homeMcp;
 
