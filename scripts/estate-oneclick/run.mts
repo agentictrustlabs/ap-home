@@ -45,7 +45,11 @@ import { loadTown, resolveTown } from './town.mts';
 import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
-import { ensureNamingGate } from './naming-gate.mts';
+import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
+import { DEFAULT_DAILY_CAP } from '../lib/estate-treasury.mts';
+import { parseEstateServicesConfig } from '../../apps/home/src/lib/estate-services';
+import { NOT_JOINED, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
+import { homeFederationEnv } from './env-blocks.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -219,7 +223,7 @@ function makeCtx(): Ctx {
 }
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
-type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; notes: string[]; operatorNotes: string[] };
+type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
 const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 
@@ -261,8 +265,9 @@ async function fundNewRelay(funderKey: string, rpcUrl: string, file: string): Pr
   const pc = createPublicClient({ transport: http(rpcUrl) });
   const fees = await pc.estimateFeesPerGas().catch(async () => ({ maxFeePerGas: await pc.getGasPrice() }));
   const perGas = (fees as { maxFeePerGas?: bigint; gasPrice?: bigint }).maxFeePerGas ?? (fees as { gasPrice?: bigint }).gasPrice ?? 0n;
-  // The relay also pays for the custody hand-over and the estate agent later: budget ~10 transactions of 6M gas.
-  const need = perGas * 60_000_000n;
+  // The relay also pays for the custody hand-over, the estate agent and — on a town that joined the federation coin —
+  // the estate's treasury and its payments setup (the `federation` step: up to 8 userOps): budget ~20 transactions of 6M gas.
+  const need = perGas * 120_000_000n;
   if (need === 0n) return;
   const have = await pc.getBalance({ address: funder.address });
   if (have < need * 2n) throw new Error(`the town's funder ${funder.address} has ${formatEther(have)} — top it up on ${TOWN.chain.name} (each estate needs about ${formatEther(need)})`);
@@ -486,8 +491,33 @@ function reportedResult(): Result {
   return r;
 }
 
+/** Write settings to the Home's Vercel project (upsert: a re-run replaces, never duplicates). Values are never logged. */
+async function setHomeEnv(sensitive: Record<string, string>, plain: Record<string, string>): Promise<void> {
+  const vars = [
+    ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production', 'preview'] })),
+    ...Object.entries(plain).map(([key, value]) => ({ key, value, type: 'plain', target: ['production', 'preview'] })),
+  ];
+  const r = await vercel(`/v10/projects/${state.vercelProjectId}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
+  if (r.status >= 300) throw new Error(`Vercel refused the Home's settings (${r.status})`);
+}
+
+/** Build the Home from the estate's ref and wait for it: settings take effect only in a new deployment. */
+async function deployHome(): Promise<void> {
+  const [org, repo] = REPO.split('/');
+  const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
+  for (let i = 0; i < 120; i++) {
+    const st = await (await vercel(`/v13/deployments/${dep.id}`)).json();
+    if (st.readyState === 'READY') return;
+    if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') throw new Error(`the Home's build ${st.readyState.toLowerCase()}`);
+    if (!DRY) await new Promise((ok) => setTimeout(ok, 10_000));
+  }
+  throw new Error('the Home did not finish building in 20 minutes');
+}
+
 // ── the steps (ids: plan.mts — the site shows them) ─────────────────────────────────────────────────────────
-type Step = { title: string; run: () => Promise<StepState | void> };
+/** A step's outcome: a state, or a state with a line for the site (a skipped step says why). Nothing = done. */
+type Outcome = StepState | { state: StepState; detail: string };
+type Step = { title: string; run: () => Promise<Outcome | void> };
 
 /** The chain token lives only in this variable until bootstrap seals it into the custody file. Never in process.env. */
 let chainToken: string | undefined;
@@ -776,17 +806,6 @@ const steps: Record<string, Step> = {
       await mustCheckpoint('home');
       const v = localVars();
       const home = `https://${d.homeHost}`;
-      const deployHome = async (): Promise<void> => {
-        const [org, repo] = REPO.split('/');
-        const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
-        for (let i = 0; i < 120; i++) {
-          const st = await (await vercel(`/v13/deployments/${dep.id}`)).json();
-          if (st.readyState === 'READY') return;
-          if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') throw new Error(`the Home's build ${st.readyState.toLowerCase()}`);
-          if (!DRY) await new Promise((ok) => setTimeout(ok, 10_000));
-        }
-        throw new Error('the Home did not finish building in 20 minutes');
-      };
       // Its OWN, EMPTY key-value store (runbook §5 ⚠: a shared store opens the wrong Home), made through the Vercel
       // account's Upstash integration, as the existing Homes' stores were (an Upstash account Vercel manages cannot
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
@@ -832,12 +851,7 @@ const steps: Record<string, Step> = {
         // Spec 448 §D — the demo settings are the declaration's (a one-click estate is declared development: both on).
         ...deriveHomeVars(d),
       };
-      const vars = [
-        ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production', 'preview'] })),
-        ...Object.entries(plain).map(([key, value]) => ({ key, value, type: 'plain', target: ['production', 'preview'] })),
-      ];
-      const r = await vercel(`/v10/projects/${state.vercelProjectId}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
-      if (r.status >= 300) throw new Error(`Vercel refused the Home's settings (${r.status})`);
+      await setHomeEnv(sensitive, plain);
       await deployHome();
       // THE DEMO STEWARD (development estates, never a manual step): declare it (estates/<id>.estate.json → the
       // runtime's DEMO_APPROVAL_STEWARD + ESTATE_STAGE, the Home's ESTATE_STAGE + DEMO_APPROVAL_STEWARD), redeploy both,
@@ -874,6 +888,72 @@ const steps: Record<string, Step> = {
       if (!registerEstateName(d.agents.estate, localVars().RPC_URL)) return 'waiting';
       d.estateNameRegistered = true;
       writeDecl(d);
+    },
+  },
+  federation: {
+    title: 'Set up its federation services (treasury, payment gate, APrim)',
+    run: async () => {
+      // spec 460: only a town that joined the federation's coin says where the coin is. Not joined: nothing to do, and
+      // nothing marked done — a re-run after the town joins does it then.
+      const fed = parseFederationBlock(TOWN.federation);
+      if (!fed) return { state: 'skipped', detail: NOT_JOINED };
+      const d = decl();
+      if (!d.agents?.estate) throw new Error('the estate has no estate agent yet — run estate-name first; its treasury hangs under it');
+      // 1. The estate's PAYMENT gate key: made once, checkpointed before anything uses it (a resumed build installs the
+      //    SAME key — EstateCredits is configured with its address), then installed on the Home only.
+      const gate = ensurePaymentGate(LOCAL);
+      await mustCheckpoint('federation');
+      const naming = ensureNamingGate(LOCAL);
+      const choice = estateServicesChoice(d.estateServices);
+      // 2. The estate agent's treasury, and EstateCredits configured with this gate — signed with the estate's own keys.
+      //    Amounts the declaration does not state are left as they are on chain (a first configure: 1000 APrim a day; the
+      //    allowance stays 0), so a re-run never undoes what the estate raised itself.
+      const coinOnly = parseEstateServicesConfig(JSON.stringify({ federation: { coin: { chainId: TOWN.chain.id, ...fed.coin } } }), TOWN.chain.id);
+      let treasury: string;
+      let dailyCap: bigint;
+      if (DRY) {
+        ctx.recorded.push(`estateTreasury --estate ${request.id} --gate ${gate.address} --daily-cap ${choice.dailyCap ?? 'as-is'} --limit ${choice.limit ?? 'as-is'} --run   (in process)`);
+        treasury = fakeAddr(`treasury${request.id}`);
+        dailyCap = choice.dailyCap ?? DEFAULT_DAILY_CAP;
+      } else {
+        const v = localVars();
+        const rpcUrl = v.RPC_URL;
+        if (!rpcUrl || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
+        const { estateTreasury } = await import('../lib/estate-treasury-chain.mts');
+        const deployment = TOWN.deployment
+          ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+        const r = await estateTreasury({
+          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment,
+          interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`,
+          services: coinOnly, gate: gate.address.toLowerCase() as `0x${string}`, dailyCap: choice.dailyCap, limit: choice.limit, run: true,
+          log: (l) => console.log(`  ${l}`),
+        });
+        if (r.code !== 0) throw new Error(`the estate's treasury: ${r.error ?? `exit ${r.code}`}`);
+        treasury = r.treasury;
+        dailyCap = r.dailyCap;
+      }
+      // 3. The Home's settings: the gate key (sensitive) and ESTATE_SERVICES_JSON (the town's coin, this treasury, the
+      //    declared rules — none by default). Written and the Home rebuilt only when they changed.
+      const { json } = estateServicesDocument({ chainId: TOWN.chain.id, coin: fed.coin, estateName: d.name, treasury, dailyCap, rules: choice.rules });
+      const homeEnv = homeFederationEnv({ paymentGateKey: gate.key, servicesJson: json });
+      const digest = createHash('sha256').update(`${json}\n${gate.address}`).digest('hex');
+      if (state.federationHome !== digest) {
+        await setHomeEnv(homeEnv.sensitive, homeEnv.plain);
+        await deployHome();
+        state.federationHome = digest;
+        save();
+      }
+      // 4. The check: the Home now publishes the estate's application to the federation — what the federation's operator
+      //    (`ap-studio federation approve <estate>`) reads to trust the naming gate on AP Commons and allocate APrim.
+      const want = { gate: gate.address, namingGate: naming.address, treasury, estateName: d.name };
+      if (!DRY) {
+        const r = await ctx.http(`https://${d.homeHost}/connect/estate-services`);
+        const findings = publishedFindings(r.status === 200 ? await r.json() : null, want);
+        if (findings.length) throw new Error(`the Home's /connect/estate-services disagrees: ${findings.join('; ')}`);
+      }
+      const note = `Federation services: treasury ${treasury}, payment gate ${gate.address}, naming gate ${naming.address} — published at https://${d.homeHost}/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury)${fed.approvals ? `; approved estates are listed at ${fed.approvals}` : ''}. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit).`;
+      state.notes = [...state.notes.filter((n) => !n.startsWith('Federation services:')), note];
+      return { state: 'done', detail: `treasury ${treasury} · payment gate ${gate.address}` };
     },
   },
   'town-name': {
@@ -1085,13 +1165,15 @@ async function main() {
     if (done) { await report({ step: id, state: 'done', detail: 'already done' }); continue; }
     await report({ step: id, state: 'running' });
     try {
-      const outcome = (await st.run()) ?? 'done';
+      const ret = (await st.run()) ?? 'done';
+      const outcome = typeof ret === 'string' ? ret : ret.state;
+      const detail = typeof ret === 'string' ? undefined : ret.detail;
       // The checkpoint goes out — and is CONFIRMED — before git is told the step is done. Otherwise a lost report plus
       // a later failure would leave git saying "agents: done" with no custody file anywhere to resume with.
       const cp = await checkpoint();
       // The town's parts carry their operator notes on every report (there is no handover to carry them).
       const notes = PART === 'town' || PART === 'finish' ? { operatorNotes: state.operatorNotes } : {};
-      const delivered = await report({ step: id, state: outcome as StepState, checkpoint: cp, ...notes }, { retries: cp ? 4 : 0 });
+      const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, { retries: cp ? 4 : 0 });
       if (cp && SITE && !delivered && !DRY) throw new Error('the site did not confirm the custody checkpoint — stopping rather than risk losing the only copy');
       if (outcome === 'done') state.done.push(id);
       save();

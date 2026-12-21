@@ -10,20 +10,24 @@
 //   estate  the OWNER's GitHub (their copy of ap-home), run by the owner — builds everything on their Cloudflare and
 //           Vercel, and seals the custody file to the owner
 //   finish  the town's GitHub again, when the estate is up — registers its .estate name and lists it in the town
+//
+// `federation` (spec 460) runs where the estate's own keys are — the hosted build, or the OWNER's estate part — right
+// after `estate-name`, because the treasury it makes hangs under the estate agent that step creates. On a town that has
+// not joined the federation coin it is skipped and changes nothing.
 
 export type Part = 'all' | 'town' | 'estate' | 'finish';
 export type Hosting = 'town' | 'own';
 
 export const HOSTED_STEPS = [
   'home-address', 'declare', 'workers-config', 'cloud-resources', 'key-vault', 'chain-access', 'agents', 'secrets',
-  'deploy', 'custody', 'names', 'home', 'estate-name', 'town', 'check', 'save', 'handover',
+  'deploy', 'custody', 'names', 'home', 'estate-name', 'federation', 'town', 'check', 'save', 'handover',
 ] as const;
 
 export const OWN_STEPS = {
   town: ['town-access'],
   estate: [
     'home-address', 'declare', 'workers-config', 'cloud-resources', 'key-vault', 'chain-access', 'agents', 'secrets',
-    'deploy', 'custody', 'home', 'estate-name', 'check', 'save', 'handover',
+    'deploy', 'custody', 'home', 'estate-name', 'federation', 'check', 'save', 'handover',
   ],
   finish: ['town-name', 'town', 'names'],
 } as const;
