@@ -5,8 +5,9 @@
 // only as the estate's rules allow. Two things make that true on chain, and both are this treasury's own acts, signed
 // as the treasury (user operations from the org treasury's Smart Agent):
 //   1. `EstateCredits.configure(estate, gate, dailyCap, onlyKind)` — names this Home's payment gate, a daily cap and
-//      (here) no single kind. The FIRST treasury to configure an estate id becomes its treasury; so this panel shows
-//      only on the treasury the estate's own config names (`credits.treasury`).
+//      (here) no single kind. The estate id is the treasury's OWN address padded to 32 bytes (the config's
+//      `credits.estateId`, which defaults to exactly that), the only id `configure` accepts from it; so this panel
+//      shows only on the treasury the estate's own config names (`credits.treasury`).
 //   2. `APrim.approve(EstateCredits, limit)` — the spending limit: the most it can ever take, revocable (zero).
 // Renders nothing on a Home without estate-services config (spec 460 §0d) or on any other treasury.
 import { useCallback, useEffect, useState } from 'react';
@@ -14,7 +15,7 @@ import type { Address } from '@agenticprimitives/types';
 import { BusyButton } from '../shared/BusyButton';
 import { signHashFor, type Via } from '../../home/onboarding';
 import { configureEstate, loadEstateServices, readAllowance, readAprimBalance, readEstateOnChain, setEstateAllowance } from '../../home/estate-services-client';
-import { APRIM_SYMBOL, SERVICE_LABEL, aprim, estateDisplayName, operatorStep, toAprimUnits, type EstateOnChain, type EstateServicesPublic } from '../../lib/estate-services';
+import { APRIM_SYMBOL, SERVICE_LABEL, aprim, estateDisplayName, estateIdOfTreasury, isTreasuryEstateId, operatorStep, toAprimUnits, type EstateOnChain, type EstateServicesPublic } from '../../lib/estate-services';
 import { whitelabel } from '../../whitelabel/config';
 
 const lc = (s: string) => s.toLowerCase();
@@ -93,6 +94,8 @@ function Panel({ cfg, treasury, via, token }: { cfg: EstateServicesPublic; treas
       {row('Paying through this Home', onChain === undefined ? '…' : !onChain || lc(onChain.treasury) === '0x0000000000000000000000000000000000000000' ? 'not turned on' : step === 'not-yours' ? `configured by ${short(onChain.treasury)}` : step === 'gate-differs' ? 'paused or another gate' : `on · daily cap ${aprim(onChain.dailyCap)} · paid today ${aprim(onChain.spentToday)}`)}
       {row('Spending limit', allowance === null ? '…' : allowance === 0n ? 'none' : `${aprim(allowance)} ${APRIM_SYMBOL}`)}
       {cfg.gate ? null : <p className="manage-card-blurb" style={{ color: 'var(--c-danger, #dc2626)' }}>This Home has no payment gate key, so it cannot sign payments. Its operator installs one first.</p>}
+
+      {!isTreasuryEstateId(credits.estateId, treasury) && <p className="manage-card-blurb">This Home names the estate {short(credits.estateId)}, not this treasury’s own address ({short(estateIdOfTreasury(treasury))}). EstateCredits accepts only the treasury’s own address as its estate id: remove <code>credits.estateId</code> from the Home’s estate-services config so it defaults to it.</p>}
 
       {step === 'not-yours' && <p className="manage-card-blurb">This estate was turned on by another treasury ({short(onChain!.treasury)}). Only that treasury can change it.</p>}
 

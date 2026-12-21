@@ -19,7 +19,7 @@
 //     "federation": { "coin": { "chainId": 34348, "commonsChainId": 34348, "coin": "0x…", "credits": "0x…",
 //                               "services": "0x…", "desk": "0x…", "bridge": "0x…",
 //                               "commonsSubregistries": { "me": "0x…" } } },
-//     "credits": { "estateId": "front-range-faith", "estateName": "Front Range Faith", "treasury": "0x…",
+//     "credits": { "estateName": "Front Range Faith", "treasury": "0x…",
 //                  "dailyCap": "1000",
 //                  "rules": [{ "id": "email-verified", "badge": "email-verified", "limit": "100",
 //                              "kinds": ["naming", "ai-tokens", "kms"] }] }
@@ -27,7 +27,12 @@
 //
 // `credits` is optional: with only `federation.coin` a person who holds APrim can pay the services directly, and the
 // estate pays nothing. Amounts are whole APrim as decimal strings (APrim has 6 decimals on every chain).
-import { encodeAbiParameters, encodeFunctionData, encodePacked, keccak256, toBytes, type Address, type Hex } from 'viem';
+//
+// THE ESTATE'S ID IS ITS TREASURY'S OWN ADDRESS. `EstateCredits.configure` accepts an id only from the account whose
+// address it is (`estate == bytes32(uint256(uint160(msg.sender)))`), so nobody can squat another estate's id. With
+// `credits.treasury` set and no `credits.estateId`, the id is that address padded to 32 bytes (`estateIdOfTreasury`);
+// an `estateId` written out (text, hashed; or 0x…32 bytes, as is) still wins, for a contract that predates the rule.
+import { encodeAbiParameters, encodeFunctionData, encodePacked, keccak256, pad, toBytes, type Address, type Hex } from 'viem';
 import type { ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 
 /** APrim's decimals (APrim.sol `decimals() == 6`), the same on every chain. */
@@ -75,7 +80,8 @@ export interface CreditRule {
 }
 
 export interface EstateCreditsConfig {
-  /** `bytes32` on chain: a 0x…32-byte value as written, otherwise `keccak256` of the text. */
+  /** `bytes32` on chain: a 0x…32-byte value as written, otherwise `keccak256` of the text; absent, the treasury's own
+   *  address padded to 32 bytes (`estateIdOfTreasury`). */
   estateId: Hex;
   estateIdText: string;
   /** What people read: "Front Range Faith covers this". */
@@ -111,6 +117,10 @@ export function aprim(units: bigint): string {
 
 export const ruleHashOf = (id: string): Hex => keccak256(toBytes(id));
 export const estateIdOf = (v: string): Hex => (BYTES32_RE.test(v) ? (v.toLowerCase() as Hex) : keccak256(toBytes(v)));
+/** The estate id a treasury may configure: its own address, left-padded to 32 bytes (`bytes32(uint256(uint160(t)))`). */
+export const estateIdOfTreasury = (treasury: Address): Hex => pad(treasury.toLowerCase() as Hex, { size: 32 });
+/** Whether `estateId` is the one `treasury` may configure on an `EstateCredits` that refuses squatting. */
+export const isTreasuryEstateId = (estateId: Hex, treasury: Address): boolean => estateId.toLowerCase() === estateIdOfTreasury(treasury);
 
 function address(v: unknown, where: string, optional = false): Address | null {
   if (v == null && optional) return null;
@@ -166,8 +176,12 @@ function namingUrlOf(v: unknown): string | null {
 
 function parseCredits(cr: Record<string, unknown>): EstateCreditsConfig {
   if (typeof cr !== 'object' || Array.isArray(cr)) throw new Error('credits must be an object');
-  const idText = typeof cr.estateId === 'string' ? cr.estateId.trim() : '';
-  if (!idText) throw new Error('credits.estateId is required');
+  if (cr.estateId != null && typeof cr.estateId !== 'string') throw new Error('credits.estateId must be text or 0x…32 bytes');
+  const treasury = address(cr.treasury, 'credits.treasury', true);
+  const written = typeof cr.estateId === 'string' ? cr.estateId.trim() : '';
+  // No id written: the treasury's own address is the id (the only one it may configure). Neither: nothing to name it by.
+  const idText = written || (treasury ? estateIdOfTreasury(treasury) : '');
+  if (!idText) throw new Error('credits.treasury (or credits.estateId) is required: the estate id is the treasury\'s own address');
   if (cr.dailyCap == null) throw new Error('credits.dailyCap is required (whole APrim the treasury may pay per day)');
   const dailyCap = toAprimUnits(cr.dailyCap as string);
   if (!Array.isArray(cr.rules)) throw new Error('credits.rules must be a list');
@@ -191,7 +205,7 @@ function parseCredits(cr: Record<string, unknown>): EstateCreditsConfig {
   return {
     estateId: estateIdOf(idText), estateIdText: idText,
     estateName: typeof cr.estateName === 'string' && cr.estateName.trim() ? cr.estateName.trim() : null,
-    treasury: address(cr.treasury, 'credits.treasury', true),
+    treasury,
     dailyCap, rules,
   };
 }
@@ -316,7 +330,8 @@ const call = (to: Address, data: Hex): Call => ({ to, value: 0n, data });
 export const buildEstatePayCall = (credits: Address, p: EstatePayment, gateSig: Hex, data: Hex): Call =>
   call(credits, encodeFunctionData({ abi: estateCreditsAbi, functionName: 'pay', args: [p, gateSig, data] }));
 
-/** Operator: configure the estate (the first caller becomes its treasury). `onlyKind` zero = any listed service. */
+/** Operator: configure the estate, as its treasury. `estate` is the treasury's own padded address
+ *  (`estateIdOfTreasury`) — the id `configure` accepts from it. `onlyKind` zero = any listed service. */
 export const buildConfigureCall = (credits: Address, estate: Hex, gate: Address, dailyCap: bigint, onlyKind: Hex = `0x${'0'.repeat(64)}`): Call =>
   call(credits, encodeFunctionData({ abi: estateCreditsAbi, functionName: 'configure', args: [estate, gate, dailyCap, onlyKind] }));
 

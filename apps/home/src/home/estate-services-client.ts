@@ -101,7 +101,8 @@ export async function readEstateOnChain(cfg: EstateServicesPublic): Promise<Esta
 }
 
 // ── the operator (the estate's treasury) ───────────────────────────────────────────────────────────────────────
-/** Turn on (or change) the estate's payments: this Home's gate, a daily cap, any listed service. */
+/** Turn on (or change) the estate's payments: this Home's gate, a daily cap, any listed service. The estate id is the
+ *  config's, which defaults to the treasury's own padded address (`estateIdOfTreasury`) — the id `configure` accepts. */
 export async function configureEstate(input: { cfg: EstateServicesPublic; treasury: Address; dailyCap: bigint; signTreasury: SignHash }) {
   const { cfg } = input;
   if (!cfg.credits || !cfg.gate) return { ok: false as const, error: 'This Home has no estate or no payment gate configured.' };
