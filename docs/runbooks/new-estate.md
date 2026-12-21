@@ -203,6 +203,45 @@ delegate, `naming.svc` and whether the clerk key custodies it: read every addres
 checkout with an older contracts pin names an older registry. For an estate that is already built, run the
 `estate-name` workflow with its id.
 
+## 7a. The estate's treasury and federation payments
+
+The estate agent (`add-estate-agent.mts`) is the estate; what it pays with is a treasury of its own, signed with the
+estate's own keys — never the deployer's:
+
+```
+ESTATE_ENV_FILE=<operator checkout>/.estate-<estate>.local \
+  [RPC_URL=<estate RPC, with its gateway token>] [RELAY_PRIVATE_KEY_FILE=<funded relay key>] [DEPLOYMENT_FILE=<town deployments json>] \
+  npx tsx scripts/estate-treasury.mts --estate <estate> --services-json <services.json> --gate 0x<the Home's payment gate> \
+  [--daily-cap 1000] [--limit 100000] [--check | --run]
+```
+
+- **The treasury.** An `org-treasury` whose parent is the estate agent, made as a Home makes an organization's
+  treasury: the same factory, custodied by the same credential as its parent (salt 3 over the estate's interactions
+  key, beside the service agents' 0 and 1 and the estate agent's 2), typed `treasury` on its profile, and recorded
+  as the estate agent's by the public `ap:charteredUnder` edge (proposed by the treasury, confirmed by the estate
+  agent, activated). The estate agent must exist first: without it the script exits 3.
+- **Estate payments** (spec 460 §0b′), only with `--gate`: as the treasury, `EstateCredits.configure(estate, gate,
+  dailyCap, 0)` and `APrim.approve(EstateCredits, limit)`. **The estate id is the treasury's own address padded to 32
+  bytes** — the only id `configure` accepts from it, so no one can squat another estate's id. `--gate` is the address
+  of the Home's `ESTATE_PAYMENT_GATE_PRIVATE_KEY` (`curl <home>/connect/estate-services` → `gate`). Amounts are whole
+  APrim; the flags state the configuration wanted, so a re-run with a different `--daily-cap` changes it, and the
+  allowance is set only when it is not exactly `--limit` (payments spend it down; running again restores it).
+- **The addresses** come from the Home's own `ESTATE_SERVICES_JSON` document (`apps/home/src/lib/estate-services.ts`):
+  `--services-json <file>`, or the env `ESTATE_SERVICES_JSON` holding the JSON itself. Its chain id must be the
+  estate's (`CHAIN_ID`, default 34348).
+
+`--check` (the default) only reads and prints the estate agent, whether its treasury exists (and its address), its
+type and edge, its APrim balance, whether EstateCredits is configured for it, and the allowance; then what `--run`
+would do. `--run` does only what is missing and prints public addresses and transaction hashes, never a key. Exit 0
+done or nothing to do · 1 a write failed or the chain disagrees (another account configured the id; a revoked edge)
+· 2 usage · 3 the estate agent is missing.
+
+Then the Home: in its `ESTATE_SERVICES_JSON`, `credits.treasury` is the treasury the script printed and
+`credits.estateId` is **left out** — it defaults to the treasury's padded address, the id the gate signs payments
+for and the operator panel configures. The script says so when the config disagrees. Fund the treasury with the
+estate's APrim allocation; until it holds some, every covered payment fails. To stop at once, run it again with
+`--limit 0` (revokes the allowance) and/or `--daily-cap 0` (pays nothing until raised).
+
 ## 8. Demo people, and proving the estate works
 
 ```

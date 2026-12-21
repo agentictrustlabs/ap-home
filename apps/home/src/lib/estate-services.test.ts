@@ -1,10 +1,10 @@
 // Spec 460 §0b′ — the estate-services document (absent = no feature; malformed = said), the Payment's EIP-712 shape,
 // the desk request a payment is bound to, and what the screens say.
 import { describe, expect, it } from 'vitest';
-import { decodeAbiParameters, keccak256, namehash, toBytes, type Address, type Hex } from 'viem';
+import { decodeAbiParameters, decodeFunctionData, keccak256, namehash, toBytes, type Address, type Hex } from 'viem';
 import { namehash as pkgNamehash } from '@agenticprimitives/agent-naming';
 import {
-  PAYMENT_TYPES, aprim, coverageFrom, coverageLine, encodeDeskRequest, estateIdOf, kindHash, nameBind, operatorStep,
+  PAYMENT_TYPES, aprim, buildConfigureCall, estateCreditsAbi, estateIdOfTreasury, isTreasuryEstateId, coverageFrom, coverageLine, encodeDeskRequest, estateIdOf, kindHash, nameBind, operatorStep,
   parseEstateServicesConfig, ruleFor, toAprimUnits, toPublic,
 } from './estate-services';
 
@@ -47,6 +47,28 @@ describe('the document', () => {
     expect(ruleFor(c.credits, 'kms')?.id).toBe('email-verified');
     expect(ruleFor(c.credits, 'kms', 'nope')).toBeNull();
     expect(ruleFor(null, 'kms')).toBeNull();
+  });
+  it('no estate id written: the treasury\'s own address, padded to 32 bytes, is the id (configure accepts no other)', () => {
+    const treasury = '0x00000000000000000000000000000000000000AB' as Address;
+    expect(estateIdOfTreasury(treasury)).toBe(`0x${'0'.repeat(62)}ab`);
+    const c = parseEstateServicesConfig(doc({}, { treasury, dailyCap: '1000', rules: [] }))!;
+    expect(c.credits!.estateId).toBe(estateIdOfTreasury(treasury));
+    expect(c.credits!.estateIdText).toBe(estateIdOfTreasury(treasury));
+    expect(isTreasuryEstateId(c.credits!.estateId, treasury)).toBe(true);
+    // the public projection (what the operator panel reads) carries it, and the panel's configure call sends it
+    const pub = toPublic(c, A(8));
+    expect(pub.credits!.estateId).toBe(estateIdOfTreasury(treasury));
+    const call = buildConfigureCall(pub.coin.credits, pub.credits!.estateId, A(8), 1000_000000n);
+    const { functionName, args } = decodeFunctionData({ abi: estateCreditsAbi, data: call.data });
+    expect(functionName).toBe('configure');
+    expect(args[0]).toBe(estateIdOfTreasury(treasury));
+    expect(BigInt(args[0] as Hex)).toBe(BigInt(treasury));
+  });
+  it('an estate id written out still wins; with neither id nor treasury there is nothing to name it by', () => {
+    const c = parseEstateServicesConfig(doc())!;
+    expect(isTreasuryEstateId(c.credits!.estateId, A(9))).toBe(false);
+    expect(() => parseEstateServicesConfig(doc({}, { dailyCap: '1', rules: [] }))).toThrow(/credits.treasury \(or credits.estateId\) is required/);
+    expect(() => parseEstateServicesConfig(doc({}, { estateId: 7, treasury: A(9), dailyCap: '1', rules: [] }))).toThrow(/estateId must be/);
   });
   it('credits are optional: the coin alone lets a person pay directly, and the estate pays nothing', () => {
     const c = parseEstateServicesConfig(doc({}, null))!;
