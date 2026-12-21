@@ -16,7 +16,8 @@
 import { randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME, nameOf } from './fixture.mts';
+import { fixture as fx, HOME, A2A, nameOf, skipUnless } from './fixture.mts';
+import { gateChain } from './lib/gate-chain.mts';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200), _status: r.status }; } };
 let bad = 0;
@@ -26,29 +27,31 @@ const csrfRes = await fetch(`${HOME}/a2a/auth/csrf`, { headers: { origin: HOME }
 const csrf = (await j(csrfRes)) as { token?: string };
 const cookie = (csrfRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
 const H = { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token ?? '' };
+skipUnless(fx.people.steward, 'steward'); skipUnless(fx.people.payeeOwner, 'payee owner');
 const alice = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: fx.people.steward, client_id: 'demo-jp' }) })) as { homeSession: string };
 const nathan = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: fx.people.payeeOwner, client_id: 'demo-jp' }) })) as { homeSession: string; agent?: string };
 const NATHAN = String(nathan.agent ?? '').toLowerCase();   // the holder — the fixture's payee owner
 if (!/^0x[0-9a-f]{40}$/.test(NATHAN)) { console.error(`✗ ${fx.people.payeeOwner} could not sign in`); process.exit(1); }
 
 const orgs = ((await j(await fetch(`${HOME}/connect/related-orgs`, { headers: { authorization: `Bearer ${alice.homeSession}` } }))) as { orgs?: Array<{ orgAgent: string; orgName?: string; kind?: string }> }).orgs ?? [];
-const target = orgs.find((o) => o.kind === 'person-treasury' && !String(o.orgName ?? '').includes('.'))?.orgAgent
-  ?? orgs.find((o) => o.kind === 'person-treasury')!.orgAgent;
+const target = skipUnless(orgs.find((o) => o.kind === 'person-treasury' && !String(o.orgName ?? '').includes('.'))?.orgAgent
+  ?? orgs.find((o) => o.kind === 'person-treasury')?.orgAgent, `treasury of ${fx.people.steward}'s at ${HOME}`);
 console.log(`── ${fx.people.steward} grants, then withdraws, a way to reach ${target} ──`);
 
 // 0. the holder ASKS for a way to reach a treasury of hers — the row her answer will be written onto
 {
-  const C = ((await import(`@agenticprimitives/contracts/deployments/${process.env.CHAIN_NAME ?? 'faithchain'}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
-  const ENF = { delegationManager: C.delegationManager, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer, payloadClasses: C.payloadClassesEnforcer } as const;
+  // The chain and its contracts are the estate's own (scripts/lib/gate-chain.mts), never Faithnet's built in: a mandate
+  // hashed for another chain's DelegationManager is a signature over nothing this runtime checks.
+  const { chainId: CHAIN_ID, enforcers: ENF } = await gateChain(A2A);
   const ask = async (body: Record<string, unknown>) => j(await fetch(`${HOME}/a2a/harness/ask`, { method: 'POST', headers: H, body: JSON.stringify({ session: nathan.homeSession, addressee: NATHAN, ...body }) })) as { reply?: { kind?: string; error?: string; runRef?: string; requirement?: MandateRequirementV1; delegator?: Address; delegate?: Address; alsoApprove?: Array<{ digest: Hex }> } };
-  let r = await ask({ message: `ask ${nameOf(fx.people.steward)} for a way to reach a treasury of theirs (revocation gate ${Date.now().toString(36)})`, plan: { steps: [{ toolId: 'resolution.invitation.request', args: { owner: `${fx.people.steward}.me`, wants: 'treasury', purpose: 'the revocation gate' } }] } });
+  let r = await ask({ message: `ask ${nameOf(fx.people.steward)} for a way to reach a treasury of theirs (revocation gate ${Date.now().toString(36)})`, plan: { steps: [{ toolId: 'resolution.invitation.request', args: { owner: nameOf(fx.people.steward), wants: 'treasury', purpose: 'the revocation gate' } }] } });
   let rep = r.reply;
   if (rep?.kind === 'authority_required' && rep.requirement && rep.delegator && rep.delegate) {
     const caveats: Caveat[] = gateMandateCaveats(rep.requirement as MandateRequirementV1, ENF);   // plan-bound, as the Home mints (scripts/lib/mandate-caveats.mts)
     let salt = 0n; for (const b of randomBytes(16)) salt = (salt << 8n) | BigInt(b);
     const mandate: Delegation = { delegator: rep.delegator, delegate: rep.delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
     const authorize = async (body: Record<string, unknown>) => j(await fetch(`${HOME}/a2a/harness/authorize`, { method: 'POST', headers: H, body: JSON.stringify({ session: nathan.homeSession, delegator: rep!.delegator, ...body }) }));
-    const a = await authorize({ digests: [hashDelegation(mandate, C.chainId, C.delegationManager as Address), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });
+    const a = await authorize({ digests: [hashDelegation(mandate, CHAIN_ID, ENF.delegationManager as Address), ...(rep.alsoApprove ?? []).map((x) => x.digest)] });
     const sig = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${nathan.homeSession}` }, body: JSON.stringify({ digest: a.userOpHash }) })) as { signature?: Hex };
     const b2 = await authorize({ userOp: a.userOp, signature: sig.signature });
     if (b2.ok !== true) { console.error(`✗ the holder's mandate for the request was not accepted: ${JSON.stringify(b2).slice(0, 200)}`); process.exit(1); }

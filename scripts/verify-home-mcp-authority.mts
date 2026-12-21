@@ -14,11 +14,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORITY, registerDefaultSubsetHandlers, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
-import { fixture as fx, HOME, A2A, HOME_MCP } from './fixture.mts';
+import { fixture as fx, HOME, A2A, HOME_MCP, skipUnless } from './fixture.mts';
 import { gateChain } from './lib/gate-chain.mts';
 registerDefaultSubsetHandlers();
 const MCP = HOME_MCP;
-const PAYEE = fx.treasuries.payee;
+const PAYEE = skipUnless(fx.treasuries.payee, 'payee treasury (treasuries.payee)');
 // The chain and its contracts are the estate's own (scripts/lib/gate-chain.mts), never Faithnet's built in.
 const { chainId: CHAIN, enforcers: ENFORCERS } = await gateChain(A2A);
 const DM = ENFORCERS.delegationManager as Address;
