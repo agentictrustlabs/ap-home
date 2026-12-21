@@ -198,7 +198,9 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
         postDeployVerification: null,
       }, manifest('deployment record (no post-deploy verification recorded)')),
     },
-    operationalKeys: fact({ deployer: String(dep.deployer ?? ''), keys: opKeys, paymasterDevMode: dep.paymasterDevMode === true }, manifest('deployment record paymasterDevMode')),
+    // A record that does not say the paymaster is out of dev mode has not said it: only an explicit `false` (read from the
+    // chain by whoever wrote the record) clears it. Absent is dev mode, never a clearing value the producer did not state.
+    operationalKeys: fact({ deployer: String(dep.deployer ?? ''), keys: opKeys, paymasterDevMode: dep.paymasterDevMode !== false }, manifest('deployment record paymasterDevMode')),
     keyService: await keyServiceFact(),
     contracts: absence('contracts'),
     durableResume: absence('durableResume'),

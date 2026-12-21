@@ -199,3 +199,25 @@ export function withEgress<T>(az: AzRun, run: CvmRun, k: Kms, id: string, fn: ()
     }
   }
 }
+
+/** Azure runs ONE run-command on a VM at a time; a second one meanwhile is refused with a Conflict ("Run command extension
+ *  execution is in progress"). Another build, or an operator's status check, on the same CVM is normal, so the build waits
+ *  and tries again — up to ~5 minutes — rather than stop (fr-estate-9's home step, 2026-12-21). Any other error is thrown at once. */
+export const RUN_COMMAND_BUSY = /Run command extension execution is in progress|\(Conflict\)/;
+export function retryWhileBusy<A extends unknown[]>(
+  fn: (...a: A) => string,
+  o: { tries?: number; waitMs?: number; sleep?: (ms: number) => void; log?: (l: string) => void } = {},
+): (...a: A) => string {
+  const tries = o.tries ?? 20, waitMs = o.waitMs ?? 15_000;
+  const sleep = o.sleep ?? ((ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); });
+  return (...a: A) => {
+    for (let i = 1; ; i++) {
+      try { return fn(...a); } catch (e) {
+        const msg = `${(e as Error).message ?? ''}\n${String((e as { stderr?: unknown }).stderr ?? '')}`;
+        if (!RUN_COMMAND_BUSY.test(msg) || i >= tries) throw e;
+        o.log?.(`  the key vault's VM is busy with another run-command — waiting ${waitMs / 1000}s (try ${i}/${tries})`);
+        sleep(waitMs);
+      }
+    }
+  };
+}

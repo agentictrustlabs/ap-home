@@ -14,7 +14,7 @@
  */
 import { toHex, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME, A2A, resolveOrgAgent } from './fixture.mts';
+import { fixture as fx, HOME, A2A, resolveOrgAgent, skipUnless } from './fixture.mts';
 import { gateChain } from './lib/gate-chain.mts';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
@@ -29,7 +29,7 @@ const signinAs = async (handle: string) => {
   return s as { homeSession: string; agent: string };
 };
 const alice = await signinAs(fx.people.steward);
-const WORKSPACE = (process.env.WORKSPACE ? process.env.WORKSPACE.toLowerCase() : await resolveOrgAgent(alice.homeSession, fx.workspace)) as Address;
+const WORKSPACE = (process.env.WORKSPACE ? process.env.WORKSPACE.toLowerCase() : await resolveOrgAgent(alice.homeSession, skipUnless(fx.workspace, 'workspace (where the steward asks for a team)'))) as Address;
 const personas = await j(await fetch(`${HOME}/connect/demo-personas`));
 const credential = { kind: 'eoa', address: (personas.personas as Array<{ sa: string; custodian: string }>).find((p) => p.sa.toLowerCase() === String(alice.agent).toLowerCase())!.custodian };
 const sign = async (token: string, digest: Hex): Promise<Hex> => {

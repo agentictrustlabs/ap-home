@@ -52,6 +52,10 @@
     "./myorgwallet-issuer": {
       "types": "./src/myorgwallet-issuer.ts",
       "import": "./src/myorgwallet-issuer.ts"
+    },
+    "./paymaster-service": {
+      "types": "./src/paymaster-service.ts",
+      "import": "./src/paymaster-service.ts"
     }
   },
   "scripts": {

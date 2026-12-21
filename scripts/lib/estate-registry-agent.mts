@@ -10,6 +10,7 @@ import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/age
 import { AGENT_TYPE_ID, PREDICATE_ID, agentProfileResolverTypeAbi, buildDeclareAgentTypeCalls } from '@agenticprimitives/agent-naming';
 import { createPublicClient, decodeEventLog, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { withPaymasterService, type PaymasterServiceSetting } from '../../apps/shared/src/paymaster-service.ts';
 
 export const REGISTRY_AGENT_SALT = 4n;
 
@@ -28,6 +29,9 @@ export interface RegistryAgentInput {
   interactionsKey: Hex;
   /** The estate's relay key, which pays gas. Never printed. */
   relayKey: Hex;
+  /** The town's paymaster service (`paymasterServiceOf(env)`): "chain-gateway" — the gateway at rpcUrl signs each op's
+   *  paymaster data (ERC-7677); null — none. Said by every caller, never assumed. */
+  paymasterService: PaymasterServiceSetting | null;
   log?: (line: string) => void;
 }
 
@@ -39,7 +43,7 @@ export async function ensureRegistryAgent(input: RegistryAgentInput): Promise<{ 
   const PAYMASTER = DEP.smartAgentPaymaster as Address;
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
-  const client = new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: DEP.agentAccountFactory as Address });
+  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: DEP.agentAccountFactory as Address }), { setting: input.paymasterService, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT });
   const custodian = privateKeyToAccount(input.interactionsKey);
   const spec = { custodians: [custodian.address] as readonly Address[], salt: REGISTRY_AGENT_SALT };
   const registry = ((await client.getAddressForAgentAccount(spec)) as Address).toLowerCase() as Address;

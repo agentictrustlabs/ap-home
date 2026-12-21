@@ -13,6 +13,10 @@ test('a demo person signs in and claims a name the estate pays for, on AP Common
   test.skip(!baseURL, 'set ESTATE_HOME');
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // A new person's first visit must set her up whole: her vault key bound and her treasury made. Either failing is logged
+  // by the Home as a warning (context/session.tsx); this test fails on it (fr-estate-8: Grace's vault_key_unauthorized).
+  const setup: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'warning' && /\[(treasury|vault)\] .*(skipped|not activated|waits for)/.test(m.text())) setup.push(m.text().slice(0, 300)); });
   if (process.env.E2E_DEBUG) page.on('response', async (res) => { const m = res.request().method(); if (m !== 'GET' || /estate-pay|name|ticket/.test(res.url())) console.log('>>', res.status(), m, new URL(res.url()).pathname, (await res.text().catch(() => '')).slice(0, 400)); });
   if (process.env.E2E_DEBUG) page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log('console', m.type(), m.text().slice(0, 300)); });
 
@@ -36,9 +40,18 @@ test('a demo person signs in and claims a name the estate pays for, on AP Common
   const label = `${PERSON}${Date.now().toString(36).slice(-6)}`;
   await page.getByLabel('New .me name').fill(label);
   await expect(page.getByText(`${label}.me is free on AP Commons`)).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(/covers this/)).toBeVisible({ timeout: 60_000 });
+  // A person who has spent what the estate covers for her (a rerun on the same estate) is told so on the page: say THAT,
+  // rather than time out waiting for "covers this" (found on fr-estate-8: Maya's third run, 20 APrim spent on two names).
+  const covered = page.getByText(/covers this/), spent = page.getByText(/covers 0 more APrim/);
+  await expect(covered.or(spent)).toBeVisible({ timeout: 60_000 });
+  if (await spent.isVisible()) throw new Error(`${PERSON} has used what this estate covers for her: run with E2E_PERSONA=<another demo person> (grace, samuel, daniel)`);
   await page.getByRole('button', { name: /pays$/ }).click();
   await expect(page.getByText(`✓ ${label}.me is yours on AP Commons`)).toBeVisible({ timeout: 360_000 });
+  // The name the run claimed — what the gate fixture names as this person's agent (FIXTURE_JSON `names`). Printed, and
+  // written to E2E_CLAIMED_FILE when set, so the automation that runs this test reads it instead of looking it up.
+  console.log(`claimed ${label}.me for ${PERSON}`);
+  if (process.env.E2E_CLAIMED_FILE) (await import('node:fs')).writeFileSync(process.env.E2E_CLAIMED_FILE, `${label}.me\n`);
+  expect(setup, 'her vault key and treasury were set up on her first visit').toEqual([]);
 
   // 4. AP Commons answers the name with her agent, through the federation's naming service.
   const naming = svc.coin.namingUrl;

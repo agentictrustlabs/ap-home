@@ -42,7 +42,7 @@ import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signed
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
+import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, retryWhileBusy, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
@@ -50,6 +50,7 @@ import { DEFAULT_DAILY_CAP } from '../lib/estate-treasury.mts';
 import { parseEstateServicesConfig } from '../../apps/home/src/lib/estate-services';
 import { NOT_JOINED, type DeclaredEstateServices, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
 import { homeFederationEnv } from './env-blocks.mts';
+import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -173,9 +174,11 @@ function makeCtx(): Ctx {
       recorded,
       sh: (cmd, args, o = {}) => {
         try {
-          return execFileSync(cmd, args, { cwd: o.cwd, input: o.input, env: { ...process.env, ...(o.env ?? {}) }, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', o.secret ? 'pipe' : 'inherit'] });
+          return execFileSync(cmd, args, { cwd: o.cwd, input: o.input, env: { ...process.env, ...(o.env ?? {}) }, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', o.secret || cmd === 'az' ? 'pipe' : 'inherit'] });
         } catch (e) {
           // stdout is captured, so a failing check (`pnpm check`, …) would say nothing. Show its tail — never a secret one's.
+          // az's stderr is captured (retryWhileBusy reads Azure's Conflict from it); shown here unless the call is secret.
+          if (cmd === 'az' && !o.secret) { const err = String((e as { stderr?: unknown }).stderr ?? '').trim(); if (err) process.stderr.write(`${err}\n`); }
           const out = String((e as { stdout?: unknown }).stdout ?? '');
           if (!o.secret && out.trim()) process.stderr.write(`--- last output of ${cmd} ${args[0] ?? ''} ---\n${out.trim().split('\n').slice(-80).join('\n')}\n---\n`);
           throw e;
@@ -327,7 +330,7 @@ async function waitForHealth(url: string): Promise<void> {
 }
 const deployWorker = (app: App) => wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
 /** One script on the town's key-custody CVM. */
-const cvm: CvmRun = (script, o) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret });
+const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
 const az: AzRun = (args) => ctx.sh('az', args);
 
 /** Set (or replace) one var in this estate's [env.<id>.vars] of a wrangler.toml. */
@@ -412,6 +415,10 @@ function retownVars() {
       }
     }
   }
+  // THE TOWN'S PAYMASTER SERVICE (ERC-7677) is the record's to say, and the runtime is the one Worker that builds
+  // sponsored operations: stamped when the town's paymaster has a verifying signer, absent when it does not.
+  if (own.PAYMASTER_SERVICE) setVar('runtime', 'PAYMASTER_SERVICE', own.PAYMASTER_SERVICE);
+  else removeVar('runtime', 'PAYMASTER_SERVICE');
 }
 
 /** A resumed build finds what an earlier attempt created instead of failing on "already exists". */
@@ -972,7 +979,7 @@ const steps: Record<string, Step> = {
           if (!v.RPC_URL || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
           const { ensureRegistryAgent } = await import('../lib/estate-registry-agent.mts');
           const deployment = TOWN.deployment ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
-          const r = await ensureRegistryAgent({ estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`, log: (l) => console.log(l) });
+          const r = await ensureRegistryAgent({ estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`, paymasterService: paymasterServiceOf(process.env), log: (l) => console.log(l) });
           d.agents.registry = r.registry;
           writeDecl(d);
         }
@@ -1055,7 +1062,7 @@ const steps: Record<string, Step> = {
           signers = { interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}` };
         }
         const r = await estateTreasury({
-          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment, ...signers,
+          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment, ...signers, paymasterService: paymasterServiceOf(process.env),
           services: coinOnly, gate: gate.address.toLowerCase() as `0x${string}`, dailyCap: choice.dailyCap, limit: choice.limit, run: true,
           log: (l) => console.log(`  ${l}`),
         });

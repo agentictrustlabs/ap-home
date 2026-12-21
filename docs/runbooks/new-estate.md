@@ -381,6 +381,32 @@ Each step is an agent acting under a signature a person gives at her Home. The p
 A person's own treasury that she pays dues from is linked to her in her own records, unnamed:
 `HOME_URL=<home> npx tsx scripts/link-own-agent.mts <handle> <treasury-address>`.
 
+## 8b. The live gates' fixture (a one-click estate)
+
+The live gates (`scripts/live-gates.json`) read WHO plays each role from a fixture (`scripts/fixture.mts`). A test
+estate's fixture is made by one command, never by hand — it charters what is missing through each demo person's own Ask
+(signed at the Home), declares each agent's type on the town's chain, funds the steward's treasury with the town's demo
+USDC, probes that a payment with no payer parks, and writes the file:
+
+```
+git show origin/estate/<estate>:estates/<estate>.estate.json > estates/<estate>.estate.json   # never commit it
+E2E_CLAIMED_FILE=/tmp/<estate>.claimed ESTATE_HOME=https://<estate>-home.vercel.app \
+  npx playwright test -c tests/e2e-new-estate/playwright.config.ts                           # the name maya claims
+TOWN_DESCRIPTOR_URL=https://<town>-town-agent.<sub>.workers.dev/.well-known/ap-town.json TOWN_DESCRIPTOR_SIGNER=0x… \
+  npx tsx scripts/provision-gate-fixture.mts --estate <estate> --claimed /tmp/<estate>.claimed --out /tmp/<estate>.fixture.json
+```
+
+It prints the gates' environment (`FIXTURE_JSON`, `HOME_URL`, `A2A_URL`, `HOME_MCP_URL`, `MCP_URL`, and `A2A_ENDPOINT` /
+`TARGET` from the claimed name; the same under `$env` in the file). Then, with those exported and
+`LIVE_GATES_PACE_MS=5000`: `npx tsx scripts/live-gates-runner.mts --only <gate,…>`. Delete the declaration before
+running unit tests.
+
+What it makes: `treasuries.own` (the steward's birthright treasury — ONE: a second, nameless treasury cannot carry the
+primary-payer mark, so every payment would ask which account), `treasuries.payee` (the payee owner's), `org` = `workspace`
+(an organization the steward charters, deployed nameless), all by address. Everything else is `null`, and a fixture
+whose `home` is not Faithnet's never inherits a Faithnet agent (`scripts/fixture.mts` `foreignBase`): a gate that needs
+a role the estate does not hold skips by name. Re-running it is safe; what exists is kept.
+
 ## 9. What to check before calling it done
 
 | Check | Expect |
