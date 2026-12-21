@@ -42,7 +42,9 @@ import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signed
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
+import { azArgs, ensureHomeGate, ensureIssuerVault, ensureKeyVault, mintToken, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
+import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
+import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
@@ -198,6 +200,10 @@ function makeCtx(): Ctx {
         if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, callers: [...kms.callers], keys: kms.keys })}`);
         if (script.includes('create-tenant')) kms.tenant = true;
         for (const m of script.matchAll(/bind-caller .*?--subject (\S+)/g)) kms.callers.add(m[1]);
+        if (script.includes('create-key') && script.includes('--algorithm P256')) {
+          for (const m of script.matchAll(/--name (\S+-issuer-\S+)/g)) kms.keys[m[1]] = fakeUuid(m[1]);
+          return cvmOut('');
+        }
         if (script.includes('create-key')) {
           kms.keys[`${request.id}-relay`] = fakeUuid('relay');
           kms.keys[`${request.id}-interactions-session`] = fakeUuid('interactions');
@@ -234,7 +240,7 @@ function makeCtx(): Ctx {
 }
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
-type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; notes: string[]; operatorNotes: string[] };
+type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
 const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 
@@ -339,7 +345,9 @@ function setVar(app: App, key: string, value: string) {
   if (at < 0) throw new Error(`no ${head} in ${path}`);
   const end = s.indexOf('\n[', at + head.length);
   const block = s.slice(at, end < 0 ? undefined : end);
-  const line = `${key} = "${value}"`;
+  // A JSON value (ISSUER) goes in a TOML literal string: its double quotes stay as they are (wranglerVars reads both).
+  if (/['\n]/.test(value) && value.includes('"')) throw new Error(`${key}: a value with both quote kinds or a newline cannot be one TOML line`);
+  const line = value.includes('"') ? `${key} = '${value}'` : `${key} = "${value}"`;
   const re = new RegExp(`^${key}\\s*=.*$`, 'm');
   const next = re.test(block) ? block.replace(re, line) : block.replace(head, `${head}\n${line}`);
   writeFileSync(path, s.slice(0, at) + next + (end < 0 ? '' : s.slice(end)));
@@ -512,7 +520,12 @@ function mintChainTokenInStore(kv: string, previousHash?: string): { token: stri
 }
 
 /** The town package (OWN, estate part): the key vault's ids and tokens and a chain token, opened with the build key. */
-type TownPackage = { v: 1; estate: string; relayKeyId: string; interactionsKeyId: string; vaultToken: string; runtimeToken: string; chainToken: string; chainId: number; gateway: string };
+type TownPackage = {
+  v: 1; estate: string; relayKeyId: string; interactionsKeyId: string; vaultToken: string; runtimeToken: string; chainToken: string; chainId: number; gateway: string;
+  /** Spec 461: the issuer's keys in the estate's vault and its caller's token (absent: a town package sealed before
+   *  the issuer step, or a key service that would not bind the caller — `blocked` says so). */
+  issuer?: { keys: Partial<Record<EstateIssuerSuite, string>>; token?: string; blocked?: string };
+};
 let townPackage: TownPackage | undefined;
 const pkg = (): TownPackage => { if (!townPackage) throw new Error('the town has not delivered this estate\'s key vault access yet'); return townPackage; };
 
@@ -570,9 +583,12 @@ const steps: Record<string, Step> = {
       const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
       const vaultToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`);
       const runtimeToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`);
+      // Spec 461: the issuer's keys and caller are the town's ceremony too (the owner's build has no operator access).
+      const iv = withEgress(az, cvm, TOWN.kms, request.id, () => ensureIssuerVault(cvm, TOWN.kms, request.id, tenantLabel), ISSUER_KEY_SUFFIXES);
+      const issuer: NonNullable<TownPackage['issuer']> = iv.caller ? { keys: iv.keys, token: mintToken(cvm, TOWN.kms, request.id, `${request.id}-issuer`) } : { keys: iv.keys, blocked: iv.blocked };
       const chain = mintChainToken();
       try {
-        const p: TownPackage = { v: 1, estate: request.id, relayKeyId: ids.relay, interactionsKeyId: ids.interactions, vaultToken, runtimeToken, chainToken: chain.token, chainId: TOWN.chain.id, gateway: GATEWAY };
+        const p: TownPackage = { v: 1, estate: request.id, relayKeyId: ids.relay, interactionsKeyId: ids.interactions, vaultToken, runtimeToken, chainToken: chain.token, chainId: TOWN.chain.id, gateway: GATEWAY, issuer };
         // Sealed to the estate's BUILD key: the site stores it and cannot read it; only the owner's build opens it.
         const sealed = await sealForOwner(JSON.stringify(p), request.buildKey!.enc);
         if (!SITE || !AUTH) return 'done';
@@ -1145,6 +1161,109 @@ const steps: Record<string, Step> = {
       await mustCheckpoint('vault-custody');
       state.notes.push(`Every estate agent (interactions, harness, estate agent, treasury, registry) is custodied by the key vault's interactions key ${vaultKey}; the local relay and interactions keys were deleted from the custody file. Changing the treasury's settings from now on goes through the key vault, not a key on a machine.`);
       return 'done';
+    },
+  },
+  issuer: {
+    title: 'Make it an issuer others can check (spec 461)',
+    run: async () => {
+      // SPEC 461 §8.2 "Estate to issuers". The issuer is the estate's connect service agent (issuer.mts says why). Its
+      // two P-256 issuing keys live in the estate's key vault; its facets are signed and anchored BY it, through the
+      // vault (its custodian since vault-custody); its did:web document and status lists are served at the Home's host.
+      // Every part reads first and does only what is missing (issuer.mts `issuerWork`). No raw key, anywhere.
+      const d = decl();
+      const { agent } = issuerAgentOf(d);
+      // 1. The keys and the issuer caller (hosted: the town's ceremony here; own accounts: the town made them in
+      //    town-access and sealed the caller's token to this build).
+      let vault: IssuerVault;
+      let issuerToken: string | undefined;
+      if (DRY) {
+        vault = withEgress(az, cvm, TOWN.kms, request.id, () => ensureIssuerVault(cvm, TOWN.kms, request.id, tenantLabel), ISSUER_KEY_SUFFIXES);
+        if (vault.caller) issuerToken = 'dry';
+      } else if (OWN) {
+        const p = pkg().issuer;
+        if (!p) return { state: 'waiting', detail: 'the town has not made this estate\'s issuer keys yet — it does in its town-access part; then build again' };
+        vault = p.token && ESTATE_ISSUER_SUITES.every((s) => p.keys[s]) ? { keys: p.keys as Record<EstateIssuerSuite, string>, caller: true } : { keys: p.keys, caller: false, blocked: p.blocked ?? 'the town package carries no issuer caller' };
+        issuerToken = p.token;
+      } else {
+        vault = withEgress(az, cvm, TOWN.kms, request.id, () => ensureIssuerVault(cvm, TOWN.kms, request.id, tenantLabel), ISSUER_KEY_SUFFIXES);
+        if (vault.caller) issuerToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-issuer`);
+      }
+      const keyNames = ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName(request.id, s)).join(', ');
+      // Without its caller nothing can read the keys' public halves, so no facet can be made: the step waits, said.
+      if (!vault.caller || !issuerToken) return { state: 'waiting', detail: `issuer keys ${keyNames} are in the key vault; ${vault.caller ? 'no issuer token' : vault.blocked}` };
+      const keys = vault.keys;
+
+      // 2. The facets over those keys (spec 304), one per suite. A key already published keeps its validFrom, so the
+      //    same document — and the same anchor — comes out on every run.
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      const { estateIssuerFacet, parseEstateIssuer } = await import('../../apps/shared/src/estate-issuer.ts');
+      const declared = parseEstateIssuer(d.issuer ? JSON.stringify(d.issuer) : undefined);
+      let jwks: Record<EstateIssuerSuite, { kty: 'EC'; crv: 'P-256'; x: string; y: string }>;
+      if (DRY) jwks = Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, { kty: 'EC', crv: 'P-256', x: createHash('sha256').update(`x${s}`).digest('base64url'), y: createHash('sha256').update(`y${s}`).digest('base64url') }])) as typeof jwks;
+      else jwks = await (await import('../lib/vault-accounts.mts')).issuerPublicJwks(rv, issuerToken, keys);
+      const now = new Date();
+      const facets = ESTATE_ISSUER_SUITES.map((suite) => ({
+        suite, akcsKeyId: keys[suite],
+        facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
+      }));
+
+      // 3. On chain, through the vault: the agent typed a service, each facet signed by it and anchored by it.
+      let issuer: import('../../apps/shared/src/estate-issuer.ts').EstateIssuerV1;
+      if (DRY) {
+        ctx.recorded.push(`issuerOnChain --estate ${request.id} --agent ${agent} --facets ${facets.map((f) => f.facet.keyId).join(',')} --run   (in process, through the key vault)`);
+        issuer = { type: 'ap.estate-issuer.v1', agent, chainId: TOWN.chain.id, attestationRegistry: fakeAddr('registry') as `0x${string}`, facets: [] };
+      } else {
+        const v = localVars();
+        if (!v.RPC_URL) throw new Error('the custody file lacks RPC_URL — re-run from chain-access');
+        const deployment = TOWN.deployment
+          ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+        const { issuerOnChain } = await import('../lib/issuer-chain.mts');
+        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, log: (l: string) => console.log(`  ${l}`) };
+        const seen = await issuerOnChain({ ...base, run: false });
+        const pending = issuerWork({ keys, caller: true, agentTyped: seen.agentTyped, facets: seen.facets as Record<EstateIssuerSuite, FacetState>, declared: true, deployed: true, tokenInstalled: true });
+        if (pending.some((w) => w === 'agent-type' || w.startsWith('sign:') || w.startsWith('anchor:'))) {
+          const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
+          const accounts = await estateVaultAccounts(rv, OWN ? pkg().runtimeToken : mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`));
+          issuer = (await issuerOnChain({ ...base, ...accounts, run: true })).issuer;
+        } else issuer = seen.issuer;
+      }
+
+      // 4. Published: the issuer into the declaration (→ the runtime's derived ISSUER), the issuer caller's token onto
+      //    the runtime, and the runtime redeployed when either changed. The Home needs nothing new: it serves
+      //    /a/<address>/did.json and /status/… from the runtime it already knows (A2A_CUSTODY_URL).
+      const issuerJson = JSON.stringify(issuer);
+      const work = issuerWork({
+        keys, caller: true, agentTyped: true, facets: Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, 'anchored'])),
+        declared: JSON.stringify(d.issuer ?? null) === issuerJson && rv.ISSUER === issuerJson,
+        deployed: state.issuerDeployed === createHash('sha256').update(issuerJson).digest('hex'),
+        tokenInstalled: state.issuerTokenInstalled === true,
+      });
+      if (work.includes('declare')) {
+        writeDecl({ ...d, issuer });
+        setVar('runtime', 'ISSUER', issuerJson);
+        if (wranglerVars(TOML_PATHS.runtime, request.id).ISSUER !== issuerJson) throw new Error('the issuer did not land in the runtime\'s settings');
+      }
+      if (work.includes('token')) { putSecret('runtime', 'AKCS_ISSUER_TOKEN', issuerToken); state.issuerTokenInstalled = true; save(); }
+      if (work.includes('deploy-runtime')) {
+        deployWorker('runtime');
+        state.issuerDeployed = createHash('sha256').update(issuerJson).digest('hex');
+        if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
+        save();
+      }
+      if (DRY) return 'done';
+
+      // 5. The check (§8.3): what a stranger's software would do, from the Home's public URLs and this build's own
+      //    chain reads.
+      await waitForHealth(`${d.hosts.runtime}/health`);
+      const { checkIssuerPublication } = await import('../lib/issuer-check.mts');
+      const check = await checkIssuerPublication({
+        issuer, homeOrigin: `https://${d.homeHost}`, rpcUrl: localVars().RPC_URL, usv: rv.UNIVERSAL_SIGNATURE_VALIDATOR,
+        fetchText: async (url) => { const r = await fetch(url, { signal: AbortSignal.timeout(30_000) }); return { status: r.status, text: await r.text() }; },
+      });
+      const outcome = issuerOutcome(check);
+      if (outcome.state === 'failed') throw new Error(outcome.detail);
+      state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did} — its DID document is at https://${d.homeHost}/a/${agent}/did.json and its status lists under https://${d.homeHost}/status/ (signed in the key vault, re-signed daily by the runtime's hourly cron).${outcome.state === 'waiting' ? ` Waiting: ${outcome.detail}` : ''}`];
+      return outcome;
     },
   },
   'town-name': {

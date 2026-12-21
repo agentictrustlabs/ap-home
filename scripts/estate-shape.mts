@@ -47,6 +47,10 @@ export type EstateDeclaration = {
    *  estate; an estate without one gets no statement at all (`scripts/aims-statement.mts` refuses), never one about
    *  another agent. */
   agents?: { harness?: string; interactions?: string; estate?: string; registry?: string };
+  /** OUTPUT of the build's `issuer` step (spec 461 §8.2): the estate's issuer — its agent, its anchored facet
+   *  documents and their anchors (`ap.estate-issuer.v1`, apps/shared/src/estate-issuer.ts). Public data only: the keys
+   *  stay in the key vault. The runtime serves the issuer's DID document and status lists from the derived `ISSUER`. */
+  issuer?: { type: 'ap.estate-issuer.v1'; agent: string; chainId: number; attestationRegistry: string; facets: unknown[] };
   /** Spec 450 §2 / §10 — what this estate DECLARES for its AIMS conformance statement. Only absences: an input whose
    *  producer does not exist yet is declared `{ available: false, reason }` here (the generator lets the estate
    *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
@@ -436,6 +440,8 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   };
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
+  // Spec 461 §8.2 — the issuer the `issuer` step published (compact JSON: a wrangler var is one line).
+  if (d.issuer) vars.ISSUER = JSON.stringify(d.issuer);
   for (const k of RUNTIME_DECLARED_SETTINGS) {
     const v = d.runtimeSettings?.[k];
     if (v === undefined) continue;

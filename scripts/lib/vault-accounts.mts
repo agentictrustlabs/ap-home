@@ -44,3 +44,22 @@ export async function estateVaultAccounts(v: VaultSettings, token: string): Prom
   ]);
   return { custodian, relayer };
 }
+
+/**
+ * The PUBLIC keys of the estate's issuing keys (spec 461 §8.2), read through the ISSUER caller's token — the one caller
+ * the key vault lets see them (kms.mts bindIssuer: `key-public-key` on the two `issuer-key:` purposes only). Nothing is
+ * signed here; the token lives only in this process.
+ */
+export async function issuerPublicJwks<S extends string>(v: VaultSettings, issuerToken: string, keys: Record<S, string>): Promise<Record<S, { kty: 'EC'; crv: 'P-256'; x: string; y: string }>> {
+  const missing = (['AKCS_BASE_URL', 'AKCS_TENANT_ID'] as const).filter((k) => !(v[k] ?? '').trim());
+  if (missing.length) throw new Error(`the estate runtime's settings lack ${missing.join(', ')}`);
+  const { createAkcsEs256Signer } = await import('@agenticprimitives/key-custody');
+  const levels = (v.AKCS_ACCEPTED_PROTECTION_LEVELS ?? 'CVM_DERIVED,CVM_WRAPPED').split(',').map((s) => s.trim()).filter(Boolean);
+  const cfg = { baseUrl: v.AKCS_BASE_URL!, tenantId: v.AKCS_TENANT_ID!, tokenProvider: staticTokenProvider(loadSecret<'akcs-token'>(issuerToken)), acceptedProtectionLevels: levels as never };
+  const out = {} as Record<S, { kty: 'EC'; crv: 'P-256'; x: string; y: string }>;
+  for (const [suite, keyId] of Object.entries(keys) as Array<[S, string]>) {
+    const jwk = (await createAkcsEs256Signer(cfg as never, { keyId })).publicJwk();
+    out[suite] = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
+  }
+  return out;
+}

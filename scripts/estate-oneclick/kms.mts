@@ -9,6 +9,7 @@
 // the status line carries names and ids only, and a minted token goes from the CVM's stdout straight to its caller.
 
 import type { TownProfile } from './town.mts';
+import { ESTATE_ISSUER_SUITES, estateIssuerKeyId, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 
 type Kms = TownProfile['kms'];
 /** Runs one shell script on the CVM and returns its output (az vm run-command … --query value[0].message -o tsv). */
@@ -40,12 +41,24 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     bindHome: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-home --name "${id} home" --operations status,key-read,key-public-key,key-sign --purposes home-gate --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes EIP712 2>&1 | tail -1`),
     createHomeGateKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-home-gate --kind SIGNING --purpose home-gate 2>&1 | tail -1`),
     createKeys: withEnv(k, `for s in relay interactions-session; do ${op} create-key --tenant-id ${tenant} --name ${id}-$s --kind SIGNING --purpose $s 2>&1 | python3 -c 'import json,sys; t=sys.stdin.read(); i=t.find("{"); d=json.loads(t[i:t.rfind("}")+1]); print(d["purpose"],d["keyId"])' ; done`),
+    // SPEC 461 §8.2 — THE ESTATE'S ISSUER. One P-256 ISSUING key per facet suite (`issuer-key:` purpose: it signs only
+    // ES256 under issuance evidence, faithkms spec 444 W2), and ONE caller confined to those two keys and to the two
+    // issuer purposes: issue (ES256_ISSUE_SHA256) and its own status lists (ES256_STATUS_SHA256, S3). The runtime
+    // presents this caller's token for issuer signatures only; its own caller keeps exactly what it had. The Home is
+    // not bound: it serves the issuer's DID document and lists, and signs nothing for it.
+    createIssuerKeys: withEnv(k, ESTATE_ISSUER_SUITES.map((s) => `${op} create-key --tenant-id ${tenant} --name ${estateIssuerKeyName(id, s)} --kind SIGNING --algorithm P256 --purpose ${estateIssuerKeyId(id, s)} 2>&1 | tail -1`).join('\n')),
+    bindIssuer: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-issuer --name "${id} issuer" --operations status,key-read,key-public-key,key-sign --purposes ${ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyId(id, s)).join(',')} --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${ISSUER_SIGNING_PURPOSES} 2>&1 | tail -2`),
     mint: (subject: string) => {
       if (!/^[a-z][a-z0-9-]{1,40}$/.test(subject)) throw new Error(`"${subject}" is not a caller subject`);
       return withEnv(k, `akcs dev mint-token --signing-key ${k.signingKey} --kid ${k.kid} --issuer ${k.issuer} --audience ${k.audience} --ttl-secs ${k.tokenTtlSecs} --subject ${subject} 2>/dev/null | tail -1`);
     },
   };
 }
+
+/** The issuer caller's signing purposes (spec 461 S3): issue, and sign its own status lists — nothing else. */
+export const ISSUER_SIGNING_PURPOSES = 'ES256_ISSUE_SHA256,ES256_STATUS_SHA256';
+/** The key names (after `<id>-`) the issuer step may create — what `withEgress` must know to open the unseal path. */
+export const ISSUER_KEY_SUFFIXES = ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName('x0', s).slice('x0-'.length));
 
 export interface KmsState { tenant: boolean; callers: string[]; keys: Record<string, string> }
 
@@ -98,6 +111,41 @@ export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label = id): str
   const key = st.keys[`${id}-home-gate`];
   if (!key) throw new Error(`the key custody has no key ${id}-home-gate after creating it`);
   return key;
+}
+
+/** What the issuer step found or made in the key vault. `blocked` names what the key service cannot do yet. */
+export type IssuerVault = { keys: Record<EstateIssuerSuite, string>; caller: true } | { keys: Partial<Record<EstateIssuerSuite, string>>; caller: false; blocked: string };
+
+/**
+ * The issuer's two keys and its caller — each only if it is not there yet. The keys come first (they need the unseal
+ * path, `withEgress(…, ISSUER_KEY_SUFFIXES)`); binding the caller does not. A key service that does not know
+ * `ES256_STATUS_SHA256` (its spec 461 W4 release adds it, §8.1) refuses the binding: that is reported as `blocked`,
+ * with the key service's words, and nothing is worked around — no other purpose, no raw key.
+ */
+export function ensureIssuerVault(run: CvmRun, k: Kms, id: string, label = id): IssuerVault {
+  const c = commands(k, id, id, label);
+  let st = readStatus(run, k, id);
+  if (!st.tenant) throw new Error(`the key custody has no tenant ${id} — the key-vault step makes it first`);
+  const missing = () => ESTATE_ISSUER_SUITES.filter((s) => !st.keys[estateIssuerKeyName(id, s)]);
+  if (missing().length) {
+    const out = run(c.createIssuerKeys);
+    st = readStatus(run, k, id);
+    if (missing().length) throw new Error(`the key custody did not create ${missing().map((s) => estateIssuerKeyName(id, s)).join(', ')}: ${out.trim().slice(-300)}`);
+  }
+  const keys = Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, st.keys[estateIssuerKeyName(id, s)]!])) as Record<EstateIssuerSuite, string>;
+  if (!st.callers.includes(`${id}-issuer`)) {
+    const out = run(c.bindIssuer);
+    st = readStatus(run, k, id);
+    if (!st.callers.includes(`${id}-issuer`)) return { keys, caller: false, blocked: issuerBindRefusal(out) };
+  }
+  return { keys, caller: true };
+}
+
+/** The key service's words when it would not bind the issuer caller, said for the build's report. Pure. */
+export function issuerBindRefusal(out: string): string {
+  const said = out.trim().split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 200) ?? '';
+  if (/ES256_STATUS_SHA256/.test(out)) return `the key service does not know the purpose ES256_STATUS_SHA256 yet (its spec 461 W4 release adds it)${said ? `: ${said}` : ''}`;
+  return `the key service would not bind the issuer caller${said ? `: ${said}` : ''}`;
 }
 
 /** A caller token for one Worker: minted on the CVM, returned to the caller, never printed. */
