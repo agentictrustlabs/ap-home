@@ -34,6 +34,11 @@ const ACHIEVEMENT: Record<BadgeId, { name: string; narrative: string; evidence: 
     narrative: 'Holds an email address on this Home whose one-time code was verified, linked to this agent at the moment of the check.',
     evidence: 'The Home’s email sign-in index names this agent for an address the person presented.',
   },
+  'demo-person': {
+    name: 'Demo person',
+    narrative: 'One of this Home’s demo people, checked while the Home runs demo people (a development estate).',
+    evidence: 'The Home’s demo roster names this agent, and the Home has demo people turned on.',
+  },
 };
 
 /** The badge as the gate states it: valid only for the payment it was checked for (`ttlSeconds`, default 10 min). */

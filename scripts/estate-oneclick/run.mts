@@ -48,7 +48,7 @@ import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
 import { DEFAULT_DAILY_CAP } from '../lib/estate-treasury.mts';
 import { parseEstateServicesConfig } from '../../apps/home/src/lib/estate-services';
-import { NOT_JOINED, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
+import { NOT_JOINED, type DeclaredEstateServices, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
 import { homeFederationEnv } from './env-blocks.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -81,6 +81,9 @@ type Request = {
   town?: { descriptor: string; signer?: string };
   /** The town's registry writer token, handed to the site when the town joined it (`ap-studio town join --site`). */
   townRegistryToken?: string;
+  /** What the estate pays for its people, chosen when it was requested (spec 460 §0d: nothing unless said). Written
+   *  into its declaration; the `federation` step reads it from there. */
+  estateServices?: DeclaredEstateServices;
 };
 
 async function loadRequest(): Promise<Request> {
@@ -573,7 +576,9 @@ const steps: Record<string, Step> = {
         if (d.id === request.id) return 'done';
         if (d.homeHost === state.homeHost) throw new Error(`${d.id} already answers at ${state.homeHost}`);
       }
-      writeDecl(buildDeclaration({ name: request.name, id: request.id, requestedBy: request.requestedBy, workersSubdomain: WORKERS_SUBDOMAIN, homeHost: state.homeHost, town: TOWN.town, createdBy: new URL(TOWN.site).host }));
+      const fresh = buildDeclaration({ name: request.name, id: request.id, requestedBy: request.requestedBy, workersSubdomain: WORKERS_SUBDOMAIN, homeHost: state.homeHost, town: TOWN.town, createdBy: new URL(TOWN.site).host });
+      if (request.estateServices) { estateServicesChoice(request.estateServices); (fresh as { estateServices?: DeclaredEstateServices }).estateServices = request.estateServices; }
+      writeDecl(fresh);
     },
   },
   'workers-config': {

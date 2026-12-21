@@ -23,6 +23,9 @@ import { signHashFor, type Via } from '../../../home/onboarding';
 import { claimableSuffix, isPresented, clearingLeavesNoName, type HeldRoot } from '../../../lib/name-change';
 import { BusyButton } from '../../shared/BusyButton';
 import { PurchaseNameCard } from './PurchaseNameCard';
+import { CommonsNameCard, commonsSells } from './CommonsNameCard';
+import { loadEstateServices } from '../../../home/estate-services-client';
+import type { EstateServicesPublic } from '../../../lib/estate-services';
 import { isPricedTld } from '../../../lib/naming-price';
 import { cardSty, btnSty, btnPrimarySty, mono, mutedText, errorText, inputSty } from '../theme';
 
@@ -57,6 +60,9 @@ export function ChangeNameCard({
     } catch (e) { setErr(String((e as Error)?.message ?? e)); }
   }, [agent]);
   useEffect(() => { void load(); }, [load]);
+  // Where this Home's names are sold: the estate-services config names the Commons desk's endings (none: this chain).
+  const [commonsCfg, setCommonsCfg] = useState<EstateServicesPublic | null>(null);
+  useEffect(() => { void loadEstateServices().then((c) => setCommonsCfg(c.enabled ? c : null)).catch(() => setCommonsCfg(null)); }, []);
 
   const typed = typedTldForKind(kind);
   const claimable = claimableSuffix(typed, held ?? []);
@@ -149,7 +155,11 @@ export function ChangeNameCard({
         </div>
       )}
 
-      {claimable && isPricedTld(claimable.tld) ? (
+      {claimable && kind === 'person' && commonsSells(commonsCfg, claimable.tld) ? (
+        // Spec 459/460 — this Home's names live on AP Commons (its town is rooted there): the ending is sold by the
+        // Commons desk, paid by the estate (or the person's own APrim), never claimed on this chain.
+        <CommonsNameCard owner={agent} via={via} token={token} tld={claimable.tld} initialLabel={initialLabel} onDone={(n) => { void load(); onChanged(n); }} />
+      ) : claimable && isPricedTld(claimable.tld) ? (
         // ap-town spec 431 — a purchased ending: the agent's treasury pays, this agent presents.
         <PurchaseNameCard owner={agent} kind={kind} via={via} token={token} tld={claimable.tld} serviceRole={claimable.serviceRole} initialLabel={initialLabel} title={`Buy this agent's .${claimable.tld} name`} onDone={(n) => { void load(); onChanged(n); }} />
       ) : claimable ? (

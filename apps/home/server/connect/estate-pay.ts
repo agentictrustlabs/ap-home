@@ -32,6 +32,7 @@ import { whitelabel } from '../../src/whitelabel/config';
 import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { sessionCustodies } from '../_lib/session-custody';
+import { demoPersonaFor, demoPersonasEnabled } from '../_lib/demo-custody';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors } });
@@ -63,6 +64,8 @@ export interface EstatePayDeps {
   session(request: Request, env: EstatePayEnv): Promise<{ person: Address; custodies: boolean } | null>;
   /** The agent a verified email's sign-in facet names, or null. */
   emailAgent(env: EstatePayEnv, email: string): Promise<string | null>;
+  /** Is this agent one of the Home's demo people, with demo people turned on? */
+  demoPerson(env: EstatePayEnv, person: Address): boolean;
   chain(env: EstatePayEnv): EstateChain;
   now(): Date;
   nonce(): Hex;
@@ -96,6 +99,7 @@ export const defaultDeps: EstatePayDeps = {
     const facet = await readEmailFacet(env.AUTH_CODES, email);
     return facet ? String(facet).split(':').pop()!.toLowerCase() : null;
   },
+  demoPerson: (env, person) => demoPersonasEnabled(env as never) && demoPersonaFor(env as never, person)?.sa?.toLowerCase() === person.toLowerCase(),
   chain: (env) => viemEstateChain(env),
   now: () => new Date(),
   nonce: () => keccak256(toBytes(`estate-pay:${Date.now()}:${crypto.randomUUID()}`)),
@@ -174,6 +178,9 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
       if (!email) return json({ error: 'badge_required', badge, need: 'email', detail: 'Name the verified email on this Home this payment is for.' }, 402);
       const agent = await deps.emailAgent(e, email).catch(() => null);
       if (agent !== person) return json({ error: 'badge_required', badge, need: 'verify', detail: 'That is not a verified email of yours on this Home. Add it under Security, verify the code, then come back.' }, 402);
+    }
+    if (badge === 'demo-person' && !deps.demoPerson(e, person)) {
+      return json({ error: 'badge_required', badge, need: 'demo', detail: 'This estate pays for this for its demo people only, and only while its Home runs demo people.' }, 402);
     }
 
     // THE EXACT REQUEST, and what it costs.

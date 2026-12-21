@@ -46,8 +46,13 @@ export const kindHash = (k: ServiceKind): Hex => keccak256(toBytes(k));
 export const SERVICE_LABEL: Record<ServiceKind, string> = { naming: 'a name', kms: 'key service (KMS)', 'ai-tokens': 'AI tokens' };
 
 /** The badges a rule may require. A badge is evidence a third party or this Home's own system issued and checks at
- *  the moment of paying — never a balance, never on chain. One today: a verified email on this Home. */
-export const BADGES = ['email-verified'] as const;
+ *  the moment of paying — never a balance, never on chain.
+ *   - `email-verified`: a verified email on this Home.
+ *   - `demo-person`: one of this Home's demo people, and ONLY while the Home runs demo people
+ *     (DEMO_PERSONAS_ENABLED=true: a development estate, spec 448). A production Home never holds it for anyone, so a
+ *     rule naming it pays for nobody there. It exists so a new estate is proved end to end — a demo person claims a
+ *     name the estate pays for — with no inbox in the loop. */
+export const BADGES = ['email-verified', 'demo-person'] as const;
 export type BadgeId = (typeof BADGES)[number];
 
 export interface FederationCoinConfig {
@@ -373,13 +378,15 @@ export type Coverage =
   | { state: 'none' }                                       // no rule covers this service here
   | { state: 'covers'; left: bigint }                       // the estate pays, with `left` remaining for the person
   | { state: 'short'; left: bigint }                        // a rule covers it but too little is left for this price
-  | { state: 'badge'; badge: BadgeId; need: 'email' | 'verify' }; // the badge is not shown (yet) for the person
+  | { state: 'badge'; badge: BadgeId; need: 'email' | 'verify' | 'demo' }; // the badge is not shown (yet) for the person
 
 /** The one line under a covered payment. */
 export function coverageLine(estate: string, c: Coverage, price: bigint | null): string {
   switch (c.state) {
     case 'none': return '';
-    case 'badge': return c.need === 'email'
+    case 'badge': return c.need === 'demo'
+      ? `${estate} pays for this for its demo people only.`
+      : c.need === 'email'
       ? `${estate} pays for this for people with a verified email on this Home — name yours below.`
       : 'That is not a verified email of yours on this Home. Add it under Security, verify the code, then come back.';
     case 'short': return `${estate} covers ${aprim(c.left)} more ${APRIM_SYMBOL} of services for you — not enough for this one${price !== null ? ` (${aprim(price)} ${APRIM_SYMBOL})` : ''}.`;
@@ -388,7 +395,7 @@ export function coverageLine(estate: string, c: Coverage, price: bigint | null):
 }
 
 /** Coverage from the gate's answer (a preview). */
-export function coverageFrom(answer: { ok: boolean; left?: string; error?: string; badge?: BadgeId; need?: 'email' | 'verify' } | null, price: bigint | null): Coverage {
+export function coverageFrom(answer: { ok: boolean; left?: string; error?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' } | null, price: bigint | null): Coverage {
   if (!answer) return { state: 'none' };
   if (answer.ok && answer.left != null) {
     const left = BigInt(answer.left);
