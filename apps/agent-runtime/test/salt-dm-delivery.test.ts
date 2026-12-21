@@ -2,6 +2,7 @@
 import { it, expect, vi } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
 import { A2aTaskDO } from '../src/a2a-task-do.js';
+import { observedActReads } from './helpers/observed-chain.js';
 import { InteractionsDO, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { realChainEnv } from './helpers/audit-store.js';
 import { deliverOutbound } from '../src/outbound-delivery.js';
@@ -107,8 +108,7 @@ it.each([true, false])('confirms A2A recipient alarm after submission, recipient
   });
   const tasks = memory();
   const task = new A2aTaskDO({ storage: tasks, waitUntil() {} } as never, env as never, {
-    verifySignature: async () => true,
-    isRevoked: async () => false,
+    authorityReads: observedActReads({ isValidSig: () => true }),
   });
   const bodyText = 'A test message';
   const built = await buildOutboundMessage({

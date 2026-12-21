@@ -7,11 +7,18 @@
 // are — and waits for each to answer /health. The Home is rebuilt separately (`ap-studio estate update`, Vercel).
 // Nothing here reads, makes or prints a key; Cloudflare's token comes from the workflow's environment.
 //
-//   npx tsx scripts/estate-oneclick/update.mts --estate <id> [--dry]
+// With --town-descriptor <url> (a town that publishes one), the settings the build stamps from the town's signed record
+// are brought up to date first — today the town's paymaster service (PAYMASTER_SERVICE, ERC-7677): an estate built before
+// its town's paymaster had a verifying signer takes it here, without a rebuild. The edit is written to the estate's own
+// runtime section; the workflow commits it to estate/<id>.
+//
+//   npx tsx scripts/estate-oneclick/update.mts --estate <id> [--town-descriptor <url>] [--dry]
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { TOML_PATHS, type App } from './env-blocks.mts';
+import { loadTown, townFromDescriptor } from './town.mts';
+import { paymasterServiceForDeployment } from '../estate-shape.mts';
 
 /** This estate's section of a wrangler.toml: from its `[env.<id>]` header to the next estate's. Pure. */
 export function estateSection(toml: string, id: string): string {
@@ -21,6 +28,27 @@ export function estateSection(toml: string, id: string): string {
   if (from < 0) return '';
   const to = lines.findIndex((l, i) => i > from && envOf(l) !== undefined && envOf(l) !== id);
   return lines.slice(from, to < 0 ? undefined : to).join('\n');
+}
+
+/**
+ * THE TOWN'S SETTINGS ON A BUILT ESTATE, from the town's record: `PAYMASTER_SERVICE` in the estate's runtime vars is set
+ * when the record has a paymaster verifying signer and removed when it does not — exactly what the build stamps
+ * (run.mts retownVars). Only this estate's `[env.<id>.vars]` is touched. Pure.
+ */
+export function townSettingsEdit(runtimeToml: string, id: string, deployment: Record<string, unknown>): { toml: string; changed: string[] } {
+  const head = `[env.${id}.vars]`;
+  const at = runtimeToml.indexOf(head + '\n');
+  if (at < 0) throw new Error(`${TOML_PATHS.runtime} has no ${head}: this is not a built estate on this branch`);
+  const end = runtimeToml.indexOf('\n[', at + head.length);
+  const block = runtimeToml.slice(at, end < 0 ? undefined : end);
+  const want = paymasterServiceForDeployment(deployment);
+  const re = /^PAYMASTER_SERVICE\s*=\s*"([^"]*)"\s*$/m;
+  const have = re.exec(block)?.[1] ?? null;
+  if (have === want) return { toml: runtimeToml, changed: [] };
+  const next = want === null
+    ? block.replace(/^PAYMASTER_SERVICE\s*=.*\n?/m, '')
+    : have === null ? block.replace(head, `${head}\nPAYMASTER_SERVICE = "${want}"`) : block.replace(re, `PAYMASTER_SERVICE = "${want}"`);
+  return { toml: runtimeToml.slice(0, at) + next + (end < 0 ? '' : runtimeToml.slice(end)), changed: [`PAYMASTER_SERVICE: ${have ?? '<unset>'} → ${want ?? '<unset>'}`] };
 }
 
 /** What the update does, in order. Pure: the tests read it, and --dry prints it. */
@@ -40,7 +68,19 @@ export function updatePlan(tomls: Record<App, string>, id: string): { cmd: strin
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const id = args[args.indexOf('--estate') + 1] ?? '';
-  if (!/^[a-z][a-z0-9-]{1,30}$/.test(id) || !args.includes('--estate')) { console.error('usage: update.mts --estate <id> [--dry]'); process.exit(2); }
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(id) || !args.includes('--estate')) { console.error('usage: update.mts --estate <id> [--town-descriptor <url>] [--dry]'); process.exit(2); }
+  const descriptorUrl = args.includes('--town-descriptor') ? (args[args.indexOf('--town-descriptor') + 1] ?? '') : '';
+  if (descriptorUrl) {
+    // The town's signed descriptor, checked as the build checks it (town.mts); its record says the town's settings.
+    if (!/^https:\/\/\S+$/.test(descriptorUrl)) { console.error('--town-descriptor must be an https URL'); process.exit(2); }
+    const r = await fetch(descriptorUrl, { signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) { console.error(`the town's descriptor did not answer (${r.status})`); process.exit(1); }
+    const town = await townFromDescriptor(await r.json() as never, { url: descriptorUrl, template: loadTown('faithchain'), expectSigner: process.env.TOWN_DESCRIPTOR_SIGNER || undefined });
+    const edit = townSettingsEdit(readFileSync(TOML_PATHS.runtime, 'utf8'), id, town.deployment ?? {});
+    for (const c of edit.changed) console.log(`${args.includes('--dry') ? 'would set' : 'set'} ${c}   (${town.town}'s record)`);
+    if (!edit.changed.length) console.log(`the town's settings: as ${town.town}'s record says`);
+    if (edit.changed.length && !args.includes('--dry')) writeFileSync(TOML_PATHS.runtime, edit.toml);
+  }
   const tomls = Object.fromEntries(Object.entries(TOML_PATHS).map(([a, p]) => [a, readFileSync(p, 'utf8')])) as Record<App, string>;
   const decl = JSON.parse(readFileSync(`estates/${id}.estate.json`, 'utf8')) as { hosts?: Record<string, string> };
   let plan: ReturnType<typeof updatePlan>;

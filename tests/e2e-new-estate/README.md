@@ -13,3 +13,6 @@ ESTATE_HOME=https://<estate>-home.vercel.app npx playwright test -c tests/e2e-ne
 
 The `demo-person` badge is honoured only by a Home running demo people (a development estate): a production Home pays
 nobody under it.
+
+A passing run prints `claimed <label>.me for <person>`. With `E2E_CLAIMED_FILE=<path>` it also writes the name to that
+file: the name the gate fixture (`FIXTURE_JSON` `names`) gives as that person's agent.

@@ -56,7 +56,7 @@ import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { partnerReviewRequest } from '../lib/partner-review';
 import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, flushPendingPlaneGrants, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
@@ -250,6 +250,18 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (r.ok) { try { localStorage.setItem(memo, '1'); } catch { /* storage blocked */ } }
       else console.warn('[estate] not declared on chain (readers cannot tell which home this person is on):', r.error);
     })().catch((e) => console.warn('[estate] declaration skipped:', e));
+    // THE PERSON'S VAULT KEY, bound before anything writes to her vault. Onboarding binds it when this Home creates her
+    // agent; a person who ARRIVES — a relying app's one-click handoff (#session=), a demo sign-in, a Home made elsewhere —
+    // never ran onboarding here, so her first vault write (the treasury link below) failed closed with
+    // vault_key_unauthorized (found on fr-estate-8: Grace's treasury deployed, its link was refused). Promptless custody
+    // only, like the rest of this block; idempotent (is-bound first), so a settled person costs one read.
+    const vaultReady = (async () => {
+      const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
+      if (!promptless) return true;
+      const bound = await activateVaultIfNeeded(addr as Address, via, { token: session.token });
+      if (!bound.ok) console.warn('[vault] key not activated (activate it later from Security):', bound.error);
+      return bound.ok;
+    })().catch((e) => { console.warn('[vault] key not activated:', e); return false; });
     // ap-town spec 431 D2 — every person has a treasury with 1,000 SHQ. Made here, once per agent per browser, only
     // when the ceremony is PROMPTLESS (KMS / social / demo custody): a passkey or wallet home is asked at its first
     // purchase instead of being surprised by a prompt. Only once names are purchased: on this chain, or — on a town rooted
@@ -264,6 +276,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
       if (!promptless) return;
+      // The treasury's link is written to her vault: only once her vault key is bound.
+      if (!(await vaultReady)) { console.warn('[treasury] birthright waits for the vault key'); return; }
       const sign = await signHashFor(via, addr as Address, { token: session.token });
       const r = await ensurePersonTreasury({ person: addr as Address, via, token: session.token, signPerson: sign });
       if (r.ok) { try { localStorage.setItem(memo, '1'); } catch { /* storage blocked */ } }

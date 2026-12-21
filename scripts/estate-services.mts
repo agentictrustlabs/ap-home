@@ -28,6 +28,7 @@ import { resolveTown } from './estate-oneclick/town.mts';
 import { estateTreasury } from './lib/estate-treasury-chain.mts';
 import { parseServicesArgs, servicesChange } from './lib/estate-services-change.mts';
 import { estateVaultAccounts } from './lib/vault-accounts.mts';
+import { paymasterServiceOf } from '../apps/shared/src/paymaster-service.ts';
 
 const REPO = process.env.ESTATE_REPO ?? 'agentictrustlabs/ap-home';
 let opts: ReturnType<typeof parseServicesArgs>;
@@ -78,6 +79,7 @@ const r = await estateTreasury({
   custodian: accounts.custodian, relayer: accounts.relayer,
   addresses: { agent: decl.agents.estate as Address, treasury: parsed.credits.treasury as Address },
   services: parsed, gate: gate.toLowerCase() as Address, dailyCap: change.dailyCap, limit: change.limit, run: opts.run,
+  paymasterService: paymasterServiceOf(process.env), // set by resolveTown from the town's record
 });
 if (r.code !== 0) { console.error(`the treasury: ${r.error ?? `exit ${r.code}`}`); process.exit(1); }
 

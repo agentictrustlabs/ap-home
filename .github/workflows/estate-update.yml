@@ -7,6 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       estate_id: { description: 'The estate''s short name', required: true }
+      town_descriptor:
+        description: 'A town that publishes a descriptor: its URL. The settings the build stamps from the town''s signed record (the paymaster service) are brought up to date first.'
+        required: false
+        default: ''
 
 run-name: "estate-update ${{ inputs.estate_id }}"
 
@@ -49,9 +53,21 @@ jobs:
       - name: Deploy the estate's services
         env:
           ESTATE_ID: ${{ inputs.estate_id }}
+          TOWN_DESCRIPTOR: ${{ inputs.town_descriptor }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx tsx scripts/estate-oneclick/update.mts --estate "$ESTATE_ID"
-      - name: Keep the merged branch
+        run: |
+          if [ -n "$TOWN_DESCRIPTOR" ]; then
+            [[ "$TOWN_DESCRIPTOR" =~ ^https://[^[:space:]]+$ ]] || { echo "::error::town_descriptor must be an https URL"; exit 1; }
+            npx tsx scripts/estate-oneclick/update.mts --estate "$ESTATE_ID" --town-descriptor "$TOWN_DESCRIPTOR"
+          else
+            npx tsx scripts/estate-oneclick/update.mts --estate "$ESTATE_ID"
+          fi
+      - name: Keep the merged branch (and the town's settings, when they changed)
         env: { ESTATE_ID: '${{ inputs.estate_id }}' }
-        run: git push origin "estate/$ESTATE_ID"
+        run: |
+          if ! git diff --quiet -- apps/agent-runtime/wrangler.toml; then
+            git -c user.name="estate-update" -c user.email="estate-update@users.noreply.github.com" \
+              commit -m "estate: $ESTATE_ID — the town's settings, from its signed record" -- apps/agent-runtime/wrangler.toml
+          fi
+          git push origin "estate/$ESTATE_ID"
