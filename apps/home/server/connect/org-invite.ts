@@ -18,7 +18,7 @@ import { emailHash } from '../../src/lib/kv-indexer';
 import { orgVault } from '../lib/org-vault';
 import { parseRoleOffer, type RoleOfferV1 } from '../../src/lib/org-role';
 import { whitelabel } from '../../src/whitelabel/config';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { nameLabel } from '../../src/lib/domain';
 import type { Address } from '@agenticprimitives/types';

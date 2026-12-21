@@ -2,7 +2,7 @@
 // (the redeem page reads it). spec 323 W2.3 — SELF-DESCRIBING: the org rides the link; the invite
 // record lives in the ORG VAULT (`org.invite:<token>`), so any Home validates it without a
 // demo-sso-next KV pointer. The token IS the secret (you hold the link); no session needed.
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import type { Address } from '@agenticprimitives/types';
 import type { FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';

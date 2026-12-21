@@ -102,7 +102,8 @@ import {
   type ContractsGeneration,
 } from '@agenticprimitives/agent-account';
 import { getRelayerAccount, getPaymasterTopupAccount } from './relayer';
-import { AgentNamingClient, buildSubregistryRegisterCall, buildSubregistryCommitCall, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, labelClaimViolation, buildSetPrimaryNameCall, buildDeclareAgentTypeCalls, agentProfileResolverTypeAbi, derivedTypeForTld, isAgentTld, canonicalTld, agentNameRegistryAbi, namehash, parseAgentName, InvalidNameError as NamingInvalidNameError } from '@agenticprimitives/agent-naming';
+import { buildSubregistryRegisterCall, buildSubregistryCommitCall, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, labelClaimViolation, buildSetPrimaryNameCall, buildDeclareAgentTypeCalls, agentProfileResolverTypeAbi, derivedTypeForTld, isAgentTld, canonicalTld, agentNameRegistryAbi, namehash, parseAgentName, InvalidNameError as NamingInvalidNameError } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import {
   verifyCustodySession,
   verifyHomeSession,

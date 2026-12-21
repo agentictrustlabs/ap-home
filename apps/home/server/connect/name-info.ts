@@ -2,7 +2,7 @@
 // custody credentials does it have? Drives the connect UI: show "passkey" and/or
 // "wallet" based on the agent's ACTUAL on-chain custodian set.
 //   { exists: false, name } | { exists: true, name, agent, hasEoa, hasPasskey }
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { jsonCors, preflight, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';

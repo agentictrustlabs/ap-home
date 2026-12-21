@@ -8,7 +8,7 @@
 import type { FnContext } from '../_lib/server-broker';
 import { orgVault } from '../lib/org-vault';
 import { stewardControl } from './org-invite';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import type { Address } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { notAnOrganization, workspaceCheck } from '../lib/workspace-governor';

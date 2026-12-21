@@ -2,7 +2,7 @@
 //   { address, name: string | null }
 // Single on-chain read via AgentNamingClient.reverseResolve (reverseResolveString;
 // forward-confirmed on-chain — ADR-0012/0013, no log scan, no fallback).
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { json, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import type { Address } from '@agenticprimitives/types';

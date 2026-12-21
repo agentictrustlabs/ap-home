@@ -5,16 +5,8 @@
 //   write — encodeRecords (TS mirror of the on-chain shape, fail-loud pre-sign)
 //           → buildRecordCalls → ONE batched gasless userOp by the name's own SA
 //           (`msg.sender == owner(node)`), then the discovery re-index trigger.
-import {
-  AgentNamingClient,
-  PREDICATE_ID,
-  agentNameRegistryAbi,
-  agentNameUniversalResolverAbi,
-  buildRecordCalls,
-  encodeRecords,
-  namehash,
-  type AgentNameRecords,
-} from '@agenticprimitives/agent-naming';
+import { PREDICATE_ID, agentNameRegistryAbi, agentNameUniversalResolverAbi, buildRecordCalls, encodeRecords, namehash, type AgentNameRecords } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming';
 import type { Address } from '@agenticprimitives/types';
 import { createPublicClient, http } from 'viem';
 import { publicNameFields, publicNameProposal, type PublicNameKey, type PublicNameProposal } from './public-name-proposal';

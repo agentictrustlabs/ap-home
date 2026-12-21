@@ -12,7 +12,7 @@
 // study grant the Coaches page issues, and the person can fire the coach there.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { agentProfileResolverAbi, buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';

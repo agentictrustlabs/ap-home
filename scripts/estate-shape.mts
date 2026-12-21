@@ -619,7 +619,7 @@ export const textBindingFinding = (vars: number, secrets: number, secretsRead: b
 // ORCHESTRATION_* is deliberately NOT here: which model providers and models an estate pays for is a product
 // choice (an extra), not something two estates of one town must agree on. Only the harness's routing SWITCHES
 // are the town's, and those are named exactly below.
-const TOWN_PREFIXES = ['AGENT_', 'ALLOWED_METHODS_', 'ALLOWED_TARGETS_', 'SKILL_', 'PLAN_', 'ASSISTANT_'];
+const TOWN_PREFIXES = ['AGENT_', 'ALLOWED_METHODS_', 'ALLOWED_TARGETS_', 'SKILL_', 'PLAN_', 'ASSISTANT_', 'NAMES_ROOT_'];
 const TOWN_EXACT = new Set([
   'ADOPTED_ONTOLOGY_MANIFEST_DIGEST', 'AKCS_BASE_URL', 'ANSWER_STREAM_DEFAULT', 'APPROVED_HASH_REGISTRY',
   'AP_RUNTIME_AGENT', 'ARD_REGISTRY_ORIGIN', 'CHAIN_ID', 'COMPOSER_MAX_TOKENS', 'CONTRACTS_GENERATION',

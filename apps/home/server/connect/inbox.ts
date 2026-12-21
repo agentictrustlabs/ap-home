@@ -29,7 +29,7 @@ import { stewardWireFor } from './channels';
 import { InboxReadError, makeInboxKv, type InboxKV } from '../lib/inbox-store';
 import { mandateDigest } from '../../src/home/mandate';
 import { appendControlEvent } from './control-events';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { agentNameForLabel } from '../../src/lib/domain';
 import type { ContextRefV1 } from '@agenticprimitives/fabric/messaging';
 import type { OrgApplication } from '../lib/org-applications';

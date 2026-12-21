@@ -281,7 +281,7 @@ export async function chargePayment(
   } as PaymentMandate;
   // ONT-4 (spec 445): value moves treasury → treasury. The REQUIRED `isTreasury` port answers from the on-chain
   // `atl:agentType` (ADR-0061), never a name; an agent whose type cannot be read is not a treasury (refuse).
-  const { AgentNamingClient } = await import('@agenticprimitives/agent-naming');
+  const { AgentNamingClient } = await import('./lib/rooted-naming');
   const typeReader = new AgentNamingClient({
     rpcUrl: DEFAULT_RPC_URL, chainId: CHAIN_ID,
     registry: CONTRACTS.agentNameRegistry, universalResolver: CONTRACTS.agentNameUniversalResolver,
@@ -2094,7 +2094,7 @@ export async function resolveTreasuryByConvention(memberName: string | undefined
   if (!m || dot <= 0) return null;
   const candidate = `${m.slice(0, dot)}-treasury${m.slice(dot)}`;
   try {
-    const { AgentNamingClient } = await import('@agenticprimitives/agent-naming');
+    const { AgentNamingClient } = await import('./lib/rooted-naming');
     const naming = new AgentNamingClient({
       rpcUrl: DEFAULT_RPC_URL,
       chainId: CHAIN_ID,

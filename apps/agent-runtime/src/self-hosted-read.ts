@@ -7,7 +7,7 @@
 import type { Address, Hex } from 'viem';
 import type { DelegationWireV1 } from '@agenticprimitives/a2a';
 import { signedSelfHostRead } from './self-host-wire.js';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import { a2aBaseDomains, nameParents } from './host-context.js';
 import { nameRecordsReader, subjectAddress, servesUnpublishedNames } from './subject-address.js';
 

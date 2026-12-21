@@ -18,7 +18,7 @@
 //              configuration, `A2A_SERVES_UNPUBLISHED_NAMES`, never an inference).
 //
 // Pure: the caller supplies the records; nothing here reads a chain.
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import { hostForName } from './host-context.js';
 import type { Address } from 'viem';
 

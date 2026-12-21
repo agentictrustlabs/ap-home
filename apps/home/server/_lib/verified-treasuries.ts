@@ -1,7 +1,7 @@
 // The person can edit their tree. Its rows are candidates only. Each treasury
 // must have signed current oversight to its parent. For an organization the
 // parent must in turn have signed current oversight to this person.
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import type { Address } from 'viem';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import type { FnContext } from './server-broker';

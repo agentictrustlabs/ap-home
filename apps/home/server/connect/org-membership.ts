@@ -12,7 +12,7 @@
 // on chain. Without that side nothing is written.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import type { Address } from '@agenticprimitives/types';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';

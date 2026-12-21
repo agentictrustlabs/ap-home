@@ -7,7 +7,8 @@
 // The ticket carries the label, the owner, the payer, the price and the DOMAIN (as a hash) — never the email. The
 // chain enforces the ticket; the gate decides nothing about authority, only whether this Home vouches for the claim.
 import { commonsPriceOf } from '../_lib/commons-price';
-import { AgentNamingClient, CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
+import { CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { keccak256, toBytes, zeroHash, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
