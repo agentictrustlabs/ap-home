@@ -4,7 +4,8 @@
     "declare",
     "workers-config",
     "cloud-resources",
-    "key-vault"
+    "key-vault",
+    "chain-access"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -13,5 +14,6 @@
   ],
   "operatorNotes": [],
   "vercelProjectId": "prj_WwAT2Q6wgGhlWOBUBaQijw6dkgqc",
-  "homeHost": "fr-estate-6-home.vercel.app"
+  "homeHost": "fr-estate-6-home.vercel.app",
+  "gatewayTokenHash": "3fb20694efb92875fe97a31987887173a62a82a002a9dc22782845c160d28e4c"
 }
