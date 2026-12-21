@@ -18,7 +18,8 @@
     "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet"
   ],
   "operatorNotes": [
-    "Naming gate for fr-estate-3: fr-town-1's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only."
+    "Naming gate for fr-estate-3: fr-town-1's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only.",
+    "Register fr-estate-3.estate: in agenticprimitives/packages/contracts, as the naming root's owner — ESTATE_LABEL=fr-estate-3 ESTATE_AGENT=0xcac6e7221d7fe045aa7f894b929f23554821d144 forge script script/AddEstateName.s.sol:AddEstateName --rpc-url <fr-town-1 rpc> --broadcast. Until then the estate works; its agent simply has no .estate name."
   ],
   "vercelProjectId": "prj_F1W7dTadFspazPbWrgSvwhCLvSXF",
   "homeHost": "fr-estate-3-home.vercel.app",
