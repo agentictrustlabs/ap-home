@@ -173,12 +173,8 @@
           "why": "derives the seeded persona custodian address"
         },
         {
-          "file": "apps/home/server/connect/naming-ticket.ts",
-          "why": "ap-town spec 431 — the naming gate signs claim tickets (EIP-712) with NAMING_GATE_PRIVATE_KEY after the domain rule; a ticket moves no value and confers no authority (the chain checks it; the treasury pays). Posture item: move the gate signer to KMS and rotate via PricedSubregistry.setGate."
-        },
-        {
-          "file": "apps/home/server/connect/estate-pay.ts",
-          "why": "spec 460 §0b′ — the estate's payment gate signs one EstateCredits.Payment (EIP-712) with ESTATE_PAYMENT_GATE_PRIVATE_KEY after the badge check and EstateCredits.left, and checks a ticket against NAMING_GATE_PRIVATE_KEY's address. Bounded on chain by the rule's per-person limit, the treasury's daily cap and its revocable allowance; the treasury rotates or stops the gate with configure. Posture item: move the gate signer to KMS."
+          "file": "apps/home/server/_lib/estate-gate.ts",
+          "why": "LEGACY ONLY — the estate's gate (claim tickets and EstateCredits payments, EIP-712) is the vault key <id>-home-gate, signed through the Home's AKCS caller confined to it (purpose home-gate, EIP712). A raw ESTATE_PAYMENT_GATE_PRIVATE_KEY / NAMING_GATE_PRIVATE_KEY is read only for Homes built before the vault gate (Faithnet's naming gate among them), and never when AKCS_HOME_GATE_KEY_ID is set. Remove this entry when those Homes are moved."
         }
       ],
       "toleratedEnvNames": [
