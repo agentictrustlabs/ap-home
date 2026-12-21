@@ -79,6 +79,13 @@ describe('without config the feature does not exist (spec 460 §0d)', () => {
     expect(g).toMatchObject({ enabled: true, gate });
     expect(JSON.stringify(g)).not.toContain('42'.repeat(32));
   });
+  it('publishes the estate\'s application to the federation: naming gate, payment gate, treasury, name — addresses only', async () => {
+    const g = await (await makeEstateServicesGet()({ request: new Request('https://home.test/x'), env: baseEnv })).json() as Record<string, unknown>;
+    expect(g).toMatchObject({ gate, namingGate: naming.address, treasury: TREASURY, estateName: 'Front Range Faith' });
+    expect(JSON.stringify(g)).not.toContain('43'.repeat(32));
+    const none = await (await makeEstateServicesGet()({ request: new Request('https://home.test/x'), env: { ...baseEnv, NAMING_GATE_PRIVATE_KEY: '' } })).json() as Record<string, unknown>;
+    expect(none.namingGate).toBeNull();
+  });
 });
 
 describe('who is paying', () => {

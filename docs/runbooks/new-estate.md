@@ -247,6 +247,66 @@ for and the operator panel configures. The script says so when the config disagr
 estate's APrim allocation; until it holds some, every covered payment fails. To stop at once, run it again with
 `--limit 0` (revokes the allowance) and/or `--daily-cap 0` (pays nothing until raised).
 
+## 7b. Federation services, automatically
+
+On a town that has joined the federation's coin (APrim, spec 460), the one-click build does §7a itself. Its
+`federation` step runs right after `estate-name` (the treasury hangs under the estate agent that step makes): in the
+hosted build, and in the owner's `estate` part for an estate on its owner's accounts. It needs no hand-run script, no
+hand-set setting and no new secret: it signs with the estate's own keys from the custody file.
+
+**Where the build learns the coin.** The town's descriptor (`/.well-known/ap-town.json`, covered by the town's
+signature like everything else the build reads from it) carries a `federation` block once the town has joined:
+
+```json
+"federation": {
+  "coin": { "commonsChainId": 3431798, "coin": "0x…", "credits": "0x…", "services": "0x…", "desk": "0x…", "bridge": "0x…",
+            "commonsSubregistries": { "me": "0x…", "org": "0x…", "church": "0x…", "team": "0x…", "circle": "0x…" } },
+  "approvals": "<url where the federation lists approved estates>"
+}
+```
+
+(`coin.namingUrl` is optional.) No block means the town has not joined: the step reports
+`[skipped] federation — the town has not joined the federation coin`, changes nothing, and is not recorded as done.
+A re-run after the town joins does the work. A block that is there but malformed stops the build. A town profile in
+`scripts/estate-oneclick/towns/` may carry the same block.
+
+**What the step does** (`scripts/estate-oneclick/run.mts`, with the logic in `federation.mts` and
+`scripts/lib/estate-treasury-chain.mts`):
+
+1. Mints the estate's **payment gate** key into the custody file (`ESTATE_PAYMENT_GATE_PRIVATE_KEY`, beside
+   `NAMING_GATE_PRIVATE_KEY`) and checkpoints it before anything uses it, so a resumed build has the same key.
+2. Makes the estate agent's **treasury** and configures **payments** with that gate. This is
+   `estateTreasury`, the same code `scripts/estate-treasury.mts` runs: it deploys the treasury, types it, sets up
+   `charteredUnder`, and calls `EstateCredits.configure(treasury padded, gate, dailyCap, 0)` and, if a limit is
+   declared, `APrim.approve(EstateCredits, limit)`. It then reads the chain again and fails if anything is left.
+3. Writes the Home's **`ESTATE_SERVICES_JSON`** (plain): the descriptor's coin block with this chain's `chainId`,
+   `credits.treasury`, `credits.estateName` (the estate's name), `credits.dailyCap` and the declared rules. The
+   document is parsed back with the Home's own parser before it is written. The step also writes
+   **`ESTATE_PAYMENT_GATE_PRIVATE_KEY`** (sensitive, set the same way as `NAMING_GATE_PRIVATE_KEY`), then rebuilds the
+   Home. It does both only when they changed.
+4. **Checks** that `GET <home>/connect/estate-services` now publishes `gate`, `namingGate`, `treasury` and
+   `estateName` with the right values. That public answer is the estate's application to the federation: the
+   federation's operator runs `ap-studio federation approve <estate>`, which reads it, trusts the naming gate on
+   AP Commons' priced registrars and allocates APrim to the treasury. Both are the federation's acts, not the
+   estate's. The handover's notes give the owner the addresses and the `approvals` URL.
+
+**Defaults: the estate pays nothing** (spec 460 §0d). Unless the declaration says otherwise:
+
+- the first configuration gets a daily cap of **1000 APrim**;
+- the allowance stays **0**, so the treasury can spend nothing even after the federation funds it;
+- there are **no rules**, so no one is covered.
+
+The estate chooses in its declaration (`estates/<id>.estate.json`), in whole APrim:
+
+```json
+"estateServices": { "dailyCap": "1000", "limit": "5000",
+                    "rules": [{ "id": "email-verified", "badge": "email-verified", "limit": "100", "kinds": ["naming", "ai-tokens", "kms"] }] }
+```
+
+Any amount the declaration does not state is **left as it is on chain**. A re-run never undoes a cap or allowance the
+estate raised itself, with `scripts/estate-treasury.mts --limit …` or its Treasuries page. To change one, declare it
+and re-run the build, or use §7a.
+
 ## 8. Demo people, and proving the estate works
 
 ```

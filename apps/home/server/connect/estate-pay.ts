@@ -106,10 +106,11 @@ function loadConfig(env: EstatePayEnv): { cfg: EstateServicesConfig | null; erro
   try { return { cfg: parseEstateServicesConfig(env.ESTATE_SERVICES_JSON, CHAIN_ID) }; }
   catch (e) { return { cfg: null, error: (e as Error).message }; }
 }
-const gateAddress = (env: EstatePayEnv): Address | null => {
-  const key = (env.ESTATE_PAYMENT_GATE_PRIVATE_KEY ?? '').trim();
+const addressOf = (raw: string | undefined): Address | null => {
+  const key = (raw ?? '').trim();
   return KEY_RE.test(key) ? privateKeyToAccount(key as Hex).address : null;
 };
+const gateAddress = (env: EstatePayEnv): Address | null => addressOf(env.ESTATE_PAYMENT_GATE_PRIVATE_KEY);
 
 // ── GET /connect/estate-services — what a browser needs to show (and hide) the feature ─────────────────────────
 export function makeEstateServicesGet() {
@@ -117,7 +118,9 @@ export function makeEstateServicesGet() {
     const e = env as EstatePayEnv;
     const { cfg, error } = loadConfig(e);
     if (!cfg) return json(error ? { enabled: false, error: 'config_invalid', detail: error } : { enabled: false });
-    return json(toPublic(cfg, gateAddress(e)));
+    // Public by design: the federation's operator reads the naming gate, the payment gate, the treasury and the
+    // estate's name here to approve the estate (spec 460). Addresses only — never a key.
+    return json(toPublic(cfg, gateAddress(e), addressOf(e.NAMING_GATE_PRIVATE_KEY)));
   };
 }
 export const onRequestGet = makeEstateServicesGet();

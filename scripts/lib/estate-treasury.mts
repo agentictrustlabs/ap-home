@@ -94,14 +94,30 @@ export type Step =
 const ZERO32 = `0x${'0'.repeat(64)}`;
 const lc = (a: string) => a.toLowerCase();
 
-export type Plan = { ok: true; steps: Step[]; notes: string[] } | { ok: false; code: number; error: string };
+export type Plan = { ok: true; steps: Step[]; notes: string[]; dailyCap: bigint } | { ok: false; code: number; error: string };
+
+/** The daily cap a first configuration gets when nobody chose one (whole APrim 1000, as the CLI's default). */
+export const DEFAULT_DAILY_CAP = toAprimUnits('1000');
+
+/** What payments are wanted. `null` for an amount means "leave it as it is on chain": the one-click build passes null
+ *  for whatever the estate's declaration does not state, so a re-run never undoes a cap or allowance the estate set
+ *  itself. A first configuration with no cap gets DEFAULT_DAILY_CAP; a null limit never touches the allowance. */
+export interface Wanted { gate: Address | null; dailyCap: bigint | null; limit: bigint | null }
+
+/** The cap `configure` is (or would be) called with: the wanted one, else the one already on chain for THIS treasury,
+ *  else the default. */
+export function effectiveDailyCap(state: State, dailyCap: bigint | null): bigint {
+  if (dailyCap !== null) return dailyCap;
+  const e = state.payments?.onChain;
+  return e && BigInt(e.treasury) !== 0n && lc(e.treasury) === lc(state.treasury) ? e.dailyCap : DEFAULT_DAILY_CAP;
+}
 
 /**
  * What `--run` does from `state`, in order. The treasury first (deploy, type, the `ap:charteredUnder` edge — proposed
  * by the treasury, confirmed by the estate agent, activated); then, only with a gate, the payments: `configure` when
  * the gate, the cap or the kind differ, and the allowance when it is not exactly `limit`. Already true is skipped.
  */
-export function plan(state: State, opts: Pick<Options, 'gate' | 'dailyCap' | 'limit'>): Plan {
+export function plan(state: State, opts: Wanted): Plan {
   if (!state.estateAgentDeployed) {
     return { ok: false, code: EXIT.notReady, error: 'the estate agent is not deployed — run scripts/add-estate-agent.mts first; its treasury hangs under it' };
   }
@@ -118,7 +134,7 @@ export function plan(state: State, opts: Pick<Options, 'gate' | 'dailyCap' | 'li
   if (state.edgeStatus <= 2) steps.push('activate-edge');
   if (!opts.gate) {
     notes.push('no --gate: estate payments are left as they are');
-    return { ok: true, steps, notes };
+    return { ok: true, steps, notes, dailyCap: effectiveDailyCap(state, opts.dailyCap) };
   }
   if (!state.payments) return { ok: false, code: EXIT.usage, error: '--gate needs the federation addresses: --services-json <file> or ESTATE_SERVICES_JSON' };
   const e = state.payments.onChain;
@@ -126,12 +142,15 @@ export function plan(state: State, opts: Pick<Options, 'gate' | 'dailyCap' | 'li
   if (configured && lc(e.treasury) !== lc(state.treasury)) {
     return { ok: false, code: EXIT.failed, error: `EstateCredits already has this estate id configured by ${e.treasury}, not this treasury — nothing changed` };
   }
-  if (!configured || lc(e.gate) !== lc(opts.gate) || e.dailyCap !== opts.dailyCap || lc(e.onlyKind) !== ZERO32) steps.push('configure-payments');
-  if (state.payments.allowance !== opts.limit) steps.push('set-allowance');
-  if (opts.limit === 0n) notes.push('--limit 0 revokes the allowance: the treasury pays nothing more');
-  if (opts.dailyCap === 0n) notes.push('--daily-cap 0 stops all payments until it is raised again');
-  if (state.payments.balance === 0n && opts.limit > 0n && opts.dailyCap > 0n) notes.push('the treasury holds no APrim yet: every covered payment fails until it is funded');
-  return { ok: true, steps, notes };
+  const dailyCap = effectiveDailyCap(state, opts.dailyCap);
+  const limit = opts.limit ?? state.payments.allowance;
+  if (!configured || lc(e.gate) !== lc(opts.gate) || e.dailyCap !== dailyCap || lc(e.onlyKind) !== ZERO32) steps.push('configure-payments');
+  if (opts.limit !== null && state.payments.allowance !== opts.limit) steps.push('set-allowance');
+  if (opts.limit === null) notes.push(`the allowance is left as it is (${state.payments.allowance} units)`);
+  if (limit === 0n) notes.push(opts.limit === 0n ? '--limit 0 revokes the allowance: the treasury pays nothing more' : 'the allowance is 0: the treasury pays nothing until it is raised (--limit)');
+  if (dailyCap === 0n) notes.push('--daily-cap 0 stops all payments until it is raised again');
+  if (state.payments.balance === 0n && limit > 0n && dailyCap > 0n) notes.push('the treasury holds no APrim yet: every covered payment fails until it is funded');
+  return { ok: true, steps, notes, dailyCap };
 }
 
 /** The estate id the treasury configures: its own address, padded (EstateCredits refuses any other from it). */

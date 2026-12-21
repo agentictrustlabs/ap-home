@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Address, Hex } from 'viem';
-import { EXIT, configFindings, estateIdFor, parseOptions, plan, type State } from './lib/estate-treasury.mts';
+import { DEFAULT_DAILY_CAP, EXIT, configFindings, estateIdFor, parseOptions, plan, type State } from './lib/estate-treasury.mts';
 
 const T = '0x00000000000000000000000000000000000000aa' as Address;
 const GATE = '0x00000000000000000000000000000000000000bb' as Address;
@@ -122,4 +122,25 @@ test('the Home config is checked against this treasury and said, never silently 
   assert.match(configFindings({ treasury: null, estateId: estateIdFor(T) }, T)[0]!, /credits.treasury is not set/);
   assert.match(configFindings({ treasury: GATE, estateId: estateIdFor(T) }, T)[0]!, /not this estate agent's treasury/);
   assert.match(configFindings({ treasury: T, estateId: `0x${'ab'.repeat(32)}` }, T)[0]!, /remove it/);
+});
+
+test('the one-click build: amounts it was not given are left as they are on chain — a re-run never undoes the estate', () => {
+  const asIs = { gate: GATE, dailyCap: null, limit: null };
+  // First configuration: the default cap, and the allowance untouched (0: the estate pays nothing until it raises it).
+  const first = plan(fresh(), asIs);
+  assert.ok(first.ok);
+  assert.ok(first.steps.includes('configure-payments') && !first.steps.includes('set-allowance'));
+  assert.equal(first.dailyCap, DEFAULT_DAILY_CAP);
+  assert.ok(first.notes.some((n) => /left as it is/.test(n)));
+  // The estate later raised its cap to 50 and its allowance to 500: a re-run with nothing declared changes neither.
+  const raised = done();
+  raised.payments!.onChain.dailyCap = 50_000000n;
+  raised.payments!.allowance = 500_000000n;
+  const again = plan(raised, asIs);
+  assert.ok(again.ok);
+  assert.deepEqual(again.steps, []);
+  assert.equal(again.dailyCap, 50_000000n);
+  // A new gate is configured with the cap already on chain.
+  const regate = plan(raised, { ...asIs, gate: '0x00000000000000000000000000000000000000cc' as Address });
+  assert.ok(regate.ok && regate.steps.includes('configure-payments') && regate.dailyCap === 50_000000n);
 });

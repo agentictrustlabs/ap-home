@@ -77,6 +77,11 @@ export type EstateDeclaration = {
    *  back AND as one stretch of the chain, and only then deletes them. No `retentionDays`: the runtime Worker is at the
    *  text-binding limit and takes no `AUDIT_RETENTION_DAYS` (the shared default, 30, applies). */
   runtimeAuditArchive?: { bucket: string };
+  /** Spec 460 — what the estate pays for its people, on a town that joined the federation coin. The one-click build's
+   *  `federation` step reads it (scripts/estate-oneclick/federation.mts); absent, the estate pays nothing: a daily cap
+   *  of 1000 APrim on first configuration, the allowance left at 0, no rules. Amounts are whole APrim; `rules` are the
+   *  Home's estate-services rules ({ id, badge, limit, kinds }). Absent amounts are left as they are on chain. */
+  estateServices?: { dailyCap?: string; limit?: string; rules?: unknown[] };
 };
 
 /** The binding name the vault reads (`env.AUDIT_ARCHIVE`) and the floor its code enforces (src/audit-retention.ts). */

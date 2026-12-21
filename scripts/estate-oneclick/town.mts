@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyMessage } from 'viem';
+import { parseFederationBlock, type FederationBlock } from './federation.mts';
 
 export interface TownProfile {
   town: string;
@@ -52,6 +53,9 @@ export interface TownProfile {
   registry?: string;
   gatewayTokensKv?: string;
   descriptor?: { url: string; signer: string; epoch: string; sha256: string };
+  /** The town has joined the federation's coin (APrim, spec 460): the addresses its estates pay federation services
+   *  with, and where the federation lists the estates it approved. Absent: not joined — the `federation` step skips. */
+  federation?: FederationBlock;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -94,6 +98,8 @@ interface SignedDescriptor {
     names: { roots: string[]; estateRoot: string };
     hosting?: { cloudflareAccount: string; workersSubdomain: string; gatewayTokensKv?: string };
     keyCustody?: { model: string; issuer: string; audience?: string };
+    /** Present once the town has joined the federation coin (federation.mts says the shape). Signed like the rest. */
+    federation?: unknown;
   };
   signature: `0x${string}`;
   signer: `0x${string}`;
@@ -117,6 +123,8 @@ export async function townFromDescriptor(signed: SignedDescriptor, o: { url: str
   if (Number(dep.chainId) !== d.chain.id) throw new Error(`${d.town}'s deployment record is for chain ${String(dep.chainId)}, not ${d.chain.id}`);
   if (deploymentEpoch(dep) !== d.chain.deploymentEpoch) throw new Error(`${d.town}'s deployment epoch does not match its record`);
   if (!d.hosting?.gatewayTokensKv) throw new Error(`${d.town}'s descriptor does not say where its chain gateway keeps tokens`);
+  // A federation block is checked here, with the rest of the descriptor: one that is malformed stops the build.
+  const federation = parseFederationBlock(d.federation);
   const t = o.template;
   // Every town's estates are tenants of the ONE shared key custody this builder operates: a town declaring another
   // is refused, rather than opening its tenants somewhere it did not ask for.
@@ -142,6 +150,7 @@ export async function townFromDescriptor(signed: SignedDescriptor, o: { url: str
     registry: d.services.estates,
     gatewayTokensKv: d.hosting.gatewayTokensKv,
     descriptor: { url: o.url, signer: signed.signer, epoch: d.chain.deploymentEpoch, sha256: createHash('sha256').update(canonical(d)).digest('hex') },
+    ...(federation ? { federation } : {}),
   };
 }
 

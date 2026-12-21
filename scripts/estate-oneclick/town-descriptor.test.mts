@@ -49,3 +49,26 @@ test('the epoch is agenticprimitives\' spec-311 epoch: case-blind over the four 
   assert.match(deploymentEpoch(record), /^ep_[0-9a-f]{16}$/);
   assert.throws(() => deploymentEpoch({ ...record, contractsGeneration: 4 }), /generation 5/);
 });
+
+const federation = {
+  coin: { commonsChainId: 3431798, coin: a(0x11), credits: a(0x12), services: a(0x13), desk: a(0x14), bridge: a(0x15), commonsSubregistries: { me: a(0x16), org: a(0x17) } },
+  approvals: 'https://federation.example/approvals',
+};
+
+test('a town that joined the federation coin carries its signed federation block; one that did not carries none', async () => {
+  const joined = await townFromDescriptor(await sign(descriptor({ federation })), { url: 'u', template });
+  assert.equal(joined.federation?.coin.commonsChainId, 3431798);
+  assert.equal(joined.federation?.coin.credits, a(0x12));
+  assert.equal(joined.federation?.coin.commonsSubregistries.org, a(0x17));
+  assert.equal(joined.federation?.approvals, 'https://federation.example/approvals');
+  const not = await townFromDescriptor(await sign(descriptor()), { url: 'u', template });
+  assert.equal(not.federation, undefined);
+});
+
+test('a malformed federation block stops the build rather than being read as "not joined"', async () => {
+  const o = { url: 'u', template };
+  await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { coin: { ...federation.coin, credits: 'nope' } } })), o), /federation.coin.credits is not an address/);
+  await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { coin: { ...federation.coin, coin: a(0) } } })), o), /federation.coin.coin is not an address/);
+  await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { approvals: 'x' } })), o), /has no coin/);
+  await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { ...federation, approvals: 'http://x' } })), o), /approvals is not an https URL/);
+});

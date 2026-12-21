@@ -224,13 +224,19 @@ export interface EstateServicesPublic {
   credits: null | { estateId: Hex; estateIdText: string; estateName: string | null; treasury: Address | null; dailyCap: string; rules: { id: string; ruleHash: Hex; badge: BadgeId; limit: string; kinds: ServiceKind[] }[] };
   /** The address this Home's payment gate signs with (what the operator configures), or null with no gate key. */
   gate: Address | null;
+  /** The estate's APPLICATION to the federation, read by its operator (`ap-studio federation approve <estate>`), who
+   *  then trusts `namingGate` on AP Commons' priced registrars and allocates APrim to `treasury`. All public:
+   *  the address of this Home's NAMING_GATE_PRIVATE_KEY (null without one), the treasury, and the estate's name. */
+  namingGate: Address | null;
+  treasury: Address | null;
+  estateName: string | null;
 }
 export type EstateServicesAnswer = EstateServicesPublic | { enabled: false; error?: string };
 
-export function toPublic(cfg: EstateServicesConfig, gate: Address | null): EstateServicesPublic {
+export function toPublic(cfg: EstateServicesConfig, gate: Address | null, namingGate: Address | null = null): EstateServicesPublic {
   const cr = cfg.credits;
   return {
-    enabled: true, coin: cfg.coin, gate,
+    enabled: true, coin: cfg.coin, gate, namingGate, treasury: cr?.treasury ?? null, estateName: cr?.estateName ?? null,
     credits: cr ? {
       estateId: cr.estateId, estateIdText: cr.estateIdText, estateName: cr.estateName, treasury: cr.treasury,
       dailyCap: cr.dailyCap.toString(),

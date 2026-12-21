@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureNamingGate } from './naming-gate.mts';
-import { stampEnvBlock } from './env-blocks.mts';
-import { HOSTED_STEPS, OWN_STEPS } from './plan.mts';
+import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
+import { homeFederationEnv, stampEnvBlock } from './env-blocks.mts';
+import { HOSTED_STEPS, OWN_STEPS, buildStepIds } from './plan.mts';
+import { NOT_JOINED, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
 
 test('a retry preserves the gate and custody file; the file stays private', () => {
   const dir = mkdtempSync(join(tmpdir(), 'estate-gate-'));
@@ -70,4 +71,81 @@ test('a new estate\'s vault does not take faithnet\'s declared vault settings', 
   const { block } = stampEnvBlock(vaultToml, { ...input, app: 'vault' as const });
   assert.doesNotMatch(block, /LEGACY_VAULT_KEY/);
   assert.match(block, /VAULT_KEEP = "yes"/);
+});
+
+// ── the federation step (spec 460) ───────────────────────────────────────────────────────────────────────────
+const fa = (n: number) => `0x${n.toString(16).padStart(40, '0')}`;
+const fedBlock = { coin: { commonsChainId: 3431798, coin: fa(0x11), credits: fa(0x12), services: fa(0x13), desk: fa(0x14), bridge: fa(0x15), commonsSubregistries: { me: fa(0x16), org: fa(0x17), church: fa(0x18), team: fa(0x19), circle: fa(0x1a) } }, approvals: 'https://federation.example/approvals' };
+
+test('federation runs where the estate\'s keys are, after its estate agent exists, and every step it names is in the builder', () => {
+  assert.ok(HOSTED_STEPS.indexOf('federation') > HOSTED_STEPS.indexOf('estate-name'));
+  assert.ok(HOSTED_STEPS.indexOf('federation') > HOSTED_STEPS.indexOf('names'));
+  assert.ok(HOSTED_STEPS.indexOf('federation') < HOSTED_STEPS.indexOf('check'));
+  const own = OWN_STEPS.estate as readonly string[];
+  assert.ok(own.indexOf('federation') > own.indexOf('estate-name') && own.indexOf('federation') < own.indexOf('handover'));
+  assert.ok(!(OWN_STEPS.town as readonly string[]).includes('federation') && !(OWN_STEPS.finish as readonly string[]).includes('federation'));
+  // The site's agree test, held here too: every id the plan names has a step in run.mts's table.
+  const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
+  const table = run.slice(run.indexOf('const steps: Record<string, Step> = {'));
+  for (const id of new Set([...buildStepIds('town'), ...buildStepIds('own')].filter((x) => x !== 'handover'))) {
+    assert.ok(new RegExp(`^  ('${id}'|${id}): \\{$`, 'm').test(table), `the builder has a step ${id}`);
+  }
+});
+
+test('a town without a federation block has not joined: the step is skipped; a malformed one stops the build', () => {
+  assert.equal(parseFederationBlock(undefined), null);
+  assert.equal(NOT_JOINED, 'the town has not joined the federation coin');
+  const f = parseFederationBlock(fedBlock)!;
+  assert.equal(f.coin.credits, fa(0x12));
+  assert.equal(f.approvals, 'https://federation.example/approvals');
+  assert.throws(() => parseFederationBlock({ coin: { ...fedBlock.coin, desk: '0x1' } }), /desk is not an address/);
+  assert.throws(() => parseFederationBlock({ coin: { ...fedBlock.coin, commonsChainId: 'x' } }), /commonsChainId/);
+  assert.throws(() => parseFederationBlock({ coin: { ...fedBlock.coin, commonsSubregistries: { 'Bad!': fa(1) } } }), /bad ending/);
+});
+
+test('by default the estate pays nothing: no amounts chosen (left as on chain), no rules', () => {
+  assert.deepEqual(estateServicesChoice(undefined), { dailyCap: null, limit: null, rules: [] });
+  assert.deepEqual(estateServicesChoice({ dailyCap: '50', limit: '2.5' }), { dailyCap: 50_000000n, limit: 2_500000n, rules: [] });
+  assert.throws(() => estateServicesChoice({ dailyCap: 'lots' }), /dailyCap is not whole APrim/);
+  assert.throws(() => estateServicesChoice({ rules: {} as never }), /rules is not a list/);
+});
+
+test('the Home\'s ESTATE_SERVICES_JSON: the town\'s coin, this treasury, the estate\'s name — parsed back by the Home\'s own parser', () => {
+  const treasury = fa(0xabc);
+  const { json, parsed } = estateServicesDocument({ chainId: 3432062, coin: parseFederationBlock(fedBlock)!.coin, estateName: 'Grace Chapel', treasury, dailyCap: 1000_000000n, rules: [] });
+  const doc = JSON.parse(json);
+  assert.equal(doc.federation.coin.chainId, 3432062);
+  assert.equal(doc.federation.coin.commonsChainId, 3431798);
+  assert.deepEqual(doc.credits, { estateName: 'Grace Chapel', treasury, dailyCap: '1000', rules: [] });
+  assert.equal(doc.credits.estateId, undefined, 'the estate id defaults to the treasury\'s own padded address');
+  assert.equal(parsed.credits!.estateId, `0x${'0'.repeat(61)}abc`);
+  assert.equal(parsed.coin.commonsSubregistries.circle, fa(0x1a));
+  const rules = [{ id: 'email-verified', badge: 'email-verified', limit: '100', kinds: ['naming'] }];
+  assert.equal(estateServicesDocument({ chainId: 1, coin: fedBlock.coin, estateName: 'X', treasury, dailyCap: 0n, rules }).parsed.credits!.rules[0].id, 'email-verified');
+  assert.throws(() => estateServicesDocument({ chainId: 1, coin: fedBlock.coin, estateName: 'X', treasury, dailyCap: 0n, rules: [{ id: 'x', badge: 'none', limit: '1', kinds: ['naming'] }] }), /badge/);
+});
+
+test('the payment gate key is minted once, kept beside the naming gate, and goes to the Home as a sensitive setting', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'estate-pay-gate-'));
+  try {
+    const file = join(dir, '.estate-test.local');
+    const naming = ensureNamingGate(file);
+    const pay = ensurePaymentGate(file);
+    assert.deepEqual(ensurePaymentGate(file), pay);
+    assert.deepEqual(ensureNamingGate(file), naming);
+    assert.notEqual(pay.address, naming.address);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    const env = homeFederationEnv({ paymentGateKey: pay.key, servicesJson: '{"federation":{}}' });
+    assert.deepEqual(Object.keys(env.sensitive), ['ESTATE_PAYMENT_GATE_PRIVATE_KEY']);
+    assert.deepEqual(Object.keys(env.plain), ['ESTATE_SERVICES_JSON']);
+    assert.throws(() => homeFederationEnv({ paymentGateKey: 'x', servicesJson: '{}' }), /malformed/);
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test('the step\'s check: the Home publishes naming gate, payment gate, treasury and name, or the step fails', () => {
+  const want = { gate: fa(1), namingGate: fa(2), treasury: fa(3), estateName: 'Grace Chapel' };
+  assert.deepEqual(publishedFindings({ enabled: true, ...want, gate: fa(1).toUpperCase().replace('0X', '0x') }, want), []);
+  assert.match(publishedFindings({ enabled: false }, want).join(), /does not publish/);
+  assert.match(publishedFindings({ enabled: true, ...want, namingGate: null }, want).join(), /namingGate is null/);
+  assert.match(publishedFindings({ enabled: true, ...want, treasury: fa(9) }, want).join(), /treasury is/);
 });
