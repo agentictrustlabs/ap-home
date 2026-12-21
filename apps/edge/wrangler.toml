@@ -347,3 +347,39 @@ service = "front-range-churches-vault"
 [[env.front-range-churches.services]]
 binding = "A2A"
 service = "front-range-churches-runtime"
+
+# ── fr-estate-3 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.fr-estate-3]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "fr-estate-3-edge"
+workers_dev = true
+
+[env.fr-estate-3.vars]
+EDGE_ALLOWED_ORIGINS = "https://fr-estate-3-home.vercel.app,https://*.fr-estate-3-home.vercel.app,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3437649"
+ENTRY_POINT = "0x7bE55f2293f118ab1DD3f1D2fFE8228015f352D8"
+DELEGATION_MANAGER = "0x6E92C4238Ce78b4BA93C329Ec7CC474db4340750"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0xdfBC10885Effa0De7f3D53186B69B4AeB2d058dF"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.fr-estate-3.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.fr-estate-3.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.fr-estate-3.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "56943"
+simple = { limit = 120, period = 60 }
+
+[[env.fr-estate-3.services]]
+binding = "MCP"
+service = "fr-estate-3-vault"
+
+[[env.fr-estate-3.services]]
+binding = "A2A"
+service = "fr-estate-3-runtime"
