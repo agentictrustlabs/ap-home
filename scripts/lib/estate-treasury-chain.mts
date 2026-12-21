@@ -8,6 +8,7 @@ import { RELATIONSHIP_TYPE, agentRelationshipAbi, buildActivateEdgeCall, buildCo
 import { createPublicClient, decodeEventLog, getAddress, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { APRIM_SYMBOL, aprim, buildAllowanceCall, buildConfigureCall, erc20Abi, estateCreditsAbi, type EstateServicesConfig } from '../../apps/home/src/lib/estate-services';
+const NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
 import { EDGE_STATUS, ESTATE_AGENT_SALT, EXIT, TREASURY_SALT, configFindings, estateIdFor, plan, type State, type Step, type Wanted } from './estate-treasury.mts';
 
 export interface TreasuryInput extends Wanted {
@@ -113,11 +114,30 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
   /** ONE call as ONE userOp from `sender` (the treasury or the estate agent), signed by the interactions key that
    *  custodies both, and the EntryPoint's verdict read back — a handleOps tx succeeds when the inner call reverted
    *  (add-estate-agent.mts says why, and why never a batch). */
+  // The account's next nonce, read straight from the EntryPoint (the gateway may cache a read for a beat).
+  const nonceOf = (sender: Address) => pc.readContract({ address: ENTRY_POINT, abi: NONCE_ABI, functionName: 'getNonce', args: [sender, 0n] });
   async function send(sender: Address, call: { to: Address; value?: bigint; data: Hex }, what: string): Promise<void> {
-    const built = await client.buildCallUserOp({ sender, callData: buildExecuteCallData({ to: call.to, value: call.value ?? 0n, data: call.data }), paymaster: PAYMASTER });
-    built.userOp.signature = await custodian.signMessage({ message: { raw: built.userOpHash } });
-    const { receipt } = await client.submitCallUserOp(built.userOp, privateKeyToAccount(input.relayKey!));
+    // Found by fr-estate-4: a userOp built right after the previous one read the OLD nonce through the gateway's cache,
+    // and the EntryPoint refused the whole handleOps (AA25 invalid account nonce). Each send waits until the account's
+    // nonce has moved past the one it used, and a stale build is rebuilt once.
+    let receipt: Awaited<ReturnType<typeof client.submitCallUserOp>>['receipt'] | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const built = await client.buildCallUserOp({ sender, callData: buildExecuteCallData({ to: call.to, value: call.value ?? 0n, data: call.data }), paymaster: PAYMASTER });
+      const used = BigInt(built.userOp.nonce);
+      const now = await nonceOf(sender).catch(() => used);
+      if (now !== used && attempt < 5) { await new Promise((r) => setTimeout(r, 1500)); continue; }
+      built.userOp.signature = await custodian.signMessage({ message: { raw: built.userOpHash } });
+      try {
+        ({ receipt } = await client.submitCallUserOp(built.userOp, privateKeyToAccount(input.relayKey!)));
+      } catch (e) {
+        if (attempt < 2 && /AA25|invalid account nonce|did not succeed/i.test((e as Error).message)) { await new Promise((r) => setTimeout(r, 3000)); continue; }
+        throw e;
+      }
+      for (let i = 0; i < 20 && (await nonceOf(sender).catch(() => used + 1n)) <= used; i++) await new Promise((r) => setTimeout(r, 750));
+      break;
+    }
     let ok: boolean | null = null;
+    if (!receipt) throw new Error(`${what}: not sent`);
     for (const l of receipt.logs) { try { ok = decodeEventLog({ abi: [OP_EVENT], data: l.data, topics: l.topics }).args.success as boolean; } catch { /* another event */ } }
     if (receipt.status !== 'success' || ok === false) throw new Error(`${what}: reverted (tx ${receipt.transactionHash})`);
     log(`  ${what}: done (tx ${receipt.transactionHash})`);
