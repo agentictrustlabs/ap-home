@@ -1028,17 +1028,27 @@ const steps: Record<string, Step> = {
       } else {
         const v = localVars();
         const rpcUrl = v.RPC_URL;
-        // After `vault-custody` the treasury answers only to the key vault's key: there is no local key to change it with.
-        if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY && /local relay and interactions keys were retired/.test(readFileSync(LOCAL, 'utf8'))) {
-          throw new Error("this estate's treasury is custodied by its key vault (vault-custody ran): changing its settings goes through the vault-signed path, not a key on this machine — not built yet (ap-home: treasury settings through the key vault)");
-        }
-        if (!rpcUrl || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
+        if (!rpcUrl) throw new Error('the custody file lacks RPC_URL — re-run from agents');
         const { estateTreasury } = await import('../lib/estate-treasury-chain.mts');
         const deployment = TOWN.deployment
           ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+        // After `vault-custody` the treasury answers only to the key vault's interactions key, and there is no local key:
+        // the change is signed through the vault itself (ap-home #284). The runtime's caller token is minted in memory,
+        // the agent comes from the declaration and the treasury from the Home (both were derived from the retired key).
+        let signers: Pick<Parameters<typeof estateTreasury>[0], 'interactionsKey' | 'relayKey' | 'custodian' | 'relayer' | 'addresses'>;
+        if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY && /local relay and interactions keys were retired/.test(readFileSync(LOCAL, 'utf8'))) {
+          const r0 = await ctx.http(`https://${d.homeHost}/connect/estate-services`);
+          const published = String((r0.status === 200 ? (await r0.json())?.credits?.treasury : '') ?? '');
+          if (!/^0x[0-9a-fA-F]{40}$/.test(published)) throw new Error('the estate is custodied by its key vault and its Home names no treasury: there is nothing the vault can change — rebuild the estate');
+          const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
+          const accounts = await estateVaultAccounts(wranglerVars(TOML_PATHS.runtime, request.id), mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`));
+          signers = { ...accounts, addresses: { agent: d.agents.estate as `0x${string}`, treasury: published as `0x${string}` } };
+        } else {
+          if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks the interactions key or the relay key — re-run from agents');
+          signers = { interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}` };
+        }
         const r = await estateTreasury({
-          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment,
-          interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`,
+          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment, ...signers,
           services: coinOnly, gate: gate.address.toLowerCase() as `0x${string}`, dailyCap: choice.dailyCap, limit: choice.limit, run: true,
           log: (l) => console.log(`  ${l}`),
         });
