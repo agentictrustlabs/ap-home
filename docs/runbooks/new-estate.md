@@ -184,6 +184,10 @@ public gate address; the town's finish step approves it. One gate per Home,
 revocable alone. The **domain rule** refuses any label whose `.com`/`.org` exists (`maya`, `mayafernandes`,
 `tomasvargas`…) unless a verified email at that domain is on the Home — hyphenated full names were free.
 
+**Turning the domain rule off.** Set `NAMING_DOMAIN_RULE=off` on the Home (a setting, no code change) and redeploy:
+a label is then claimable whether or not its `.com`/`.org` exists. The owner chose this on 2026-12-21 so end-to-end
+tests need no DNS; unset it (or set `on`) to restore the rule.
+
 ### The estate's own name
 
 ```

@@ -52,6 +52,13 @@ export async function dnsExists(host: string, fetchFn: typeof fetch = fetch): Pr
   } catch { return null; }
 }
 
+/**
+ * Is the domain rule on for this Home? `NAMING_DOMAIN_RULE=off` turns it off (the owner's choice, 2026-12-21: off for
+ * end-to-end testing until the DNS proof is wired in). Anything else, or unset, keeps it on: on by default.
+ */
+export const domainRuleOn = (env: { NAMING_DOMAIN_RULE?: string } | undefined): boolean =>
+  (env?.NAMING_DOMAIN_RULE ?? '').trim().toLowerCase() !== 'off';
+
 /** The domain that protects `label`, if any: the first of `<label>.com`, `<label>.org` that exists. */
 export async function protectingDomain(label: string, fetchFn: typeof fetch = fetch): Promise<{ domain: string | null; unknown: boolean }> {
   let unknown = false;
@@ -156,7 +163,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return !!p && p.handle.toLowerCase() === label && owner === person;
   })();
   // The domain rule.
-  const { domain, unknown } = ownHandle ? { domain: null, unknown: false } : await protectingDomain(label);
+  const { domain, unknown } = ownHandle || !domainRuleOn(e as { NAMING_DOMAIN_RULE?: string }) ? { domain: null, unknown: false } : await protectingDomain(label);
   if (unknown && !domain) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.' }, 503);
   if (domain) {
     const email = (body.email ?? '').trim();

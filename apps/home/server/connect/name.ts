@@ -13,7 +13,7 @@
 import { AgentNamingClient, namehash, isAgentTld, canonicalTld, labelClaimViolation } from '@agenticprimitives/agent-naming';
 import { json, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
-import { protectingDomain } from './naming-ticket';
+import { domainRuleOn, protectingDomain } from './naming-ticket';
 import { AGENT_NAME_PARENT, AGENT_NAME_PARENTS, CLAIMABLE_TLDS } from '../../src/lib/domain';
 
 /** The suffix this request claims under: the person root when none is named; always one claimable here. */
@@ -63,6 +63,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // with the gate's own words, so an app's "which label?" (the skills app asks with exact=1) falls through to its
   // alternative BEFORE anything is deployed. A DNS check that could not run is said as such, never as "free".
   const protectedBy = async (label: string): Promise<Response | null> => {
+    if (!domainRuleOn(env as { NAMING_DOMAIN_RULE?: string })) return null; // turned off on this Home
     const { domain, unknown } = await protectingDomain(label);
     if (unknown && !domain) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.', label }, 503);
     if (domain) return json({ error: 'domain_protected', domain, label, name: `${label}.${tld}`, detail: `${label} is a domain. To claim ${label}.${tld} you need a verified email at ${domain} on this Home.`, need: 'email' }, 402);

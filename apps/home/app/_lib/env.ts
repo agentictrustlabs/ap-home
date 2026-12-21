@@ -49,6 +49,8 @@ export function makeEnv(): Env {
     NAMING_GATE_PRIVATE_KEY: t(process.env.NAMING_GATE_PRIVATE_KEY),
     // Spec 460 §0b′ — the estate pays federation services (both optional; absent ⇒ no such feature).
     ESTATE_SERVICES_JSON: t(process.env.ESTATE_SERVICES_JSON),
+    // The domain rule (naming-ticket.ts): on unless this says 'off' (off for end-to-end testing, the owner's choice).
+    NAMING_DOMAIN_RULE: t(process.env.NAMING_DOMAIN_RULE),
     ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),
     EMAIL_FROM: t(process.env.EMAIL_FROM),
     // Phone auth (Twilio Verify). Unset ⇒ a self-generated dev OTP is logged instead (deploy-safe).
