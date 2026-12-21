@@ -50,6 +50,7 @@ import { DEFAULT_DAILY_CAP } from '../lib/estate-treasury.mts';
 import { parseEstateServicesConfig } from '../../apps/home/src/lib/estate-services';
 import { NOT_JOINED, type DeclaredEstateServices, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
 import { homeFederationEnv } from './env-blocks.mts';
+import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -414,6 +415,10 @@ function retownVars() {
       }
     }
   }
+  // THE TOWN'S PAYMASTER SERVICE (ERC-7677) is the record's to say, and the runtime is the one Worker that builds
+  // sponsored operations: stamped when the town's paymaster has a verifying signer, absent when it does not.
+  if (own.PAYMASTER_SERVICE) setVar('runtime', 'PAYMASTER_SERVICE', own.PAYMASTER_SERVICE);
+  else removeVar('runtime', 'PAYMASTER_SERVICE');
 }
 
 /** A resumed build finds what an earlier attempt created instead of failing on "already exists". */
@@ -974,7 +979,7 @@ const steps: Record<string, Step> = {
           if (!v.RPC_URL || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
           const { ensureRegistryAgent } = await import('../lib/estate-registry-agent.mts');
           const deployment = TOWN.deployment ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
-          const r = await ensureRegistryAgent({ estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`, log: (l) => console.log(l) });
+          const r = await ensureRegistryAgent({ estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`, paymasterService: paymasterServiceOf(process.env), log: (l) => console.log(l) });
           d.agents.registry = r.registry;
           writeDecl(d);
         }
@@ -1057,7 +1062,7 @@ const steps: Record<string, Step> = {
           signers = { interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}` };
         }
         const r = await estateTreasury({
-          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment, ...signers,
+          estate: request.id, rpcUrl, chainId: TOWN.chain.id, deployment, ...signers, paymasterService: paymasterServiceOf(process.env),
           services: coinOnly, gate: gate.address.toLowerCase() as `0x${string}`, dailyCap: choice.dailyCap, limit: choice.limit, run: true,
           log: (l) => console.log(`  ${l}`),
         });

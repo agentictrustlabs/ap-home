@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyMessage } from 'viem';
 import { parseFederationBlock, type FederationBlock } from './federation.mts';
+import { paymasterServiceForDeployment } from '../estate-shape.mts';
 
 export interface TownProfile {
   town: string;
@@ -172,6 +173,11 @@ export async function resolveTown(): Promise<TownProfile> {
   writeFileSync(profileFile, JSON.stringify(p));
   writeFileSync(deploymentFile, JSON.stringify(p.deployment));
   Object.assign(process.env, { TOWN: p.town, TOWN_PROFILE_FILE: profileFile, DEPLOYMENT_FILE: deploymentFile, DEPLOYMENT: p.town, CHAIN_ID: String(p.chain.id), CHAIN_GATEWAY_URL: p.chain.gateway });
+  // The town's paymaster service, from its signed record: every script this build runs (and the estate's runtime, via
+  // its vars) asks the town's gateway for paymaster signatures exactly when the record has a verifying signer. Set or
+  // removed here, never inherited from the operator's shell: the town says it (@ap-home/shared/paymaster-service).
+  const pm = paymasterServiceForDeployment(p.deployment ?? {});
+  if (pm) process.env.PAYMASTER_SERVICE = pm; else delete process.env.PAYMASTER_SERVICE;
   // The build's environment holds the BUILDER'S OWN town's chain keys: its RPC token, its naming clerk and its naming
   // root's owner. None of them is this town's, and a script handed one would sign or send on the wrong chain (the RPC
   // token is faithchain's gateway). Gone, so those steps leave an operator note for this town's own keys instead.

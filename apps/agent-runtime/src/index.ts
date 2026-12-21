@@ -4,6 +4,7 @@ import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
 import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read.js';
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
+import { paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps } from './credential-issuer-deps.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
@@ -678,6 +679,13 @@ export interface Env extends NetworkEnv {
    * is in dev/accept-all mode (local anvil only).
    */
   PAYMASTER_VERIFYING_SIGNER?: string;
+  /**
+   * The town's paymaster service (ERC-7677), or unset. "chain-gateway": every sponsored operation this Worker builds
+   * gets its `paymasterAndData` from `pm_getPaymasterData` on RPC_URL — the town's chain gateway, which signs with the
+   * town's paymaster key for this estate's write token. Set by the estate build from the town's signed deployment
+   * record (`verifyingSigner`); never together with PAYMASTER_VERIFYING_SIGNER (@ap-home/shared/paymaster-service).
+   */
+  PAYMASTER_SERVICE?: string;
   /** This estate's CustodyPolicy contract: the only target the custody relay routes send to (GC audit 2026-11-25, H-2). */
   CUSTODY_POLICY?: string;
 
@@ -6920,6 +6928,9 @@ app.get('/paymaster/status', async (c) => {
         depositEth: (Number(deposit) / 1e18).toFixed(6),
         thresholdWei: thresholdWei.toString(),
         lowDeposit,
+        // Who signs this estate's paymaster data: the town's gateway (ERC-7677), this estate's relayer, or nobody (a
+        // dev-mode paymaster). What an operator reads on every estate before the town's paymaster leaves dev mode.
+        signatures: paymasterSignaturesOf(c.env),
       },
       lowDeposit ? 503 : 200,
     );
@@ -6931,7 +6942,14 @@ app.get('/paymaster/status', async (c) => {
   }
 });
 
-function accountClient(env: Env): AgentAccountClient {
+/** Who signs this estate's paymaster data. Pure; a setting that cannot be honoured says so rather than throwing. */
+export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYMASTER_VERIFYING_SIGNER'>): 'chain-gateway' | 'relayer' | 'none' | 'misconfigured' {
+  try {
+    return paymasterServiceOf(env) ?? (env.PAYMASTER_VERIFYING_SIGNER ? 'relayer' : 'none');
+  } catch { return 'misconfigured'; }
+}
+
+export function accountClient(env: Env): AgentAccountClient {
   const client = new AgentAccountClient({
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
@@ -6947,7 +6965,11 @@ function accountClient(env: Env): AgentAccountClient {
   const call = client.submitCallUserOp.bind(client);
   client.submitDeployUserOp = feeCappedSend(deploy, env as never, readBaseFee) as typeof client.submitDeployUserOp;
   client.submitCallUserOp = feeCappedSend(call, env as never, readBaseFee) as typeof client.submitCallUserOp;
-  return client;
+  // THE ONE BUILD PATH, SPONSORED BY THE TOWN (ERC-7677). Every op this Worker builds comes from these two builders,
+  // whichever route asked, so under PAYMASTER_SERVICE=chain-gateway each one carries the town gateway's paymaster
+  // signature — the Home's ceremonies included: their ops are built here and only signed in the browser. Unset, the
+  // builders are untouched. A setting this code cannot honour throws here, before anything is built.
+  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), entryPoint: env.ENTRY_POINT as Address });
 }
 
 /**

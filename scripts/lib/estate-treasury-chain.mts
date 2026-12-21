@@ -7,6 +7,7 @@ import { AGENT_TYPE_ID, PREDICATE_ID, agentProfileResolverTypeAbi, buildDeclareA
 import { RELATIONSHIP_TYPE, agentRelationshipAbi, buildActivateEdgeCall, buildConfirmEdgeCall, buildProposeEdgeCall, computeEdgeId, type RelationshipType } from '@agenticprimitives/agent-relationships';
 import { createPublicClient, decodeEventLog, getAddress, http, type Address, type Hex, type LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { withPaymasterService, type PaymasterServiceSetting } from '../../apps/shared/src/paymaster-service.ts';
 import { APRIM_SYMBOL, aprim, buildAllowanceCall, buildConfigureCall, erc20Abi, estateCreditsAbi, type EstateServicesConfig } from '../../apps/home/src/lib/estate-services';
 const NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
 import { EDGE_STATUS, ESTATE_AGENT_SALT, EXIT, TREASURY_SALT, configFindings, estateIdFor, plan, type State, type Step, type Wanted } from './estate-treasury.mts';
@@ -35,6 +36,9 @@ export interface TreasuryInput extends Wanted {
   services: EstateServicesConfig | null;
   /** false: read and say what would be done. true: do what is missing, then read again and require nothing left. */
   run: boolean;
+  /** The town's paymaster service (`paymasterServiceOf(env)`): "chain-gateway" — the gateway at rpcUrl signs each op's
+   *  paymaster data (ERC-7677); null — none. Said by every caller, never assumed. */
+  paymasterService: PaymasterServiceSetting | null;
   /** Address overrides an estate's file may carry (PROFILE_RESOLVER, PAYMASTER, AGENT_RELATIONSHIP). */
   overrides?: { profileResolver?: string; paymaster?: string; relationships?: string };
   log?: (line: string) => void;
@@ -72,7 +76,7 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
 
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
-  const client = new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY });
+  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: input.paymasterService, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT });
 
   if (!input.custodian === !input.interactionsKey) throw new Error('estateTreasury: give the interactions key OR the vault custodian, exactly one');
   if (input.custodian && !input.addresses) throw new Error('estateTreasury: a vault custodian needs the estate\'s agent and treasury addresses');
