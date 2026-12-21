@@ -79,6 +79,8 @@ type Request = {
   townPackage?: { gatewayTokenHash?: string } | null;
   /** The town the estate is for, when it is not the builder's own: its signed descriptor and the key that signs it. */
   town?: { descriptor: string; signer?: string };
+  /** The town's registry writer token, handed to the site when the town joined it (`ap-studio town join --site`). */
+  townRegistryToken?: string;
 };
 
 async function loadRequest(): Promise<Request> {
@@ -99,6 +101,8 @@ async function loadRequest(): Promise<Request> {
 }
 
 const request = await loadRequest();
+// A token from the site never shows in the build's log.
+if (request.townRegistryToken && process.env.GITHUB_ACTIONS) console.log(`::add-mask::${request.townRegistryToken}`);
 // Checked BEFORE anything uses it: the id becomes file names, Worker and Vercel names, and words in a script run on the
 // KMS machine. A request that is not exactly this shape is not built.
 const die = (msg: string): never => { console.error(msg); process.exit(2); };
@@ -1059,8 +1063,9 @@ async function listInRegistry(facts: { homeOrigin: string; hosts: Hosts; estateN
   // One secret for every town this builder serves: {"<town>": "<registry writer token>"} (the town's operator
   // registered the token's sha256 with PUT /api/registry/writers). A new town is a new entry, not a new secret name.
   const tokens = (() => { try { return JSON.parse(process.env.TOWN_REGISTRY_TOKENS ?? '{}') as Record<string, string>; } catch { return {}; } })();
-  const token = tokens[TOWN.town] ?? '';
-  if (!token && !DRY) throw new Error(`TOWN_REGISTRY_TOKENS has no writer token for ${TOWN.town}: ask its operator for one`);
+  // The builder's own secret first; else the token the town handed the site when it joined (no operator step).
+  const token = tokens[TOWN.town] ?? request.townRegistryToken ?? '';
+  if (!token && !DRY) throw new Error(`no registry writer token for ${TOWN.town}: the town gives one when it joins this site (ap-studio town join --site <site> --run), or its operator adds one to TOWN_REGISTRY_TOKENS`);
   const row = townRowObject({ id: request.id, name: request.name, homeOrigin: facts.homeOrigin, hosts: facts.hosts, workers: names, vercelProject: names.home, repo: REPO, sameAccount: false, townName: TOWN.displayName, nameRoots: TOWN.nameRoots, ...(facts.estateName ? { estateName: facts.estateName } : {}) });
   if (DRY || !token) { console.log(`[dry] PUT ${TOWN.registry}/estates/${request.id}`); return; }
   const put = async (path: string, body: unknown) => {
