@@ -2020,7 +2020,7 @@ bindings = [
 [[env.fr-estate-3.d1_databases]]
 binding = "OPS"
 database_name = "fr-estate-3-ops"
-database_id = "__D1_OPS__"
+database_id = "3a2d2981-7786-4c39-8970-ada68c917cf7"
 
 [[env.fr-estate-3.r2_buckets]]
 binding = "AUDIT_ARCHIVE"
@@ -2043,17 +2043,17 @@ max_concurrency = 2
 
 [[env.fr-estate-3.kv_namespaces]]
 binding = "BRIDGE_NONCES"
-id = "__KV_BRIDGE_NONCES__"
+id = "fba19281e70c42f4b850fc564596d523"
 [[env.fr-estate-3.kv_namespaces]]
 binding = "SUBJECT_SA_MAP"
-id = "__KV_SUBJECT_SA_MAP__"
+id = "103a991b923440129c8c542b38a040e4"
 [[env.fr-estate-3.kv_namespaces]]
 binding = "FED_TOKENS"
-id = "__KV_FED_TOKENS__"
+id = "43b9b325488b4b72aa2c66728c2dc868"
 
 [[env.fr-estate-3.kv_namespaces]]
 binding = "RELEASED_CARDS"
-id = "__KV_RELEASED_CARDS__"
+id = "160e925567bc4104969860d235eef8e0"
 
 [[env.fr-estate-3.services]]
 binding = "MCP"
