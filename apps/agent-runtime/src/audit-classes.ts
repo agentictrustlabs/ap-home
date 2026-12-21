@@ -20,6 +20,7 @@ import type { SkillHandler, SkillResult } from '@agenticprimitives/a2a';
 import type { RequiredAuditSink } from '@agenticprimitives/audit';
 import type { Address } from 'viem';
 import { recordedEffect } from './required-audit.js';
+import { doorPosture } from './a2a-door-observations.js';
 
 const r = (why: string) => why;
 
@@ -170,6 +171,9 @@ export interface IngressAuditOptions {
   chainId: number;
   delegationManager: Address;
   log?: (line: string) => void;
+  /** spec 450 M13/M16 — the chain reads this task's admission and dispatch rested on (the door's act observations), carried
+   *  in the event's posture. Absent or empty ⇒ the posture says `observations: 0`. */
+  observationsOf?: (ctx: object) => ReadonlyArray<Record<string, string | number | boolean | null>> | undefined;
 }
 
 /** Control flow an A2A handler throws (`requestAuth`, `requestHandoff`): not an error, never swallowed. */
@@ -188,7 +192,7 @@ export function auditedIngress(handlers: SkillHandler[], o: IngressAuditOptions)
         actor: { type: 'service', id: String(ctx.sender).toLowerCase() },
         subject: { type: 'a2a-task', id: String(ctx.taskId) }, correlationId: String(ctx.taskId),
         context: { skill: h.skill, agent: o.agentSA.toLowerCase(), principal: String(ctx.principal).toLowerCase(), sender: String(ctx.sender).toLowerCase(), delegationHash },
-        posture: { basis: 'delegation', observations: 0, via: 'a2a' },
+        posture: doorPosture(o.observationsOf?.(ctx) ?? [], { basis: 'delegation', via: 'a2a' }),
       }, () => h.handle(ctx), (res) => ({ outcome: res.state === 'failed' ? 'error' : 'success', ...(res.state === 'failed' && res.error ? { reason: String(res.error) } : {}), context: { state: res.state } }),
       (e) => (isControlFlow(e) ? { outcome: 'success', reason: String((e as { name?: unknown }).name), context: { state: 'suspended' } } : { outcome: 'error', reason: e instanceof Error ? e.message : String(e) }));
       if (!rec.performed) return { state: 'failed', error: rec.words };
