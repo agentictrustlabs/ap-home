@@ -16,9 +16,9 @@ import type { Hex } from 'viem';
 import { HomeMcpStoreDO, Store, kekFrom, openWire, sealWire, randomToken, sha256b64, type PersonRow, type ElicitAnswer } from './store.js';
 import { sseFrame, progressNotification, elicitationFor, isJsonRpcResponse } from './stream.js';
 import { progressAsPerson, refreshWire } from './a2a.js';
-import { ACT_TEMPLATE, ACT_SCOPE, requestsAct, clientMayAct, actKeyAddress, acceptStandingWires, type ActGrantV1 } from './act.js';
+import { ACT_TEMPLATE, ACT_SCOPE, requestsAct, clientMayAct, actKeyAddress, acceptStandingWires, type ActGrantV1, type ActClientFacts } from './act.js';
 import { authorizationServerMetadata, parseAuthorize, registerClient, tokenEndpoint, revokeEndpoint, bearerOf, withDefaultResource, PENDING_TTL_MS } from './oauth.js';
-import { KEY_CLIENT_ID, KEY_ACCESS_TTL_SECONDS, operatorAllowed, listClients, setClientAct, ensureKeyClient, keyStartPage, keyDonePage, keyErrorPage, keyCookie, readKeyCookie } from './operator.js';
+import { KEY_CLIENT_ID, KEY_ACCESS_TTL_SECONDS, personFromHomeSession, listClients, setClientAct, ensureKeyClient, keyStartPage, keyDonePage, keyErrorPage, keyCookie, readKeyCookie } from './operator.js';
 import { TOOLS, askTool, grantLinkTool, discoverTool, engageTool, inspectTool, publicShelfTool, runTool, myRunsTool, needsReauthorization, type Person } from './tools.js';
 import { SERVER, SCOPES } from './whitelabel.js';
 import { homeSkillMarkdown } from './skill.js';
@@ -47,13 +47,11 @@ export interface Env {
   HOME_MCP_ACT_KEY?: string;
   /** The Home's client id for the act template (`home-mcp-act`). */
   CLIENT_ID_ACT?: string;
-  /** Operator allowlist: client ids that may request scope `act` (beside registrations that presented the act secret). */
-  ACT_CLIENT_IDS?: string;
-  /** Operator allowlist of REDIRECT URIs: a registration whose every redirect URI is listed may request scope `act` —
-   *  for a host that registers itself afresh each attempt (Meta Muse: `https://agent.meta.ai/api/hatch/oauth/callback`). */
+  /** Public allowlist of REDIRECT URIs (not a secret): a registration whose every redirect URI is listed may request
+   *  scope `act` — for a host that registers itself afresh each attempt, so no person can allow the registration
+   *  before it exists (Meta Muse: `https://agent.meta.ai/api/hatch/oauth/callback`). Every other registration gets
+   *  scope `act` only for the people who allowed it for themselves (`POST /oauth/clients/:id/act`, spec 397 §11.1). */
   ACT_REDIRECT_URIS?: string;
-  /** A registration presenting this secret (`x-act-registration`) may request scope `act`. Unset ⇒ only the allowlist. */
-  ACT_REGISTRATION_SECRET?: string;
 }
 
 /** R917-E-5 (spec 409 §7) — the secret that seals every connected person's wire. FAIL CLOSED: unset or empty is an
@@ -110,17 +108,9 @@ const tooManyResponse = () => new Response(JSON.stringify({ error: 'too_many_req
 app.post('/oauth/register', async (c) => {
   if (await tooMany(c.env, 'register', callerOf(c), 30, 600)) return tooManyResponse();
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const res = await registerClient(store(c.env), body);
-  // Spec 397 §11 — a registration that presented the OPERATOR's act secret may request scope `act` later; the flag
-  // lives on the client row, set here and nowhere else. A registration without it (Claude's) never gets the scope.
-  const secret = (c.env.ACT_REGISTRATION_SECRET ?? '').trim();
-  const presented = (c.req.header('x-act-registration') ?? '').trim();
-  if (res.ok && secret && presented && presented === secret) {
-    const reg = (await res.clone().json().catch(() => null)) as { client_id?: string } | null;
-    const row = reg?.client_id ? await store(c.env).getClient(reg.client_id) : null;
-    if (row) await store(c.env).putClient({ ...row, act: true });
-  }
-  return res;
+  // Spec 397 §11.1 — a registration is unprivileged: nothing in it can ask for scope `act`. A person allows it for
+  // herself afterwards, with her own Home session (`POST /oauth/clients/:id/act`).
+  return registerClient(store(c.env), body);
 });
 
 // ── /oauth/authorize — validated here, COMPLETED at the Home (a relying app never runs a credential ceremony). ──
@@ -128,10 +118,12 @@ app.get('/oauth/authorize', async (c) => {
   // A host that names no resource (Meta Muse's connector) gets this Worker's one resource; a host that names another is refused.
   const parsed = await parseAuthorize(store(c.env), withDefaultResource(new URL(c.req.url).searchParams, resourceOf(c)), resourceOf(c), SCOPES);
   if (!parsed.ok) return parsed.res;
-  // Spec 397 §11 — scope `act` is served only to a client the operator allowed, and only where this Worker holds an
-  // act key. Refused by name, never quietly narrowed to `ask`.
+  // Spec 397 §11.1 — scope `act` is served only to a registration a person allowed for herself (or this Worker's own
+  // key client, or a listed redirect), and only where this Worker holds an act key. Refused by name, never quietly
+  // narrowed to `ask`. The person is not known yet (this Worker never sees her Home cookie): a registration NOBODY
+  // allowed is refused here; whether the one who signs is among those who allowed it is decided at the callback.
   const act = requestsAct(parsed.req.scope);
-  if (act && !clientMayAct(c.env, parsed.req.client_id, (parsed.client as { act?: boolean }).act, parsed.client.redirect_uris)) return json({ error: 'invalid_scope', error_description: 'this registration may not request scope act' }, 400);
+  if (act && !clientMayAct(c.env, actFactsOf(parsed.req.client_id, parsed.client))) return json({ error: 'invalid_scope', error_description: NOT_ALLOWED }, 400);
   if (act && (!c.env.CLIENT_ID_ACT || !actKeyAddress(c.env))) return json({ error: 'invalid_scope', error_description: 'scope act is not served by this Home MCP' }, 400);
   const id = randomToken(24);
   const homeVerifier = randomToken(48);
@@ -157,8 +149,18 @@ app.get('/oauth/authorize', async (c) => {
   return c.redirect(home.toString(), 302);
 });
 
-/** The Home's token exchange → the id_token (who) and the ask-as-me delegation (how). Verified here against the Home's JWKS. */
-async function connectFromHome(env: Env, exchange: { id_token?: string; delegation?: DelegationWireV1; delegations?: unknown; agent_name?: string }, clientId: string, template: 'ask-as-me' | typeof ACT_TEMPLATE = 'ask-as-me', expectedNonce: string | null = null): Promise<{ ok: true; sub: string; agent: string } | { ok: false; error: string }> {
+const NOT_ALLOWED = 'this registration may not request scope act: nobody has allowed it (a person allows it for herself with her Home session: POST /oauth/clients/<client_id>/act)';
+const NOT_ALLOWED_FOR_HER = 'this registration may request scope act only for the people who allowed it for themselves, and you have not (allow it with your Home session: POST /oauth/clients/<client_id>/act, then connect again)';
+/** The facts `clientMayAct` reads, from a client row however the AS typed it. */
+const actFactsOf = (clientId: string, row: unknown): ActClientFacts => {
+  const r = (row ?? {}) as { redirect_uris?: string[]; act?: boolean; act_by?: string[] };
+  return { client_id: clientId, redirect_uris: r.redirect_uris ?? [], act: r.act, act_by: r.act_by };
+};
+
+/** The Home's token exchange → the id_token (who) and the ask-as-me delegation (how). Verified here against the Home's JWKS.
+ *  For scope `act`, `client` is the registration: the person the id_token names must be one who allowed it (§11.1),
+ *  checked before anything of hers is sealed. */
+async function connectFromHome(env: Env, exchange: { id_token?: string; delegation?: DelegationWireV1; delegations?: unknown; agent_name?: string }, clientId: string, template: 'ask-as-me' | typeof ACT_TEMPLATE = 'ask-as-me', expectedNonce: string | null = null, client: ActClientFacts | null = null): Promise<{ ok: true; sub: string; agent: string } | { ok: false; error: string }> {
   if (!exchange.id_token || !exchange.delegation) return { ok: false, error: 'the Home returned no id_token or no delegation' };
   const jwksUrl = env.BROKER_JWKS_URL ?? `${env.HOME_ORIGIN}/jwks`;
   const jwks = (await fetch(jwksUrl).then((r) => r.json()).catch(() => null)) as { keys: Array<JsonWebKey & { kid?: string; alg?: string }> } | null;
@@ -167,6 +169,7 @@ async function connectFromHome(env: Env, exchange: { id_token?: string; delegati
   if (!v.ok) return { ok: false, error: `the Home's id_token did not verify: ${v.reason}` };
   const agent = String(v.claims.sub).match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
   if (!agent) return { ok: false, error: 'the id_token names no agent' };
+  if (template === ACT_TEMPLATE && (!client || !clientMayAct(env, client, agent))) return { ok: false, error: NOT_ALLOWED_FOR_HER };
   const wire = exchange.delegation;
   const key = env.HOME_MCP_PRIVATE_KEY ? privateKeyToAccount(env.HOME_MCP_PRIVATE_KEY as Hex).address.toLowerCase() : '';
   // The wire is OURS to hold only if it names this Worker's key as delegate and the person as delegator.
@@ -214,7 +217,8 @@ app.get('/oauth/callback', async (c) => {
   const act = requestsAct(pending.scope);
   const exchange = (await fetch(`${c.env.HOME_ORIGIN}/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'authorization_code', code, code_verifier: pending.home_verifier, client_id: act ? c.env.CLIENT_ID_ACT : c.env.CLIENT_ID, redirect_uri: `${originOf(c)}/oauth/callback` }) }).then((r) => r.json()).catch(() => null)) as { id_token?: string; delegation?: DelegationWireV1; delegations?: unknown; error?: string } | null;
   if (!exchange || exchange.error) return json({ error: 'access_denied', error_description: exchange?.error ?? 'the Home\'s token exchange failed' }, 400);
-  const connected = await connectFromHome(c.env, exchange, pending.client_id, act ? ACT_TEMPLATE : 'ask-as-me', pending.home_nonce);
+  const client = act ? actFactsOf(pending.client_id, await store(c.env).getClient(pending.client_id)) : null;
+  const connected = await connectFromHome(c.env, exchange, pending.client_id, act ? ACT_TEMPLATE : 'ask-as-me', pending.home_nonce, client);
   if (!connected.ok) return json({ error: 'access_denied', error_description: connected.error }, 400);
   const ours = randomToken(32);
   await store(c.env).putCode({ code: ours, client_id: pending.client_id, redirect_uri: pending.redirect_uri, code_challenge: pending.code_challenge, scope: pending.scope, resource: pending.resource, sub: connected.sub, created_at: Date.now() });
@@ -236,7 +240,7 @@ app.post('/oauth/demo-connect', async (c) => {
   // Spec 397 §11 — a demo persona connecting with scope act: the same gate as a browser (the registration must be
   // allowed), the Home's demo path mints the act set the gate names (`act` in the body: the capabilities and the cap).
   const act = requestsAct(parsed.req.scope);
-  if (act && !clientMayAct(c.env, parsed.req.client_id, (parsed.client as { act?: boolean }).act, parsed.client.redirect_uris)) return json({ error: 'invalid_scope', error_description: 'this registration may not request scope act' }, 400);
+  if (act && !clientMayAct(c.env, actFactsOf(parsed.req.client_id, parsed.client))) return json({ error: 'invalid_scope', error_description: NOT_ALLOWED }, 400);
   if (act && (!c.env.CLIENT_ID_ACT || !actKeyAddress(c.env))) return json({ error: 'invalid_scope', error_description: 'scope act is not served by this Home MCP' }, 400);
   const signin = (await fetch(`${c.env.HOME_ORIGIN}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: String(body.handle ?? ''), client_id: act ? c.env.CLIENT_ID_ACT : c.env.CLIENT_ID, delegation_template: act ? ACT_TEMPLATE : 'ask-as-me', ...(act && body.act && typeof body.act === 'object' ? { act: body.act } : {}) }) }).then((r) => r.json()).catch(() => null)) as { id_token?: string; delegation?: DelegationWireV1; delegations?: unknown; agent_name?: string; error?: string } | null;
   if (!signin || signin.error) return json({ error: 'access_denied', error_description: signin?.error ?? 'the Home refused the demo sign-in' }, 400);
@@ -245,9 +249,14 @@ app.post('/oauth/demo-connect', async (c) => {
   // up until the per-person client cap refuses the next run with nothing actually connected (seen 2026-09-20:
   // 100 "connected clients", every one a finished gate). Real people never come through this route.
   const who = signin.id_token ? String((JSON.parse(atob(signin.id_token.split('.')[1] ?? '') || '{}') as { sub?: string }).sub ?? '') : '';
+  // A refused act connect (she never allowed this registration) must not end her other connections: refuse it before
+  // the sweep. The verified check is connectFromHome's; this early one only reads the same sub.
+  const actFacts = act ? actFactsOf(parsed.req.client_id, parsed.client) : null;
+  const whoAgent = who.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
+  if (actFacts && (!whoAgent || !clientMayAct(c.env, actFacts, whoAgent))) return json({ error: 'invalid_scope', error_description: NOT_ALLOWED_FOR_HER }, 400);
   if (who) await store(c.env).deleteTokensFor(who).catch(() => undefined);
-  const connected = await connectFromHome(c.env, signin, parsed.req.client_id, act ? ACT_TEMPLATE : 'ask-as-me');
-  if (!connected.ok) return json({ error: 'access_denied', error_description: connected.error }, 400);
+  const connected = await connectFromHome(c.env, signin, parsed.req.client_id, act ? ACT_TEMPLATE : 'ask-as-me', null, actFacts);
+  if (!connected.ok) return json({ error: connected.error === NOT_ALLOWED_FOR_HER ? 'invalid_scope' : 'access_denied', error_description: connected.error }, 400);
   const ours = randomToken(32);
   await store(c.env).putCode({ code: ours, ...parsed.req, sub: connected.sub, created_at: Date.now() });
   return json({ ok: true, code: ours, agent: connected.agent });
@@ -261,17 +270,19 @@ app.post('/oauth/token', async (c) => {
   return tokenEndpoint(opts, store(c.env), body, c.req.header('authorization') ?? null, resourceOf(c));
 });
 
-// ── Operator (spec 397 §11.1): list registrations; allow ONE for scope act. The secret is the operator's; a host's own
-//    registration body can never set the flag. ──
+// ── Spec 397 §11.1: a PERSON, in her own Home session, lists the registrations and allows ONE for scope act — for
+//    herself. Who she is, the Home says (`/me/profile`); a host's own registration body can never set it. ──
 app.get('/oauth/clients', async (c) => {
-  if (!operatorAllowed(c.env, c.req.header('x-act-registration'))) return json({ error: 'forbidden', error_description: 'the operator secret is required' }, 403);
-  return json({ ok: true, clients: await listClients(store(c.env)) });
+  const who = await personFromHomeSession(c.env.HOME_ORIGIN, c.req.header('authorization'));
+  if (!who.ok) return json({ error: who.status === 401 ? 'unauthorized' : 'home_unavailable', error_description: who.error }, who.status);
+  return json({ ok: true, you: who.agent, clients: await listClients(store(c.env), who.agent) });
 });
 app.post('/oauth/clients/:id/act', async (c) => {
-  if (!operatorAllowed(c.env, c.req.header('x-act-registration'))) return json({ error: 'forbidden', error_description: 'the operator secret is required' }, 403);
+  const who = await personFromHomeSession(c.env.HOME_ORIGIN, c.req.header('authorization'));
+  if (!who.ok) return json({ error: who.status === 401 ? 'unauthorized' : 'home_unavailable', error_description: who.error }, who.status);
   const body = (await c.req.json().catch(() => ({}))) as { allow?: unknown };
-  const r = await setClientAct(store(c.env), c.req.param('id'), body.allow !== false);
-  return r.ok ? json(r) : json({ error: 'not_found', error_description: r.error }, 404);
+  const r = await setClientAct(store(c.env), c.req.param('id'), who.agent, body.allow !== false);
+  return r.ok ? json({ ...r, you: who.agent }) : json({ error: 'not_found', error_description: r.error }, 404);
 });
 
 // ── Connection key (spec 397 §11.4): the person mints a bearer for THIS resource in her own browser, by the same
