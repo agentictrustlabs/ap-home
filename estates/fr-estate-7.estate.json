@@ -17,7 +17,8 @@
   "_runtimeSettings": "spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. Declared here so deriveVars writes it into the runtime's [env.<id>.vars] and every deploy keeps it; scripts/estate-session-cutover.mts moves it. SESSION_DEPLOY_DAILY_CAP: sponsored deploys one verified person makes under her own custody credential per UTC day (spec 448 §0; the runtime uses 50 when undeclared).",
   "runtimeSettings": {
     "SESSION_PROVENANCE_CUTOVER": "1797865472",
-    "SESSION_DEPLOY_DAILY_CAP": "50"
+    "SESSION_DEPLOY_DAILY_CAP": "50",
+    "DEMO_APPROVAL_STEWARD": "0x3657b8dd6976f5f30f48ffd38af04b5a4be32964"
   },
   "estateName": "fr-estate-7.estate",
   "_estateName": "The agent that IS this estate on faithchain, as faithnet.estate is faithnet's. Chosen by the person who asked for it.",
