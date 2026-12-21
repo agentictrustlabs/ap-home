@@ -577,7 +577,7 @@ ESTATE_STAGE = "development"
 [[env.fr-estate-4.d1_databases]]
 binding = "DB"
 database_name = "fr-estate-4-db"
-database_id = "__D1_DB__"
+database_id = "cf5af59e-6702-40eb-966e-2d4f4d24cca4"
 migrations_dir = "migrations"
 
 [[env.fr-estate-4.r2_buckets]]
