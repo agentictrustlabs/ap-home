@@ -28,20 +28,26 @@ export function namesRootFrom(v: { rpcUrl?: unknown; chainId?: unknown; registry
   return { rpcUrl, chainId, registry: registry as `0x${string}`, universalResolver: universalResolver as `0x${string}` };
 }
 
+/** The package client with the root split. Which root (if any) comes from the subclass `rootedNamingClient` makes. */
+export class RootedNamingClient extends PackageNamingClient {
+  static rootOf: () => NamesRoot | null = () => null;
+  private readonly atRoot: PackageNamingClient | null;
+  constructor(opts: AgentNamingClientOpts) {
+    super(opts);
+    const r = (this.constructor as typeof RootedNamingClient).rootOf();
+    this.atRoot = r && r.chainId !== opts.chainId
+      ? new PackageNamingClient({ rpcUrl: r.rpcUrl, chainId: r.chainId, registry: r.registry, universalResolver: r.universalResolver })
+      : null;
+  }
+  override resolveName(name: string) { return this.atRoot ? this.atRoot.resolveName(name) : super.resolveName(name); }
+  override reverseResolve(agent: `0x${string}`) { return this.atRoot ? this.atRoot.reverseResolve(agent) : super.reverseResolve(agent); }
+  override getRecords(name: string) { return this.atRoot ? this.atRoot.getRecords(name) : super.getRecords(name); }
+  override recordExists(node: `0x${string}`) { return this.atRoot ? this.atRoot.recordExists(node) : super.recordExists(node); }
+}
+
 /** The class, over a function that says what root (if any) this deployment names. */
-export function rootedNamingClient(rootOf: () => NamesRoot | null) {
-  return class AgentNamingClient extends PackageNamingClient {
-    private readonly atRoot: PackageNamingClient | null;
-    constructor(opts: AgentNamingClientOpts) {
-      super(opts);
-      const r = rootOf();
-      this.atRoot = r && r.chainId !== opts.chainId
-        ? new PackageNamingClient({ rpcUrl: r.rpcUrl, chainId: r.chainId, registry: r.registry, universalResolver: r.universalResolver })
-        : null;
-    }
-    override resolveName(name: string) { return this.atRoot ? this.atRoot.resolveName(name) : super.resolveName(name); }
-    override reverseResolve(agent: `0x${string}`) { return this.atRoot ? this.atRoot.reverseResolve(agent) : super.reverseResolve(agent); }
-    override getRecords(name: string) { return this.atRoot ? this.atRoot.getRecords(name) : super.getRecords(name); }
-    override recordExists(node: `0x${string}`) { return this.atRoot ? this.atRoot.recordExists(node) : super.recordExists(node); }
-  };
+export function rootedNamingClient(rootOf: () => NamesRoot | null): typeof RootedNamingClient {
+  class AgentNamingClient extends RootedNamingClient {}
+  AgentNamingClient.rootOf = rootOf;
+  return AgentNamingClient;
 }
