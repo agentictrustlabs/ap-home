@@ -92,9 +92,9 @@
       "mechanism": "authority observation on every act; custody epoch in cache keys",
       "gate": "verify-aims-authority-observation",
       "described": true,
-      "implemented": false,
+      "implemented": true,
       "enforcedAtBoundary": false,
-      "note": "Built on the harness act path and the vault's reads, not on every act. The harness mandate verifier reads revocation and signature through the estate's chain-state observation cache at act freshness (cache.act: fresh, never stored), keys verdicts by subject|deployment|kind|digest|custody (the custody epoch, or eoa:<class>), and carries the observation on the receipt and the audit posture (the gate proves this live). The A2A task door does not: apps/agent-runtime/src/a2a-task-do.ts build() verifies peer delegations through the bare chain-state reader, keeps only booleans (no observation), reads revocation at the reader's default freshness (up to 12 s, not an act's 0) and falls back to a raw isRevoked read with no evidence when the reader cannot be built. Re-open when that path reads through cache.act."
+      "note": "Both act paths read through the estate's chain-state observation cache at act freshness (cache.act: fresh, never stored), keyed by subject|deployment|kind|digest|custody (the custody epoch, or eoa:<class>), and carry the observation. The harness mandate verifier puts it on the receipt and the audit posture. The A2A task door (apps/agent-runtime/src/a2a-task-do.ts build(), a2a-door-observations.ts) reads the grant's revocation and signature and the message's signature through cache.act at admission and the grant's revocation again immediately before the handler runs; a favourable answer counts only with a confirmed observation, the reads are recorded on the task, shown to its parties and carried in the a2a.ingress posture, and a door that cannot observe refuses (no reader-freshness read, no raw isRevoked fallback). The gate proves both paths live."
     },
     "M14": {
       "mechanism": "required audit sink: an act is recorded before it runs or it does not run \u2014 harness acts, the five task rails, interactions authority ops, A2A ingress and Card Studio authority ops (runtime AuditChainDO + OPS D1); vault audit_events",
