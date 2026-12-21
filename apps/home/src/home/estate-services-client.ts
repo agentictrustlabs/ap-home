@@ -5,7 +5,7 @@ import { createPublicClient, http, type Address, type Hex } from 'viem';
 import type { ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { CHAIN, DEFAULT_RPC_URL } from '../lib/chain';
 import { TOWN_NAMING_ORIGIN } from '../lib/domain';
-import { executeCalls, presentRegisteredName, requestClaimTicket, type SignHash } from '../connect-client';
+import { declareTypeCalls, executeCalls, presentRegisteredName, requestClaimTicket, type SignHash } from '../connect-client';
 import {
   buildAllowanceCall, buildConfigureCall, buildDirectNameCalls, buildDirectPrepayCalls, buildEstatePayCall, encodeDeskRequest,
   commonsNameState, erc20Abi, estateCreditsAbi, federationServicesAbi, isBridged, kindHash, paymentFromWire,
@@ -36,8 +36,18 @@ const pc = () => createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_
 type Result = { ok: true; txHash?: Hex; presented: boolean } | { ok: false; error: string };
 
 /** A ticket for `<label>.<tld>` at the Commons desk, from this Home's naming gate (its domain and type rules apply). */
-async function deskTicket(token: string, person: Address, label: string, tld: string, email?: string) {
-  return requestClaimTicket(token, { label, tld, owner: person, payer: person, desk: true, ...(email ? { email } : {}) });
+async function deskTicket(token: string, person: Address, label: string, tld: string, email?: string, declare?: { signOwner: SignHash; onStep?: (s: string) => void }) {
+  const ask = () => requestClaimTicket(token, { label, tld, owner: person, payer: person, desk: true, ...(email ? { email } : {}) });
+  const t = await ask();
+  // The gate signs only for an owner whose declared type is the one `.<tld>` names (spec 346 §2.3) — as purchaseName
+  // does: an agent that never declared one (a new estate's demo person, fr-estate-5) declares it first, as itself.
+  if (!t.ok && t.refused === 'type' && declare) {
+    declare.onStep?.('Declaring what kind of agent this is…');
+    const d = await executeCalls(person, declare.signOwner, await declareTypeCalls(person, tld));
+    if (!d.ok) return { ok: false as const, error: `could not declare the agent's type: ${d.error}` };
+    return ask();
+  }
+  return t;
 }
 
 /** After the desk claimed it: present the name, when Commons is this chain (otherwise the bridge delivers it there). */
@@ -51,7 +61,7 @@ async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOw
 export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, email, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail);
+  const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.('Asking the estate to pay…');
   const g = await askEstateGate(token, { kind: 'naming', email, ticket: ticketWire(t.ticket), ticketSignature: t.signature });
@@ -66,7 +76,7 @@ export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; toke
 export async function buyNameWithAprim(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail);
+  const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.(`Paying ${label}.${tld} with your APrim…`);
   const r = await executeCalls(person, signOwner, buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null)));

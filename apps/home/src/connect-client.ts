@@ -407,7 +407,7 @@ export async function setPrimaryName(
 
 /** spec 346 §3.6 step 1b — declare the derived type on the SA's profile subject BEFORE a typed claim, so the
  *  suffix ↔ record invariant holds from the first block. Reads `isRegistered` once (the setters require it). */
-async function declareTypeCalls(sa: Address, tld: string, serviceRole?: string): Promise<ContractCall[]> {
+export async function declareTypeCalls(sa: Address, tld: string, serviceRole?: string): Promise<ContractCall[]> {
   if (!isAgentTld(tld)) return [];
   const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
   const registered = (await pc.readContract({ address: CONTRACTS.agentProfileResolver, abi: agentProfileResolverTypeAbi, functionName: 'isRegistered', args: [sa] })) as boolean;
