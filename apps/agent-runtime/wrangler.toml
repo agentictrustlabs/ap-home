@@ -1935,6 +1935,8 @@ crons = ["17 * * * *"]
 binding = "AI"
 
 [env.fr-estate-10.vars]
+AKCS_INTERACTIONS_KEY_ID = "01a29a77-d452-7690-aa18-652cac1d0464"
+AKCS_RELAY_KEY_ID = "01a29a77-d0ee-7172-9fe1-a2f6fb393de1"
 PAYMASTER_SERVICE = "chain-gateway"
 ESTATE_ID = "fr-estate-10"
 ESTATE_STAGE = "development"
