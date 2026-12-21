@@ -6,6 +6,9 @@
 //   governance.{executor, timelockSeats, guardianVeto, privilegedRoles}    ← the pinned deployment record (output digest)
 //   governance.timelock                                                    ← the chain (getMinDelay, re-readable at a block)
 //   operationalKeys                                                        ← the pinned deployment record (output digest)
+//   keyService (unless declared absent)                                    ← the key service's signed caller policy
+//                                                                            (faithkms GET /v1/policy via the runtime's
+//                                                                            /key-service/policy; JWS by the PINNED signer)
 //   requirements.M1…M17                                                    ← a live-gates report (output digest), or
 //                                                                            lastGreen null for every row when none is given
 // The generator is Ring 0's; this file only gathers facts and checks attestations. It never supplies a clearing value
@@ -24,6 +27,7 @@ import {
   type AimsStatementInputsV1, type AimsFactSubjectV1, type AimsFactSourceV1, type AimsFactSourceKind, type SourcedFactV1,
   type AimsConformanceStatementV1, type AimsRequirementId,
 } from '@agenticprimitives/registry-kit/conformance';
+import { verifyCallerPolicyJws, keyServiceValue, readKeyPolicy, type KeyPolicyEnvelope } from './lib/key-service-policy.mts';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
@@ -70,6 +74,11 @@ export interface GatherOptions {
   gatesReport?: string;
   /** For tests: the deployment record to read instead of the pinned one (a path relative to root). */
   deploymentFile?: string;
+  /** The key service's signed caller policy (the runtime's `/key-service/policy` answer) and where it was read. Required
+   *  unless the declaration declares `aims.absent.keyService`; refused if it does (one mechanism per input). */
+  keyPolicy?: { envelope: KeyPolicyEnvelope; ref: string };
+  /** The key service's policy signer, pinned (town profile `kms.policySigner`). */
+  policySigner?: string;
 }
 
 /** Gather every input as a sourced, attested fact. Throws (never guesses) when a producer is missing. */
@@ -104,6 +113,22 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     const why = absent[k];
     if (!why) throw new Error(`${d.id}: ${k} has no producer in this repository and the declaration does not declare it absent (aims.absent.${k})`);
     return notAvailableFact({ reason: why, subject, source: decl('estate-declaration aims.absent') });
+  };
+
+  // ── the key service: its own signed caller policy, or a declared absence — never both, never neither ─────────────
+  const keyServiceFact = async () => {
+    if (absent.keyService) {
+      if (o.keyPolicy) throw new Error(`${d.id}: declares aims.absent.keyService AND a key-service policy was given — one mechanism per input (remove the absence once the policy is read)`);
+      return absence('keyService');
+    }
+    if (!o.keyPolicy) throw new Error(`${d.id}: keyService is not declared absent, so the key service's signed caller policy is required (--key-policy <runtime>/key-service/policy)`);
+    const policy = await verifyCallerPolicyJws(o.keyPolicy.envelope.jws, o.policySigner ?? '');
+    const tenant = d.kmsTenant ?? d.id;
+    if (policy.tenantId !== tenant) throw new Error(`the key-service policy is for tenant ${policy.tenantId}, not ${d.id}'s ${tenant}`);
+    return fact(keyServiceValue(policy), {
+      kind: 'key-service-declaration', ref: `${o.keyPolicy.ref}#${tenant}`, producedBy: 'faithkms GET /v1/policy (akcs.caller-policy.v1)', at: new Date(Date.parse(policy.issuedAt)).toISOString(),
+      attestation: { kind: 'signature', signer: o.policySigner!, jws: o.keyPolicy.envelope.jws },
+    });
   };
 
   // ── the standards lock ─────────────────────────────────────────────────────────────────────────────────────────
@@ -174,7 +199,7 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
       }, manifest('deployment record (no post-deploy verification recorded)')),
     },
     operationalKeys: fact({ deployer: String(dep.deployer ?? ''), keys: opKeys, paymasterDevMode: dep.paymasterDevMode === true }, manifest('deployment record paymasterDevMode')),
-    keyService: absence('keyService'),
+    keyService: await keyServiceFact(),
     contracts: absence('contracts'),
     durableResume: absence('durableResume'),
     missingAdapters: absence('missingAdapters'),
@@ -184,9 +209,11 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   return { inputs, subject };
 }
 
-/** Check a fact's attestation the way a verifier with the repository and an RPC would. */
-export function attestationVerifier(root: string, chain: ChainReader | null) {
-  return async (f: { source: AimsFactSourceV1 }): Promise<boolean> => {
+/** Check a fact's attestation the way a verifier with the repository and an RPC would. `policySigner`: the key service's
+ *  pinned policy signer — a `signature` attestation is accepted only from it, only on a key-service declaration, and only
+ *  when the value is exactly what its signed payload derives. */
+export function attestationVerifier(root: string, chain: ChainReader | null, policySigner?: string) {
+  return async (f: { name?: string; value?: unknown; source: AimsFactSourceV1 }): Promise<boolean> => {
     const a = f.source.attestation;
     if (a.kind === 'output-digest') { try { return fileDigest(root, f.source.ref) === a.outputDigest; } catch { return false; } }
     if (a.kind === 'chain-read') {
@@ -194,13 +221,20 @@ export function attestationVerifier(root: string, chain: ChainReader | null) {
       if ((await chain.blockHash(a.blockNumber)) !== a.blockHash) return false;
       return aimsChainReadResultDigest(await chain.call(a.read.to, a.read.data, a.blockNumber)) === a.resultDigest;
     }
-    return false; // a signature attestation needs a declared producer key; none is declared here
+    if (a.kind === 'signature' && f.source.kind === 'key-service-declaration' && policySigner && a.signer.toLowerCase() === policySigner.toLowerCase()) {
+      try {
+        const v = keyServiceValue(await verifyCallerPolicyJws(a.jws, policySigner));
+        const got = f.value as Record<string, unknown> | undefined;
+        return !!got && got.signsRawDigestForRoleKeys === v.signsRawDigestForRoleKeys && got.signsEip7702AuthorizationForRoleKeys === v.signsEip7702AuthorizationForRoleKeys;
+      } catch { return false; }
+    }
+    return false; // any other signature attestation needs a declared producer key; none is declared here
   };
 }
 
 export async function generateEstateStatement(o: GatherOptions): Promise<AimsConformanceStatementV1> {
   const { inputs, subject } = await gatherAimsInputs(o);
-  return generateAimsConformanceStatement(inputs, { subject, now: o.now, verifyAttestation: attestationVerifier(o.root, o.chain) });
+  return generateAimsConformanceStatement(inputs, { subject, now: o.now, verifyAttestation: attestationVerifier(o.root, o.chain, o.policySigner) });
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -208,14 +242,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
   const estate = flag('estate');
-  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
+  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--key-policy <url|file>] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
   const rpc = process.env.AIMS_RPC_URL;
   const root = resolve(new URL('..', import.meta.url).pathname);
   // A town that publishes its own descriptor (TOWN_DESCRIPTOR_URL): its deployment record is the one its signature
   // covers (DEPLOYMENT_FILE), as verify-aims-statement and the build read it — not the published package's.
   if (process.env.TOWN_DESCRIPTOR_URL) await (await import('./estate-oneclick/town.mts')).resolveTown();
   try {
-    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates') });
+    // The key service's caller policy: --key-policy, else (when the declaration does not declare it absent) the estate
+    // runtime's /key-service/policy. Its signer is the town's pinned policy signer (AIMS_KEY_POLICY_SIGNER overrides).
+    const decl = JSON.parse(readFileSync(join(root, `estates/${estate}.estate.json`), 'utf8')) as EstateDeclaration;
+    const where = flag('key-policy') ?? (decl.aims?.absent?.keyService ? undefined : decl.hosts?.runtime ? `${decl.hosts.runtime.replace(/\/+$/, '')}/key-service/policy` : undefined);
+    const keyPolicy = where ? { envelope: await readKeyPolicy(where, (p) => readFileSync(resolve(p), 'utf8')), ref: where } : undefined;
+    const policySigner = process.env.AIMS_KEY_POLICY_SIGNER || (await import('./estate-oneclick/town.mts')).loadTown().kms.policySigner || undefined;
+    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates'), ...(keyPolicy ? { keyPolicy } : {}), ...(policySigner ? { policySigner } : {}) });
     const out = flag('out');
     if (out) writeFileSync(out, JSON.stringify(s, null, 2));
     console.log(`${s.estate} · ${s.subject.deployment} · claimable ${s.claimable}`);

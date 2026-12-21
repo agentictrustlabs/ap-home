@@ -128,8 +128,9 @@ estate-runtime   operations: status, mac-generate, mac-verify, key-read, key-pub
                  purposes:   *
                  audiences:  urn:mcp:server:person
                  levels:     CVM_WRAPPED, CVM_DERIVED
-                 signing:    EIP712, ERC4337_USER_OPERATION, EIP7702_AUTHORIZATION, PERSONAL_SIGN_DIGEST
-                             (+ RAW_32_BYTE_DIGEST until D6 closes it)
+                 signing:    EIP712, ERC4337_USER_OPERATION, PERSONAL_SIGN_DIGEST, EIP155_TRANSACTION
+                             (+ ES256_SHA256, ES256_ISSUE_SHA256 for P-256 keys; no RAW_32_BYTE_DIGEST and no
+                             EIP7702_AUTHORIZATION since W6 — §7.6)
 ```
 
 Neither profile carries `key-rotate`, `key-disable` or `key-schedule-destruction` — the three a wildcard wrongly
@@ -180,7 +181,7 @@ the method, because a security claim nobody can reproduce is worse than no claim
 | **W3** ✅ | **landed 2026-10-14.** W3a: faithnet declares the two settings it only had by default. W3b: impact-agent's relay and interactions keys moved into its own tenant, its callers re-bound to the profiles, the edge assertion required, and both raw private keys DELETED from the Worker | **`check:estate-shape` GREEN on all three arms** — vars, secret names, live callers. `gate:pay-outward` green for maya with no key of impact-agent's in a Worker. §7.2 |
 | **W4** | the builder: `estate new <id> --home-host … --zone … --town …` → declaration, tenant, callers (by profile), the three-step interactions-key provisioning of §7.2, charters, secrets checklist, deploy | a third estate is built from the tool alone and passes the gate on its first run |
 | **W5** | one `VAULT_SERVER_ID` per estate, with the grant and vault-key-binding migration it needs (§7.3) | a grant naming one estate's vault is refused by the other's |
-| **W6** | the runtime's credential SPLIT PER KEY ROLE, so the binding that may sign app-defined digests cannot also sign transactions (§7.4) | no estate profile carries `RAW_32_BYTE_DIGEST` |
+| **W6** ◐ | every act of the interactions-session key NAMED (§7.6): no act needs `RAW_32_BYTE_DIGEST`, so no split was needed; the profile drops it and `EIP7702_AUTHORIZATION`; the key service publishes its signed caller policy and the AIMS statement reads it. Open: the peer attestation (§7.6) | no estate profile carries `RAW_32_BYTE_DIGEST`; an estate's `keyService` fact is the key service's own signed policy |
 
 W1 is deliberately read-only: it measures before it changes anything, because the only reason this spec exists is
 that nothing was measuring.
@@ -267,6 +268,36 @@ in no audit row yet. A changeset records it.
 binding that may sign application-defined digests cannot also sign a transaction. Two tokens on one Worker, not
 one. Until then the grant is carried by one caller, for one key, with the reason written where the caller is
 bound.
+
+## 7.6 W6 — what each act of the interactions-session key is (2026-12-21)
+
+§7.4 said the key signs genuinely different digests through one raw path, and that relabelling them all would be a
+lie. Named one by one, none of them needs the raw path — and spec 448 §P forbids it anyway: this key is the custodian
+of the estate's service agents and the delegate of every session leaf, so it holds seats, and a key that holds a seat
+never signs a raw digest or an EIP-7702 authorization. Splitting the credential (§7.4's plan) would have kept the raw
+grant on the same seat-holding key under a second token; naming each act removes it.
+
+| act | what the digest is | how it is signed now | purpose |
+| --- | --- | --- | --- |
+| hand-off child mandate, friend invitation (`signAsHarness`) | `hashDelegation` — EIP-712 | bare ECDSA over the hash (AgentAccount ERC-1271 recovers it) | `EIP712` |
+| spec-287 invocation proof | `hashInvocationProof` — EIP-712 | bare, as the vault recovers it | `EIP712` |
+| DEL-001 bound token, reader's child mandate | EIP-191 message | `signMessage` | `PERSONAL_SIGN_DIGEST` |
+| session-wrapped (`0x51`): A2A messages, consult rail / delegated tasks, self-host reads | app-defined | **EIP-191 over the digest** (was bare); `verifySessionWrappedSignature` and AgentAccount `_verifyEcdsa` recover both forms | `PERSONAL_SIGN_DIGEST` |
+| a service agent's userOp | `userOpHash` | EIP-191 over it, as AgentAccount validates | `ERC4337_USER_OPERATION` |
+| peer attestation (`/peer-attest`) | sha256(JCS(body)), verified as an EOA recovers it — raw only | still bare, labelled `RAW_32_BYTE_DIGEST`; refused by the narrowed binding, so the route answers 501 | **open** |
+
+The account's own `sign({ hash })` keeps the honest `RAW_32_BYTE_DIGEST` label, so anything that still reaches for a
+bare digest fails closed under the narrowed binding instead of being mislabelled. The peer attestation is the one act
+whose protocol (agenticprimitives `ap.peer-attestation/1`) is a raw digest; no live product verifies it (only the frozen
+ap-demos demo-resolution), and the choice between giving it a key of its own (no seat, its own caller holding the raw
+grant for that key's purpose only) and a protocol form a verifier recovers is not made here.
+
+The key service now says what it grants, itself: faithkms `GET /v1/policy` (operation `status`) is a JWS by its
+policy signer over every active caller, every signing key with the purposes some caller reaches it with, and which
+keys a raw digest / a 7702 authorization may be signed with. The runtime serves it unchanged at `/key-service/policy`;
+`scripts/aims-statement.mts` verifies it against the town's pinned `kms.policySigner` and states `keyService` as a
+`key-service-declaration` with a `signature` attestation. An estate drops `aims.absent.keyService` once its runtime is
+re-bound (`kms.mts ensureRuntimeGrant`, run by the key-vault step) and the signer is pinned.
 
 ## 7.5 The builder (W4)
 

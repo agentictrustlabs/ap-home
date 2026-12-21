@@ -30,9 +30,17 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   const op = operatorCmd(k);
   return {
     // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which keys exist (name → id).
-    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; print("KMS "+json.dumps({"tenant": bool(t), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}}))'`),
+    // `runtime`: the runtime caller's id and the signing purposes it holds (null from a key service too old to say).
+    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; print("KMS "+json.dumps({"tenant": bool(t), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
     createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
+    // Re-bind the runtime caller IN PLACE to the town's list (same caller, same token): how an estate bound before spec
+    // 441 W6 loses RAW_32_BYTE_DIGEST and EIP7702_AUTHORIZATION. Needs a key service with `apply-caller-profile
+    // --signing-purposes` (faithkms, 2026-12).
+    rebindRuntime: (callerId: string) => {
+      if (!/^[0-9a-f-]{36}$/.test(callerId)) throw new Error(`"${callerId}" is not a caller id`);
+      return withEnv(k, `${op} apply-caller-profile --tenant-id ${tenant} --caller-id ${callerId} --profile estate-runtime --signing-purposes ${k.runtimeSigningPurposes} 2>&1 | tail -1`);
+    },
     bindRuntime: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-runtime --name "${id} agent-runtime" --profile estate-runtime --signing-purposes ${k.runtimeSigningPurposes} 2>&1 | tail -1`),
     // The Home: confined to ONE key (purpose home-gate) and ONE kind of signature (EIP-712). Its gate signs claim
     // tickets and payments; it cannot read, use or sign with the relay or the interactions key (keys.rs checks the
@@ -47,7 +55,40 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   };
 }
 
-export interface KmsState { tenant: boolean; callers: string[]; keys: Record<string, string> }
+export interface KmsState {
+  tenant: boolean; callers: string[]; keys: Record<string, string>;
+  /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
+  runtime?: { callerId: string; signingPurposes: string[] | null } | null;
+}
+
+/** The purposes no runtime caller may hold: both keys it signs with hold seats (spec 441 W6; spec 448 §P). */
+export const RUNTIME_FORBIDDEN_PURPOSES = ['RAW_32_BYTE_DIGEST', 'EIP7702_AUTHORIZATION'] as const;
+
+/**
+ * Does the runtime caller hold exactly the town's signing purposes? Pure. `unknown` when the key service does not report
+ * a caller's purposes (an older binary) — then nothing is re-bound on a guess. A town list that itself names a forbidden
+ * purpose is refused outright: the town would be granting what spec 448 §P forbids.
+ */
+export function runtimeGrant(st: KmsState, k: Kms): 'unbound' | 'unknown' | 'current' | 'stale' {
+  const want = k.runtimeSigningPurposes.split(',').map((x) => x.trim()).filter(Boolean);
+  const bad = want.filter((p) => (RUNTIME_FORBIDDEN_PURPOSES as readonly string[]).includes(p) || p === '*');
+  if (bad.length) throw new Error(`the town grants its estates' runtime ${bad.join(', ')}: a key that holds a seat never signs those (spec 441 W6)`);
+  if (!st.runtime) return 'unbound';
+  if (!Array.isArray(st.runtime.signingPurposes)) return 'unknown';
+  const have = new Set(st.runtime.signingPurposes);
+  return have.size === want.length && want.every((p) => have.has(p)) ? 'current' : 'stale';
+}
+
+/** Re-bind the runtime caller to the town's purposes when it holds anything else. Idempotent. Returns what it found. */
+export function ensureRuntimeGrant(run: CvmRun, k: Kms, id: string): 'unbound' | 'unknown' | 'current' | 'rebound' {
+  const st = readStatus(run, k, id);
+  const g = runtimeGrant(st, k);
+  if (g !== 'stale') return g;
+  run(commands(k, id).rebindRuntime(st.runtime!.callerId));
+  const after = readStatus(run, k, id);
+  if (runtimeGrant(after, k) !== 'current') throw new Error(`the key custody did not re-bind ${id}-runtime to ${k.runtimeSigningPurposes}`);
+  return 'rebound';
+}
 
 export function readStatus(run: CvmRun, k: Kms, id: string): KmsState {
   const out = run(commands(k, id).status);
@@ -67,6 +108,8 @@ export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { r
   if (!st.tenant || !st.callers.includes(`${id}-vault`) || !st.callers.includes(`${id}-runtime`)) {
     throw new Error(`the key custody has no tenant ${id} with both callers after creating them — is az signed in as its operator?`);
   }
+  // A runtime bound before spec 441 W6 still holds RAW_32_BYTE_DIGEST / EIP7702_AUTHORIZATION: narrowed in place.
+  if (runtimeGrant(st, k) === 'stale') ensureRuntimeGrant(run, k, id);
   let relay = st.keys[`${id}-relay`];
   let interactions = st.keys[`${id}-interactions-session`];
   if (!relay || !interactions) {

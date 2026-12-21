@@ -129,6 +129,10 @@ akcs dev mint-token … --subject <prefix>-runtime --ttl-secs 31536000
   `plannerTrace.playbookUnreadable` inside an ask reply, after which the harness asked "You have no treasury to be
   paying from" — a credential error wearing a domain question's clothes. **If a KMS change breaks something, read
   `playbookUnreadable` first.** Full account: `ap-federation/docs/runbooks/kms-tenant-for-an-estate.md` §2.
+- **Superseded for the runtime by spec 441 W6 (2026-12-21):** the agent runtime now names every act (EIP-712 hashes,
+  EIP-191 messages, userOps, EIP-155 transactions) and its caller is bound WITHOUT `RAW_32_BYTE_DIGEST` and
+  `EIP7702_AUTHORIZATION` (`estate-new.mts` RUNTIME_SIGNING_PURPOSES, the town profile's `kms.runtimeSigningPurposes`).
+  Granting either again to a caller that reaches the relay or interactions-session key re-opens AIMS `raw-digest-signing`.
 
 Then `scripts/adopt-akcs.sh <estate> <vault-token> <runtime-token>` (sets `A2A_KMS_BACKEND=agentic-kms`,
 `AKCS_TENANT_ID`, `AKCS_ACCEPTED_PROTECTION_LEVELS=CVM_WRAPPED,CVM_DERIVED`, the two `AKCS_TOKEN` secrets) and
