@@ -15,8 +15,8 @@ import { HarnessRunDO, RUN_STORE_OPS } from '@agenticprimitives/service-host/clo
 import type { RunStorageOptions } from '@agenticprimitives/service-host';
 import { recordOf } from '@agenticprimitives/orchestration';
 import { putRecord } from './run-records.js';
-import { createPublicClient, http, keccak256, toBytes, type Address, type Hex } from 'viem';
-import { chainFor, chainIdOf } from './chain';
+import { keccak256, toBytes, type Address, type Hex } from 'viem';
+import { chainIdOf } from './chain';
 import { hashDelegation, decodeTimestampTerms, type Delegation } from '@agenticprimitives/delegation';
 import { makeLibraryGrantedReadSkill, LIBRARY_GRANTED_READ } from './library-tools.js';
 import { enforcersFromEnv } from './org-wire.js';
@@ -33,13 +33,14 @@ import {
   type McpClient,
   type SkillHandler,
 } from '@agenticprimitives/a2a';
-import { createAgentBackedServer, createMemoryTaskStore } from '@agenticprimitives/a2a/standard';
+import { createAgentBackedServer, createMemoryTaskStore, recordAsV1 } from '@agenticprimitives/a2a/standard';
 import { createDurableObjectTaskStore } from '@agenticprimitives/a2a/cloudflare';
 // Content fabric over A2A→MCP (ADR-0055): the content intents ride the existing vault seam.
 import { A2A_CONTENT_INTENTS, parseVaultResourceId, toVaultRecordResource } from '@agenticprimitives/content-storage';
 import { createDurableObjectBudgetStore } from '@agenticprimitives/rate-control-cloudflare';
-import type { ChainAuthorityReader, ActAuthorityReads } from '@agenticprimitives/chain-state';
-import { estateAuthority, actReadsOf, observedDelegationChecks, type AuthorityEnv } from '@ap-home/shared/authority-observations';
+import type { ActAuthorityReads, AuthorityObservationV1 } from '@agenticprimitives/chain-state';
+import { actReadsOf, observedDelegationChecks, type AuthorityEnv } from '@ap-home/shared/authority-observations';
+import { collectingObservations, dispatchRevocationRead, doorObservationFields, doorObservationsKey, observedDoorChecks, withDoorObservations, type DoorObservationFields, type DoorObservationsV1 } from './a2a-door-observations.js';
 // ADR-0044 — the Ring-0 agentic loop. The `orchestrate` skill runs the SHARED orchestration core (tools +
 // planner selection live in ./orchestration, reused by the /a2a/intent relayer); the LLM binding stays
 // behind the Planner port (the chain-state-viem pattern), selected by env at request time.
@@ -106,12 +107,10 @@ import { buildAuditSink, callMcpToolWithProof, interactionsSessionAccount, runUn
 import { dueNow, advanced, messageTriggerSource, type TriggerScheduleV1 } from './triggers.js';
 import { enqueueRuntimeWake, parseRuntimeHost } from './runtime-wake.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchIndexV1 } from './work-search.js';
-import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 
 /** How long an unfinished harness run stays resumable. A day is well past the point: the mandate a
  *  suspended run holds expires in minutes, so a stale checkpoint offers a resume that would have to ask
  *  for fresh authority anyway. See the `list` op for why they are swept there rather than on a timer. */
-const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
 
 /** Stable JSON keccak — the body integrity hash. The sender computes `bodyHash` the same way. */
 const hashBody = (data: unknown): Hex => keccak256(toBytes(JSON.stringify(data ?? null)));
@@ -620,38 +619,24 @@ function normalizeDelegation(d: Record<string, unknown>): Delegation {
 
 /** Methods whose `params.delegation.salt` arrives as a JSON string and must become a bigint. */
 
-// spec 289 §5 — the resilient chain-read authority port for the A2A verify gate (revocation + the
-// delegation/message/caller ERC-1271 signature reads), symmetric with demo-mcp's baseConfig. The viem
-// provider validates signatures via the UniversalSignatureValidator (ECDSA/1271/6492) + reports `deployed`;
-// circuit-breaker + bounded-freshness/divergence evidence wrap it. Memoized per isolate; falls back to the
-// inline single-client reads when no RPC/USV. SINGLE provider (demo) — add more for divergence detection.
-// aims-w2 H2 — the estate's ONE reader (`@ap-home/shared/authority-observations`): its provider id is the estate's
-// (`<estate>-rpc`; it was a hard-coded 'base-sepolia-rpc' on every chain), memoized per isolate per deployment.
-function a2aChainReader(env: Env): ChainAuthorityReader | undefined {
-  return estateAuthority({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainIdOf(env)) })?.reader;
-}
-
 /**
- * Injected external seams (the `InteractionsDeps` pattern, applied to the task runtime).
+ * Injected external seam: the ACT reads every on-chain check of this door makes (spec 450 M13; aims-w2 H2).
  *
- * `build()` derives every on-chain check from two primitives — signature verification and revocation
- * — and both reach a chain RPC. Injecting exactly those makes the task lifecycle drivable without a
- * node, while leaving the derived logic (session-wrapped signatures, the skill pinning, the party
- * checks) entirely real. That derived logic is the part worth testing; the RPC round trip is not.
+ * `build()` derives every on-chain check from two act reads — a signature and a revocation, each returning the
+ * observation it rested on. Injecting the reads (tests pass the REAL observation cache over a stand-in chain client,
+ * `test/helpers/observed-chain.ts`) leaves the checks, the observation rule and the derived logic entirely real; there is
+ * no boolean seam left that could answer without an observation.
  *
- * PRODUCTION NEVER PASSES THIS. The Cloudflare binding constructs `new A2aTaskDO(state, env)`, so
- * `deps` is `undefined` and both fall through to the resilient chain reader (or the inline ERC-1271
- * fallback). No env flag reaches it, deliberately — a runtime switch here would be a way to turn off
- * signature verification in production.
+ * PRODUCTION NEVER PASSES THIS. The Cloudflare binding constructs `new A2aTaskDO(state, env)`, so `deps` is `undefined`
+ * and the reads are the estate's (`actReadsOf`), or fail-closed reads that refuse when the deployment names no chain.
  */
 export interface A2aTaskDeps {
-  /** Base signature verification. Default: the resilient chain reader, else inline ERC-1271. */
-  verifySignature?(signer: Address, digest: Hex, signature: Hex): Promise<boolean>;
-  /** Delegation revocation by hash. Default: the chain reader, else a DelegationManager read. */
-  isRevoked?(delegationHash: Hex): Promise<boolean>;
-  /** aims-w2 H2 — the act reads the OBSERVED checks use (a granted Library read). Default: the estate's. */
+  /** The act reads the door's checks use. Default: the estate's (`cache.act`). */
   authorityReads?: ActAuthorityReads;
 }
+
+/** Why a delegated task did not run: its grant's revocation was not observed at dispatch (M13 — no observation, no act). */
+export const DISPATCH_UNOBSERVED = 'not dispatched: the grant\'s revocation could not be observed on the chain immediately before the act — nothing was done';
 
 export class A2aTaskDO extends HarnessRunDO<Env> {
   private agent: A2aAgent | null = null;
@@ -675,34 +660,15 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
 
   private build(agentSA: Address): A2aAgent {
     if (this.agent) return this.agent;
-    const pub = createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) });
     const chainId = chainIdOf(this.env);
     const dm = this.env.DELEGATION_MANAGER as Address;
-    // Inline ERC-1271 (direct SA isValidSignature) — the fallback when the resilient reader can't be built.
-    const erc1271Inline = async (account: Address, digest: Hex, signature: Hex): Promise<boolean> => {
-      return verifySignatureClassified(pub, { signer: account, digest, signature }); // classified: a designator is judged by its own key
-    };
-    // spec 289 §5 — route revocation + the three signature reads through the resilient chain-state port when
-    // available (USV-based, circuit-breaker, evidence). The signature reads require BOTH valid AND deployed:
-    // the inline path reverts on an undeployed signer (fail-closed) — `valid && deployed` preserves that
-    // (an A2A party is always a deployed SA), while the port also handles 6492 robustly. Fall back to inline.
-    const reader = a2aChainReader(this.env);
-    // The injected seam takes precedence over BOTH the resilient reader and the inline fallback —
-    // there is no chain read left underneath it to disagree with.
-    const verifySig = this.deps?.verifySignature
-      ? this.deps.verifySignature
-      : reader
-      ? async (signer: Address, digest: Hex, signature: Hex): Promise<boolean> => {
-          const r = await reader.verifySmartAgentSignature({ signer, digest, signature });
-          return r.valid && r.deployed;
-        }
-      : erc1271Inline;
-    const injectedRevoked = this.deps?.isRevoked;
-    const isRevokedFn = injectedRevoked
-      ? async (d: Delegation) => injectedRevoked(hashDelegation(d, chainId, dm))
-      : reader
-      ? async (d: Delegation) => (await reader.isDelegationRevoked(hashDelegation(d, chainId, dm))).revoked
-      : async (d: Delegation) => (await pub.readContract({ address: dm, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, chainId, dm)] })) as boolean;
+    // spec 450 M13 — EVERY chain check at this door is an ACT read (fresh, never stored, keyed by the account's custody
+    // epoch) whose observation is noted for the decision in progress; an unconfirmed read is the unfavourable answer.
+    // One mechanism: no reader at its default freshness, no raw `isRevoked`, no fallback (ADR-0013).
+    const reads = this.deps?.authorityReads ?? actReadsOf({ ...(this.env as unknown as AuthorityEnv), CHAIN_ID: String(chainId) });
+    const door = observedDoorChecks(reads);
+    const verifySig = (signer: Address, digest: Hex, signature: Hex): Promise<boolean> => door.verifySignature(signer, digest, signature);
+    const isRevokedFn = (d: Delegation): Promise<boolean> => door.isRevoked(d.delegator, hashDelegation(d, chainId, dm));
     const verifyDelegationSigFn = async (d: Delegation) => verifySig(d.delegator, hashDelegation(d, chainId, dm), d.signature as Hex);
     // spec 329 §3.1, generalized — accept a SESSION-WRAPPED signature alongside plain ERC-1271: a
     // runtime that holds no key for the identity it acts as signs with a KMS session key and wraps
@@ -798,7 +764,21 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     // B6 / spec 450 M14 — every task admitted at this door under a delegation is an authority decision: recorded in the
     // REQUIRED store before its handler runs (unrecorded ⇒ the task fails, nothing done), its outcome after. Only the
     // skills `audit-classes.ts` names as telemetry are exempt. The delegation itself is recorded by its digest only.
-    const ingressAudit = { sink: () => chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), agentSA, chainId: Number(chainId), delegationManager: dm as Address };
+    // spec 450 M13 — THE ACT RESTS ON A READ MADE FOR IT. a2a re-reads the grant's revocation immediately before a handler
+    // runs (RUNB-7); that read, made inside the dispatch pass's collector, is this act's observation. No confirmed read ⇒
+    // the handler does not run. The admission's reads and this one are recorded on the task and carried in the posture.
+    const actObservations = new WeakMap<object, DoorObservationFields[]>();
+    const observedActs = (hs: SkillHandler[]): SkillHandler[] => hs.map((h) => ({
+      ...h,
+      handle: async (ctx) => {
+        const read = dispatchRevocationRead(hashDelegation(ctx.delegation, chainId, dm));
+        if (!read) { console.warn(`[a2a gate] ${agentSA} task ${String(ctx.taskId)} (${h.skill}) not dispatched: no confirmed revocation read`); return { state: 'failed', error: DISPATCH_UNOBSERVED }; }
+        const rec = await this.recordDoorObservations(String(ctx.taskId), { dispatch: [doorObservationFields(read)] });
+        actObservations.set(ctx, [...(rec.admission ?? []), ...(rec.dispatch ?? [])]);
+        return h.handle(ctx);
+      },
+    }));
+    const ingressAudit = { sink: () => chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), agentSA, chainId: Number(chainId), delegationManager: dm as Address, observationsOf: (ctx: object) => actObservations.get(ctx) };
     this.agent = createA2aAgent({
       agentSA, chainId, delegationManager: dm,
       enforcers: { timestamp: this.env.TIMESTAMP_ENFORCER as Address, allowedTargets: this.env.ALLOWED_TARGETS_ENFORCER as Address, allowedMethods: this.env.ALLOWED_METHODS_ENFORCER as Address },
@@ -840,8 +820,8 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
       // archetype-skill.test.ts), so no `paymentGate` is wired on purpose. a2a (spec 445 RUNB-6) PARKS a priced skill
       // that has no gate — it never runs it unpaid — and resumes a parked payment once via `settlePayment` →
       // `PaymentGate.verifySettlement`. Pricing an archetype therefore needs a gate wired here first.
-      resolveHandler: (() => { const r = resolveArchetypeMethod(this.env, agentSA); return (m: string) => { const h = r(m); return h ? auditedIngress([h], ingressAudit)[0] : undefined; }; })(),
-      checks, handlers: auditedIngress(ownGrantByDefault([echo,
+      resolveHandler: (() => { const r = resolveArchetypeMethod(this.env, agentSA); return (m: string) => { const h = r(m); return h ? observedActs(auditedIngress([h], ingressAudit))[0] : undefined; }; })(),
+      checks, handlers: observedActs(auditedIngress(ownGrantByDefault([echo,
         // THE RELAY, registered inline because it needs `this` — the dispatch and collect it
         // composes are the same methods the step loop uses, so a relayed call and an endeavor-driven
         // one take exactly one path.
@@ -875,7 +855,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
           const read = harnessDeps(env, buildAuditSink(env)).readSubjectRecord;
           if (!read) throw new Error('the private tier is not configured — no Library to read');
           // aims-w2 H2 — the grant is re-decided on the ACT reads, each with its observation (spec 450 §15).
-          const observed = observedDelegationChecks<Delegation>(this.deps?.authorityReads ?? actReadsOf({ ...(env as unknown as AuthorityEnv), CHAIN_ID: String(chainId) }), (d) => hashDelegation(d, chainId, dm));
+          const observed = observedDelegationChecks<Delegation>(reads, (d) => hashDelegation(d, chainId, dm));
           return {
             readSubjectRecord: read,
             grantChecks: {
@@ -898,7 +878,7 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
           if (!resp.ok || !out.ok) throw new Error(out.error ?? `application append failed (${resp.status})`);
         }),
         ...makeMessagingSkills(agentSA, (recipient, envelope, body, admitted) => this.admitInbound(recipient, envelope, body, admitted)),
-      ], agentSA), ingressAudit), vault, mcp, hashBody, budget,
+      ], agentSA), ingressAudit)), vault, mcp, hashBody, budget,
       // spec 303 W3 — mint verification receipts at the message/send +
       // resubmit terminals; the accept receipt rides the send result so the
       // SENDER retains it, and rows persist to D1 (migration 0002).
@@ -909,9 +889,18 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     // diagnosis at all. This writes what the gate saw of the refused message (addresses, the skill, the grant's
     // window and targets, never a signature or a body) for whoever operates the deployment. The answer is unchanged.
     {
-      const admitted = this.agent, send = admitted.messageSend.bind(admitted);
+      const admitted = this.agent, send = admitted.messageSend.bind(admitted), resubmit = admitted.resubmit.bind(admitted);
+      // spec 450 M13 — the reads the ADMISSION rested on, collected for this call alone and recorded on the task it made.
+      admitted.resubmit = async (params) => {
+        const seen: AuthorityObservationV1[] = [];
+        const out = await collectingObservations(seen, () => resubmit(params));
+        if (out.ok) await this.recordDoorObservations(String(params.taskId), { admission: seen.map(doorObservationFields) });
+        return out;
+      };
       admitted.messageSend = async (params) => {
-        const out = await send(params);
+        const seen: AuthorityObservationV1[] = [];
+        const out = await collectingObservations(seen, () => send(params));
+        if (out.ok) await this.recordDoorObservations(String(out.result.taskId), { admission: seen.map(doorObservationFields) });
         if (!out.ok) {
           try {
             const d = params.delegation as Delegation, m = params.message as { skill?: string; sender?: string; recipient?: string; chainId?: number; createdAt?: number };
@@ -1490,19 +1479,53 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     if (!agentSA) return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'agent not bound to this task store' } }, { status: 400 });
     await this.state.storage.put(AGENT_SA_KEY, agentSA); // remember for alarm() rehydration
 
-    let envelope: { rpc?: unknown; principal?: { agent?: string } | null };
+    let envelope: { rpc?: unknown; principal?: { agent?: string } | null; storeRead?: boolean };
     try { envelope = await req.json(); } catch { return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); }
-    const rpc = (envelope?.rpc ?? envelope) as { method?: string };
+    const rpc = (envelope?.rpc ?? envelope) as { method?: string; id?: unknown; params?: { id?: unknown } };
     const who = envelope?.principal?.agent ? { agent: String(envelope.principal.agent).toLowerCase() } : null;
+    // A STORE READ (the package's `runtimeBackedTaskStore`): the Worker's standard server reads a delegated task by id from
+    // this object and applies the party test itself (`canSeeTask`) before anything is answered. It names no principal,
+    // so this object's own server — which runs the party test against a principal — would answer every such read "not
+    // found", and a party's GetTask at the door never saw the task. Only the Worker's mount marks a read this way
+    // (index.ts `delegatedRpc`), and this object is reachable only in-Worker.
+    if (envelope?.storeRead === true && !who && rpc?.method === 'GetTask') {
+      const id = String(rpc.params?.id ?? '');
+      const rec = /^0x[0-9a-fA-F]{64}$/.test(id) ? await createDurableObjectTaskStore(this.state.storage).get(id as Hex).catch(() => null) : null;
+      return Response.json(await this.withRecordedObservations(rec
+        ? { jsonrpc: '2.0', id: rpc.id ?? null, result: recordAsV1(rec) }
+        : { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32001, message: 'Task not found' } }));
+    }
 
     const server = this.standardServer(agentSA, who);
     const res = await server.handle(new Request('https://a2a-task-do/', {
       method: 'POST', headers: { 'content-type': 'application/json', 'a2a-version': '1.0' }, body: JSON.stringify(rpc),
     }));
-    const resp = await res.json().catch(() => ({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'the folded wire returned no JSON' } }));
+    const resp = await this.withRecordedObservations(await res.json().catch(() => ({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'the folded wire returned no JSON' } })));
     // Schedule the runtime to advance any newly-due task (alarm() runs processDue()).
     if (rpc?.method === 'SendMessage') await this.state.storage.setAlarm(Date.now() + ALARM_DELAY_MS);
     return Response.json(resp);
+  }
+
+  /** spec 450 M13 — merge one decision's observations into the task's record (admission replaces the last admission: a
+   *  resubmit is a new admission; dispatch replaces the last dispatch). */
+  private async recordDoorObservations(taskId: string, part: DoorObservationsV1): Promise<DoorObservationsV1> {
+    const key = doorObservationsKey(taskId);
+    const rec = { ...((await this.state.storage.get<DoorObservationsV1>(key)) ?? {}), ...part };
+    await this.state.storage.put(key, rec);
+    return rec;
+  }
+
+  /** spec 450 M13 — a delegated task's projection (SendMessage's `task`, GetTask's task, ListTasks' `tasks`) carries the
+   *  observations its decisions rested on. Only a party reaches a projection (the package's party test). */
+  private async withRecordedObservations(resp: unknown): Promise<unknown> {
+    const r = resp as { result?: { task?: { id?: string }; tasks?: Array<{ id?: string }>; id?: string; status?: unknown } } | null;
+    const one = async <T extends { id?: string; metadata?: Record<string, unknown> }>(t: T): Promise<T> =>
+      (typeof t?.id === 'string' ? withDoorObservations(t, await this.state.storage.get<DoorObservationsV1>(doorObservationsKey(t.id))) : t);
+    if (!r?.result) return resp;
+    if (r.result.task) return { ...r, result: { ...r.result, task: await one(r.result.task) } };
+    if (Array.isArray(r.result.tasks)) return { ...r, result: { ...r.result, tasks: await Promise.all(r.result.tasks.map(one)) } };
+    if (typeof r.result.id === 'string' && r.result.status) return { ...r, result: await one(r.result) };
+    return resp;
   }
 
   /** The A2A 1.0 server over this object's runtime + store (spec 372 S4). Built per request so the
@@ -1567,7 +1590,8 @@ export class A2aTaskDO extends HarnessRunDO<Env> {
     try { await this.armTriggerAlarm(); } catch { /* re-armed on the next sync */ }
     if (!agentSA) return;
     const agent = this.build(agentSA as Address);
-    await agent.processDue();
+    // spec 450 M13 — one collector per dispatch pass: each task's pre-handler revocation read lands in it.
+    await collectingObservations([], () => agent.processDue());
     // Spec 380 W3 — a routed topic turn is one harness run; there are no pending fan-outs to advance here.
     const routingRemain = false;
     // If anything remains due (e.g. auth-required→resubmit just landed), re-arm.
