@@ -19,6 +19,8 @@ vi.mock('@agenticprimitives/connect', () => ({
   verifyAgentSession: async () => ({ ok: true, session: { sub: `eip155:34348:${PERSON}`, principal: { kind: 'siwe-eoa', id: '0x5555555555555555555555555555555555555555', assurance: 'onchain-confirmed', role: 'custody-grade' } } }),
 }));
 vi.mock('../_lib/session-custody', () => ({ sessionCustodies: async () => true }));
+// AP Commons' price is the Commons registrar's answer; here, the federation's flat 10 APrim.
+vi.mock('../_lib/commons-price', () => ({ commonsPriceOf: async () => 10_000000n }));
 vi.mock('@agenticprimitives/agent-naming', async (orig) => ({
   ...(await orig<typeof import('@agenticprimitives/agent-naming')>()),
   AgentNamingClient: class { async readDerivedType() { return { agentType: 'person', serviceRole: null, agentSubtype: null, agentKind: null }; } },
@@ -43,6 +45,7 @@ describe('the Commons desk mode', () => {
     expect(b.subregistry).toBe(COMMONS_ME);
     expect(b.ticket.payer).toBe(DESK);
     const t = { ...b.ticket, price: BigInt(b.ticket.price!), expiry: BigInt(b.ticket.expiry!) } as never;
+    expect(b.ticket.price, 'the Commons registrar\'s price, not the package table').toBe('10000000');
     const signer = await recoverTypedDataAddress({ domain: claimTicketDomain(34348, COMMONS_ME as Hex), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t, signature: b.signature });
     expect(signer).toBe(privateKeyToAccount(KEY).address);
   });

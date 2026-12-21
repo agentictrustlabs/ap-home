@@ -12,13 +12,12 @@
 // Renders nothing on a Home without estate-services config (spec 460 §0d), or for an ending the desk does not sell.
 import { useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
-import { priceOf, toCoinUnits } from '@agenticprimitives/agent-naming';
 import { BusyButton } from '../../shared/BusyButton';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from '../theme';
 import { signHashFor, type Via } from '../../../home/onboarding';
 import { readVerifiedEmails } from '../../../home/credentials';
 import { askEstateGate, buyNameEstatePays, buyNameWithAprim, commonsNameStateOf, loadEstateServices, readAprimBalance, waitForCommonsName } from '../../../home/estate-services-client';
-import { APRIM_DECIMALS, APRIM_SYMBOL, aprim, coverageFrom, coverageLine, estateDisplayName, isBridged, type CommonsNameState, type Coverage, type EstateServicesPublic } from '../../../lib/estate-services';
+import { APRIM_SYMBOL, aprim, coverageFrom, coverageLine, estateDisplayName, isBridged, type CommonsNameState, type Coverage, type EstateServicesPublic } from '../../../lib/estate-services';
 import { whitelabel } from '../../../whitelabel/config';
 
 const OTHER = '__other__';
@@ -48,7 +47,18 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   const sells = !!cfg && !!cfg.coin.commonsSubregistries[tld];
   const bridged = !!cfg && isBridged(cfg.coin);
   const name = `${label}.${tld}`;
-  const price = (() => { if (!sells || label.length < 3) return null; try { return toCoinUnits(priceOf(label, tld)!, APRIM_DECIMALS); } catch { return null; } })();
+  // AP Commons' own price for this name, read from its registrar by this Home (never the package's table: the claim
+  // reverts on any other number).
+  const [price, setPrice] = useState<bigint | null>(null);
+  useEffect(() => {
+    if (!sells || label.length < 3) { setPrice(null); return; }
+    let live = true;
+    const t = setTimeout(async () => {
+      const r = await fetch(`/connect/estate-services?name=${encodeURIComponent(`${label}.${tld}`)}`).then((x) => (x.ok ? x.json() : null)).catch(() => null) as { price?: string } | null;
+      if (live) setPrice(r?.price ? BigInt(r.price) : null);
+    }, 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [sells, label, tld]);
   const estate = estateDisplayName(cfg?.credits ?? null, whitelabel.brand.name);
   // The badge email: one of the person's verified Security emails when the Home has them, else typed.
   const badgeEmail = (picked && picked !== OTHER ? picked : typed).trim();

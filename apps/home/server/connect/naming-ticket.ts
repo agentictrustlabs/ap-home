@@ -6,6 +6,7 @@
 //   3. signs a ClaimTicketV1 (EIP-712, under the priced subregistry's domain) with the gate key.
 // The ticket carries the label, the owner, the payer, the price and the DOMAIN (as a hash) — never the email. The
 // chain enforces the ticket; the gate decides nothing about authority, only whether this Home vouches for the claim.
+import { commonsPriceOf } from '../_lib/commons-price';
 import { AgentNamingClient, CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
 import { keccak256, toBytes, zeroHash, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -183,8 +184,18 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (undeclared && !body.preview) return json({ error: 'type_undeclared', need: 'declare', detail: `This agent has not declared its type; declare it as the kind .${tld} names, then ask again.` }, 409);
   }
 
+  // The price: a town's own priced ending, from the package's table (its contract's numbers); a Commons desk name, from
+  // the Commons registrar itself (commons-price.ts — the federation sets those, and the claim reverts on any other).
   let price: number;
-  try { price = priceOf(label, tld)!; } catch (err) { return json({ error: 'bad_label', detail: String((err as Error).message) }, 400); }
+  let priceUnits: bigint;
+  if (body.desk === true) {
+    try { priceUnits = await commonsPriceOf({ subregistry, label, commonsChainId: chainId, chainId: CHAIN_ID, localRpc: (env as { RPC_URL?: string }).RPC_URL }); }
+    catch (err) { return json({ error: 'price_unreadable', detail: `AP Commons' price for ${label}.${tld} could not be read just now: ${String((err as Error).message).slice(0, 160)}` }, 503); }
+    price = Number(priceUnits) / 1e6;
+  } else {
+    try { price = priceOf(label, tld)!; } catch (err) { return json({ error: 'bad_label', detail: String((err as Error).message) }, 400); }
+    priceUnits = toCoinUnits(price);
+  }
 
   // THE ESTATE'S OWN DEMO PERSONAS keep their handles (spec 445, the generation-4 re-charter). `alice`, `bob`, … are
   // registered .com/.org domains, so the rule below refuses them — but each is the handle of a persona whose key THIS
@@ -221,7 +232,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const gate = privateKeyToAccount(key as Hex);
   const ticket: ClaimTicketV1 = {
     parentNode: namehash(tld) as Hex, label, owner, payer,
-    price: toCoinUnits(price), domain: domain ? keccak256(toBytes(domain)) : zeroHash,
+    price: priceUnits, domain: domain ? keccak256(toBytes(domain)) : zeroHash,
     expiry: BigInt(Math.floor(Date.now() / 1000) + TICKET_TTL_S),
     nonce: keccak256(toBytes(`${subregistry}:${label}:${owner}:${Date.now()}:${crypto.randomUUID()}`)),
   };
