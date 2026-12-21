@@ -52,6 +52,14 @@
     "./myorgwallet-issuer": {
       "types": "./src/myorgwallet-issuer.ts",
       "import": "./src/myorgwallet-issuer.ts"
+    },
+    "./estate-issuer-names": {
+      "types": "./src/estate-issuer-names.ts",
+      "import": "./src/estate-issuer-names.ts"
+    },
+    "./estate-issuer": {
+      "types": "./src/estate-issuer.ts",
+      "import": "./src/estate-issuer.ts"
     }
   },
   "scripts": {
