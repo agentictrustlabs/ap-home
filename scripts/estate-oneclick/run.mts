@@ -893,6 +893,16 @@ const steps: Record<string, Step> = {
         d.agents.estate = agent.toLowerCase();
         writeDecl(d);
       }
+      // A town rooted at AP Commons (its federation block names Commons as another chain): `.estate` lives there, open
+      // to anyone, so the build claims it for the estate agent itself (spec 459 I1) — no root owner, no waiting.
+      if (namesAtCommons()) {
+        if (DRY) { ctx.recorded.push(`claim ${request.id}.estate on AP Commons for ${d.agents.estate}`); return 'done'; }
+        const { claimCommonsEstateName } = await import('./commons-name.mts');
+        const r = await claimCommonsEstateName({ label: request.id, agent: d.agents.estate as `0x${string}`, log: (l) => console.log(`  ${l}`) });
+        d.estateNameRegistered = true;
+        writeDecl(d);
+        return { state: 'done', detail: `${r.name} on AP Commons${r.claimed ? '' : ' (already the estate agent\'s)'}` };
+      }
       if (OWN) return 'done';
       if (!registerEstateName(d.agents.estate, localVars().RPC_URL)) return 'waiting';
       d.estateNameRegistered = true;
@@ -1010,6 +1020,9 @@ const steps: Record<string, Step> = {
   names: {
     title: 'Let its people claim names',
     run: async () => {
+      // Names rooted at AP Commons: this town's chain sells none (its typed roots are closed, spec 459 I1). The estate's
+      // naming gate is trusted on Commons' registrars by the federation's approval, not here.
+      if (namesAtCommons()) return { state: 'skipped', detail: `names live on AP Commons: the federation's approval trusts this estate's naming gate there (ap-studio federation approve ${request.id})` };
       if (!DRY && !process.env.NAMING_CLERK_PRIVATE_KEY) {
         // A descriptor town's naming gate is its governor's to approve; the build asks, it does not hold the key.
         if (TOWN.registry) { state.operatorNotes.push(`Naming gate for ${request.id}: ${TOWN.displayName}'s governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only.`); return 'waiting'; }
@@ -1105,6 +1118,12 @@ function registerEstateName(agent: string, rpcUrl: string): boolean {
   }
   ctx.sh('forge', ['script', 'script/AddEstateName.s.sol:AddEstateName', '--rpc-url', rpcUrl, '--broadcast'], { cwd: contracts, env: { ESTATE_LABEL: label, ESTATE_AGENT: agent, PRIVATE_KEY: rootKey }, secret: true });
   return true;
+}
+
+/** Are this town's names rooted at AP Commons, another chain? Read from its signed federation block. */
+function namesAtCommons(): boolean {
+  const fed = parseFederationBlock(TOWN.federation);
+  return !!fed && fed.coin.commonsChainId !== TOWN.chain.id;
 }
 
 /** Commit what this step changed to the estate's own branch, so a resumed build starts from it. */
