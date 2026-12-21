@@ -63,5 +63,18 @@
   },
   "requestedBy": "0xdafd007bac4b7e15b64e7bb6d41fa3b53c4520be",
   "createdBy": "createestate.faithnet.town",
-  "estateNameRegistered": true
+  "estateNameRegistered": true,
+  "estateServices": {
+    "rules": [
+      {
+        "id": "demo-person",
+        "badge": "demo-person",
+        "limit": "20",
+        "kinds": [
+          "naming"
+        ]
+      }
+    ],
+    "limit": "100"
+  }
 }
