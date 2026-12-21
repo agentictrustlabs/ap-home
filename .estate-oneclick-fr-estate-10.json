@@ -10,7 +10,8 @@
     "secrets",
     "deploy",
     "custody",
-    "home"
+    "home",
+    "estate-name"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
