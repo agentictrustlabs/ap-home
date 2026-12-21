@@ -19,7 +19,7 @@
 import { claimTicketDomain, CLAIM_TICKET_TYPES, namehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { importJwks } from '@agenticprimitives/connect';
 import { createPublicClient, http, keccak256, recoverTypedDataAddress, toBytes, zeroHash, type Address, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { gateAddressOf, gateSigner, type GateEnv } from '../_lib/estate-gate';
 import { CHAIN, CHAIN_ID, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
 import { badgeCredential } from '../../src/lib/estate-badges';
@@ -39,7 +39,6 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors } });
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
-const KEY_RE = /^0x[0-9a-fA-F]{64}$/;
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const PAYMENT_TTL_S = 10 * 60;
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -114,18 +113,19 @@ function loadConfig(env: EstatePayEnv): { cfg: EstateServicesConfig | null; erro
   try { return { cfg: parseEstateServicesConfig(env.ESTATE_SERVICES_JSON, CHAIN_ID) }; }
   catch (e) { return { cfg: null, error: (e as Error).message }; }
 }
-const addressOf = (raw: string | undefined): Address | null => {
-  const key = (raw ?? '').trim();
-  return KEY_RE.test(key) ? privateKeyToAccount(key as Hex).address : null;
-};
-const gateAddress = (env: EstatePayEnv): Address | null => addressOf(env.ESTATE_PAYMENT_GATE_PRIVATE_KEY);
 
 // ── GET /connect/estate-services — what a browser needs to show (and hide) the feature ─────────────────────────
 export function makeEstateServicesGet() {
   return async ({ request, env }: { request: Request; env: unknown }): Promise<Response> => {
     const e = env as EstatePayEnv;
     const { cfg, error } = loadConfig(e);
-    if (!cfg) return json(error ? { enabled: false, error: 'config_invalid', detail: error } : { enabled: false });
+    // Before the estate's services are configured the gate's ADDRESS is still published (public: it is what the build
+    // configures EstateCredits with, and what the federation trusts on Commons). With the gate in the key vault there
+    // is no other place to read it from.
+    if (!cfg) {
+      const gate = await gateAddressOf(e as GateEnv, 'payment');
+      return json({ enabled: false, gate, namingGate: await gateAddressOf(e as GateEnv, 'naming'), ...(error ? { error: 'config_invalid', detail: error } : {}) });
+    }
     // ?name=<label>.<tld>: what that name costs on AP Commons, read from the Commons registrar (the page shows it).
     const asked = new URL(request.url).searchParams.get('name');
     if (asked) {
@@ -137,7 +137,7 @@ export function makeEstateServicesGet() {
     }
     // Public by design: the federation's operator reads the naming gate, the payment gate, the treasury and the
     // estate's name here to approve the estate (spec 460). Addresses only — never a key.
-    return json(toPublic(cfg, gateAddress(e), addressOf(e.NAMING_GATE_PRIVATE_KEY)));
+    return json(toPublic(cfg, await gateAddressOf(e as GateEnv, 'payment'), await gateAddressOf(e as GateEnv, 'naming')));
   };
 }
 export const onRequestGet = makeEstateServicesGet();
@@ -168,8 +168,9 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     const { cfg, error } = loadConfig(e);
     if (error) return json({ error: 'config_invalid', detail: error }, 503);
     if (!cfg || !cfg.credits) return json({ error: 'not_configured', detail: 'This Home’s estate does not pay for federation services.' }, 503);
-    const key = (e.ESTATE_PAYMENT_GATE_PRIVATE_KEY ?? '').trim();
-    if (!KEY_RE.test(key)) return json({ error: 'not_configured', detail: 'This Home has no payment gate key, so its estate cannot pay for anything.' }, 503);
+    let gate: Awaited<ReturnType<typeof gateSigner>>;
+    try { gate = await gateSigner(e as GateEnv, 'payment'); } catch (err) { return json({ error: 'gate_unavailable', detail: `This Home's gate in the estate's key vault could not be reached: ${String((err as Error).message).slice(0, 160)}` }, 503); }
+    if (!gate) return json({ error: 'not_configured', detail: 'This Home has no payment gate, so its estate cannot pay for anything.' }, 503);
     const credits = cfg.credits;
     const coin = cfg.coin;
 
@@ -219,10 +220,10 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         // the desk as payer and THIS person as owner (the contract re-checks the owner against `bind`).
         const tld = Object.keys(coin.commonsSubregistries).find((x) => namehash(x) === t.parentNode);
         const sub = tld ? coin.commonsSubregistries[tld] : undefined;
-        const namingKey = (e.NAMING_GATE_PRIVATE_KEY ?? '').trim();
-        if (!sub || !KEY_RE.test(namingKey)) return json({ error: 'bad_ticket', detail: 'That ticket is not for a name this estate’s Commons desk sells.' }, 400);
+        const namingGate = await gateAddressOf(e as GateEnv, 'naming');
+        if (!sub || !namingGate) return json({ error: 'bad_ticket', detail: 'That ticket is not for a name this estate’s Commons desk sells.' }, 400);
         const signer = await recoverTypedDataAddress({ domain: claimTicketDomain(coin.commonsChainId, sub), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t, signature: sig }).catch(() => null);
-        if (!signer || signer.toLowerCase() !== privateKeyToAccount(namingKey as Hex).address.toLowerCase()) return json({ error: 'bad_ticket', detail: 'That ticket was not signed by this Home’s naming gate.' }, 400);
+        if (!signer || signer.toLowerCase() !== namingGate.toLowerCase()) return json({ error: 'bad_ticket', detail: 'That ticket was not signed by this Home’s naming gate.' }, 400);
         if (t.owner !== person) return json({ error: 'bad_ticket', detail: 'The estate pays for a person’s own name only.' }, 403);
         if (t.payer !== coin.desk.toLowerCase()) return json({ error: 'bad_ticket', detail: 'The ticket must name the Commons desk as its payer.' }, 400);
         if (t.expiry * 1000n <= BigInt(deps.now().getTime())) return json({ error: 'bad_ticket', detail: 'That ticket has expired; ask for a new one.' }, 400);
@@ -238,7 +239,6 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
 
     // THE CHAIN: configured with this gate, the service listed, and what the rule may still pay for this person.
     const ch = deps.chain(e);
-    const gate = privateKeyToAccount(key as Hex);
     let onChain: EstateOnChain; let left: bigint; let listed: boolean;
     try {
       [onChain, left, listed] = await Promise.all([

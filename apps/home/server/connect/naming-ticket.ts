@@ -10,7 +10,7 @@ import { commonsPriceOf } from '../_lib/commons-price';
 import { CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
 import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { keccak256, toBytes, zeroHash, type Address, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { gateSigner, type GateEnv } from '../_lib/estate-gate';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, PRICED_SUBREGISTRIES } from '../../src/lib/chain';
 import { demoPersonaFor } from '../_lib/demo-custody';
@@ -114,12 +114,13 @@ export const emailAtDomain = (email: string, domain: string): boolean => {
   return host === domain || host.endsWith(`.${domain}`);
 };
 
-export interface TicketEnv { AUTH_CODES: Parameters<typeof readEmailFacet>[0]; NAMING_GATE_PRIVATE_KEY?: string; DEMO_SSO_AUD?: string; ESTATE_SERVICES_JSON?: string }
+export interface TicketEnv extends GateEnv { AUTH_CODES: Parameters<typeof readEmailFacet>[0]; DEMO_SSO_AUD?: string; ESTATE_SERVICES_JSON?: string }
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const e = env as unknown as TicketEnv;
-  const key = (e.NAMING_GATE_PRIVATE_KEY ?? '').trim();
-  if (!/^0x[0-9a-fA-F]{64}$/.test(key)) return json({ error: 'gate_unconfigured', detail: 'This Home has no naming gate key, so it cannot vouch for a purchase.' }, 503);
+  let gate: Awaited<ReturnType<typeof gateSigner>>;
+  try { gate = await gateSigner(e, 'naming'); } catch (err) { return json({ error: 'gate_unavailable', detail: `This Home's gate in the estate's key vault could not be reached: ${String((err as Error).message).slice(0, 160)}` }, 503); }
+  if (!gate) return json({ error: 'gate_unconfigured', detail: 'This Home has no naming gate, so it cannot vouch for a purchase.' }, 503);
   // The priced subregistries and the chain come from the deployment this Home is built against (NEXT_PUBLIC_CONTRACTS_JSON).
   let subregistries = PRICED_SUBREGISTRIES as Record<string, string | undefined>;
   let chainId = CHAIN_ID;
@@ -230,7 +231,6 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // A preview runs every check and signs nothing — what the purchase card shows before the person presses Buy.
   if (body.preview) return json({ ok: true, preview: true, subregistry, price, domain, ...(undeclared ? { declare: true } : {}) });
 
-  const gate = privateKeyToAccount(key as Hex);
   const ticket: ClaimTicketV1 = {
     parentNode: namehash(tld) as Hex, label, owner, payer,
     price: priceUnits, domain: domain ? keccak256(toBytes(domain)) : zeroHash,

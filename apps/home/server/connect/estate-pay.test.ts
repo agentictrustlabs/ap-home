@@ -68,7 +68,10 @@ describe('without config the feature does not exist (spec 460 §0d)', () => {
     expect(r.status).toBe(503);
     expect(r.body.error).toBe('not_configured');
     const g = await makeEstateServicesGet()({ request: new Request('https://home.test/connect/estate-services'), env: { ...baseEnv, ESTATE_SERVICES_JSON: undefined } });
-    expect(await g.json()).toEqual({ enabled: false });
+    // Disabled — but the gate's public address is published, so the build can configure EstateCredits with it.
+    const pub = await g.json();
+    expect(pub.enabled).toBe(false);
+    expect(pub.gate).toMatch(/^0x[0-9a-fA-F]{40}$/);
   });
   it('refuses with no gate key, and a malformed document is an error, not absence', async () => {
     expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' }, { ...baseEnv, ESTATE_PAYMENT_GATE_PRIVATE_KEY: '' })).body.error).toBe('not_configured');
