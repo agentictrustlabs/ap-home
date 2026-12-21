@@ -1117,7 +1117,10 @@ async function buildClaimCallData(
  *  its current epoch first. */
 function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
   // Spec 410 §1 (generation 3): a self-call on the account being deployed — it derives the key on chain.
-  const scheme = CONTRACTS_GENERATION === 1 ? { generation: 1 as const } : CONTRACTS_GENERATION === 3 ? { generation: 3 as const, account } : CONTRACTS_GENERATION === 4 ? { generation: 4 as const, account } : { generation: 2 as const, epoch: 0n };
+  // Generation 3 and later (4, and 5 — spec 447) are a self-call on the account; generation 5 fell into the
+  // generation-2 branch here, which calls the registry directly, and a gen-3+ registry refuses that
+  // (ApprovedHashRegistryOnlyViaAccount): every treasury birthright on fr-estate-8 reverted.
+  const scheme = CONTRACTS_GENERATION === 1 ? { generation: 1 as const } : CONTRACTS_GENERATION === 2 ? { generation: 2 as const, epoch: 0n } : { generation: CONTRACTS_GENERATION, account };
   return buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, digest, scheme);
 }
 
@@ -3266,7 +3269,7 @@ export async function readCustodyMode(personAgent: Address): Promise<number> {
 
 /** Whether THIS estate can perform the rotation ceremony at all, and why not when it cannot. */
 export function rotationAvailability(): { ok: true } | { ok: false; reason: string } {
-  if (CONTRACTS_GENERATION !== 3 && CONTRACTS_GENERATION !== 4) return { ok: false, reason: `rotation is not available on this estate yet — its contracts are generation ${CONTRACTS_GENERATION}, and the ceremony needs generation 3 or later (spec 410 §1)` };
+  if (CONTRACTS_GENERATION < 3) return { ok: false, reason: `rotation is not available on this estate yet — its contracts are generation ${CONTRACTS_GENERATION}, and the ceremony needs generation 3 or later (spec 410 §1)` };
   return { ok: true };
 }
 
@@ -3277,7 +3280,8 @@ export function rotationAvailability(): { ok: true } | { ok: false; reason: stri
  *  canonical one and is current. Generation 3 has no such concept: nothing to keep. RECOVERY re-affirms nothing. */
 export interface KeptModules { modules: Address[]; delegationManager: Address | null }
 export async function readKeptModules(personAgent: Address): Promise<KeptModules> {
-  if (CONTRACTS_GENERATION !== 4) return { modules: [], delegationManager: null };
+  // Generation 5 (spec 447) keeps generation 4's modules and delegation manager.
+  if (CONTRACTS_GENERATION < 4) return { modules: [], delegationManager: null };
   const pc = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
   const abi = [
     { type: 'function', name: 'getInstalledModules', stateMutability: 'view', inputs: [{ name: 'moduleTypeId', type: 'uint256' }], outputs: [{ type: 'address[]' }] },
@@ -3314,10 +3318,10 @@ export async function rotateCredential(
   let calls: ContractCall[];
   try {
     const kept = input.kept ?? (await readKeptModules(personAgent));
-    const generation = CONTRACTS_GENERATION === 4 ? 4 : 3;
+    const generation = CONTRACTS_GENERATION >= 4 ? CONTRACTS_GENERATION as 4 | 5 : 3;
     calls = buildRotationBatch({
       scheme: { generation, account: personAgent }, add: input.add, retire: input.retire, reapprove: input.reapprove,
-      ...(generation === 4 ? { reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null } : {}),
+      ...(generation >= 4 ? { reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null } : {}),
     });
     for (const w of input.revoke ?? []) {
       const d: Delegation = { delegator: w.delegator, delegate: w.delegate, authority: w.authority, caveats: w.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })), salt: BigInt(String(w.salt)), signature: w.signature };
