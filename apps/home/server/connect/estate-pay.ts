@@ -16,7 +16,7 @@
 // No config (`ESTATE_SERVICES_JSON` absent) → `not_configured`, and GET says `{ enabled: false }`: the feature is
 // absent and the Home works as before (spec 460 §0d). The key is read from the environment and only ever used to sign;
 // it is never logged, returned or echoed.
-import { claimTicketDomain, CLAIM_TICKET_TYPES, namehash, priceOf, toCoinUnits, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
+import { claimTicketDomain, CLAIM_TICKET_TYPES, namehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { importJwks } from '@agenticprimitives/connect';
 import { createPublicClient, http, keccak256, recoverTypedDataAddress, toBytes, zeroHash, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -24,7 +24,7 @@ import { CHAIN, CHAIN_ID, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
 import { badgeCredential } from '../../src/lib/estate-badges';
 import {
-  APRIM_DECIMALS, PAYMENT_TYPES, SERVICE_KINDS, METERED_REQUEST, encodeDeskRequest, estateCreditsAbi, kindHash, nameBind,
+  PAYMENT_TYPES, SERVICE_KINDS, METERED_REQUEST, encodeDeskRequest, estateCreditsAbi, kindHash, nameBind,
   parseEstateServicesConfig, paymentDomain, paymentToWire, ruleFor, toAprimUnits, toPublic,
   type BadgeId, type EstateOnChain, type EstatePayment, type EstateServicesConfig, type ServiceKind,
 } from '../../src/lib/estate-services';
@@ -33,6 +33,7 @@ import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { sessionCustodies } from '../_lib/session-custody';
 import { demoPersonaFor, demoPersonasEnabled } from '../_lib/demo-custody';
+import { commonsPriceOf } from '../_lib/commons-price';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors } });
@@ -64,6 +65,8 @@ export interface EstatePayDeps {
   session(request: Request, env: EstatePayEnv): Promise<{ person: Address; custodies: boolean } | null>;
   /** The agent a verified email's sign-in facet names, or null. */
   emailAgent(env: EstatePayEnv, email: string): Promise<string | null>;
+  /** What a name costs on AP Commons — the Commons registrar's own answer (commons-price.ts). */
+  commonsPrice(o: Parameters<typeof commonsPriceOf>[0]): Promise<bigint>;
   /** Is this agent one of the Home's demo people, with demo people turned on? */
   demoPerson(env: EstatePayEnv, person: Address): boolean;
   chain(env: EstatePayEnv): EstateChain;
@@ -99,6 +102,7 @@ export const defaultDeps: EstatePayDeps = {
     const facet = await readEmailFacet(env.AUTH_CODES, email);
     return facet ? String(facet).split(':').pop()!.toLowerCase() : null;
   },
+  commonsPrice: (o) => commonsPriceOf(o),
   demoPerson: (env, person) => demoPersonasEnabled(env as never) && demoPersonaFor(env as never, person)?.sa?.toLowerCase() === person.toLowerCase(),
   chain: (env) => viemEstateChain(env),
   now: () => new Date(),
@@ -118,10 +122,19 @@ const gateAddress = (env: EstatePayEnv): Address | null => addressOf(env.ESTATE_
 
 // ── GET /connect/estate-services — what a browser needs to show (and hide) the feature ─────────────────────────
 export function makeEstateServicesGet() {
-  return async ({ env }: { request: Request; env: unknown }): Promise<Response> => {
+  return async ({ request, env }: { request: Request; env: unknown }): Promise<Response> => {
     const e = env as EstatePayEnv;
     const { cfg, error } = loadConfig(e);
     if (!cfg) return json(error ? { enabled: false, error: 'config_invalid', detail: error } : { enabled: false });
+    // ?name=<label>.<tld>: what that name costs on AP Commons, read from the Commons registrar (the page shows it).
+    const asked = new URL(request.url).searchParams.get('name');
+    if (asked) {
+      const [label, tld] = [asked.slice(0, asked.lastIndexOf('.')), asked.slice(asked.lastIndexOf('.') + 1)];
+      const sub = cfg.coin.commonsSubregistries[tld];
+      if (!sub || !LABEL_RE.test(label)) return json({ error: 'bad_request', detail: 'Name a label and an ending AP Commons sells here.' }, 400);
+      try { return json({ name: asked, price: (await commonsPriceOf({ subregistry: sub as Address, label, commonsChainId: cfg.coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL })).toString() }); }
+      catch (err) { return json({ error: 'price_unreadable', detail: String((err as Error).message).slice(0, 200) }, 503); }
+    }
     // Public by design: the federation's operator reads the naming gate, the payment gate, the treasury and the
     // estate's name here to approve the estate (spec 460). Addresses only — never a key.
     return json(toPublic(cfg, gateAddress(e), addressOf(e.NAMING_GATE_PRIVATE_KEY)));
@@ -197,7 +210,7 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         const label = (body.label ?? '').trim().toLowerCase();
         const tld = (body.tld ?? '').trim().toLowerCase();
         if (!LABEL_RE.test(label) || !coin.commonsSubregistries[tld]) return json({ error: 'bad_request', detail: 'Name a label and an ending this estate’s Commons desk sells.' }, 400);
-        try { amount = toCoinUnits(priceOf(label, tld)!, APRIM_DECIMALS); } catch (err) { return json({ error: 'bad_request', detail: String((err as Error).message) }, 400); }
+        try { amount = await deps.commonsPrice({ subregistry: coin.commonsSubregistries[tld] as Address, label, commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }); } catch (err) { return json({ error: 'bad_request', detail: String((err as Error).message).slice(0, 200) }, 400); }
       } else {
         const t = body.ticket ? ticketFromWire(body.ticket) : null;
         const sig = (body.ticketSignature ?? '') as Hex;

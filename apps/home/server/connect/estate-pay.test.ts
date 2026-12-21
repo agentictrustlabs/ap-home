@@ -41,6 +41,7 @@ const chain: EstateChain = {
 const deps: EstatePayDeps = {
   session: async () => session,
   emailAgent: async (_e, email) => emails.get(email) ?? null,
+  commonsPrice: async ({ label }) => (label.length >= 8 ? 10_000000n : 40_000000n),
   demoPerson: (env, person) => (env as { DEMO_PERSONAS_ENABLED?: string }).DEMO_PERSONAS_ENABLED === 'true' && person === PERSON,
   chain: () => chain,
   now: () => new Date('2026-12-20T12:00:00Z'),
