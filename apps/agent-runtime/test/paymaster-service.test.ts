@@ -11,7 +11,7 @@ import { AgentAccountClient, entryPointAbi, packGasLimits, type PackedUserOperat
 import { concat, encodeAbiParameters, keccak256, recoverMessageAddress, toFunctionSelector, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
-  PaymasterServiceConfigError, PaymasterServiceError, erc7677PaymasterSource, paymasterServiceOf, redactUrl,
+  BROWSER_SIGNED_CONTEXT, BROWSER_SIGNED_VALIDITY_S, PaymasterServiceConfigError, PaymasterServiceError, erc7677PaymasterSource, paymasterServiceOf, redactUrl,
   sponsorUserOperation, withPaymasterService, type PaymasterDataSource,
 } from '@ap-home/shared/paymaster-service';
 import app, { accountClient, paymasterSignaturesOf } from '../src/index.js';
@@ -143,6 +143,18 @@ describe('the runtime\'s one build path (accountClient) under each setting', () 
     expect(built.userOp.paymasterAndData.length).toBe(2 + 2 * 52);
     expect(pmCalls()).toEqual([]);
   });
+  it('an op a person signs in the browser asks the gateway for an hour; one the runtime sends at once asks for nothing', async () => {
+    const contexts: unknown[] = [];
+    gateway = (p) => { contexts.push(p[3]); return gatewayAnswer(p); };
+    expect(BROWSER_SIGNED_VALIDITY_S).toBe(3600); // the gateway's cap (ap-town chain-gateway MAX_VALIDITY_S)
+    const env = runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway' });
+    const browser = await accountClient(env, { signedInBrowser: true }).buildCallUserOp({ sender: SENDER, callData: '0x1234', paymaster: PAYMASTER, callGasLimit: 100_000n });
+    expect(await townSigned(browser.userOp)).toBe(true);
+    await accountClient(env, { signedInBrowser: true }).buildDeployUserOpForAgentAccount({ spec: { custodians: [TOWN_KEY.address], salt: 0n }, paymaster: PAYMASTER });
+    await accountClient(env).buildCallUserOp({ sender: SENDER, callData: '0x1234', paymaster: PAYMASTER, callGasLimit: 100_000n });
+    expect(contexts).toEqual([{ validitySeconds: 3600 }, { validitySeconds: 3600 }, null]); // viem sends null: the gateway's ten minutes
+    expect(BROWSER_SIGNED_CONTEXT).toEqual({ validitySeconds: 3600 });
+  });
   it('both mechanisms set: nothing is built', () => {
     expect(() => accountClient(runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway', PAYMASTER_VERIFYING_SIGNER: TOWN_KEY.address }))).toThrow(PaymasterServiceConfigError);
   });
@@ -162,6 +174,8 @@ describe('a Home ceremony\'s op is built here, so it is sponsored here (/session
   const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const kv = () => { const m = new Map<string, string>(); return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => { m.set(k, v); } }; };
   it('the deploy op handed to the browser to sign already carries the town\'s paymaster signature', async () => {
+    const contexts: unknown[] = [];
+    gateway = (p) => { contexts.push(p[3]); return gatewayAnswer(p); };
     const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     jwks = { keys: [{ ...(await crypto.subtle.exportKey('jwk', kp.publicKey)), kid: KID, alg: 'ES256', use: 'sig' }] };
     const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
@@ -179,6 +193,7 @@ describe('a Home ceremony\'s op is built here, so it is sponsored here (/session
     expect(await townSigned(op)).toBe(true);
     expect(body.userOpHash).toBe(hashed.at(-1));
     expect(pmCalls()).toEqual([{ url: RPC, method: 'pm_getPaymasterData' }]);
+    expect(contexts).toEqual([{ validitySeconds: 3600 }]); // signed in the browser: good for an hour, not ten minutes
   });
 });
 
@@ -248,12 +263,14 @@ describe('every op the runtime builds goes through the one build path', () => {
     const dir = join(__dirname, '../src');
     const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
     const sites: string[] = [];
+    const browserSigned: string[] = [];
     for (const f of files) {
       const src = readFileSync(join(dir, f), 'utf8');
       for (const m of src.matchAll(/([A-Za-z_$][\w$]*(?:\([^()]*\))?)\.(buildCallUserOp|buildDeployUserOpForAgentAccount|buildUserOp)\(/g)) {
         sites.push(`${f}:${m[2]}`);
         // `acct` is `const acct = accountClient(env)` (the Commons pass purse); anything else is a client the setting misses.
-        expect(/^accountClient\((c\.)?env\)$|^acct$/.test(m[1]!), `${f}: ${m[0]}`).toBe(true);
+        expect(/^accountClient\((c\.)?env(, \{ signedInBrowser: true \})?\)$|^acct$/.test(m[1]!), `${f}: ${m[0]}`).toBe(true);
+        if (m[1]!.includes('signedInBrowser')) browserSigned.push(`${f}:${m[2]}`);
         if (m[1] === 'acct') expect(src).toMatch(/const acct = accountClient\(env\);/);
       }
       // The one other client in src only checks an address; it never builds.
@@ -261,5 +278,8 @@ describe('every op the runtime builds goes through the one build path', () => {
       if (f === 'index.ts') expect(others).toBe(2); else expect(others, f).toBe(0);
     }
     expect(sites.length).toBeGreaterThanOrEqual(12);
+    // The ops handed back for a person to sign in the browser — the harness approval, a team's genesis, /session/deploy
+    // and /account/build-call-userop — ask the gateway for an hour; every other op is signed and sent by the runtime.
+    expect(browserSigned).toEqual(['index.ts:buildCallUserOp', 'index.ts:buildDeployUserOpForAgentAccount', 'index.ts:buildDeployUserOpForAgentAccount', 'index.ts:buildCallUserOp']);
   });
 });
