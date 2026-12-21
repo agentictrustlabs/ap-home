@@ -17,6 +17,7 @@ import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/ser
 import { sessionCustodies } from '../_lib/session-custody';
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
+import { parseEstateServicesConfig } from '../../src/lib/estate-services';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response => new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json', ...cors } });
@@ -71,15 +72,15 @@ export const emailAtDomain = (email: string, domain: string): boolean => {
   return host === domain || host.endsWith(`.${domain}`);
 };
 
-export interface TicketEnv { AUTH_CODES: Parameters<typeof readEmailFacet>[0]; NAMING_GATE_PRIVATE_KEY?: string; DEMO_SSO_AUD?: string }
+export interface TicketEnv { AUTH_CODES: Parameters<typeof readEmailFacet>[0]; NAMING_GATE_PRIVATE_KEY?: string; DEMO_SSO_AUD?: string; ESTATE_SERVICES_JSON?: string }
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const e = env as unknown as TicketEnv;
   const key = (e.NAMING_GATE_PRIVATE_KEY ?? '').trim();
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) return json({ error: 'gate_unconfigured', detail: 'This Home has no naming gate key, so it cannot vouch for a purchase.' }, 503);
   // The priced subregistries and the chain come from the deployment this Home is built against (NEXT_PUBLIC_CONTRACTS_JSON).
-  const subregistries = PRICED_SUBREGISTRIES as Record<string, string | undefined>;
-  const chainId = CHAIN_ID;
+  let subregistries = PRICED_SUBREGISTRIES as Record<string, string | undefined>;
+  let chainId = CHAIN_ID;
 
   // Who is asking: a signed-in agent (the person).
   const auth = request.headers.get('authorization') ?? '';
@@ -91,11 +92,23 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const person = (v.session.sub as string).split(':').pop()!.toLowerCase() as Address;
 
   // `custodian` in the body is IGNORED (audit 2026-12-02 H-15): custodians are public, so a named one proves nothing.
-  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean; child?: boolean };
+  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean; child?: boolean; desk?: boolean };
   const label = (body.label ?? '').trim().toLowerCase();
   const tld = (body.tld ?? '').trim().toLowerCase();
   const owner = (body.owner ?? '').toLowerCase() as Address;
-  const payer = (body.payer ?? '').toLowerCase() as Address;
+  let payer = (body.payer ?? '').toLowerCase() as Address;
+  // THE COMMONS NAME DESK (spec 460 §0b′): a name paid in APrim — by the estate at the moment of paying, or by the
+  // person from APrim they hold — is claimed on AP Commons by `CommonsNameDesk`, which is the ticket's PAYER. The
+  // ticket is signed under the Commons subregistry's domain. Only when this Home's estate-services config names
+  // that subregistry; without the config this mode does not exist (spec 460 §0d) and the request is refused.
+  if (body.desk === true) {
+    let svc;
+    try { svc = parseEstateServicesConfig(e.ESTATE_SERVICES_JSON, CHAIN_ID); } catch (err) { return json({ error: 'config_invalid', detail: (err as Error).message }, 503); }
+    if (!svc) return json({ error: 'not_priced', detail: 'This Home does not sell names through the Commons desk.' }, 400);
+    subregistries = svc.coin.commonsSubregistries as Record<string, string | undefined>;
+    chainId = svc.coin.commonsChainId;
+    payer = svc.coin.desk;
+  }
   if (!LABEL_RE.test(label) || label.length < 3) return json({ error: 'bad_label', detail: 'A label is three or more of a–z, 0–9 and hyphens, not at the ends.' }, 400);
   const subregistry = subregistries[tld] as Address | undefined;
   if (!subregistry) return json({ error: 'not_priced', detail: `.${tld} is not a purchased ending on this chain.` }, 400);

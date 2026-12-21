@@ -189,6 +189,10 @@
         {
           "name": "NAMING_GATE_PRIVATE_KEY",
           "why": "ap-town spec 431 — the Home's naming gate signs claim tickets (EIP-712) with this key; it vouches for the domain rule, moves no value and holds no identity; rotatable by the subregistry governor (setGate). Posture item: move to KMS."
+        },
+        {
+          "name": "ESTATE_PAYMENT_GATE_PRIVATE_KEY",
+          "why": "spec 460 §0b′ — the estate's payment gate signs one EstateCredits.Payment (EIP-712) at the moment a person pays, after the badge check and EstateCredits.left. It holds no identity and no coin; what it can authorize is bounded on chain by each rule's per-person limit, the treasury's daily cap and the treasury's revocable allowance, and the treasury rotates or stops it with configure(gate). Posture item: move to KMS, like NAMING_GATE_PRIVATE_KEY."
         }
       ]
     },

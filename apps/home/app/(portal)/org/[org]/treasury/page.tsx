@@ -9,6 +9,7 @@ import {
 } from '../../../../../src/components/portal/ManagedAgents';
 import { nameLabel } from '../../../../../src/lib/domain';
 import { agentClassOf } from '../../../../../src/lib/agent-class';
+import { EstatePaysServicesPanel } from '../../../../../src/components/portal/EstatePaysServicesPanel';
 
 const lc = (s: string) => s.toLowerCase();
 
@@ -37,6 +38,8 @@ export default function OrgTreasuryPage({ params }: { params: Promise<{ org: str
                 token={session.token} via={session.via} onDone={reload} />
             }
           />
+          {/* Spec 460 §0b′ — only on the treasury the estate's config names; nothing without that config. */}
+          <EstatePaysServicesPanel treasury={treasury.agent} via={session.via} token={session.token} />
         </div>
       ) : orgAgent ? (
         <div className="manage-grid">

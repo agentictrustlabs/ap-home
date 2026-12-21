@@ -1,0 +1,26 @@
+{
+  "_": "Spec 460 §0b′ — an EXAMPLE of the estate-services document a Home reads from ESTATE_SERVICES_JSON (shape and parser: apps/home/src/lib/estate-services.ts). Front Range Faith pays up to 100 APrim of federation services for each person with a verified email on its Home. Every <…> is a placeholder: the APrim contracts are not deployed yet. Install it as the Home's ESTATE_SERVICES_JSON (one JSON string; in an estate declaration, under homeSettings) and the payment gate key as the secret ESTATE_PAYMENT_GATE_PRIVATE_KEY. Absent, the Home has no such feature and works as before (spec 460 §0d).",
+  "federation": {
+    "coin": {
+      "_": "chainId: the chain this Home's agents are on (where credits, services, coin and bridge are). commonsChainId: AP Commons, where names are; equal to chainId when the Home is on Commons. commonsSubregistries: Commons' priced subregistry per ending the desk sells.",
+      "chainId": "<Front Range Town chain id>",
+      "commonsChainId": "<AP Commons chain id>",
+      "coin": "<APrim on Front Range Town>",
+      "credits": "<EstateCredits on Front Range Town>",
+      "services": "<FederationServices on Front Range Town>",
+      "desk": "<CommonsNameDesk on AP Commons>",
+      "bridge": "<APrimBridge on Front Range Town>",
+      "commonsSubregistries": { "me": "<PricedSubregistry for .me on AP Commons>" }
+    }
+  },
+  "credits": {
+    "_": "estateId: bytes32 on chain (0x… as written, otherwise keccak256 of the text). treasury: the estate organization's treasury — the only one whose Treasuries page offers 'Estate pays services' (the first treasury to configure an estate id becomes its treasury). Amounts are whole APrim.",
+    "estateId": "front-range-faith",
+    "estateName": "Front Range Faith",
+    "treasury": "<Front Range Faith's org treasury>",
+    "dailyCap": "1000",
+    "rules": [
+      { "id": "email-verified", "badge": "email-verified", "limit": "100", "kinds": ["naming", "ai-tokens", "kms"] }
+    ]
+  }
+}

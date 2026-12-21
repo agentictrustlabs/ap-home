@@ -1,0 +1,53 @@
+/**
+ * Spec 460 §0b′ — the naming gate's Commons-desk mode: with the estate-services config, a ticket for a name paid in
+ * APrim names the desk as payer and is signed under the Commons subregistry's domain; without it the mode does not
+ * exist (spec 460 §0d). The session, custody and type reads are stubbed, as in naming-ticket-h15.test.ts.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { recoverTypedDataAddress, type Hex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { CLAIM_TICKET_TYPES, claimTicketDomain } from '@agenticprimitives/agent-naming';
+
+const PERSON = '0x1111111111111111111111111111111111111111';
+const DESK = '0x0000000000000000000000000000000000000004';
+const COMMONS_ME = '0x0000000000000000000000000000000000000006';
+const KEY = `0x${'42'.repeat(32)}` as Hex;
+
+vi.mock('../_lib/server-broker', () => ({ getServer: async () => ({ jwks: { keys: [] } }), resolveOrigin: () => 'https://home.test', ownIssuer: () => 'https://home.test' }));
+vi.mock('@agenticprimitives/connect', () => ({
+  importJwks: async () => [],
+  verifyAgentSession: async () => ({ ok: true, session: { sub: `eip155:34348:${PERSON}`, principal: { kind: 'siwe-eoa', id: '0x5555555555555555555555555555555555555555', assurance: 'onchain-confirmed', role: 'custody-grade' } } }),
+}));
+vi.mock('../_lib/session-custody', () => ({ sessionCustodies: async () => true }));
+vi.mock('@agenticprimitives/agent-naming', async (orig) => ({
+  ...(await orig<typeof import('@agenticprimitives/agent-naming')>()),
+  AgentNamingClient: class { async readDerivedType() { return { agentType: 'person', serviceRole: null, agentSubtype: null, agentKind: null }; } },
+}));
+
+import { onRequestPost } from './naming-ticket';
+
+const CONFIG = JSON.stringify({ federation: { coin: { chainId: 34348, commonsChainId: 34348, coin: '0x0000000000000000000000000000000000000001', credits: '0x0000000000000000000000000000000000000002', services: '0x0000000000000000000000000000000000000003', desk: DESK, bridge: '0x0000000000000000000000000000000000000005', commonsSubregistries: { me: COMMONS_ME } } } });
+const env = (over: Record<string, unknown> = {}) => ({ AUTH_CODES: { async get() { return null; }, async put() {} }, NAMING_GATE_PRIVATE_KEY: KEY, DEMO_SSO_AUD: 'demo-sso', ESTATE_SERVICES_JSON: CONFIG, ...over });
+const ask = (body: Record<string, unknown>, e = env()) => onRequestPost({
+  request: new Request('https://home.test/connect/naming-ticket', { method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, body: JSON.stringify({ label: 'zqxwvlabel', tld: 'me', owner: PERSON, payer: PERSON, ...body }) }),
+  env: e,
+} as never);
+
+beforeEach(() => { vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ Status: 3 }), { headers: { 'content-type': 'application/dns-json' } })); });
+
+describe('the Commons desk mode', () => {
+  it('signs a ticket naming the desk as payer, under the Commons subregistry’s domain', async () => {
+    const r = await ask({ desk: true });
+    expect(r.status).toBe(200);
+    const b = (await r.json()) as { subregistry: string; ticket: Record<string, string>; signature: Hex };
+    expect(b.subregistry).toBe(COMMONS_ME);
+    expect(b.ticket.payer).toBe(DESK);
+    const t = { ...b.ticket, price: BigInt(b.ticket.price!), expiry: BigInt(b.ticket.expiry!) } as never;
+    const signer = await recoverTypedDataAddress({ domain: claimTicketDomain(34348, COMMONS_ME as Hex), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t, signature: b.signature });
+    expect(signer).toBe(privateKeyToAccount(KEY).address);
+  });
+  it('does not exist without the config, and refuses an ending the desk does not sell', async () => {
+    expect((await ask({ desk: true }, env({ ESTATE_SERVICES_JSON: undefined }))).status).toBe(400);
+    expect((await ask({ desk: true, tld: 'org' })).status).toBe(400);
+  });
+});
