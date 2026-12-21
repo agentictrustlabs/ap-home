@@ -56,7 +56,7 @@ export function rpcChainReader(url: string): ChainReader {
   };
 }
 
-export const fileDigest = (root: string, ref: string): `sha256:${string}` => `sha256:${createHash('sha256').update(readFileSync(join(root, ref.split('#')[0]))).digest('hex')}`;
+export const fileDigest = (root: string, ref: string): `sha256:${string}` => `sha256:${createHash('sha256').update(readFileSync(resolve(root, ref.split('#')[0]))).digest('hex')}`;
 
 type Deployment = Record<string, unknown>;
 const lower = (a: unknown) => String(a ?? '').toLowerCase();
@@ -82,7 +82,7 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   const registry = d.agents?.registry;
   if (!registry) throw new Error(`${d.id} declares no agents.registry — a statement has no subject and no signer without one (no statement is generated about another agent)`);
   const depFile = o.deploymentFile ?? deploymentRecord(d).file;
-  const dep = JSON.parse(readFileSync(join(o.root, depFile), 'utf8')) as Deployment;
+  const dep = JSON.parse(readFileSync(resolve(o.root, depFile), 'utf8')) as Deployment;
   const chainId = Number(dep.chainId);
   const generation = String(dep.contractsGeneration ?? '');
   if (!Number.isInteger(chainId) || !generation) throw new Error(`${depFile} names no chainId / contractsGeneration`);

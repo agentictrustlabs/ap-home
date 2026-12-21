@@ -15,6 +15,9 @@ import { estateForRuntime } from './lib/estate-hosts.mts';
 import { A2A } from './fixture.mts';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
+// A town that publishes its own descriptor (TOWN_DESCRIPTOR_URL): its deployment record is the one its signature
+// covers, checked here exactly as the build checks it (estate-oneclick/town.mts sets DEPLOYMENT_FILE), not the package's.
+if (process.env.TOWN_DESCRIPTOR_URL) await (await import('./estate-oneclick/town.mts')).resolveTown();
 const { d, runtime } = estateForRuntime(ROOT, A2A);
 const chain = rpcChainReader(`${runtime}/rpc`);
 const now = new Date().toISOString();
