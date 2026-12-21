@@ -346,6 +346,7 @@ export { PresenceDO } from './presence-do.js';
 export { ProviderMeterDO } from './provider-meter-do.js';
 export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
+import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
@@ -6786,6 +6787,20 @@ app.get('/agent/interactions-session-key', async (c) => {
 });
 
 /**
+ * Spec 461 §3.3 / §5 — THE ESTATE'S ISSUER, published (issuer-publish.ts): its did:web document generated from the chain,
+ * and its signed status lists. Public by design (ADR-0040 carve-out: reproducible from chain plus signatures, no person in
+ * them); the Home serves both at its own host (`/a/<address>/did.json`, `/status/…`).
+ */
+app.get('/issuer/did/:address', async (c) => {
+  const deps = issuerDepsOr(c.env as unknown as IssuerPublishEnv);
+  return asResponse('status' in deps ? deps : await serveIssuerDid(deps, c.req.param('address')));
+});
+app.get('/issuer/status/*', async (c) => {
+  const deps = issuerDepsOr(c.env as unknown as IssuerPublishEnv);
+  return asResponse('status' in deps ? deps : await serveIssuerStatus(deps, new URL(c.req.url).pathname.slice('/issuer'.length)));
+});
+
+/**
  * The relay signer's ADDRESS — the account that broadcasts this estate's bundles and pays their gas. Public (it is the
  * `from` of every bundle this runtime sends); published so the estate's build can give it gas on the town's chain. A
  * relay with no gas has every bundle sit unmined in the pool (fr-estate-4: eight stuck, a person's name claim with them).
@@ -12800,6 +12815,14 @@ async function warmReadChain(env: Env, ctx: ExecutionContext): Promise<void> {
   );
 }
 
+/** The hourly re-sign: nothing on an estate with no issuer; a list that cannot be signed is logged, never faked. */
+async function resignIssuerStatusLists(env: Env): Promise<void> {
+  const deps = issuerDepsOr(env as unknown as IssuerPublishEnv);
+  if ('status' in deps) return;
+  const r = await resignDueStatusLists(deps).catch((e) => ({ signed: [], unavailable: [{ url: '*', reason: e instanceof Error ? e.message : String(e) }] }));
+  for (const u of r.unavailable) console.warn(`[issuer] status list not re-signed: ${u.url} — ${u.reason}`);
+}
+
 export default {
   fetch: app.fetch,
   // Present unconditionally; Cloudflare only calls it for zones routed at this Worker.
@@ -12810,7 +12833,10 @@ export default {
   // only calls this on an env that declares a cron trigger; a no-op where WARM_AGENTS is empty.
   // aims-w2 H10 — the hourly cron (RUNTIME_AUDIT_RETENTION_CRON) runs the audit retention; every other cron warms reads.
   scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(
-    controller.cron === RUNTIME_AUDIT_RETENTION_CRON ? runRuntimeAuditRetention(env).then(() => undefined) : warmReadChain(env, ctx)),
+    controller.cron === RUNTIME_AUDIT_RETENTION_CRON
+      // Spec 461 S2 — the same hourly cron re-signs the issuer's status lists that are due (daily; valid ≤ 48 h).
+      ? Promise.all([runRuntimeAuditRetention(env), resignIssuerStatusLists(env)]).then(() => undefined)
+      : warmReadChain(env, ctx)),
 };
 export { RuntimeContainer } from './runtime-container.js';
 export { HolderProverContainer } from './holder-prover-container.js';
