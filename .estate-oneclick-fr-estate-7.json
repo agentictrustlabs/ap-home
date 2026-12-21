@@ -15,7 +15,8 @@
     "deploy",
     "federation",
     "vault-custody",
-    "town"
+    "town",
+    "check"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
