@@ -840,6 +840,8 @@ const steps: Record<string, Step> = {
       const kmsKey = String((await r.json()).address ?? '').toLowerCase();
       if (!/^0x[0-9a-f]{40}$/.test(kmsKey)) throw new Error('the runtime did not report its interactions key — is it deployed?');
       const v = localVars();
+      // After `vault-custody` the local keys are gone and every agent is the vault key's: nothing left to rotate here.
+      if (!DRY && !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY) return 'done';
       const localKey = DRY ? fakeAddr('local-interactions') : execFileSync('npx', ['tsx', '-e', `import { privateKeyToAccount } from 'viem/accounts'; console.log(privateKeyToAccount(process.env.K).address)`], { env: { ...process.env, K: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY }, encoding: 'utf8' }).trim().toLowerCase();
       if (kmsKey === localKey) return 'done';
       ctx.sh('npx', ['tsx', 'scripts/rotate-custodian.mts', '--agent', d.agents.harness, '--add', kmsKey, '--remove', localKey], { env: { RPC_URL: v.RPC_URL, RELAY_PRIVATE_KEY: v.A2A_MASTER_PRIVATE_KEY, CUSTODIAN_PRIVATE_KEY: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY }, secret: true });
@@ -994,6 +996,10 @@ const steps: Record<string, Step> = {
       } else {
         const v = localVars();
         const rpcUrl = v.RPC_URL;
+        // After `vault-custody` the treasury answers only to the key vault's key: there is no local key to change it with.
+        if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY && /local relay and interactions keys were retired/.test(readFileSync(LOCAL, 'utf8'))) {
+          throw new Error("this estate's treasury is custodied by its key vault (vault-custody ran): changing its settings goes through the vault-signed path, not a key on this machine — not built yet (ap-home: treasury settings through the key vault)");
+        }
         if (!rpcUrl || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
         const { estateTreasury } = await import('../lib/estate-treasury-chain.mts');
         const deployment = TOWN.deployment
@@ -1030,6 +1036,66 @@ const steps: Record<string, Step> = {
       const note = `Federation services: treasury ${treasury}, payment gate ${gate.address}, naming gate ${naming.address} — published at https://${d.homeHost}/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury)${fed.approvals ? `; approved estates are listed at ${fed.approvals}` : ''}. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit).`;
       state.notes = [...state.notes.filter((n) => !n.startsWith('Federation services:')), note];
       return { state: 'done', detail: `treasury ${treasury} · payment gate ${gate.address}` };
+    },
+  },
+  'vault-custody': {
+    title: 'Hand all its agents and its treasury to its key vault',
+    run: async () => {
+      // The key inventory (2026-12-21): only the harness agent was moved to the vault key; the interactions service agent,
+      // the estate agent, its treasury and its registry agent stayed custodied by the LOCAL interactions key in the custody
+      // file, and the local relay key kept its gas. Every one moves to the vault key here; then both local keys are
+      // deleted from the custody file, so the handover seals no raw key that controls anything (scripts/lib/vault-custody.mts).
+      const d = decl();
+      const v = localVars();
+      if (DRY) { ctx.recorded.push(`vault-custody --estate ${request.id}   (in process: rotate salts 0–4 to the vault key, sweep the relay, retire the local keys)`); return 'done'; }
+      if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY) return 'done';
+      await waitForHealth(`${d.hosts.runtime}/health`);
+      const r = await ctx.http(`${d.hosts.runtime}/agent/interactions-session-key`);
+      const vaultKey = String((r.status === 200 ? (await r.json()).address : '') ?? '').toLowerCase() as `0x${string}`;
+      if (!/^0x[0-9a-f]{40}$/.test(vaultKey)) throw new Error('the runtime did not report its key-vault interactions key — is it deployed?');
+      const { privateKeyToAccount } = await import('viem/accounts');
+      const localKey = privateKeyToAccount(v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`).address.toLowerCase() as `0x${string}`;
+      if (localKey === vaultKey) throw new Error('the local interactions key IS the vault key — the key-vault step did not run');
+      const deployment = TOWN.deployment
+        ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+      const { readEstateCustody, custodyAction, retireLocalKeys } = await import('../lib/vault-custody.mts');
+      const read = () => readEstateCustody({ rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, entryPoint: deployment.entryPoint as `0x${string}`, factory: deployment.agentAccountFactory as `0x${string}`, localKey, vaultKey });
+      const before = await read();
+      // The salts are bootstrap's; the declaration says what was actually made. Every declared agent must be one of the
+      // computed five, or this step would hand over the wrong accounts — stop instead.
+      const computed = new Set(before.map((c) => c.agent));
+      const unknown = Object.entries(d.agents ?? {}).filter(([, a]) => typeof a === 'string' && !computed.has(a.toLowerCase() as `0x${string}`));
+      if (unknown.length) throw new Error(`declared agents not derived from the local interactions key: ${unknown.map(([k, a]) => `${k} ${a}`).join(', ')} — check the salts in scripts/lib/vault-custody.mts`);
+      for (const c of before) {
+        const act = custodyAction(c);
+        if (!act) continue;
+        console.log(`  ${act.role} ${act.agent}: ${act.add ? 'add the vault key, ' : ''}${act.remove ? 'remove the local key' : ''}`);
+        ctx.sh('npx', ['tsx', 'scripts/rotate-custodian.mts', '--agent', act.agent, ...(act.add ? ['--add', vaultKey] : []), ...(act.remove ? ['--remove', localKey] : [])],
+          { env: { RPC_URL: v.RPC_URL, RELAY_PRIVATE_KEY: v.A2A_MASTER_PRIVATE_KEY, CUSTODIAN_PRIVATE_KEY: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY, ...(process.env.DEPLOYMENT_FILE ? { DEPLOYMENT_FILE: process.env.DEPLOYMENT_FILE, DEPLOYMENT: process.env.DEPLOYMENT ?? '' } : {}) }, secret: true });
+      }
+      // Read back: nothing may be left on the local key before it is deleted.
+      const left = (await read()).filter((c) => c.deployed && (c.local || !c.vault));
+      if (left.length) throw new Error(`still on the local key: ${left.map((c) => `${c.role} ${c.agent}`).join(', ')}`);
+      // The local relay's leftover gas goes back to whoever funded it.
+      const funderKey = process.env.ESTATE_FUNDER_PRIVATE_KEY;
+      if (v.A2A_MASTER_PRIVATE_KEY && funderKey) {
+        const { createPublicClient, createWalletClient, http, defineChain } = await import('viem');
+        const chain = defineChain({ id: TOWN.chain.id, name: TOWN.chain.name, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [v.RPC_URL] } } });
+        const pc = createPublicClient({ chain, transport: http(v.RPC_URL) });
+        const relay = privateKeyToAccount(v.A2A_MASTER_PRIVATE_KEY as `0x${string}`);
+        const to = privateKeyToAccount(funderKey as `0x${string}`).address;
+        const [bal, gasPrice] = await Promise.all([pc.getBalance({ address: relay.address }), pc.getGasPrice()]);
+        const value = bal - 21_000n * gasPrice;
+        if (value > 0n) {
+          const hash = await createWalletClient({ chain, account: relay, transport: http(v.RPC_URL) }).sendTransaction({ to, value, gas: 21_000n, gasPrice, type: 'legacy' });
+          await pc.waitForTransactionReceipt({ hash });
+          console.log(`  the local relay's leftover gas went back to the funder ${to} (tx ${hash})`);
+        }
+      }
+      writeFileSync(LOCAL, retireLocalKeys(readFileSync(LOCAL, 'utf8'), vaultKey, new Date().toISOString()), { mode: 0o600 });
+      await mustCheckpoint('vault-custody');
+      state.notes.push(`Every estate agent (interactions, harness, estate agent, treasury, registry) is custodied by the key vault's interactions key ${vaultKey}; the local relay and interactions keys were deleted from the custody file. Changing the treasury's settings from now on goes through the key vault, not a key on a machine.`);
+      return 'done';
     },
   },
   'town-name': {
