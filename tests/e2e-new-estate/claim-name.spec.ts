@@ -47,6 +47,10 @@ test('a demo person signs in and claims a name the estate pays for, on AP Common
   if (await spent.isVisible()) throw new Error(`${PERSON} has used what this estate covers for her: run with E2E_PERSONA=<another demo person> (grace, samuel, daniel)`);
   await page.getByRole('button', { name: /pays$/ }).click();
   await expect(page.getByText(`✓ ${label}.me is yours on AP Commons`)).toBeVisible({ timeout: 360_000 });
+  // The name the run claimed — what the gate fixture names as this person's agent (FIXTURE_JSON `names`). Printed, and
+  // written to E2E_CLAIMED_FILE when set, so the automation that runs this test reads it instead of looking it up.
+  console.log(`claimed ${label}.me for ${PERSON}`);
+  if (process.env.E2E_CLAIMED_FILE) (await import('node:fs')).writeFileSync(process.env.E2E_CLAIMED_FILE, `${label}.me\n`);
   expect(setup, 'her vault key and treasury were set up on her first visit').toEqual([]);
 
   // 4. AP Commons answers the name with her agent, through the federation's naming service.
