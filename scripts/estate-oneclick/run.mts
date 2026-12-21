@@ -42,7 +42,7 @@ import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signed
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
+import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
@@ -851,7 +851,24 @@ const steps: Record<string, Step> = {
     title: 'Launch its Home',
     run: async () => {
       const d = decl();
-      ensureNamingGate(LOCAL);
+      // THE GATE IS A VAULT KEY (hosted estates): `<id>-home-gate` in the estate's own key vault, with the Home as a
+      // caller confined to it (kms.mts bindHome). No gate key is generated, written to the custody file or installed
+      // on Vercel. An estate on its owner's accounts keeps the legacy naming-gate key until its town package carries the
+      // Home's caller too.
+      const vaultGate = !OWN;
+      let gateVars: { sensitive: Record<string, string>; plain: Record<string, string> } = { sensitive: {}, plain: {} };
+      if (vaultGate) {
+        const keyId = DRY ? 'dry-home-gate' : withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel));
+        const token = DRY ? 'dry' : mintToken(cvm, TOWN.kms, request.id, `${request.id}-home`);
+        const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+        if (!DRY && (!rv.AKCS_BASE_URL || !rv.AKCS_TENANT_ID)) throw new Error('the runtime has no AKCS_BASE_URL / AKCS_TENANT_ID — run key-vault first');
+        gateVars = {
+          sensitive: { AKCS_TOKEN: token },
+          plain: { AKCS_BASE_URL: rv.AKCS_BASE_URL ?? '', AKCS_TENANT_ID: rv.AKCS_TENANT_ID ?? request.id, AKCS_HOME_GATE_KEY_ID: keyId, AKCS_ACCEPTED_PROTECTION_LEVELS: rv.AKCS_ACCEPTED_PROTECTION_LEVELS ?? 'CVM_WRAPPED,CVM_DERIVED' },
+        };
+      } else {
+        ensureNamingGate(LOCAL);
+      }
       await mustCheckpoint('home');
       const v = localVars();
       const home = `https://${d.homeHost}`;
@@ -874,7 +891,7 @@ const steps: Record<string, Step> = {
         state.notes.push('No demo people: this build has no funder key to create them. Sign-in needs Google or email set up on the Home.');
       }
       const sensitive: Record<string, string> = {
-        NAMING_GATE_PRIVATE_KEY: v.NAMING_GATE_PRIVATE_KEY,
+        ...(vaultGate ? gateVars.sensitive : { NAMING_GATE_PRIVATE_KEY: v.NAMING_GATE_PRIVATE_KEY }),
         RPC_URL: v.RPC_URL, A2A_CUSTODY_URL: d.hosts.runtime, A2A_CUSTODY_BRIDGE_SECRET: v.A2A_CUSTODY_BRIDGE_SECRET ?? '',
         BROKER_PRIVATE_JWK: v.BROKER_PRIVATE_JWK, ...(v.DEMO_SIGNER_SECRET ? { DEMO_SIGNER_SECRET: v.DEMO_SIGNER_SECRET } : {}),
         DEMO_A2A_URL: d.hosts.runtime, DEMO_EDGE_URL: d.hosts.edge, A2A_VAULT_URL: d.hosts.vault,
@@ -905,6 +922,7 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
         // Spec 448 §D — the demo settings are the declaration's (a one-click estate is declared development: both on).
         ...deriveHomeVars(d),
+        ...gateVars.plain,
       };
       await setHomeEnv(sensitive, plain);
       await deployHome();
@@ -979,9 +997,23 @@ const steps: Record<string, Step> = {
       if (!d.agents?.estate) throw new Error('the estate has no estate agent yet — run estate-name first; its treasury hangs under it');
       // 1. The estate's PAYMENT gate key: made once, checkpointed before anything uses it (a resumed build installs the
       //    SAME key — EstateCredits is configured with its address), then installed on the Home only.
-      const gate = ensurePaymentGate(LOCAL);
-      await mustCheckpoint('federation');
-      const naming = ensureNamingGate(LOCAL);
+      //    A HOSTED estate's gate is its vault key (home step): its address is read from the live Home, and no key is made.
+      let gate: { key?: `0x${string}`; address: string };
+      let naming: { address: string };
+      if (!OWN) {
+        if (DRY) { gate = { address: fakeAddr(`home-gate${request.id}`) }; }
+        else {
+          const r = await ctx.http(`https://${d.homeHost}/connect/estate-services`);
+          const addr = String((r.status === 200 ? (await r.json()).gate : '') ?? '');
+          if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) throw new Error(`the Home did not report its vault gate's address (GET /connect/estate-services → ${r.status}) — is the home step deployed?`);
+          gate = { address: addr };
+        }
+        naming = gate;
+      } else {
+        gate = ensurePaymentGate(LOCAL);
+        await mustCheckpoint('federation');
+        naming = ensureNamingGate(LOCAL);
+      }
       const choice = estateServicesChoice(d.estateServices);
       // 2. The estate agent's treasury, and EstateCredits configured with this gate — signed with the estate's own keys.
       //    Amounts the declaration does not state are left as they are on chain (a first configure: 1000 APrim a day; the
@@ -1017,7 +1049,7 @@ const steps: Record<string, Step> = {
       // 3. The Home's settings: the gate key (sensitive) and ESTATE_SERVICES_JSON (the town's coin, this treasury, the
       //    declared rules — none by default). Written and the Home rebuilt only when they changed.
       const { json } = estateServicesDocument({ chainId: TOWN.chain.id, coin: fed.coin, estateName: d.name, treasury, dailyCap, rules: choice.rules });
-      const homeEnv = homeFederationEnv({ paymentGateKey: gate.key, servicesJson: json });
+      const homeEnv = homeFederationEnv({ paymentGateKey: gate.key, servicesJson: json });  // no key for a vault gate
       const digest = createHash('sha256').update(`${json}\n${gate.address}`).digest('hex');
       if (state.federationHome !== digest) {
         await setHomeEnv(homeEnv.sensitive, homeEnv.plain);
@@ -1345,7 +1377,17 @@ async function main() {
 
   // ── handover: the custody file, sealed to the owner, and nothing else leaves ──
   const d = decl();
-  if (!localVars().NAMING_GATE_PRIVATE_KEY) throw new Error('the Home has no naming gate key; resume the agents and Home steps before handover');
+  // The naming gate: a hosted estate's is its vault key, read from the live Home; an own-accounts estate's is the key
+  // in its custody file. Never made here — a handover that generated a key would hand over one nothing trusts.
+  let namingGate: string;
+  if (!OWN) {
+    const r = DRY ? null : await ctx.http(`https://${d.homeHost}/connect/estate-services`);
+    namingGate = DRY ? fakeAddr(`home-gate${request.id}`) : String((r && r.status === 200 ? (await r.json()).namingGate : '') ?? '');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(namingGate)) throw new Error('the Home does not report its vault gate; resume the home step before handover');
+  } else {
+    if (!localVars().NAMING_GATE_PRIVATE_KEY) throw new Error('the Home has no naming gate key; resume the agents and Home steps before handover');
+    namingGate = ensureNamingGate(LOCAL).address;
+  }
   const sealed = await sealForOwner(readFileSync(LOCAL, 'utf8'), request.ownerKey);
   const hb = localVars().TOWN_HEARTBEAT_TOKEN;
   // The town's ESTATE_HEARTBEAT_TOKENS is ONE JSON secret this build cannot read back, so it cannot merge into it.
@@ -1353,7 +1395,7 @@ async function main() {
   if (hb) state.operatorNotes.push(`Pulse (optional): add "${request.id}": "${hb}" to ESTATE_HEARTBEAT_TOKENS on ${TOWN.town}-town-agent.`);
   const delivered = await report({
     step: 'handover', state: 'done', detail: 'sealed to your key',
-    result: { homeOrigin: `https://${d.homeHost}`, hosts: d.hosts, agents: d.agents, namingGate: ensureNamingGate(LOCAL).address, custody: sealed, notes: state.notes, operatorNotes: state.operatorNotes },
+    result: { homeOrigin: `https://${d.homeHost}`, hosts: d.hosts, agents: d.agents, namingGate, custody: sealed, notes: state.notes, operatorNotes: state.operatorNotes },
   }, { retries: 4 });
   if (!delivered && !DRY) {
     console.error('\n✗ the sealed custody file could not be delivered — it is kept here; re-run to retry.');

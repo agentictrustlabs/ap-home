@@ -137,6 +137,10 @@ test('the payment gate key is minted once, kept beside the naming gate, and goes
     assert.equal(statSync(file).mode & 0o777, 0o600);
     const env = homeFederationEnv({ paymentGateKey: pay.key, servicesJson: '{"federation":{}}' });
     assert.deepEqual(Object.keys(env.sensitive), ['ESTATE_PAYMENT_GATE_PRIVATE_KEY']);
+    // A vault gate: no key at all, only the services document.
+    const vault = homeFederationEnv({ servicesJson: '{}' });
+    assert.deepEqual(vault.sensitive, {});
+    assert.deepEqual(Object.keys(vault.plain), ['ESTATE_SERVICES_JSON']);
     assert.deepEqual(Object.keys(env.plain), ['ESTATE_SERVICES_JSON']);
     assert.throws(() => homeFederationEnv({ paymentGateKey: 'x', servicesJson: '{}' }), /malformed/);
   } finally { rmSync(dir, { recursive: true }); }

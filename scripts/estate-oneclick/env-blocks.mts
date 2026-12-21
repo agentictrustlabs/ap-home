@@ -317,7 +317,9 @@ export function commonRuntimeKeys(): string[] {
  * of settings the build writes to it. Two: the payment gate's key (SENSITIVE, like NAMING_GATE_PRIVATE_KEY beside it)
  * and the estate-services document (plain: it is public, GET /connect/estate-services serves it). Nothing else changes.
  */
-export function homeFederationEnv(o: { paymentGateKey: string; servicesJson: string }): { sensitive: Record<string, string>; plain: Record<string, string> } {
+export function homeFederationEnv(o: { paymentGateKey?: string; servicesJson: string }): { sensitive: Record<string, string>; plain: Record<string, string> } {
+  // No key: the gate is the estate's vault key (the Home's AKCS caller), so only the services document is written.
+  if (o.paymentGateKey === undefined) { JSON.parse(o.servicesJson); return { sensitive: {}, plain: { ESTATE_SERVICES_JSON: o.servicesJson } }; }
   if (!/^0x[0-9a-fA-F]{64}$/.test(o.paymentGateKey)) throw new Error('the payment gate key is malformed');
   JSON.parse(o.servicesJson); // one JSON document, or nothing is written
   return { sensitive: { ESTATE_PAYMENT_GATE_PRIVATE_KEY: o.paymentGateKey }, plain: { ESTATE_SERVICES_JSON: o.servicesJson } };

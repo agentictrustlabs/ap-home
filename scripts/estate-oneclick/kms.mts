@@ -34,6 +34,11 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
     bindRuntime: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-runtime --name "${id} agent-runtime" --profile estate-runtime --signing-purposes ${k.runtimeSigningPurposes} 2>&1 | tail -1`),
+    // The Home: confined to ONE key (purpose home-gate) and ONE kind of signature (EIP-712). Its gate signs claim
+    // tickets and payments; it cannot read, use or sign with the relay or the interactions key (keys.rs checks the
+    // caller's purposes against the key's own purpose on every operation).
+    bindHome: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-home --name "${id} home" --operations status,key-read,key-public-key,key-sign --purposes home-gate --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes EIP712 2>&1 | tail -1`),
+    createHomeGateKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-home-gate --kind SIGNING --purpose home-gate 2>&1 | tail -1`),
     createKeys: withEnv(k, `for s in relay interactions-session; do ${op} create-key --tenant-id ${tenant} --name ${id}-$s --kind SIGNING --purpose $s 2>&1 | python3 -c 'import json,sys; t=sys.stdin.read(); i=t.find("{"); d=json.loads(t[i:t.rfind("}")+1]); print(d["purpose"],d["keyId"])' ; done`),
     mint: (subject: string) => {
       if (!/^[a-z][a-z0-9-]{1,40}$/.test(subject)) throw new Error(`"${subject}" is not a caller subject`);
@@ -79,6 +84,20 @@ export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { r
   }
   if (!relay || !interactions) throw new Error('could not read both signing key ids back from the key custody');
   return { relay, interactions };
+}
+
+/** The Home's caller and its one gate key — each only if it is not there yet. Returns the key id. */
+export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label = id): string {
+  const c = commands(k, id, id, label);
+  let st = readStatus(run, k, id);
+  if (!st.tenant) throw new Error(`the key custody has no tenant ${id} — the key-vault step makes it first`);
+  if (!st.callers.includes(`${id}-home`)) run(c.bindHome);
+  if (!st.keys[`${id}-home-gate`]) run(c.createHomeGateKey);
+  st = readStatus(run, k, id);
+  if (!st.callers.includes(`${id}-home`)) throw new Error(`the key custody did not bind the caller ${id}-home`);
+  const key = st.keys[`${id}-home-gate`];
+  if (!key) throw new Error(`the key custody has no key ${id}-home-gate after creating it`);
+  return key;
 }
 
 /** A caller token for one Worker: minted on the CVM, returned to the caller, never printed. */
