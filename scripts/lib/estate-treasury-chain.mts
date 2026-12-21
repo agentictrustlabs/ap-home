@@ -5,7 +5,7 @@
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { AGENT_TYPE_ID, PREDICATE_ID, agentProfileResolverTypeAbi, buildDeclareAgentTypeCalls } from '@agenticprimitives/agent-naming';
 import { RELATIONSHIP_TYPE, agentRelationshipAbi, buildActivateEdgeCall, buildConfirmEdgeCall, buildProposeEdgeCall, computeEdgeId, type RelationshipType } from '@agenticprimitives/agent-relationships';
-import { createPublicClient, decodeEventLog, getAddress, http, type Address, type Hex } from 'viem';
+import { createPublicClient, decodeEventLog, getAddress, http, type Address, type Hex, type LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { APRIM_SYMBOL, aprim, buildAllowanceCall, buildConfigureCall, erc20Abi, estateCreditsAbi, type EstateServicesConfig } from '../../apps/home/src/lib/estate-services';
 const NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
@@ -17,10 +17,20 @@ export interface TreasuryInput extends Wanted {
   chainId: number;
   /** The chain's deployment record (entryPoint, agentAccountFactory, agentProfileResolver, smartAgentPaymaster, agentRelationship). */
   deployment: Record<string, unknown>;
-  /** The estate's interactions key: custodian of the estate agent (salt 2) and of its treasury (salt 3). */
-  interactionsKey: Hex;
-  /** Pays gas for the userOps. Needed only with `run`. */
+  /** The estate's interactions key: custodian of the estate agent (salt 2) and of its treasury (salt 3). Before the
+   *  build's vault-custody step only; afterwards the custodian is the vault key (`custodian`). One or the other. */
+  interactionsKey?: Hex;
+  /** Pays gas for the userOps. Needed only with `run`. Or `relayer`. */
   relayKey?: Hex;
+  /** The custodian as an account that signs userOp hashes: the estate's vault interactions key (createKmsViemAccount),
+   *  after vault-custody retired the local key (ap-home #284). Needs `addresses`. */
+  custodian?: LocalAccount;
+  /** The gas payer as an account that signs transactions: the estate's vault relay key. */
+  relayer?: LocalAccount;
+  /** The estate agent and its treasury, from the estate's record. Required with `custodian`: both addresses were
+   *  derived from the ORIGINAL custodian (salts 2 and 3), which the vault key replaced, so they cannot be derived
+   *  from it. The treasury can only be used as it already is: deploying one needs the original custodian. */
+  addresses?: { agent: Address; treasury: Address };
   /** The Home's estate-services document (coin addresses). Needed only with a gate. */
   services: EstateServicesConfig | null;
   /** false: read and say what would be done. true: do what is missing, then read again and require nothing left. */
@@ -64,18 +74,21 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
   const client = new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY });
 
-  const custodian = privateKeyToAccount(input.interactionsKey);
+  if (!input.custodian === !input.interactionsKey) throw new Error('estateTreasury: give the interactions key OR the vault custodian, exactly one');
+  if (input.custodian && !input.addresses) throw new Error('estateTreasury: a vault custodian needs the estate\'s agent and treasury addresses');
+  const custodian: LocalAccount = input.custodian ?? privateKeyToAccount(input.interactionsKey!);
+  const relayer: LocalAccount | null = input.relayer ?? (input.relayKey ? privateKeyToAccount(input.relayKey) : null);
   const agentSpec = { custodians: [custodian.address] as readonly Address[], salt: ESTATE_AGENT_SALT };
   const treasurySpec = { custodians: [custodian.address] as readonly Address[], salt: TREASURY_SALT };
-  const agent = (await client.getAddressForAgentAccount(agentSpec)) as Address;
-  const treasury = ((await client.getAddressForAgentAccount(treasurySpec)) as Address).toLowerCase() as Address;
+  const agent = (input.addresses?.agent ?? (await client.getAddressForAgentAccount(agentSpec))).toLowerCase() as Address;
+  const treasury = (input.addresses?.treasury ?? (await client.getAddressForAgentAccount(treasurySpec))).toLowerCase() as Address;
   const estateId = estateIdFor(treasury);
   const edgeId = computeEdgeId(treasury, agent, CHARTERED_UNDER);
   const out = (code: number, steps: Step[], dailyCap: bigint, state: State | null, error?: string): TreasuryOutcome =>
     ({ code, agent, treasury, estateId, steps, dailyCap, state, ...(error ? { error } : {}) });
 
   if (input.gate && !services) return out(EXIT.usage, [], 0n, null, '--gate needs the federation addresses: --services-json <file> or ESTATE_SERVICES_JSON');
-  if (input.run && !input.relayKey) return out(EXIT.usage, [], 0n, null, 'a run needs a relay key that pays gas');
+  if (input.run && !relayer) return out(EXIT.usage, [], 0n, null, 'a run needs a relay key (or the vault relayer) that pays gas');
 
   async function readState(): Promise<State> {
     const [estateAgentDeployed, treasuryDeployed] = await Promise.all([client.isDeployed(agent).catch(() => false), client.isDeployed(treasury).catch(() => false)]);
@@ -128,7 +141,7 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
       if (now !== used && attempt < 5) { await new Promise((r) => setTimeout(r, 1500)); continue; }
       built.userOp.signature = await custodian.signMessage({ message: { raw: built.userOpHash } });
       try {
-        ({ receipt } = await client.submitCallUserOp(built.userOp, privateKeyToAccount(input.relayKey!)));
+        ({ receipt } = await client.submitCallUserOp(built.userOp, relayer!));
       } catch (e) {
         if (attempt < 2 && /AA25|invalid account nonce|did not succeed/i.test((e as Error).message)) { await new Promise((r) => setTimeout(r, 3000)); continue; }
         throw e;
@@ -168,6 +181,7 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
   async function doStep(step: Step): Promise<void> {
     switch (step) {
       case 'deploy-treasury': {
+        if (!input.relayKey || input.custodian) throw new Error('the treasury is not deployed, and deploying it needs the estate\'s original interactions key, which vault-custody retired: rebuild the estate');
         await client.createAgentAccountFromPrivateKey(treasurySpec, input.relayKey!);
         // The gateway caches reads: a just-created address reads as undeployed for a beat. Retry the SAME read.
         for (let i = 0; i < 10; i++) { if (await client.isDeployed(treasury).catch(() => false)) { log(`  ${text[step]}: done`); return; } await new Promise((r) => setTimeout(r, 1500)); }

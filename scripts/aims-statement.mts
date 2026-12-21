@@ -211,6 +211,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
   const rpc = process.env.AIMS_RPC_URL;
   const root = resolve(new URL('..', import.meta.url).pathname);
+  // A town that publishes its own descriptor (TOWN_DESCRIPTOR_URL): its deployment record is the one its signature
+  // covers (DEPLOYMENT_FILE), as verify-aims-statement and the build read it — not the published package's.
+  if (process.env.TOWN_DESCRIPTOR_URL) await (await import('./estate-oneclick/town.mts')).resolveTown();
   try {
     const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates') });
     const out = flag('out');

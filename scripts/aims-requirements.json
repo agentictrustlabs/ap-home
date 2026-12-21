@@ -9,8 +9,8 @@
       "enforcedAtBoundary": true
     },
     "M2": {
-      "mechanism": "E2: wimse://\u2026/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; not yet presented by this estate's doors)",
-      "gate": null,
+      "mechanism": "E2: wimse://<trust domain>/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission workloadIdentifierFor), the trust domain being the host of the estate's Home (its declaration's homeHost); derived, not recorded and not presented by this estate's doors",
+      "gate": "verify-aims-wimse-identifier",
       "described": true,
       "implemented": true,
       "enforcedAtBoundary": false
@@ -24,10 +24,11 @@
     },
     "M4": {
       "mechanism": "every credential checked carries an explicit expiry (mandates, session wires, standing wires, grants)",
-      "gate": null,
+      "gate": "verify-aims-credential-expiry",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": true
+      "enforcedAtBoundary": true,
+      "note": "Every class the estate mints carries one (the lifetime table, apps/shared/src/credential-lifetimes.ts, and its unit gates), and a closed window is refused where it is read (the gate). Two checks do not themselves require an expiry: the runtime's grant door (interactions-do.ts wireFreshForStore, deliveryGrantStale) accepts a principal-signed wire that has no timestamp caveat or validUntil 0, and the MCP connector bearer's recorded 10-year exp is not read at use (tokenFor). So the guarantee for those rests on the minters, not the verifier."
     },
     "M5": {
       "mechanism": "no credential material in model context, tool results, errors, receipts, audit rows, events or provenance: connector clients scrub their own token; the harness scrubs every invoker result, error, event and the final result against the deployment's secret bindings + the run's own credentials; the vault console carries the guardrail-redacted event",
@@ -59,17 +60,19 @@
     },
     "M9": {
       "mechanism": "a principal's answer binds only from a host-verified voice to a bound digest",
-      "gate": null,
+      "gate": "verify-aims-principal-voice",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": true
+      "enforcedAtBoundary": true,
+      "note": "The digest is bound by the runtime before anything is submitted (a signature over another digest is refused: not the hash of the supplied userOp), and whose approval it is comes from the verified Home session. For a signature prompt the runtime does not recover the signer itself before submitting: another person's signature over the bound digest is refused by the account's own validation on chain (the operation reverts), so the voice check there is the account's, after submission."
     },
     "M10": {
       "mechanism": "pairwise subject, predicate proofs, opaque tokens at the company's door (ap-federation pap-door)",
       "gate": null,
       "described": true,
-      "implemented": true,
-      "enforcedAtBoundary": true
+      "implemented": false,
+      "enforcedAtBoundary": false,
+      "note": "Not implemented for an estate this repository builds. The PAP company door and the PAP personal agent are ap-federation services registered for the faithnet estate only (one door, in front of one company agent on faithchain); ap-home holds no PAP client, and the one-click build removes FEDERATION_DOORS, so a one-click estate has no company door and no route to one. The estate-side part, a per-audience pairwise asker derived from the person's vault secret (spec 442 \u00a74.1, apps/agent-runtime/src/subject-hop-credential.ts), is built in the runtime, but it engages only toward a target whose card declares the pairwise-asker extension, and no such target exists on a town an estate is built on, so no gate can observe it. Re-open when the town hosts a company door or a pairwise-asker target a gate can read."
     },
     "M11": {
       "mechanism": "PROV-O trace of every intent at the A2A door (run.provenance:<runRef>)",
@@ -87,10 +90,11 @@
     },
     "M13": {
       "mechanism": "authority observation on every act; custody epoch in cache keys",
-      "gate": null,
+      "gate": "verify-aims-authority-observation",
       "described": true,
-      "implemented": true,
-      "enforcedAtBoundary": true
+      "implemented": false,
+      "enforcedAtBoundary": false,
+      "note": "Built on the harness act path and the vault's reads, not on every act. The harness mandate verifier reads revocation and signature through the estate's chain-state observation cache at act freshness (cache.act: fresh, never stored), keys verdicts by subject|deployment|kind|digest|custody (the custody epoch, or eoa:<class>), and carries the observation on the receipt and the audit posture (the gate proves this live). The A2A task door does not: apps/agent-runtime/src/a2a-task-do.ts build() verifies peer delegations through the bare chain-state reader, keeps only booleans (no observation), reads revocation at the reader's default freshness (up to 12 s, not an act's 0) and falls back to a raw isRevoked read with no evidence when the reader cannot be built. Re-open when that path reads through cache.act."
     },
     "M14": {
       "mechanism": "required audit sink: an act is recorded before it runs or it does not run \u2014 harness acts, the five task rails, interactions authority ops, A2A ingress and Card Studio authority ops (runtime AuditChainDO + OPS D1); vault audit_events",

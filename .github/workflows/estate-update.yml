@@ -1,0 +1,57 @@
+name: estate-update
+
+# A BUILT estate takes a fix from master without a rebuild: its estate/<id> branch merges master, and its four Workers
+# are deployed again with their own `[env.<id>]` settings (scripts/estate-oneclick/update.mts). Its secrets, keys,
+# agents and chain state are untouched; no key is in this job. The Home is rebuilt by `ap-studio estate update`.
+on:
+  workflow_dispatch:
+    inputs:
+      estate_id: { description: 'The estate''s short name', required: true }
+
+run-name: "estate-update ${{ inputs.estate_id }}"
+
+concurrency:
+  group: estate-oneclick-${{ inputs.estate_id }}   # never beside the estate's own build
+  cancel-in-progress: false
+
+permissions:
+  contents: write  # pushes the merged estate/<id>
+  actions: read    # the green-CI check
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: estate-oneclick
+    steps:
+      - name: Check the input is an id and nothing else
+        env: { ESTATE_ID: '${{ inputs.estate_id }}' }
+        run: '[[ "$ESTATE_ID" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "not an estate id"; exit 1; }'
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with: { fetch-depth: 0 }
+      - name: Require green CI on this commit
+        env: { GH_TOKEN: '${{ github.token }}', REPO: '${{ github.repository }}' }
+        run: |
+          concl=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status --jq '[.[] | select(.status=="completed")] | map(.conclusion) | if length==0 then "none" else (if any(.=="success") then "success" else .[0] end) end')
+          [ "$concl" = success ] || { echo "::error::CI has not passed on $GITHUB_SHA (latest: $concl)."; exit 1; }
+      - name: Take the estate's branch, with master merged in
+        env: { ESTATE_ID: '${{ inputs.estate_id }}' }
+        run: |
+          git ls-remote --exit-code --heads origin "estate/$ESTATE_ID" >/dev/null || { echo "::error::no estate/$ESTATE_ID: this estate was never built here"; exit 1; }
+          git fetch origin "estate/$ESTATE_ID" && git checkout -B "estate/$ESTATE_ID" "origin/estate/$ESTATE_ID"
+          git -c user.name="estate-update" -c user.email="estate-update@users.noreply.github.com" \
+            merge --no-edit -m "estate: $ESTATE_ID — take master ($GITHUB_SHA)" "$GITHUB_SHA"
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with: { node-version: 22 }
+      - name: Install (no secret in the environment, no install scripts)
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Deploy the estate's services
+        env:
+          ESTATE_ID: ${{ inputs.estate_id }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx tsx scripts/estate-oneclick/update.mts --estate "$ESTATE_ID"
+      - name: Keep the merged branch
+        env: { ESTATE_ID: '${{ inputs.estate_id }}' }
+        run: git push origin "estate/$ESTATE_ID"
