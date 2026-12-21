@@ -6785,6 +6785,20 @@ app.get('/agent/interactions-session-key', async (c) => {
 });
 
 /**
+ * The relay signer's ADDRESS — the account that broadcasts this estate's bundles and pays their gas. Public (it is the
+ * `from` of every bundle this runtime sends); published so the estate's build can give it gas on the town's chain. A
+ * relay with no gas has every bundle sit unmined in the pool (fr-estate-4: eight stuck, a person's name claim with them).
+ */
+app.get('/agent/relay-key', async (c) => {
+  try {
+    const acct = await getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
+    return c.json({ ok: true, address: acct.address });
+  } catch (err) {
+    return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+/**
  * Peer attestation (spec 338 §6, AR-L7 Residual 1) — "prove you are who I resolved".
  *
  * THE GAP THIS CLOSES. `checkResolvedPeer` shipped, `verifyPeerAttestation` shipped, and the live
