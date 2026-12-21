@@ -32,3 +32,4 @@ playwright-report/
 .env*
 tests/e2e-local/artifacts/
 tests/e2e-estate/artifacts/
+tests/e2e-new-estate/artifacts/
