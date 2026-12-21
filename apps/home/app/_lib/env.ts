@@ -47,6 +47,9 @@ export function makeEnv(): Env {
     DELIVERY_SERVICE_SA: t(process.env.DELIVERY_SERVICE_SA) ?? t(process.env.NEXT_PUBLIC_DELIVERY_SERVICE_SA),
     // Email auth + invites (SendGrid). Unset ⇒ the sender logs instead of sending (deploy-safe).
     NAMING_GATE_PRIVATE_KEY: t(process.env.NAMING_GATE_PRIVATE_KEY),
+    // Spec 460 §0b′ — the estate pays federation services (both optional; absent ⇒ no such feature).
+    ESTATE_SERVICES_JSON: t(process.env.ESTATE_SERVICES_JSON),
+    ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),
     EMAIL_FROM: t(process.env.EMAIL_FROM),
     // Phone auth (Twilio Verify). Unset ⇒ a self-generated dev OTP is logged instead (deploy-safe).
     TWILIO_API_KEY: t(process.env.TWILIO_API_KEY),

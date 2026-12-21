@@ -15,6 +15,7 @@ import { ChangeNameCard } from '../../../src/components/portal/naming/ChangeName
 import { DeclareHomeAccountCard } from '../../../src/components/portal/naming/DeclareHomeAccountCard';
 import { TownDoneNote, TownHandoffNote, finishTownHandoff, useTownHandoff, useTownReturn } from '../../../src/components/portal/naming/TownHandoff';
 import { PurchaseNameCard } from '../../../src/components/portal/naming/PurchaseNameCard';
+import { SubnamesCard } from '../../../src/components/portal/naming/SubnamesCard';
 import { isPricedTld } from '../../../src/lib/naming-price';
 import { loadRegistry, markCustody, type AgentRegistryRow } from '../../../src/lib/registry';
 import { setConnectionInfo, resolveCredential, claimName, fetchProfile } from '../../../src/connect-client';
@@ -180,6 +181,11 @@ function NamingPageInner() {
           initialLabel={handoff?.label}
           onChanged={(n) => { if (n) { setHandoffClaimed(n); if (handoff) finishTownHandoff(handoff, { name: n, agent: agentAddress }); else if (ret.popup) finishTownHandoff(ret, { name: n, agent: agentAddress, changed: true }); } void (async () => { await refreshProfile(); await load(); notifyAgentsChanged(); })(); }}
         />
+      )}
+
+      {/* Spec 459 §4.7 — names under the name this agent owns, issued straight from the owner agent. */}
+      {!isNameless && agentAddress && agentName && (
+        <SubnamesCard name={agentName} agent={agentAddress} via={memberVia} token={session?.token ?? null} />
       )}
 
       {/* One-time catch-up for names claimed before 2026-10-15 (ap-federation spec 440 §C3): declare THIS

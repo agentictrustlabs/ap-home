@@ -1,0 +1,205 @@
+/**
+ * Spec 460 §0b′ — the estate's payment gate. The session, the email index and the chain are injected; the gate's own
+ * logic (config, custody, the badge NOW, the exact request, `left` on chain, the one signature) is real.
+ */
+import { describe, it, expect, beforeEach } from 'vitest';
+import { keccak256, namehash, recoverTypedDataAddress, type Address, type Hex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { CLAIM_TICKET_TYPES, claimTicketDomain, namehash as pkgNamehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
+import { makeEstatePay, makeEstateServicesGet, type EstateChain, type EstatePayDeps } from './estate-pay';
+import { PAYMENT_TYPES, encodeDeskRequest, kindHash, paymentDomain, paymentFromWire, type EstateOnChain, type PaymentWire } from '../../src/lib/estate-services';
+
+const A = (n: number): Address => `0x${n.toString(16).padStart(40, '0')}` as Address;
+const PERSON = A(0x1111); const OTHER = A(0x9999);
+const COIN = A(1); const CREDITS = A(2); const SERVICES = A(3); const DESK = A(4); const BRIDGE = A(5); const COMMONS_ME = A(6);
+const TREASURY = A(0x7777);
+// Placeholder test keys (no value anywhere).
+const GATE_KEY = `0x${'42'.repeat(32)}` as Hex;
+const NAMING_KEY = `0x${'43'.repeat(32)}` as Hex;
+const gate = privateKeyToAccount(GATE_KEY).address;
+const naming = privateKeyToAccount(NAMING_KEY);
+const ZERO32 = `0x${'0'.repeat(64)}` as Hex;
+const CHAIN = 34348;
+
+const CONFIG = JSON.stringify({
+  federation: { coin: { chainId: CHAIN, commonsChainId: CHAIN, coin: COIN, credits: CREDITS, services: SERVICES, desk: DESK, bridge: BRIDGE, commonsSubregistries: { me: COMMONS_ME } } },
+  credits: { estateId: 'front-range-faith', estateName: 'Front Range Faith', treasury: TREASURY, dailyCap: '1000', rules: [{ id: 'email-verified', badge: 'email-verified', limit: '100', kinds: ['naming', 'ai-tokens', 'kms'] }] },
+});
+const baseEnv = { AUTH_CODES: { async get() { return null; }, async put() {} }, ESTATE_SERVICES_JSON: CONFIG, ESTATE_PAYMENT_GATE_PRIVATE_KEY: GATE_KEY, NAMING_GATE_PRIVATE_KEY: NAMING_KEY };
+
+let session: { person: Address; custodies: boolean } | null;
+let emails: Map<string, string>;
+let onChain: EstateOnChain;
+let leftUnits: bigint;
+let listed: boolean;
+const leftAsked: unknown[][] = [];
+const chain: EstateChain = {
+  estate: async () => onChain,
+  left: async (...a) => { leftAsked.push(a); return leftUnits; },
+  listed: async () => listed,
+};
+const deps: EstatePayDeps = {
+  session: async () => session,
+  emailAgent: async (_e, email) => emails.get(email) ?? null,
+  chain: () => chain,
+  now: () => new Date('2026-12-20T12:00:00Z'),
+  nonce: () => `0x${'55'.repeat(32)}` as Hex,
+};
+const pay = makeEstatePay(deps);
+const ask = async (body: Record<string, unknown>, env: Record<string, unknown> = baseEnv) => {
+  const r = await pay({ request: new Request('https://home.test/connect/estate-pay', { method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, body: JSON.stringify(body) }), env });
+  return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+};
+
+beforeEach(() => {
+  session = { person: PERSON, custodies: true };
+  emails = new Map([['me@example.org', PERSON], ['them@example.org', OTHER]]);
+  onChain = { treasury: TREASURY, gate, dailyCap: 1000_000000n, spentToday: 0n, onlyKind: ZERO32 };
+  leftUnits = 100_000000n;
+  listed = true;
+  leftAsked.length = 0;
+});
+
+describe('without config the feature does not exist (spec 460 §0d)', () => {
+  it('refuses to pay, and says so, with no document', async () => {
+    const r = await ask({ kind: 'kms', amount: '5', email: 'me@example.org' }, { ...baseEnv, ESTATE_SERVICES_JSON: undefined });
+    expect(r.status).toBe(503);
+    expect(r.body.error).toBe('not_configured');
+    const g = await makeEstateServicesGet()({ request: new Request('https://home.test/connect/estate-services'), env: { ...baseEnv, ESTATE_SERVICES_JSON: undefined } });
+    expect(await g.json()).toEqual({ enabled: false });
+  });
+  it('refuses with no gate key, and a malformed document is an error, not absence', async () => {
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' }, { ...baseEnv, ESTATE_PAYMENT_GATE_PRIVATE_KEY: '' })).body.error).toBe('not_configured');
+    const bad = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: '{"federation":{}}' });
+    expect(bad.status).toBe(503);
+    expect(bad.body.error).toBe('config_invalid');
+  });
+  it('a configured Home tells the browser its gate address and rules, never a key', async () => {
+    const g = await (await makeEstateServicesGet()({ request: new Request('https://home.test/x'), env: baseEnv })).json() as Record<string, unknown>;
+    expect(g).toMatchObject({ enabled: true, gate });
+    expect(JSON.stringify(g)).not.toContain('42'.repeat(32));
+  });
+});
+
+describe('who is paying', () => {
+  it('needs a signed-in session whose credential custodies the person', async () => {
+    session = null;
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).status).toBe(401);
+    session = { person: PERSON, custodies: false };
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).status).toBe(403);
+  });
+});
+
+describe('the badge is required, and checked now', () => {
+  it('no email named → badge_required (need: email)', async () => {
+    const r = await ask({ kind: 'kms', amount: '5' });
+    expect(r.status).toBe(402);
+    expect(r.body).toMatchObject({ error: 'badge_required', badge: 'email-verified', need: 'email' });
+  });
+  it('an email verified by someone else, or by nobody → badge_required (need: verify); nothing signed', async () => {
+    for (const email of ['them@example.org', 'nobody@example.org']) {
+      const r = await ask({ kind: 'kms', amount: '5', email });
+      expect(r.status).toBe(402);
+      expect(r.body).toMatchObject({ error: 'badge_required', need: 'verify' });
+      expect(r.body.signature).toBeUndefined();
+    }
+  });
+  it('an email removed since (the index no longer names the person) no longer counts', async () => {
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).status).toBe(200);
+    emails.delete('me@example.org');
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).status).toBe(402);
+  });
+});
+
+describe('the limit is the chain’s `left`', () => {
+  it('asks `left` for this estate, rule, person and the rule’s limit', async () => {
+    await ask({ kind: 'ai-tokens', amount: '5', email: 'me@example.org', preview: true });
+    const [credits, estate, rule, person, limit] = leftAsked[0]!;
+    expect(credits).toBe(CREDITS);
+    expect(estate).toBe(keccak256(new TextEncoder().encode('front-range-faith')));
+    expect(rule).toBe(keccak256(new TextEncoder().encode('email-verified')));
+    expect(person).toBe(PERSON);
+    expect(limit).toBe(100_000000n);
+  });
+  it('more than is left → over_limit with what is left; a preview within it says what is left and signs nothing', async () => {
+    leftUnits = 3_000000n;
+    const over = await ask({ kind: 'kms', amount: '5', email: 'me@example.org' });
+    expect(over.status).toBe(402);
+    expect(over.body).toMatchObject({ error: 'over_limit', left: '3000000' });
+    const p = await ask({ kind: 'kms', amount: '2', email: 'me@example.org', preview: true });
+    expect(p.status).toBe(200);
+    expect(p.body).toMatchObject({ ok: true, preview: true, left: '3000000', amount: '2000000' });
+    expect(p.body.signature).toBeUndefined();
+  });
+  it('an estate not configured with THIS gate, or by another treasury, or an unlisted service, pays nothing', async () => {
+    onChain = { ...onChain, gate: A(0xbad) };
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).body.error).toBe('estate_not_configured');
+    onChain = { ...onChain, gate, treasury: A(0xbad) };
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).body.error).toBe('estate_not_configured');
+    onChain = { ...onChain, treasury: TREASURY };
+    listed = false;
+    expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).body.error).toBe('not_listed');
+  });
+});
+
+describe('one payment, signed by the gate, bound to the exact request', () => {
+  it('a metered service: the gate signs a Payment for this person, kind and amount, over the empty request', async () => {
+    const r = await ask({ kind: 'ai-tokens', amount: '5', email: 'me@example.org' });
+    expect(r.status).toBe(200);
+    const p = paymentFromWire(r.body.payment as PaymentWire);
+    expect(p).toMatchObject({ person: PERSON, service: SERVICES, kind: kindHash('ai-tokens'), amount: 5_000000n, limit: 100_000000n, chainId: BigInt(CHAIN), bind: ZERO32 });
+    expect(r.body.data).toBe('0x');
+    expect(p.dataHash).toBe(keccak256('0x'));
+    const signer = await recoverTypedDataAddress({ domain: paymentDomain(CHAIN, CREDITS), types: PAYMENT_TYPES, primaryType: 'Payment', message: p, signature: r.body.signature as Hex });
+    expect(signer).toBe(gate);
+    // The badge as the gate states it: Open Badges 3.0-shaped, off chain, no address in it.
+    expect(r.body.badgeCredential).toMatchObject({ type: ['VerifiableCredential', 'OpenBadgeCredential'], credentialSubject: { id: `did:pkh:eip155:${CHAIN}:${PERSON}` } });
+    expect(JSON.stringify(r.body.badgeCredential)).not.toContain('me@example.org');
+  });
+
+  const ticketFor = async (over: Partial<ClaimTicketV1> = {}, key = naming): Promise<{ ticket: Record<string, string>; sig: Hex; t: ClaimTicketV1 }> => {
+    const t: ClaimTicketV1 = { parentNode: pkgNamehash('me') as Hex, label: 'grace', owner: PERSON, payer: DESK, price: 25_000000n, domain: ZERO32, expiry: BigInt(Math.floor(new Date('2026-12-20T12:10:00Z').getTime() / 1000)), nonce: `0x${'66'.repeat(32)}` as Hex, ...over };
+    const sig = await key.signTypedData({ domain: claimTicketDomain(CHAIN, COMMONS_ME), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t });
+    return { t, sig, ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() } as unknown as Record<string, string> };
+  };
+
+  it('a name: dataHash is keccak256 of abi.encode(ticket, ticketSig, the estate treasury), bound to the name', async () => {
+    const { t, sig, ticket } = await ticketFor();
+    const r = await ask({ kind: 'naming', email: 'me@example.org', ticket, ticketSignature: sig });
+    expect(r.status).toBe(200);
+    const expected = encodeDeskRequest(t, sig, TREASURY);
+    expect(r.body.data).toBe(expected);
+    const p = paymentFromWire(r.body.payment as PaymentWire);
+    expect(p.dataHash).toBe(keccak256(expected));
+    expect(p.bind).toBe(namehash('grace.me'));
+    expect(p).toMatchObject({ service: DESK, kind: kindHash('naming'), amount: 25_000000n });
+  });
+  it('a ticket the naming gate did not sign, for someone else, or naming another payer is refused', async () => {
+    const forged = await ticketFor({}, privateKeyToAccount(`0x${'44'.repeat(32)}`));
+    expect((await ask({ kind: 'naming', email: 'me@example.org', ticket: forged.ticket, ticketSignature: forged.sig })).body.error).toBe('bad_ticket');
+    const theirs = await ticketFor({ owner: OTHER });
+    expect((await ask({ kind: 'naming', email: 'me@example.org', ticket: theirs.ticket, ticketSignature: theirs.sig })).status).toBe(403);
+    const payer = await ticketFor({ payer: TREASURY });
+    expect((await ask({ kind: 'naming', email: 'me@example.org', ticket: payer.ticket, ticketSignature: payer.sig })).body.error).toBe('bad_ticket');
+  });
+  it('Commons on another chain: the payment names Commons’ chain id (EstateCredits bridges it to the desk)', async () => {
+    const COMMONS = 3431798;
+    const bridgedEnv = { ...baseEnv, ESTATE_SERVICES_JSON: CONFIG.replace(`"commonsChainId":${CHAIN}`, `"commonsChainId":${COMMONS}`) };
+    const t: ClaimTicketV1 = { parentNode: pkgNamehash('me') as Hex, label: 'grace', owner: PERSON, payer: DESK, price: 25_000000n, domain: ZERO32, expiry: BigInt(Math.floor(new Date('2026-12-20T12:10:00Z').getTime() / 1000)), nonce: `0x${'67'.repeat(32)}` as Hex };
+    const sig = await naming.signTypedData({ domain: claimTicketDomain(COMMONS, COMMONS_ME), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t });
+    const r = await ask({ kind: 'naming', email: 'me@example.org', ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() }, ticketSignature: sig }, bridgedEnv);
+    expect(r.status).toBe(200);
+    const p = paymentFromWire(r.body.payment as PaymentWire);
+    expect(p.chainId).toBe(BigInt(COMMONS));
+    expect(p.service).toBe(DESK);
+    // A ticket signed under this chain's domain is not a Commons ticket.
+    const wrong = await naming.signTypedData({ domain: claimTicketDomain(CHAIN, COMMONS_ME), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t });
+    expect((await ask({ kind: 'naming', email: 'me@example.org', ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() }, ticketSignature: wrong }, bridgedEnv)).body.error).toBe('bad_ticket');
+  });
+  it('a name preview prices it and reads `left`, without a ticket and without signing', async () => {
+    const r = await ask({ kind: 'naming', preview: true, label: 'grace', tld: 'me', email: 'me@example.org' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, preview: true, left: '100000000' });
+    expect(r.body.signature).toBeUndefined();
+  });
+});

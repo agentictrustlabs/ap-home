@@ -108,6 +108,13 @@ export interface Env {
   /** ap-town spec 431 — the naming gate: the key this Home signs claim tickets with. Absent ⇒ the gate answers 503
    *  and nothing is bought. The priced subregistries come from NEXT_PUBLIC_CONTRACTS_JSON. */
   NAMING_GATE_PRIVATE_KEY?: string;
+  /** Spec 460 §0b′ — the estate pays federation services: the `federation.coin` addresses and the estate's `credits`
+   *  rules, as ONE JSON document (shape: src/lib/estate-services.ts; example: docs/examples). Absent ⇒ the feature
+   *  does not exist on this Home and nothing changes (spec 460 §0d). Data, not a secret. */
+  ESTATE_SERVICES_JSON?: string;
+  /** Spec 460 §0b′ — the estate's PAYMENT GATE key: signs one `EstateCredits.Payment` at the moment a person pays.
+   *  Its address is what the estate's treasury configures as `gate`. Absent ⇒ the estate pays nothing. Secret. */
+  ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
   /** Verified SendGrid sender address (e.g. no-reply@impact-agent.me) — required to actually send. */
   EMAIL_FROM?: string;
 
