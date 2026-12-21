@@ -11,9 +11,11 @@
 //   - the ACT key is a second secret: a stolen ASK key still cannot derive a mandate (the act wires name the act key);
 //   - one wire per capability, one selector each, never A2A_ANY_SKILL; a wire that does not cover the step derives
 //     nothing, and `grant_link` still works — an act with no matching wire still needs her signature;
-//   - only a client REGISTERED to request scope `act` gets this; Claude's dynamic registration cannot.
+//   - only a registration the PERSON allowed for herself (or this Worker's own key client, or a listed redirect)
+//     gets this; Claude's dynamic registration, which nobody allowed, cannot.
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Hex } from 'viem';
+import { KEY_CLIENT_ID } from './operator.js';
 import { deriveFromStanding, parkedNeedOf, standingFor, type StandingWireV1 } from '@agenticprimitives/delegation';
 
 export const ACT_TEMPLATE = 'act-as-me' as const;
@@ -24,17 +26,27 @@ export interface ActGrantV1 { v: 1; client_id: string; standing: StandingWireV1[
 
 const listOf = (v: string | undefined): string[] => (v ?? '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
 
-/** A registration may hold scope `act` only when the OPERATOR allowed it: a registration that presented the act
- *  registration secret (`x-act-registration`), a client id named in `ACT_CLIENT_IDS`, or — for a host that registers
- *  itself afresh on every attempt (Meta Muse, 2026-10-01) — a registration whose EVERY redirect URI is in
- *  `ACT_REDIRECT_URIS`. The redirect URI is what an authorization code is sent to, so naming it names the party
- *  (plus PKCE binds the code to the requester). A dynamic registration with none of these — Claude's — cannot
- *  request it (`invalid_scope`). */
-export function clientMayAct(env: { ACT_CLIENT_IDS?: string; ACT_REDIRECT_URIS?: string }, clientId: string, actFlag: boolean | undefined, redirectUris: readonly string[] = []): boolean {
-  if (actFlag === true) return true;
-  if (listOf(env.ACT_CLIENT_IDS).includes(clientId)) return true;
+/** What `clientMayAct` reads off a client row: its id, its redirect URIs, and who allowed it. */
+export interface ActClientFacts { client_id: string; redirect_uris?: readonly string[]; act?: boolean; act_by?: readonly string[] }
+
+/** A registration may hold scope `act` FOR A PERSON only when (spec 397 §11.1):
+ *   - SHE allowed it for herself, with her own Home session (`POST /oauth/clients/:id/act`): her agent is in the row's
+ *     `act_by`. Her allowance is hers alone — bob's allowance never lets alice act through the same registration;
+ *   - or it is this Worker's own curated client (`home-mcp-key`, minted by the person in her own browser);
+ *   - or — for a host that registers itself afresh on every attempt (Meta Muse, 2026-10-01), so no person can allow a
+ *     registration before it exists — every redirect URI is in `ACT_REDIRECT_URIS` (public config, not a secret): the
+ *     redirect URI is what an authorization code is sent to, so naming it names the party (PKCE binds the code).
+ *  `agent` absent (at `/oauth/authorize`, before the person is known): true when SOMEONE may — the callback then
+ *  checks that it is her. A dynamic registration nobody allowed — Claude's — cannot request it (`invalid_scope`). */
+export function clientMayAct(env: { ACT_REDIRECT_URIS?: string }, client: ActClientFacts, agent?: string): boolean {
+  // The Worker's OWN curated client: act-allowed for every person (each key is minted by her, in her own browser). No
+  // other row's `act` flag is read — a flag the retired operator secret once set allows nobody now.
+  if (client.act === true && client.client_id === KEY_CLIENT_ID) return true;
+  const uris = client.redirect_uris ?? [];
   const allowed = new Set(listOf(env.ACT_REDIRECT_URIS).map((u) => u.replace(/\/$/, '')));
-  return allowed.size > 0 && redirectUris.length > 0 && redirectUris.every((u) => allowed.has(u.replace(/\/$/, '')));
+  if (allowed.size > 0 && uris.length > 0 && uris.every((u) => allowed.has(u.replace(/\/$/, '')))) return true;
+  const by = (client.act_by ?? []).map((a) => a.toLowerCase());
+  return agent === undefined ? by.length > 0 : by.includes(agent.toLowerCase());
 }
 
 export const requestsAct = (scope: readonly string[]): boolean => scope.includes(ACT_SCOPE);

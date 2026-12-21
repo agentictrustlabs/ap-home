@@ -1,25 +1,27 @@
 /**
  * Spec 397 §11 — ACT-AS-ME, live: THE SAME PAYMENT, FOUR WAYS (no model: supplied plans; two on-chain payments at most).
  *
- *   HOME_MCP_ACT_REGISTRATION_SECRET=… npx tsx scripts/verify-home-mcp-act.mts
+ *   npx tsx scripts/verify-home-mcp-act.mts            (no secret: the demo people sign in, as every gate does)
  *
- * alice connects an ACT client (a registration that presented the operator's act secret; scope `ask act`) and
+ * The steward (alice on Faithnet, maya on an estate's fixture) connects an ACT client — a registration SHE allowed for
+ * herself with her own Home session (`POST /oauth/clients/:id/act`, spec 397 §11.1; scope `ask act`) — and
  * pre-authorizes ONE act: pay nathan.treasury up to 2 USDC from alice3.treasury. Then:
  *   1. within the cap  — pay 1 USDC: completes with NO second signature; the receipt names the client and act-as-me.
  *   2. over the cap    — pay 5 USDC: parks `authority_required`, grant_link still names her Home.
  *   3. after she revokes the payment wire on chain — pay 1 USDC again: refused / parked, never paid.
  *   4. an ask-as-me client (a plain registration, scope `ask`) — pay 1 USDC: parks, as it always did.
- * And the twin that holds throughout: Claude's dynamic registration cannot request scope `act` (invalid_scope), and
- * no record Claude reads carries the act wire or a signature.
+ * And the twins that hold throughout: Claude's dynamic registration, which nobody allowed, cannot request scope `act`
+ * (invalid_scope); allowing one with no Home session is refused (401); a registration another person (the member) allowed
+ * for HIMSELF does not let her act (invalid_scope at the connect); no record Claude reads carries the act wire or a
+ * signature. No session token is ever printed.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { createPublicClient, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME, A2A, HOME_MCP, skipUnless, skipUnlessOperatorSecret } from './fixture.mts';
+import { fixture as fx, HOME, A2A, HOME_MCP } from './fixture.mts';
 import { gateChain } from './lib/gate-chain.mts';
 const MCP = HOME_MCP;
 const RPC = process.env.RPC_URL ?? `${A2A}/rpc`;
-const ACT_SECRET = skipUnlessOperatorSecret(process.env.HOME_MCP_ACT_REGISTRATION_SECRET, 'verify-home-mcp-act', 'HOME_MCP_ACT_REGISTRATION_SECRET (the act registration secret)');
 // The chain and its contracts are the estate's own (scripts/lib/gate-chain.mts), never Faithnet's built in.
 const GC = await gateChain(A2A);
 const CHAIN = GC.chainId;
@@ -38,13 +40,30 @@ const PAYEE = await nameOf(fx.treasuries.payee);
 let TREASURY = '' as Address;
 const CB = 'https://claude.ai/api/mcp/auth_callback';
 
-/** Connect alice through a registration: `act` ⇒ the act set rides; else ask-as-me. Returns a tool caller. */
+/** A demo person's Home session (never printed): the same demo sign-in every gate uses. */
+async function homeSessionOf(handle: string): Promise<string> {
+  const si = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle, client_id: 'demo-web' }) }));
+  if (typeof si.homeSession !== 'string' || !si.homeSession) fail(`demo sign-in of ${handle} returned no Home session: ${si.error ?? si._status ?? 'no error given'}`);
+  return si.homeSession;
+}
+/** She allows ONE registration for scope act, for herself, with her own Home session (spec 397 §11.1). */
+async function allowAct(clientId: string, session: string | null) {
+  return j(await post(`/oauth/clients/${encodeURIComponent(clientId)}/act`, { allow: true }, session ? { authorization: `Bearer ${session}` } : {}));
+}
+const ACT_BODY = () => ({ capabilities: ['treasury.payment.execute'], payment: { treasury: TREASURY, payee: PAYEE, asset: USDC, maxAmount: '2000000' } });
+
+/** Connect the steward through a registration: `act` ⇒ she allows it for herself first, and the act set rides; else
+ *  ask-as-me. Returns a tool caller. */
 async function connect(name: string, act: boolean) {
-  const reg = await j(await post('/oauth/register', { client_name: name, redirect_uris: [CB] }, act ? { 'x-act-registration': ACT_SECRET } : {}));
+  const reg = await j(await post('/oauth/register', { client_name: name, redirect_uris: [CB] }));
   if (!reg.client_id) fail(`register: ${JSON.stringify(reg)}`);
+  if (act) {
+    const allowed = await allowAct(String(reg.client_id), await homeSessionOf(fx.people.steward));
+    if (!allowed.ok || allowed.client?.act !== true) fail(`${fx.people.steward} could not allow ${reg.client_id} for herself: ${JSON.stringify(allowed).slice(0, 300)}`);
+  }
   const verifier = b64u(randomBytes(48));
   const body: Record<string, unknown> = { handle: fx.people.steward, client_id: reg.client_id, redirect_uri: CB, code_challenge: b64u(createHash('sha256').update(verifier).digest()), resource: `${MCP}/mcp`, scope: act ? 'ask act' : 'ask' };
-  if (act) body.act = { capabilities: ['treasury.payment.execute'], payment: { treasury: TREASURY, payee: PAYEE, asset: USDC, maxAmount: '2000000' } };
+  if (act) body.act = ACT_BODY();
   const conn = await j(await post('/oauth/demo-connect', body));
   if (!conn.code) fail(`demo-connect (${name}): ${JSON.stringify(conn)}`);
   const tok = await j(await post('/oauth/token', new URLSearchParams({ grant_type: 'authorization_code', code: conn.code, client_id: reg.client_id, redirect_uri: CB, code_verifier: verifier, resource: `${MCP}/mcp` }).toString()));
@@ -60,7 +79,11 @@ const pay = (usdc: string, tag: string) => ({ message: `pay ${PAYEE} ${usdc} usd
   const verifier = b64u(randomBytes(48));
   const r = await j(await post('/oauth/demo-connect', { handle: fx.people.steward, client_id: reg.client_id, redirect_uri: CB, code_challenge: b64u(createHash('sha256').update(verifier).digest()), resource: `${MCP}/mcp`, scope: 'ask act', act: { capabilities: ['treasury.payment.execute'] } }));
   console.log(`twin · a plain registration asking for scope act → ${r.error ?? r.code ?? JSON.stringify(r).slice(0, 80)}`);
-  if (r.error !== 'invalid_scope') fail(`a registration without the operator's say may not get scope act: ${JSON.stringify(r).slice(0, 300)}`);
+  if (r.error !== 'invalid_scope') fail(`a registration nobody allowed may not get scope act: ${JSON.stringify(r).slice(0, 300)}`);
+  // twin 0b: allowing it with NO Home session is refused — nobody is named, so nothing is allowed
+  const anon = await allowAct(String(reg.client_id), null);
+  console.log(`twin · allowing it with no Home session → ${anon.error ?? JSON.stringify(anon).slice(0, 80)}`);
+  if (anon.error !== 'unauthorized' || anon.client) fail(`allowing scope act needs a Home session: ${JSON.stringify(anon).slice(0, 300)}`);
 }
 
 // ── 4 (first, so the need is known): an ask-as-me client — the same payment parks, as it always did ──
@@ -71,9 +94,21 @@ console.log(`4 · ask-as-me client pays 1 USDC → ${four.out.kind} · pays from
 if (four.out.kind !== 'authority_required' || !/^0x[0-9a-f]{40}$/i.test(String(four.out.delegator))) fail(`an ask-as-me client must park and name the treasury: ${JSON.stringify(four.out).slice(0, 400)}`);
 TREASURY = String(four.out.delegator).toLowerCase() as Address;
 
-// ── the act client: alice pre-authorizes one payment wire (payee nathan.treasury, cap 2 USDC, from that treasury) ──
+// ── twin: a registration ANOTHER person allowed for himself does not let her act (his allowance is his alone) ──
+{
+  const reg = await j(await post('/oauth/register', { client_name: 'verify-home-mcp-act-his', redirect_uris: [CB] }));
+  if (!reg.client_id) fail(`register: ${JSON.stringify(reg)}`);
+  const his = await allowAct(String(reg.client_id), await homeSessionOf(fx.people.member));
+  if (!his.ok || his.client?.act !== true) fail(`${fx.people.member} could not allow ${reg.client_id} for himself: ${JSON.stringify(his).slice(0, 300)}`);
+  const verifier = b64u(randomBytes(48));
+  const r = await j(await post('/oauth/demo-connect', { handle: fx.people.steward, client_id: reg.client_id, redirect_uri: CB, code_challenge: b64u(createHash('sha256').update(verifier).digest()), resource: `${MCP}/mcp`, scope: 'ask act', act: ACT_BODY() }));
+  console.log(`twin · ${fx.people.steward} connects for act through a registration only ${fx.people.member} allowed → ${r.error ?? (r.code ? 'a code (WRONG)' : JSON.stringify(r).slice(0, 80))}`);
+  if (r.error !== 'invalid_scope' || r.code) fail(`another person's allowance must not let her act: ${JSON.stringify(r).slice(0, 300)}`);
+}
+
+// ── the act client: she pre-authorizes one payment wire (payee nathan.treasury, cap 2 USDC, from that treasury) ──
 const actC = await connect('verify-home-mcp-act', true);
-console.log(`act client ${actC.clientId} · scope "${actC.scope}" · alice ${actC.agent}`);
+console.log(`act client ${actC.clientId} · scope "${actC.scope}" · ${fx.people.steward} ${actC.agent}`);
 if (!/\bact\b/.test(actC.scope)) fail(`the token should carry scope act: ${actC.scope}`);
 
 // ── 1. within the cap: completes with no second signature ──
@@ -143,4 +178,4 @@ const after = await j(await fetch(`${HOME}/connect/app-grants`, { headers: auth 
 const rowAfter = ((after.grants ?? []) as Array<{ clientId: string; wires?: unknown[] }>).find((g) => g.clientId === 'home-mcp-act');
 if (rowAfter?.wires?.length) fail('the revoked wire is still listed under Connected assistants');
 
-console.log('\n✓ spec 397 §11: within the cap paid without a second signature; over the cap parked; after her revoke refused; ask-as-me still parks; a plain registration cannot request act');
+console.log('\n✓ spec 397 §11: within the cap paid without a second signature; over the cap parked; after her revoke refused; ask-as-me still parks; a registration nobody allowed cannot request act; allowing needs a Home session; another person\'s allowance does not let her act');
