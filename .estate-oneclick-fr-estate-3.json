@@ -10,12 +10,14 @@
     "secrets",
     "deploy",
     "custody",
-    "home"
+    "home",
+    "federation"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
     "runtime: INFERENCE_URL removed — the template's value is faithchain's and fr-town-1 has none yet",
-    "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet"
+    "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet",
+    "Federation services: treasury 0xcc485e5d80661621a86b3b5bc1984df5128fa8e7, payment gate 0x792FFC53CEAa7E770d3D9a22e2682F68C4234726, naming gate 0xa47F435d8FE92617abC7A51D1607b561bC2Bfc95 — published at https://fr-estate-3-home.vercel.app/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury); approved estates are listed at https://federation.agenticprimitives.foundation/directory/api/estates. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit)."
   ],
   "operatorNotes": [
     "Naming gate for fr-estate-3: fr-town-1's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only.",
@@ -26,5 +28,6 @@
   "gatewayTokenHash": "22bee89f43d595ceb1a241e078f7aef7f0b33275821e41a7bdf7fef8618b8ea3",
   "deployedDigest": "7ee4a070a4ae3d009bb8273d4bd2b033a49fa564edca2fd995537fdf401d28f3",
   "kvStoreId": "store_uUpnQMCjRRCFGTVR",
-  "kvConnected": true
+  "kvConnected": true,
+  "federationHome": "093f89ba5deb4c93d51cfb1c9ffb2cff52767d1fe8e56b47c5faff22957d399e"
 }
