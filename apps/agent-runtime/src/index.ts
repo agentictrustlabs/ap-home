@@ -221,7 +221,7 @@ import { stateCheckOf, recordTypeOfClass, fieldsOfShape, type DomainShapeV1 } fr
 import { workersAiTranscriber, repairTranscript, hearingVocabulary, spokenFor } from './voice.js';
 import { DECISION_POINTS } from '@agenticprimitives/ontology';
 import { billed, chargeBill, memoRead, forgetMemo, projectRunState, draftRecipe, findingsOf } from '@agenticprimitives/harness';
-import { loadPlaybook, playbookOrBare, PlaybookRefusedError } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare, PlaybookRefusedError, playbookCensus } from './playbook-aliases.js';
 import { cardRoomActOf, cardRoomTurn, verifyStudyGrant, type CardRoomAct, type StudyAccess } from './card-room.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { runUnderMandate, subjectRecordReader, askReplyFor, readSubjectReply, type AskReplyEnvelopeV1, type HarnessDeps, type HarnessEnv, type HarnessRunInput, type TeamGenesisDeps, type GenesisUserOpJson } from './harness-run.js';
@@ -1368,6 +1368,9 @@ app.get('/health', async (c) => {
     factory: c.env.AGENT_ACCOUNT_FACTORY,
     runtime: 'cloudflare-workers',
     auditStore,
+    // Spec 450 §2 condition 6 / M17 — the loader's missingAdapter policy and the pinned definitions it may load; the
+    // adapter-census gate judges each digest against its committed snapshot (scripts/verify-aims-adapter-census.mts).
+    playbooks: playbookCensus(),
   }, red ? 503 : 200);
 });
 

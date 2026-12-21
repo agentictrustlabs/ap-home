@@ -142,3 +142,45 @@ test('operational keys come from the record: three distinct non-deployer keys an
   const deployer = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', deploymentFile: write('keys-deployer', { ...keys, bundlerSigner: dep.deployer, paymasterDevMode: false }) });
   assert.deepEqual(deployer.blockedDetail['operational-keys'], ['operational-key-is-deployer']);
 });
+
+test('the adapter census clears missing-adapter only when green, fresh and about this estate (spec 450 condition 6)', async () => {
+  const { runtimeOf } = await import('./lib/estate-hosts.mts');
+  const d = JSON.parse(readFileSync(join(ROOT, 'estates/faithnet.estate.json'), 'utf8')) as EstateDeclaration;
+  const census = (name: string, over: Record<string, unknown> = {}) => {
+    const f = join(tmp, `census-${name}.json`);
+    writeFileSync(f, JSON.stringify({
+      kind: 'ap.aims-adapter-census.v1', estate: 'faithnet', runtime: runtimeOf(d), at: '2026-12-04T11:00:00.000Z', result: 'green',
+      policy: 'refuse', missingAdapters: [], definitions: [], adapterSecurity: { ok: true, failures: [], adapters: [] },
+      twins: [{ name: 'policy report', refused: true }], failures: [], ...over,
+    }));
+    return relative(ROOT, f);
+  };
+  const run = async (c: string) => {
+    const notes: string[] = [];
+    const s = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', census: c, note: (l) => notes.push(l) });
+    return { s, notes };
+  };
+  // green and empty: the blocker is gone, the fact names the gate
+  const green = await run(census('green'));
+  assert.ok(!green.s.blockedBy.includes('missing-adapter'));
+  assert.equal(green.s.facts.entries.find((e) => e.name === 'missingAdapters')?.kind, 'gate');
+  // green but naming acts: the blocker names them (never a pass)
+  const named = await run(census('named', { missingAdapters: ['messaging.direct.send'] }));
+  assert.deepEqual(named.s.blockedDetail['missing-adapter'], ['messaging.direct.send']);
+  // NEGATIVE TWINS: red, stale, another estate's runtime — each leaves the declared absence standing, and says why
+  for (const [name, over, why] of [
+    ['red', { result: 'red', failures: ["the runtime loads playbooks under missingAdapter \"report\""] }, /red/],
+    ['stale', { at: '2026-11-20T00:00:00.000Z' }, /older than 7 days/],
+    ['other', { runtime: 'https://a2a.elsewhere.example' }, /not of faithnet/],
+  ] as const) {
+    const r = await run(census(name, over));
+    assert.ok(r.s.blockedBy.includes('missing-adapter'), name);
+    assert.match(r.s.blockedDetail['missing-adapter']![0]!, /^not-available: /, name);
+    assert.match(r.notes.join('\n'), why, name);
+  }
+  // NEGATIVE TWIN: a census edited after it was read fails its attestation
+  const f = census('edited');
+  const { inputs, subject } = await gatherAimsInputs({ ...base, declarationFile: 'estates/faithnet.estate.json', census: f });
+  writeFileSync(join(ROOT, f), readFileSync(join(ROOT, f), 'utf8').replace('"refuse"', '"refuse" '));
+  await assert.rejects(generateAimsConformanceStatement(inputs, { subject, now: NOW, verifyAttestation: attestationVerifier(ROOT, chain()) }), /missingAdapters: the producer attestation/);
+});

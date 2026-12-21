@@ -5,7 +5,7 @@
 // OFFERED; the mandate gate is untouched, and an alias never adds a capability the playbook did not name.
 import { createPlaybookLoader, type loadPlaybook as loadStoredPlaybook, type PlaybookLoadOutcome, type PlaybookRefusal } from '@agenticprimitives/harness';
 import { withCurrentDefault } from './playbook-follows-default';
-import { isApproved } from './playbook-approval';
+import { isApproved, PINNED_DEFINITIONS } from './playbook-approval';
 
 /**
  * Spec 450 §9.4, decision D2 — what the loader does with a definition whose acts declare no adapter.
@@ -15,6 +15,16 @@ import { isApproved } from './playbook-approval';
  * `'refuse'`, and an omitted setting on alpha.34 loaded NOTHING (every agent ran bare in silence).
  */
 export const MISSING_ADAPTER_POLICY = 'report' as const;
+
+/**
+ * Spec 450 §2 condition 6 / M17 — THE PLAYBOOK CENSUS this runtime publishes on `/health.playbooks`: the policy its
+ * loader and its offer run under, and every definition it may load (the pinned set). It does not judge them: the gate
+ * `scripts/verify-aims-adapter-census.mts` validates each digest against its committed snapshot itself, so what this
+ * says is only what the bundle holds. Public facts only (digests the registry serves); no agent, no record.
+ */
+export function playbookCensus(): { missingAdapter: typeof MISSING_ADAPTER_POLICY; pinned: Array<{ key: string; digest: string }> } {
+  return { missingAdapter: MISSING_ADAPTER_POLICY, pinned: PINNED_DEFINITIONS.map((d) => ({ ...d })) };
+}
 
 /** Old id → the id it now is. One direction; never a second name for a live capability. */
 export const CAPABILITY_ALIASES: Readonly<Record<string, string>> = {
