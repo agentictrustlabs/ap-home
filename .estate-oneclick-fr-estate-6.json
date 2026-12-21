@@ -1,9 +1,14 @@
 {
   "done": [
     "home-address",
-    "declare"
+    "declare",
+    "workers-config"
   ],
-  "notes": [],
+  "notes": [
+    "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
+    "runtime: INFERENCE_URL removed — the template's value is faithchain's and fr-town-1 has none yet",
+    "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet"
+  ],
   "operatorNotes": [],
   "vercelProjectId": "prj_WwAT2Q6wgGhlWOBUBaQijw6dkgqc",
   "homeHost": "fr-estate-6-home.vercel.app"

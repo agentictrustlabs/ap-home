@@ -33,7 +33,9 @@
   "agents": {},
   "_extras": "This estate's own product choices. ORCHESTRATION_LLM is impact-agent's: the model the harness plans with, paid through the GEMINI_API_KEY the build installs.",
   "extras": {
-    "ORCHESTRATION_LLM": "gemini"
+    "ORCHESTRATION_LLM": "gemini",
+    "EMAIL_FROM": "invites@faithnet.ai",
+    "EMAIL_FROM_NAME": "fr-estate-6"
   },
   "_auditArchive": "The vault archives audit_events older than 30 days to this R2 bucket (created with a lock rule on prefix audit_events/ by the cloud-resources step), verifies by reading back, then prunes.",
   "auditArchive": {
