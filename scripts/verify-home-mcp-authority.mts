@@ -14,13 +14,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Address, Hex } from 'viem';
 import { hashDelegation, buildDigestBindingCaveat, paymentHandler, ROOT_AUTHORITY, registerDefaultSubsetHandlers, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
-import { fixture as fx, HOME, HOME_MCP } from './fixture.mts';
+import { fixture as fx, HOME, A2A, HOME_MCP } from './fixture.mts';
+import { gateChain } from './lib/gate-chain.mts';
 registerDefaultSubsetHandlers();
 const MCP = HOME_MCP;
 const PAYEE = fx.treasuries.payee;
-const CHAIN = 34348;
-const DM = '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490' as Address;
-const ENFORCERS = { delegationManager: DM, timestamp: '0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293', allowedTargets: '0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088', allowedMethods: '0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e', value: '0x147Bfc8736cC01566896442dac46499987C21E0d', payment: '0x17DD386Ecd2844494F96C8829685E4ffde0DF9fd', digestBinding: '0x67A707EeAf1bCF0d529ee66E648fD15Dee8bB69E' } as const;
+// The chain and its contracts are the estate's own (scripts/lib/gate-chain.mts), never Faithnet's built in.
+const { chainId: CHAIN, enforcers: ENFORCERS } = await gateChain(A2A);
+const DM = ENFORCERS.delegationManager as Address;
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
 function fail(m: string): never { console.error(`\n✗ ${m}`); process.exit(1); }
 const b64u = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

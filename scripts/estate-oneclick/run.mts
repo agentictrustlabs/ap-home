@@ -880,6 +880,11 @@ const steps: Record<string, Step> = {
         // A town whose addresses are not built into the Home hands it the whole record (apps/home/src/lib/chain.ts).
         ...(TOWN.deployment ? { NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(TOWN.deployment) } : {}),
         NEXT_PUBLIC_A2A_DOMAIN: new URL(d.hosts.runtime).host, NEXT_PUBLIC_DEMO_EDGE_ORIGIN: d.hosts.edge, NEXT_PUBLIC_HOME_MCP_ORIGIN: d.hosts.homeMcp,
+        // The ADDRESSES of the Home MCP's two keys (the Worker holds the keys: set-estate-secrets.sh). Unset, the Home fell
+        // back to Faithnet's, so it minted every Claude connection to a key this estate's Home MCP does not hold and the
+        // MCP refused it ("the delegation does not name this Home MCP's key" — found by verify-home-mcp-authority on fr-estate-5).
+        ...(v.HOME_MCP_PRIVATE_KEY ? { NEXT_PUBLIC_HOME_MCP_DELEGATE: (await import('viem/accounts')).privateKeyToAccount(v.HOME_MCP_PRIVATE_KEY as `0x${string}`).address } : {}),
+        ...(v.HOME_MCP_ACT_KEY ? { NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE: (await import('viem/accounts')).privateKeyToAccount(v.HOME_MCP_ACT_KEY as `0x${string}`).address } : {}),
         NEXT_PUBLIC_INTERACTIONS_SERVICE_SA: d.agents.interactions, NEXT_PUBLIC_DISCOVERY_A2A_URL: TOWN.discoveryA2a,
         NEXT_PUBLIC_TOWN_NAMING_ORIGIN: TOWN.naming, NEXT_PUBLIC_TOWN_AGENT_ORIGIN: TOWN.townOrigin, NEXT_PUBLIC_AGENT_NAME_PARENTS: TOWN.nameRoots.join(','),
         // runbook §5 ⚠ — every other default is the first estate's; this one strands a person on sign-out if left.
@@ -922,6 +927,19 @@ const steps: Record<string, Step> = {
         if (!agent) throw new Error('add-estate-agent did not report the estate agent');
         d.agents.estate = agent.toLowerCase();
         writeDecl(d);
+      }
+      // The estate's REGISTRY agent (its AIMS statement's subject and signer — scripts/lib/estate-registry-agent.mts).
+      if (!d.agents.registry && !OWN) {
+        if (DRY) { ctx.recorded.push(`ensureRegistryAgent --estate ${request.id}   (in process)`); }
+        else {
+          const v = localVars();
+          if (!v.RPC_URL || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
+          const { ensureRegistryAgent } = await import('../lib/estate-registry-agent.mts');
+          const deployment = TOWN.deployment ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+          const r = await ensureRegistryAgent({ estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`, log: (l) => console.log(l) });
+          d.agents.registry = r.registry;
+          writeDecl(d);
+        }
       }
       // A town rooted at AP Commons (its federation block names Commons as another chain): `.estate` lives there, open
       // to anyone, so the build claims it for the estate agent itself (spec 459 I1) — no root owner, no waiting.

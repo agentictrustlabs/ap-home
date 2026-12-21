@@ -14,15 +14,12 @@
  */
 import { toHex, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME, resolveOrgAgent } from './fixture.mts';
+import { fixture as fx, HOME, A2A, resolveOrgAgent } from './fixture.mts';
+import { gateChain } from './lib/gate-chain.mts';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
-const CHAIN = 34348;
-const E = {
-  delegationManager: '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490', timestamp: '0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293',
-  allowedTargets: '0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088', allowedMethods: '0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e',
-  value: '0x147Bfc8736cC01566896442dac46499987C21E0d', digestBinding: '0x67A707EeAf1bCF0d529ee66E648fD15Dee8bB69E', payloadClasses: '0x5f0B610CB6000a49A4825992b474Fb126FDE98dB',
-} as const;
+// The chain and its contracts are the estate's own (scripts/lib/gate-chain.mts), never Faithnet's built in.
+const { chainId: CHAIN, enforcers: E } = await gateChain(A2A);
 const LABEL = `durable-${Date.now().toString(36).slice(-4)}`;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
