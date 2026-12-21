@@ -52,6 +52,13 @@ export function makeEnv(): Env {
     // The domain rule (naming-ticket.ts): on unless this says 'off' (off for end-to-end testing, the owner's choice).
     NAMING_DOMAIN_RULE: t(process.env.NAMING_DOMAIN_RULE),
     ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),
+    // The estate's gate in its key vault (server/_lib/estate-gate.ts): this Home's AKCS caller, confined to the one key
+    // <id>-home-gate. Without these listed here the gate read as absent on Vercel (fr-estate-7: gate null).
+    AKCS_BASE_URL: t(process.env.AKCS_BASE_URL),
+    AKCS_TENANT_ID: t(process.env.AKCS_TENANT_ID),
+    AKCS_TOKEN: t(process.env.AKCS_TOKEN),
+    AKCS_HOME_GATE_KEY_ID: t(process.env.AKCS_HOME_GATE_KEY_ID),
+    AKCS_ACCEPTED_PROTECTION_LEVELS: t(process.env.AKCS_ACCEPTED_PROTECTION_LEVELS),
     EMAIL_FROM: t(process.env.EMAIL_FROM),
     // Phone auth (Twilio Verify). Unset ⇒ a self-generated dev OTP is logged instead (deploy-safe).
     TWILIO_API_KEY: t(process.env.TWILIO_API_KEY),

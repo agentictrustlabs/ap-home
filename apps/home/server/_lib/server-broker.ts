@@ -117,6 +117,12 @@ export interface Env {
   /** Spec 460 §0b′ — the estate's PAYMENT GATE key: signs one `EstateCredits.Payment` at the moment a person pays.
    *  Its address is what the estate's treasury configures as `gate`. Absent ⇒ the estate pays nothing. Secret. */
   ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
+  /** The estate's gate in its key vault (estate-gate.ts): this Home's AKCS caller, confined to <id>-home-gate. */
+  AKCS_BASE_URL?: string;
+  AKCS_TENANT_ID?: string;
+  AKCS_TOKEN?: string;
+  AKCS_HOME_GATE_KEY_ID?: string;
+  AKCS_ACCEPTED_PROTECTION_LEVELS?: string;
   /** Verified SendGrid sender address (e.g. no-reply@impact-agent.me) — required to actually send. */
   EMAIL_FROM?: string;
 
