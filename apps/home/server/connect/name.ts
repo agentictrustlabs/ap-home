@@ -10,7 +10,8 @@
 // MAM-D4). Returns { name, node, label } when free; { error:'taken', taken:true } when
 // taken — NO suffix bump. Used by the home's multi-agent manager where the member types
 // the precise name they want for each Smart Agent.
-import { AgentNamingClient, namehash, isAgentTld, canonicalTld, labelClaimViolation } from '@agenticprimitives/agent-naming';
+import { namehash, isAgentTld, canonicalTld, labelClaimViolation } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { json, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { domainRule, domainTakenBody, exactDomainCheck, protectingDomain } from './naming-ticket';

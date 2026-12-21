@@ -9,7 +9,7 @@ import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { verify as verifySiwe, parseMessage } from '@agenticprimitives/connect-auth/siwe';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import type { CredentialPrincipal, Hex } from '@agenticprimitives/types';
 import { BaseError, ContractFunctionRevertedError, createPublicClient, http, type Address } from 'viem';

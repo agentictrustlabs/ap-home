@@ -750,6 +750,14 @@ const steps: Record<string, Step> = {
       // spec 445 — the delegate a person's VaultKeyAuthorization names is THIS estate's interactions agent (the vault answers
       // `vault_server_key_unconfigured` 503 without it).
       setVar('vault', 'VAULT_KEY_SERVER_DELEGATE', v.INTERACTIONS_SERVICE_SA);
+      // Spec 459 I1: on a town rooted at AP Commons every name is read THERE (names-root-core.ts) — the runtime and the
+      // vault from these vars, the Home from the NEXT_PUBLIC_ twins (home step). Without them a rooted estate's runtime
+      // answered "no Smart Agent" for names that resolve on Commons (the AIMS gates on fr-estate-5).
+      if (namesAtCommons()) {
+        const { commonsRoot, namesRootVars } = await import('./commons-name.mts');
+        const vars = namesRootVars(await commonsRoot());
+        for (const app of ['runtime', 'vault'] as App[]) for (const [k, val] of Object.entries(vars)) setVar(app, k, val);
+      }
     },
   },
   secrets: {
@@ -879,6 +887,7 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_CHAIN_ID: String(TOWN.chain.id), NEXT_PUBLIC_CHAIN_NAME: TOWN.chain.name, NEXT_PUBLIC_RPC_URL: `${d.hosts.runtime}/rpc`,
         // A town whose addresses are not built into the Home hands it the whole record (apps/home/src/lib/chain.ts).
         ...(TOWN.deployment ? { NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(TOWN.deployment) } : {}),
+        ...(namesAtCommons() ? (await import('./commons-name.mts')).namesRootVars(await (await import('./commons-name.mts')).commonsRoot(), 'NEXT_PUBLIC_') : {}),
         NEXT_PUBLIC_A2A_DOMAIN: new URL(d.hosts.runtime).host, NEXT_PUBLIC_DEMO_EDGE_ORIGIN: d.hosts.edge, NEXT_PUBLIC_HOME_MCP_ORIGIN: d.hosts.homeMcp,
         // The ADDRESSES of the Home MCP's two keys (the Worker holds the keys: set-estate-secrets.sh). Unset, the Home fell
         // back to Faithnet's, so it minted every Claude connection to a key this estate's Home MCP does not hold and the

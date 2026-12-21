@@ -31,19 +31,26 @@ export async function exactDomainCheck(name: string, owner: string, fetchFn: typ
 
 export const FEDERATION_WELL_KNOWN = 'https://federation.agenticprimitives.foundation/.well-known/ap-federation.json';
 
-export interface CommonsRoot { chainId: number; gateway: string; registry: Address; estate: { node: Hex; subregistry: Address } }
+export interface CommonsRoot { chainId: number; gateway: string; registry: Address; universalResolver?: Address; estate: { node: Hex; subregistry: Address } }
 
 /** The federation's naming root, as it publishes it. Pure but for the fetch. */
 export async function commonsRoot(fetchFn: typeof fetch = fetch): Promise<CommonsRoot> {
-  const j = await (await fetchFn(FEDERATION_WELL_KNOWN, { signal: AbortSignal.timeout(15_000) })).json() as { naming?: { chainId?: number; gateway?: string; registry?: string; roots?: { estate?: { node?: string; subregistry?: string } } } };
+  const j = await (await fetchFn(FEDERATION_WELL_KNOWN, { signal: AbortSignal.timeout(15_000) })).json() as { naming?: { chainId?: number; gateway?: string; registry?: string; universalResolver?: string; roots?: { estate?: { node?: string; subregistry?: string } } } };
   const n = j.naming;
   if (!n?.gateway || !n.registry || !n.chainId || !n.roots?.estate?.node || !n.roots.estate.subregistry) throw new Error('the federation does not publish its .estate root (naming.roots.estate in ap-federation.json)');
-  return { chainId: n.chainId, gateway: n.gateway, registry: n.registry as Address, estate: { node: n.roots.estate.node as Hex, subregistry: n.roots.estate.subregistry as Address } };
+  return { chainId: n.chainId, gateway: n.gateway, registry: n.registry as Address, ...(n.universalResolver ? { universalResolver: n.universalResolver as Address } : {}), estate: { node: n.roots.estate.node as Hex, subregistry: n.roots.estate.subregistry as Address } };
 }
 
 const registryAbi = parseAbi(['function childNode(bytes32 parent, bytes32 labelHash) view returns (bytes32)', 'function owner(bytes32 node) view returns (address)']);
 const openAbi = parseAbi(['function makeCommitment(string label, address owner, bytes32 secret) view returns (bytes32)', 'function commit(bytes32 commitment)', 'function register(string label, address owner, bytes32 secret)']);
 const ZERO = /^0x0{40}$/i;
+
+/** The settings that make a deployment read every name at the root (names-root-core.ts in each app): the runtime and the
+ *  vault take them as vars, the Home as NEXT_PUBLIC_ ones. All public: the root's gateway and naming contracts. */
+export function namesRootVars(r: CommonsRoot, prefix = ''): Record<string, string> {
+  if (!r.universalResolver) throw new Error('the federation publishes no naming.universalResolver — names cannot be read at the root');
+  return { [`${prefix}NAMES_ROOT_RPC_URL`]: r.gateway, [`${prefix}NAMES_ROOT_CHAIN_ID`]: String(r.chainId), [`${prefix}NAMES_ROOT_REGISTRY`]: r.registry, [`${prefix}NAMES_ROOT_UNIVERSAL_RESOLVER`]: r.universalResolver };
+}
 
 /** Claim `<label>.estate` on AP Commons for `agent`. Idempotent: already the agent's is done; anyone else's stops. */
 export async function claimCommonsEstateName(o: { label: string; agent: Address; fetchFn?: typeof fetch; log?: (l: string) => void; waitMs?: number }): Promise<{ name: string; node: Hex; claimed: boolean }> {

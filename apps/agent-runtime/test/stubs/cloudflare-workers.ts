@@ -12,3 +12,4 @@ export type WorkflowStep = {
 // (runtime-container.ts is exported from index.ts as a DO class; the wake path is tested without it).
 export class DurableObject<E = unknown> { constructor(public ctx: unknown, public env: E) {} }
 export class WorkerEntrypoint<E = unknown, P = unknown> { env!: E; declare protected __p?: P; }
+export const env: Record<string, unknown> = {};

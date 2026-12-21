@@ -11,13 +11,17 @@
  * label, NOT a fallback to a different resolution path.
  */
 
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { namesRootFrom, rootedNamingClient } from './names-root-core.js';
 
 interface NamingEnv {
   RPC_URL?: string;
   CHAIN_ID?: string;
   AGENT_NAME_REGISTRY?: string;
   AGENT_NAME_UNIVERSAL_RESOLVER?: string;
+  NAMES_ROOT_RPC_URL?: string;
+  NAMES_ROOT_CHAIN_ID?: string;
+  NAMES_ROOT_REGISTRY?: string;
+  NAMES_ROOT_UNIVERSAL_RESOLVER?: string;
 }
 
 export async function resolveAgentName(
@@ -29,7 +33,9 @@ export async function resolveAgentName(
     return null;
   }
   try {
-    const client = new AgentNamingClient({
+    // A town rooted at AP Commons: the name (and its reverse) is read there (names-root-core.ts).
+    const Client = rootedNamingClient(() => namesRootFrom({ rpcUrl: env.NAMES_ROOT_RPC_URL, chainId: env.NAMES_ROOT_CHAIN_ID, registry: env.NAMES_ROOT_REGISTRY, universalResolver: env.NAMES_ROOT_UNIVERSAL_RESOLVER }));
+    const client = new Client({
       rpcUrl: RPC_URL,
       chainId: Number(CHAIN_ID),
       registry: AGENT_NAME_REGISTRY as `0x${string}`,
