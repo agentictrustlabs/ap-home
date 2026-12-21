@@ -33,7 +33,9 @@
   "extraOrigins": [],
   "agents": {
     "harness": "0x696E7ca97A55c995Ec3e0263E9CBbEA1E306139F",
-    "interactions": "0xb4ea1654d783082b3ae5366914B01faB552eFcBB"
+    "interactions": "0xb4ea1654d783082b3ae5366914B01faB552eFcBB",
+    "estate": "0xdeeeb0ba75b7382db985e44c2053c417f2569efc",
+    "registry": "0x0fffecc245e167b001e00f3846cf7e565bf0b19f"
   },
   "_extras": "This estate's own product choices. ORCHESTRATION_LLM is impact-agent's: the model the harness plans with, paid through the GEMINI_API_KEY the build installs.",
   "extras": {
@@ -73,5 +75,6 @@
         ]
       }
     ]
-  }
+  },
+  "estateNameRegistered": true
 }
