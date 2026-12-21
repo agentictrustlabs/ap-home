@@ -504,6 +504,21 @@ const CHAIN_JSON_VARS: Record<string, string> = {
 export type Deployment = Record<string, unknown>;
 
 /**
+ * THE TOWN'S PAYMASTER SERVICE, as its record says. A generation-5 town whose record names a paymaster
+ * `verifyingSigner` (AP Studio `town operational-keys` writes it, after the town's chain gateway signs with that key —
+ * ap-town chain-gateway `pm_getPaymasterData`) sponsors only operations its gateway signed once dev mode is off, so its
+ * estates ask the gateway: "chain-gateway". No verifying signer in the record: null, and nothing asks (a dev-mode
+ * paymaster). The record is the setting — the build never probes the gateway or the chain to decide (ADR-0013).
+ */
+export const paymasterServiceForDeployment = (dep: Deployment): 'chain-gateway' | null => {
+  const v = dep.verifyingSigner;
+  if (typeof v !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(v) || /^0x0{40}$/.test(v)) return null;
+  // The gateway computes the generation-5 preimage; a record of another generation is not a town it signs for.
+  if (Number(dep.contractsGeneration) !== 5) return null;
+  return 'chain-gateway';
+};
+
+/**
  * The chain vars an estate on this deployment must carry. A key the deployment does not have is SKIPPED and
  * reported, never emitted empty: a contract address that is present but blank is worse than one that is
  * absent, because the absent one fails at boot and the blank one fails at the first call.
@@ -524,6 +539,9 @@ export const townVarsFromDeployment = (dep: Deployment): { vars: Record<string, 
     if (v && typeof v === 'object') vars[name] = JSON.stringify(v);
     else missing.push(`${name} (${key})`);
   }
+  // Present only when the town's paymaster verifies signatures; absent is a setting too (no service), never "missing".
+  const pm = paymasterServiceForDeployment(dep);
+  if (pm) vars.PAYMASTER_SERVICE = pm;
   return { vars, missing };
 };
 
@@ -631,7 +649,7 @@ const TOWN_EXACT = new Set([
   'AP_RUNTIME_AGENT', 'ARD_REGISTRY_ORIGIN', 'CHAIN_ID', 'COMPOSER_MAX_TOKENS', 'CONTRACTS_GENERATION',
   'CUSTODY_POLICY', 'DELEGATION_MANAGER', 'DEMO_SSO_AUD', 'DIGEST_BINDING_ENFORCER', 'ENTRY_POINT',
   'FEDERATION_DOORS', 'INFERENCE_URL', 'KB_RETRIEVAL', 'MOCK_USDC', 'ONTOLOGY_TERM_REGISTRY', 'PAYLOAD_CLASSES_ENFORCER', 'TREASURY_SPEND_POLICY',
-  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
+  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PAYMASTER_SERVICE', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
   'PERMISSIONLESS_SUBREGISTRIES', 'PERMISSIONLESS_SUBREGISTRY', 'PRICED_SUBREGISTRIES', 'PROFILE_RESOLVER',
   'PUBLIC_GRAPH_URL', 'QUORUM_ENFORCER', 'RECEIPT_ANCHOR_REGISTRY', 'RESOLVE_CONTEXT_DEFAULT',
   'SA_BUDGET_LIMIT_UNITS', 'TIMESTAMP_ENFORCER', 'UNIVERSAL_SIGNATURE_VALIDATOR', 'VALUE_ENFORCER',

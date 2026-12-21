@@ -4,6 +4,7 @@ import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
 import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read.js';
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
+import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps } from './credential-issuer-deps.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
@@ -679,6 +680,13 @@ export interface Env extends NetworkEnv {
    * is in dev/accept-all mode (local anvil only).
    */
   PAYMASTER_VERIFYING_SIGNER?: string;
+  /**
+   * The town's paymaster service (ERC-7677), or unset. "chain-gateway": every sponsored operation this Worker builds
+   * gets its `paymasterAndData` from `pm_getPaymasterData` on RPC_URL — the town's chain gateway, which signs with the
+   * town's paymaster key for this estate's write token. Set by the estate build from the town's signed deployment
+   * record (`verifyingSigner`); never together with PAYMASTER_VERIFYING_SIGNER (@ap-home/shared/paymaster-service).
+   */
+  PAYMASTER_SERVICE?: string;
   /** This estate's CustodyPolicy contract: the only target the custody relay routes send to (GC audit 2026-11-25, H-2). */
   CUSTODY_POLICY?: string;
 
@@ -1898,7 +1906,9 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
       const stub = c.env.A2A_TASKS.get(c.env.A2A_TASKS.idFromName(who.toLowerCase()));
       const res = await stub.fetch(new Request(`https://a2a-task-do/rpc?agent=${who}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ rpc, principal: principal ? { agent: principal.agent } : null }),
+        // A read with no principal is the package's runtime-backed STORE read: this server applies the party test itself
+        // (`canSeeTask`) before answering, so the object is told it is a store read (a2a-task-do.ts).
+        body: JSON.stringify({ rpc, principal: principal ? { agent: principal.agent } : null, ...(principal ? {} : { storeRead: true }) }),
       }));
       return (await res.json().catch(() => ({ error: { code: -32603, message: `the task object answered ${res.status}` } }))) as never;
     },
@@ -4691,7 +4701,7 @@ app.post('/harness/authorize', async (c) => {
   // R917-C-2: an EXISTING account approves under its current custody epoch — read, never assumed.
   const epoch = contractsGeneration(c.env) === 2 ? await readCustodyEpoch(createPublicClient({ transport: http(c.env.RPC_URL) }), delegator) : 0n;
   const calls = digests.map((d) => orgApproveHashCall(c.env, d as Hex, epoch, delegator));
-  const { userOp, userOpHash } = await accountClient(c.env).buildCallUserOp({
+  const { userOp, userOpHash } = await accountClient(c.env, { signedInBrowser: true }).buildCallUserOp({
     sender: delegator, callData: buildExecuteBatchCallData(calls), paymaster: c.env.PAYMASTER as Address,
     callGasLimit: 300_000n,
     ...(verifyingPaymaster ? { verifyingPaymaster } : {}),
@@ -6935,6 +6945,9 @@ app.get('/paymaster/status', async (c) => {
         depositEth: (Number(deposit) / 1e18).toFixed(6),
         thresholdWei: thresholdWei.toString(),
         lowDeposit,
+        // Who signs this estate's paymaster data: the town's gateway (ERC-7677), this estate's relayer, or nobody (a
+        // dev-mode paymaster). What an operator reads on every estate before the town's paymaster leaves dev mode.
+        signatures: paymasterSignaturesOf(c.env),
       },
       lowDeposit ? 503 : 200,
     );
@@ -6946,7 +6959,18 @@ app.get('/paymaster/status', async (c) => {
   }
 });
 
-function accountClient(env: Env): AgentAccountClient {
+/** Who signs this estate's paymaster data. Pure; a setting that cannot be honoured says so rather than throwing. */
+export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYMASTER_VERIFYING_SIGNER'>): 'chain-gateway' | 'relayer' | 'none' | 'misconfigured' {
+  try {
+    return paymasterServiceOf(env) ?? (env.PAYMASTER_VERIFYING_SIGNER ? 'relayer' : 'none');
+  } catch { return 'misconfigured'; }
+}
+
+/**
+ * The estate's account client. `signedInBrowser`: the ops it builds go back to a person to sign in the browser, so the
+ * town's paymaster signature is asked to stay good for an hour (BROWSER_SIGNED_CONTEXT), not the gateway's ten minutes.
+ */
+export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): AgentAccountClient {
   const client = new AgentAccountClient({
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
@@ -6962,7 +6986,12 @@ function accountClient(env: Env): AgentAccountClient {
   const call = client.submitCallUserOp.bind(client);
   client.submitDeployUserOp = feeCappedSend(deploy, env as never, readBaseFee) as typeof client.submitDeployUserOp;
   client.submitCallUserOp = feeCappedSend(call, env as never, readBaseFee) as typeof client.submitCallUserOp;
-  return client;
+  // THE ONE BUILD PATH, SPONSORED BY THE TOWN (ERC-7677). Every op this Worker builds comes from these two builders,
+  // whichever route asked, so under PAYMASTER_SERVICE=chain-gateway each one carries the town gateway's paymaster
+  // signature — the Home's ceremonies included: their ops are built here and only signed in the browser. Unset, the
+  // builders are untouched. A setting this code cannot honour throws here, before anything is built.
+  // An op a person signs in the browser can sit longer than the gateway's default ten minutes, so it asks for an hour.
+  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), entryPoint: env.ENTRY_POINT as Address, ...(o.signedInBrowser ? { context: BROWSER_SIGNED_CONTEXT } : {}) });
 }
 
 /**
@@ -7048,7 +7077,7 @@ export function teamGenesisDeps(env: Env, audit: AuditSink): TeamGenesisDeps {
         const kmsAccount = await getRelayerAccount(env, 'direct-deploy', audit);
         verifyingPaymaster = { signFn: async (hash) => (await kmsAccount.signMessage({ message: { raw: hash } })) as Hex };
       }
-      const { userOp, userOpHash, sender } = await accountClient(env).buildDeployUserOpForAgentAccount({ spec, callData: buildExecuteBatchCallData(calls), paymaster: env.PAYMASTER as Address, verifyingPaymaster });
+      const { userOp, userOpHash, sender } = await accountClient(env, { signedInBrowser: true }).buildDeployUserOpForAgentAccount({ spec, callData: buildExecuteBatchCallData(calls), paymaster: env.PAYMASTER as Address, verifyingPaymaster });
       if (sender.toLowerCase() !== child.toLowerCase()) throw new Error('built userOp sender ≠ predicted team SA');
       return { child, name, userOp: toJson(userOp as never), userOpHash, stewardship: grant.wire as DelegationWireV1, ...(planes ? { planes } : {}), ...(priced ? { nameLater: true, tld: canonical } : {}) };
     },
@@ -8420,7 +8449,7 @@ app.post('/session/deploy', async (c) => {
       };
     }
 
-    const { userOp, userOpHash, sender } = await accountClient(c.env).buildDeployUserOpForAgentAccount({
+    const { userOp, userOpHash, sender } = await accountClient(c.env, { signedInBrowser: true }).buildDeployUserOpForAgentAccount({
       spec: {
         custodians,
         passkey: passkeyInput
@@ -8647,7 +8676,7 @@ async function buildAccountCall(
     // not decide whether one is allowed.
     const { callGasLimit, gasBasis } = await sizeCallGas(c.env, body.sender, body.callData);
 
-    const { userOp, userOpHash, sender } = await accountClient(c.env).buildCallUserOp({
+    const { userOp, userOpHash, sender } = await accountClient(c.env, { signedInBrowser: true }).buildCallUserOp({
       sender: body.sender,
       callData: body.callData,
       paymaster: c.env.PAYMASTER as Address,

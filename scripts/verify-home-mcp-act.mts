@@ -18,7 +18,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createPublicClient, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
-import { fixture as fx, HOME, A2A, HOME_MCP } from './fixture.mts';
+import { fixture as fx, HOME, A2A, HOME_MCP, skipUnless } from './fixture.mts';
 import { gateChain } from './lib/gate-chain.mts';
 const MCP = HOME_MCP;
 const RPC = process.env.RPC_URL ?? `${A2A}/rpc`;
@@ -35,7 +35,7 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
 const nameOf = async (n: string): Promise<Address> => { if (/^0x[0-9a-fA-F]{40}$/.test(n)) return n.toLowerCase() as Address; const b = await j(await fetch(`${HOME}/connect/name-info?name=${encodeURIComponent(n)}`)); if (!b.exists || !b.agent) fail(`${n} is not registered`); return String(b.agent).toLowerCase() as Address; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const PAYEE = await nameOf(fx.treasuries.payee);
+const PAYEE = await nameOf(skipUnless(fx.treasuries.payee, 'payee treasury (treasuries.payee)'));
 /** The treasury HER AGENT pays from — read from the parked need of the ask-as-me ask below (way 4), never assumed. */
 let TREASURY = '' as Address;
 const CB = 'https://claude.ai/api/mcp/auth_callback';

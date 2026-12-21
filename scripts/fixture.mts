@@ -13,6 +13,8 @@
  * ledger's `fixture` names it and the runner exports it) ← the environment knobs the scripts already honoured
  * (`HOME_URL`, `A2A_URL`, `HOME_MCP_URL`, `HANDLE`). A role a deployment does not hold is `null` in its file, and a gate
  * that needs it says `⊘ skipped: …` and exits 0 — the runner shows it WAITING, never green (`skipUnless`).
+ * A file whose `home` is ANOTHER deployment's is laid over `foreignBase`, never over Faithnet's roster: what it does
+ * not name is null or missing (fail closed). `scripts/provision-gate-fixture.mts` writes such a file for an estate.
  *
  * The fixture names agents; it holds no key and grants nothing — the demo personas sign through the Home's own
  * persona-sign, exactly as the gates always did.
@@ -120,12 +122,47 @@ export const FAITHNET_FIXTURE: GateFixtureV1 = {
   publicKb: { discovery: 'https://discovery-a2a.faithnet.io' },
 };
 
-/** The file's blocks REPLACE the defaults — an organization named without an address must not inherit Faithnet's
- *  address; the string maps (`people`, `treasuries`, `absent`) merge per key so a file may name only what differs. */
+/**
+ * ANOTHER DEPLOYMENT'S FILE STARTS FROM NOTHING OF FAITHNET'S (fail closed). A file whose `home` is not Faithnet's names
+ * a deployment on another chain: Faithnet's agents, treasuries, organization and workspace are not accounts there, and a
+ * payment to one is refused for the wrong reason ("… is not an account on eip155:3437649"). Such a file is laid over
+ * this base, where every agent-bearing role is null (an object role) or missing (a person, a treasury): a gate that
+ * needs one the file does not name skips by name (`skipUnless`) or fails plainly, and never reaches a Faithnet address.
+ * Only what is no deployment's own carries over: the vault server id the Homes share by default, the skills registry
+ * (a public service, not an agent), and the names that resolve nowhere.
+ */
+export function foreignBase(home: string): GateFixtureV1 {
+  return {
+    home, a2a: '', homeMcp: '', edge: '',
+    vaultServerId: FAITHNET_FIXTURE.vaultServerId,
+    people: {} as GateFixtureV1['people'],
+    org: null as unknown as GateFixtureV1['org'],
+    workspace: null as unknown as GateFixtureV1['workspace'],
+    peerOrg: null,
+    treasuries: {} as GateFixtureV1['treasuries'],
+    specialist: null, ministry: null, team: null, team2: null,
+    ambiguousWords: [],
+    routineAgent: null,
+    skillsRegistry: FAITHNET_FIXTURE.skillsRegistry,
+    acpRuntime: null, containerRuntime: null, forge: null,
+    absent: { ...FAITHNET_FIXTURE.absent },
+    publicKb: null,
+  };
+}
+
+const origin = (u: string): string => u.trim().replace(/\/+$/, '').toLowerCase();
+/** Faithnet's Home answers at both hosts; a file naming either is about Faithnet. */
+const FAITHNET_HOMES = new Set([origin(FAITHNET_FIXTURE.home), 'https://faithnet.me']);
+
+/** The file's blocks REPLACE the base — an organization named without an address must not inherit another's address;
+ *  the string maps (`people`, `treasuries`, `absent`) merge per key so a file may name only what differs. The base is
+ *  Faithnet's roster only for a file about Faithnet (no `home`, or Faithnet's); any other starts from `foreignBase`. */
 const PER_KEY = new Set(['people', 'treasuries', 'absent']);
-function merge(base: GateFixtureV1, over: Record<string, unknown>): GateFixtureV1 {
+export function mergeFixture(file: Record<string, unknown>, faithnet: GateFixtureV1 = FAITHNET_FIXTURE): GateFixtureV1 {
+  const home = file.home;
+  const base = home === undefined || (typeof home === 'string' && (FAITHNET_HOMES.has(origin(home)) || origin(home) === origin(faithnet.home))) ? faithnet : foreignBase(String(home));
   const out: Record<string, unknown> = { ...base };
-  for (const [k, v] of Object.entries(over)) {
+  for (const [k, v] of Object.entries(file)) {
     if (k.startsWith('$')) continue;
     out[k] = PER_KEY.has(k) && v && typeof v === 'object' ? { ...(base as unknown as Record<string, Record<string, string>>)[k], ...(v as Record<string, string>) } : v;
   }
@@ -137,7 +174,7 @@ function load(): GateFixtureV1 {
   const path = process.env.FIXTURE_JSON;
   if (path) {
     if (!existsSync(path)) { console.error(`✗ FIXTURE_JSON names ${path}, which does not exist`); process.exit(1); }
-    fx = merge(fx, JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>);
+    fx = mergeFixture(JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>);
   }
   // the knobs the scripts always honoured, above the file
   if (process.env.HOME_URL) fx = { ...fx, home: process.env.HOME_URL };

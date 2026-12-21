@@ -121,3 +121,24 @@ test('every declared estate passes the AIMS shape; the two with registry agents 
   const withRegistry = readDeclarations().filter((d) => d.agents?.registry).map((d) => d.id);
   assert.deepEqual(withRegistry, ['faithnet', 'impact-agent']);
 });
+
+test('operational keys come from the record: three distinct non-deployer keys and an explicit dev mode off clear them', async () => {
+  const pinned = (await import('./estate-shape.mts')).deploymentRecord(JSON.parse(readFileSync(join(ROOT, 'estates/faithnet.estate.json'), 'utf8'))).file;
+  const dep = JSON.parse(readFileSync(resolve(ROOT, pinned), 'utf8')) as Record<string, unknown>;
+  const write = (name: string, over: Record<string, unknown>, drop: string[] = []) => {
+    const d: Record<string, unknown> = { ...dep, ...over };
+    for (const k of drop) delete d[k];
+    const f = join(tmp, `${name}.deployment.json`);
+    writeFileSync(f, JSON.stringify(d));
+    return relative(ROOT, f);
+  };
+  const keys = { bundlerSigner: `0x${'a1'.repeat(20)}`, sessionIssuer: `0x${'b2'.repeat(20)}`, verifyingSigner: `0x${'c3'.repeat(20)}` };
+  const clear = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', deploymentFile: write('keys-off', { ...keys, paymasterDevMode: false }) });
+  assert.ok(!clear.blockedBy.includes('operational-keys'));
+  // NEGATIVE TWIN: the same keys, but a record that does not say dev mode is off — absent is never a clearing value.
+  const silent = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', deploymentFile: write('keys-silent', keys, ['paymasterDevMode']) });
+  assert.deepEqual(silent.blockedDetail['operational-keys'], ['paymaster-dev-mode']);
+  // NEGATIVE TWIN: a key that is the deployer is named.
+  const deployer = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json', deploymentFile: write('keys-deployer', { ...keys, bundlerSigner: dep.deployer, paymasterDevMode: false }) });
+  assert.deepEqual(deployer.blockedDetail['operational-keys'], ['operational-key-is-deployer']);
+});
