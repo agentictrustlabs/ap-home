@@ -1935,6 +1935,8 @@ crons = ["17 * * * *"]
 binding = "AI"
 
 [env.fr-estate-6.vars]
+AKCS_INTERACTIONS_KEY_ID = "01a298d9-7e79-7c20-9868-32451bcdcf93"
+AKCS_RELAY_KEY_ID = "01a298d9-7bbe-71d0-90db-5c00ffa76ea3"
 ESTATE_ID = "fr-estate-6"
 ESTATE_STAGE = "development"
 AKCS_TENANT_ID = "fr-estate-6"
