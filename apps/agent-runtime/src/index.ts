@@ -4,7 +4,7 @@ import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/
 import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
 import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read.js';
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
-import { paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
+import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps } from './credential-issuer-deps.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
@@ -4698,7 +4698,7 @@ app.post('/harness/authorize', async (c) => {
   // R917-C-2: an EXISTING account approves under its current custody epoch — read, never assumed.
   const epoch = contractsGeneration(c.env) === 2 ? await readCustodyEpoch(createPublicClient({ transport: http(c.env.RPC_URL) }), delegator) : 0n;
   const calls = digests.map((d) => orgApproveHashCall(c.env, d as Hex, epoch, delegator));
-  const { userOp, userOpHash } = await accountClient(c.env).buildCallUserOp({
+  const { userOp, userOpHash } = await accountClient(c.env, { signedInBrowser: true }).buildCallUserOp({
     sender: delegator, callData: buildExecuteBatchCallData(calls), paymaster: c.env.PAYMASTER as Address,
     callGasLimit: 300_000n,
     ...(verifyingPaymaster ? { verifyingPaymaster } : {}),
@@ -6949,7 +6949,11 @@ export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYM
   } catch { return 'misconfigured'; }
 }
 
-export function accountClient(env: Env): AgentAccountClient {
+/**
+ * The estate's account client. `signedInBrowser`: the ops it builds go back to a person to sign in the browser, so the
+ * town's paymaster signature is asked to stay good for an hour (BROWSER_SIGNED_CONTEXT), not the gateway's ten minutes.
+ */
+export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): AgentAccountClient {
   const client = new AgentAccountClient({
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
@@ -6969,7 +6973,8 @@ export function accountClient(env: Env): AgentAccountClient {
   // whichever route asked, so under PAYMASTER_SERVICE=chain-gateway each one carries the town gateway's paymaster
   // signature — the Home's ceremonies included: their ops are built here and only signed in the browser. Unset, the
   // builders are untouched. A setting this code cannot honour throws here, before anything is built.
-  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), entryPoint: env.ENTRY_POINT as Address });
+  // An op a person signs in the browser can sit longer than the gateway's default ten minutes, so it asks for an hour.
+  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), entryPoint: env.ENTRY_POINT as Address, ...(o.signedInBrowser ? { context: BROWSER_SIGNED_CONTEXT } : {}) });
 }
 
 /**
@@ -7055,7 +7060,7 @@ export function teamGenesisDeps(env: Env, audit: AuditSink): TeamGenesisDeps {
         const kmsAccount = await getRelayerAccount(env, 'direct-deploy', audit);
         verifyingPaymaster = { signFn: async (hash) => (await kmsAccount.signMessage({ message: { raw: hash } })) as Hex };
       }
-      const { userOp, userOpHash, sender } = await accountClient(env).buildDeployUserOpForAgentAccount({ spec, callData: buildExecuteBatchCallData(calls), paymaster: env.PAYMASTER as Address, verifyingPaymaster });
+      const { userOp, userOpHash, sender } = await accountClient(env, { signedInBrowser: true }).buildDeployUserOpForAgentAccount({ spec, callData: buildExecuteBatchCallData(calls), paymaster: env.PAYMASTER as Address, verifyingPaymaster });
       if (sender.toLowerCase() !== child.toLowerCase()) throw new Error('built userOp sender ≠ predicted team SA');
       return { child, name, userOp: toJson(userOp as never), userOpHash, stewardship: grant.wire as DelegationWireV1, ...(planes ? { planes } : {}), ...(priced ? { nameLater: true, tld: canonical } : {}) };
     },
@@ -8427,7 +8432,7 @@ app.post('/session/deploy', async (c) => {
       };
     }
 
-    const { userOp, userOpHash, sender } = await accountClient(c.env).buildDeployUserOpForAgentAccount({
+    const { userOp, userOpHash, sender } = await accountClient(c.env, { signedInBrowser: true }).buildDeployUserOpForAgentAccount({
       spec: {
         custodians,
         passkey: passkeyInput
@@ -8654,7 +8659,7 @@ async function buildAccountCall(
     // not decide whether one is allowed.
     const { callGasLimit, gasBasis } = await sizeCallGas(c.env, body.sender, body.callData);
 
-    const { userOp, userOpHash, sender } = await accountClient(c.env).buildCallUserOp({
+    const { userOp, userOpHash, sender } = await accountClient(c.env, { signedInBrowser: true }).buildCallUserOp({
       sender: body.sender,
       callData: body.callData,
       paymaster: c.env.PAYMASTER as Address,

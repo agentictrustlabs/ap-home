@@ -28,6 +28,16 @@ import { createPaymasterClient, type GetPaymasterDataParameters, type GetPaymast
 export const PAYMASTER_SERVICE_CHAIN_GATEWAY = 'chain-gateway' as const;
 export type PaymasterServiceSetting = typeof PAYMASTER_SERVICE_CHAIN_GATEWAY;
 
+/**
+ * How long the town's paymaster signature must stay good for an operation a PERSON signs in the browser (a deploy, a
+ * team's genesis, an approval): the gateway signs for ten minutes unless asked, and such an op can sit longer before it
+ * is sent — past `validUntil` the EntryPoint refuses it (AA32). An hour, the most the gateway grants (ap-town
+ * chain-gateway, ERC-7677 context `{ validitySeconds }`) and what the estate's own relayer signed for. An op the runtime
+ * signs and sends at once needs no more than the default, so it does not ask.
+ */
+export const BROWSER_SIGNED_VALIDITY_S = 3600;
+export const BROWSER_SIGNED_CONTEXT = Object.freeze({ validitySeconds: BROWSER_SIGNED_VALIDITY_S });
+
 /** A setting this code cannot honour. Thrown, never routed around. */
 export class PaymasterServiceConfigError extends Error {
   constructor(message: string) { super(message); this.name = 'PaymasterServiceConfigError'; }
@@ -142,6 +152,9 @@ export interface PaymasterServiceOptions {
   rpcUrl: string;
   chainId: number;
   entryPoint: Address;
+  /** The ERC-7677 context sent with every operation this client builds: `BROWSER_SIGNED_CONTEXT` for one a person signs
+   *  in the browser; omitted, the service's default lifetime. */
+  context?: unknown;
   /** Tests: the paymaster service and the EntryPoint hash. Default: viem's ERC-7677 client at rpcUrl, and the
    *  EntryPoint's own `getUserOpHash` (the same read the builders make). */
   source?: PaymasterDataSource;
@@ -164,7 +177,7 @@ export function withPaymasterService<C extends Builders>(client: C, o: Paymaster
     (client as Builders)[name] = (async (opts: Parameters<Builders[K]>[0]) => {
       if (opts.verifyingPaymaster) throw new PaymasterServiceConfigError('this operation names its own paymaster signer, but the town\'s paymaster service signs here');
       const built = await build(opts);
-      const userOp = await sponsorUserOperation(built.userOp, { source, chainId: o.chainId, entryPoint: o.entryPoint, paymaster: opts.paymaster });
+      const userOp = await sponsorUserOperation(built.userOp, { source, chainId: o.chainId, entryPoint: o.entryPoint, paymaster: opts.paymaster, context: o.context });
       return { ...built, userOp, userOpHash: await hashOf(userOp) };
     }) as Builders[K];
   };
