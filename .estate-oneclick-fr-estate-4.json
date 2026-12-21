@@ -16,7 +16,9 @@
     "runtime: INFERENCE_URL removed — the template's value is faithchain's and fr-town-1 has none yet",
     "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet"
   ],
-  "operatorNotes": [],
+  "operatorNotes": [
+    "Naming gate for fr-estate-4: fr-town-1's governor allows the estate's gate (NAMING_GATE in its custody file) on the priced roots. Until then its people can claim names on the permissionless roots only."
+  ],
   "vercelProjectId": "prj_KbfdjFRS6GhWnzCnRpMsUKCqqssR",
   "homeHost": "fr-estate-4-home.vercel.app",
   "gatewayTokenHash": "7845008bd97f566478439c3ef6c4e451e5f2379ed3efb169c64e5193e217bc7b",
