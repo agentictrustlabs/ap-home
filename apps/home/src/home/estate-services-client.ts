@@ -4,11 +4,12 @@
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import type { ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { CHAIN, DEFAULT_RPC_URL } from '../lib/chain';
+import { TOWN_NAMING_ORIGIN } from '../lib/domain';
 import { executeCalls, presentRegisteredName, requestClaimTicket, type SignHash } from '../connect-client';
 import {
   buildAllowanceCall, buildConfigureCall, buildDirectNameCalls, buildDirectPrepayCalls, buildEstatePayCall, encodeDeskRequest,
-  erc20Abi, estateCreditsAbi, federationServicesAbi, kindHash, paymentFromWire,
-  type BadgeId, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
+  commonsNameState, erc20Abi, estateCreditsAbi, federationServicesAbi, isBridged, kindHash, paymentFromWire,
+  type BadgeId, type CommonsNameRead, type CommonsNameState, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
 } from '../lib/estate-services';
 
 let cached: Promise<EstateServicesAnswer> | null = null;
@@ -41,7 +42,7 @@ async function deskTicket(token: string, person: Address, label: string, tld: st
 
 /** After the desk claimed it: present the name, when Commons is this chain (otherwise the bridge delivers it there). */
 async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOwner: SignHash, label: string, tld: string, onStep?: (s: string) => void): Promise<boolean> {
-  if (cfg.coin.commonsChainId !== cfg.coin.chainId) return false;
+  if (isBridged(cfg.coin)) return false;
   const p = await presentRegisteredName({ owner: person, signOwner, label, tld, onStep });
   return p.ok;
 }
@@ -110,3 +111,30 @@ export async function configureEstate(input: { cfg: EstateServicesPublic; treasu
 /** Set (or, with zero, revoke) how much APrim `EstateCredits` may take from the treasury in all. */
 export const setEstateAllowance = (input: { cfg: EstateServicesPublic; treasury: Address; amount: bigint; signTreasury: SignHash }) =>
   executeCalls(input.treasury, input.signTreasury, [buildAllowanceCall(input.cfg.coin.coin, input.cfg.coin.credits, input.amount)]);
+
+// ── names on Commons, read through the federated naming service ────────────────────────────────────────────────
+/** The naming service that answers for Commons: the config's, else this Home's town's (which routes to the root). */
+export const commonsNamingOrigin = (cfg: EstateServicesPublic): string => cfg.coin.namingUrl ?? TOWN_NAMING_ORIGIN;
+
+/** `GET <naming>/api/name/<name>` — the root's answer for a name (ap-town apps/naming). null = could not ask. */
+export async function readCommonsName(cfg: EstateServicesPublic, name: string, fetchFn: typeof fetch = fetch): Promise<CommonsNameRead | null> {
+  try {
+    const r = await fetchFn(`${commonsNamingOrigin(cfg)}/api/name/${encodeURIComponent(name)}`, { headers: { accept: 'application/json' }, cache: 'no-store' });
+    if (!r.ok) return null;
+    const b = (await r.json()) as { status?: unknown; owner?: unknown; agent?: unknown };
+    return typeof b.status === 'string' ? { status: b.status, owner: typeof b.owner === 'string' ? b.owner : null, agent: typeof b.agent === 'string' ? b.agent : null } : null;
+  } catch { return null; }
+}
+export const commonsNameStateOf = async (cfg: EstateServicesPublic, name: string, person: Address): Promise<CommonsNameState> =>
+  commonsNameState(await readCommonsName(cfg, name), person);
+
+/** After a bridged payment: ask Commons until the name is the person's (the federation relays the message — a minute
+ *  or so). `true` once it is; `false` when it has not arrived in the time allowed (it may still: the page says so). */
+export async function waitForCommonsName(cfg: EstateServicesPublic, name: string, person: Address, opts: { tries?: number; everyMs?: number; fetchFn?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {}): Promise<boolean> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let i = 0; i < (opts.tries ?? 36); i++) {
+    if (commonsNameState(await readCommonsName(cfg, name, opts.fetchFn), person) === 'mine') return true;
+    await sleep(opts.everyMs ?? 5000);
+  }
+  return false;
+}

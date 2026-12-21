@@ -58,6 +58,10 @@ export interface FederationCoinConfig {
   bridge: Address;
   /** Commons' priced subregistry per ending (`me`, `org`, …). An ending absent here is not paid through the desk. */
   commonsSubregistries: Partial<Record<string, Address>>;
+  /** The federated naming service that answers for Commons (ap-town `apps/naming`: `GET <url>/api/name/<name>`, which
+   *  a town rooted at Commons routes to the root). Absent: this Home's own town naming service
+   *  (`NEXT_PUBLIC_TOWN_NAMING_ORIGIN`). */
+  namingUrl: string | null;
 }
 
 export interface CreditRule {
@@ -146,8 +150,18 @@ export function parseEstateServicesConfig(raw: string | undefined | null, expect
     desk: address(c.desk, 'federation.coin.desk')!,
     bridge: address(c.bridge, 'federation.coin.bridge')!,
     commonsSubregistries: subs,
+    namingUrl: namingUrlOf(c.namingUrl),
   };
   return { coin, credits: d.credits == null ? null : parseCredits(d.credits) };
+}
+
+function namingUrlOf(v: unknown): string | null {
+  if (v == null || v === '') return null;
+  try {
+    const u = new URL(String(v));
+    if (u.protocol !== 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') throw new Error();
+    return u.origin;
+  } catch { throw new Error('federation.coin.namingUrl is not an https origin'); }
 }
 
 function parseCredits(cr: Record<string, unknown>): EstateCreditsConfig {
@@ -375,4 +389,23 @@ export function operatorStep(input: { treasury: Address; homeGate: Address | nul
   if (!input.homeGate || lc(e.gate) !== lc(input.homeGate) || e.dailyCap === 0n) return 'gate-differs';
   if (!input.allowance || input.allowance === 0n) return 'allowance';
   return 'ready';
+}
+
+// ── names on Commons, when Commons is another chain (the bridged purchase) ─────────────────────────────────────
+/** Commons is not this Home's chain: a name is paid here, carried by the bridge, and claimed there. */
+export const isBridged = (coin: Pick<FederationCoinConfig, 'chainId' | 'commonsChainId'>): boolean => coin.commonsChainId !== coin.chainId;
+
+/** What the federated naming service says of a name (`GET /api/name/<name>`; ap-town apps/naming NameView). */
+export interface CommonsNameRead { status: string; owner: string | null; agent: string | null }
+export type CommonsNameState = 'available' | 'mine' | 'taken' | 'unclaimable' | 'unknown';
+
+/** The purchase card's reading of a Commons name, for `person`: free to claim, already theirs, someone else's. */
+export function commonsNameState(v: CommonsNameRead | null, person: string): CommonsNameState {
+  if (!v || typeof v.status !== 'string') return 'unknown';
+  if (v.status === 'available' || v.status === 'expired') return 'available';
+  if (v.status === 'registered') {
+    const p = person.toLowerCase();
+    return v.owner?.toLowerCase() === p || v.agent?.toLowerCase() === p ? 'mine' : 'taken';
+  }
+  return 'unclaimable'; // invalid, not-claimable
 }

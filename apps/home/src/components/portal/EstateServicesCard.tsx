@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { BusyButton } from '../shared/BusyButton';
 import { signHashFor, type Via } from '../../home/onboarding';
+import { readVerifiedEmails } from '../../home/credentials';
 import { askEstateGate, loadEstateServices, prepayService, readAprimBalance, readPrepaid } from '../../home/estate-services-client';
 import { APRIM_SYMBOL, SERVICE_LABEL, aprim, coverageFrom, coverageLine, estateDisplayName, toAprimUnits, type Coverage, type EstateServicesPublic } from '../../lib/estate-services';
 import { whitelabel } from '../../whitelabel/config';
@@ -47,6 +48,8 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
     void readAprimBalance(cfg, person).then(setHeld).catch(() => setHeld(null));
   }, [cfg, kind, person]);
   useEffect(() => { reload(); }, [reload]);
+  // The badge email: the person's newest verified Security email, when the Home has one; they can change it.
+  useEffect(() => { if (covered) void readVerifiedEmails(person).then((l) => { if (l[0]) setEmail((e) => e || l[0]!); }).catch(() => undefined); }, [covered, person]);
 
   useEffect(() => {
     if (!covered || amount === null || amount === 0n) { setCoverage({ state: 'none' }); return; }

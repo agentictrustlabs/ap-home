@@ -182,6 +182,20 @@ describe('one payment, signed by the gate, bound to the exact request', () => {
     const payer = await ticketFor({ payer: TREASURY });
     expect((await ask({ kind: 'naming', email: 'me@example.org', ticket: payer.ticket, ticketSignature: payer.sig })).body.error).toBe('bad_ticket');
   });
+  it('Commons on another chain: the payment names Commons’ chain id (EstateCredits bridges it to the desk)', async () => {
+    const COMMONS = 3431798;
+    const bridgedEnv = { ...baseEnv, ESTATE_SERVICES_JSON: CONFIG.replace(`"commonsChainId":${CHAIN}`, `"commonsChainId":${COMMONS}`) };
+    const t: ClaimTicketV1 = { parentNode: pkgNamehash('me') as Hex, label: 'grace', owner: PERSON, payer: DESK, price: 25_000000n, domain: ZERO32, expiry: BigInt(Math.floor(new Date('2026-12-20T12:10:00Z').getTime() / 1000)), nonce: `0x${'67'.repeat(32)}` as Hex };
+    const sig = await naming.signTypedData({ domain: claimTicketDomain(COMMONS, COMMONS_ME), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t });
+    const r = await ask({ kind: 'naming', email: 'me@example.org', ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() }, ticketSignature: sig }, bridgedEnv);
+    expect(r.status).toBe(200);
+    const p = paymentFromWire(r.body.payment as PaymentWire);
+    expect(p.chainId).toBe(BigInt(COMMONS));
+    expect(p.service).toBe(DESK);
+    // A ticket signed under this chain's domain is not a Commons ticket.
+    const wrong = await naming.signTypedData({ domain: claimTicketDomain(CHAIN, COMMONS_ME), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t });
+    expect((await ask({ kind: 'naming', email: 'me@example.org', ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() }, ticketSignature: wrong }, bridgedEnv)).body.error).toBe('bad_ticket');
+  });
   it('a name preview prices it and reads `left`, without a ticket and without signing', async () => {
     const r = await ask({ kind: 'naming', preview: true, label: 'grace', tld: 'me', email: 'me@example.org' });
     expect(r.status).toBe(200);
