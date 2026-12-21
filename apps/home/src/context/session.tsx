@@ -60,6 +60,7 @@ import { activateInteractionsIfNeeded, flushPendingPlaneGrants, refreshStewarded
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
+import { namesRoot } from '../lib/rooted-naming';
 import { ESTATE_NAME, NEW_PERSON_TLD } from '../lib/domain';
 import { readLocalHomeSession, SESSION_STORAGE_KEY } from '../lib/home-session';
 export const SESSION_KEY = SESSION_STORAGE_KEY;
@@ -251,8 +252,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     })().catch((e) => console.warn('[estate] declaration skipped:', e));
     // ap-town spec 431 D2 — every person has a treasury with 1,000 SHQ. Made here, once per agent per browser, only
     // when the ceremony is PROMPTLESS (KMS / social / demo custody): a passkey or wallet home is asked at its first
-    // purchase instead of being surprised by a prompt. Only once names are purchased on this chain.
-    if (!isPricedTld(NEW_PERSON_TLD)) return;
+    // purchase instead of being surprised by a prompt. Only once names are purchased: on this chain, or — on a town rooted
+    // at AP Commons — at the Commons desk, where a person's own APrim is paid from this treasury and an estate's payment
+    // for them is made to it. (Rooted towns skipped this, so their people had no treasury at all: found by
+    // verify-home-mcp-authority on fr-estate-6, "No treasury is chartered under you".)
+    if (!isPricedTld(NEW_PERSON_TLD) && !namesRoot()) return;
     const memo = `ap-treasury-birthright:${addr.toLowerCase()}`;
     let done = false;
     try { done = localStorage.getItem(memo) === '1'; } catch { /* storage blocked */ }
