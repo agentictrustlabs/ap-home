@@ -552,6 +552,7 @@ workers_dev = true
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.fr-estate-2.vars]
+VAULT_KEY_SERVER_DELEGATE = "0xd5F7a13443CBDa82A5F83A1186eF41454bf133da"
 AKCS_TENANT_ID = "fr-estate-2"
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
 MCP_AUDIENCE = "urn:mcp:server:person"
