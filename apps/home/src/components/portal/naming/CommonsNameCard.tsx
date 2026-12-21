@@ -1,0 +1,37 @@
+'use client';
+// A person's name on AP Commons, from a Home whose names live there (spec 459: ONE root; spec 460 §0b′: the estate
+// pays at the moment of paying). Used when this Home's town is rooted at AP Commons — another chain — so the ending is
+// not sold on this chain at all: availability is Commons' answer, and the payment is made here and relayed there
+// (EstatePaysName does both). A Home on Commons itself, or with no estate-services config, never shows this card.
+import { useState } from 'react';
+import type { Address } from '@agenticprimitives/types';
+import type { Via } from '../../../home/onboarding';
+import { isBridged, type EstateServicesPublic } from '../../../lib/estate-services';
+import { nameLabel } from '../../../lib/domain';
+import { cardSty, inputSty, mutedText } from '../theme';
+import { EstatePaysName } from './EstatePaysName';
+
+/** Does AP Commons sell this ending to this Home, on another chain? Pure. */
+export const commonsSells = (cfg: EstateServicesPublic | null, tld: string): boolean =>
+  !!cfg && isBridged(cfg.coin) && !!cfg.coin.commonsSubregistries[tld];
+
+export function CommonsNameCard({ owner, via, token, tld, initialLabel, onDone }: {
+  owner: Address; via: Via; token: string | null; tld: string; initialLabel?: string | undefined; onDone: (name: string) => void;
+}) {
+  const [value, setValue] = useState(initialLabel ?? '');
+  const label = nameLabel(value);
+  return (
+    <div style={{ ...cardSty, marginBottom: '1.1rem' }}>
+      <h3 style={{ marginTop: 0, marginBottom: '.3rem' }}>{`Claim your .${tld} name`}</h3>
+      <p style={{ fontSize: '.85rem', color: 'var(--color-text-body)', margin: '0 0 .7rem' }}>
+        Names live on AP Commons, one namespace for every town. Pick a name; the line below says who pays for it.
+      </p>
+      <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="new name" autoCapitalize="none" spellCheck={false}
+          aria-label={`New .${tld} name`} style={{ ...inputSty, flex: 1, minWidth: 180 }} />
+        <span style={{ ...mutedText, fontSize: '.82rem' }}>.{tld}</span>
+      </div>
+      <EstatePaysName owner={owner} via={via} token={token} tld={tld} label={label} available={false} onDone={onDone} />
+    </div>
+  );
+}

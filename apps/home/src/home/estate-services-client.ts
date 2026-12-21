@@ -21,14 +21,14 @@ export function loadEstateServices(): Promise<EstateServicesAnswer> {
 
 export type GateAnswer =
   | { ok: true; preview?: boolean; rule: string; badge: BadgeId; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
-  | { ok: false; error: string; detail?: string; left?: string; badge?: BadgeId; need?: 'email' | 'verify' };
+  | { ok: false; error: string; detail?: string; left?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' };
 
 /** Ask the estate's payment gate. A preview signs nothing. */
 export async function askEstateGate(token: string, body: Record<string, unknown>): Promise<GateAnswer> {
   const res = await fetch('/connect/estate-pay', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   const b = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (res.ok && b.ok) return b as GateAnswer;
-  return { ok: false, error: String(b.error ?? `HTTP ${res.status}`), ...(b.detail ? { detail: String(b.detail) } : {}), ...(b.left != null ? { left: String(b.left) } : {}), ...(b.badge ? { badge: b.badge as BadgeId } : {}), ...(b.need ? { need: b.need as 'email' | 'verify' } : {}) };
+  return { ok: false, error: String(b.error ?? `HTTP ${res.status}`), ...(b.detail ? { detail: String(b.detail) } : {}), ...(b.left != null ? { left: String(b.left) } : {}), ...(b.badge ? { badge: b.badge as BadgeId } : {}), ...(b.need ? { need: b.need as 'email' | 'verify' | 'demo' } : {}) };
 }
 
 const ticketWire = (t: ClaimTicketV1): Record<string, string> => ({ ...t, price: t.price.toString(), expiry: t.expiry.toString() });

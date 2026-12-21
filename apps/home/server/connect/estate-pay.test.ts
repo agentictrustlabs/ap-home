@@ -41,6 +41,7 @@ const chain: EstateChain = {
 const deps: EstatePayDeps = {
   session: async () => session,
   emailAgent: async (_e, email) => emails.get(email) ?? null,
+  demoPerson: (env, person) => (env as { DEMO_PERSONAS_ENABLED?: string }).DEMO_PERSONAS_ENABLED === 'true' && person === PERSON,
   chain: () => chain,
   now: () => new Date('2026-12-20T12:00:00Z'),
   nonce: () => `0x${'55'.repeat(32)}` as Hex,
@@ -115,6 +116,24 @@ describe('the badge is required, and checked now', () => {
     expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).status).toBe(200);
     emails.delete('me@example.org');
     expect((await ask({ kind: 'kms', amount: '5', email: 'me@example.org' })).status).toBe(402);
+  });
+});
+
+describe('the demo-person badge: a development Home’s demo people only', () => {
+  const DEMO = JSON.stringify({ ...JSON.parse(CONFIG), credits: { ...JSON.parse(CONFIG).credits, rules: [{ id: 'demo', badge: 'demo-person', limit: '20', kinds: ['naming', 'kms'] }] } });
+  it('pays for a demo person, with no email, only while the Home runs demo people', async () => {
+    const on = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: DEMO, DEMO_PERSONAS_ENABLED: 'true' });
+    expect(on.status).toBe(200);
+    expect(on.body.badge).toBe('demo-person');
+    const off = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: DEMO });
+    expect(off.status).toBe(402);
+    expect(off.body).toMatchObject({ error: 'badge_required', badge: 'demo-person', need: 'demo' });
+  });
+  it('refuses a person who is not one of its demo people', async () => {
+    session = { person: OTHER, custodies: true };
+    const r = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: DEMO, DEMO_PERSONAS_ENABLED: 'true' });
+    expect(r.status).toBe(402);
+    expect(r.body.need).toBe('demo');
   });
 });
 

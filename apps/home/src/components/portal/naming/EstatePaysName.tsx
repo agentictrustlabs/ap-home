@@ -122,6 +122,8 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
 
   const canSelf = held !== null && price !== null && held >= price && free;
   const showEstate = !!cfg.credits && coverage.state !== 'none';
+  // The email controls only when the rule that pays for names asks for a verified email (not for a demo person's badge).
+  const askEmail = !!cfg.credits?.rules.some((r) => r.badge === 'email-verified' && r.kinds.includes('naming'));
   const commonsLine = !bridged || commons === null ? null
     : commons === 'checking' ? 'Checking AP Commons…'
     : commons === 'available' ? `${name} is free on AP Commons, where names live.`
@@ -137,13 +139,13 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
         <>
           <p style={{ margin: '0 0 .4rem' }}>{coverage.state === 'covers' ? <strong>{coverageLine(estate, coverage, price)}</strong> : coverageLine(estate, coverage, price)}</p>
           <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            {emails.length > 0 && (
+            {askEmail && emails.length > 0 && (
               <select value={picked} onChange={(e) => setPicked(e.target.value)} aria-label="Your verified email on this Home" disabled={busy !== null} style={{ ...inputSty, minWidth: 200 }}>
                 {emails.map((m) => <option key={m} value={m}>{m}</option>)}
                 <option value={OTHER}>another verified email…</option>
               </select>
             )}
-            {(emails.length === 0 || picked === OTHER) && (
+            {askEmail && (emails.length === 0 || picked === OTHER) && (
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="your verified email on this Home" inputMode="email" aria-label="Your verified email on this Home" style={{ ...inputSty, flex: 1, minWidth: 200 }} disabled={busy !== null} />
             )}
             <BusyButton busy={busy === 'estate'} busyLabel={step || 'Claiming…'} style={btnPrimarySty} onClick={() => void pay('estate')} disabled={coverage.state !== 'covers' || busy !== null}>
