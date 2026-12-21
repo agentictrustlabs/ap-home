@@ -13,13 +13,15 @@
     "home",
     "estate-name",
     "deploy",
-    "federation"
+    "federation",
+    "vault-custody"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
     "runtime: INFERENCE_URL removed — the template's value is faithchain's and fr-town-1 has none yet",
     "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet",
-    "Federation services: treasury 0x5719c6835118cf18d3ad753b922300709683c3e3, payment gate 0x4ed932fccd5ef8c3568fb028dfc0f255c8095762, naming gate 0x4ed932fccd5ef8c3568fb028dfc0f255c8095762 — published at https://fr-estate-7-home.vercel.app/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury); approved estates are listed at https://federation.agenticprimitives.foundation/directory/api/estates. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit)."
+    "Federation services: treasury 0x5719c6835118cf18d3ad753b922300709683c3e3, payment gate 0x4ed932fccd5ef8c3568fb028dfc0f255c8095762, naming gate 0x4ed932fccd5ef8c3568fb028dfc0f255c8095762 — published at https://fr-estate-7-home.vercel.app/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury); approved estates are listed at https://federation.agenticprimitives.foundation/directory/api/estates. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit).",
+    "Every estate agent (interactions, harness, estate agent, treasury, registry) is custodied by the key vault's interactions key 0x0d472106c940f9c4715b17bbb4c3acd9e022bc8d; the local relay and interactions keys were deleted from the custody file. Changing the treasury's settings from now on goes through the key vault, not a key on a machine."
   ],
   "operatorNotes": [],
   "vercelProjectId": "prj_JSYYIgOOCJXoH4mHLRqNKCkqNItI",
