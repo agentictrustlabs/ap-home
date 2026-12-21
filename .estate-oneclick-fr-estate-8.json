@@ -11,12 +11,14 @@
     "deploy",
     "custody",
     "home",
-    "estate-name"
+    "estate-name",
+    "federation"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
     "runtime: INFERENCE_URL removed — the template's value is faithchain's and fr-town-1 has none yet",
-    "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet"
+    "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-1 has none yet",
+    "Federation services: treasury 0x9ef67411d6f34ab034537a77ffe9e01fd1d03403, payment gate 0x03b79f44ae37451b753faed3c71526d1710b5277, naming gate 0x03b79f44ae37451b753faed3c71526d1710b5277 — published at https://fr-estate-8-home.vercel.app/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury); approved estates are listed at https://federation.agenticprimitives.foundation/directory/api/estates. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit)."
   ],
   "operatorNotes": [],
   "vercelProjectId": "prj_GdPbHvPNGfALkL3p6sG4YmWBkjEq",
@@ -24,5 +26,6 @@
   "gatewayTokenHash": "3cd91306ea673841f639c16e57437276bc4649cc7903b698c98f56d738dcd5b6",
   "deployedDigest": "79391004aedc9e1fa35b85cdd8b27c5633673b2b86b4838fa0d7e625b60f4f67",
   "kvStoreId": "store_JTZmHxVckGt8yQVL",
-  "kvConnected": true
+  "kvConnected": true,
+  "federationHome": "b80e038bfa673246e7c4f41972d7ab0926719c4e86d1e13aa5879539ab84dfac"
 }
