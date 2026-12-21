@@ -31,6 +31,7 @@ import type { Hex } from 'viem';
 import { parseEstateServicesConfig, type EstateServicesConfig } from '../apps/home/src/lib/estate-services';
 import { EXIT, USAGE, configFindings, parseOptions, type Options } from './lib/estate-treasury.mts';
 import { estateTreasury } from './lib/estate-treasury-chain.mts';
+import { paymasterServiceOf } from '../apps/shared/src/paymaster-service.ts';
 
 let opts: Options;
 try { opts = parseOptions(process.argv.slice(2)); } catch (e) { console.error(`${(e as Error).message}\n${USAGE}`); process.exit(EXIT.usage); }
@@ -68,6 +69,7 @@ if (opts.gate && !services) { console.error('--gate needs the federation address
 
 const r = await estateTreasury({
   estate, rpcUrl: RPC, chainId: CHAIN_ID, deployment: DEP, interactionsKey: interactions, ...(relay ? { relayKey: relay } : {}), services,
+  paymasterService: paymasterServiceOf(process.env), // PAYMASTER_SERVICE=chain-gateway: the town's gateway signs each op's paymaster data
   gate: opts.gate, dailyCap: opts.dailyCap, limit: opts.limit, run: opts.run,
   overrides: { profileResolver: env.PROFILE_RESOLVER, paymaster: env.PAYMASTER, relationships: env.AGENT_RELATIONSHIP },
 }).catch((e: Error) => { console.error(`reading the chain failed: ${e.message.split('\n')[0]!.slice(0, 300)}`); process.exit(EXIT.failed); });

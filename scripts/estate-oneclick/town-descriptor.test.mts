@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { canonical, deploymentEpoch, loadTown, townFromDescriptor } from './town.mts';
+import { canonical, deploymentEpoch, loadTown, resolveTown, townFromDescriptor } from './town.mts';
+import { paymasterServiceForDeployment, townVarsFromDeployment } from '../estate-shape.mts';
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, '0')}`;
 const record = { chainId: 3432062, contractsGeneration: 5, agentAccountFactory: a(1), agentAccountImplementation: a(2), delegationManager: a(3), universalSignatureValidator: a(4) };
@@ -71,4 +72,35 @@ test('a malformed federation block stops the build rather than being read as "no
   await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { coin: { ...federation.coin, coin: a(0) } } })), o), /federation.coin.coin is not an address/);
   await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { approvals: 'x' } })), o), /has no coin/);
   await assert.rejects(townFromDescriptor(await sign(descriptor({ federation: { ...federation, approvals: 'http://x' } })), o), /approvals is not an https URL/);
+});
+
+// THE TOWN'S PAYMASTER SERVICE comes from its signed record (ERC-7677; apps/shared/src/paymaster-service.ts): a
+// generation-5 paymaster with a verifying signer is asked through the town's gateway, and nothing else is.
+test('the record says whether the town\'s gateway signs paymaster data: a verifying signer on generation 5, and only that', () => {
+  assert.equal(paymasterServiceForDeployment({ ...record, verifyingSigner: a(7) }), 'chain-gateway');
+  assert.equal(townVarsFromDeployment({ ...record, verifyingSigner: a(7) }).vars.PAYMASTER_SERVICE, 'chain-gateway');
+  for (const dep of [record, { ...record, verifyingSigner: a(0) }, { ...record, verifyingSigner: 'nope' }, { ...record, contractsGeneration: 4, verifyingSigner: a(7) }]) {
+    assert.equal(paymasterServiceForDeployment(dep), null);
+    assert.equal(townVarsFromDeployment(dep).vars.PAYMASTER_SERVICE, undefined);
+    assert.ok(!townVarsFromDeployment(dep).missing.some((m) => m.includes('PAYMASTER_SERVICE')), 'no service is a setting, not a missing one');
+  }
+});
+
+test('resolveTown hands every script the town\'s setting — set from the record, removed when the record has none', async () => {
+  const keep = { fetch: globalThis.fetch, env: { ...process.env } };
+  try {
+    for (const [dep, want] of [[{ ...record, verifyingSigner: a(7) }, 'chain-gateway'], [record, undefined]] as const) {
+      const signed = await sign(descriptor({ chain: { ...descriptor().chain, deploymentEpoch: deploymentEpoch(dep), deployment: dep } }));
+      globalThis.fetch = (async () => new Response(JSON.stringify(signed), { status: 200 })) as typeof fetch;
+      process.env.TOWN_DESCRIPTOR_URL = 'https://agent.example/.well-known/ap-town.json';
+      delete process.env.TOWN_PROFILE_FILE; delete process.env.TOWN_DESCRIPTOR_SIGNER;
+      process.env.PAYMASTER_SERVICE = 'left-over-from-the-shell';
+      await resolveTown();
+      assert.equal(process.env.PAYMASTER_SERVICE, want);
+    }
+  } finally {
+    globalThis.fetch = keep.fetch;
+    for (const k of Object.keys(process.env)) if (!(k in keep.env)) delete process.env[k];
+    Object.assign(process.env, keep.env);
+  }
 });
