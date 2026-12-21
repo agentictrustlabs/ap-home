@@ -123,6 +123,10 @@ if (request.town) {
 const TOWN = await resolveTown();
 const OWN = request.hosting === 'own';
 // In the shared key custody, a tenant from another town is labelled `<town>/<estate>`; faithnet's stay as they were.
+/** The Home's gate is its vault key (ap-home #279) for a HOSTED estate on a town rooted at AP Commons. Elsewhere —
+ *  an own-accounts estate, or a town whose names live on its own chain (the names step registers the gate there
+ *  BEFORE the Home exists) — the legacy naming/payment gate keys remain, until those paths take the vault key too. */
+function useVaultGate(): boolean { return !OWN && namesAtCommons(); }
 const tenantLabel = TOWN.deployment ? `${TOWN.town}/${request.id}` : request.id;
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
@@ -728,7 +732,10 @@ const steps: Record<string, Step> = {
         await mustCheckpoint('agents');
       }
       chmodSync(LOCAL, 0o600);
-      ensureNamingGate(LOCAL);
+      // A raw naming gate key only where the legacy path still signs with it: an estate on its owner's accounts, or a
+      // town whose names live on its own chain (the `names` step registers it there). A hosted estate on a town rooted
+      // at AP Commons signs with its vault gate (home step), and a key made here would sit unused in the custody file.
+      if (!useVaultGate()) ensureNamingGate(LOCAL);
       await mustCheckpoint('agents');
       // THE HOME'S SIGNING KEY. bootstrap-estate does not make one, and the Home throws without it
       // (apps/home/server/_lib/server-broker.ts). Same shape as scripts/gen-dev-vars.ts: an ES256 P-256 private JWK.
@@ -855,7 +862,7 @@ const steps: Record<string, Step> = {
       // caller confined to it (kms.mts bindHome). No gate key is generated, written to the custody file or installed
       // on Vercel. An estate on its owner's accounts keeps the legacy naming-gate key until its town package carries the
       // Home's caller too.
-      const vaultGate = !OWN;
+      const vaultGate = useVaultGate();
       let gateVars: { sensitive: Record<string, string>; plain: Record<string, string> } = { sensitive: {}, plain: {} };
       if (vaultGate) {
         const keyId = DRY ? 'dry-home-gate' : withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
@@ -1000,7 +1007,7 @@ const steps: Record<string, Step> = {
       //    A HOSTED estate's gate is its vault key (home step): its address is read from the live Home, and no key is made.
       let gate: { key?: `0x${string}`; address: string };
       let naming: { address: string };
-      if (!OWN) {
+      if (useVaultGate()) {
         if (DRY) { gate = { address: fakeAddr(`home-gate${request.id}`) }; }
         else {
           const r = await ctx.http(`https://${d.homeHost}/connect/estate-services`);
@@ -1390,7 +1397,7 @@ async function main() {
   // The naming gate: a hosted estate's is its vault key, read from the live Home; an own-accounts estate's is the key
   // in its custody file. Never made here — a handover that generated a key would hand over one nothing trusts.
   let namingGate: string;
-  if (!OWN) {
+  if (useVaultGate()) {
     const r = DRY ? null : await ctx.http(`https://${d.homeHost}/connect/estate-services`);
     namingGate = DRY ? fakeAddr(`home-gate${request.id}`) : String((r && r.status === 200 ? (await r.json()).namingGate : '') ?? '');
     if (!/^0x[0-9a-fA-F]{40}$/.test(namingGate)) throw new Error('the Home does not report its vault gate; resume the home step before handover');
