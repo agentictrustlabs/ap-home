@@ -13,7 +13,8 @@
     "home",
     "estate-name",
     "federation",
-    "vault-custody"
+    "vault-custody",
+    "town"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
