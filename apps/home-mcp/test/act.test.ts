@@ -12,16 +12,20 @@ const ALICE = '0x1111111111111111111111111111111111111111';
 const wire = (over: Partial<Record<string, unknown>> = {}, cap = 'messaging.send', limits?: Record<string, unknown>) => ({ v: 1, template: 'act-as-me', capability: cap, wire: { delegator: ALICE, delegate: ADDR, caveats: [], salt: '1', signature: '0x03', ...over }, ref: '0xabc', requirement: { type: 'x', actions: [cap], validUntil: 1, ...(limits ? { limits } : {}) } });
 
 describe('scope act', () => {
-  it('is granted only by the operator: the registration flag or the allowlist — never the body alone', () => {
-    expect(clientMayAct({}, 'claude-dcr', undefined)).toBe(false);
-    expect(clientMayAct({}, 'claude-dcr', true)).toBe(true);
-    expect(clientMayAct({ ACT_CLIENT_IDS: 'a, b' }, 'b', undefined)).toBe(true);
+  it('is granted only to the people who allowed the registration, or by a listed redirect — never the body alone', () => {
+    const BOB = '0x2222222222222222222222222222222222222222';
+    expect(clientMayAct({}, { client_id: 'claude-dcr' })).toBe(false);
+    expect(clientMayAct({}, { client_id: 'claude-dcr' }, ALICE)).toBe(false);
+    expect(clientMayAct({}, { client_id: 'c', act_by: [ALICE] }, ALICE.toUpperCase().replace('0X', '0x'))).toBe(true);
+    expect(clientMayAct({}, { client_id: 'c', act_by: [BOB] }, ALICE)).toBe(false);
+    expect(clientMayAct({}, { client_id: 'c', act: true }, ALICE)).toBe(false); // a retired operator flag allows nobody
+    expect(clientMayAct({}, { client_id: 'home-mcp-key', act: true }, ALICE)).toBe(true);
     // A host that re-registers every attempt is named by its redirect URI; a registration with any other URI is not.
     const env = { ACT_REDIRECT_URIS: 'https://agent.meta.ai/api/hatch/oauth/callback' };
-    expect(clientMayAct(env, 'mcp_fresh', undefined, ['https://agent.meta.ai/api/hatch/oauth/callback'])).toBe(true);
-    expect(clientMayAct(env, 'mcp_fresh', undefined, ['https://agent.meta.ai/api/hatch/oauth/callback', 'https://evil.example/cb'])).toBe(false);
-    expect(clientMayAct(env, 'mcp_fresh', undefined, [])).toBe(false);
-    expect(clientMayAct({}, 'mcp_fresh', undefined, ['https://agent.meta.ai/api/hatch/oauth/callback'])).toBe(false);
+    expect(clientMayAct(env, { client_id: 'mcp_fresh', redirect_uris: ['https://agent.meta.ai/api/hatch/oauth/callback'] }, ALICE)).toBe(true);
+    expect(clientMayAct(env, { client_id: 'mcp_fresh', redirect_uris: ['https://agent.meta.ai/api/hatch/oauth/callback', 'https://evil.example/cb'] })).toBe(false);
+    expect(clientMayAct(env, { client_id: 'mcp_fresh', redirect_uris: [] })).toBe(false);
+    expect(clientMayAct({}, { client_id: 'mcp_fresh', redirect_uris: ['https://agent.meta.ai/api/hatch/oauth/callback'] })).toBe(false);
     expect(requestsAct(['ask'])).toBe(false);
     expect(requestsAct(['ask', 'act'])).toBe(true);
   });

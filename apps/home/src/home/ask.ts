@@ -859,7 +859,7 @@ export function checkApprovalBatch(
     calls = d.args[0];
   } catch { return refuse('not an approval batch'); }
   const g = expected.generation;
-  const scheme = g === 1 ? { generation: 1 as const } : g === 2 ? { generation: 2 as const, epoch: expected.epoch ?? refuse('no custody epoch read') } : { generation: g as 3 | 4, account: expected.delegator };
+  const scheme = g === 1 ? { generation: 1 as const } : g === 2 ? { generation: 2 as const, epoch: expected.epoch ?? refuse('no custody epoch read') } : { generation: g as 3 | 4 | 5, account: expected.delegator };
   const want = expected.digests.map((d) => buildApproveHashCall(CONTRACTS.approvedHashRegistry as Address, d, scheme as never));
   if (calls.length !== want.length) refuse(`${calls.length} calls for ${want.length} approvals`);
   calls.forEach((c, i) => {
