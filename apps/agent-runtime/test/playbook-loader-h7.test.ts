@@ -22,19 +22,22 @@ beforeEach(() => { clearPlaybookMemo(); vi.stubGlobal('fetch', async () => new R
 afterEach(() => vi.unstubAllGlobals());
 
 describe('H7 — every PINNED definition loads through the runtime loader (the pin bump must not strip a playbook)', () => {
-  it('the policy is the dated transitional one, passed explicitly', () => {
-    expect(MISSING_ADAPTER_POLICY).toBe('report');
+  it("the policy is the rule, 'refuse', passed explicitly (the dated 'report' knob is gone)", () => {
+    expect(MISSING_ADAPTER_POLICY).toBe('refuse');
   });
   for (const [key, pin] of pins) {
-    it(`${key} (${pin.digest.slice(0, 10)}…) loads under 'report' and names its acts without an adapter`, async () => {
+    // THE GUARD ON THE FLIP: a pinned definition with an act that declares no adapter would be REFUSED under 'refuse'
+    // and its agents would run bare. This fails until the recompiled definitions (~/skills adapters republished) are
+    // re-pinned — so the flip cannot merge ahead of the re-pin.
+    it(`${key} (${pin.digest.slice(0, 10)}…) loads under 'refuse': every act declares its adapter`, async () => {
       const def = snapshot(key);
       expect(definitionDigest(def)).toBe(pin.digest);
       const out = await loadPlaybookOutcome(reader(assignment(def)), '0x00000000000000000000000000000000000000a1', () => {});
+      expect(out.kind === 'refused' ? out.missingAdapters ?? [out.reason] : []).toEqual([]);
       expect(out.kind).toBe('loaded');
       if (out.kind !== 'loaded') return;
       expect(out.playbook.digest).toBe(pin.digest);
-      // The snapshots predate the adapter declarations (~/skills S1–S3): every act is named, none silently.
-      expect(Array.isArray(out.playbook.missingAdapters ?? [])).toBe(true);
+      expect(out.playbook.missingAdapters ?? []).toEqual([]);
     });
   }
 
@@ -92,9 +95,10 @@ describe('H7 — the adapter rule applies to the OFFER (built-ins included)', ()
     expect(rep.offered.map((t) => t.id)).toEqual(['treasury.payment.execute', 'messaging.direct.send']);
     expect(rep.missing).toContain('messaging.direct.send');
   });
-  it("the runtime's bare offer, under 'report' (this push), withholds nothing and names every act without an adapter", () => {
+  it("the runtime's bare offer under 'refuse' withholds nothing: every built-in act declares its adapter", () => {
     const bare = scopedActionTools(undefined, null);
     const r = applyAdapterPolicy(bare, MISSING_ADAPTER_POLICY);
+    expect(r.missing).toEqual([]);
     expect(r.offered.length).toBe(bare.length);
     expect(r.withheld).toEqual([]);
   });

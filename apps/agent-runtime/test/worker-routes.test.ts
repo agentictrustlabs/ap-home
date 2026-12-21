@@ -51,7 +51,7 @@ describe('liveness and the public surface', () => {
 
   it('publishes the playbook census on /health (spec 450 condition 6 / M17): the loader policy and the pinned digests', async () => {
     const body = await (await app.fetch(req('/health'), {} as Parameters<typeof app.fetch>[1])).json() as { playbooks?: { missingAdapter?: string; pinned?: Array<{ key: string; digest: string }> } };
-    expect(['refuse', 'report']).toContain(body.playbooks?.missingAdapter);
+    expect(body.playbooks?.missingAdapter).toBe('refuse');
     expect(body.playbooks?.pinned?.length).toBeGreaterThan(0);
     for (const p of body.playbooks!.pinned!) expect(p.digest).toMatch(/^0x[0-9a-f]{64}$/);
   });
