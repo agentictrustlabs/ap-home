@@ -53,11 +53,44 @@ export async function dnsExists(host: string, fetchFn: typeof fetch = fetch): Pr
 }
 
 /**
- * Is the domain rule on for this Home? `NAMING_DOMAIN_RULE=off` turns it off (the owner's choice, 2026-12-21: off for
- * end-to-end testing until the DNS proof is wired in). Anything else, or unset, keeps it on: on by default.
+ * Which domain rule this Home applies (`NAMING_DOMAIN_RULE`; the owner's choice, 2026-12-21):
+ *   - `exact` (the default): a name need not exist in DNS, but the name itself (`maya.me`) must NOT be a registered
+ *     internet domain — unless its holder's `_ens.<name> TXT "a=<owner>"` names the owner (the ENS format).
+ *   - `label`: the earlier rule — `<label>.com` / `<label>.org` existing needs a verified email at that domain.
+ *   - `off`: no DNS check at all.
  */
-export const domainRuleOn = (env: { NAMING_DOMAIN_RULE?: string } | undefined): boolean =>
-  (env?.NAMING_DOMAIN_RULE ?? '').trim().toLowerCase() !== 'off';
+export type DomainRule = 'exact' | 'label' | 'off';
+export const domainRule = (env: { NAMING_DOMAIN_RULE?: string } | undefined): DomainRule => {
+  const v = (env?.NAMING_DOMAIN_RULE ?? '').trim().toLowerCase();
+  return v === 'label' || v === 'off' ? v : 'exact';
+};
+
+/** Does `_ens.<name>` carry `a=<owner>`? The domain holder's proof, ENS's format. `null` = could not ask. */
+export async function dnsProves(name: string, owner: string, fetchFn: typeof fetch = fetch): Promise<boolean | null> {
+  try {
+    const r = await fetchFn(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent('_ens.' + name)}&type=TXT`, { headers: { accept: 'application/dns-json' } });
+    if (!r.ok) return null;
+    const b = (await r.json()) as { Answer?: { type?: number; data?: string }[] };
+    const want = 'a=' + owner.toLowerCase();
+    return (b.Answer ?? []).some((a) => a.type === 16 && String(a.data ?? '').replace(/"/g, '').split(/\s+/).some((kv) => kv.toLowerCase() === want));
+  } catch { return null; }
+}
+
+/** The `exact` rule's answer for `name` (and, when known, the owner who would hold it). Never "free" when DNS could not be asked. */
+export async function exactDomainCheck(name: string, owner: string | null, fetchFn: typeof fetch = fetch): Promise<{ registered: boolean; proven: boolean; unknown: boolean }> {
+  const exists = await dnsExists(name, fetchFn);
+  if (exists === null) return { registered: false, proven: false, unknown: true };
+  if (!exists) return { registered: false, proven: false, unknown: false };
+  const proven = owner ? await dnsProves(name, owner, fetchFn) : false;
+  return { registered: true, proven: proven === true, unknown: proven === null };
+}
+
+/** The refusal a registered internet domain gets under the `exact` rule. */
+export const domainTakenBody = (name: string, owner: string | null) => ({
+  error: 'domain_registered', name,
+  detail: `${name} is a registered internet domain, so it can't be claimed here without its holder's proof.` +
+    (owner ? ` The holder adds  _ens.${name}  TXT  "a=${owner}"  and claims again` : '') + ' — or choose another name.',
+});
 
 /** The domain that protects `label`, if any: the first of `<label>.com`, `<label>.org` that exists. */
 export async function protectingDomain(label: string, fetchFn: typeof fetch = fetch): Promise<{ domain: string | null; unknown: boolean }> {
@@ -163,7 +196,13 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return !!p && p.handle.toLowerCase() === label && owner === person;
   })();
   // The domain rule.
-  const { domain, unknown } = ownHandle || !domainRuleOn(e as { NAMING_DOMAIN_RULE?: string }) ? { domain: null, unknown: false } : await protectingDomain(label);
+  const rule = domainRule(e as { NAMING_DOMAIN_RULE?: string });
+  if (rule === 'exact' && !ownHandle) {
+    const x = await exactDomainCheck(`${label}.${tld}`, owner);
+    if (x.unknown) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.' }, 503);
+    if (x.registered && !x.proven) return json(domainTakenBody(`${label}.${tld}`, owner), 403);
+  }
+  const { domain, unknown } = ownHandle || rule !== 'label' ? { domain: null, unknown: false } : await protectingDomain(label);
   if (unknown && !domain) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.' }, 503);
   if (domain) {
     const email = (body.email ?? '').trim();

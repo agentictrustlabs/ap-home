@@ -13,7 +13,7 @@
 import { AgentNamingClient, namehash, isAgentTld, canonicalTld, labelClaimViolation } from '@agenticprimitives/agent-naming';
 import { json, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
-import { domainRuleOn, protectingDomain } from './naming-ticket';
+import { domainRule, domainTakenBody, exactDomainCheck, protectingDomain } from './naming-ticket';
 import { AGENT_NAME_PARENT, AGENT_NAME_PARENTS, CLAIMABLE_TLDS } from '../../src/lib/domain';
 
 /** The suffix this request claims under: the person root when none is named; always one claimable here. */
@@ -63,7 +63,16 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // with the gate's own words, so an app's "which label?" (the skills app asks with exact=1) falls through to its
   // alternative BEFORE anything is deployed. A DNS check that could not run is said as such, never as "free".
   const protectedBy = async (label: string): Promise<Response | null> => {
-    if (!domainRuleOn(env as { NAMING_DOMAIN_RULE?: string })) return null; // turned off on this Home
+    const rule = domainRule(env as { NAMING_DOMAIN_RULE?: string });
+    if (rule === 'off') return null;
+    if (rule === 'exact') {
+      // No owner is known yet when a name is picked: a registered domain is refused here; its holder's proof is
+      // checked at the ticket, which knows the owner.
+      const x = await exactDomainCheck(`${label}.${tld}`, null);
+      if (x.unknown) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.', label }, 503);
+      if (x.registered) return json({ ...domainTakenBody(`${label}.${tld}`, null), label }, 403);
+      return null;
+    }
     const { domain, unknown } = await protectingDomain(label);
     if (unknown && !domain) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.', label }, 503);
     if (domain) return json({ error: 'domain_protected', domain, label, name: `${label}.${tld}`, detail: `${label} is a domain. To claim ${label}.${tld} you need a verified email at ${domain} on this Home.`, need: 'email' }, 402);
