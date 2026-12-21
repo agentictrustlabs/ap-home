@@ -9,7 +9,8 @@
     "agents",
     "secrets",
     "deploy",
-    "custody"
+    "custody",
+    "home"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -20,5 +21,7 @@
   "vercelProjectId": "prj_v2PmCLa186GSqtL3SmxJAMjJV5TM",
   "homeHost": "fr-estate-5-home.vercel.app",
   "gatewayTokenHash": "aa59935515a51707c204ccb8b1c8d37c299230a34db45c36bcf57d767d9130da",
-  "deployedDigest": "9b26c48360e8f9608ffed5f84c3e4ee809b04ebe5ae40be7776f3d4d7063f33d"
+  "deployedDigest": "9b26c48360e8f9608ffed5f84c3e4ee809b04ebe5ae40be7776f3d4d7063f33d",
+  "kvStoreId": "store_ghKaXF46flXzywCb",
+  "kvConnected": true
 }
