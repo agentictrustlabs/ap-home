@@ -284,6 +284,35 @@ async function fundNewRelay(funderKey: string, rpcUrl: string, file: string): Pr
   console.log(`  funded the estate's relay ${relayAddr} with ${formatEther(need)} from ${funder.address}`);
 }
 
+/**
+ * Give the runtime's relay signer (a key-vault key: it broadcasts the estate's bundles) gas on the town's chain, from
+ * the town's funder, topping it up when it is below half. Gas is nearly free on a town's chain, but a sender with NO
+ * balance has every bundle sit unmined (fr-estate-4). The address comes from the runtime itself (GET /agent/relay-key).
+ */
+async function fundRuntimeRelay(): Promise<void> {
+  const funderKey = process.env.ESTATE_FUNDER_PRIVATE_KEY;
+  if (DRY || OWN || !funderKey) return;
+  const d = decl();
+  await waitForHealth(`${d.hosts.runtime}/health`);
+  const r = await ctx.http(`${d.hosts.runtime}/agent/relay-key`);
+  const relay = r.status === 200 ? String((await r.json()).address ?? '') : '';
+  if (!/^0x[0-9a-fA-F]{40}$/.test(relay)) throw new Error(`the runtime would not report its relay signer (${r.status}) — its bundles could not be paid for`);
+  const { createPublicClient, createWalletClient, http, parseEther, formatEther } = await import('viem');
+  const { privateKeyToAccount } = await import('viem/accounts');
+  const rpcUrl = localVars().RPC_URL;
+  if (!rpcUrl) throw new Error('the custody file has no RPC_URL — re-run from chain-access');
+  const pc = createPublicClient({ transport: http(rpcUrl) });
+  const want = parseEther('0.01');
+  const have = await pc.getBalance({ address: relay as `0x${string}` });
+  if (have * 2n >= want) return;
+  const funder = privateKeyToAccount(funderKey as `0x${string}`);
+  if ((await pc.getBalance({ address: funder.address })) < want - have) throw new Error(`the town's funder ${funder.address} cannot give the runtime's relay ${formatEther(want - have)} on ${TOWN.chain.name} — the town funds it when it joins the site (ap-studio town join --site <site> --run)`);
+  const wallet = createWalletClient({ account: funder, transport: http(rpcUrl) });
+  const hash = await wallet.sendTransaction({ account: funder, to: relay as `0x${string}`, value: want - have, chain: null });
+  await pc.waitForTransactionReceipt({ hash });
+  console.log(`  gave the runtime's relay signer ${relay} ${formatEther(want - have)} for gas`);
+}
+
 /** A Worker's brand-new workers.dev address takes a little while to answer after its first deploy. Wait for 200. */
 async function waitForHealth(url: string): Promise<void> {
   for (let i = 0; i < 36; i++) {
@@ -787,6 +816,7 @@ const steps: Record<string, Step> = {
       await waitForHealth(`${decl().hosts.vault}/health`);
       for (const app of ['runtime', 'edge', 'homeMcp'] as App[]) deployWorker(app);
       state.deployedDigest = deployedDigest();
+      await fundRuntimeRelay();
     },
   },
   custody: {
