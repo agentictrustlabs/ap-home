@@ -181,7 +181,7 @@ the method, because a security claim nobody can reproduce is worse than no claim
 | **W3** ✅ | **landed 2026-10-14.** W3a: faithnet declares the two settings it only had by default. W3b: impact-agent's relay and interactions keys moved into its own tenant, its callers re-bound to the profiles, the edge assertion required, and both raw private keys DELETED from the Worker | **`check:estate-shape` GREEN on all three arms** — vars, secret names, live callers. `gate:pay-outward` green for maya with no key of impact-agent's in a Worker. §7.2 |
 | **W4** | the builder: `estate new <id> --home-host … --zone … --town …` → declaration, tenant, callers (by profile), the three-step interactions-key provisioning of §7.2, charters, secrets checklist, deploy | a third estate is built from the tool alone and passes the gate on its first run |
 | **W5** | one `VAULT_SERVER_ID` per estate, with the grant and vault-key-binding migration it needs (§7.3) | a grant naming one estate's vault is refused by the other's |
-| **W6** ◐ | every act of the interactions-session key NAMED (§7.6): no act needs `RAW_32_BYTE_DIGEST`, so no split was needed; the profile drops it and `EIP7702_AUTHORIZATION`; the key service publishes its signed caller policy and the AIMS statement reads it. Open: the peer attestation (§7.6) | no estate profile carries `RAW_32_BYTE_DIGEST`; an estate's `keyService` fact is the key service's own signed policy |
+| **W6** | every act of the interactions-session key NAMED (§7.6): no act needs `RAW_32_BYTE_DIGEST`, so no split was needed; the profile drops it and `EIP7702_AUTHORIZATION`; the key service publishes its signed caller policy and the AIMS statement reads it. The peer attestation, the one raw act, is retired on key-service estates (§7.6) | no estate profile carries `RAW_32_BYTE_DIGEST`; an estate's `keyService` fact is the key service's own signed policy |
 
 W1 is deliberately read-only: it measures before it changes anything, because the only reason this spec exists is
 that nothing was measuring.
@@ -284,13 +284,13 @@ grant on the same seat-holding key under a second token; naming each act removes
 | DEL-001 bound token, reader's child mandate | EIP-191 message | `signMessage` | `PERSONAL_SIGN_DIGEST` |
 | session-wrapped (`0x51`): A2A messages, consult rail / delegated tasks, self-host reads | app-defined | **EIP-191 over the digest** (was bare); `verifySessionWrappedSignature` and AgentAccount `_verifyEcdsa` recover both forms | `PERSONAL_SIGN_DIGEST` |
 | a service agent's userOp | `userOpHash` | EIP-191 over it, as AgentAccount validates | `ERC4337_USER_OPERATION` |
-| peer attestation (`/peer-attest`) | sha256(JCS(body)), verified as an EOA recovers it — raw only | still bare, labelled `RAW_32_BYTE_DIGEST`; refused by the narrowed binding, so the route answers 501 | **open** |
+| peer attestation (`/peer-attest`) | sha256(JCS(body)), verified as an EOA recovers it — raw only | **retired on key-service estates**: 410 `attestation_retired` before anything is signed (a local dev key still attests) | none |
 
 The account's own `sign({ hash })` keeps the honest `RAW_32_BYTE_DIGEST` label, so anything that still reaches for a
 bare digest fails closed under the narrowed binding instead of being mislabelled. The peer attestation is the one act
-whose protocol (agenticprimitives `ap.peer-attestation/1`) is a raw digest; no live product verifies it (only the frozen
-ap-demos demo-resolution), and the choice between giving it a key of its own (no seat, its own caller holding the raw
-grant for that key's purpose only) and a protocol form a verifier recovers is not made here.
+whose protocol (agenticprimitives `ap.peer-attestation/1`) is a raw digest. Its only caller was the frozen ap-demos
+demo-resolution, so it is RETIRED on every estate whose session key lives in the key service (decided 2026-12-21): a
+key of its own, or a protocol form a verifier recovers, would add machinery for nothing in the product.
 
 The key service now says what it grants, itself: faithkms `GET /v1/policy` (operation `status`) is a JWS by its
 policy signer over every active caller, every signing key with the purposes some caller reaches it with, and which

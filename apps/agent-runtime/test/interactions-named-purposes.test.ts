@@ -87,10 +87,15 @@ describe('the interactions-session key names every act (spec 441 W6)', () => {
     expect(purposes).not.toContain('EIP7702_AUTHORIZATION');
   });
 
-  it('the peer attestation (the one raw-digest act) answers that it cannot attest once the binding refuses RAW', async () => {
+  it('the peer attestation is RETIRED on a key-service estate: 410 with the reason, before anything is signed', async () => {
+    const before = purposes.length;
     const r = await app.fetch(new Request('https://a2a.example.test/peer-attest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nonce: 'n-12345678', audience: 'https://x.test' }) }), env);
-    expect(r.status).toBe(501);
-    expect(((await r.json()) as { error: string }).error).toBe('attestation_unavailable');
+    expect(r.status).toBe(410);
+    const b = (await r.json()) as { error: string; detail: string };
+    expect(b.error).toBe('attestation_retired');
+    expect(b.detail).toMatch(/raw 32-byte digest/);
+    expect(r.headers.get('access-control-allow-origin')).toBe('*');
+    expect(purposes.length).toBe(before);
   });
 });
 

@@ -6849,6 +6849,14 @@ app.post('/peer-attest', async (c) => {
   if (!interactionsSessionKeyConfigured(c.env)) {
     return c.json({ ok: false, error: 'attestation_unconfigured' }, 404, cors);
   }
+  // RETIRED ON KEY-SERVICE ESTATES (spec 441 W6, §7.6). ap.peer-attestation/1 is a bare ECDSA over a sha256 digest, so
+  // it needs RAW_32_BYTE_DIGEST — and the key that would sign it is the interactions-session key, which holds seats and
+  // so never signs a raw digest (spec 448 §P). Its only caller was the frozen ap-demos demo-resolution; a key of its own
+  // or a protocol change would add machinery for nothing in the product. Said before anything is signed or asked of the
+  // key service; a local dev key still attests.
+  if (interactionsKeyOnKeyService(c.env)) {
+    return c.json({ ok: false, error: 'attestation_retired', detail: PEER_ATTEST_RETIRED }, 410, cors);
+  }
 
   let body: { nonce?: string; audience?: string };
   try {
@@ -6879,21 +6887,13 @@ app.post('/peer-attest', async (c) => {
       expiresAt: new Date(now.getTime() + 120_000).toISOString(),
     };
     const digest = await peerAttestationDigest(core);
-    // THE ONE ACT THAT IS STILL A RAW DIGEST, AND IT IS LABELLED SO. ap.peer-attestation/1 (agent-resolution) is a bare
-    // ECDSA signature over sha256(JCS(body)) by the agentId's own key, verified as an EOA recovers it — no EIP-712, no
-    // EIP-191 form. This key holds seats, so the key service refuses `RAW_32_BYTE_DIGEST` for it once the runtime's
-    // caller is narrowed (spec 441 W6 / spec 448 §P), and this route then answers that it cannot attest rather than
-    // relabelling the act. Re-enabling it needs a key that holds no seat, or a protocol form a verifier recovers.
+    // Only a local (dev) or GCP key reaches here: a raw digest, labelled as one (see the retirement above).
     const signRaw = acct.sign;
     if (!signRaw) return c.json({ ok: false, error: 'attestation_unconfigured' }, 500, cors);
     const proof = await signRaw({ hash: digest });
     return c.json({ ...core, proof }, 200, cors);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (/SIGNING_PURPOSE_NOT_ALLOWED|signing purpose RAW_32_BYTE_DIGEST not allowed/i.test(message)) {
-      return c.json({ ok: false, error: 'attestation_unavailable', detail: 'this runtime\'s session key holds seats and may not sign a raw digest (spec 441 W6); a peer attestation needs a key of its own' }, 501, cors);
-    }
-    return c.json({ ok: false, error: message }, 500, cors);
+    return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500, cors);
   }
 });
 
@@ -11460,6 +11460,16 @@ export async function interactionsSessionAccount(env: Env): Promise<Awaited<Retu
   _interactionsSessionAccount = await createKmsViemAccount(backend, { purposes: INTERACTIONS_PER_ACT_PURPOSES });
   return _interactionsSessionAccount;
 }
+
+/** Is the interactions-session key held by the key service (AKCS)? Then it is a seat-holding key the service never
+ *  signs a raw digest with (spec 441 W6). */
+export function interactionsKeyOnKeyService(env: Env): boolean {
+  return !!(env.AKCS_INTERACTIONS_KEY_ID ?? '').trim();
+}
+
+export const PEER_ATTEST_RETIRED =
+  'peer attestation (ap.peer-attestation/1) is retired on estates whose keys live in the key service: it signs a raw 32-byte digest, ' +
+  'and this runtime\'s session key holds seats, so it never does (spec 441 W6; spec 448 §P)';
 
 /** Is an interactions-session signer configured (KMS in production, a local dev key on a workstation)? */
 export function interactionsSessionKeyConfigured(env: Env): boolean {
