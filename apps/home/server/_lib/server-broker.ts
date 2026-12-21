@@ -112,6 +112,8 @@ export interface Env {
    *  rules, as ONE JSON document (shape: src/lib/estate-services.ts; example: docs/examples). Absent ⇒ the feature
    *  does not exist on this Home and nothing changes (spec 460 §0d). Data, not a secret. */
   ESTATE_SERVICES_JSON?: string;
+  /** The domain rule: a label whose .com/.org exists needs a verified email there. On unless this is 'off'. Data. */
+  NAMING_DOMAIN_RULE?: string;
   /** Spec 460 §0b′ — the estate's PAYMENT GATE key: signs one `EstateCredits.Payment` at the moment a person pays.
    *  Its address is what the estate's treasury configures as `gate`. Absent ⇒ the estate pays nothing. Secret. */
   ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
