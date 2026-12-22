@@ -75,8 +75,8 @@ importers:
         specifier: 0.0.0-alpha.32
         version: 0.0.0-alpha.32(@agenticprimitives/types@1.0.0-alpha.50)
       '@agenticprimitives/registry-kit':
-        specifier: 0.0.0-alpha.31
-        version: 0.0.0-alpha.31(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+        specifier: 0.0.0-alpha.33
+        version: 0.0.0-alpha.33(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/runtime-member':
         specifier: 0.0.0-alpha.31
         version: 0.0.0-alpha.31(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
@@ -213,8 +213,8 @@ importers:
         specifier: 0.0.0-alpha.6
         version: 0.0.0-alpha.6(@agenticprimitives/rate-control@0.0.0-alpha.6)
       '@agenticprimitives/registry-kit':
-        specifier: 0.0.0-alpha.31
-        version: 0.0.0-alpha.31(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+        specifier: 0.0.0-alpha.33
+        version: 0.0.0-alpha.33(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/related-agents':
         specifier: 0.0.0-alpha.46
         version: 0.0.0-alpha.46(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
@@ -443,8 +443,8 @@ importers:
         specifier: 0.0.0-alpha.24
         version: 0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50)
       '@agenticprimitives/registry-kit':
-        specifier: 0.0.0-alpha.31
-        version: 0.0.0-alpha.31(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+        specifier: 0.0.0-alpha.33
+        version: 0.0.0-alpha.33(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/related-agents':
         specifier: 0.0.0-alpha.46
         version: 0.0.0-alpha.46(@agenticprimitives/agent-account@1.0.0-alpha.50(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.50(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
@@ -1018,6 +1018,12 @@ packages:
     resolution: {integrity: sha512-oi34ms7O9KBrO1vHoSWu1pk5YuGYMKsvRvx8OeaAzlagzy+ld413FBxrWxeAEl+FQ27Oofi2h/t2XcqByCih1A==}
     peerDependencies:
       '@agenticprimitives/types': ^1.0.0-alpha.50
+      viem: ^2.52.2
+
+  '@agenticprimitives/registry-kit@0.0.0-alpha.33':
+    resolution: {integrity: sha512-/92VH4FQQia3jJf/lqFi6PUfDqQMkorRizUmyuHXQvowJvz6y0JWYcBu1/g1wRtbPdUVirwuZzUnhWQKCcYKew==}
+    peerDependencies:
+      '@agenticprimitives/types': ^1.0.0-alpha.52
       viem: ^2.52.2
 
   '@agenticprimitives/related-agents@0.0.0-alpha.46':
@@ -5195,6 +5201,11 @@ snapshots:
   '@agenticprimitives/rate-control@0.0.0-alpha.6': {}
 
   '@agenticprimitives/registry-kit@0.0.0-alpha.31(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))':
+    dependencies:
+      '@agenticprimitives/types': 1.0.0-alpha.50
+      viem: 2.52.2(typescript@5.7.3)(zod@4.6.7)
+
+  '@agenticprimitives/registry-kit@0.0.0-alpha.33(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))':
     dependencies:
       '@agenticprimitives/types': 1.0.0-alpha.50
       viem: 2.52.2(typescript@5.7.3)(zod@4.6.7)
