@@ -4,7 +4,8 @@
     "declare",
     "workers-config",
     "cloud-resources",
-    "key-vault"
+    "key-vault",
+    "chain-access"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -12,5 +13,6 @@
     "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-2 has none yet"
   ],
   "operatorNotes": [],
-  "homeHost": "ap1.agenticprimitives.net"
+  "homeHost": "ap1.agenticprimitives.net",
+  "gatewayTokenHash": "f0985393173405a6e1e8f44cc2ce78e4d1505b1665bd5645702b7dfb8c3641aa"
 }
