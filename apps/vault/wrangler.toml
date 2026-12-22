@@ -540,3 +540,54 @@ class_name = "SmartAgentBudgetDO"
 [[env.front-range-churches.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+# ── ap1-estate (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.ap1-estate]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "ap1-estate-vault"
+workers_dev = true
+
+[env.ap1-estate.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
+
+[env.ap1-estate.vars]
+AKCS_TENANT_ID = "ap1-estate"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+MCP_AUDIENCE = "urn:mcp:server:person"
+ESTATE_ID = "ap1-estate"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x574906356677B38b109b1853e4257dB6Ddc27b3E"
+DELEGATION_MANAGER = "0x54FBeab1E2b88805aAEFdEf769082Da2FB66D144"
+TIMESTAMP_ENFORCER = "0xCD361a250D4cFCD0978Fcd280B2Bc9AaC2B38BDB"
+ALLOWED_TARGETS_ENFORCER = "0x4b1D03B365C57Ba50dA99CB33e7059E08BA81Aa6"
+ALLOWED_METHODS_ENFORCER = "0x94EF6F96F293C728627e2ADc3369757BcFAFdABF"
+VALUE_ENFORCER = "0xc0E9e3Aa0Ae740e5152601c94182Dc78E20275c3"
+CHAIN_ID = "3432073"
+DEMO_OAUTH_MINT_ENABLED = "false"
+DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_SKIP_PROOF = "false"
+DEMO_NATIVE_MCP_ENABLED = "true"
+SA_BUDGET_LIMIT_UNITS = "50000"
+STAGE2_VERIFIED_LIMIT = "600"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
+A2A_KMS_BACKEND = "agentic-kms"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
+
+[[env.ap1-estate.d1_databases]]
+binding = "DB"
+database_name = "ap1-estate-db"
+database_id = "__D1_DB__"
+migrations_dir = "migrations"
+
+[[env.ap1-estate.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "ap1-estate-vault-audit-archive"
+
+[[env.ap1-estate.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.ap1-estate.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
