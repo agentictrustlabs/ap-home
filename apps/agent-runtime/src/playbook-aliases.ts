@@ -8,13 +8,13 @@ import { withCurrentDefault } from './playbook-follows-default';
 import { isApproved, PINNED_DEFINITIONS } from './playbook-approval';
 
 /**
- * Spec 450 §9.4, decision D2 — what the loader does with a definition whose acts declare no adapter.
- * `'report'`: it loads, and every such capability is named (log + `missingAdapters`). DATED TRANSITIONAL (2026-12-03,
- * knob `missingAdapter-report`): flips to `'refuse'` in the ap-home push AFTER ~/skills S3 is published and its new
- * digests are pinned beside the old ones (aims-w2 brief §2 C, H7/H14). Passed explicitly — the harness default is
- * `'refuse'`, and an omitted setting on alpha.34 loaded NOTHING (every agent ran bare in silence).
+ * Spec 450 §9.4, decision D2 — what the loader does with a definition whose acts declare no adapter: `'refuse'`, the
+ * rule. A definition with such an act loads nothing (refused, named, never "no playbook"), and the offer withholds every
+ * act without an adapter, built-ins included. The dated `'report'` setting (knob `missingAdapter-report`, 2026-12-03)
+ * ended when the ~/skills adapter declarations were republished, recompiled by the corpus service and re-pinned here
+ * (aims-w2 H14); `scripts/verify-aims-adapter-census.mts` proves it on the live estate. Passed explicitly, as before.
  */
-export const MISSING_ADAPTER_POLICY = 'report' as const;
+export const MISSING_ADAPTER_POLICY = 'refuse' as const;
 
 /**
  * Spec 450 §2 condition 6 / M17 — THE PLAYBOOK CENSUS this runtime publishes on `/health.playbooks`: the policy its
