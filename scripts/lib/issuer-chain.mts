@@ -85,7 +85,7 @@ export async function issuerOnChain(input: IssuerChainInput): Promise<IssuerChai
       entries.push({ suite: f.suite, akcsKeyId: f.akcsKeyId, document: doc, attestation: anchor.uid });
       facets[f.suite] = 'signed';
     }
-    const issuer: EstateIssuerV1 = { type: 'ap.estate-issuer.v1', agent, chainId: input.chainId, attestationRegistry: REGISTRY.toLowerCase() as Address, facets: entries };
+    const issuer: EstateIssuerV1 = { type: 'ap.estate-issuer.v1', statusMode: input.declared?.statusMode ?? 'bootstrap', agent, chainId: input.chainId, attestationRegistry: REGISTRY.toLowerCase() as Address, facets: entries };
     for (const l of await facetLiveness(issuer, { client: pc as never, signatures, nowMs: Date.now() })) {
       const suite = input.facets.find((f) => f.facet.keyId === l.keyId)?.suite;
       if (suite && l.live) facets[suite] = 'anchored';

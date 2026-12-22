@@ -87,6 +87,7 @@ export interface EstateIssuerFacetEntry {
 /** The issuer as the runtime is told it (the `ISSUER` var, derived from the estate's declaration). Public. */
 export interface EstateIssuerV1 {
   type: 'ap.estate-issuer.v1';
+  statusMode: 'bootstrap' | 'vault';
   agent: Address;
   chainId: number;
   attestationRegistry: Address;
@@ -98,7 +99,7 @@ export interface EstateIssuerV1 {
 export function parseEstateIssuer(raw: string | undefined): EstateIssuerV1 | null {
   if (!raw || !raw.trim()) return null;
   const v = JSON.parse(raw) as EstateIssuerV1;
-  if (v?.type !== 'ap.estate-issuer.v1' || !ADDRESS_RE.test(String(v.agent)) || !ADDRESS_RE.test(String(v.attestationRegistry)) || !Number.isSafeInteger(v.chainId) || !Array.isArray(v.facets)) {
+  if (v?.type !== 'ap.estate-issuer.v1' || !['bootstrap','vault'].includes(v.statusMode) || !ADDRESS_RE.test(String(v.agent)) || !ADDRESS_RE.test(String(v.attestationRegistry)) || !Number.isSafeInteger(v.chainId) || !Array.isArray(v.facets)) {
     throw new Error('ISSUER is not an ap.estate-issuer.v1 document');
   }
   for (const f of v.facets) {
