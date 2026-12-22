@@ -122,6 +122,64 @@ test('every declared estate passes the AIMS shape; the two with registry agents 
   assert.deepEqual(withRegistry, ['faithnet', 'impact-agent']);
 });
 
+// ── spec 441 W6: the key service's own signed caller policy is the keyService input ──────────────────────────────────
+import { sha256 as viemSha256, toBytes as viemToBytes } from 'viem';
+import { privateKeyToAccount as pkToAccount, sign as signHash } from 'viem/accounts';
+
+const POLICY_PK = `0x${'6c'.repeat(32)}` as const;
+const POLICY_SIGNER = pkToAccount(POLICY_PK).address;
+const b64u = (v: unknown) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+async function policyJws(payload: Record<string, unknown>, pk: `0x${string}` = POLICY_PK): Promise<string> {
+  const input = `${b64u({ alg: 'ES256K', typ: 'akcs-caller-policy+jws', kid: pkToAccount(pk).address })}.${b64u(payload)}`;
+  const sig = await signHash({ hash: viemSha256(viemToBytes(input)), privateKey: pk });
+  return `${input}.${Buffer.concat([Buffer.from(sig.r.slice(2), 'hex'), Buffer.from(sig.s.slice(2), 'hex')]).toString('base64url')}`;
+}
+const policyFor = (tenant: string, raw: string[], k7702: string[]) => ({
+  type: 'akcs.caller-policy.v1', tenantId: tenant, issuedAt: '2026-12-04T11:00:00Z',
+  rawDigestSigning: { keys: raw, derivedSigners: false }, eip7702AuthorizationSigning: { keys: k7702, derivedSigners: false },
+});
+const noKeyServiceAbsence = (name: string) => declared(name, (d) => { delete (d.aims!.absent as Record<string, unknown>).keyService; });
+const faithnetTenant = (JSON.parse(readFileSync(join(ROOT, 'estates/faithnet.estate.json'), 'utf8')) as EstateDeclaration).kmsTenant ?? 'faithnet';
+
+test('W6: the narrowed key service policy, signed by the pinned signer, clears raw-digest-signing (and only it)', async () => {
+  const file = noKeyServiceAbsence('ks-narrow');
+  const jws = await policyJws(policyFor(faithnetTenant, [], []));
+  const s = await generateEstateStatement({ ...base, declarationFile: file, keyPolicy: { envelope: { signer: POLICY_SIGNER, jws }, ref: 'https://runtime.example/key-service/policy' }, policySigner: POLICY_SIGNER });
+  assert.ok(!s.blockedBy.includes('raw-digest-signing'));
+  assert.ok(s.blockedBy.includes('unaudited-generation'));
+  const rec = s.facts.entries.find((e) => e.name === 'keyService')!;
+  assert.equal(rec.kind, 'key-service-declaration');
+  assert.equal(rec.attestation, 'signature');
+});
+
+test('W6 NEGATIVE TWIN: a policy where the runtime still reaches role keys with RAW/7702 holds the blocker', async () => {
+  const file = noKeyServiceAbsence('ks-wide');
+  const jws = await policyJws(policyFor(faithnetTenant, ['faithnet-relay', 'faithnet-interactions-session'], ['faithnet-relay']));
+  const s = await generateEstateStatement({ ...base, declarationFile: file, keyPolicy: { envelope: { signer: POLICY_SIGNER, jws }, ref: 'f' }, policySigner: POLICY_SIGNER });
+  assert.ok(s.blockedBy.includes('raw-digest-signing'));
+});
+
+test('W6: a policy not signed by the PINNED signer, for another tenant, with no pin, or beside a declared absence is refused', async () => {
+  const file = noKeyServiceAbsence('ks-refused');
+  const other = `0x${'7d'.repeat(32)}` as const;
+  const forged = await policyJws(policyFor(faithnetTenant, [], []), other);
+  await assert.rejects(gatherAimsInputs({ ...base, declarationFile: file, keyPolicy: { envelope: { signer: pkToAccount(other).address, jws: forged }, ref: 'f' }, policySigner: POLICY_SIGNER }), /not signed by the pinned policy signer/);
+  const good = await policyJws(policyFor('someone-else', [], []));
+  await assert.rejects(gatherAimsInputs({ ...base, declarationFile: file, keyPolicy: { envelope: { signer: POLICY_SIGNER, jws: good }, ref: 'f' }, policySigner: POLICY_SIGNER }), /for tenant someone-else/);
+  await assert.rejects(gatherAimsInputs({ ...base, declarationFile: file, keyPolicy: { envelope: { signer: POLICY_SIGNER, jws: await policyJws(policyFor(faithnetTenant, [], [])) }, ref: 'f' } }), /no key-service policy signer is pinned/);
+  await assert.rejects(gatherAimsInputs({ ...base, declarationFile: file }), /signed caller policy is required/);
+  await assert.rejects(gatherAimsInputs({ ...base, declarationFile: 'estates/faithnet.estate.json', keyPolicy: { envelope: { signer: POLICY_SIGNER, jws: good }, ref: 'f' }, policySigner: POLICY_SIGNER }), /one mechanism per input/);
+});
+
+test('W6: the attestation verifier re-derives the value from the signed payload — an edited value is refused', async () => {
+  const jws = await policyJws(policyFor(faithnetTenant, [], []));
+  const v = attestationVerifier(ROOT, null, POLICY_SIGNER);
+  const source = { kind: 'key-service-declaration' as const, ref: 'f', producedBy: 'x', at: NOW, attestation: { kind: 'signature' as const, signer: POLICY_SIGNER, jws } };
+  assert.equal(await v({ value: { signsRawDigestForRoleKeys: false, signsEip7702AuthorizationForRoleKeys: false }, source }), true);
+  assert.equal(await v({ value: { signsRawDigestForRoleKeys: false, signsEip7702AuthorizationForRoleKeys: true }, source }), false);
+  assert.equal(await attestationVerifier(ROOT, null)({ value: { signsRawDigestForRoleKeys: false, signsEip7702AuthorizationForRoleKeys: false }, source }), false, 'no pin, no signature accepted');
+});
+
 test('operational keys come from the record: three distinct non-deployer keys and an explicit dev mode off clear them', async () => {
   const pinned = (await import('./estate-shape.mts')).deploymentRecord(JSON.parse(readFileSync(join(ROOT, 'estates/faithnet.estate.json'), 'utf8'))).file;
   const dep = JSON.parse(readFileSync(resolve(ROOT, pinned), 'utf8')) as Record<string, unknown>;
