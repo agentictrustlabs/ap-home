@@ -197,7 +197,7 @@ function makeCtx(): Ctx {
       const joined = args.join(' ');
       if (cmd === 'az') {
         const script = args[args.indexOf('--scripts') + 1] ?? '';
-        if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, callers: [...kms.callers], keys: kms.keys })}`);
+        if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, label: kms.tenant ? tenantLabel : undefined, callers: [...kms.callers], keys: kms.keys })}`);
         if (script.includes('create-tenant')) kms.tenant = true;
         for (const m of script.matchAll(/bind-caller .*?--subject (\S+)/g)) kms.callers.add(m[1]);
         if (script.includes('create-key')) {
