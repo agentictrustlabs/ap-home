@@ -891,19 +891,7 @@ const steps: Record<string, Step> = {
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
       await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
-      // Demo people to sign in as (scripts/estate-oneclick/demo-people.mts): until Google or email is set up for this Home,
-      // they are the only way in. Their keys go straight into the Home's DEMO_PERSONA_KEYS secret. Paid by the town's funder.
-      const funder = process.env.ESTATE_FUNDER_PRIVATE_KEY;
-      if (funder || DRY) {
-        ctx.sh('npx', ['tsx', 'scripts/estate-oneclick/demo-people.mts', '--estate', request.id, '--project', state.vercelProjectId ?? names.home], {
-          env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, // VERCEL_TOKEN / VERCEL_TEAM_ID come from the build's own environment
-          secret: true,
-        });
-        // aims-w2 H12 / review B1·F2 — demo-people also made the estate's DEMO STEWARD (its own secret); its declaration,
-        // the runtime's var and its grants follow once this Home is live (below, `provisionDemoSteward`).
-      } else {
-        state.notes.push('No demo people: this build has no funder key to create them. Sign-in needs Google or email set up on the Home.');
-      }
+      // Hosted estates are reachable from the internet. Build no synthetic owners or stewards.
       const sensitive: Record<string, string> = {
         ...(vaultGate ? gateVars.sensitive : { NAMING_GATE_PRIVATE_KEY: v.NAMING_GATE_PRIVATE_KEY }),
         RPC_URL: v.RPC_URL, A2A_CUSTODY_URL: d.hosts.runtime, A2A_CUSTODY_BRIDGE_SECRET: v.A2A_CUSTODY_BRIDGE_SECRET ?? '',
@@ -934,26 +922,13 @@ const steps: Record<string, Step> = {
         // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
         // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
         NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
-        // Spec 448 §D — the demo settings are the declaration's (a one-click estate is declared development: both on).
-        ...deriveHomeVars(d),
+        // A hosted rebuild must not restore an earlier demo roster.
+        ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
         ...gateVars.plain,
       };
       await setHomeEnv(sensitive, plain);
       await deployHome();
-      // THE DEMO STEWARD (development estates, never a manual step): declare it (estates/<id>.estate.json → the
-      // runtime's DEMO_APPROVAL_STEWARD + ESTATE_STAGE, the Home's ESTATE_STAGE + DEMO_APPROVAL_STEWARD), redeploy both,
-      // then record each demo person's short-lived grant to it (scripts/provision-demo-steward.mts; idempotent).
-      if (d.stage === 'development' && (funder || DRY)) {
-        const provision = () => ctx.sh('npx', ['tsx', 'scripts/provision-demo-steward.mts', '--estate', request.id, '--project', state.vercelProjectId ?? names.home, '--write'], {
-          env: { RPC_URL: v.RPC_URL, FUNDER_PRIVATE_KEY: funder ?? 'dry' }, secret: true,
-        });
-        const first = provision();
-        if (DRY || /run this same command again/.test(first)) {
-          deployWorker('runtime');
-          await deployHome();
-          provision();
-        }
-      }
+
     },
   },
   'estate-name': {

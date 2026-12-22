@@ -82,7 +82,8 @@ describe('the runs waiting on a person', () => {
 
   it('shows an UNCLAIMED work item to whoever could mint its mandate', () => {
     const workItem = { ...stored, asker: ADDRESSEE, openToStewards: true, supplied: [] };
-    expect(claimableBy(workItem, OTHER)).toBe(true);
+    expect(claimableBy(workItem, OTHER)).toBe(false);
+    expect(claimableBy(workItem, OTHER, ADDRESSEE)).toBe(true);
   });
 
   it('stops showing a work item once someone has started answering it', () => {
