@@ -1,4 +1,4 @@
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import {
   computeFacetHash,
   es256Signer,
@@ -15,6 +15,7 @@ import {
   orgIssuer,
   statementVct,
   verifyWorkspaceCredential,
+  verifyFreshWorkspaceCredential,
   workspaceHash,
 } from "@ap-home/shared/myorgwallet-issuer";
 it("verifies the workspace signature through the organization’s live, scoped grant and binds the statement to its holder", async () => {
@@ -31,7 +32,7 @@ it("verifies the workspace signature through the organization’s live, scoped g
     keyId: "issuer-key:myorgwallet-app.workspace:" + "a".repeat(43),
     publicKeyJwk: workspace.publicKeyJwk,
     validFrom: new Date(Date.now() - 10000).toISOString(),
-    validUntil: new Date(Date.now() + 60000).toISOString(),
+    validUntil: new Date(Date.now() + 3600000).toISOString(),
   };
   const facetHash = await computeFacetHash(facet),
     digest = ("0x" + facetHash.slice(7)) as Hex;
@@ -92,6 +93,18 @@ it("verifies the workspace signature through the organization’s live, scoped g
   await expect(
     verifyWorkspaceCredential(bundle, custodian.address, hash, chain),
   ).rejects.toThrow();
+  expect(await verifyFreshWorkspaceCredential(bundle, holder.address, hash, chain)).toEqual(draft);
+  const time = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(time + 600000);
+    expect(await verifyWorkspaceCredential(bundle, holder.address, hash, chain)).toEqual(draft);
+    await expect(verifyFreshWorkspaceCredential(bundle, holder.address, hash, chain)).rejects.toThrow();
+    vi.setSystemTime(time + 7200000);
+    await expect(verifyWorkspaceCredential(bundle, holder.address, hash, chain)).rejects.toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
   live = false;
   await expect(
     verifyWorkspaceCredential(bundle, holder.address, hash, chain),
