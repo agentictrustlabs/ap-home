@@ -9,6 +9,7 @@ import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps } from './credential-issuer-deps.js';
+import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
 import { estateHeartbeat, heartbeatAuthorized } from './ops-heartbeat.js';
 import { getSelfHostWire, putSelfHostWire, verifySelfHostReadWire, isDelegationWire, type SelfHostWireChain } from './self-host-wire.js';
@@ -356,8 +357,10 @@ export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env extends NetworkEnv {
-  /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
+  /** Private-scripture W3 — holder provisioning caller (device-key creation and public-key reads). */
   AKCS_HOLDER_TOKEN?: string;
+  AKCS_CREDENTIAL_ISSUE_TOKEN?: string;
+  CREDENTIAL_EVIDENCE?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
    *  limit: { issuer, treasury, priceUnits, days, demoFund, audience }. `demoFund` only on a demo chain: the purse mints its
    *  own mock USDC, so no transfer from a named account funds it. `audience` is the verifier a pass is presented to. */
@@ -10269,10 +10272,10 @@ async function proverCall(env: Env, path: '/present' | '/warm', body: unknown): 
  * Body: { session, purse? }  → { ok, purse, settlementHash, digest, validUntil }
  *
  * The private-scripture W3 purchase, in one act under her own login (verifiable-content-demo `docs/private-scripture-spec.md`):
- *   1. HER PURSE pays — a treasury whose custodian is her login on its own derivation path (`sub#purse:<n>`), deployed on
+ *   1. HER DEVICE KEY is kept as a reference in her vault. Payment requires independent enrollment and one reservation.
+ *   2. HER PURSE pays — a treasury whose custodian is her login on its own derivation path (`sub#purse:<n>`), deployed on
  *      first use with that custodian alone: no shared custodian with her person account, no stewardship hash, no name.
  *      On a demo chain it mints its own mock USDC in the same op, so nothing funds it from a named account.
- *   2. HER DEVICE KEY is made by the holder caller and kept in her vault.
  *   3. THE PURSE signs the claim — this settlement, for this key, at this issuer.
  *   4. THE ISSUER vends — `vendReaderCredential` runs as the issuer and is handed no asker: it checks the transfer, spends the
  *      settlement once, issues the credential bound to the key, and records nothing that names her.
@@ -10288,6 +10291,8 @@ app.post('/reader-pass/buy', async (c) => {
   if ('missing' in pass) return c.json({ ok: false, error: 'reader_pass_not_configured', detail: `missing ${pass.missing}` }, 503);
   const issuerDeps = credentialIssuerDeps(env);
   if (!issuerDeps) return c.json({ ok: false, error: 'issuer_not_configured' }, 503);
+  const reserve = readerPurchaseGate(env);
+  if (!reserve) return c.json({ ok: false, error: 'reader_prover_not_configured' }, 503);
 
   const body = (await c.req.json().catch(() => null)) as { session?: string; purse?: number } | null;
   if (!body?.session) return c.json({ ok: false, error: 'session required' }, 400);
@@ -10303,7 +10308,24 @@ app.post('/reader-pass/buy', async (c) => {
     const person = await acct.getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     if (gate.sessionSub.toLowerCase() !== caip10(Number(env.CHAIN_ID), person).toLowerCase()) return c.json({ ok: false, error: 'sa_mismatch' }, 403);
 
-    // 1. THE PURSE — its own custodian, its own address.
+    // Check the holder before a purse can spend. A retry reuses the
+    // pending key. Only its independent enrollment permits one attempt.
+    const deps = harnessDeps(env, audit);
+    if (!deps.writeSubjectRecord || !deps.readSubjectRecordStatus || !deps.readSubjectRecord || !deps.survey)
+      return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
+    const me = person.toLowerCase();
+    const runtimeKey = await interactionsSessionAccount(env);
+    const holderCfg = holderKmsConfig(env);
+    const prepared = await prepareReaderPurchase({
+      holderCfg, issuer: pass.issuer, today: dayNumber(new Date()),
+      read: rt => deps.readSubjectRecordStatus!(me, rt),
+      write: (rt, record) => deps.writeSubjectRecord!(me, rt, record),
+      create: () => createHolderDeviceKey(holderCfg, (rt, rec) => deps.writeSubjectRecord!(me, rt, rec)),
+    });
+    if (!prepared.ok) return c.json({ ok: false, error: prepared.error }, 409);
+    const { device } = prepared;
+
+    // 2. THE PURSE — its own custodian, its own address.
     const pc = await deriveSubjectCustodian({ iss: gate.subject.iss, sub: purseSubject(gate.subject.sub, n) }, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: audit, rotation: gate.rotation });
     const purse = await acct.getAddressForAgentAccount({ custodians: [pc.cSub], salt: 0n });
     const price = pass.priceUnits;
@@ -10321,6 +10343,9 @@ app.post('/reader-pass/buy', async (c) => {
     const deployed = ((await pub.getCode({ address: purse })) ?? '0x') !== '0x';
     const relayer = await getRelayerAccount(env, 'direct-deploy', audit);
     let receipt: { transactionHash: Hex };
+    if (!await reserve({ holder: me, actor: runtimeKey.address, keyId: device.keyId }))
+      return c.json({ ok: false, error: 'reader_purchase_unavailable', deviceKeyThumbprint: device.thumbprint,
+        detail: 'Confirm the device enrollment or reconcile an earlier payment. No new payment was submitted.' }, 409);
     if (deployed) {
       const { callGasLimit } = await sizeCallGas(env, purse, callData);
       const { userOp, userOpHash } = await acct.buildCallUserOp({ sender: purse, callData, paymaster: env.PAYMASTER as Address, verifyingPaymaster, ...(callGasLimit ? { callGasLimit } : {}) });
@@ -10333,13 +10358,6 @@ app.post('/reader-pass/buy', async (c) => {
     const inner = detectInnerOpFailure(receipt as unknown as Parameters<typeof detectInnerOpFailure>[0], { sender: purse });
     if (!inner.ok) return c.json({ ok: false, error: 'payment_reverted', detail: inner.revertReason ?? 'inner userOp reverted', transactionHash: receipt.transactionHash }, 502);
     const settlementHash = receipt.transactionHash as Hex;
-
-    // 2. HER DEVICE KEY — the holder caller; kept in her vault.
-    const deps = harnessDeps(env, audit);
-    if (!deps.writeSubjectRecord || !deps.readSubjectRecord || !deps.survey) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
-    const holderCfg = holderKmsConfig(env);
-    const me = person.toLowerCase();
-    const device = await createHolderDeviceKey(holderCfg, (rt, rec) => deps.writeSubjectRecord!(me, rt, rec));
 
     // 3. THE CLAIM — signed by the purse that paid.
     const vendCfg: VendConfig = { issuerAgent: pass.issuer, treasury: pass.treasury, asset: usdc, priceUnits: price, passDays: pass.days, audience: `eip155:${env.CHAIN_ID}:${pass.issuer.toLowerCase()}` };
@@ -10359,7 +10377,6 @@ app.post('/reader-pass/buy', async (c) => {
 
     // 5. HER STANDING PERMISSION to present it — to this verifier, for each day the pass covers, under this facet — signed once
     //    by her own custodian; every presentation is a child of it for one statement, judged before her device key signs.
-    const runtimeKey = await interactionsSessionAccount(env);
     const today = dayNumber(new Date());
     const standing = buildReaderStanding({ person, delegate: runtimeKey.address as Address, audience: pass.audience, issuerKeyId: String(vended.credential.issuerKeyId), fromDay: today, toDay: vended.validUntil, enforcers: harnessEnforcers(env as never), chainId: Number(env.CHAIN_ID), delegationManager: env.DELEGATION_MANAGER as Address });
     const credential = { ...vended.credential, standing: signedStandingWire(standing, await personSign(standing.ref)) };
@@ -10367,6 +10384,7 @@ app.post('/reader-pass/buy', async (c) => {
     // 6. HER VAULT keeps it — and the prover starts today's first Prepare, so her first question does not wait for it.
     const kept = await deps.writeSubjectRecord(me, holderCredentialRecordType(vended.digest), credential);
     if (!kept.ok) return c.json({ ok: false, error: 'holder_storage', detail: `the pass was issued but her vault did not keep it (${kept.error ?? 'refused'})`, purse, settlementHash, digest: vended.digest }, 502);
+    await prepared.completed(vended.validUntil);
     c.executionCtx.waitUntil(proverCall(env, '/warm', { credential, request: readerProofRequest({ nonce: '0'.repeat(32), audience: pass.audience, day: today }) }).catch(() => undefined));
     return c.json({ ok: true, purse, settlementHash, digest: vended.digest, validUntil: vended.validUntil, deviceKeyThumbprint: device.thumbprint });
   } catch (e) {

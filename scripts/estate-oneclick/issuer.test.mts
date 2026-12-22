@@ -125,6 +125,7 @@ test('the builder\'s step publishes no raw key: the issuer token goes to a Worke
   const { readFileSync } = await import('node:fs');
   const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
   const step = run.slice(run.indexOf('  issuer: {'), run.indexOf("  'town-name': {"));
+  assert.ok(step.includes("if (issuer.statusMode === 'bootstrap' && work.includes('token'))"));
   assert.match(step, /putSecret\('runtime', 'AKCS_ISSUER_TOKEN', issuerToken\)/);
   assert.match(step, /setVar\('runtime', 'ISSUER', issuerJson\)/);
   assert.doesNotMatch(step, /generatePrivateKey|PRIVATE_KEY|privateKeyToAccount|setHomeEnv/);

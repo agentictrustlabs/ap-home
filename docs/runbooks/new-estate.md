@@ -360,7 +360,7 @@ Each step is an agent acting under a signature a person gives at her Home. The p
    estate's chain — ap-federation's `scripts/publish-issuer-facet.mts`. The organization keeps the facet as a vault
    record: `HOME_URL=<home> A2A_URL=<runtime> npx tsx scripts/put-issuer-facet.mts <steward> <org> <facet.json>`
    (`{ type: 'ap.issuer-facet.v1', keyId, akcsKeyId, credentialType, claimSchema, vcSize, issuer, attestation }`).
-   The runtime needs the secret `ISSUANCE_EVIDENCE_ES256_KEY`, whose public JWK is in the key service's evidence JWKS.
+   Bind `CREDENTIAL_EVIDENCE` to the [external credential evidence authority](credential-evidence.md) and verify the tenant, caller and approved order grant.
 3. **Its playbook.** `ARCHETYPE=org-issuer HOME_URL=<home> npx tsx scripts/assign-org-archetype.mts <steward> <org>` —
    the organization steward's set plus issuing.
 4. **A member.** The steward invites (`scripts/run-act-via-home.mts --by <steward> --addressee <org> --tool

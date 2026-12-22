@@ -30,6 +30,15 @@ const input = {
   hosts: { runtime: 'https://runtime.example', vault: 'https://vault.example', edge: 'https://edge.example', homeMcp: 'https://home-mcp.example' },
   homeOrigin: 'https://home.example', derived: {}, siblingExtras: [],
 };
+test('new estates reject inline evidence credentials and never copy a sibling release key or caller', () => {
+  for (const name of ['ISSUANCE_EVIDENCE_ES256_KEY', 'PRESENTATION_EVIDENCE_ES256_KEY', 'CREDENTIAL_EVIDENCE', 'AKCS_CREDENTIAL_ISSUE_TOKEN']) {
+    assert.throws(() => stampEnvBlock(toml, { ...input, extras: { [name]: 'synthetic' } }), /scoped secret/);
+    const source = toml.replace('EMAIL_FROM =', name + ' = "synthetic"\nEMAIL_FROM =');
+    const { block, dropped } = stampEnvBlock(source, input);
+    assert.ok(!block.includes(name) && !JSON.stringify({ block, dropped }).includes('synthetic'));
+  }
+});
+
 test('hosted outbound mail is explicitly configured without inheriting inbound zones', () => {
   const { block } = stampEnvBlock(toml, { ...input, outboundEmail: { from: 'invites@faithnet.ai', name: 'Test Estate' } });
   assert.match(block, /\[\[env.test-estate.send_email\]\]/);

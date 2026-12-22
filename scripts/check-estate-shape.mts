@@ -14,7 +14,7 @@
 //   pnpm check:estate-shape -- <id> --home https://www.example.me   # also compare THAT deployed Home's demo settings
 import { execFileSync } from 'node:child_process';
 import {
-  FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
+  evidencePlaintextForbidden, FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
   deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
   deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, deriveVaultStage, VAULT_DECLARED_SETTINGS,
   auditArchiveFindings, deriveAuditRetentionVar, wranglerR2Bucket, AUDIT_ARCHIVE_BINDING,
@@ -78,6 +78,13 @@ for (const d of decls) {
   const runtime = wranglerVars(RUNTIME_TOML, d.id);
   const vault = wranglerVars(VAULT_TOML, d.id);
   if (!Object.keys(runtime).length) { add(d.id, 'not-deployed', `[env.${d.id}.vars]`, `absent from ${RUNTIME_TOML}`); continue; }
+
+  const forbiddenEvidence = [...new Set([...Object.keys(runtime), ...Object.keys(vault), ...Object.keys(d.extras ?? {})])]
+    .filter(evidencePlaintextForbidden);
+  if (forbiddenEvidence.length) {
+    for (const k of forbiddenEvidence) add(d.id, 'FORBIDDEN-SECRET', k, 'use the external credential authority and its secret binding');
+    continue; // Never print the value in a drift diagnostic.
+  }
 
   // derived — the shape computed it; the deployment must match
   for (const [k, want] of Object.entries(deriveVars(d))) {
