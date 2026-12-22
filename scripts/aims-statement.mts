@@ -211,6 +211,29 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   return { inputs, subject };
 }
 
+/**
+ * Where the key service's signed caller policy comes from, for a generator or a verifier: `explicit` (a URL or a file),
+ * else — when the declaration does NOT declare `aims.absent.keyService` — the estate runtime's `/key-service/policy`
+ * (`runtime`, or the declaration's `hosts.runtime`). The signer is the pinned one: `AIMS_KEY_POLICY_SIGNER`, else the
+ * town profile's `kms.policySigner`. A declared absence reads nothing (one mechanism per input).
+ */
+export async function keyPolicyOptions(o: {
+  declaration: Pick<EstateDeclaration, 'aims' | 'hosts'>;
+  explicit?: string;
+  runtime?: string;
+  read?: (where: string) => Promise<KeyPolicyEnvelope>;
+  pinned?: string;
+}): Promise<Pick<GatherOptions, 'keyPolicy' | 'policySigner'>> {
+  const runtime = (o.runtime ?? o.declaration.hosts?.runtime ?? '').replace(/\/+$/, '');
+  const where = o.explicit ?? (o.declaration.aims?.absent?.keyService ? undefined : runtime ? `${runtime}/key-service/policy` : undefined);
+  const read = o.read ?? ((w: string) => readKeyPolicy(w, (p) => readFileSync(resolve(p), 'utf8')));
+  const policySigner = o.pinned ?? (process.env.AIMS_KEY_POLICY_SIGNER || (await import('./estate-oneclick/town.mts')).loadTown().kms.policySigner || undefined);
+  return {
+    ...(where ? { keyPolicy: { envelope: await read(where), ref: where } } : {}),
+    ...(policySigner ? { policySigner } : {}),
+  };
+}
+
 /** Check a fact's attestation the way a verifier with the repository and an RPC would. `policySigner`: the key service's
  *  pinned policy signer — a `signature` attestation is accepted only from it, only on a key-service declaration, and only
  *  when the value is exactly what its signed payload derives. */
@@ -254,10 +277,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     // The key service's caller policy: --key-policy, else (when the declaration does not declare it absent) the estate
     // runtime's /key-service/policy. Its signer is the town's pinned policy signer (AIMS_KEY_POLICY_SIGNER overrides).
     const decl = JSON.parse(readFileSync(join(root, `estates/${estate}.estate.json`), 'utf8')) as EstateDeclaration;
-    const where = flag('key-policy') ?? (decl.aims?.absent?.keyService ? undefined : decl.hosts?.runtime ? `${decl.hosts.runtime.replace(/\/+$/, '')}/key-service/policy` : undefined);
-    const keyPolicy = where ? { envelope: await readKeyPolicy(where, (p) => readFileSync(resolve(p), 'utf8')), ref: where } : undefined;
-    const policySigner = process.env.AIMS_KEY_POLICY_SIGNER || (await import('./estate-oneclick/town.mts')).loadTown().kms.policySigner || undefined;
-    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates'), ...(keyPolicy ? { keyPolicy } : {}), ...(policySigner ? { policySigner } : {}) });
+    const kp = await keyPolicyOptions({ declaration: decl, explicit: flag('key-policy') });
+    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates'), ...kp });
     const out = flag('out');
     if (out) writeFileSync(out, JSON.stringify(s, null, 2));
     console.log(`${s.estate} · ${s.subject.deployment} · claimable ${s.claimable}`);

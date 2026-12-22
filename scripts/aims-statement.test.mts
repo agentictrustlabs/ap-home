@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { aimsDeclarationFindings, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
-import { generateEstateStatement, gatherAimsInputs, attestationVerifier, type ChainReader } from './aims-statement.mts';
+import { generateEstateStatement, gatherAimsInputs, attestationVerifier, keyPolicyOptions, type ChainReader } from './aims-statement.mts';
 import { generateAimsConformanceStatement } from '@agenticprimitives/registry-kit/conformance';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
@@ -178,6 +178,22 @@ test('W6: the attestation verifier re-derives the value from the signed payload 
   assert.equal(await v({ value: { signsRawDigestForRoleKeys: false, signsEip7702AuthorizationForRoleKeys: false }, source }), true);
   assert.equal(await v({ value: { signsRawDigestForRoleKeys: false, signsEip7702AuthorizationForRoleKeys: true }, source }), false);
   assert.equal(await attestationVerifier(ROOT, null)({ value: { signsRawDigestForRoleKeys: false, signsEip7702AuthorizationForRoleKeys: false }, source }), false, 'no pin, no signature accepted');
+});
+
+test('W6: keyPolicyOptions — a declared absence reads nothing; otherwise the runtime\'s /key-service/policy, or the explicit source', async () => {
+  const seen: string[] = [];
+  const read = async (w: string) => { seen.push(w); return { signer: POLICY_SIGNER, jws: 'x.y.z' }; };
+  const absentDecl = { aims: { absent: { keyService: 'not yet read: the key service is not deployed' } }, hosts: { runtime: 'https://rt.example', vault: '', edge: '', homeMcp: '' } };
+  assert.deepEqual(await keyPolicyOptions({ declaration: absentDecl, read, pinned: POLICY_SIGNER }), { policySigner: POLICY_SIGNER });
+  assert.deepEqual(seen, []);
+  const live = { aims: { absent: {} }, hosts: absentDecl.hosts };
+  const o = await keyPolicyOptions({ declaration: live, read, pinned: POLICY_SIGNER });
+  assert.equal(o.keyPolicy?.ref, 'https://rt.example/key-service/policy');
+  const viaRuntime = await keyPolicyOptions({ declaration: live, runtime: 'https://a2a.other/', read, pinned: POLICY_SIGNER });
+  assert.equal(viaRuntime.keyPolicy?.ref, 'https://a2a.other/key-service/policy');
+  const explicit = await keyPolicyOptions({ declaration: absentDecl, explicit: 'policy.json', read, pinned: POLICY_SIGNER });
+  assert.equal(explicit.keyPolicy?.ref, 'policy.json', 'an explicit source is read (and then refused beside an absence by gatherAimsInputs)');
+  assert.deepEqual(seen, ['https://rt.example/key-service/policy', 'https://a2a.other/key-service/policy', 'policy.json']);
 });
 
 test('operational keys come from the record: three distinct non-deployer keys and an explicit dev mode off clear them', async () => {
