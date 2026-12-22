@@ -7,7 +7,8 @@
     "key-vault",
     "chain-access",
     "agents",
-    "secrets"
+    "secrets",
+    "deploy"
   ],
   "notes": [
     "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
@@ -16,5 +17,6 @@
   ],
   "operatorNotes": [],
   "homeHost": "ap1.agenticprimitives.net",
-  "gatewayTokenHash": "f0985393173405a6e1e8f44cc2ce78e4d1505b1665bd5645702b7dfb8c3641aa"
+  "gatewayTokenHash": "f0985393173405a6e1e8f44cc2ce78e4d1505b1665bd5645702b7dfb8c3641aa",
+  "deployedDigest": "58510970abb56262e572ed1e5bf81b61cba8adf6ec96b147fc01d184086bd300"
 }
