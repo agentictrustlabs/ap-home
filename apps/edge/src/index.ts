@@ -1,3 +1,4 @@
+import { CARD_PATH, STATUS_PATH, serveStatus } from '@ap-home/shared/pairwise-status';
 // Agentic Edge admission Worker (spec 288 §6).
 //
 // The only public ingress: it runs the vendor-neutral admission pipeline (edge-runtime) via the
@@ -198,6 +199,8 @@ export default {
     const origin = request.headers.get('Origin');
     const cors = isAllowedOrigin(origin, env.EDGE_ALLOWED_ORIGINS) ? corsHeaders(origin!) : {};
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+    if (url.pathname === CARD_PATH || url.pathname === STATUS_PATH) return serveStatus(request);
 
     // Native discovery — served at the edge from public on-chain config only (spec 292).
     if (request.method === 'GET' && url.pathname === '/.well-known/agentic-authorization') {
