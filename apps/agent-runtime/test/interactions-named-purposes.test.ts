@@ -2,6 +2,7 @@
 // delegate of every session leaf), so no act of it may ask the key service for RAW_32_BYTE_DIGEST. Every act names its
 // purpose per call, and each signature is still the one its verifier recovers. A fake key service records the purpose
 // of every sign call and refuses RAW_32_BYTE_DIGEST, as the narrowed estate-runtime binding does.
+import { withRealAudit } from './helpers/audit-store.js';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { hashMessage, recoverAddress, keccak256, toBytes, type Hex } from 'viem';
 import { privateKeyToAccount, sign } from 'viem/accounts';
@@ -16,14 +17,14 @@ const KEY_ID = '0198f0aa-0000-7000-8000-000000000001';
 const BASE = 'https://kms.example.test';
 const purposes: string[] = [];
 
-const env = {
+const env = withRealAudit({
   CHAIN_ID: '34348',
   A2A_KMS_BACKEND: 'agentic-kms',
   AKCS_BASE_URL: BASE,
   AKCS_TENANT_ID: 'estate-a',
   AKCS_TOKEN: 'test-token',
   AKCS_INTERACTIONS_KEY_ID: KEY_ID,
-} as never;
+}) as never;
 
 const fakeKms = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const url = String(input instanceof Request ? input.url : input);

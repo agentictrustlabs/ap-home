@@ -3,6 +3,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const current = vi.hoisted(() => vi.fn(async (_env: unknown, _sub: string, id?: string) => id === 'registered'));
+vi.mock('./session-custody', () => ({ currentPasskey: current }));
 const ORIGIN = { value: 'https://www.faithnet.me' };
 vi.mock('./server-broker', () => ({ resolveOrigin: () => ORIGIN.value }));
 vi.mock('../../src/lib/domain', async (original) => ({
@@ -24,7 +26,7 @@ const kv = {
 };
 const env = { AUTH_CODES: kv } as never;
 const req = (headers: Record<string, string> = {}) => new Request('https://www.faithnet.me/connect/passkey', { method: 'POST', headers });
-const proved = { sub: 'eip155:1:0xabc', principal: { kind: 'passkey' }, assurance: 'onchain-confirmed', ttlSeconds: 3600 };
+const proved = { sub: 'eip155:1:0xabc', principal: { kind: 'passkey', id: 'registered' }, assurance: 'onchain-confirmed', ttlSeconds: 3600 };
 const cookieOf = (r: Response) => r.headers.get('set-cookie') ?? '';
 const asCookieHeader = (r: Response) => ({ cookie: cookieOf(r).split(';')[0]! });
 
@@ -91,6 +93,15 @@ describe('reading and ending it', () => {
   it('reads back who was proved', async () => {
     const r = await withRecognition(new Response('{}'), { request: req(), env }, proved);
     expect(await readRecognition(req(asCookieHeader(r)), kv)).toMatchObject({ sub: proved.sub, cred: 'passkey', epoch: 'epoch-1' });
+  });
+  it('rechecks the exact passkey on each read and rejects an unverifiable legacy cookie', async () => {
+    const r = await withRecognition(new Response('{}'), { request: req(), env }, proved);
+    const request = req(asCookieHeader(r));
+    expect(await readRecognition(request, kv)).toBeTruthy();
+    current.mockResolvedValueOnce(false);
+    expect(await readRecognition(request, kv)).toBeNull();
+    const old = await withRecognition(new Response('{}'), { request: req(), env }, { ...proved, principal: { kind: 'passkey' } });
+    expect(await readRecognition(req(asCookieHeader(old)), kv)).toBeNull();
   });
   it('answers null with no cookie, or a made-up one', async () => {
     expect(await readRecognition(req(), kv)).toBeNull();

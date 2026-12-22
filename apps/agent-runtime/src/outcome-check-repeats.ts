@@ -1,11 +1,4 @@
-// THE OUTCOME CHECK, REPEATED — `quality/judge-repeats` (1 | 2).
-//
-// The judge itself moves between repeats on a FIXED answer (measured 2026-10-01 on the CIL Commons held-out 8: Claude
-// Haiku a 0.025 mean gap between two runs of the same check; Gemini far more). A one-call check therefore carries the
-// judge's own noise into every comparison it instruments. Under N repeats the same answer is judged N times, the score
-// and each class are AVERAGED, and the SPREAD (max − min of the per-repeat scores) goes on the trace beside the number of
-// repeats — so a judge that disagreed with itself is visible on the record, never averaged away in silence. Ships at 1
-// (`QUALITY_JUDGE_REPEATS_DEFAULT` unset) until the Lab measures whether two calls buy a steadier instrument.
+// Report the average and spread of repeated checks on the same response.
 import type { OutcomeCheckV1, OutcomeUnitV1 } from '@agenticprimitives/orchestration';
 
 /** How many times to judge: a comparison's toggle first, else the deployment's knob, else 1. Bounded to 1..4 — the

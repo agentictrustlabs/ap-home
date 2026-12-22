@@ -1548,30 +1548,13 @@ export async function authorizeServicePeerSession(
   }
 }
 
-/**
- * ④ — Consent to a specific agreement. Sign a FIXED consent digest with YOUR credential
- * (passkey / wallet / Google KMS) so a relying app can prove ON CHAIN (ERC-1271) that you —
- * or an org you steward, given as `party` — agreed to this exact agreement. Unlike a delegation,
- * this is a one-shot signature over a digest the relying app supplies; nothing is granted, scoped,
- * or revocable. `party` is the SA the signature must validate under: your home address for a
- * personal agreement, or a stewarded org SA you custody (same credential). The contract recomputes
- * the digest and verifies this signature via the party SA's ERC-1271 (AttestationRegistry RW1-1).
- */
-export async function signConsent(party: Address, digest: Hex, via: Via = 'passkey', auth?: Auth): Promise<Result<{ signature: Hex }>> {
-  try {
-    const signHash = await signHashFor(via, party, auth);
-    const signature = await signHash(digest);
-    return { ok: true, signature };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'could not sign consent' };
-  }
-}
+// ④ — The consent page binds signHashFor to the reviewed request in ../lib/consent.
 
 /**
  * ⑤ — spec 278 P5 vault-key ceremony. Authorize demo-mcp to wield your per-person vault KEK:
  * build a `VaultKeyAuthorization` (person SA → demo-mcp, one non-subdelegable VAULT_KEY_USE
  * caveat), sign its EIP-712 digest with YOUR credential (passkey / wallet / Google KMS — same
- * `signHashFor` rail as `signConsent`), and POST the signed authorization to demo-mcp's
+ * `signHashFor` rail as the consent page), and POST the signed authorization to demo-mcp's
  * `/custody/vault-key/bind` (same-origin via the `/mcp-bind` proxy). On success the person's
  * vault flips from fail-closed to live. The KEK (`kmsKeyRef`) is provisioned out-of-band by the
  * operator (spec 276 ap-provision-gcp); the home never holds key material — only signs the grant.

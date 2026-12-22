@@ -14,18 +14,16 @@
 // (ERC-1271 against the principal) before it stores them. Idempotent — already-granted planes report
 // `skipped` unless `force` is set.
 //
-// `target` lets one call provision an ORG the demo person custodies (a hotspot org's discussion board
-// needs the org's own planes); it must be in that person's `custodies` list, so this can never be
-// pointed at someone else's agent.
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
+// A separate target also requires current custody of that account.
 import type { Address, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { DEMO_MARK } from '../_lib/demo-provenance';
-import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { CHAIN_ID } from '../../src/lib/chain';
+import { personaMayBe } from '../_lib/demo-subject';
 import { demoCustodianAddress } from '../_lib/demo-custody';
-import { demoPersonaFor, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
+import { demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, signDigestAsDemoPersona } from '../_lib/demo-custody';
 import { bearerMatches } from './demo-accounts';
 import { issueInboxDeliveryDelegation, issueInteractionsDelegation, issueSessionDelegation, toWire } from '../../src/lib/delegation';
 import { DELIVERY_SERVICE_SA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } from '../../src/lib/inbox-delivery';
@@ -36,8 +34,6 @@ const json = (b: unknown, s = 200): Response =>
 
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
-const a2aBase = (env: FnContext['env']): string =>
-  (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL ?? 'https://demo-a2a-production.richardpedersen3.workers.dev').replace(/\/$/, '');
 const serviceSa = (v: string | undefined): Address | undefined =>
   v && /^0x[0-9a-fA-F]{40}$/.test(v.trim()) ? (v.trim() as Address) : undefined;
 
@@ -50,36 +46,27 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
   const persona = demoPersonaFor(env, (body?.agent ?? body?.handle ?? '').trim());
   if (!persona) return json({ error: 'unknown demo account' }, 404);
 
+  if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role' }, 403);
+
+  const base = (env.A2A_CUSTODY_URL ?? process.env.DEMO_A2A_URL)?.trim().replace(/\/+$/, '');
+  if (!base) return json({ error: 'runtime_not_configured' }, 503);
   // The principal is the demo person, or an org THEY custody — never an unrelated agent.
   const target = (body?.target ?? '').trim().toLowerCase();
   let principal = persona.sa as Address;
   if (target) {
     if (!/^0x[0-9a-f]{40}$/.test(target)) return json({ error: 'target must be an address' }, 400);
-    // The seed's `custodies` list is a CACHE of what this person held when they were seeded — an org
-    // they created since (a new hotspot) can't be in it. The chain is the authority: ask the account
-    // whether this demo custodian is one of its custodians. Fail-closed on a read error.
-    // The roster's `custodies` is a display hint, never the answer (spec 448 §D): only the chain is.
-    let owns = target === persona.sa.toLowerCase();
-    if (!owns) {
-      try {
-        const accounts = new AgentAccountClient({
-          rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL), chainId: CHAIN_ID,
-          entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory,
-        });
-        owns = await accounts.isCustodian(target as Address, demoCustodianAddress(persona) as Address);
-      } catch { owns = false; }
-    }
-    if (!owns) return json({ error: 'that agent is not custodied by this demo account' }, 403);
+    const requested = demoPersonaFor(env, target);
+    if (requested && !demoPersonaMaySign(env, requested)) return json({ error: 'system_role' }, 403);
     principal = target as Address;
   }
+  if (!(await personaMayBe(env, persona, principal))) return json({ error: 'demo_custody_unverified' }, 403);
 
   // Take the service SAs from the shared module, not raw env: the interactions SA is a COMMITTED
   // deployment constant there (only the delivery SA comes from a Vercel var), and reading env alone
   // silently reported "service-not-configured" for every principal.
   const interactionsSa = serviceSa(INTERACTIONS_SERVICE_SA);
   const deliverySa = serviceSa(DELIVERY_SERVICE_SA ?? env.DELIVERY_SERVICE_SA);
-  const base = a2aBase(env);
-  const sign = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(persona, digest);
+  const sign = (digest: Hex): Promise<Hex> => signDigestAsDemoPersona(env, persona, digest);
   // The grant store requires the Home session of the account it is for (spec 448 §0). There is no person here — the
   // shared secret is the caller — so the Home mints the same short, demo-MARKED session demo-signin would give this
   // persona for `principal` (whose custody by the persona's key was just read on chain).

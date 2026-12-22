@@ -3,7 +3,7 @@
 //
 // READ-ONLY. Every request is eth_chainId / eth_getBlockByNumber / eth_getCode / eth_call / eth_getStorageAt; nothing is
 // sent, signed on chain or written. One fixed fixture digest is signed LOCALLY with a demo persona's key from
-// demo/personas.json (the dev roster, public by owner decision) so the recorded `isValidSig` answer is a real one; no
+// the operator-selected ROSTER file so the recorded `isValidSig` answer is a real one; no
 // key is printed or written — only the signature over the fixture digest, which authorizes nothing.
 //
 // Records, keyed by the exact JSON-RPC request the real reader makes (method + params, pinned to one block), every
@@ -15,6 +15,7 @@
 // The public estate RPC refuses eth_getStorageAt; the ERC-1967 implementation slot is read from `--slot-rpc` (the
 // chain's RPC origin), same chain id checked, and recorded beside — it is a fact for the reader of the fixture, not a
 // response the reader under test ever asks for.
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { encodeFunctionData, keccak256, parseAbi, toHex, type Hex } from 'viem';
@@ -40,7 +41,7 @@ const ABI = parseAbi([
   'function isRevoked(bytes32 delegationHash) view returns (bool)',
 ]);
 
-const personas = JSON.parse(readFileSync('demo/personas.json', 'utf8')) as Record<string, { eoaPrivateKey?: string }>;
+const personas = JSON.parse(readFileSync(privateRosterPath(process.env.ROSTER), 'utf8')) as Record<string, { eoaPrivateKey?: string }>;
 const keyOf = (p: string) => { const k = personas[p]?.eoaPrivateKey; if (!k) throw new Error(`no roster key for ${p}`); return k as Hex; };
 
 // Accounts: two AFFECTED (generation-1 implementation) with a roster custodian, one more affected with none, one UNAFFECTED.

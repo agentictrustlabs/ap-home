@@ -4,9 +4,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const PERSON = '0xeef5ed02e052ee221afcbbd2708919473c4e2b28';
 const ISS = 'https://home.test';
 const h = vi.hoisted(() => ({ rec: { value: null as null | { sub: string } } }));
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && (sub === 'eip155:1:' + PERSON),
+}));
 vi.mock('../_lib/server-broker', () => ({ getServer: async () => ({ jwks: {} }), ownIssuer: () => 'https://home.test', resolveOrigin: () => 'https://home.test', json: (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s }) }));
 vi.mock('../_lib/recognition', () => ({ readRecognition: async () => h.rec.value, clearRecognition: async (r: Response) => r }));
-vi.mock('@agenticprimitives/connect', () => ({ importJwks: async () => [], verifyAgentSession: async (t: string) => (t === 'session' ? { ok: true, session: { sub: `eip155:1:${PERSON}`, principal: { kind: 'passkey' } } } : t === 'id-token' ? { ok: true, session: { sub: `eip155:1:${PERSON}` } } : { ok: false }) }));
+vi.mock('@agenticprimitives/connect', () => ({ importJwks: async () => [], verifyAgentSession: async (t: string) => (t === 'session' ? { ok: true, session: { sub: `eip155:1:${PERSON}`, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32) } } } : t === 'id-token' ? { ok: true, session: { sub: `eip155:1:${PERSON}` } } : { ok: false }) }));
 vi.mock('../oidc/app-grant-row', () => ({
   readRows: async (kv: { get(k: string): Promise<string | null> }, p: string) => JSON.parse((await kv.get(`app-grants:${p}`)) ?? '[]'),
   wireRef: (w: { id: string }) => { if (!w.id) throw new Error('unhashable'); return w.id; },

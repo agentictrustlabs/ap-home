@@ -27,7 +27,7 @@ import { createPublicClient, http, decodeAbiParameters, type Address, type Hex }
 import { chainFor, chainIdOf } from './chain';
 import { isInteractionsOp } from './interactions-op.js';
 import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
-import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
+import { ROOT_AUTHORITY, hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
 import { APP_NETWORK_SCOPES, PERSONAL_NETWORK_RECORD, NETWORK_GRANT_SCOPE, oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
@@ -463,16 +463,7 @@ const RESOLUTION_GRANTS_RESOURCE = 'resolution.grants';
 // their own signed mandate (the act that mints the grant) into their own vault. Its own family: an organization's
 // invitation key stays a delivery-plane write (the fabric firewall), untouched by this door.
 const EFFECT_WRITABLE_RECORDS = ['payment.receipt:', 'conversation.recent', 'run.provenance:', 'run.artifact:', 'run.anchor:', 'run.measures:', 'build.run:', 'build.promotion:', 'connector.mcp:', 'agent.budget', 'confirmation.preferences', 'standing.instructions', 'memory.facts', 'routines.data', 'person.preferences', 'playbook.memory:', 'cardroom.', 'friend:', 'contact:', 'delegation.lineage:', 'relationships.credential:', 'relationships.revocation:', 'interaction.dispute:', 'run.dispute:', 'run.assessment:', 'content.catalog', 'content.artifact.',
-  // 2026-10-15 (skills W0/W3 — THE OUTCOME IS STATE) — a DOMAIN RECORD: the typed record an instruction skill's run produces
-  // (`ap.domain-record.v1`, class → `<domain>.<kebab-class>` by the one record-type rule, `recordTypeOfClass`), written by
-  // the org agent's DECLARED record effect into the ASKER's own vault, where the state check reads it back. The same shape
-  // as `cardroom.` — a service's output filed in the person's cabinet, never the service's. A domain whose skills produce
-  // records registers its family here; without the line the effect fails `declared-effect artifacts only` and the state
-  // check reads every class as absent while the answer looked complete (found live, 2026-10-15).
-  // …in BOTH spellings the one record-type rule can produce: the dotted default (`cil-commons.incident-playbook`) and the
-  // domain's own `skills:mapsRecordType` for a class the data graph already holds examples of (`cil-commons:deploymentinventory`,
-  // the loader's form) — the first chain run wrote its scores and lost its inventory on the colon (2026-10-15).
-  'cil-commons.', 'cil-commons:',
+  // Keep the domain prefixes aligned with APP_DOMAIN_RECORD_SCOPES in shared.
   // The person's own faith records (faith.ttl §"The person's own faith records", record types by faith.data.ttl's
   // skills:mapsRecordType): written by HER agent's person.faith.* acts into HER vault, never by an app.
   'faith.',
@@ -2021,15 +2012,15 @@ export class InteractionsDO {
   /**
    * Who may enter this community's channels, and how they are known here.
    *
-   * Admission is one of three independent proofs — a current listing, a member-access grant, or
-   * stewardship. The name is a facet: a local name they chose, else the listing displayName, else
+   * Presence is participation. Private board and roster reads additionally check the organization's
+   * live grant in privateCommunityRead. The name is a local name they chose, else the listing displayName, else
    * "Steward". The canonical person address is never the name.
    */
   /** A POSITIVE admission, remembered 30 s per (principal · session subject · the wires presented) — the topic read's
    *  slowest stage (1.5–4.5 s, measured 2026-10-05 from the field gateway) for an answer that does not change between a
    *  topic's list, read and post. ONLY admissions are kept (a refusal is asked again), and the TTL bounds how long a
-   *  revoked listing, grant or stewardship can go unnoticed — the same rule as `verifyMemo` (20 s) and the governor's
-   *  member memo (60 s). Presenting a different wire is a different key, so it is checked afresh. */
+   *  revoked listing or stewardship can go unnoticed. The read gate independently checks member-access revocation
+   *  against the shorter private-read bound. Presenting a different presence wire is a different key. */
   private static readonly PRESENCE_MEMO_TTL_MS = 30_000;
   private presenceMemo = new Map<string, { until: number; value: { admitted: true; steward: boolean; listed: boolean; you: string | null } }>();
 
@@ -2052,6 +2043,49 @@ export class InteractionsDO {
       this.presenceMemo.set(key, { until: now + InteractionsDO.PRESENCE_MEMO_TTL_MS, value: { admitted: true, steward: out.steward, listed: out.listed, you: out.you } });
     }
     return out;
+  }
+
+  /** NEW-H3. A presence memo supplies the display name and participation, never
+   * a cached verdict on the organization's grant. verifyWire uses the shared
+   * private-read observation cache, including its 12 s revocation bound. */
+  private async privateCommunityRead(
+    grant: IncomingDelegation,
+    principal: string,
+    sessionSa: Address,
+    sessionCaip: string,
+    body: Record<string, unknown>,
+    resource: string,
+  ) {
+    const presence = await this.communityPresence(grant, principal, sessionSa, sessionCaip, body);
+    if (!presence.admitted || presence.steward) return presence;
+    const denied = { admitted: false, steward: false, listed: false, you: null };
+    try {
+      const state = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+      // A legacy removal may have only the bare address. A later publish
+      // writes a canonical CAIP entry, which then takes precedence.
+      const subject = state.subjects?.[sessionCaip.toLowerCase()] ?? state.subjects?.[sessionSa.toLowerCase()];
+      if (subject?.tombstoned) return denied;
+      // A workspace may instead admit through its governor (spec 424).
+      if (!presence.listed && await this.governedMemberName(grant, principal, sessionSa)) return presence;
+      // A forwarded private link is evidence only. It cannot establish participation.
+      let wire = (body.readMemberAccess ?? body.memberAccess) as IncomingDelegation | undefined;
+      if (wire === undefined) {
+        const invite = await this.readDoc<{ status?: string; delegation?: IncomingDelegation } | null>(
+          state.deliveryGrant ?? grant, 'org.invite:agent:' + sessionSa.toLowerCase(), null,
+        );
+        if (!invite || invite.status === 'removed' || invite.status === 'declined') return denied;
+        wire = invite.delegation;
+      }
+      if (!wire || wire.authority !== ROOT_AUTHORITY) return denied;
+      // Home issues either org.profile membership or a workspace membership
+      // explicitly naming the requested resource.
+      const scope = wire.caveats.find(c => c.enforcer.toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
+      if (!scope) return denied;
+      const grants = decodeVaultRecordScopeTerms(scope.terms as Hex);
+      const allowed = ['org.profile', resource].some(name =>
+        vaultRecordScopeAllows(grants, { server: vaultServerId(this.env), resource: 'vault:' + name, op: 'read' }));
+      return allowed && await this.verifyWire(wire, principal, sessionSa) ? presence : denied;
+    } catch { return denied; }
   }
 
   private async computeCommunityPresence(
@@ -5564,9 +5598,9 @@ export class InteractionsDO {
       }
 
       if (op === 'directory.list') {
-        const presence = await this.communityPresence(grant, principal, sessionSa, sessionCaip, body);
+        const presence = await this.privateCommunityRead(grant, principal, sessionSa, sessionCaip, body, DIRECTORY_RESOURCE);
         if (!presence.admitted) {
-          return json({ error: 'join this community first — a member-access grant, a current directory listing, or stewardship is required' }, 403);
+          return json({ error: 'join this community first — current member access or stewardship is required' }, 403);
         }
         const now = new Date().toISOString();
         const rows = (await this.readDoc<IndexedListing[]>(grant, DIRECTORY_RESOURCE, [])).filter((l) => isListingCurrent(l.listing, now));
@@ -5621,7 +5655,7 @@ export class InteractionsDO {
         const topicId = op === 'channels.read' && typeof body.channelId === 'string' ? body.channelId : null;
         opMs.admitted = Date.now() - opT0;
         const [presence, index0, invitations, messages] = await Promise.all([
-          timedOp('presence', this.communityPresence(grant, principal, sessionSa, sessionCaip, body)),
+          timedOp('presence', this.privateCommunityRead(grant, principal, sessionSa, sessionCaip, body, CONVERSATION_INDEX_RESOURCE)),
           timedOp('index', this.readDoc<ChannelV1[]>(grant, CONVERSATION_INDEX_RESOURCE, [])),
           timedOp('invitations', this.readDoc<DiscussionInvitationRowV1[]>(grant, DISCUSSION_INVITATIONS_RESOURCE, [])),
           topicId ? timedOp('topic', this.readDoc<{ envelope: MessageEnvelopeV1; authorName: string }[]>(grant, TOPIC_RESOURCE(topicId), [])) : Promise.resolve([] as { envelope: MessageEnvelopeV1; authorName: string }[]),
@@ -5630,7 +5664,7 @@ export class InteractionsDO {
         // a READER. Asked only when presence refused, so nobody already admitted pays for it.
         const reader = !presence.admitted && (await timedOp('governed-reader', this.governedBoardReader(principal, sessionSa, body)));
         if (!presence.admitted && !reader) {
-          return json({ error: 'join this community first — a member-access grant, a current directory listing, or stewardship is required' }, 403);
+          return json({ error: 'join this community first — current member access or stewardship is required' }, 403);
         }
         const steward = presence.steward;
         // Every board opens with a Welcome topic (created here if the organization has none yet). The index

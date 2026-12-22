@@ -26,6 +26,17 @@ describe('a required audit fails closed (audit H-6)', () => {
     quiet.mockRestore();
   });
 
+  it.each([
+    ['missing status', { meta: { changes: 1 } }],
+    ['negative status', { success: false, meta: { changes: 1 } }],
+    ['non-boolean status', { success: 'true', meta: { changes: 1 } }],
+    ['missing row count', { success: true, meta: {} }],
+    ['unexpected row count', { success: true, meta: { changes: 2 } }],
+  ])('requires an affirmative D1 acknowledgement and one changed row (%s)', async (_label, result) => {
+    const db = { prepare: () => ({ bind: () => ({ run: async () => result }) }) } as unknown as D1Database;
+    await expect(createD1AuditSink(db).write(event())).rejects.toThrow(/not stored/);
+  });
+
   it('the D1 sink is a REQUIRED sink by the package contract, and the vault\'s fail-hard composition accepts it', async () => {
     expect(isRequiredAuditSink(createD1AuditSink(failingD1))).toBe(true);
     await assertRequiredSinkRejectsWhenBackendFails(createD1AuditSink(failingD1));

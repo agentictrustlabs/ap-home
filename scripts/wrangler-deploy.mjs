@@ -10,6 +10,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { basename } from 'node:path';
+import { checkWorkerDeployment } from './worker-preflight.mjs';
 
 /** The deploy plan for argv (without node + script): `{ env, args }`, or `{ error }`. Pure, for tests. */
 export function planDeploy(argv, toml) {
@@ -31,6 +33,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (!existsSync('wrangler.toml')) { console.error('wrangler-deploy: run from an app folder (no wrangler.toml here)'); process.exit(2); }
   const plan = planDeploy(process.argv.slice(2), readFileSync('wrangler.toml', 'utf8'));
   if (plan.error) { console.error(`refusing to deploy: ${plan.error}`); process.exit(2); }
+  checkWorkerDeployment(basename(process.cwd()), plan.env, plan.args);
   console.log(`wrangler deploy --env ${plan.env}`);
   const r = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', ...plan.args], { stdio: 'inherit' });
   process.exit(r.status ?? 1);

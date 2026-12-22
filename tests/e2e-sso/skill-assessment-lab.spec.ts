@@ -42,7 +42,12 @@ test('the Lab says what was tested, what was chosen for each sentence, and what 
   expect(wrong).toBeLessThanOrEqual(all);
   await page.getByTestId('lab-only-wrong').click();
 
-  expect(await page.getByTestId('lab-skill').count(), 'each playbook skill').toBeGreaterThanOrEqual(12);
+  if (await lab.getByTestId('lab-synthetic').count()) {
+    await expect(lab.getByText('Illustrative report.')).toBeVisible();
+    await expect(page.getByTestId('lab-skill')).toHaveCount(1);
+  } else {
+    expect(await page.getByTestId('lab-skill').count(), 'each playbook skill').toBeGreaterThanOrEqual(12);
+  }
   await expect(page.getByText('should have declined').first()).toBeVisible();
   await page.screenshot({ path: 'test-results/lab.png', fullPage: false });
 

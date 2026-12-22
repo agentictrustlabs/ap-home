@@ -28,7 +28,7 @@ AGENT_HOST_PATTERN = "http://localhost:8787"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
-DEMO_CONNECT_ENABLED = "true"
+DEMO_CONNECT_ENABLED = "false"
 
 # ── FAITHNET (chain 34348) ──
 [env.faithnet]
@@ -63,6 +63,7 @@ CLIENT_ID_ACT = "home-mcp-act"
 # allow a registration before it exists, so it is named by where its authorization code goes. Plain config, not a secret.
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
 # The demo personas may connect with no browser (the live gates; spec 392's rule: they sign in openly).
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 # Secrets: HOME_MCP_PRIVATE_KEY (the key the ask-as-me wires are made to; its address is `delegate` at the Home),
 #          HOME_MCP_ACT_KEY (spec 397 §11 — the act-as-me key; a second secret; its address is the `home-mcp-act` delegate),
@@ -72,6 +73,8 @@ DEMO_CONNECT_ENABLED = "true"
 # The connector URL people paste into Claude is the workers.dev one: `imb-home-mcp.richardpedersen3.workers.dev/mcp`.
 # No custom domain, because impact-agent has no zone of its own.
 [env.impact-agent]
+# Legacy estate. Keep version-specific preview endpoints disabled.
+preview_urls = false
 name = "imb-home-mcp"
 account_id = "5da2feaa56593839672948e16c6e809d"
 
@@ -107,6 +110,7 @@ DELEGATION_MANAGER = "0x80Cb228891D354F466E12a93A1726BFE740f9904"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── test-one (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -129,6 +133,7 @@ DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── test-two (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -151,6 +156,7 @@ DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── test-three (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -173,6 +179,7 @@ DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── isl-1 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -195,6 +202,7 @@ DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"
 
 # ── coach-assist (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
@@ -239,4 +247,5 @@ DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
 CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+ESTATE_STAGE = "development"
 DEMO_CONNECT_ENABLED = "true"

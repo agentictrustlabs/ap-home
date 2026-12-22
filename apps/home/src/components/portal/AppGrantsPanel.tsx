@@ -5,7 +5,7 @@
 // bring it back short of you authorizing again.
 import { useEffect, useState } from 'react';
 import { useSession } from '../../context/session';
-import { listAppGrants, forgetAppGrant, forgetAppGrantWire, forgetAppConsent, forgetAppPart, forgetSupersededWire, setAskEveryTime, type AppGrant, type AppGrantWire } from '../../lib/app-grants';
+import { AppGrantUpdateError, listAppGrants, forgetAppGrant, forgetAppGrantWire, forgetAppConsent, forgetAppPart, forgetSupersededWire, setAskEveryTime, type AppGrant, type AppGrantWire } from '../../lib/app-grants';
 import { consentLinesFor } from '../../lib/consent-terms';
 import { whitelabel } from '../../whitelabel/config';
 import type { DelegationWire } from '../../lib/delegation';
@@ -24,20 +24,48 @@ const WHAT: Record<string, { can: string; cannot: string }> = {
 
 const ASSISTANT_TEMPLATES = new Set(['ask-as-me', 'act-as-me']);
 
+// Keep only the identifiers of confirmed revocations during reconciliation.
+// A newer permission for the same app must still be available for review.
+const identity = (wire: DelegationWire, ref?: string | null) =>
+  ref?.toLowerCase() ?? [wire.delegator, wire.delegate, wire.authority, wire.salt, JSON.stringify(wire.caveats)].join(':').toLowerCase();
+
 /** `kind` splits the one list by what the person came to the page for: assistants they let ask as them, or apps they signed into. */
 export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { showEmpty?: boolean; kind?: 'assistants' | 'apps' } = {}) {
   const heading = kind === 'apps' ? 'What each app may do' : 'Connected assistants';
   const { session, agentAddress } = useSession();
   const [grants, setGrants] = useState<AppGrant[] | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
+  const warning = incomplete && <p role="alert">Home could not verify all restored app permissions. Refresh before changing your credentials.</p>;
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [reconcile, setReconcile] = useState<string | null>(null);
+  const [completed, setCompleted] = useState<Set<string>>(() => new Set());
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!session?.token) return;
-    void listAppGrants(session.token)
-      .then((all) => setGrants(all.filter((g) => ASSISTANT_TEMPLATES.has(g.template) === (kind === 'assistants'))))
-      .catch((e: unknown) => { setGrants(null); setErr(`Connected assistants could not be read: ${e instanceof Error ? e.message : 'the listing failed'}`); });
-  }, [session?.token, kind]);
+    let current = true;
+    void listAppGrants(session.token, value => { if (current) setIncomplete(value); })
+      .then((all) => {
+        if (!current) return;
+        setGrants(all.filter((g) => ASSISTANT_TEMPLATES.has(g.template) === (kind === 'assistants')));
+        setReconcile(null);
+        setErr(null);
+      })
+      .catch(() => { if (current) { setGrants(null); setErr('Home could not load the permission list.'); } })
+      .finally(() => { if (current) setBusy(null); });
+    return () => { current = false; };
+  }, [session?.token, kind, revision]);
   if (!session || !agentAddress) return null;
+  if (reconcile) return (
+    <div style={{ marginTop: '1.5rem' }} data-testid="app-grants">
+      <h3>{heading}</h3>
+      <p role="alert">{reconcile} Refresh the list to review the latest permissions.</p>
+      {err && <p role="alert">{err}</p>}
+      <BusyButton busy={busy === 'refresh'} busyLabel="Refreshing…" onClick={() => {
+        setBusy('refresh'); setErr(null); setRevision(n => n + 1);
+      }}>Refresh permissions</BusyButton>
+    </div>
+  );
   if (grants === null && err) {
     // The read failed: say so where the list would be — an empty panel would read as "none" (398 §6.3).
     return (
@@ -56,6 +84,7 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
     </div>
   );
   if (grants.length === 0) {
+    if (incomplete) return warning;
     if (!showEmpty) return null;
     return (
       <div className="ui-empty" data-testid="app-grants-empty">
@@ -65,58 +94,67 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
     );
   }
   const via = (session.via ?? 'passkey').toLowerCase() as Via;
+  const change = (clientId: string, f: (g: AppGrant) => AppGrant) => setGrants((gs) => (gs ?? []).map((x) => (x.clientId === clientId ? f(x) : x)));
+
+  // A failed list write never repeats a chain operation. Stop a batch on
+  // the first conflict and offer only a fresh read of the owner's list.
+  const update = async (key: string, work: (confirmed: Set<string>) => Promise<void>) => {
+    const confirmed = new Set<string>();
+    setBusy(key); setErr(null);
+    try { await work(confirmed); }
+    catch (e) {
+      const message = e instanceof Error ? e.message : 'The request failed.';
+      if (confirmed.size || (e instanceof AppGrantUpdateError && e.status !== 403)) {
+        if (confirmed.size) setCompleted(previous => new Set([...previous, ...confirmed]));
+        const receipt = confirmed.size === 1 ? 'One permission was revoked on chain. '
+          : confirmed.size ? `${confirmed.size} permissions were revoked on chain. ` : '';
+        setReconcile(receipt + message + (confirmed.size ? ' No new signature is needed for completed revocations.' : ''));
+      } else setErr(message);
+    } finally { setBusy(null); }
+  };
+
   const revoke = async (g: AppGrant) => {
-    const n = g.wires?.length ?? 0;
-    // Spec 445 §7 — every wire this app still holds: the ask and vault wires beside the sign-in, and the older ones.
-    const others: DelegationWire[] = [...(g.askDelegation ? [g.askDelegation] : []), ...(g.selfVaultGrant ? [g.selfVaultGrant] : []), ...(g.superseded ?? []).map((s) => s.wire)];
-    const count = n + others.length;
+    const others = [
+      ...(g.askDelegation ? [{ wire: g.askDelegation, ref: g.ask?.ref }] : []),
+      ...(g.selfVaultGrant ? [{ wire: g.selfVaultGrant, ref: g.vault?.ref }] : []),
+      ...(g.superseded ?? []),
+    ];
+    const count = (g.wires?.length ?? 0) + others.length;
     if (!window.confirm(`Revoke ${g.appName}${count ? ` and its ${count} other wire${count === 1 ? '' : 's'}` : ''}? It takes effect immediately on chain — its next ask is refused at your agent.`)) return;
-    setBusy(g.clientId); setErr(null);
-    try {
-      // Spec 397 §11 — THE SET: every act wire first (each its own delegator — a payment wire is the treasury's), then
-      // the ask wire. A wire that fails stops here and is said; what was revoked stays revoked.
+    await update(g.clientId, async confirmed => {
+      // Each act has its own delegator. Stop before requesting another
+      // signature if the Home list has changed since the read.
       for (const w of g.wires ?? []) {
         const r = await revokeGrantedDelegation(w.wire, await signHashFor(via, w.wire.delegator, { token: session.token }));
-        if (!r.ok) { setErr(`${actWireWords(w)}: ${r.error}`); return; }
+        if (!r.ok) throw new Error(`${actWireWords(w)}: ${r.error}`);
+        confirmed.add(identity(w.wire, w.ref));
         await forgetAppGrantWire(session.token, g.clientId, w.ref);
       }
       const signHash = await signHashFor(via, g.delegation.delegator, { token: session.token });
-      for (const w of others) {
-        const r = await revokeGrantedDelegation(w, signHash);
-        if (!r.ok) { setErr(r.error); return; }
+      for (const { wire, ref } of [...others, { wire: g.delegation, ref: g.ref }]) {
+        const r = await revokeGrantedDelegation(wire, signHash);
+        if (!r.ok) throw new Error(r.error);
+        confirmed.add(identity(wire, ref));
       }
-      const r = await revokeGrantedDelegation(g.delegation, signHash);
-      if (!r.ok) { setErr(r.error); return; }
       await forgetAppGrant(session.token, g.clientId);
       setGrants((gs) => (gs ?? []).filter((x) => x.clientId !== g.clientId));
-    } catch (e) { setErr(e instanceof Error ? e.message : 'revoke failed'); }
-    finally { setBusy(null); }
+    });
   };
-  /** Spec 397 §11 — ONE act wire: revoked on chain under its own delegator, forgotten here; the ask line and the other wires stand. */
-  const revokeWire = async (g: AppGrant, w: AppGrantWire) => {
-    if (!window.confirm(`Revoke this wire (${actWireWords(w)})? ${g.appName} keeps asking as you; this act goes back to waiting for your signature.`)) return;
-    setBusy(w.ref); setErr(null);
-    try {
-      const r = await revokeGrantedDelegation(w.wire, await signHashFor(via, w.wire.delegator, { token: session.token }));
-      if (!r.ok) { setErr(r.error); return; }
-      await forgetAppGrantWire(session.token, g.clientId, w.ref);
-      setGrants((gs) => (gs ?? []).map((x) => (x.clientId === g.clientId ? { ...x, wires: (x.wires ?? []).filter((y) => y.ref !== w.ref) } : x)));
-    } catch (e) { setErr(e instanceof Error ? e.message : 'revoke failed'); }
-    finally { setBusy(null); }
-  };
-  const change = (clientId: string, f: (g: AppGrant) => AppGrant) => setGrants((gs) => (gs ?? []).map((x) => (x.clientId === clientId ? f(x) : x)));
-  /** Spec 445 §7 — one wire of a row: revoked on chain, then forgotten here. The next sign-in shows the sheet. */
-  const revokeOne = async (key: string, words: string, wire: DelegationWire, forget: () => Promise<unknown>, after: () => void) => {
-    if (!window.confirm(`Revoke ${words}? It takes effect immediately on chain.`)) return;
-    setBusy(key); setErr(null);
-    try {
+  const revokeOne = async (key: string, words: string, wire: DelegationWire, ref: string | null | undefined,
+    forget: () => Promise<void>, after: () => void, impact = 'It takes effect immediately on chain.') => {
+    if (!window.confirm(`Revoke ${words}? ${impact}`)) return;
+    await update(key, async confirmed => {
       const r = await revokeGrantedDelegation(wire, await signHashFor(via, wire.delegator, { token: session.token }));
-      if (!r.ok) { setErr(r.error); return; }
+      if (!r.ok) throw new Error(r.error);
+      confirmed.add(identity(wire, ref));
       await forget();
       after();
-    } catch (e) { setErr(e instanceof Error ? e.message : 'revoke failed'); }
-    finally { setBusy(null); }
+    });
   };
+  const revokeWire = (g: AppGrant, w: AppGrantWire) =>
+    revokeOne(w.ref, `this wire (${actWireWords(w)})`, w.wire, w.ref, () => forgetAppGrantWire(session.token, g.clientId, w.ref),
+      () => change(g.clientId, x => ({ ...x, wires: (x.wires ?? []).filter(y => y.ref !== w.ref) })),
+      `${g.appName} keeps asking as you. This act goes back to waiting for your signature.`);
   const lineRow = { display: 'flex', gap: '.6rem', alignItems: 'center', justifyContent: 'space-between', padding: '.25rem 0', borderTop: '1px solid var(--line, #e5e7eb)' } as const;
   return (
     <div style={{ marginTop: '1.5rem' }} data-testid="app-grants">
@@ -124,7 +162,19 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
       <p className="muted" style={{ margin: '0 0 .6rem', fontSize: '.82rem' }}>
         {kind === 'apps' ? <>Each holds a permission you signed, on any device. Revoking one disables it on chain.</> : <>Apps you let speak to your agent <b>as you</b>. Each holds a wire you signed; revoking it here disables the wire on chain.</>}
       </p>
-      {grants.map((g) => {
+      {warning}
+      <fieldset disabled={busy !== null} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      {grants.map((row) => {
+        if (completed.has(identity(row.delegation, row.ref))) return (
+          <p key={row.clientId} role="status">{row.appName} still appears on Home’s list. Its permission was revoked on chain. No new signature is needed.</p>
+        );
+        const g = completed.size ? {
+          ...row,
+          askDelegation: row.askDelegation && !completed.has(identity(row.askDelegation, row.ask?.ref)) ? row.askDelegation : undefined,
+          selfVaultGrant: row.selfVaultGrant && !completed.has(identity(row.selfVaultGrant, row.vault?.ref)) ? row.selfVaultGrant : undefined,
+          superseded: row.superseded?.filter(w => !completed.has(identity(w.wire, w.ref))),
+          wires: row.wires?.filter(w => !completed.has(identity(w.wire, w.ref))),
+        } : row;
         const what = WHAT[g.template] ?? { can: 'Know who you are when you sign in.', cannot: 'Anything you did not allow.' };
         const tpl = whitelabel.delegationTemplates[g.template];
         const agreed = g.terms ? consentLinesFor({ canDo: tpl?.canDo ?? [what.can], cannotDo: tpl?.cannotDo ?? [what.cannot] }, g.terms) : null;
@@ -134,7 +184,10 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
               <div className="connected-app-logo placeholder" aria-hidden="true">{g.appName.slice(0, 1).toUpperCase()}</div>
               <div>
                 <div className="connected-app-name">{g.appName}</div>
-                <div className="connected-app-domain">since {fmt(g.issuedAt)} · until {fmt(g.validUntil)}{g.lastUsedAt ? ` · last signed in ${fmt(g.lastUsedAt)}` : ''}</div>
+                {g.restoredRef && g.clientId.startsWith('shared-site:') && (
+                  <p>Several sites use this address. Home cannot identify which site received this permission. <code style={{ overflowWrap: 'anywhere' }}>{g.delegate}</code></p>
+                )}
+                <div className="connected-app-domain">{g.restoredRef ? 'restored' : 'since'} {fmt(g.issuedAt)} · until {fmt(g.validUntil)}{g.lastUsedAt ? ` · last signed in ${fmt(g.lastUsedAt)}` : ''}</div>
               </div>
             </div>
             {agreed ? (
@@ -152,15 +205,15 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
               <ul style={{ listStyle: 'none', padding: 0, margin: '.4rem 0' }} data-testid={`app-grant-others-${g.clientId}`}>
                 {g.askDelegation && (
                   <li style={lineRow}><span style={{ fontSize: '.85rem' }}>Ask your agent as you <span className="muted">· until {fmt(g.ask?.validUntil ?? null)}</span></span>
-                    <BusyButton className="btn ghost" busy={busy === `${g.clientId}:ask`} busyLabel="Revoking…" onClick={() => void revokeOne(`${g.clientId}:ask`, 'this wire', g.askDelegation!, () => forgetAppPart(session.token, g.clientId, 'ask'), () => change(g.clientId, ({ askDelegation: _a, ...x }) => x))}>Revoke</BusyButton></li>
+                    <BusyButton className="btn ghost" busy={busy === `${g.clientId}:ask`} busyLabel="Revoking…" onClick={() => void revokeOne(`${g.clientId}:ask`, 'this wire', g.askDelegation!, g.ask?.ref, () => forgetAppPart(session.token, g.clientId, 'ask'), () => change(g.clientId, ({ askDelegation: _a, ...x }) => x))}>Revoke</BusyButton></li>
                 )}
                 {g.selfVaultGrant && (
                   <li style={lineRow}><span style={{ fontSize: '.85rem' }}>Keep its records in your vault <span className="muted">· until {fmt(g.vault?.validUntil ?? null)}</span></span>
-                    <BusyButton className="btn ghost" busy={busy === `${g.clientId}:vault`} busyLabel="Revoking…" onClick={() => void revokeOne(`${g.clientId}:vault`, 'this wire', g.selfVaultGrant!, () => forgetAppPart(session.token, g.clientId, 'vault'), () => change(g.clientId, ({ selfVaultGrant: _v, ...x }) => x))}>Revoke</BusyButton></li>
+                    <BusyButton className="btn ghost" busy={busy === `${g.clientId}:vault`} busyLabel="Revoking…" onClick={() => void revokeOne(`${g.clientId}:vault`, 'this wire', g.selfVaultGrant!, g.vault?.ref, () => forgetAppPart(session.token, g.clientId, 'vault'), () => change(g.clientId, ({ selfVaultGrant: _v, ...x }) => x))}>Revoke</BusyButton></li>
                 )}
                 {(g.superseded ?? []).map((s) => (
                   <li key={s.ref} style={lineRow} data-testid={`app-grant-superseded-${s.ref}`}><span style={{ fontSize: '.85rem' }}>An older permission, still live <span className="muted">· until {fmt(s.validUntil)}</span></span>
-                    <BusyButton className="btn ghost" busy={busy === s.ref} busyLabel="Revoking…" onClick={() => void revokeOne(s.ref, 'this older permission', s.wire, () => forgetSupersededWire(session.token, g.clientId, s.ref), () => change(g.clientId, (x) => ({ ...x, superseded: (x.superseded ?? []).filter((y) => y.ref !== s.ref) })))}>Revoke</BusyButton></li>
+                    <BusyButton className="btn ghost" busy={busy === s.ref} busyLabel="Revoking…" onClick={() => void revokeOne(s.ref, 'this older permission', s.wire, s.ref, () => forgetSupersededWire(session.token, g.clientId, s.ref), () => change(g.clientId, (x) => ({ ...x, superseded: (x.superseded ?? []).filter((y) => y.ref !== s.ref) })))}>Revoke</BusyButton></li>
                 ))}
               </ul>
             )}
@@ -168,11 +221,15 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
               <div style={{ display: 'flex', gap: '.6rem', alignItems: 'center', flexWrap: 'wrap', margin: '.4rem 0', fontSize: '.85rem' }}>
                 <label><input type="checkbox" checked={!!g.askEveryTime} data-testid={`app-grant-ask-every-time-${g.clientId}`} onChange={(e) => {
                   const on = e.target.checked;
-                  const apply = (v: boolean) => change(g.clientId, ({ askEveryTime: _a, ...x }) => (v ? { ...x, askEveryTime: true as const } : x));
-                  apply(on); // at once: a checkbox that waits for the server looks as if the click did nothing
-                  void setAskEveryTime(session.token, g.clientId, on).then((r) => { if (r.status === 403) throw new Error('sign in again to turn this off'); if (!r.ok) throw new Error(`HTTP ${r.status}`); }).catch((err: unknown) => { apply(!on); setErr(`Could not save that: ${err instanceof Error ? err.message : 'the request failed'}`); });
+                  void update('ask-setting', async () => {
+                    await setAskEveryTime(session.token, g.clientId, on);
+                    change(g.clientId, ({ askEveryTime: _a, ...x }) => on ? { ...x, askEveryTime: true } : x);
+                  });
                 }} /> Ask me every time</label>
-                <button type="button" className="btn ghost" data-testid={`app-grant-forget-${g.clientId}`} onClick={() => void forgetAppConsent(session.token, g.clientId).then(() => change(g.clientId, ({ terms: _t, ...x }) => x))}>Forget this app</button>
+                <BusyButton className="btn ghost" busy={busy === 'forget:' + g.clientId} busyLabel="Forgetting…" data-testid={`app-grant-forget-${g.clientId}`} onClick={() => void update('forget:' + g.clientId, async () => {
+                  await forgetAppConsent(session.token, g.clientId);
+                  change(g.clientId, ({ terms: _t, ...x }) => x);
+                })}>Forget this app</BusyButton>
               </div>
             )}
             {g.template === 'act-as-me' && (
@@ -193,7 +250,8 @@ export function AppGrantsPanel({ showEmpty = false, kind = 'assistants' }: { sho
           </div>
         );
       })}
-      {err && <p style={{ color: '#b91c1c', fontSize: '.82rem' }}>{err}</p>}
+      </fieldset>
+      {err && <p role="alert" style={{ color: '#b91c1c', fontSize: '.82rem' }}>{err}</p>}
     </div>
   );
 }

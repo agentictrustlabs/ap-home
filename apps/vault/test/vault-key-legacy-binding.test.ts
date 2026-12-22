@@ -17,7 +17,7 @@ import { buildVaultKeyUseCaveat, buildCaveat, encodeTimestampTerms, hashDelegati
 import { universalSignatureValidatorAbi, isRevokedAbi } from '@agenticprimitives/chain-state-viem';
 import { canonicalize, sha256Hex } from '@agenticprimitives/key-authorization';
 import { buildVaultKeyVerifier, isVaultKeyBindingCurrent, resolvePersonVault, verifyAndStoreBinding, type VaultKeyEnv } from '../src/vault-key';
-import { getVaultKeyBindingRow, legacyVaultKeyCounts, SIG_VERDICT_TTL_SECONDS } from '../src/db';
+import { getVaultKeyBindingRow, legacyVaultKeyCounts } from '../src/db';
 import { revokeChallengeHash } from '../src/principal-proof';
 import { migratedD1, d1Available } from './support/d1.js';
 
@@ -145,8 +145,8 @@ describe.skipIf(!d1Available)('a binding signed before the contract reset (spec 
   it('is served when the estate allows legacy bindings and it verifies NOW under the declared previous manager — each use counted', async () => {
     await storeAsLive(sqlite, await signedUnder(PREVIOUS_DM));
     expect(await use()).toBe(true);
-    expect(await use()).toBe(true); // second use rides the remembered verdict …
-    expect(uses()).toEqual([{ owner_address: OWNER, uses: 2, legacy_manager: PREVIOUS_DM }]); // … and is still counted
+    expect(await use()).toBe(true); // the next use also verifies both managers
+    expect(uses()).toEqual([{ owner_address: OWNER, uses: 2, legacy_manager: PREVIOUS_DM }]);
   });
 
   it('with the setting off, it is refused exactly as the strict vault refuses it', async () => {
@@ -171,7 +171,6 @@ describe.skipIf(!d1Available)('a binding signed before the contract reset (spec 
     await storeAsLive(sqlite, await signedUnder(PREVIOUS_DM));
     expect(await use()).toBe(true);
     custodians.set(OWNER, new Set([stranger.address.toLowerCase()])); // the recovery: a new custodian, the old one gone
-    sqlite.prepare("UPDATE delegation_sig_verdicts SET verified_at = datetime('now', ?)").run(`-${SIG_VERDICT_TTL_SECONDS + 1} seconds`);
     expect(await use()).toBe(false);
   });
 
@@ -266,7 +265,77 @@ describe.skipIf(!d1Available)('a binding signed before the contract reset (spec 
     expect(await use()).toBe(true);
     expect(uses()).toEqual([]);
     custodians.set(OWNER, new Set()); // and it still dies with its credential
-    sqlite.prepare("UPDATE delegation_sig_verdicts SET verified_at = datetime('now', ?)").run(`-${SIG_VERDICT_TTL_SECONDS + 1} seconds`);
     expect(await use()).toBe(false);
+  });
+
+  it('reads the same encrypted record after recovery and a key version change only under a fresh grant', async () => {
+    // Use the installed AKCS client and the real envelope adapter. Only the remote
+    // key service and chain reads are fixtures. All key bytes are ephemeral.
+    const rpc = globalThis.fetch;
+    const ref = `akcs:vault-kek:${OWNER}`;
+    const keyId = crypto.randomUUID();
+    let activeVersion = 1;
+    const retained = new Map<string, { key: string; version: number; aad: unknown }>();
+    const opened: number[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.startsWith('https://kms.example.test/')) return rpc(url, init);
+      const input = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+      const protectionLevel = 'CVM_WRAPPED';
+      if (url.endsWith('/generate')) {
+        expect(input.purpose).toBe(ref.slice('akcs:'.length));
+        const fresh = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+        const key = fresh(), wrappedDataKey = fresh();
+        retained.set(wrappedDataKey, { key, version: activeVersion, aad: input.aadContext });
+        return Response.json({ keyId, keyVersion: activeVersion, protectionLevel, plaintextDataKey: key, wrappedDataKey });
+      }
+      expect(url).toBe('https://kms.example.test/v1/data-keys/unwrap');
+      const entry = retained.get(input.wrappedDataKey);
+      expect(input.keyId).toBe(keyId);
+      expect(input.keyVersion).toBe(entry?.version);
+      expect(input.aadContext).toEqual(entry?.aad);
+      opened.push(input.keyVersion);
+      return Response.json({ plaintextDataKey: entry!.key, protectionLevel });
+    });
+    async function authorize(signer: typeof custodian, salt: bigint) {
+      const terms = liveShapedAuthorization();
+      const until = Math.floor(Date.now() / 1000) + 86400;
+      const signed = { ...terms, delegate: SERVER_KEY as Address, salt,
+        caveats: [...terms.caveats, buildCaveat(TS as Address, encodeTimestampTerms(0, until))] };
+      signed.signature = await signer.sign({ hash: hashDelegation(signed as never, CHAIN, CURRENT_DM as Address) });
+      return verifyAndStoreBinding(env, {
+        owner: OWNER, vaultId: SERVER_ID, kmsKeyRef: ref, allowedResources: ['vault:*'],
+        classificationCeiling: 'regulated.high', ops: ['read', 'write'],
+        expiresAt: new Date(until * 1000).toISOString(), authorization: signed as never,
+      });
+    }
+    const resource = 'vault:library.file';
+    const authorizedVault = async (op: 'read' | 'write') => {
+      const person = (await resolvePersonVault(env, OWNER))!;
+      const verdict = await buildVaultKeyVerifier(env).verify({
+        authorization: person.authorization, binding: person.binding,
+        request: { vaultId: SERVER_ID, ownerPersonSA: OWNER, serverId: SERVER_ID, resource, op, classification: 'internal' },
+        now: new Date(),
+      });
+      return verdict.ok ? person.vault : null;
+    };
+    expect(await authorize(custodian, 81n)).toEqual({ ok: true });
+    const record = { example: crypto.randomUUID() };
+    await (await authorizedVault('write'))!.writeGuarded(OWNER, resource, record, {});
+    const snapshot = () => sqlite.prepare('SELECT * FROM vault_objects').all();
+    const before = snapshot();
+    expect(before).toHaveLength(1);
+    expect(JSON.stringify(before)).not.toContain(record.example);
+    activeVersion = 2;
+    custodians.set(OWNER, new Set([stranger.address.toLowerCase()]));
+    expect(await authorizedVault('read')).toBeNull();
+    expect((await authorize(custodian, 82n)).ok).toBe(false);
+    expect(opened).toEqual([]);
+    expect(await authorize(stranger, 83n)).toEqual({ ok: true });
+    expect((await (await authorizedVault('read'))!.readStored(OWNER, resource))?.data).toEqual(record);
+    expect(opened).toEqual([1]); // Original key version, even with version 2 active.
+    expect(snapshot()).toEqual(before);
+    custodians.clear();
+    expect(await authorizedVault('read')).toBeNull(); // Including with a warm DEK cache.
+    expect(snapshot()).toEqual(before);
   });
 });

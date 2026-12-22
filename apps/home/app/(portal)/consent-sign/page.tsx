@@ -14,11 +14,12 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSession } from '../../../src/context/session';
-import { signConsent, type Via } from '../../../src/home/onboarding';
+import { signHashFor, type Via } from '../../../src/home/onboarding';
 import { relyingAllowed } from '../../../src/components/onboarding/useEnrollReq';
 import { whitelabel } from '../../../src/whitelabel/config';
+import { ConsentDetails } from '../../../src/components/portal/ConsentDetails';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
-import { consentExpired, parseConsentRequest, type ConsentRequest } from '../../../src/lib/consent';
+import { parseConsentRequest, type ConsentRequest } from '../../../src/lib/consent';
 import { CHAIN_ID, CONTRACTS } from '../../../src/lib/chain';
 
 function readRequest(): { request: ConsentRequest | null; error: string | null } {
@@ -49,25 +50,14 @@ export default function ConsentSignPage() {
 
   async function handleSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
-    if (!request || !agentAddress) return;
-    if (consentExpired(request)) { setError('This consent request expired while it was open, so nothing was signed — ask the app for a new one.'); return; }
+    if (!request || !agentAddress || !agreed || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const out = await signConsent(
-        request.party,
-        request.digest,
-        via,
-        session?.token ? { token: session.token } : undefined,
+      window.location.href = await request.signAndReturn(
+        () => window.location.href,
+        (party) => signHashFor(via, party, session?.token ? { token: session.token } : undefined),
       );
-      if (!out.ok) { setError(out.error); return; }
-      const ret = new URL(request.returnUrl);
-      ret.searchParams.set('consent_state', request.state);
-      ret.searchParams.set('consent_party', request.party);
-      ret.searchParams.set('consent_digest', request.digest);
-      ret.searchParams.set('consent_sig', out.signature);
-      ret.searchParams.set('consent_issuer_digest', request.issuerDigest);
-      window.location.href = ret.toString();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'could not sign consent');
     } finally {
@@ -90,7 +80,7 @@ export default function ConsentSignPage() {
   return (
     <SectionShell
       title="Agreement consent"
-      description={`${request.appLabel} is asking you to consent to an agreement. Review it and sign with your credential — your signature is verified on chain, and nothing is granted or shared beyond this consent.`}
+      description={`${request.appLabel} is asking you to consent to an agreement. Review what the registry verifies before signing with your credential.`}
     >
       <div role="status" style={bannerStyle}>
         <span style={bannerIconStyle} aria-hidden="true">✓</span>
@@ -106,36 +96,12 @@ export default function ConsentSignPage() {
       </div>
 
       <form onSubmit={handleSubmit} style={formStyle}>
-        <div style={textBoxStyle}>
-          <h3 style={textHeadStyle}>What you are consenting to</h3>
-          <p style={{ color: 'var(--c-g700, #334155)', marginTop: '.6rem', lineHeight: 1.6 }}>
-            A joint agreement between the two parties below, anchored as the agreement and credential named here, issued
-            as described below. Your signature is over the consent digest shown, and over nothing else.
-          </p>
-          <dl style={metaStyle}>
-            <div style={metaRow}><dt style={metaDt}>Asked by</dt><dd style={metaDd}>{request.appLabel} ({request.appId})</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Party 1</dt><dd style={metaDd}>{request.fields.party1}{request.fields.party1.toLowerCase() === request.party.toLowerCase() ? ' — signing here' : ''}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Party 2</dt><dd style={metaDd}>{request.fields.party2}{request.fields.party2.toLowerCase() === request.party.toLowerCase() ? ' — signing here' : ''}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Agreement</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.fields.agreementCommitment}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Credential</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.fields.credentialHash}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Verified by</dt><dd style={metaDd}>the attestation registry {request.fields.verifyingContract} on chain {request.fields.chainId}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Credential issuer</dt><dd style={metaDd}>{request.assertion.issuer}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Credential schema · type</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem' }}>{request.assertion.schemaId} · {request.assertion.credentialType}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>This request expires</dt><dd style={metaDd}>{new Date(request.assertion.expiresAt * 1000).toLocaleString()} — after that it cannot be signed here. The agreement it joins can be revoked by either party on chain.</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Issuer assertion (computed here, returned to {request.appLabel})</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem', wordBreak: 'break-all' }}>{request.issuerDigest}</dd></div>
-            <div style={metaRow}><dt style={metaDt}>What your signature covers</dt><dd style={metaDd}>The two parties, the agreement and the credential, on this chain and registry. The issuer, schema, type, the asking app and the expiry are shown and checked here, but the registry’s consent does not yet include them.</dd></div>
-            <div style={metaRow}><dt style={metaDt}>Consent digest (computed here)</dt><dd style={{ ...metaDd, fontFamily: 'monospace', fontSize: '.78rem', wordBreak: 'break-all' }}>{request.digest}</dd></div>
-            {request.appDescription && (
-              <div style={metaRow}><dt style={metaDt}>How {request.appLabel} describes it (its words — not part of what you sign)</dt><dd style={metaDd}>{request.appDescription}</dd></div>
-            )}
-          </dl>
-        </div>
+        <ConsentDetails request={request} />
 
         <label style={agreeStyle}>
           <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} style={{ marginTop: '.25rem' }} />
           <span>
-            I consent to this agreement. My credential signs the consent digest above; the relying app
-            receives only this signature, which is verified on chain under {signingAsSelf ? 'my agent' : 'the organization'}.
+            I consent to this agreement. I understand which fields the registry verifies under {signingAsSelf ? 'my agent' : 'the organization'}.
           </span>
         </label>
 
@@ -163,15 +129,6 @@ const bannerIconStyle: React.CSSProperties = {
   display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, boxShadow: '0 1px 2px rgba(15,23,42,.06)',
 };
 const formStyle: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: 760 };
-const textBoxStyle: React.CSSProperties = {
-  background: 'var(--c-g50, #f8fafc)', border: '1px solid var(--c-g200, #e2e8f0)',
-  borderRadius: 12, padding: '1.25rem 1.5rem', maxHeight: 420, overflow: 'auto',
-};
-const textHeadStyle: React.CSSProperties = { color: 'var(--c-g900, #0f172a)', fontSize: '1.15rem', margin: 0 };
-const metaStyle: React.CSSProperties = { marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '.5rem' };
-const metaRow: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: '.15rem' };
-const metaDt: React.CSSProperties = { fontSize: '.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--c-g500, #64748b)' };
-const metaDd: React.CSSProperties = { margin: 0, fontSize: '.85rem', color: 'var(--c-g800, #1e293b)', wordBreak: 'break-all' };
 const agreeStyle: React.CSSProperties = {
   display: 'flex', alignItems: 'flex-start', gap: '.65rem', fontSize: '.9rem', color: 'var(--c-g700, #334155)',
 };

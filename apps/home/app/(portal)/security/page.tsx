@@ -13,7 +13,7 @@ import { useSession } from '../../../src/context/session';
 import { sessionGrade, credentialWords } from '../../../src/lib/security-grade';
 import { readCredentialSet, type CredentialSet } from '../../../src/home/credentials';
 import { listControlEvents } from '../../../src/home/control-plane';
-import { rotationAvailability } from '../../../src/connect-client';
+import { recoveryReadiness } from '../../../src/home/recovery-readiness';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { FingerprintIcon, ShieldIcon, HistoryIcon, LinkIcon, LockIcon } from '../../../src/components/shared/Icons';
 import { List, Row, Chip, KeyValue, Note, Meta, relativeLabel } from '../../../src/ui';
@@ -45,9 +45,11 @@ export default function SecurityOverviewPage() {
   const [eventsError, setEventsError] = useState<string | null>(null);
 
   useEffect(() => {
+    setSet(null);
+    setSetError(null);
     if (!personAgent) return;
     let live = true;
-    readCredentialSet(personAgent, { sessionCredential: profile?.credential, via }).then((s) => live && setSet(s)).catch((e) => live && setSetError(e instanceof Error ? e.message : 'read failed'));
+    readCredentialSet(personAgent, { sessionCredential: profile?.credential, via }).then((s) => live && setSet(s)).catch(() => live && setSetError('Could not verify on-chain credentials. Check that this Home is deployed and try again'));
     return () => { live = false; };
   }, [personAgent, profile?.credential, via]);
   useEffect(() => {
@@ -59,14 +61,8 @@ export default function SecurityOverviewPage() {
 
   const custody = (set?.rows ?? []).filter((r) => r.grade === 'custody-grade' && r.state === 'active');
   const channels = (set?.rows ?? []).filter((r) => r.grade === 'login-grade');
-  const kinds = new Set(custody.map((r) => r.kind));
+  const readiness = set ? recoveryReadiness(set) : null;
   const total = set ? set.counts.passkeys + set.counts.custodians : null;
-  // The posture ladder (spec 422 §4.1 / 207 §4), from the chain: one credential · backups of two kinds · trustees.
-  const rung = !set ? null
-    : set.custodyMode > 0 ? 'trustees'
-    : total != null && total >= 2 && (kinds.size >= 2 || set.counts.passkeys >= 2) ? 'backups'
-    : 'just-you';
-  const rotationOk = rotationAvailability();
 
   return (
     <SectionShell title="Security" description="How this home is protected, what needs you, and what changed — one row per page of the section.">
@@ -77,19 +73,20 @@ export default function SecurityOverviewPage() {
         unknown={{ read: setError ?? 'your credentials' }}
         testId="sec-posture"
       >
-        {set && (
+        {set && readiness && (
           <div className="ui-panel-body">
             <KeyValue rows={[
               ['Signs for you', <span key="c">{custody.length > 0 ? custody.map((r) => r.label).join(' · ') : (total ? `${total} on chain, unlabelled` : 'nothing')}{set.unlabelled.passkeys + set.unlabelled.custodians > 0 && custody.length > 0 ? ` · ${set.unlabelled.passkeys + set.unlabelled.custodians} unlabelled` : ''}</span>],
               ['Opens this home', channels.length > 0 ? channels.map((r) => `${r.label} ${r.sub}`).join(' · ') : 'no email or phone linked', { absent: channels.length === 0 }],
               ['This session', <span key="s">{credentialWords(profile?.credential, via)} · <Chip tone={grade === 'custody-grade' ? 'ok' : 'warn'}>{grade === 'custody-grade' ? 'signs for you' : 'opens only'}</Chip></span>],
-              ['Custody', set.custodyMode === 0 ? 'self-governed — your own credentials sign every change' : `custody-governed (mode ${set.custodyMode}) — changes go through your trustees' quorum`],
-              ['Recovery', rung === 'trustees' ? 'trustees named' : rung === 'backups' ? 'a second credential: lose one, sign in with the other and replace it' : 'none — one credential opens this home; lose it and nothing can bring it back', { absent: rung !== 'trustees' }],
+              ['Custody', readiness.custody],
+              ['Recovery', readiness.label],
             ]} />
             <div style={{ height: 'var(--sp-3)' }} />
-            {rung === 'just-you' && <Note>Next step: add a passkey on a second device or a wallet, so a lost device is survivable. Naming recovery trustees arrives with this section&rsquo;s recovery wave (spec 422 W2).</Note>}
-            {rung === 'backups' && <Note>Next step: recovery trustees — people you choose who can restore your access after a delay. Arrives with this section&rsquo;s recovery wave (spec 422 W2).</Note>}
-            {!rotationOk.ok && <Note>{rotationOk.reason} — until then, adding a credential works and nothing here removes one quietly.</Note>}
+            <Note>{readiness.advice}</Note>
+            {readiness.enrollment && (
+              <List><Row {...readiness.enrollment} side={<FingerprintIcon size={16} />} testId="sec-add-backup" /></List>
+            )}
           </div>
         )}
       </Panel>

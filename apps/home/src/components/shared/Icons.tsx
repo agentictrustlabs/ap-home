@@ -1,3 +1,4 @@
+// Lucide ISC and Feather MIT notices accompany these SVG paths in public/third-party-notices.txt.
 // Inline SVG icon set (Lucide-derived) — zero runtime deps. 24px viewBox, stroke icons
 // inherit `currentColor`. Used across the portal nav + sections. (If the team later adds
 // lucide-react, these can be swapped 1:1.)

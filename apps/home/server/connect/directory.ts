@@ -19,7 +19,7 @@ import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { nameLabel } from '../../src/lib/domain';
-import { callInteractions, stewardWireFor, memberAccessWireFor } from './channels';
+import { callInteractions, stewardWireFor, memberAccessWireFor, scopedWireFor } from './channels';
 import { removeOrgMemberLink } from './membership';
 import { appendControlEvent } from './control-events';
 
@@ -47,7 +47,7 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<{ pe
   if (!token) return null;
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   if (!v.ok) return null;
   const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   return person ? { person, token } : null;
@@ -58,9 +58,13 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   if (!who) return jsonCors({ error: 'home session required' }, request, 401);
   const communityId = (new URL(request.url).searchParams.get('communityId') ?? '').trim().toLowerCase();
   if (!communityId) return jsonCors({ error: 'communityId required' }, request, 400);
-  const stewardship = await stewardWireFor(env, who.person, communityId, who.token);
+  const [stewardship, readMemberAccess] = await Promise.all([
+    stewardWireFor(env, who.person, communityId, who.token),
+    scopedWireFor(env, who.person, communityId).catch(() => null),
+  ]);
   const r = await callInteractions(env, communityId, 'directory.list', {
     session: who.token, ...(stewardship ? { stewardship } : {}),
+    ...(readMemberAccess ? { readMemberAccess } : {}),
   });
   if (r.status === 409) return jsonCors({ listings: [] }, request); // storage not enabled — empty roster
   return jsonCors(r.status === 200 ? { listings: r.body.listings ?? [] } : r.body, request, r.status);

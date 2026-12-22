@@ -8,6 +8,11 @@ const SUB = `eip155:34348:${SA}` as Parameters<typeof mintIdToken>[0]['sub'];
 const signer = await generateBrokerKeypair();
 const jwks = await publishJwks([signer]);
 
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && (sub === SUB),
+}));
 vi.mock('../_lib/server-broker', () => ({
   getServer: async () => ({ jwks, signer, directory: { agent: async () => null } }),
   ownIssuer: () => (iss: string) => iss === ISS,
@@ -70,8 +75,41 @@ describe('/connect/session-token', () => {
     }
   });
   it('the person’s Home session still mints the full hour', async () => {
-    const home = await mintAgentSession({ sub: SUB, principal: { kind: 'passkey', id: 'p', assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 120 }, signer);
+    const home = await mintAgentSession({ sub: SUB, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32), assurance: 'onchain-confirmed', role: 'custody-grade' } as never, assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ISS, ttlSeconds: 120 }, signer);
     const out = (await (await post(home, 'gather-app')).json()) as { expires_in: number };
     expect(out.expires_in).toBe(3600);
+  });
+});
+
+describe('app-scoped credential sessions (spec 448 rule 3)', () => {
+  const appSession = (aud: string) => mintAgentSession({
+    sub: SUB, principal: { kind: 'email', id: 'h', assurance: 'asserted', role: 'login-grade' },
+    assurance: 'asserted', aud, iss: ISS, ttlSeconds: 120,
+  } as Parameters<typeof mintAgentSession>[0], signer);
+
+  it('preserves same-client renewal without granting a token for another app', async () => {
+    const token = await appSession('other-app');
+    expect((await post(token, 'other-app')).status).toBe(200);
+    expect((await post(token, 'family-field')).status).toBe(403);
+  });
+
+  it('requires explicit curated route permissions before reading owner data', async () => {
+    const session = await appSession('other-app');
+    const idToken = await mintIdToken({ iss: ISS, sub: SUB, aud: 'other-app', ttlSeconds: 120, nonce: 'n' }, signer);
+    const routes = [await import('./channels'), await import('./library'), await import('./related-orgs')];
+    for (const route of routes) for (const token of [session, idToken]) {
+      const request = new Request(ISS + '/connect/protected', { headers: { authorization: 'Bearer ' + token } });
+      const response = await route.onRequestGet({ request, env: { AUTH_CODES: { get: async () => null } } } as never);
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it('never lets a client_id choose the audience for the owner grant graph', async () => {
+    const { onRequestGet } = await import('./received-delegations');
+    const request = new Request(ISS + '/connect/received-delegations?client_id=gather-app', {
+      headers: { authorization: 'Bearer ' + await appSession('gather-app') },
+    });
+    const result = await onRequestGet({ request, env: { AUTH_CODES: { get: async () => null } } } as never);
+    expect(result.status).toBe(401);
   });
 });

@@ -8,8 +8,8 @@
 import { useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { cardUriForName } from '../../lib/studio-view';
-import { A2A_DOMAIN, AGENT_NAME_PARENT, AGENT_NAME_PARENTS, HOME_MCP_ORIGIN, nameLabel } from '../../lib/domain';
-import { whitelabel } from '../../whitelabel/config';
+import { A2A_DOMAIN, AGENT_NAME_PARENT, AGENT_NAME_PARENTS, nameLabel } from '../../lib/domain';
+import { REGISTERED_HOME_MCP_ORIGIN, whitelabel } from '../../whitelabel/config';
 
 /** What the live card answered — the endpoint it names, or why there is none to name (398 §6.3: the read failing
  *  is said in its place, never rendered as "no endpoint"). */
@@ -83,7 +83,7 @@ export function AgentReachFold({ name, agent }: { name: string; agent: Address }
   const label = nameLabel(name);
   // The Home MCP's connector URL, PRINTED for the person to paste into Claude — this page never calls it (the browser
   // reaches MCP only through /a2a/*, ADR-0044; check:no-direct-mcp-in-web reads a literal ending in /mcp as a call).
-  const mcpUrl = [HOME_MCP_ORIGIN, 'mcp'].join('/');
+  const mcpUrl = REGISTERED_HOME_MCP_ORIGIN && [REGISTERED_HOME_MCP_ORIGIN, 'mcp'].join('/');
   const homeHost = typeof window !== 'undefined' ? window.location.host : `${label}.…`;
   const row = (k: string, v: React.ReactNode) => (
     <div style={{ display: 'grid', gridTemplateColumns: '6.2rem 1fr', gap: '.35rem', alignItems: 'baseline', margin: '.25rem 0' }}>
@@ -126,25 +126,25 @@ export function AgentReachFold({ name, agent }: { name: string; agent: Address }
           <span aria-hidden className="demo-people-fold__chev" style={{ display: 'inline-block', transition: 'transform .15s' }}>›</span> Talk to this agent from Claude
         </summary>
         <div style={{ margin: '.5rem 0 0', display: 'grid', gap: '.6rem' }}>
-          <div>
+          {mcpUrl && <div>
             <div style={{ fontWeight: 600 }}>If {label} is you</div>
             <ol style={{ margin: '.25rem 0 0', paddingLeft: '1.1rem', display: 'grid', gap: '.3rem' }}>
               <li>
-                In Claude, open <b>Settings → Connectors → Add custom connector</b>. Name it <b>{whitelabel.brand.name} Home</b> and give it this URL:
+                For an MCP client such as Claude, look for <b>Add custom connector</b> in its settings. Name the connector <b>{whitelabel.brand.name} Home</b> and enter this URL.
                 <div style={{ marginTop: '.2rem' }}><code style={mono}>{mcpUrl}</code><CopyButton text={mcpUrl} /></div>
               </li>
               <li>
-                Click <b>Connect</b>. Claude brings you back here to sign in (Google or email) and asks you to let it put questions to your agent <b>as you</b> — the one thing that wire allows. You can revoke it any time under <b>Connected assistants</b>.
+                Choose <b>Connect</b>. At your Home, sign in and review the permission to ask your agent questions <b>as you</b>. You can revoke access under <b>Connected assistants</b>.
               </li>
               <li>
-                Then just ask — <i>“what organizations am I part of?”</i>, <i>“send the field team a note”</i>. Anything that needs your signature parks at <code style={mono}>{homeHost}/you</code> until you approve it there; Claude never signs for you.
+                Try <i>“what organizations am I part of?”</i> or <i>“send the field team a note”</i>. If a request needs your signature, review it at <code style={mono}>{homeHost}/you</code>.
               </li>
             </ol>
-          </div>
+          </div>}
           <div>
             <div style={{ fontWeight: 600 }}>If you have a Home of your own</div>
             <p style={{ margin: '.25rem 0 0' }}>
-              Connect <em>your</em> Home the same way, then ask Claude to <i>“engage {name}”</i> with what you want to say. Claude reaches this agent over A2A through your agent, under your standing — {label}&apos;s agent answers what its playbook lets it tell you.
+              Connect <em>your</em> Home first. For a person, ask your own agent to <i>“send {name} a message”</i> and include the text. For a service or organization, use <i>“engage {name}”</i> with your question.
             </p>
           </div>
           <div>

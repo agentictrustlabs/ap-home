@@ -23,7 +23,7 @@ import { readRecognition } from '../_lib/recognition';
 import { getServer, json, resolveOrigin, type Env, type FnContext } from '../_lib/server-broker';
 import { idTokenTtl } from '../_lib/session-ttl';
 import { verifyDelegation, type IncomingDelegation } from '../_lib/verify-delegation';
-import { readRows, wireRef, type AppGrantRow } from './app-grant-row';
+import { commitAppGrantRows, wireRef, type AppGrantRow } from './app-grant-row';
 import { validateGrantRequest, type GrantRequestBody } from './authorize-grant';
 
 const CODE_TTL_SEC = 300;
@@ -170,7 +170,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const req = body as RememberedBody & { client_id: string; redirect_uri: string; code_challenge: string; delegation_template: string };
   const mode = client.remembered_consent ?? 'off';
 
-  const rec = await readRecognition(request, env.AUTH_CODES);
+  const rec = await readRecognition(request, env.AUTH_CODES, env);
   const person = (rec?.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   if (!rec || !person) {
     await count(env, req.client_id, mode, 'login_required');
@@ -182,7 +182,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return json({ consent_required: mode === 'off' ? 'client_not_enabled' : reason, ...extra });
   };
 
-  const row = (await readRows(env.AUTH_CODES, person)).find((r) => r.clientId === req.client_id);
+  const key = `app-grants:${person}`;
+  const snapshot = await env.AUTH_CODES.get(key);
+  const rows = JSON.parse(snapshot ?? '[]') as AppGrantRow[];
+  const row = rows.find((r) => r.clientId === req.client_id);
   const failed = checkRules({
     client, template: req.delegation_template, prompt: req.prompt, sessionKey: req.session_key, viaHost: req.via_host,
     person, pagePerson: req.person, loginHint: req.login_hint, row, redirectOrigin: new URL(req.redirect_uri).origin,
@@ -244,9 +247,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     { expirationTtl: ttl },
   );
 
-  const key = `app-grants:${person}`;
-  const rows = await readRows(env.AUTH_CODES, person);
-  await env.AUTH_CODES.put(key, JSON.stringify(rows.map((r) => (r.clientId === req.client_id ? { ...r, lastUsedAt: Date.now() } : r))));
+  // The visit belongs to the grant we checked. Skip the timestamp if a restore or edit won the race.
+  if (env.AUTH_CODES.compareAndSet || await env.AUTH_CODES.get(key) === snapshot) {
+    await commitAppGrantRows(env.AUTH_CODES, key, snapshot, rows.map(r => r === row ? { ...r, lastUsedAt: Date.now() } : r));
+  }
 
   const code = newAuthCode();
   await env.AUTH_CODES.put(`oidc:${code}`, JSON.stringify({

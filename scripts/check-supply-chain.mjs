@@ -3,25 +3,26 @@
 // a job-level continue-on-error on the ask-truth nightly. Run: pnpm check:supply-chain
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { unsafeInstall } from './install-policy.mjs';
 
 const bad = [];
 const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\n');
 if (!tracked.includes('pnpm-lock.yaml')) bad.push('pnpm-lock.yaml is not tracked (P7-3)');
 if (/^pnpm-lock\.yaml$/m.test(readFileSync('.gitignore', 'utf8'))) bad.push('.gitignore ignores pnpm-lock.yaml (P7-3)');
 
-const wf = readdirSync('.github/workflows').filter((f) => f.endsWith('.yml'));
-const files = [...wf.map((f) => `.github/workflows/${f}`), 'apps/home/vercel.json', 'scripts/set-estate-secrets.sh', 'scripts/export-vault-key-bindings.sh', 'scripts/estate-oneclick/run.mts'];
+const wf = readdirSync('.github/workflows').filter((f) => /\.ya?ml$/.test(f));
+const files = [...wf.map((f) => `.github/workflows/${f}`), 'apps/home/vercel.json', 'scripts/set-estate-secrets.sh', 'scripts/export-vault-key-bindings.sh', 'scripts/estate-oneclick/run.mts', 'scripts/verify-devkit-starter.mts'];
 for (const f of files) {
   const text = readFileSync(f, 'utf8');
   text.split('\n').forEach((line, i) => {
     const at = `${f}:${i + 1}`;
     if (/^\s*#/.test(line)) return;
-    if (/no-frozen-lockfile|frozen-lockfile=false/.test(line) && !/ap-town/.test(text.split('\n')[i - 1] ?? '')) bad.push(`${at} non-frozen install`);
+    if (unsafeInstall(line, f)) bad.push(`${at} require pnpm install --frozen-lockfile --ignore-scripts`);
     if (/npx -y (?!pnpm@)|'-y', 'wrangler|wrangler@\d/.test(line)) bad.push(`${at} unpinned fetch at deploy time`);
     const m = /uses:\s*([^\s#]+)/.exec(line);
     if (m && !m[1].startsWith('./') && !/@[0-9a-f]{40}$/.test(m[1])) bad.push(`${at} action not pinned to a commit SHA: ${m[1]}`);
   });
-  if (f.endsWith('.yml') && !/^permissions:/m.test(text) && !/^    permissions:/m.test(text)) bad.push(`${f} declares no permissions`);
+  if (/\.ya?ml$/.test(f) && !/^permissions:/m.test(text) && !/^    permissions:/m.test(text)) bad.push(`${f} declares no permissions`);
 }
 const ask = readFileSync('.github/workflows/ask-truth-nightly.yml', 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 if (/continue-on-error/.test(ask)) bad.push('ask-truth-nightly has continue-on-error (P7-5)');

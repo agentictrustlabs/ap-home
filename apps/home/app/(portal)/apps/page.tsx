@@ -4,6 +4,7 @@
 // that say how connection works here: signing in proves who you are; letting something read your records is a second
 // yes; letting it act is a third — and every yes can be taken back.
 import { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../../src/context/session';
 import { listConnectedApps } from '../../../src/lib/connected-apps';
@@ -18,11 +19,13 @@ import { Panel } from '../../../src/ui/panel';
 
 type Counts = { accounts: number | null; tools: number | null; signedIn: number | null; assistants: number | null; readers: number | null };
 const NAMES: ConnectorName[] = ['calendar', 'gmail', 'drive'];
+const AppGrantTransfer = dynamic(() => import('../../../src/components/portal/AppGrantTransfer').then(m => m.AppGrantTransfer));
 
 export default function ConnectedOverviewPage() {
   const { session, agentAddress } = useSession();
   const [c, setC] = useState<Counts>({ accounts: null, tools: null, signedIn: null, assistants: null, readers: null });
   const [failed, setFailed] = useState<string[]>([]);
+  const [transferOpen, setTransferOpen] = useState(false);
   useEffect(() => {
     if (!session?.token || !agentAddress) return;
     let live = true;
@@ -32,7 +35,7 @@ export default function ConnectedOverviewPage() {
       .then((xs) => live && setC((p) => ({ ...p, accounts: xs.reduce((a, b) => a + b, 0) })));
     void mcpConnectors({ token }, 'list').then((r) => live && setC((p) => ({ ...p, tools: r.ok ? r.connectors.length : 0 }))).catch(() => fail('your tools'));
     if (live) setC((p) => ({ ...p, signedIn: listConnectedApps(agentAddress as Address).length }));
-    void listAppGrants(token).then((g) => live && setC((p) => ({ ...p, assistants: g.filter((x) => x.template === 'ask-as-me' || x.template === 'act-as-me').length }))).catch(() => fail('your assistants'));
+    void listAppGrants(token, incomplete => { if (incomplete) fail('all restored permissions'); }).then((g) => live && setC((p) => ({ ...p, assistants: g.filter((x) => x.template === 'ask-as-me' || x.template === 'act-as-me').length }))).catch(() => fail('your assistants'));
     void listReadGrants(agentAddress as Address).then((g) => live && setC((p) => ({ ...p, readers: g.filter((x) => !x.revoked).length }))).catch(() => fail('who can read your records'));
     return () => { live = false; };
   }, [session?.token, agentAddress]);
@@ -51,6 +54,12 @@ export default function ConnectedOverviewPage() {
         </List>
         {failed.length > 0 && <Note>Could not read {failed.join(', ')} just now — the pages themselves will say what they find.</Note>}
       </Panel>
+      {session?.token && agentAddress && <Panel title="Move permissions between Homes" icon={<LinkIcon size={18} />} state="ready">
+        <div className="ui-panel-body"><button type="button" className="btn ghost" aria-expanded={transferOpen} onClick={() => setTransferOpen(!transferOpen)}>
+          {transferOpen ? 'Close transfer and clear details' : 'Transfer an app permission'}
+        </button></div>
+        {transferOpen && <AppGrantTransfer key={agentAddress} token={session.token} person={agentAddress} />}
+      </Panel>}
       <Panel title="How connection works here" icon={<LinkIcon size={18} />} state="ready">
         <div className="ui-panel-body">
           <p style={{ margin: '0 0 var(--sp-2)' }}><b>Three separate yeses.</b> Signing in proves who you are to an app. Letting it read your records is a second yes, for one app and one kind of record at a time. Letting it do something for you is a third, and each act still waits for your signature.</p>

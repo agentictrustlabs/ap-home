@@ -30,12 +30,8 @@ function knownRoots(list: string): string[] {
   return known;
 }
 
-/** The Agentic Edge origin (spec 288) — the admission Worker that signs the GatewayAssertion demo-a2a
- *  requires on `/mcp/*`. This MUST equal the `next.config` `DEMO_EDGE_URL` default: the browser MCP-data
- *  path (`/a2a/mcp/*` rewrite) and the server-side vault body-store both route THROUGH the edge, so both
- *  fall back to this same origin when `DEMO_EDGE_URL` is unset (the reason the edge "just works" on Vercel
- *  with no per-deploy env var). Override only for an edge-less local dev (`DEMO_EDGE_URL=''`). */
-export const DEMO_EDGE_ORIGIN_DEFAULT = process.env.NEXT_PUBLIC_DEMO_EDGE_ORIGIN || 'https://demo-edge-production.richardpedersen3.workers.dev';
+/** Spec 288. Mirror the unconfigured edge in next.config.mjs for pairing and server-side vault routing. */
+export const DEMO_EDGE_ORIGIN_DEFAULT = process.env.NEXT_PUBLIC_DEMO_EDGE_ORIGIN?.trim().replace(/\/+$/, '') || 'https://edge.invalid';
 
 /** THIS DEPLOYMENT'S VAULT SERVER ID — the `server` every record-scope grant the Home issues names, and the
  *  `vaultId` a person signs in the vault-key ceremony. The vault (`VAULT_SERVER_ID` on `apps/vault`) and the
@@ -48,8 +44,19 @@ export const VAULT_SERVER_ID = process.env.NEXT_PUBLIC_VAULT_SERVER_ID || 'demo-
  *  person's question to their own agent under the `ask-as-me` wire. One constant: the whitelabel config registers
  *  `${HOME_MCP_ORIGIN}/oauth/callback` as the `home-mcp` client's redirect URI, and the front door prints
  *  `${HOME_MCP_ORIGIN}/mcp` as the connector URL — a deployment that runs its own Worker sets
- *  `NEXT_PUBLIC_HOME_MCP_ORIGIN` once. Unset ⇒ faithnet's, the estate Ring 0 deploys. */
-export const HOME_MCP_ORIGIN = (process.env.NEXT_PUBLIC_HOME_MCP_ORIGIN || 'https://home-mcp.faithnet.io').replace(/\/+$/, '');
+ *  `NEXT_PUBLIC_HOME_MCP_ORIGIN` once. A new installation must choose its own callback host. */
+function homeMcpOrigin(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return undefined;
+  let url: URL;
+  try { url = new URL(value); } catch { return undefined; }
+  const host = url.hostname.replace(/\.$/, '');
+  if (host === 'invalid' || host.endsWith('.invalid')) return undefined;
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(host);
+  if (loopback ? process.env.NODE_ENV !== 'development' : url.protocol !== 'https:') return undefined;
+  return url.origin;
+}
+export const HOME_MCP_ORIGIN = homeMcpOrigin(process.env.NEXT_PUBLIC_HOME_MCP_ORIGIN);
 
 /** Alias kept for existing imports. */
 export const CENTRAL_AUTH_DOMAIN = CONNECT_DOMAIN;
@@ -190,7 +197,7 @@ export const SKILLS_REGISTRY_ORIGIN =
 /** Which skills CONTEXTS this Home offers archetypes from, in order. `agentic-trust` is the upper (a
  *  treasury is not a domain concept); the white-label domain follows; `gc` is the Global.Church domain (the
  *  gc/* skills through the global-church executor, spec 426 — `gap-steward` pickable on Behaviour → Playbook
- *  since 2026-10-06). The registry publishes more (`cil`, `cil-commons`, …); this list is what THIS Home offers. */
+ *  since 2026-10-06). The configured list determines what is offered here. */
 export const SKILLS_CONTEXTS = (process.env.NEXT_PUBLIC_SKILLS_CONTEXTS || 'agentic-trust,faith,gc')
   .split(',').map((s) => s.trim()).filter(Boolean);
 

@@ -224,17 +224,11 @@ export const VARIANT_TOGGLES: Record<string, readonly string[]> = { 'retrieval/k
   'answer/stream': ['off', 'on'],
   /** Spec 418 A5 — held inputs from the agent's own record types on a real ask (`records`, default) or never (`off`). */
   'skill-selection/held': ['records', 'off'],
-  /** 2026-10-01 — a plan with a REQUIRED input missing: `ask` (default — the skill is told to ask, not invent) or
-   *  `skeleton` (the skill runs anyway: full structure, `[MISSING: …]` placeholders, the questions first). Measured
-   *  because the outcome check credits a filled-in template and scores a bare question 0 (`skeleton-hold.ts`). */
+  /** Ask for missing inputs or produce a labeled partial draft. */
   'skill-selection/hold': ['ask', 'skeleton'],
-  /** 2026-10-02 — a CHAIN's terminal step (a producer's output as its material, nothing missing): `off` (default) or `on`
-   *  (the step takes its skill's proceed-anyway path — full output, assumptions on top, [VERIFY: …]/[MISSING: …]
-   *  placeholders, never an invented fact). Measured because the grant chain scored 0.35–0.46 in every arm: the drafter
-   *  paused at its Stage 1 soft gate though the person asked for the draft in the same sentence (`chain-proceed.ts`). */
+  /** Optional continuation prompt for a final step that consumes prior output. */
   'plan/chain-proceed': ['off', 'on'],
-  /** 2026-10-01 — under quality/judge=outcome, judge the same answer N times: score and classes averaged, the spread
-   *  (max − min) on the trace. The judge moved 0.025 (Haiku) between repeats on a fixed answer (`outcome-check-repeats.ts`). */
+  /** Run the same outcome check repeatedly and report the spread. */
   'quality/judge-repeats': ['1', '2'],
   /** Spec 420 §2 — goal regression over situations: preconditions checked, reads inserted, gaps named before any signature. */
   'plan/regression': ['off', 'on'],

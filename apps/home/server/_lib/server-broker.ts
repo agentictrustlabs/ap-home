@@ -22,8 +22,8 @@ export interface KVNamespace {
    *  Single-use records (an OIDC login attempt, spec 445) are spent through this, never through get + delete. The
    *  Vercel adapter implements it; a KV without it cannot hold a single-use record. */
   take?(key: string): Promise<string | null>;
-  /** Change or delete a record only if it still has the expected bytes. Replacements keep the original expiry. */
-  compareAndSet?(key: string, expected: string, replacement: string | null): Promise<boolean>;
+  /** Change or delete only at the expected bytes. Null expects an absent key. Replacements retain the expiry. */
+  compareAndSet?(key: string, expected: string | null, replacement: string | null): Promise<boolean>;
   /** Cloudflare-KV-shaped prefix listing. The Vercel adapter backs it with Upstash SCAN (app/_lib/kv.ts).
    *  Used to enumerate a custodian's `related:<sa>:*` records (demo-selves). Cursor-paged; a batch may be
    *  partial or empty, so callers loop until `list_complete`. */
@@ -93,8 +93,8 @@ export interface Env {
 
   // ─── Vault message-body path (spec 317) ───────────────────────────
   /** The Agentic Edge origin (assertion signer) the server-side vault body-store routes `/mcp/vault/*`
-   *  through. Defaults to the prod edge (`DEMO_EDGE_ORIGIN_DEFAULT`, mirroring `next.config`) — you do NOT
-   *  set it on Vercel; override only for an edge-less local dev. */
+   *  through. Configure the deployment origin explicitly. Without either edge setting,
+   *  `DEMO_EDGE_ORIGIN_DEFAULT` points to a reserved host. */
   DEMO_EDGE_URL?: string;
   /** Direct demo-a2a origin serving `/mcp/vault/*` — used ONLY for an edge-less deploy (`DEMO_EDGE_URL=''`). */
   A2A_VAULT_URL?: string;
@@ -144,12 +144,12 @@ export interface Env {
   // ─── Demo accounts (shared demo people, custodied here) ────────────
   /** The switch for every demo-persona route (/connect/demo-personas, demo-signin, demo-sign, persona-sign,
    *  demo-selves, demo-provision, and the persona branches of fedcm/library/naming-ticket/cardroom). OFF unless
-   *  exactly "true"; DEMO_PERSONA_KEYS without it is inert. Never set on an estate that holds real people. */
+   *  exactly "true" on a development estate. The keys alone are inert. Never set on an estate that holds real people. */
   DEMO_PERSONAS_ENABLED?: string;
   /** "true" lets a roster persona flagged `systemRole: true` sign through persona-sign / demo-sign. Default off. */
   DEMO_PERSONA_SYSTEM_SIGNING?: string;
   /** The estate declaration's stage (`development` | `production`), written by the builder. Only exactly
-   *  "development" lets /connect/demo-steward-approve sign (aims-w2 review B1). */
+   *  "development" allows the demo roster and /connect/demo-steward-approve (aims-w2 review B1). */
   ESTATE_STAGE?: string;
   /** `allow-until-rebind` on a development estate that declares it (w2 defect 1): with ESTATE_STAGE, lets the delegation
    *  checks serve an account whose implementation has no custody epoch (fresh reads only). Absent everywhere else. */

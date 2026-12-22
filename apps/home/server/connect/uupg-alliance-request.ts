@@ -5,6 +5,7 @@
 // `org.applications` document through the InteractionsDO bridge.
 import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
+import { demoSubjectAllowed } from '../_lib/demo-subject';
 import { appMayBear, bearerNonce } from '../_lib/person-bearer';
 import type { FnContext } from '../_lib/server-broker';
 import { getServer, ownIssuer } from '../_lib/server-broker';
@@ -59,7 +60,7 @@ async function callerSa({ request, env }: FnContext): Promise<string | null> {
   if (!token) return null;
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   if (v.ok) return (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() || null;
   let iss: string | undefined;
   let aud: string | undefined;
@@ -74,7 +75,7 @@ async function callerSa({ request, env }: FnContext): Promise<string | null> {
   // Made AS a steward of an organization: only an app whose curated entry lists this route (`home_api_bearer`).
   if (!appMayBear(aud, 'uupg-alliance-request')) return null;
   const idv = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce: nonce /* bearerNonce: the relying app checked it at sign-in (spec 445 D5) */ });
-  if (!idv.ok) return null;
+  if (!idv.ok || !(await demoSubjectAllowed(env, idv.claims, 'id-token'))) return null;
   const sub = (idv.claims.canonical_agent_id ?? idv.claims.sub ?? '') as string;
   return (sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() || null;
 }

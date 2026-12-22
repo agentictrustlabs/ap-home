@@ -1,0 +1,13 @@
+*
+!package.json
+!package-lock.json
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!server.mjs
+!keys.sha256
+!keys/
+keys/*
+!keys/1k_prepare_proving.key
+!keys/1k_prepare_verifying.key
+!keys/1k_show_proving.key
+!keys/1k_show_verifying.key

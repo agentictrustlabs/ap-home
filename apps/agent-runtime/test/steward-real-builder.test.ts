@@ -7,6 +7,7 @@
 //   · the organization's interactions grant is the Home's `issueInteractionsDelegation`, stored through the real `grant` op;
 //   · the vault applies the package's own record-scope matcher (`vaultRecordScopeAllows`) to the grant the object holds.
 // Faked: only the chain (ERC-1271 accepts the digests the organization approved; nothing is revoked) and the vault's storage.
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { Address, Hex } from 'viem';
 import { decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, buildCaveat, encodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
@@ -35,13 +36,14 @@ beforeAll(async () => {
 beforeEach(() => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  installPasskeyRpc(CHAIN_ID, [STEWARD, STRANGER]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());
 /** A custody-grade Home session of `sub` whose passkey custodies nothing here — a steward only by the wire it presents. */
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000); const enc = new TextEncoder();
-  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN_ID}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: `0x${'9a'.repeat(32)}`, assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: ISS, aud: 'demo-sso', sub: `eip155:${CHAIN_ID}:${sub}`, iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }

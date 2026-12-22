@@ -35,6 +35,8 @@ const add = (estate: string, kind: string, what: string, detail: string) => find
 const RUNTIME_TOML = 'apps/agent-runtime/wrangler.toml';
 const VAULT_TOML = 'apps/vault/wrangler.toml';
 
+// Parse every Worker file before any optional platform queries. No secret values are printed.
+execFileSync('python3', ['-I', '-B', 'scripts/check_deploy_safety.py', ...(only ? ['--target', only] : [])], { stdio: 'inherit' });
 const decls = readDeclarations().filter((d) => !only || d.id === only);
 if (!decls.length) { console.error(`no estate declaration${only ? ` for ${only}` : 's'} in estates/`); process.exit(2); }
 console.log(`spec 441 — ${decls.length} estate(s) declared: ${decls.map((d) => d.id).join(', ')}\n`);
@@ -165,6 +167,8 @@ for (const d of decls) {
 
   // posture — identical on every estate, and each one a security claim
   for (const [k, { value, why }] of Object.entries(POSTURE)) {
+    // No permission when absent. The deployed managed runtime also sets this to false.
+    if (k === 'A2A_ALLOW_LOCAL_MASTER_KEY' && runtime[k] === undefined) continue;
     if (runtime[k] !== value) add(d.id, 'posture', k, `want ${value} · got ${runtime[k] ?? '<unset>'} — ${why}`);
   }
   for (const k of REQUIRED_KEY_IDS) {

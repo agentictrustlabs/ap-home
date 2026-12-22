@@ -3,7 +3,7 @@
 // WHY THIS EXISTS. `PUT /connect/demo-provision` at the Home does the same job and needs
 // `DEMO_SIGNER_SECRET` — a Vercel env var, not present in this repo. But the secret is only how the
 // HOME gets a signature; the authority underneath is the org SA's ERC-1271 accepting its custodian's
-// EOA, and the demo custodians' keys ARE in this repo (`demo/personas.json`). So a script holding the
+// EOA. Supply a private development roster through ROSTER or PERSONAS. A script holding the
 // custodian key can mint the identical grants with no Home secret and no browser — exactly the
 // argument `reissue-interactions-grant.mts` already makes for the interactions plane.
 //
@@ -19,6 +19,7 @@
 // script must be given the real delivery SA rather than quietly failing the 403.
 //
 //   npx tsx scripts/provision-org-planes.mts --org "Missio Nexus" --custodian alice [--dry-run]
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
@@ -36,7 +37,7 @@ const A2A = process.env.A2A_BASE ?? 'https://demo-a2a-production.richardpedersen
 const INTERACTIONS_SERVICE_SA = (process.env.INTERACTIONS_SERVICE_SA
   ?? '0x39508624387fed3b9d6dd15ba86d3ace8a3f0a6a') as Address;
 const DELIVERY_SERVICE_SA = (process.env.DELIVERY_SERVICE_SA ?? INTERACTIONS_SERVICE_SA) as Address;
-const PERSONAS = process.env.PERSONAS ?? new URL('../demo/personas.json', import.meta.url).pathname;
+const PERSONAS = privateRosterPath(process.env.PERSONAS ?? process.env.ROSTER);
 
 const args = process.argv.slice(2);
 const DRY = args.includes('--dry-run');

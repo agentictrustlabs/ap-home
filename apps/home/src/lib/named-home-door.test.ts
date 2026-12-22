@@ -1,12 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { socialButtonsForNamedHome } from './named-home-door';
-import { whitelabel } from '../whitelabel/config';
 
 const FAITHNET = ['google', 'email'] as const;
 
 describe('a named home door offers only the social ways in this deployment opens', () => {
-  it('the deployment default is Google · email (no YouVersion)', () => {
-    expect(whitelabel.onboarding.credentialMethods).toEqual([...FAITHNET]);
+  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+  it.each([
+    [undefined, [...FAITHNET]],
+    ['google,email,passkey', [...FAITHNET, 'passkey']],
+  ] as const)('build setting %s keeps Google and email, with passkeys opt-in', async (setting, expected) => {
+    vi.stubEnv('NEXT_PUBLIC_CREDENTIAL_METHODS', setting);
+    const { whitelabel } = await import('../whitelabel/config');
+    expect(whitelabel.onboarding.credentialMethods).toEqual(expected);
   });
 
   it('unpublished kind + EOA custodian (the faithnet fallback) → Google only, secondary', () => {
@@ -27,6 +32,13 @@ describe('a named home door offers only the social ways in this deployment opens
   it('a google-custodied home gets Google as primary', () => {
     expect(socialButtonsForNamedHome({ connectionKind: 'google', hasEoa: true, hasPasskey: false, methods: FAITHNET }))
       .toEqual([{ provider: 'google', primary: true }]);
+    expect(socialButtonsForNamedHome({ connectionKind: 'google', hasEoa: true, hasPasskey: true, methods: [...FAITHNET, 'passkey'] }))
+      .toEqual([{ provider: 'google', primary: true }]);
+  });
+
+  it('adding a backup keeps the Google option for an unpublished mixed home on a pilot build', () => {
+    expect(socialButtonsForNamedHome({ connectionKind: null, hasEoa: true, hasPasskey: true, methods: [...FAITHNET, 'passkey'] }))
+      .toEqual([{ provider: 'google', primary: false }]);
   });
 
   it('email/phone-custodied and passkey homes get no social fallback', () => {

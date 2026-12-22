@@ -15,12 +15,12 @@ const tail = (sub: string | undefined): string | null => sub?.match(/0x[0-9a-fA-
 
 /** Who is leaving: the recognition cookie, or a real Home session (an id_token names no credential, and does not pass). */
 async function personLeaving(request: Request, env: FnContext['env']): Promise<string | null> {
-  const rec = await readRecognition(request, env.AUTH_CODES);
+  const rec = await readRecognition(request, env.AUTH_CODES, env);
   if (rec) return tail(rec.sub);
   const auth = request.headers.get('authorization') ?? '';
   if (!auth.startsWith('Bearer ')) return null;
   const { jwks } = await getServer(env);
-  const v = await verifySession(auth.slice(7), { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(auth.slice(7), { keys: await importJwks(jwks), expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   return v.ok && v.session.principal?.kind ? tail(v.session.sub) : null;
 }
 

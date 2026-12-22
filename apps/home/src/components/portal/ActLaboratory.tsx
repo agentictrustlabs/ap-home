@@ -1,7 +1,7 @@
 'use client';
 // THE ACT LABORATORY (spec 418 §12 / 420 §4 W6) — the Home's own asks and buttons as intent cases, judged on the act reached:
 // the capability, the parties, the amount, whose authority, the receipt — never on the writing. Reads the baked
-// `src/evals/act-laboratory.json` (`npx tsx scripts/bake-act-laboratory.mts`). Principles first (what the domain holds and
+// `src/evals/act-laboratory.json`. Principles first (what the domain holds and
 // how each held up in the latest runs), then every set with its cases and their latest verdicts per variant.
 import { useState } from 'react';
 import lab from '../../evals/act-laboratory.json';
@@ -22,6 +22,7 @@ export function ActLaboratory() {
   const totals = L.sets.map((s) => { const v = Object.values(s.cases.flatMap((c) => Object.entries(c.verdicts)).reduce<Record<string, Verdict>>((acc, [k, v]) => { const e = (acc[k] ??= { right: 0, total: 0, failing: [] }); e.right += v.right; e.total += v.total; return acc; }, {})); return { id: s.id, cases: s.cases.length, right: v.reduce((n, x) => n + x.right, 0), total: v.reduce((n, x) => n + x.total, 0) }; });
   return (
     <>
+      {!L.bakedAt && <Note>These are authored test cases. This edition includes no historical results.</Note>}
       <Section title="The domain's principles" count={L.principles.length} aside={<Meta>right / judged in the latest run of each set · a principle with no enforcer is prose, one with no case is a hope (<Mono>pnpm check:principles</Mono>)</Meta>}>
         {areas.map((area) => (
           <div key={area} style={{ marginBottom: 8 }}>
@@ -35,7 +36,7 @@ export function ActLaboratory() {
           </div>
         ))}
       </Section>
-      <Section title="The act sets" count={L.sets.length} aside={<Meta>{totals.map((t) => `${t.id}: ${t.right}/${t.total}`).join(' · ')}</Meta>}>
+      <Section title="The act sets" count={L.sets.length} aside={<Meta>{totals.filter((t) => t.total).map((t) => `${t.id}: ${t.right}/${t.total}`).join(' · ')}</Meta>}>
         {L.sets.length === 0 ? <Empty title="No act sets baked">Run <Mono>npx tsx scripts/bake-act-laboratory.mts</Mono>.</Empty> : (
           <List>
             {L.sets.map((s) => {
@@ -62,7 +63,7 @@ export function ActLaboratory() {
           </List>
         )}
       </Section>
-      <Note>Baked {new Date(L.bakedAt).toLocaleString()} from <Mono>~/skills/evaluations/agentic-trust</Mono> and the eval store. A case is judged deterministically on the reply and the run&rsquo;s provenance; nothing here reads a reply&rsquo;s words.</Note>
+      {L.bakedAt && <Note>Report prepared {new Date(L.bakedAt).toLocaleString()}.</Note>}
     </>
   );
 }

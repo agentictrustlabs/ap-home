@@ -97,7 +97,7 @@ export function createD1JtiStore(db: D1Database, table: string = 'token_usage'):
  * application code has no UPDATE/DELETE path.
  *
  * A REQUIRED sink (audit H-6 / spec 448 rule 7, `createRequiredAuditSink`): a write resolves `{ stored: true }` only
- * when D1 reports exactly one row inserted, and rejects otherwise — a failed insert, or an insert D1 did not count.
+ * when D1 reports success and exactly one row inserted, and rejects otherwise — a failed insert, or an insert D1 did not count.
  * Whether that failure breaks the request is the composer's decision, never the sink's: `composeSinks` (fail-soft
  * telemetry) logs it; `composeFailHardSinks` (required events — a key release, an authority accept) rethrows it, so
  * the caller refuses the sensitive operation when nothing was stored.
@@ -133,7 +133,7 @@ export function createD1AuditSink(
       )
       .run()) as { success?: boolean; meta?: { changes?: number } } | null;
     const changes = r?.meta?.changes;
-    if (r?.success === false || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
+    if (r?.success !== true || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
     return { stored: true } as const;
   });
 }
@@ -469,7 +469,8 @@ export async function getAnyVaultKeyBindingRow(
 
 /** Upsert a vault-key binding (created by the connected-custodian ceremony, P5) — unless its authorization's digest has
  *  been revoked. The revocation test is IN the statement, so a revoke that lands between a bind's checks and this write
- *  still wins (audit P1-3). Returns false when the digest is revoked and nothing was written. */
+ *  still wins (audit P1-3). A recovered account must keep its original vault and case-sensitive key reference.
+ *  A concurrent rebind cannot replace either value. Returns false if no change was allowed. */
 export async function putVaultKeyBindingRow(
   db: D1Database,
   row: Omit<VaultKeyBindingRow, 'created_at' | 'updated_at' | 'revoked_at' | 'authorization_digest'> & { authorization_digest: string },
@@ -490,7 +491,9 @@ export async function putVaultKeyBindingRow(
          authorization_hash = excluded.authorization_hash,
          authorization_digest = excluded.authorization_digest,
          updated_at = CURRENT_TIMESTAMP,
-         revoked_at = NULL`,
+         revoked_at = NULL
+       WHERE vault_key_bindings.vault_id = excluded.vault_id
+         AND vault_key_bindings.kms_key_ref = excluded.kms_key_ref`,
     )
     .bind(
       row.owner_address.toLowerCase(),

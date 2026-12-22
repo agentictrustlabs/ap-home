@@ -1,32 +1,45 @@
 #!/usr/bin/env bash
-# D-P1-3 — out-of-band inventory export of the tier-1 durable vault-key metadata.
-#
-# The `vault_key_bindings` D1 table is the AUTHORITATIVE map owner_address -> (kms_key_ref, the
-# person-signed VaultKeyAuthorization envelope). A D1 restore-to-earlier-snapshot / bad migration that
-# loses the table leaves ciphertext intact but its addressing (which KEK decrypts a given owner) and its
-# authorization envelope gone. This script exports the whole table to a timestamped JSON so a lost/rolled-
-# back D1 can be reconstructed. Run it on a schedule and store the output OFF Cloudflare (the export is the
-# backup). See docs/runbooks/vault-key-durability.md for the full recovery procedure.
-#
-# Note: the kms_key_ref cryptoKey id embeds the owner address but its CASING is not canonical across rows
-# (some provisioned checksummed, some lowercase), and GCP key ids are case-sensitive — so the exact ref is
-# NOT reliably reconstructible from owner_address alone. This export is the primary recovery source; the
-# GCP-key-listing lowercase-match (in the runbook) is the secondary, procedure-not-fallback path.
-#
-# Usage: scripts/export-vault-key-bindings.sh [OUT_DIR]   (default OUT_DIR: ./backups/vault-key-bindings)
+# D-P1-3. Operator-only remote read. See docs/runbooks/vault-key-durability.md.
+# VAULT_D1_ENV=<declared estate> bash scripts/export-vault-key-bindings.sh [OUT_DIR]
+# Never use shell tracing. The inventory contains private authorization metadata.
 set -euo pipefail
+umask 077
 
-OUT_DIR="${1:-backups/vault-key-bindings}"
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT="${OUT_DIR}/vault_key_bindings-${STAMP}.json"
-mkdir -p "${OUT_DIR}"
+[[ $# -le 1 ]] || { echo 'Expected at most one private output directory.' >&2; exit 2; }
+estate="${VAULT_D1_ENV:-}"
+[[ "$estate" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo 'Set VAULT_D1_ENV to the reviewed estate.' >&2; exit 2; }
+scripts="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+vault="$scripts/../apps/vault"
+# Do not let an unconfigured alias fall back to a different database.
+if ! awk -v section="[[env.$estate.d1_databases]]" '
+  /^\[/ { selected = ($0 == section) }
+  selected && /^binding[[:space:]]*=[[:space:]]*"DB"([[:space:]]*#.*)?[[:space:]]*$/ { found = 1 }
+  END { exit !found }
+' "$vault/wrangler.toml"; then
+  echo 'Expected a declared estate with a DB binding.' >&2
+  exit 2
+fi
+out="${1:-$HOME/.local/share/ap-home/vault-key-bindings}"
+mkdir -p -- "$out"
+out="$(cd -- "$out" && pwd -P)"
+verify="$scripts/verify-vault-key-bindings.mjs"
+query="$(node "$verify" --query "$estate" "$out")"
+base="vault_key_bindings-${estate}-$(date -u +%Y%m%dT%H%M%SZ).json"
+tmp="$(mktemp -d "$out/.inventory-XXXXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 
-echo "[export] dumping vault_key_bindings from PROD D1 (demo-mcp) -> ${OUT}"
-( cd "$(dirname "$0")/../apps/vault" && \
-  pnpm exec wrangler d1 execute DB --env production --remote --json \
-    --command "SELECT owner_address, server_id, vault_id, kms_key_ref, allowed_resources, classification_ceiling, ops, expires_at, authorization_json, authorization_hash, created_at, updated_at, revoked_at FROM vault_key_bindings ORDER BY owner_address, server_id;" \
-) > "${OUT}"
-
-ROWS="$(grep -c '"owner_address"' "${OUT}" || true)"
-echo "[export] wrote ${OUT} (${ROWS} binding row(s))"
-echo "[export] STORE THIS OFF-CLOUDFLARE (e.g. GCS/S3 with versioning). It is tier-1 durable metadata."
+# One read-only statement covers the map, withdrawals and spent proofs together.
+# Keep partial output and provider diagnostics private even on failure.
+if ! ( cd "$vault" && pnpm exec wrangler d1 execute DB --env "$estate" --remote --json --command "$query" ) \
+  >"$tmp/$base" 2>"$tmp/diagnostics"; then
+  echo 'Inventory query failed. No snapshot published.' >&2
+  exit 1
+fi
+node "$verify" "$tmp/$base" "$estate" --record-checksum
+# Do not replace an earlier snapshot. Link the data last so a visible JSON
+# file always has a completed checksum next to it. Both files are mode 0600.
+[[ ! -e "$out/$base" && ! -e "$out/$base.sha256" ]] || { echo 'Snapshot name collision.' >&2; exit 1; }
+ln "$tmp/$base.sha256" "$out/$base.sha256"
+ln "$tmp/$base" "$out/$base"
+echo "Inventory written to $base and $base.sha256. Retain them in independent protected storage."

@@ -93,6 +93,7 @@ import {
   buildInvalidInvocationProofResponse,
   MCP_OAUTH_SCOPES,
 } from '@agenticprimitives/mcp-oauth';
+import { VaultAuditUnavailable } from './required-vault-audit.js';
 import { createHs256Verify, createVaultGrantBundleStore, mintDemoMcpToken, grantControlProofResource } from './oauth';
 import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeControlProof, verifyMintProofStillValid, type MintProofInput } from './principal-proof';
 
@@ -109,12 +110,11 @@ import { verifyPrincipalControlProof, verifyProvisionControlProof, verifyRevokeC
 // stays fail-soft so a D1 blip never breaks a non-critical flow. Matches the audit package's H7-B.7
 // "security-critical events use composeFailHardSinks" invariant.
 const CRITICAL_AUDIT_ACTION =
-  /^(key_release\.|read$|.*\.with-delegation\.accept$|.*\.service-mac\.accept$|delegation\.(mint|revoke)|custody\.|account-custody\.credential|key-custody\.)/;
+  /^(vault\.(read\.authorized|oauth\.mint)$|key_release\.|read$|.*\.with-delegation\.accept$|.*\.service-mac\.accept$|delegation\.(mint|revoke|verify\.accept)|mcp-runtime\.(verify-resource|invocation-proof)\.accept|custody\.|account-custody\.credential|key-custody\.)/;
 
 export function buildAuditSink(env: Env): AuditSink {
   // Pass 5g (AUD-1): wrap the durable D1 sink with the PII guardrail so accidental secret leaks in emitted
-  // events get redacted at the sink boundary BEFORE they hit the append-only forensics table. Console
-  // intentionally bypasses the guardrail: ops debugging in `wrangler tail` benefits from raw values.
+  // events get redacted at the sink boundary BEFORE they hit the append-only forensics table.
   const durable = createPiiGuardrailSink(createD1AuditSink(env.DB), {
     mode: 'redact',
     onDetect: ({ event, findings }) => {
@@ -576,14 +576,10 @@ function stage2Config(env: Env): { stage2RateLimiter?: SoftRateLimiter; rateLimi
 /**
  * THE VAULT'S CHAIN READS (aims-w2 H1; spec 450 §4.2). One estate reader + observation cache
  * (`@ap-home/shared/authority-observations`, provider id `<estate>-rpc`), and nothing kept by the product:
- *  - revocation and session acceptance: chain-state's reader, which applies Ring 0's bounded not-revoked policy and
- *    never caches a refusal;
- *  - the delegator's signature: the observation cache's PRIVATE-READ class — a verdict is served for at most the
- *    policy's 5 min and only under the custody epoch it was read at (re-read ≤ 12 s), so a retired custodian's
- *    signature stops counting within the epoch bound. Every answer carries a real block (never a zero-evidence stub).
- * Removed: SIG_VERDICT_MEMO_MS (5 min isolate memo), AUTHORITY_MEMO_MS (15 s), `withAuthorityMemo`,
- * `withDurableSigCache` and its block-0 "remembered" evidence. (The D1 table `delegation_sig_verdicts` remains, read
- * only by the vault-key binding's own verdict — see vault-key.ts.)
+ *  - every protected request requires current revocation, session acceptance and signer evidence.
+ *    A new vault-key binding can restore access to the same encrypted records immediately after
+ *    recovery. A positive verdict from even the short epoch cache could admit a retired credential.
+ *  - preserve the estate's epoch checks and audit evidence. Confirmed revocations remain final.
  */
 export interface VaultChainReaders {
   chainRevocationReader: NonNullable<McpResourceVerifyConfig['chainRevocationReader']>;
@@ -595,21 +591,21 @@ export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders
     // AIMS M16 — each answer is also noted for the request's audit posture (src/audit-posture.ts); no extra read.
     chainRevocationReader: {
       async isDelegationRevoked(hash) {
-        const r = await authority.reader.isDelegationRevoked(hash);
+        const r = await authority.reader.isDelegationRevoked(hash, 'critical');
         noteObservation(fromEvidence('revocation', r.revoked, r.evidence));
         return r;
       },
     },
     chainAcceptanceReader: {
       async isSessionDelegationAccepted(principal, hash) {
-        const r = await authority.reader.isSessionDelegationAccepted(principal, hash);
+        const r = await authority.reader.isSessionDelegationAccepted(principal, hash, 'critical');
         noteObservation(fromEvidence('acceptance', r.accepted, r.evidence));
         return r;
       },
     },
     chainSignatureReader: {
       async verifySmartAgentSignature(input) {
-        const r = await authority.cache.verifySignature(input, 'private-read');
+        const r = await authority.cache.act.verifySignature(input);
         noteObservation(fromEvidence('signature', r.valid, r.observation));
         return { valid: r.valid, deployed: r.deployed, evidence: r.observation };
       },
@@ -751,9 +747,8 @@ async function legacyVaultKeyHealth(env: Env): Promise<Record<string, unknown>> 
 //   - Nonce single-use via the D1 JTI store (replay protection)
 //   - Clock skew bounded (default 60s)
 //
-// Fail-closed: missing/invalid → 401. In production the shared secret must be present: enforced HERE, per
-// request (401 + an audit event below). No deploy-time preflight enforces it — the script once cited for that
-// (`scripts/check-production-deploy.ts`) does not exist in this repository.
+// Fail closed in every environment. A valid service envelope is required before the
+// delegation can be considered, including when the local MAC provider is unconfigured.
 app.use('/tools/*', async (c, next) => {
   if (c.req.method !== 'POST') return next();
   const auditSink = buildAuditSink(c.env);
@@ -782,24 +777,15 @@ app.use('/tools/*', async (c, next) => {
     return c.json({ error: 'service-mac headers required' }, 401);
   }
   // agentic-kms: the MAC key is derived inside AKCS (ap-mac-v1) — no shared A2A_MAC_SECRET needed.
-  if (!c.env.A2A_MAC_SECRET && !isAgenticKms(c.env)) {
-    if (process.env.NODE_ENV === 'production') {
-      console.error('[demo-mcp] A2A_MAC_SECRET is not set in production — fail-closed');
-      await auditSink
-        .write(
-          buildEvent({
-            action: 'mcp-runtime.service-mac.reject',
-            outcome: 'error',
-            correlationId,
-            audience: c.env.MCP_AUDIENCE,
-            reason: 'A2A_MAC_SECRET unset in production',
-          }),
-        )
-        .catch(() => {});
-      return c.json({ error: 'service-mac unavailable' }, 401);
-    }
-    console.warn('[demo-mcp] A2A_MAC_SECRET unset — dev bypass; production would 401');
-    return next();
+  if (!c.env.A2A_MAC_SECRET?.trim() && !isAgenticKms(c.env)) {
+    await auditSink.write(buildEvent({
+      action: 'mcp-runtime.service-mac.reject',
+      outcome: 'error',
+      correlationId,
+      audience: c.env.MCP_AUDIENCE,
+      reason: 'service MAC provider is not configured',
+    })).catch(() => {});
+    return c.json({ error: 'service-mac unavailable' }, 401);
   }
   // Buffer the body once: the MAC verifier needs the EXACT wire bytes
   // (so the sha256 matches what demo-a2a computed), and Hono's body
@@ -1618,7 +1604,7 @@ app.post('/tools/list_vault_record', async (c) => {
 //   • issue/revoke/list  — the ORG presents its own authority (token principal == the org) to mint,
 //     revoke, and list grants in `entitlements_issued`.
 //   • manage_entitlement_group — D2: the group OWNER (e.g. an Alliance SA) maintains the roster of
-//     member SAs that count as readers of any grant issued to `group:<groupId>`.
+//     member SAs that count as readers of any grant issued to `group:<owner>:<groupId>`.
 //   • get_entitled_record — the MEMBER presents THEIR OWN session delegation (token principal == the
 //     member = the entitlement's actor), names the org as `owner`, and reads iff a matching, granted,
 //     unexpired grant exists. demo-mcp wields the OWNER's KEK (the org's own vault-key binding) to
@@ -1697,7 +1683,10 @@ app.post('/tools/issue_org_entitlement', async (c) => {
         // roster the grant trusts (`subjectGroupOwner`, default the issuer) and its id; the resolver matches a reader
         // only where that owner enrolled it (audit H-11).
         const subjectGroup = typeof args?.subjectGroup === 'string' && args.subjectGroup.trim() ? args.subjectGroup.trim().toLowerCase() : undefined;
-        const groupOwner = typeof args?.subjectGroupOwner === 'string' ? args.subjectGroupOwner.trim().toLowerCase() : org.toLowerCase();
+        // Only an omitted owner means the issuer's own roster. Never replace an invalid
+        // explicit owner with a different account's roster.
+        const groupOwner = args?.subjectGroupOwner === undefined ? org.toLowerCase()
+          : typeof args.subjectGroupOwner === 'string' ? args.subjectGroupOwner.trim().toLowerCase() : '';
         let subject: string, actorKey: string;
         if (subjectGroup) {
           if (!/^0x[0-9a-f]{40}$/.test(groupOwner)) return { ok: false, error: 'subjectGroupOwner must be a 0x address' };
@@ -1834,12 +1823,15 @@ app.post('/tools/manage_entitlement_group', async (c) => {
   const binding = holderBinding(body.token, 'entitlement-admin');
   if (!binding.ok) return holderRefused(c, binding.reason);
   const auditSink = buildAuditSink(c.env);
-  type Args = { args?: { groupId?: string; members?: string[]; op?: 'set' | 'add' } };
+  type Args = { args?: { owner?: string; groupId?: string; members?: string[]; op?: 'set' | 'add' } };
   try {
     const handler = withDelegation<Args>(
       withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
       async ({ principal, args, recordScopes }) => {
         if (!entitlementAdminAllowed(c.env, recordScopes, 'write')) return entitlementAdminRefused('manage_entitlement_group');
+        if (args?.owner !== undefined && (typeof args.owner !== 'string' || args.owner.toLowerCase() !== principal.toLowerCase())) {
+          return { ok: false, error: 'group_owner_mismatch' };
+        }
         const groupId = typeof args?.groupId === 'string' ? args.groupId.trim().toLowerCase() : '';
         if (!groupId) return { ok: false, error: 'groupId required' };
         const op = args?.op === 'add' ? 'add' : 'set';
@@ -2055,7 +2047,7 @@ app.post('/custody/vault-key/bind', async (c) => {
 // revokeChallengeHash(owner, this server, issuedAt) — verified by ERC-1271 through the UniversalSignatureValidator, ±300 s.
 // The binding's `revoked_at` is set, so every vault op for her fails closed until she signs a NEW authorization (a
 // revoked one is never bound again). Revoking the authorization's hash on the DelegationManager has the same effect
-// within one verdict term (SIG_VERDICT_TTL_SECONDS), because every use re-asks the chain after that term.
+// on the next operation once the chain reports it. Prior D1 verdicts grant no access.
 app.post('/custody/vault-key/revoke', async (c) => {
   let body: Record<string, unknown> = {};
   try { body = (await c.req.json()) as Record<string, unknown>; } catch { return c.json({ error: 'malformed body' }, 400); }
@@ -2310,6 +2302,7 @@ app.post('/oauth/token', async (c) => {
     });
     return c.json(result);
   } catch (e) {
+    if (e instanceof VaultAuditUnavailable) return c.json({ error: 'audit_required_failed' }, 503);
     // spec 278: minting stores the grant bundle under the principal's per-person KEK,
     // which requires a vault-key binding. No binding ⇒ fail closed (409), not a 500.
     return c.json({ error: 'vault_key_unauthorized', error_description: e instanceof Error ? e.message : String(e) }, 409);

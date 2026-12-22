@@ -30,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const env = { OAUTH_SIGNING_SECRET: 'oauth-secret-value', DEMO_OAUTH_MINT_ENABLED: 'true', MCP_AUDIENCE: AUD, RPC_URL: 'https://rpc.example.test', CHAIN_ID: '34348', UNIVERSAL_SIGNATURE_VALIDATOR: '0x00000000000000000000000000000000000000f1', DB: { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }) }) } } as never;
+const env = { OAUTH_SIGNING_SECRET: 'oauth-secret-value', DEMO_OAUTH_MINT_ENABLED: 'true', MCP_AUDIENCE: AUD, RPC_URL: 'https://rpc.example.test', CHAIN_ID: '34348', UNIVERSAL_SIGNATURE_VALIDATOR: '0x00000000000000000000000000000000000000f1', DB: { prepare: () => ({ bind: () => ({ run: async () => ({ success: true, meta: { changes: 1 } }), first: async () => null, all: async () => ({ results: [] }) }) }) } } as never;
 async function app() { vi.resetModules(); return (await import('../src/index.js')).default as { fetch: (r: Request, e: never) => Promise<Response> }; }
 
 describe('the OAuth door verifies the principal\'s authority at call time (audit P1-7)', () => {

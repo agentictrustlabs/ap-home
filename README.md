@@ -1,5 +1,15 @@
 # ap-home — Home
 
+> **Release candidate under review.** Install from the public registry with
+> `pnpm install --frozen-lockfile --ignore-scripts`. Verify the package patches with
+> `pnpm check:foundation`. [Run observations](specs/reviewed-runtime-dependencies.md)
+> and signed assessments work independently of the [disabled experiment runner](specs/optional-experiments.md).
+> Check for active jobs before deployment. Keep this candidate private pending release review.
+
+> The **[Agentic Primitives Foundation](GOVERNANCE.md)** stewards this project.
+> Original software is available under the [MIT License](LICENSE).
+> See [third-party notices](THIRD_PARTY_NOTICES.md), [contributing](CONTRIBUTING.md) [security](SECURITY.md) and [corrections](PUBLICATION.md).
+
 **Home** is the product where a person, an organization or a service governs its own agent: the agent runtime
 (A2A over HTTPS, the harness that turns an Ask into an Intent, a Mandate, a Plan, per-step verification and a
 receipt), the vault that is the record, the admission edge in front of them, the Home MCP that lets Claude.ai reach
@@ -8,7 +18,7 @@ the person's agent as the person, and the Home web app that makes the one rule l
 > being a participant does not authorize an action; the requested effect must be within the acting principal's
 > current, scoped delegation.
 
-Ring 0 — `agenticprimitives`, the private source monorepo, published as [`agentic-primitives`](https://github.com/agentictrustlabs/agentic-primitives) — keeps the packages, the
+Ring 0 — `agenticprimitives`, the source monorepo, with the Developer Kit published as [`agentic-primitives`](https://github.com/agentictrustlabs/agentic-primitives) — keeps the packages, the
 contracts and the Developer Kit. This repository is a **product** on published `@agenticprimitives/*` packages
 (ADR-0063, spec 399 W2),
 extracted with history from Ring 0 by `scripts/split/extract-ap-home.sh` (the commit is named in `git log`).
@@ -110,3 +120,15 @@ by digest (`ap doctor --rules`); the managed block is never edited by hand. The 
 repository most: the vault is the record and DO storage is a serving plane (ADR-0055); first-party web expresses
 intents to the agent and never drives MCP directly (ADR-0044); money moves to treasuries only; one capability
 model generates both the UX and the agent surfaces; behaviour is generated, authority never is.
+
+## Operator permissions for optional integrations
+
+Configure credentials in your own deployment. Keep customer records and credentials out of examples.
+The MIT grant covers the project's authorized software. Provider accounts, API access, brand permissions
+and content rights remain subject to separate terms.
+
+| Integration | Before enabling the service |
+| --- | --- |
+| Google | Configure your project, consent screen and allowed redirects. Request only the scopes you need. Determine whether [sensitive](https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification) or [restricted](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) scope review or a security assessment applies. Check exceptions for the actual audience. Do not reuse another operator’s OAuth credentials or assume its approval extends to you. |
+| YouVersion | Check [platform terms](https://platform.youversion.com/terms) and [API usage](https://developers.youversion.com/api-usage) for your account and use. Review sign-in, scripture content rights, attribution, caching and commercial restrictions separately. Leave it disabled until the use is authorized. |
+| Models and optional tools | Use authorized accounts and protect provider keys. Review retention, customer permission and billing. Keep the default stub for local use. Check [Claude Code terms](https://code.claude.com/docs/en/legal-and-compliance) before installing, redistributing or hosting the optional image. |

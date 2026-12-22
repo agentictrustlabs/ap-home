@@ -1,14 +1,8 @@
 /**
  * gen-dev-vars.ts
  *
- * Reads packages/contracts/deployments-<network>.json (written by the forge
- * deploy script) and emits .dev.vars files for the demo Workers so
- * `wrangler dev` picks up the right contract addresses + secrets without
- * hand-editing files.
- *
- * Usage:
- *   tsx scripts/gen-dev-vars.ts                    # network=anvil
- *   DEPLOY_NETWORK=faithchain tsx scripts/gen-dev-vars.ts   (this repository is faithchain-only; anvil is the local stand-in)
+ * Write local Anvil settings and development credentials for the Workers and Home.
+ *   ANVIL_DEPLOYMENTS_PATH=/path/to/deployments-anvil.json pnpm exec tsx scripts/gen-dev-vars.ts
  *
  * Generated files:
  *   apps/agent-runtime/.dev.vars
@@ -25,20 +19,29 @@
  *   LOCAL_RPC_URL     http://127.0.0.1:8545
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, lstatSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { localAnvil, localOrigin } from './lib/local-anvil.js';
 
 const REPO_ROOT = join(import.meta.dirname ?? __dirname, '..');
-const NETWORK = process.env.DEPLOY_NETWORK ?? 'anvil';
-// The deployments file ships inside the published contracts package, never a workspace path.
-const DEPLOYMENTS_PATH = join(REPO_ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${NETWORK}.json`);
-const LOCAL = NETWORK === 'anvil';
-const HOME_ORIGIN = process.env.HOME_ORIGIN ?? 'http://localhost:5373';
-const LOCAL_RPC_URL = process.env.LOCAL_RPC_URL ?? 'http://127.0.0.1:8545';
-const A2A_URL = LOCAL ? 'http://127.0.0.1:8787' : 'https://demo-a2a-production.richardpedersen3.workers.dev';
-const MCP_URL = LOCAL ? 'http://127.0.0.1:8788' : 'https://demo-mcp-production.richardpedersen3.workers.dev';
-const EDGE_URL = LOCAL ? 'http://127.0.0.1:8789' : 'https://demo-edge-production.richardpedersen3.workers.dev';
+const { deployments, rpc: LOCAL_RPC_URL, vault: MCP_URL } = localAnvil(REPO_ROOT);
+const HOME_ORIGIN = localOrigin('HOME_ORIGIN', process.env.HOME_ORIGIN ?? 'http://localhost:5373');
+const KV_URL = localOrigin('KV_REST_API_URL', process.env.KV_REST_API_URL ?? 'http://127.0.0.1:8079');
+const A2A_URL = 'http://127.0.0.1:8787';
+const EDGE_URL = 'http://127.0.0.1:8789';
+const runtimeFile = join(REPO_ROOT, 'apps/agent-runtime/.dev.vars');
+const vaultFile = join(REPO_ROOT, 'apps/vault/.dev.vars');
+const edgeFile = join(REPO_ROOT, 'apps/edge/.dev.vars');
+const homeEnvPath = join(REPO_ROOT, 'apps/home/.env.local');
+for (const file of [runtimeFile, vaultFile, edgeFile, homeEnvPath]) {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (info && !info.isFile()) throw new Error(`Expected a regular development file at ${file}`);
+  for (const [key, value] of Object.entries({ CHAIN_ID: '31337', NEXT_PUBLIC_CHAIN_ID: '31337', ESTATE_STAGE: 'development', CONTRACTS_GENERATION: String(deployments.contractsGeneration) })) {
+    const previous = readDotEnvValue(file, key);
+    if (previous && previous !== value) throw new Error(`Refusing to reuse ${file} for Anvil. Existing ${key} differs.`);
+  }
+}
 /** Browser origins of the local apps that call the workers directly or via proxies. */
 const LOCAL_ORIGINS = [
   'http://127.0.0.1:5173', 'http://localhost:5173', // demo-web
@@ -46,13 +49,8 @@ const LOCAL_ORIGINS = [
   HOME_ORIGIN, HOME_ORIGIN.replace('localhost', '127.0.0.1'),
 ];
 
-if (!existsSync(DEPLOYMENTS_PATH)) {
-  console.error(`gen-dev-vars: ${DEPLOYMENTS_PATH} not found.`);
-  console.error('Run `pnpm dev:contracts` (or your deploy script) first.');
-  process.exit(1);
-}
-
 interface Deployments {
+  contractsGeneration: 4 | 5;
   chainId: number;
   entryPoint: string;
   delegationManager: string;
@@ -82,21 +80,15 @@ interface Deployments {
   deploymentEpoch?: string;
 }
 
-const d = JSON.parse(readFileSync(DEPLOYMENTS_PATH, 'utf8')) as Deployments;
-
-// Spec 311 — same derivation as packages/contracts/scripts/build-deployments.mjs, so a locally
-// injected table carries an epoch exactly like the published ones.
-if (!d.deploymentEpoch) {
-  const authority = ['agentAccountFactory', 'agentAccountImplementation', 'delegationManager', 'universalSignatureValidator']
-    .map((k) => String((d as Record<string, unknown>)[k] ?? '').toLowerCase())
-    .join('|');
-  d.deploymentEpoch = 'ep_' + createHash('sha256').update(`${d.chainId ?? ''}|${authority}`).digest('hex').slice(0, 16);
-}
+const d = deployments as Deployments;
+const chainVars = {
+  CHAIN_ID: String(d.chainId), CONTRACTS_GENERATION: String(d.contractsGeneration), RPC_URL: LOCAL_RPC_URL,
+};
 
 /** Read one KEY=value from an existing dotenv file (to keep a generated secret stable across runs). */
 function readDotEnvValue(filePath: string, key: string): string | undefined {
   if (!existsSync(filePath)) return undefined;
-  for (const line of readFileSync(filePath, 'utf8').split('\n')) {
+  for (const line of readFileSync(filePath, 'utf8').split(/\r?\n/)) {
     if (line.startsWith(`${key}=`)) return line.slice(key.length + 1);
   }
   return undefined;
@@ -113,53 +105,64 @@ function localBrokerJwk(envLocalPath: string): string {
   return JSON.stringify({ ...jwk, alg: 'ES256', use: 'sig', kid: 'broker-local' });
 }
 
-// Dev-only secrets. Stable across runs so cookies + AAD-bound encryption
-// don't break when wrangler restarts. NEVER use these in production —
-// production sets via `wrangler secret put`.
+// Keep local identities and encrypted data usable across restarts. The funded Anvil relayer
+// is public. Generate independent keys for session signing, custody and inter-service requests.
+function devSecret(key: string, file = runtimeFile, prefix = '0x'): string {
+  return readDotEnvValue(file, key) || prefix + randomBytes(32).toString('hex');
+}
+
 const DEV_SECRETS = {
-  SESSION_JWT_SECRETS: 'e2e-kid:' + 'aa'.repeat(32),
-  CSRF_SECRET: '0x' + 'bb'.repeat(32),
-  A2A_SESSION_SECRET: '0x' + 'cc'.repeat(32),
-  // Anvil[0] private key. Public knowledge; safe for dev.
+  SESSION_JWT_SECRETS: devSecret('SESSION_JWT_SECRETS', runtimeFile, 'local:'),
+  CSRF_SECRET: devSecret('CSRF_SECRET'),
+  A2A_SESSION_SECRET: devSecret('A2A_SESSION_SECRET'),
+  // Anvil[0], used only as the pre-funded relayer on 31337.
   A2A_MASTER_PRIVATE_KEY: '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
-  // Audit C1: shared MAC secret used by demo-a2a (caller) AND
-  // demo-mcp (verifier) to authenticate the A2A→MCP service envelope.
-  // Same 32-byte hex on both .dev.vars files so the HMAC subkeys match.
-  A2A_MAC_SECRET: '0x' + 'dd'.repeat(32),
-  // SEC-010: the Home → demo-a2a custody bridge secret (/custody/oidc/resolve). Same value in
-  // demo-a2a's .dev.vars and the Home's .env.local.
-  A2A_CUSTODY_BRIDGE_SECRET: '0x' + 'ff'.repeat(32),
-  // spec 288 §4: the edge-minted GatewayAssertion HMAC secret — same value on demo-edge (signer) and
-  // demo-a2a / demo-mcp (verifiers). Locally the origins do not REQUIRE the assertion; setting it lets
-  // the edge path be exercised end-to-end.
-  GATEWAY_ASSERTION_SECRET: '0x' + 'ab'.repeat(32),
+  A2A_CUSTODY_ROOT_KEY: devSecret('A2A_CUSTODY_ROOT_KEY'),
+  A2A_INTERACTIONS_SESSION_PRIVATE_KEY: devSecret('A2A_INTERACTIONS_SESSION_PRIVATE_KEY'),
+  A2A_MAC_SECRET: devSecret('A2A_MAC_SECRET'),
+  A2A_CUSTODY_BRIDGE_SECRET: devSecret('A2A_CUSTODY_BRIDGE_SECRET'),
+  GATEWAY_ASSERTION_SECRET: devSecret('GATEWAY_ASSERTION_SECRET'),
 };
 
 /** The Home's own client_id — the `aud` of custody-grade sessions demo-a2a's broker gate pins. */
 const HOME_AUD = 'demo-sso';
 
-function writeDotEnv(filePath: string, content: Record<string, string>, opts?: { preserveExtra?: boolean }): void {
+// Validate all proposed outputs before changing any file.
+const pending = new Map<string, string>();
+function prepareDotEnv(filePath: string, content: Record<string, string>): void {
   const lines = ['# Generated by scripts/gen-dev-vars.ts — DO NOT EDIT BY HAND'];
-  lines.push(`# Source: deployments-${NETWORK}.json`);
+  lines.push('# Local Anvil only. The relayer key is public.');
   lines.push('');
   for (const [k, v] of Object.entries(content)) {
+    if (typeof v !== 'string' || /[\r\n\0]/.test(v)) throw new Error(`Invalid dotenv value for ${k}`);
     lines.push(`${k}=${v}`);
   }
   // Keys a developer added by hand (e.g. GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REDIRECT_URI for
   // real Google sign-in on the local Home) survive a regen instead of being silently dropped.
-  if (opts?.preserveExtra && existsSync(filePath)) {
+  if (existsSync(filePath)) {
     const extra: string[] = [];
-    for (const line of readFileSync(filePath, 'utf8').split('\n')) {
-      const m = /^([A-Z][A-Z0-9_]*)=/.exec(line);
-      if (m && !(m[1] in content)) extra.push(line);
+    for (const line of readFileSync(filePath, 'utf8').split(/\r?\n/)) {
+      const key = /^([A-Z][A-Z0-9_]*)=/.exec(line)?.[1];
+      if (!key || key in content) continue;
+      // Do not restore a deleted roster, previous demo signer or stale optional contracts.
+      if (/^(?:NEXT_PUBLIC_)?DEMO_(?:PERSONA_KEYS.*|APPROVAL_STEWARD|SIGNER_SECRET)$/.test(key)) continue;
+      if (/^(PAYMASTER|UNIVERSAL_SIGNATURE_VALIDATOR|AGENT_NAME_REGISTRY|AGENT_NAME_UNIVERSAL_RESOLVER|PROFILE_RESOLVER|PERMISSIONLESS_SUBREGISTRY|AGENT_RELATIONSHIP|CUSTODY_POLICY|QUORUM_ENFORCER|APPROVED_HASH_REGISTRY|PAYMENT_ENFORCER)$/.test(key)) continue;
+      if (/^(AKCS_BASE_URL|RPC_URL_BROWSER|A2A_URL|MCP_URL|DEMO_EDGE_URL|DEMO_A2A_URL|DEMO_MCP_URL)$/.test(key)) {
+        localOrigin(key, line.slice(key.length + 1));
+      }
+      extra.push(line);
     }
     if (extra.length) lines.push('', '# Preserved from the previous file (not generated — yours to manage):', ...extra);
   }
-  writeFileSync(filePath, lines.join('\n') + '\n', 'utf8');
+  pending.set(filePath, lines.join('\n') + '\n');
 }
 
 const a2aVars: Record<string, string> = {
+  ESTATE_STAGE: 'development',
   ...DEV_SECRETS,
+  ...chainVars,
+  RPC_URL_BROWSER: LOCAL_RPC_URL,
+  MCP_URL,
   ENTRY_POINT: d.entryPoint,
   DELEGATION_MANAGER: d.delegationManager,
   AGENT_ACCOUNT_FACTORY: d.agentAccountFactory,
@@ -191,21 +194,15 @@ const a2aVars: Record<string, string> = {
   // The local Home (demo-sso-next) as the OIDC broker demo-a2a's custody gate trusts (spec 235/294).
   // .dev.vars overrides wrangler.toml [vars], so ALLOWED_ORIGINS also admits the Home's origin (its
   // /a2a/* rewrite forwards the browser Origin).
-  ...(LOCAL
-    ? {
-        BROKER_ISS: HOME_ORIGIN,
-        BROKER_JWKS_URL: `${HOME_ORIGIN}/jwks`,
-        DEMO_SSO_AUD: HOME_AUD,
-        ALLOWED_ORIGINS: LOCAL_ORIGINS.join(','),
-        DEMO_EDGE_URL: EDGE_URL,
-        // The InteractionsDO's bound-mint session signer (NEW-C1) — a Cloud KMS key in production; locally
-        // anvil[9] (public dev key), distinct from the relayer's anvil[0].
-        A2A_INTERACTIONS_SESSION_PRIVATE_KEY: '0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6',
-      }
-    : {}),
+  BROKER_ISS: HOME_ORIGIN,
+  BROKER_JWKS_URL: `${HOME_ORIGIN}/jwks`,
+  DEMO_SSO_AUD: HOME_AUD,
+  ALLOWED_ORIGINS: LOCAL_ORIGINS.join(','),
+  DEMO_EDGE_URL: EDGE_URL,
 };
 
 const mcpVars: Record<string, string> = {
+  ...chainVars,
   DELEGATION_MANAGER: d.delegationManager,
   TIMESTAMP_ENFORCER: d.timestampEnforcer,
   ALLOWED_TARGETS_ENFORCER: d.allowedTargetsEnforcer,
@@ -217,26 +214,25 @@ const mcpVars: Record<string, string> = {
   // Audit C1: shared MAC secret matching demo-a2a's value above.
   A2A_MAC_SECRET: DEV_SECRETS.A2A_MAC_SECRET,
   // spec 277 Phase 6: HS256 signing secret for the demo OAuth ingress
-  // (authorization endpoint + /mcp bearer validation). Deterministic dev value;
+  // (authorization endpoint + /mcp bearer validation). Local dev value;
   // production sets a wrangler secret via set-cloudflare-secrets.sh.
-  OAUTH_SIGNING_SECRET: '0x' + 'ee'.repeat(32),
+  OAUTH_SIGNING_SECRET: devSecret('OAUTH_SIGNING_SECRET', vaultFile),
   // spec 277 Phase 6: enable the open /oauth/token demo authorization endpoint
-  // locally (fail-closed behind this flag). Mirrors wrangler.toml [vars].
+  // only in the loopback Anvil environment. The shared Wrangler defaults keep both routes off.
   DEMO_OAUTH_MINT_ENABLED: 'true',
+  DEMO_VAULT_PROVISION_ENABLED: 'true',
   // Dev-only per-person vault KEKs derived locally (no GCP Cloud KMS on a workstation). Refused in
   // production by demo-mcp (vault-key.ts `localKekEnabled`). Never a real deployment value.
-  ...(LOCAL ? { DEMO_VAULT_LOCAL_KEK_SECRET: '0x' + '99'.repeat(32) } : {}),
+  DEMO_VAULT_LOCAL_KEK_SECRET: devSecret('DEMO_VAULT_LOCAL_KEK_SECRET', vaultFile),
 };
 
-// preserveExtra: the AKCS backend lines (A2A_KMS_BACKEND / AKCS_*) are written by the sibling
-// faithkms repo (`just demo-stack-init`) and must survive a regen.
-writeDotEnv(join(REPO_ROOT, 'apps', 'agent-runtime', '.dev.vars'), a2aVars, { preserveExtra: true });
-writeDotEnv(join(REPO_ROOT, 'apps', 'vault', '.dev.vars'), { ...mcpVars, GATEWAY_ASSERTION_SECRET: DEV_SECRETS.GATEWAY_ASSERTION_SECRET }, { preserveExtra: true });
+prepareDotEnv(runtimeFile, a2aVars);
+prepareDotEnv(vaultFile, { ...mcpVars, GATEWAY_ASSERTION_SECRET: DEV_SECRETS.GATEWAY_ASSERTION_SECRET });
 
 // The Agentic Edge (spec 288 §6): public-config discovery doc + admission in front of demo-a2a/demo-mcp.
 // Its wrangler.toml top-level (dev) block binds MCP/A2A to the sibling `wrangler dev` sessions.
 const edgeVars: Record<string, string> = {
-  CHAIN_ID: String(d.chainId),
+  ...chainVars,
   ENTRY_POINT: d.entryPoint,
   DELEGATION_MANAGER: d.delegationManager,
   ...(d.universalSignatureValidator ? { UNIVERSAL_SIGNATURE_VALIDATOR: d.universalSignatureValidator } : {}),
@@ -244,55 +240,59 @@ const edgeVars: Record<string, string> = {
   EDGE_ALLOWED_ORIGINS: LOCAL_ORIGINS.join(','),
   GATEWAY_ASSERTION_SECRET: DEV_SECRETS.GATEWAY_ASSERTION_SECRET,
 };
-writeDotEnv(join(REPO_ROOT, 'apps', 'edge', '.dev.vars'), edgeVars, { preserveExtra: true });
+prepareDotEnv(edgeFile, edgeVars);
 
-// (demo-web-pro / demo-web-recovery .env.local generation left with those apps — not in this repository.)
-
-// The local Home (apps/home) + the relying app that connects to it (apps/demo-web). Only for
-// a local network: against faithchain the deployed Home at faithnet.me is the Home.
-if (LOCAL) {
-  const homeEnvPath = join(REPO_ROOT, 'apps', 'home', '.env.local');
-  const homeVars: Record<string, string> = {
-    BROKER_PRIVATE_JWK: localBrokerJwk(homeEnvPath),
-    BROKER_KID: 'broker-local',
-    DEMO_SSO_AUD: HOME_AUD,
-    // Chain + contracts (src/lib/chain.ts): the local deployment table is injected, not imported.
-    NEXT_PUBLIC_CHAIN_ID: String(d.chainId),
-    NEXT_PUBLIC_RPC_URL: LOCAL_RPC_URL,
-    RPC_URL: LOCAL_RPC_URL,
-    NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(d),
-    // Workers (next.config.mjs rewrites /a2a/* → DEMO_A2A_URL, /a2a/mcp/* → DEMO_EDGE_URL, /mcp-bind/* → DEMO_MCP_URL).
-    DEMO_A2A_URL: A2A_URL,
-    DEMO_MCP_URL: MCP_URL,
-    DEMO_EDGE_URL: EDGE_URL,
-    A2A_CUSTODY_URL: A2A_URL,
-    A2A_VAULT_URL: A2A_URL,
-    A2A_CUSTODY_BRIDGE_SECRET: DEV_SECRETS.A2A_CUSTODY_BRIDGE_SECRET,
-    // Upstash-REST-compatible KV (app/_lib/kv.ts). Locally: redis + hiett/serverless-redis-http.
-    KV_REST_API_URL: process.env.KV_REST_API_URL ?? 'http://127.0.0.1:8079',
-    KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN ?? 'local-dev-token',
-    // Echo OTPs to the response instead of sending email/SMS (no SendGrid/Twilio locally).
-    DEV_OTP_ECHO: '1',
-  };
-  // The demo people (Alice, Nathan, …) as quick-connect identities, once
-  // apps/home/scripts/provision-demo-personas-local.ts has deployed their Smart Agents on this chain. Their
-  // custodian keys are the roster's public demo keys; DEMO_SIGNER_SECRET gates the server-to-server
-  // signer (/connect/demo-sign, /connect/demo-provision) for local demo apps.
-  const localRoster = join(REPO_ROOT, 'demo', 'personas.local.json');
-  if (existsSync(localRoster)) {
-    const roster = JSON.parse(readFileSync(localRoster, 'utf8')) as Record<string, { chainId?: number }>;
-    homeVars.DEMO_PERSONA_KEYS = JSON.stringify(roster);
-    homeVars.DEMO_PERSONAS_ENABLED = 'true'; // the roster is inert without it (spec 448 rule 3)
-    homeVars.DEMO_PERSONA_SYSTEM_SIGNING = 'true'; // a local stack is a development estate (spec 448 §D)
-    homeVars.DEMO_SIGNER_SECRET = 'local-demo-signer-' + 'ab'.repeat(16);
-  } else {
-    console.warn('gen-dev-vars: demo/personas.local.json missing — quick-connect (demo personas) stays off. Run: pnpm --filter @ap-home/home exec tsx scripts/provision-demo-personas-local.ts');
+const homeVars: Record<string, string> = {
+  BROKER_PRIVATE_JWK: localBrokerJwk(homeEnvPath),
+  BROKER_KID: 'broker-local',
+  DEMO_SSO_AUD: HOME_AUD,
+  // Chain + contracts (src/lib/chain.ts): the local deployment table is injected, not imported.
+  NEXT_PUBLIC_CHAIN_ID: String(d.chainId),
+  CONTRACTS_GENERATION: String(d.contractsGeneration),
+  NEXT_PUBLIC_RPC_URL: LOCAL_RPC_URL,
+  RPC_URL: LOCAL_RPC_URL,
+  NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(d),
+  // Workers (next.config.mjs rewrites /a2a/* → DEMO_A2A_URL, /a2a/mcp/* → DEMO_EDGE_URL, /mcp-bind/* → DEMO_MCP_URL).
+  DEMO_A2A_URL: A2A_URL,
+  DEMO_MCP_URL: MCP_URL,
+  DEMO_EDGE_URL: EDGE_URL,
+  A2A_CUSTODY_URL: A2A_URL,
+  A2A_VAULT_URL: A2A_URL,
+  A2A_CUSTODY_BRIDGE_SECRET: DEV_SECRETS.A2A_CUSTODY_BRIDGE_SECRET,
+  // Upstash-REST-compatible KV (app/_lib/kv.ts). Locally: redis + hiett/serverless-redis-http.
+  KV_REST_API_URL: KV_URL,
+  KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN ?? 'local-dev-token',
+  // Echo OTPs to the response instead of sending email/SMS (no SendGrid/Twilio locally).
+  DEV_OTP_ECHO: '1',
+  ESTATE_STAGE: 'development',
+  DEMO_PERSONAS_ENABLED: 'false',
+  DEMO_PERSONA_SYSTEM_SIGNING: 'false',
+};
+// The demo people (Alice, Nathan, …) as quick-connect identities, once
+// apps/home/scripts/provision-demo-personas-local.ts has deployed their Smart Agents on this chain. Their
+// custodian keys come from the ignored development roster. DEMO_SIGNER_SECRET gates the server-to-server
+// signer (/connect/demo-sign, /connect/demo-provision) for local demo apps.
+const localRoster = join(REPO_ROOT, 'demo', 'personas.local.json');
+if (existsSync(localRoster)) {
+  const roster = JSON.parse(readFileSync(localRoster, 'utf8')) as Record<string, { chainId?: number; sa: string; eoaPrivateKey: string }>;
+  if (!Object.keys(roster).length || Object.values(roster).some((p) =>
+    (p.chainId !== undefined && p.chainId !== d.chainId) || !/^0x[0-9a-f]{40}$/i.test(p.sa) || !/^0x[0-9a-f]{64}$/i.test(p.eoaPrivateKey))) {
+    throw new Error('Expected a non-empty local Anvil persona roster with a Smart Agent and development key for each account.');
   }
-  writeDotEnv(homeEnvPath, homeVars, { preserveExtra: true });
-
+  homeVars.DEMO_PERSONA_KEYS = JSON.stringify(roster);
+  homeVars.DEMO_PERSONAS_ENABLED = 'true'; // the roster is inert without it (spec 448 rule 3)
+  homeVars.DEMO_PERSONA_SYSTEM_SIGNING = 'true'; // a local stack is a development estate (spec 448 §D)
+  homeVars.DEMO_SIGNER_SECRET = devSecret('DEMO_SIGNER_SECRET', homeEnvPath);
+} else {
+  console.warn('gen-dev-vars: demo/personas.local.json missing — quick-connect (demo personas) stays off. Run: pnpm --filter @ap-home/home exec tsx scripts/provision-demo-personas-local.ts');
 }
+prepareDotEnv(homeEnvPath, homeVars);
 
-console.log(`gen-dev-vars: wrote .dev.vars + .env.local (network=${NETWORK}${LOCAL ? `, home=${HOME_ORIGIN}` : ''})`);
+for (const [path, text] of pending) {
+  if (existsSync(path)) chmodSync(path, 0o600);
+  writeFileSync(path, text, { mode: 0o600 });
+}
+console.log(`gen-dev-vars: wrote local Anvil settings (home=${HOME_ORIGIN})`);
 console.log(`  factory: ${d.agentAccountFactory}`);
 console.log(`  delegationManager: ${d.delegationManager}`);
 if (d.custodyPolicy) console.log(`  custodyPolicy: ${d.custodyPolicy}`);

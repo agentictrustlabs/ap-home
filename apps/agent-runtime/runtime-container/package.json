@@ -1,0 +1,11 @@
+{
+  "name": "@ap-home/runtime-container",
+  "version": "0.0.0",
+  "private": true,
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
+  "dependencies": {
+    "@agenticprimitives/runtime-member": "0.0.0-alpha.31",
+    "viem": "2.52.2"
+  }
+}

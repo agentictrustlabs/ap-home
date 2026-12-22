@@ -12,10 +12,11 @@
 //   npx tsx scripts/declare-estate.mts --estate impact-agent --estate-name imbnet.estate --persona maya [--dry-run]
 //   npx tsx scripts/declare-estate.mts --estate impact-agent --estate-name imbnet.estate --all
 //
-// Personas come from `demo/personas.<estate>.json` (0600, their custodian keys — never printed). An agent
+// Set ROSTER to your private estate roster (0600, their custodian keys — never printed). An agent
 // whose key is NOT here cannot be declared for: the record is the agent's own statement, and nothing here
 // can make it on their behalf.
 
+import { privateRosterPath } from './lib/private-roster.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
@@ -31,7 +32,7 @@ const dry = process.argv.includes('--dry-run');
 if (!estate || !estateName || (!only && !all)) { console.error('usage: declare-estate.mts --estate <id> [--estate-name <x.estate>] (--persona <handle> | --all) [--dry-run]'); process.exit(1); }
 
 const keyFile = `.estate-${estate}.local`;
-const personaFile = `demo/personas.${estate}.json`;
+const personaFile = privateRosterPath(process.env.ROSTER);
 for (const f of [keyFile, personaFile]) if (!existsSync(f)) { console.error(`${f} not found — this estate's keys are not on this machine`); process.exit(1); }
 const env = Object.fromEntries(readFileSync(keyFile, 'utf8').split('\n').filter((l) => l.includes('=') && !l.trim().startsWith('#'))
   .map((l) => { const i = l.indexOf('='); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^'(.*)'$/, '$1')]; })) as Record<string, string>;

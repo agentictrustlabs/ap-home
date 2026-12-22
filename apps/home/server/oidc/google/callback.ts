@@ -8,6 +8,7 @@
 //
 // NOTE: the OIDC subject is keyed on (iss, sub) — never email (CN-3). The agent
 // is RESOLVED via the directory; it is not derived from the email.
+import { custodyUnavailable } from '../custody-unavailable';
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
 import { completeLogin, oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
@@ -166,7 +167,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       return new Response(null, { status: 302, headers: { location: dest.toString() } });
     };
     const keys = await importJwks(jwks);
-    const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud }, env.AUTH_CODES);
+    const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud }, env);
     if (!v.ok) return back('link_failed', { reason: 'invalid session' });
     if (v.session.assurance !== 'onchain-confirmed') {
       return back('link_failed', { reason: 'a custody-grade session is required to link Google' });
@@ -216,16 +217,8 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     if (!derived.ok) {
       if (returnToReview) return needsAccount(returnToReview);
       const known = await readOidcFacet(env.AUTH_CODES, oidcIss, oidcSub);
-      if (known) {
-        console.error('[google/callback] refusing to demote a custody-grade subject', { reason: derived.reason, known });
-        return json({
-          error: rootChanged ? 'custody_root_changed' : 'custody_unavailable',
-          detail: rootChanged
-            ? 'This account\u2019s custody-derivation root changed, so it now derives a different Smart Agent. '
-              + 'Signing in again cannot fix it \u2014 the custody service must be pointed back at the original root.'
-            : 'The custody service is temporarily unavailable. Try again in a moment.',
-        }, rootChanged ? 409 : 503);
-      }
+      const refusal = custodyUnavailable(derived.reason, !!known);
+      if (refusal) return json(refusal.body, refusal.status);
     }
   }
 

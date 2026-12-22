@@ -8,7 +8,7 @@ describe('messages deep link ?to=&text=', () => {
   });
 
   it('to alone opens compose with no seeded text', () => {
-    expect(parseMessageDeepLink('?to=Cil-Commons-1e07.org')).toEqual({ to: 'cil-commons-1e07.org', text: null });
+    expect(parseMessageDeepLink('?to=Cedar-Grove.org')).toEqual({ to: 'cedar-grove.org', text: null });
     expect(parseMessageDeepLink('?to=alice&text=%20%20')).toEqual({ to: 'alice', text: null });
   });
 

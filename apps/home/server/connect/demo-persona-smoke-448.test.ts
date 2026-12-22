@@ -56,7 +56,7 @@ beforeAll(async () => {
     BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)), BROKER_KID: 'k', DEMO_SSO_AUD: 'demo-sso',
     RPC_URL: 'http://chain.test', A2A_CUSTODY_URL: RUNTIME, NAMING_GATE_PRIVATE_KEY: `0x${'42'.repeat(32)}`,
     // A development estate, as every existing estate declares it (estates/*.estate.json homeSettings).
-    DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true',
+    ESTATE_STAGE: 'development', DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true',
     DEMO_PERSONA_KEYS: JSON.stringify({ nathan: { sa: NATHAN, eoaPrivateKey: NATHAN_KEY, name: 'Nathan' } }),
   };
 });

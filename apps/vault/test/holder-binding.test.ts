@@ -1,6 +1,6 @@
 // A delegation is never a bearer credential at the vault (audit CR-3 / P1-home-vault-1; spec 448 rule 2).
 //
-// Drives the Worker's real routes (service-MAC dev bypass, real D1 SQL over node:sqlite, the package's real token
+// Drives the Worker's real routes (real service MAC, real D1 SQL over node:sqlite, the package's real token
 // verification) with the chain reader stubbed to the answers the chain gives for a GENUINE person-signed, unrevoked
 // delegation. The four objects a person signs for other purposes — a session leaf, a relying-site oversight wire, an
 // ask-as-me wire, a vault-key authorization — are presented by a key that is not their delegate, exactly as the
@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { generatePrivateKey, privateKeyToAccount, sign } from 'viem/accounts';
 import { recoverAddress, serializeSignature, toFunctionSelector, encodeAbiParameters, type Hex } from 'viem';
 import {
-  buildSessionDelegation, buildCaveat, buildVaultKeyUseCaveat, buildVaultRecordScopeCaveat, buildMcpToolScopeCaveat,
+  buildSessionDelegation, buildPresentationScopeCaveat, buildCaveat, buildVaultKeyUseCaveat, buildVaultRecordScopeCaveat, buildMcpToolScopeCaveat,
   encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms,
   hashDelegation, mintDelegationToken, buildInvocationProof, ROOT_AUTHORITY, type Delegation,
 } from '@agenticprimitives/delegation';
@@ -55,9 +55,9 @@ async function personSigns(d: Delegation): Promise<Delegation> {
 const root = (delegate: Hex, caveats: Delegation['caveats'], salt: bigint): Delegation =>
   ({ delegator: victim.address, delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' });
 
-async function token(delegation: Delegation, signer: typeof attacker, sessionDelegation?: Delegation): Promise<string> {
+async function token(delegation: Delegation, signer: typeof attacker, sessionDelegation?: Delegation, sub = delegation.delegator): Promise<string> {
   const { token } = await mintDelegationToken(
-    { iss: 't', aud: AUD, sub: delegation.delegator, delegation, sessionKeyAddress: signer.address, ...(sessionDelegation ? { sessionDelegation } : {}), ttlSeconds: 300, usageLimit: 10 } as never,
+    { iss: 't', aud: AUD, sub, delegation, sessionKeyAddress: signer.address, ...(sessionDelegation ? { sessionDelegation } : {}), ttlSeconds: 300, usageLimit: 10 } as never,
     (message: string) => signer.signMessage({ message }),
   );
   return token;
@@ -98,6 +98,80 @@ const window = () => buildCaveat(ENF.timestamp, encodeTimestampTerms(0, now + 36
 const recordScope = () => buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:notes'], ops: ['read', 'write'] }]);
 
 describe.skipIf(!d1Available)('a delegation is never a bearer credential at the vault (audit CR-3)', () => {
+  it.each([undefined, '', '   '])('refuses a service request when no MAC provider is configured (%s)', async (secret) => {
+    const d = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 61n));
+    env.A2A_MAC_SECRET = secret;
+    const r = await post('get_vault_record', { token: await token(d, honestSessionKey), args: { recordType: 'notes' } });
+    expect(r.status).toBe(401);
+    expect(r.body.error).toBe('service-mac unavailable');
+  });
+
+  it('requires the signed token subject to match the grant owner even with a valid signer', async () => {
+    const d = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 62n));
+    const signed = await token(d, honestSessionKey, undefined, attacker.address);
+    expect((await post('get_vault_record', { token: signed, args: { recordType: 'notes' } })).status).toBe(401);
+  });
+
+  it('refuses an unresolved parent digest as direct grant authority or session authority', async () => {
+    const authority = ('0x' + '35'.repeat(32)) as Hex;
+    const d = root(honestSessionKey.address, [window(), recordScope()], 63n);
+    const child = await personSigns({ ...d, authority });
+    const leaf = await leafFor(honestSessionKey.address, [honestSessionKey.address]);
+    const childLeaf = await personSigns({ ...leaf, authority });
+    for (const signed of [
+      await token(child, honestSessionKey),
+      await token(child, honestSessionKey, leaf),
+      await token(await personSigns(d), honestSessionKey, childLeaf),
+    ]) {
+      const r = await post('get_vault_record', { token: signed, args: { recordType: 'notes' } });
+      expect(r.status).toBe(401);
+    }
+  });
+
+  it('refuses a leaf carrying restrictions the handler only consumes from the grant', async () => {
+    const d = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 64n));
+    const leaf = await leafFor(honestSessionKey.address, [d.delegate]);
+    const otherRecord = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: ['vault:other'], ops: ['read'] }]);
+    const scopedLeaf = await personSigns({ ...leaf, caveats: [...leaf.caveats, otherRecord] });
+    const signed = await token(d, honestSessionKey, scopedLeaf);
+    const r = await post('get_vault_record', { token: signed, enforceBinding: false, args: { recordType: 'notes' } });
+    expect(r.status).toBe(401); // no fallback to direct verification
+  });
+
+  it('refuses a second, conflicting session audience and a leaf for the wrong delegate', async () => {
+    const d = await personSigns(root(honestSessionKey.address, [window(), recordScope()], 65n));
+    const allowed = await leafFor(honestSessionKey.address, [d.delegate]);
+    const wrong = await leafFor(honestSessionKey.address, [attacker.address]);
+    const duplicate = await personSigns({ ...allowed, caveats: [...allowed.caveats, ...wrong.caveats] });
+    for (const leaf of [wrong, duplicate]) {
+      const r = await post('get_vault_record', { token: await token(d, honestSessionKey, leaf), args: { recordType: 'notes' } });
+      expect(r.status).toBe(401);
+    }
+  });
+
+  it('permits one leaf authorizing multiple listed delegates, as in a provisioned Home', async () => {
+    const d = await personSigns(root('0x00000000000000000000000000000000000000e8', [window(), recordScope()], 66n));
+    const leaf = await leafFor(honestSessionKey.address, [d.delegate, '0x00000000000000000000000000000000000000e9']);
+    const r = await post('get_vault_record', { token: await token(d, honestSessionKey, leaf), args: { recordType: 'notes' } });
+    expect(r.status).toBe(200);
+    expect(r.body.error).toBe('vault_key_unauthorized');
+  });
+
+  it('refuses a presentation permission mixed into a grant or a session leaf', async () => {
+    const purpose = buildPresentationScopeCaveat({
+      audiences: ['urn:test:audience'], predicateDigests: [('0x' + '22'.repeat(32)) as Hex],
+      issuerKeyIds: ['urn:test:issuer'], maxPresentations: 1,
+    });
+    const d = root(honestSessionKey.address, [window(), recordScope()], 67n);
+    const mixed = await personSigns({ ...d, caveats: [...d.caveats, purpose] });
+    const leaf = await leafFor(honestSessionKey.address, [d.delegate]);
+    const mixedLeaf = await personSigns({ ...leaf, caveats: [...leaf.caveats, purpose] });
+    for (const signed of [await token(mixed, honestSessionKey), await token(await personSigns(d), honestSessionKey, mixedLeaf)]) {
+      const r = await post('get_vault_record', { token: signed, args: { recordType: 'notes' } });
+      expect(r.status).toBe(401);
+    }
+  });
+
   it('refuses a session leaf presented as the root — by a stranger and by its own session key (audit CR-3)', async () => {
     const leaf = await leafFor(honestSessionKey.address, ['0x00000000000000000000000000000000000000a1']);
     for (const signer of [attacker, honestSessionKey]) {
@@ -171,6 +245,29 @@ describe.skipIf(!d1Available)('an entitlement group belongs to its owner (audit 
     const signed = { ...d, signature: serializeSignature(await sign({ hash: hashDelegation(d, CHAIN, DM), privateKey: who.key })) };
     return token(signed, who.session);
   }
+
+  it('checks an explicit roster owner and defaults an omitted group grant owner to the issuer only (H-11)', async () => {
+    const org = party(), member = party(), other = party();
+    const groupId = 'council';
+    const groupToken = await adminToken(org, 'manage_entitlement_group');
+    const set = (owner: string, members: string[]) => post('manage_entitlement_group', {
+      token: groupToken, args: { owner, groupId, members, op: 'set' },
+    });
+    expect((await set(org.sa, [member.sa])).body).toMatchObject({ ok: true, owner: org.sa, members: 1 });
+    expect((await set(other.sa, [other.sa])).body).toMatchObject({ ok: false, error: 'group_owner_mismatch' });
+    const grantToken = await adminToken(org, 'issue_org_entitlement');
+    const issue = (extra: Record<string, unknown>) => post('issue_org_entitlement', {
+      token: grantToken, args: { subjectGroup: groupId, recordType: 'notes', ...extra },
+    });
+    expect((await issue({ subjectGroupOwner: null })).body.ok).toBe(false);
+    expect((await issue({})).body).toMatchObject({ ok: true, subjectGroupOwner: org.sa.toLowerCase() });
+    const { ledgerEntitlementResolver } = await import('../src/entitlements.js');
+    const may = (actor: string) => ledgerEntitlementResolver(env as never).resolve({
+      actor, principal: org.sa, audience: AUD, resource: 'vault:notes', action: 'read', classification: 'internal', at: new Date(),
+    } as never);
+    expect((await may(member.sa)).decision).toBe('allow');
+    expect((await may(other.sa)).decision).toBe('deny');
+  });
 
   it('a stranger cannot enrol itself in another owner’s group, nor take over its rows (audit H-11)', async () => {
     const alliance = party(), org = party(), member = party(), attacker = party();

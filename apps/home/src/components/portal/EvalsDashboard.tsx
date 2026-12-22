@@ -14,6 +14,9 @@ const tone = (s: string): 'ok' | 'warn' | 'danger' | undefined => (s === 'passed
 
 export function EvalsDashboard() {
   const { nightly, eval: ev } = D;
+  if (!nightly.nights.length && !ev) {
+    return <Empty title="No nightly results published">This build has no deployment history. <a href="/developer/evals">Browse example reports</a>.</Empty>;
+  }
   return (
     <>
       <Section title="Recurring failures" count={nightly.recurring.length} aside={<Meta>a gate × class seen on two or more nights · {nightly.nights.length} night{nightly.nights.length === 1 ? '' : 's'} on record</Meta>} testId="evals-recurring">

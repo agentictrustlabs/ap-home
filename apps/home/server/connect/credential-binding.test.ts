@@ -57,7 +57,7 @@ beforeAll(async () => {
     BROKER_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey)),
     BROKER_KID: 'test-broker', DEMO_SSO_AUD: 'demo-sso', RPC_URL: 'http://chain.test',
     NAMING_GATE_PRIVATE_KEY: `0x${'42'.repeat(32)}`,
-    DEMO_PERSONAS_ENABLED: 'true',
+    ESTATE_STAGE: 'development', DEMO_PERSONAS_ENABLED: 'true',
     DEMO_PERSONA_KEYS: JSON.stringify({ dana: { sa: DEMO, eoaPrivateKey: DEMO_KEY, name: 'Dana' } }),
   };
 });
@@ -110,7 +110,7 @@ describe('step-up and with-name: a supplied passkey id is never the session\'s c
     const { verifySession } = await import('../_lib/home-session');
     const { jwks } = await getServer(env);
     const { importJwks } = await import('@agenticprimitives/connect');
-    const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: 'demo-sso', expectedIss: resolveOrigin(new Request(HOME), env) }, (env as import('../_lib/server-broker').Env).AUTH_CODES);
+    const v = await verifySession(token, { keys: await importJwks(jwks), expectedAud: 'demo-sso', expectedIss: resolveOrigin(new Request(HOME), env) }, env as import('../_lib/server-broker').Env);
     expect(v.ok).toBe(true);
     if (v.ok) expect(await sessionCustodies(env as never, v.session, token, HOME, VICTIM)).toBe(false);
   });
@@ -179,5 +179,31 @@ describe('naming ticket: custody is asked of the session\'s credential, for its 
     expect((await ticket(env, s, ATTACKER)).status).toBe(200);
     chain.accounts.get(ATTACKER)!.custodians.clear();
     expect((await ticket(env, s, ATTACKER)).status).toBe(403);
+  });
+});
+
+describe('linked passkey sign-in from a clean browser', () => {
+  const open = async (env: never, proof: Hex) => post(passkeySignIn as never, '/connect/passkey', env,
+    { linkedOnly: true, aud: 'demo-sso', credentialIdDigest: OWN_PASSKEY, challenge: proof, signature: webauthn(OWN_PASSKEY) });
+  const link = (env: { AUTH_CODES: never }, subject: string) =>
+    recordCredentialFacet(env.AUTH_CODES, { kind: 'passkey', id: OWN_PASSKEY } as never, subject as never);
+
+  it('requires one existing link, fresh proof and an active credential without ever requesting bootstrap', async () => {
+    const env = envOf();
+    expect((await open(env, await challenge(env))).status).toBe(401);
+    await link(env, 'eip155:34348:' + ATTACKER);
+    const proof = await challenge(env);
+    const result = await open(env, proof);
+    expect(await result.json()).toMatchObject({ status: 'issued', agent: ATTACKER });
+    expect((await open(env, proof)).status).toBe(400);
+    chain.account(ATTACKER, { custodians: [ATTACKER_EOA] });
+    expect((await open(env, await challenge(env))).status).toBe(401);
+  });
+  it('refuses a link on another network or two candidate accounts', async () => {
+    const env = envOf();
+    await link(env, 'eip155:1:' + ATTACKER);
+    expect((await open(env, await challenge(env))).status).toBe(401);
+    await link(env, 'eip155:34348:' + ATTACKER);
+    expect((await open(env, await challenge(env))).status).toBe(401);
   });
 });

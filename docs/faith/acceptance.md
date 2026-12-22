@@ -54,8 +54,7 @@ All enabled `ap doctor` rules pass. Credential issuance retains its exact mandat
 `subjectOfRead` gate. Rules projection, Home census, fixture coverage and estate shape pass. Custodian coverage remains
 skipped by the existing repository configuration.
 
-Calvary has the organization skill in its compiled playbook. The person contribution is a native read-only runtime capability backed by the compiled person skill, including for people with no manual faith-tool assignment. Source artifacts are
-in [skills PR 41](https://github.com/agentictrustlabs/skills/pull/41). Signed corpus publication and graph loading are separate.
+Calvary has the organization skill in its compiled playbook. The person contribution is a native read-only runtime capability backed by the compiled person skill, including for people with no manual faith-tool assignment. The playbook sources are maintained separately. This repository excludes those sources and the signed corpus. Graph loading is an operator task.
 Native writers remain under Seed's role assignment and sharing UX. Person context preparation is a native read-only capability backed by the compiled skill; new people do not need a
 manual playbook edit. Organizations still need the church role assigned. Both require adequate vault authority; this
 code does not grant access. Open native prayers must also be relevant to the question; private and confidential records

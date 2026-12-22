@@ -15,10 +15,12 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   demo-people:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: estate-oneclick
@@ -28,10 +30,17 @@ jobs:
         run: '[[ "$ESTATE_ID" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "not an estate id"; exit 1; }'
 
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Require green CI on this commit
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh
+      - name: Require an explicitly declared development demo
+        env: { ESTATE_ID: '${{ inputs.estate_id }}' }
+        run: python3 -I -B scripts/check_deploy_safety.py --target "$ESTATE_ID" --require-demo
       - name: Check out ap-town (its chain gateway holds the tokens)
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ${{ vars.AP_TOWN_REPO || 'agentictrustlabs/ap-town' }}
+          ref: master
           path: ap-town
           token: ${{ secrets.AP_TOWN_PUSH_TOKEN }}
           persist-credentials: false
@@ -46,6 +55,14 @@ jobs:
         env: { ESTATE_ID: '${{ inputs.estate_id }}' }
         run: test -f "estates/${ESTATE_ID}.estate.json" || { echo "no estates/${ESTATE_ID}.estate.json on master"; exit 1; }
 
+      - name: Verify Town master and push CI
+        env:
+          AP_TOWN_REPO: ${{ vars.AP_TOWN_REPO || 'agentictrustlabs/ap-town' }}
+          GH_TOKEN: ${{ secrets.AP_TOWN_PUSH_TOKEN }}
+        run: bash scripts/check-estate-ci.sh --town
+      - name: Confirm Home master and CI after setup
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh --confirm
       - name: Make the demo people
         env:
           ESTATE_ID: ${{ inputs.estate_id }}

@@ -21,7 +21,7 @@
 // `roots` re-point at ap-home's tree (apps/home, apps/agent-runtime) when the census moves at W2.
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { skillsCorpusRoot } from './skills-corpus-root.js';
 
 type Status = 'shipped' | 'partial' | 'absent';
 interface Row {
@@ -37,7 +37,6 @@ const WRITE_MD = args.includes('--write-md');
 const LEDGER = resolve(flag('--ledger') ?? 'docs/architecture/home-census.json');
 const ledger = JSON.parse(readFileSync(LEDGER, 'utf8')) as Ledger;
 const R = ledger.roots;
-const expand = (p: string): string => (p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
 
 // ---- what the tree has -------------------------------------------------------------------------------
 const pageRoutes = ((): string[] => {
@@ -61,7 +60,7 @@ const liveGates = (JSON.parse(readFileSync(R.liveGates!, 'utf8')) as { gates: Ar
 const gateIds = new Set(liveGates.map((g) => g.id));
 
 // The SKILL.md corpus (advisory): which capability ids have a contract. Absent corpus ⇒ column blank.
-const corpus = expand(R.skillsCorpus ?? '~/skills');
+const corpus = process.env.SKILLS_ROOT?.trim() ? skillsCorpusRoot('census').root : '';
 const contracts = new Set<string>();
 if (existsSync(corpus)) {
   const walk = (d: string): void => {

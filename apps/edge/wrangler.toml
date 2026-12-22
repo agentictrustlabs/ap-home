@@ -90,6 +90,8 @@ service = "demo-a2a-faithnet"
 # No zone: the workers.dev host is the estate's edge. Its own rate-limit namespace (2883) so impact-agent traffic
 # never spends faithnet's bucket, and its own budget DO so a per-agent unit count is this estate's count.
 [env.impact-agent]
+# Legacy estate. Keep version-specific preview endpoints disabled.
+preview_urls = false
 name = "imb-edge"
 workers_dev = true
 

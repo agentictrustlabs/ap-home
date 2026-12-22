@@ -8,14 +8,14 @@
 //   • demo-a2a  → same-origin '/a2a/health' + '/a2a/deployments' (next.config.mjs rewrite);
 //   • demo-mcp  → same-origin '/mcp-bind/health' (the spec 278 P5 rewrite already fronts
 //     demo-mcp — reused here instead of a cross-origin fetch, so CORS never enters the picture);
-//   • block height → public JSON-RPC (sepolia.base.org) polled every 12s, chain named from
+//   • block height → configured JSON-RPC polled every 12s, chain named from
 //     the a2a health's chainId.
 // Impact's env-configured backend module was NOT ported — the handful of read helpers below
 // are inlined against this app's proxies.
 import { useEffect, useState } from 'react';
 import { SectionShell } from '../portal/SectionShell';
 import { VAULT_SERVER_ID } from '../../lib/domain';
-import { CHAIN_ID } from '../../lib/chain';
+import { CHAIN_ID, CHAIN_NAME, EXPLORER } from '../../lib/chain';
 
 // ── Backend read shapes + helpers (impact's src/lib/backend.ts, trimmed to this page) ──
 interface Health {
@@ -39,9 +39,8 @@ async function getJson<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** Public JSON-RPC block height. The rewrite proxy also exposes '/a2a/rpc', but the status page
- *  deliberately reads the PUBLIC endpoint — it measures the chain, not our relayer. */
-const PUBLIC_RPC = 'https://sepolia.base.org';
+// Use this build's browser RPC or the same-origin proxy for its runtime.
+const PUBLIC_RPC = process.env.NEXT_PUBLIC_RPC_URL || '/a2a/rpc';
 async function getBlockNumber(): Promise<number> {
   const res = await fetch(PUBLIC_RPC, {
     method: 'POST',
@@ -53,9 +52,6 @@ async function getBlockNumber(): Promise<number> {
   if (json.error || !json.result) throw new Error(json.error?.message ?? 'no result');
   return parseInt(json.result, 16);
 }
-
-const CHAIN_NAME: Record<number, string> = { 84532: 'Base Sepolia', 8453: 'Base' };
-const explorer = (chainId: number) => (chainId === 84532 ? 'https://sepolia.basescan.org' : 'https://basescan.org');
 
 const REGISTRY_LABELS: Record<string, string> = {
   delegationManager: 'Delegation Manager',
@@ -102,11 +98,9 @@ export function NetworkPanel() {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  // What the panel reports is what the agent and the deployment SAY, falling back to the chain this build
-  // targets — never to Base Sepolia, which would print a chain nobody here is standing on and send every
-  // explorer link to a scanner that has never heard of the address (2026-10-14).
   const chainId = a2a?.chainId ?? deploy?.chainId ?? CHAIN_ID;
-  const base = explorer(chainId);
+  const matchesBuild = chainId === CHAIN_ID && (!deploy || deploy.chainId === CHAIN_ID);
+  const explorer = matchesBuild ? EXPLORER : '';
   const registryRows = deploy
     ? Object.entries(deploy).filter(([, v]) => typeof v === 'string' && String(v).startsWith('0x'))
     : [];
@@ -120,8 +114,8 @@ export function NetworkPanel() {
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '.8rem', marginBottom: '1.4rem' }}>
-        <StatTile num={CHAIN_NAME[chainId] ?? `Chain ${chainId}`} label={`chainId ${chainId}`} />
-        <StatTile num={block !== null ? `#${block.toLocaleString()}` : '…'} label="Current block (live, 12s)" />
+        <StatTile num={chainId === CHAIN_ID ? CHAIN_NAME : `Chain ${chainId}`} label={`chainId ${chainId}`} />
+        <StatTile num={matchesBuild && block !== null ? `#${block.toLocaleString()}` : '…'} label="Current block (live, 12s)" />
         <StatTile num={`${[a2a?.ok, mcp?.ok].filter(Boolean).length}/2`} label="Backends healthy" />
       </div>
 
@@ -136,14 +130,15 @@ export function NetworkPanel() {
       <div className="dash-section" style={{ marginTop: '1.5rem' }}>
         <h2>On-chain contract registry</h2>
         <p className="manage-card-blurb" style={{ marginBottom: '.65rem' }}>
-          Pulled live from demo-a2a <code>/deployments</code>. Click a row to open the block explorer.
+          From <code>/a2a/deployments</code>.{explorer && ' Click a row to open the block explorer.'}
+          {!matchesBuild && ' The reported network differs from this Home build.'}
         </p>
         <div className="manage-card" style={{ padding: 0, overflow: 'hidden' }}>
           {registryRows.length === 0 && <div className="manage-card-blurb" style={{ padding: '.8rem 1.2rem' }}>Loading registry…</div>}
           {registryRows.map(([k, v], i) => (
             <a
               key={k}
-              href={`${base}/address/${v}`}
+              href={explorer ? `${explorer}${v}` : undefined}
               target="_blank"
               rel="noreferrer"
               style={{

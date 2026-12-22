@@ -9,6 +9,7 @@
 // gated SendGrid sender (log-only until configured).
 import { importJwks, verifyIdToken } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
+import { demoSubjectAllowed } from '../_lib/demo-subject';
 import { appMayBear } from '../_lib/person-bearer';
 import type { HomeApiBearerRoute } from '../../src/whitelabel/schema';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
@@ -62,7 +63,7 @@ export async function callerFromInviteAuth(env: FnContext['env'], request: Reque
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
   const issOk = ownIssuer(request, env);
-  const home = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: issOk }, env.AUTH_CODES);
+  const home = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: issOk }, env);
   if (home.ok) {
     const person = (home.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
     return person ? { person, clientId: null } : null;
@@ -91,7 +92,7 @@ export async function callerFromInviteAuth(env: FnContext['env'], request: Reque
     expectedNonce = nonce;
   }
   const idv = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce /* spec 445 D5: null unless this caller accepts a fresh login token */ });
-  if (!idv.ok) return null;
+  if (!idv.ok || !(await demoSubjectAllowed(env, idv.claims, 'id-token'))) return null;
   const sub = (idv.claims.canonical_agent_id ?? idv.claims.sub ?? '') as string;
   const person = (sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   return person ? { person, clientId: aud } : null;

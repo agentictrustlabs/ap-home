@@ -68,8 +68,9 @@ const b64url = (bytes: Uint8Array): string => {
 /** `mintIdToken`, plus `made_by: "demo-persona"` when `demo`. The connect package's minter takes no extra claim, so
  *  the marked form is built here with the SAME header, payload fields and signature scheme (JWS, alg pinned to the
  *  signer's key), so every verifier of an id_token verifies a marked one unchanged. */
-export async function mintIdTokenWithProvenance(input: MintInput, signer: Signer, demo: boolean): Promise<string> {
+export async function mintIdTokenWithProvenance(input: MintInput, signer: Signer, demo: boolean, demoCustodian?: string): Promise<string> {
   if (!demo) return mintIdToken(input, signer);
+  if (demoCustodian !== undefined && !/^0x[0-9a-f]{40}$/i.test(demoCustodian)) throw new Error('Invalid demo custodian');
   const nowSec = Math.floor((input.now?.() ?? Date.now()) / 1000);
   const payload = {
     iss: input.iss,
@@ -83,6 +84,8 @@ export async function mintIdTokenWithProvenance(input: MintInput, signer: Signer
     ...(input.email ? { email: input.email } : {}),
     ...(input.name ? { name: input.name } : {}),
     made_by: DEMO_MARK,
+    // Preserve the public wallet that authenticated this session when the issuing flow knows it.
+    ...(demoCustodian ? { demo_custodian: demoCustodian.toLowerCase() } : {}),
   };
   const header = { alg: signer.alg, kid: signer.kid, typ: 'JWT' };
   const enc = new TextEncoder();

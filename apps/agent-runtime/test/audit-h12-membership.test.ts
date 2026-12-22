@@ -1,6 +1,7 @@
 // Negative twins for audit 2026-12-02 H-12 (P3-2) and the membership predicate it shares (P3-4, P3b-4): auto-work adopts
 // a request only from a current member (or a steward, or the organization itself); a membership the organization ended
 // admits nobody at the channels door, whatever wire is still standing; an ended or removed member agent cannot post.
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat, decodeVaultRecordScopeTerms } from '@agenticprimitives/delegation';
@@ -18,7 +19,7 @@ let signer: CryptoKey; let jwks: unknown;
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
-  const p = { iss: BROKER_ISS, aud: AUD, sub: caip(sub), iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred', assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: BROKER_ISS, aud: AUD, sub: caip(sub), iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }
@@ -59,6 +60,7 @@ beforeEach(() => {
   records.clear();
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => ok(String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url).includes('jwks') ? jwks : { ok: true })) as typeof fetch;
+  installPasskeyRpc(CHAIN, [STRANGER]);
   restore = () => { globalThis.fetch = original; };
   store = new Map<string, unknown>();
   store.set('state', { grant: wire('0x4444444444444444444444444444444444444444'), deliveryGrant: deliveryWire('0x5555555555555555555555555555555555555555') });

@@ -1,0 +1,357 @@
+diff --git a/dist/conform.d.ts b/dist/conform.d.ts
+index 6027c501d899..15d74c149d93 100644
+--- a/dist/conform.d.ts
++++ b/dist/conform.d.ts
+@@ -1,4 +1,4 @@
+ import { type HarnessRunProvenanceInput, type ProvenanceStorePort } from '@agenticprimitives/provenance';
+-import { type RollupPort } from '@agenticprimitives/evaluation';
++import { type FixtureRollup } from './numeric-fixture.js';
+ export interface ConformanceCheck {
+     id: string;
+@@ -18,5 +18,5 @@ export interface RunConformanceOptions {
+     stranger?: ProvenanceStorePort;
+     /** The rollup binding under test (C6). Absent ⇒ the reference in-memory rollup. */
+-    rollup?: RollupPort;
++    rollup?: FixtureRollup;
+     target?: string;
+ }
+@@ -25,3 +25,2 @@ export declare function runProvenanceConformance(store: ProvenanceStorePort, opt
+ /** The devkit entry (`ap conform provenance <target>`): `file:<dir>` (a directory store; a temp dir when empty) or `memory:`. */
+ export declare function conformProvenance(target: string): Promise<ConformanceReport>;
+-//# sourceMappingURL=conform.d.ts.map
+\ No newline at end of file
+diff --git a/dist/conform.js b/dist/conform.js
+index 34129f9deedb..17f0bfaf1cc7 100644
+--- a/dist/conform.js
++++ b/dist/conform.js
+@@ -16,6 +16,6 @@ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { projectHarnessRunProvenance, toJsonLd, recordDigest } from '@agenticprimitives/provenance';
+-import { RUN_PROVENANCE_CONTEXT, RUN_MEASURES_CONTEXT } from '@agenticprimitives/ontology';
+-import { measureRun, measuresToJsonLd, memoryRollup, rollupRebuildsEqual } from '@agenticprimitives/evaluation';
++import { RUN_PROVENANCE_CONTEXT } from '@agenticprimitives/ontology';
++import { numericFixture, singleRunRollup, checkRollup } from './numeric-fixture.js';
+ import { rdfcCanonicalizer, quadsOf, toTurtle } from './rdfc.js';
+ import { validateQuads, declaredTerms } from './shacl.js';
+@@ -43,7 +43,6 @@ export async function runProvenanceConformance(store, opts = {}) {
+     const add = (id, ok, detail, level = 'MUST') => checks.push({ id, level, ok, ...(detail ? { detail } : {}) });
+     const run = toJsonLd(projectHarnessRunProvenance(CONFORMANCE_RUN), { context: RUN_PROVENANCE_CONTEXT['@context'], chainId: 34348 });
+-    const measurements = measureRun({ runRef: CONFORMANCE_RUN.runRef, outcome: 'completed', startedAt: '2026-09-25T12:00:00.000Z', endedAt: CONFORMANCE_RUN.endedAt, stepsPlanned: 1, modelCalls: [{ tokensIn: 100, tokensOut: 20 }], engagements: 1, steps: CONFORMANCE_RUN.steps.map((s) => ({ stepRef: s.stepRef, status: 'executed', ...(s.startedAt ? { startedAt: s.startedAt } : {}), ...(s.endedAt ? { endedAt: s.endedAt } : {}), ...(s.authority ? { authority: { decision: s.authority.decision, afterApproval: s.authority.afterApproval } } : {}) })) });
+-    const agentIri = `urn:ap:agent:eip155:34348:${AGENT}`;
+-    const measures = measuresToJsonLd(CONFORMANCE_RUN.runRef, measurements, { context: RUN_MEASURES_CONTEXT['@context'], agentIri, runtimeIri: `urn:ap:prov:runtime:${agentIri}`, at: CONFORMANCE_RUN.endedAt });
++    const fixture = numericFixture(CONFORMANCE_RUN);
++    const measures = fixture.document;
+     const refs = { run: { agent: AGENT, key: `run.provenance:${CONFORMANCE_RUN.runRef}` }, measures: { agent: AGENT, key: `run.measures:${CONFORMANCE_RUN.runRef}` } };
+     // C1 — the round trip, by the graph's identity.
+@@ -102,4 +101,7 @@ export async function runProvenanceConformance(store, opts = {}) {
+             add('C3 measurements conform (M1–M3)', m.conforms, m.messages.slice(0, 2).join(' | ') || undefined);
+             add('C4 no words in the measurements (M3)', !m.messages.some((x) => x.startsWith('M3')));
++            const incomplete = { ...measures, graph: measures.graph.map(n => n.type === 'RunMeasurement' ? { ...n, value: undefined } : n) };
++            const missing = await validateQuads('cbox/run-measures-shapes.shacl.ttl', await quadsOf(incomplete));
++            add('C3 a measurement without a value is refused (M1)', !missing.conforms && missing.messages.some(x => x.startsWith('M1')));
+         }
+     }
+@@ -123,11 +125,9 @@ export async function runProvenanceConformance(store, opts = {}) {
+     // C6 — the rollup rebuilds to the same numbers.
+     try {
+-        const rollup = opts.rollup ?? memoryRollup();
+-        const facts = [{ runRef: CONFORMANCE_RUN.runRef, agent: AGENT, endedAt: CONFORMANCE_RUN.endedAt, variantDigest: CONFORMANCE_RUN.variant.digest, skillContracts: ['skill:people/members'], capabilities: ['planner/model'], measurements }];
+-        await rollup.clear();
+-        for (const f of facts)
+-            await rollup.add(f);
+-        const r = await rollupRebuildsEqual(rollup, facts);
+-        add(`C6 rollup (${rollup.binding}) rebuilds to the same numbers`, r.equal, `${r.live} rows live, ${r.rebuilt} rebuilt`);
++        if (!got.measures)
++            throw new Error('No stored measurements to rebuild');
++        const rollup = opts.rollup ?? singleRunRollup();
++        const r = await checkRollup(rollup, fixture, got.measures);
++        add(`C6 rollup (${rollup.binding}) rebuilds to the same numbers`, r.live === r.rebuilt, `${r.live} rows live, ${r.rebuilt} rebuilt`);
+     }
+     catch (e) {
+@@ -149,3 +149,2 @@ export async function conformProvenance(target) {
+     return { target, ok: false, checks: [{ id: 'target', level: 'MUST', ok: false, detail: 'a provenance target is file:<dir> or memory: — a vault is conformed from its own runtime (runProvenanceConformance)' }] };
+ }
+-//# sourceMappingURL=conform.js.map
+\ No newline at end of file
+diff --git a/dist/numeric-fixture.d.ts b/dist/numeric-fixture.d.ts
+new file mode 100644
+index 000000000000..859137dc424d
+--- /dev/null
++++ b/dist/numeric-fixture.d.ts
+@@ -0,0 +1,163 @@
++import { type HarnessRunProvenanceInput } from '@agenticprimitives/provenance';
++type Observation = {
++    metric: string;
++    value: number;
++    unit: '1' | '{count}' | 'ms';
++    stepRef?: string;
++};
++type Facts = {
++    runRef: string;
++    agent: string;
++    endedAt: string;
++    variantDigest?: string;
++    skillContracts?: readonly string[];
++    capabilities?: readonly string[];
++    measurements: readonly Observation[];
++};
++type Slice = {
++    kind: 'all';
++} | {
++    kind: 'skill';
++    id: string;
++} | {
++    kind: 'capability';
++    id: string;
++};
++type Row = {
++    agent: string;
++    day: string;
++    variant: string;
++    slice: Slice;
++    metric: string;
++    n: number;
++    sum: number;
++    min: number;
++    max: number;
++};
++type Query = {
++    agent?: string;
++    fromDay?: string;
++    toDay?: string;
++    variant?: string;
++    slice?: Slice['kind'];
++    metric?: string;
++};
++/** The structural contract of a caller-supplied, disposable rollup. */
++export interface FixtureRollup {
++    readonly binding: string;
++    clear(): Promise<void>;
++    add(facts: Facts): Promise<void>;
++    rows(query?: Query): Promise<Row[]>;
++}
++export declare function numericFixture(run: HarnessRunProvenanceInput): {
++    facts: Facts;
++    document: {
++        '@context': {
++            readonly "@version": 1.1;
++            readonly "@base": "urn:ap:prov:";
++            readonly prov: "http://www.w3.org/ns/prov#";
++            readonly dqv: "http://www.w3.org/ns/dqv#";
++            readonly apeval: "https://agenticprimitives.dev/ns/evaluation#";
++            readonly xsd: "http://www.w3.org/2001/XMLSchema#";
++            readonly id: "@id";
++            readonly type: "@type";
++            readonly graph: "@graph";
++            readonly used: {
++                readonly "@id": "prov:used";
++                readonly "@type": "@id";
++                readonly "@container": "@set";
++            };
++            readonly generated: {
++                readonly "@id": "prov:generated";
++                readonly "@type": "@id";
++                readonly "@container": "@set";
++            };
++            readonly wasAssociatedWith: {
++                readonly "@id": "prov:wasAssociatedWith";
++                readonly "@type": "@id";
++            };
++            readonly wasAttributedTo: {
++                readonly "@id": "prov:wasAttributedTo";
++                readonly "@type": "@id";
++            };
++            readonly wasDerivedFrom: {
++                readonly "@id": "prov:wasDerivedFrom";
++                readonly "@type": "@id";
++            };
++            readonly wasGeneratedBy: {
++                readonly "@id": "prov:wasGeneratedBy";
++                readonly "@type": "@id";
++            };
++            readonly startedAtTime: {
++                readonly "@id": "prov:startedAtTime";
++                readonly "@type": "xsd:dateTime";
++            };
++            readonly endedAtTime: {
++                readonly "@id": "prov:endedAtTime";
++                readonly "@type": "xsd:dateTime";
++            };
++            readonly computedOn: {
++                readonly "@id": "dqv:computedOn";
++                readonly "@type": "@id";
++            };
++            readonly isMeasurementOf: {
++                readonly "@id": "dqv:isMeasurementOf";
++                readonly "@type": "@id";
++            };
++            readonly value: {
++                readonly "@id": "dqv:value";
++                readonly "@type": "xsd:decimal";
++            };
++            readonly unit: "apeval:unit";
++            readonly hasMeasurement: {
++                readonly "@id": "apeval:hasMeasurement";
++                readonly "@type": "@id";
++                readonly "@container": "@set";
++            };
++            readonly Entity: "prov:Entity";
++            readonly Activity: "prov:Activity";
++            readonly Bundle: "prov:Bundle";
++            readonly QualityMeasurement: "dqv:QualityMeasurement";
++            readonly QualityMeasurementDataset: "dqv:QualityMeasurementDataset";
++            readonly RunMeasures: "apeval:RunMeasures";
++            readonly RunMeasurement: "apeval:RunMeasurement";
++            readonly Measuring: "apeval:Measuring";
++        };
++        graph: ({
++            id: string;
++            type: string;
++            computedOn: string;
++            wasGeneratedBy: string;
++            isMeasurementOf: string;
++            value: number;
++            unit: "1" | "{count}" | "ms";
++        } | {
++            id: string;
++            type: string;
++            wasDerivedFrom: string;
++            wasAttributedTo: string;
++            hasMeasurement: string[];
++            used?: undefined;
++            generated?: undefined;
++            wasAssociatedWith?: undefined;
++            endedAtTime?: undefined;
++        } | {
++            id: string;
++            type: string;
++            used: string[];
++            generated: string[];
++            wasAssociatedWith: string;
++            endedAtTime: string;
++            wasDerivedFrom?: undefined;
++            wasAttributedTo?: undefined;
++            hasMeasurement?: undefined;
++        })[];
++    };
++    replay: (stored: Record<string, unknown>) => Promise<Facts>;
++};
++export declare function singleRunRollup(): FixtureRollup;
++export declare function checkRollup(rollup: FixtureRollup, fixture: ReturnType<typeof numericFixture>, stored: Record<string, unknown>): Promise<{
++    live: number;
++    rebuilt: number;
++}>;
++export {};
+diff --git a/dist/numeric-fixture.js b/dist/numeric-fixture.js
+new file mode 100644
+index 000000000000..48d4293fd496
+--- /dev/null
++++ b/dist/numeric-fixture.js
+@@ -0,0 +1,97 @@
++// Spec 414 §§5–7. A single trace provides all the numbers for this binding test.
++import { RUN_MEASURES_CONTEXT } from '@agenticprimitives/ontology';
++import { agentIri, harnessIds, iriOf } from '@agenticprimitives/provenance';
++import { quadsOf } from './rdfc.js';
++export function numericFixture(run) {
++    const { runRef, agent, endedAt } = run;
++    const tokens = run.modelCalls?.[0]?.tokensOut;
++    const contract = run.steps[0]?.skill?.id;
++    const capability = run.engagements?.[0]?.capability;
++    if (!contract || !capability || !run.variant || tokens === undefined || !Number.isSafeInteger(tokens) || tokens < 0) {
++        throw new Error('Incomplete numeric conformance fixture');
++    }
++    const facts = {
++        runRef, agent, endedAt, variantDigest: run.variant.digest, skillContracts: [contract], capabilities: [capability],
++        measurements: [
++            { metric: 'completed', value: Number(run.outcome === 'completed'), unit: '1' },
++            { metric: 'tokens-out', value: tokens, unit: '{count}' },
++        ],
++    };
++    const bundle = iriOf(harnessIds.bundle(runRef));
++    const computedOn = iriOf(harnessIds.run(runRef));
++    const owner = agentIri(agent, run.chainId);
++    const measuring = iriOf('measure:' + runRef);
++    const observations = facts.measurements.map(({ metric, value, unit }) => ({
++        id: measuring + ':' + metric, type: 'RunMeasurement', computedOn, wasGeneratedBy: measuring,
++        isMeasurementOf: metric === 'completed' ? 'apeval:m-completed' : 'apeval:m-tokensOut', value, unit,
++    }));
++    const ids = observations.map(m => m.id);
++    const document = {
++        '@context': RUN_MEASURES_CONTEXT['@context'],
++        graph: [
++            { id: iriOf('measures:' + runRef), type: 'RunMeasures', wasDerivedFrom: bundle, wasAttributedTo: owner, hasMeasurement: ids },
++            { id: measuring, type: 'Measuring', used: [bundle], generated: ids, wasAssociatedWith: owner, endedAtTime: endedAt },
++            ...observations,
++        ],
++    };
++    // Read the returned graph by subject, independent of order or JSON-LD compaction.
++    async function replay(stored) {
++        const quads = await quadsOf(stored);
++        const measurements = facts.measurements.map(m => {
++            const values = quads.filter(q => q.subject.value === measuring + ':' + m.metric &&
++                q.predicate.value === RUN_MEASURES_CONTEXT['@context'].dqv + 'value');
++            const literal = values[0]?.object;
++            if (values.length !== 1 || literal?.termType !== 'Literal' || !literal.value.trim() || !Number.isFinite(Number(literal.value))) {
++                throw new Error('Missing or invalid stored measurement for ' + m.metric);
++            }
++            return { ...m, value: Number(literal.value) };
++        });
++        return { ...facts, measurements };
++    }
++    return { facts, document, replay };
++}
++// One run, one observation per metric. Each slice has exactly one contributor.
++function expectedRows(facts) {
++    const slices = [{ kind: 'all' }];
++    for (const id of facts.skillContracts ?? [])
++        slices.push({ kind: 'skill', id });
++    for (const id of facts.capabilities ?? [])
++        slices.push({ kind: 'capability', id });
++    return slices.flatMap(slice => facts.measurements.map(({ metric, value }) => ({
++        agent: facts.agent, day: facts.endedAt.slice(0, 10), variant: facts.variantDigest ?? '',
++        slice, metric, n: 1, sum: value, min: value, max: value,
++    })));
++}
++export function singleRunRollup() {
++    let rows = [];
++    return {
++        binding: 'memory',
++        async clear() { rows = []; },
++        async add(facts) { rows = expectedRows(facts); },
++        async rows() { return structuredClone(rows); },
++    };
++}
++export async function checkRollup(rollup, fixture, stored) {
++    const expected = expectedRows(fixture.facts);
++    const check = async (facts) => {
++        await rollup.clear();
++        if ((await rollup.rows()).length)
++            throw new Error('Rollup retained rows after clear');
++        await rollup.add(structuredClone(facts));
++        const rows = await rollup.rows();
++        if (rows.length !== expected.length)
++            throw new Error('Unexpected rollup row count: ' + rows.length);
++        for (const want of expected) {
++            const matches = rows.some(row => row.agent === want.agent && row.day === want.day && row.variant === want.variant &&
++                row.metric === want.metric && row.slice.kind === want.slice.kind &&
++                (want.slice.kind === 'all' || (row.slice.kind !== 'all' && row.slice.id === want.slice.id)) &&
++                row.n === want.n && row.sum === want.sum && row.min === want.min && row.max === want.max);
++            if (!matches)
++                throw new Error('Incorrect rollup for ' + want.metric + ' in ' + want.slice.kind);
++        }
++        return rows.length;
++    };
++    const live = await check(fixture.facts);
++    const rebuilt = await check(await fixture.replay(stored));
++    return { live, rebuilt };
++}
+diff --git a/package.json b/package.json
+index d552b01a7268..2eee3c130e45 100644
+--- a/package.json
++++ b/package.json
+@@ -39,5 +39,4 @@
+     "@zazuko/env-node": "^2.1.1",
+     "shacl-engine": "^1.1.2",
+-    "@agenticprimitives/evaluation": "0.0.0-alpha.13",
+     "@agenticprimitives/provenance": "0.0.0-alpha.7",
+     "@agenticprimitives/ontology": "1.0.0-alpha.50"

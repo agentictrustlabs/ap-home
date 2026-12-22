@@ -1,6 +1,7 @@
 // Negative twins for audit 2026-12-02 H-16 (spec 448 §0): every sponsored or relayed call except sign-up's first deploy
 // requires the Home session of the account it is for (its own, a custodian's on chain, or a steward's); sign-up's deploy
 // is capped per estate per day; the pre-session submit relays only a deploy.
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import app from '../src/index.js';
 
@@ -31,6 +32,7 @@ beforeEach(() => {
     }
     return json({});
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [[ALICE, ALICE_PASSKEY]]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => { restore(); delete process.env.CSRF_SECRET; });

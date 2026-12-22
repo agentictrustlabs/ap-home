@@ -6,7 +6,7 @@
 //     add-estate-agent.mts / set-projection-signer.mts with `.estate-<estate>.local`;
 //   · the PERSONA-custodied shape (faithnet, owner's decision 2026-10-14): the estate agent is an existing agent
 //     custodied by a demo persona (`faith-estate.workspace`, custodian demo-admin) — this script, with the
-//     persona's key from demo/personas.local.json, a relay key that pays gas, and an RPC.
+//     persona's key from the private roster selected by ROSTER, a relay key that pays gas, and an RPC.
 // Idempotent: a value already equal writes nothing. Registers the profile first when the agent has none.
 //
 //   RPC_URL=… RELAY_PRIVATE_KEY_FILE=~/.faithchain-deployer.key \
@@ -15,6 +15,7 @@
 // A custodian the operator does NOT hold as a key — a persona whose key lives at her own Home — signs through it
 // instead: `--home https://impact-agent.me --by maya`. The address is recovered from a probe the Home signs, so the
 // key never leaves it.
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
@@ -44,8 +45,8 @@ if (home && by) {
   custodianAddress = (await recoverMessageAddress({ message: { raw: probe }, signature: await sign(probe) })).toLowerCase() as Address;
   who = `${by} at ${home} → ${custodianAddress} (recovered from a probe the Home signed; the key stayed there)`;
 } else {
-  const roster = JSON.parse(readFileSync(process.env.ROSTER ?? 'demo/personas.local.json', 'utf8')) as Record<string, { eoaPrivateKey?: string; eoaAddress?: string }>;
-  const row = roster[persona as string]; if (!row?.eoaPrivateKey) { console.error(`no persona ${persona} with a key in demo/personas.local.json`); process.exit(1); }
+  const roster = JSON.parse(readFileSync(privateRosterPath(process.env.ROSTER), 'utf8')) as Record<string, { eoaPrivateKey?: string; eoaAddress?: string }>;
+  const row = roster[persona as string]; if (!row?.eoaPrivateKey) { console.error(`no persona ${persona} with a key in the private roster selected by ROSTER`); process.exit(1); }
   const a = privateKeyToAccount(row.eoaPrivateKey as Hex);
   sign = (d) => a.signMessage({ message: { raw: d } }); custodianAddress = a.address.toLowerCase() as Address; who = `${persona} ${a.address}`;
 }

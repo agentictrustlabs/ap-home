@@ -1,0 +1,650 @@
+diff --git a/dist/derive-subject.d.ts b/dist/derive-subject.d.ts
+index 191b83165903..f8ef44838440 100644
+--- a/dist/derive-subject.d.ts
++++ b/dist/derive-subject.d.ts
+@@ -12,4 +12,6 @@ export interface SubjectId {
+ export interface DeriveSubjectOpts extends BuildOpts {
+     subject: SubjectId;
++    /** Use only for retained estate custody with managed relay and envelopes (spec 458). */
++    localSubjectCustody?: 'explicit-root';
+ }
+ /**
+@@ -30,5 +32,6 @@ export declare function deriveSubjectPrivateKeyHex(master: Uint8Array, subject:
+  * EIP-712 digests with the derived key.
+  *
+- * local-aes: HKDF-derive the key, wrap it in `LocalSecp256k1Signer` (which
++ * Explicit localSubjectCustody binds a separate existing root to subject derivation only.
++ * Default local-aes: HKDF-derive the key, wrap it in `LocalSecp256k1Signer` (which
+  *   enforces the production guard — refuses NODE_ENV=production unless
+  *   `A2A_ALLOW_LOCAL_MASTER_KEY=true`).
+@@ -37,3 +40,2 @@ export declare function deriveSubjectPrivateKeyHex(master: Uint8Array, subject:
+  */
+ export declare function deriveSubjectSigner(opts: DeriveSubjectOpts): KmsAccountBackend;
+-//# sourceMappingURL=derive-subject.d.ts.map
+\ No newline at end of file
+diff --git a/dist/derive-subject.js b/dist/derive-subject.js
+index 41fa8c253370..ef60186a0540 100644
+--- a/dist/derive-subject.js
++++ b/dist/derive-subject.js
+@@ -29,5 +29,6 @@ import { sha256 } from '@noble/hashes/sha2.js';
+ import { secp256k1 } from '@noble/curves/secp256k1.js';
+ import { hexToBytes, bytesToHex } from 'viem';
+-import { LocalSecp256k1Signer } from './providers/local.js';
++import { LocalSigningBackend } from './providers/local-signing.js';
++import { LocalSecp256k1Signer, localOverridesDisabled } from './providers/local.js';
+ import { remoteSubjectSigner } from './providers/agentic.js';
+ const DERIVE_INFO_PREFIX = 'kms-custodian:v1';
+@@ -115,4 +116,23 @@ function backendOf(opts) {
+     throw new Error('deriveSubjectSigner: no KMS backend declared — pass `backend` or set A2A_KMS_BACKEND; there is no default');
+ }
++// The opt-in is confined to this non-exported constructor. It accepts no raw
++// signing key, and cannot be selected by any generic signer factory.
++class EstateSubjectSigner extends LocalSigningBackend {
++    constructor(opts) {
++        const root = opts.config?.derivationSecretHex;
++        const env = typeof process === 'undefined' ? undefined : process.env;
++        const managed = (v) => v === 'agentic-kms' || v === 'gcp-kms';
++        if (opts.localSubjectCustody !== 'explicit-root' || opts.backend !== 'local-aes' ||
++            env?.A2A_CUSTODY_KMS_BACKEND !== 'local-aes' ||
++            !managed(env.A2A_KMS_BACKEND) || !managed(env.A2A_RELAYER_KMS_BACKEND ?? env.A2A_KMS_BACKEND) ||
++            env.A2A_MASTER_PRIVATE_KEY || !localOverridesDisabled() || !opts.auditSink ||
++            typeof opts.auditSink.write !== 'function' || !root || !/^(?:0x)?(?:[a-fA-F0-9]{2}){32,}$/.test(root) ||
++            /^(?:0x)?0+$/.test(root)) {
++            throw new Error('Subject custody requires an explicit dedicated root, managed services and signing audit');
++        }
++        const bytes = hexToBytes(root.startsWith('0x') ? root : `0x${root}`);
++        super(hexToBytes(deriveSubjectPrivateKeyHex(bytes, opts.subject)), opts.auditSink);
++    }
++}
+ /**
+  * Build the per-subject custodian signer. The returned backend's
+@@ -120,5 +140,6 @@ function backendOf(opts) {
+  * EIP-712 digests with the derived key.
+  *
+- * local-aes: HKDF-derive the key, wrap it in `LocalSecp256k1Signer` (which
++ * Explicit localSubjectCustody binds a separate existing root to subject derivation only.
++ * Default local-aes: HKDF-derive the key, wrap it in `LocalSecp256k1Signer` (which
+  *   enforces the production guard — refuses NODE_ENV=production unless
+  *   `A2A_ALLOW_LOCAL_MASTER_KEY=true`).
+@@ -127,4 +148,6 @@ function backendOf(opts) {
+  */
+ export function deriveSubjectSigner(opts) {
++    if (opts.localSubjectCustody !== undefined)
++        return new EstateSubjectSigner(opts);
+     const backend = backendOf(opts);
+     if (backend === 'local-aes') {
+@@ -147,3 +170,2 @@ export function deriveSubjectSigner(opts) {
+         `There is no silent fallback to local-aes (ADR-0013).`);
+ }
+-//# sourceMappingURL=derive-subject.js.map
+\ No newline at end of file
+diff --git a/dist/providers/agentic.js b/dist/providers/agentic.js
+index 99ec5ec299bf..2963261e02c8 100644
+--- a/dist/providers/agentic.js
++++ b/dist/providers/agentic.js
+@@ -16,4 +16,5 @@ import { p256 } from '@noble/curves/nist.js';
+ import { secp256k1 } from '@noble/curves/secp256k1.js';
+ import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from '../signing-audit.js';
+ import { unwrapSecret } from '../types.js';
+ /** Dev helper: wrap a fixture token `Secret` as a provider. Never use in production. */
+@@ -317,26 +318,21 @@ export class RemoteAgenticKmsSigner {
+         if (this.#auditSink) {
+             const ctx = input.auditContext ?? {};
+-            try {
+-                await this.#auditSink.write(buildEvent({
+-                    action: 'key-custody.sign',
+-                    outcome: 'success',
+-                    actor: { type: 'system', id: 'agentic-kms' },
+-                    subject: { type: 'sign-digest', id: hex(input.digest) },
+-                    context: {
+-                        keyId,
+-                        keyVersion: String(r['keyVersion']),
+-                        signerAddress,
+-                        provider: 'agentic-kms',
+-                        protectionLevel: String(r['protectionLevel']),
+-                        toolId: ctx.toolId ?? null,
+-                        actionId: ctx.actionId ?? null,
+-                        // Raw sessionId MUST NEVER be logged.
+-                        sessionHash: ctx.sessionId ? hex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18) : null,
+-                    },
+-                }));
+-            }
+-            catch {
+-                /* fail-soft, matching the local signer */
+-            }
++            await writeSigningAudit(this.#auditSink, {
++                action: 'key-custody.sign',
++                outcome: 'success',
++                actor: { type: 'system', id: 'agentic-kms' },
++                subject: { type: 'sign-digest', id: hex(input.digest) },
++                context: {
++                    keyId,
++                    keyVersion: String(r['keyVersion']),
++                    signerAddress,
++                    provider: 'agentic-kms',
++                    protectionLevel: String(r['protectionLevel']),
++                    toolId: ctx.toolId ?? null,
++                    actionId: ctx.actionId ?? null,
++                    // Raw sessionId MUST NEVER be logged.
++                    sessionHash: ctx.sessionId ? hex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18) : null,
++                },
++            });
+         }
+         return { signature, keyId, signerAddress };
+@@ -436,10 +432,5 @@ export class AkcsEs256Signer {
+             throw new Error('[agentic-kms] the ES256 signature does not verify against the key');
+         if (this.#auditSink) {
+-            try {
+-                await this.#auditSink.write(buildEvent({ action: 'key-custody.sign', outcome: 'success', actor: { type: 'system', id: 'agentic-kms' }, subject: { type: 'sign-digest', id: hex(digest) }, context: { keyId: String(r['keyId']), keyVersion: String(r['keyVersion']), kid: this.kid, signingPurpose: this.#purpose, audience: ev.audience, provider: 'agentic-kms', protectionLevel: String(r['protectionLevel']) } }));
+-            }
+-            catch {
+-                /* fail-soft, matching the secp256k1 signer */
+-            }
++            await writeSigningAudit(this.#auditSink, { action: 'key-custody.sign', outcome: 'success', actor: { type: 'system', id: 'agentic-kms' }, subject: { type: 'sign-digest', id: hex(digest) }, context: { keyId: String(r['keyId']), keyVersion: String(r['keyVersion']), kid: this.kid, signingPurpose: this.#purpose, audience: ev.audience, provider: 'agentic-kms', protectionLevel: String(r['protectionLevel']) } });
+         }
+         return signature;
+@@ -485,3 +476,2 @@ function jwkToSec1(jwk) {
+     return out;
+ }
+-//# sourceMappingURL=agentic.js.map
+\ No newline at end of file
+diff --git a/dist/providers/gcp.js b/dist/providers/gcp.js
+index b497aaaee691..c8953a21f779 100644
+--- a/dist/providers/gcp.js
++++ b/dist/providers/gcp.js
+@@ -19,4 +19,5 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
+ import { sha256 } from '@noble/hashes/sha2.js';
+ import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from '../signing-audit.js';
+ import { canonicalContextBytes } from '../aad.js';
+ import { bytesToHex, base64Decode, base64Encode, pemToDer, bigIntTo32Bytes, parseDerEcdsa, normalizeLowS, parseSpkiUncompressedSecp256k1PubKey, publicKeyToAddress, findRecoveryByte, } from '../kms/secp256k1-core.js';
+@@ -96,24 +97,19 @@ export class GcpKmsSigner {
+         if (this.auditSink) {
+             const ctx = input.auditContext ?? {};
+-            try {
+-                await this.auditSink.write(buildEvent({
+-                    action: 'key-custody.sign',
+-                    outcome: 'success',
+-                    actor: { type: 'system', id: 'gcp-kms-signer' },
+-                    subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
+-                    context: {
+-                        keyId: this.keyName,
+-                        signerAddress,
+-                        toolId: ctx.toolId ?? null,
+-                        actionId: ctx.actionId ?? null,
+-                        sessionHash: ctx.sessionId
+-                            ? bytesToHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
+-                            : null,
+-                    },
+-                }));
+-            }
+-            catch {
+-                /* fail-soft */
+-            }
++            await writeSigningAudit(this.auditSink, {
++                action: 'key-custody.sign',
++                outcome: 'success',
++                actor: { type: 'system', id: 'gcp-kms-signer' },
++                subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
++                context: {
++                    keyId: this.keyName,
++                    signerAddress,
++                    toolId: ctx.toolId ?? null,
++                    actionId: ctx.actionId ?? null,
++                    sessionHash: ctx.sessionId
++                        ? bytesToHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
++                        : null,
++                },
++            });
+         }
+         return { signature: sig65, keyId: this.keyName, signerAddress };
+@@ -237,3 +233,2 @@ export class GcpKmsProvider {
+     }
+ }
+-//# sourceMappingURL=gcp.js.map
+\ No newline at end of file
+diff --git a/dist/providers/local-signing.d.ts b/dist/providers/local-signing.d.ts
+new file mode 100644
+index 000000000000..6a07848d2570
+--- /dev/null
++++ b/dist/providers/local-signing.d.ts
+@@ -0,0 +1,25 @@
++import { type Address } from 'viem';
++import type { KmsAccountBackend } from '../types.js';
++import type { AuditSink } from '@agenticprimitives/audit';
++export declare abstract class LocalSigningBackend implements KmsAccountBackend {
++    readonly provider: "local-aes";
++    private readonly priv;
++    private readonly addr;
++    private readonly auditSink?;
++    protected constructor(key: Uint8Array, auditSink?: AuditSink);
++    signA2AAction(input: {
++        digest: Uint8Array;
++        auditContext?: {
++            toolId?: string;
++            sessionId?: string;
++            actionId?: string;
++        };
++    }): Promise<{
++        signature: Uint8Array<ArrayBuffer>;
++        keyId: string;
++        signerAddress: `0x${string}`;
++    }>;
++    getSignerAddress(): Promise<Address>;
++    /** Internal: returns the address as a hex string for use by adapters. */
++    addressHex(): Address;
++}
+diff --git a/dist/providers/local-signing.js b/dist/providers/local-signing.js
+new file mode 100644
+index 000000000000..f25464263fa3
+--- /dev/null
++++ b/dist/providers/local-signing.js
+@@ -0,0 +1,90 @@
++// Internal implementation, outside the package exports. Each concrete signer
++// must authorize its own key source before reaching this constructor.
++import { secp256k1 } from '@noble/curves/secp256k1.js';
++import { keccak_256 } from '@noble/hashes/sha3.js';
++import { bytesToHex, toHex } from 'viem';
++import { writeSigningAudit } from '../signing-audit.js';
++function publicKeyToAddress(pubKey) {
++    // pubKey: 64-byte uncompressed (no 0x04 prefix)
++    const raw = pubKey.length === 65 ? pubKey.slice(1) : pubKey;
++    const hash = keccak_256(raw);
++    // viem's bytesToHex already prefixes with 0x — don't double it.
++    return bytesToHex(hash.slice(12));
++}
++export class LocalSigningBackend {
++    provider = 'local-aes';
++    priv;
++    addr;
++    auditSink;
++    constructor(key, auditSink) {
++        this.priv = key;
++        const pub = secp256k1.getPublicKey(this.priv, false); // uncompressed (65 bytes)
++        this.addr = publicKeyToAddress(pub);
++        this.auditSink = auditSink;
++    }
++    async signA2AAction(input) {
++        if (input.digest.length !== 32) {
++            throw new Error(`signA2AAction expects a 32-byte digest; got ${input.digest.length}.`);
++        }
++        // R5.3 / PKG-KEY-CUSTODY-003 closure — enforce low-s canonical form
++        // explicitly. noble defaults to `lowS: true` today, but the audit
++        // calls out the implicit dependency: a future noble bump or a
++        // callsite accidentally passing `lowS: false` would silently land a
++        // signature-malleability regression. Mirror the GCP signer's
++        // `normalizeLowS(s)` invariant by making the option load-bearing
++        // at every call. noble flips `recovery` when normalizing so the
++        // emitted v byte stays consistent with the canonical s.
++        // noble v2: sign() returns raw bytes; request the recovered (65-byte)
++        // form and parse it back into an r/s/recovery object.
++        const sig = secp256k1.Signature.fromBytes(secp256k1.sign(input.digest, this.priv, { lowS: true, prehash: false, format: "recovered" }), "recovered");
++        // viem-compatible signature: r (32) | s (32) | v (1, 27 or 28)
++        const out = new Uint8Array(65);
++        out.set(numberTo32Bytes(sig.r), 0);
++        out.set(numberTo32Bytes(sig.s), 32);
++        out[64] = (sig.recovery ?? 0) + 27;
++        // Audit emit (C3 pass 3c). Per CLAUDE.md security invariant:
++        //   "Every Decrypt and signing op emits an audit row with
++        //    keyVersion, hashed sessionId, optional toolId/actionId.
++        //    Raw sessionId MUST NEVER be logged."
++        if (this.auditSink) {
++            const ctx = input.auditContext ?? {};
++            await writeSigningAudit(this.auditSink, {
++                action: 'key-custody.sign',
++                outcome: 'success',
++                actor: { type: 'system', id: 'local-secp256k1-signer' },
++                subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
++                context: {
++                    keyId: 'local-master-secp256k1',
++                    signerAddress: this.addr,
++                    toolId: ctx.toolId ?? null,
++                    actionId: ctx.actionId ?? null,
++                    // Hash sessionId — never log raw.
++                    sessionHash: ctx.sessionId
++                        ? toHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
++                        : null,
++                },
++            });
++        }
++        return {
++            signature: out,
++            keyId: 'local-master-secp256k1',
++            signerAddress: this.addr,
++        };
++    }
++    async getSignerAddress() {
++        return this.addr;
++    }
++    /** Internal: returns the address as a hex string for use by adapters. */
++    addressHex() {
++        return this.addr;
++    }
++}
++function numberTo32Bytes(n) {
++    const out = new Uint8Array(32);
++    let value = n;
++    for (let i = 31; i >= 0; i--) {
++        out[i] = Number(value & 0xffn);
++        value >>= 8n;
++    }
++    return out;
++}
+diff --git a/dist/providers/local.d.ts b/dist/providers/local.d.ts
+index 064449d2964e..98ae2add16c6 100644
+--- a/dist/providers/local.d.ts
++++ b/dist/providers/local.d.ts
+@@ -1,5 +1,8 @@
++import { LocalSigningBackend } from './local-signing.js';
+ import { hexToBytes, bytesToHex, toHex, type Address, type Hex } from 'viem';
+-import type { A2AKeyProvider, KmsAccountBackend } from '../types.js';
+-import { type AuditSink } from '@agenticprimitives/audit';
++import type { A2AKeyProvider } from '../types.js';
++import type { AuditSink } from '@agenticprimitives/audit';
++/** A retained per-subject root cannot coexist with a local relay or envelope override. */
++export declare function localOverridesDisabled(): boolean;
+ export declare class LocalAesProvider implements A2AKeyProvider {
+     readonly keyVersion = "local-v1";
+@@ -31,28 +34,9 @@ export declare class LocalAesProvider implements A2AKeyProvider {
+     }>;
+ }
+-export declare class LocalSecp256k1Signer implements KmsAccountBackend {
+-    readonly provider: "local-aes";
+-    private readonly priv;
+-    private readonly addr;
+-    private readonly auditSink?;
++export declare class LocalSecp256k1Signer extends LocalSigningBackend {
+     constructor(opts?: {
+         privateKeyHex?: string;
+         auditSink?: AuditSink;
+     });
+-    signA2AAction(input: {
+-        digest: Uint8Array;
+-        auditContext?: {
+-            toolId?: string;
+-            sessionId?: string;
+-            actionId?: string;
+-        };
+-    }): Promise<{
+-        signature: Uint8Array<ArrayBuffer>;
+-        keyId: string;
+-        signerAddress: `0x${string}`;
+-    }>;
+-    getSignerAddress(): Promise<Address>;
+-    /** Internal: returns the address as a hex string for use by adapters. */
+-    addressHex(): Address;
+ }
+ export type { Address, Hex };
+@@ -108,3 +92,2 @@ export declare function verifyEs256(jwk: {
+     y: string;
+ }, message: Uint8Array, signature: Uint8Array): boolean;
+-//# sourceMappingURL=local.d.ts.map
+\ No newline at end of file
+diff --git a/dist/providers/local.js b/dist/providers/local.js
+index 5fd3e63f92e2..42823af15032 100644
+--- a/dist/providers/local.js
++++ b/dist/providers/local.js
+@@ -16,10 +16,8 @@ import { hmac } from '@noble/hashes/hmac.js';
+ import { sha256 } from '@noble/hashes/sha2.js';
+ import { hkdf } from '@noble/hashes/hkdf.js';
+-import { secp256k1 } from '@noble/curves/secp256k1.js';
++import { LocalSigningBackend } from './local-signing.js';
+ import { p256 } from '@noble/curves/nist.js';
+-import { keccak_256 } from '@noble/hashes/sha3.js';
+ import { hexToBytes, bytesToHex, toHex } from 'viem';
+ import { canonicalContextBytes } from '../aad.js';
+-import { buildEvent } from '@agenticprimitives/audit';
+ const HKDF_INFO = 'agenticprimitives/local-aes:v1';
+ const SALT_BYTES = 16;
+@@ -85,4 +83,10 @@ function assertLocalProviderAllowedInProduction(label, optInEnvVar) {
+         `${optInEnvVar}=true to acknowledge running with local key material (demo / staging only).`);
+ }
++/** A retained per-subject root cannot coexist with a local relay or envelope override. */
++export function localOverridesDisabled() {
++    const off = (value) => value === undefined || value === 'false';
++    return typeof process !== 'undefined' && !!process.env &&
++        off(process.env.A2A_ALLOW_LOCAL_MASTER_KEY) && off(process.env.A2A_ALLOW_LOCAL_ENVELOPE_KEY);
++}
+ function loadMasterSecret(envOverride) {
+     const hex = envOverride ?? process.env.A2A_SESSION_SECRET;
+@@ -114,11 +118,4 @@ function randomBytes(n) {
+     return out;
+ }
+-function publicKeyToAddress(pubKey) {
+-    // pubKey: 64-byte uncompressed (no 0x04 prefix)
+-    const raw = pubKey.length === 65 ? pubKey.slice(1) : pubKey;
+-    const hash = keccak_256(raw);
+-    // viem's bytesToHex already prefixes with 0x — don't double it.
+-    return bytesToHex(hash.slice(12));
+-}
+ export class LocalAesProvider {
+     keyVersion = 'local-v1';
+@@ -172,86 +169,9 @@ export class LocalAesProvider {
+     }
+ }
+-export class LocalSecp256k1Signer {
+-    provider = 'local-aes';
+-    priv;
+-    addr;
+-    auditSink;
++export class LocalSecp256k1Signer extends LocalSigningBackend {
+     constructor(opts) {
+         assertLocalProviderAllowedInProduction('LocalSecp256k1Signer', 'A2A_ALLOW_LOCAL_MASTER_KEY');
+-        this.priv = loadPrivateKey(opts?.privateKeyHex);
+-        const pub = secp256k1.getPublicKey(this.priv, false); // uncompressed (65 bytes)
+-        this.addr = publicKeyToAddress(pub);
+-        this.auditSink = opts?.auditSink;
++        super(loadPrivateKey(opts?.privateKeyHex), opts?.auditSink);
+     }
+-    async signA2AAction(input) {
+-        if (input.digest.length !== 32) {
+-            throw new Error(`signA2AAction expects a 32-byte digest; got ${input.digest.length}.`);
+-        }
+-        // R5.3 / PKG-KEY-CUSTODY-003 closure — enforce low-s canonical form
+-        // explicitly. noble defaults to `lowS: true` today, but the audit
+-        // calls out the implicit dependency: a future noble bump or a
+-        // callsite accidentally passing `lowS: false` would silently land a
+-        // signature-malleability regression. Mirror the GCP signer's
+-        // `normalizeLowS(s)` invariant by making the option load-bearing
+-        // at every call. noble flips `recovery` when normalizing so the
+-        // emitted v byte stays consistent with the canonical s.
+-        // noble v2: sign() returns raw bytes; request the recovered (65-byte)
+-        // form and parse it back into an r/s/recovery object.
+-        const sig = secp256k1.Signature.fromBytes(secp256k1.sign(input.digest, this.priv, { lowS: true, prehash: false, format: "recovered" }), "recovered");
+-        // viem-compatible signature: r (32) | s (32) | v (1, 27 or 28)
+-        const out = new Uint8Array(65);
+-        out.set(numberTo32Bytes(sig.r), 0);
+-        out.set(numberTo32Bytes(sig.s), 32);
+-        out[64] = (sig.recovery ?? 0) + 27;
+-        // Audit emit (C3 pass 3c). Per CLAUDE.md security invariant:
+-        //   "Every Decrypt and signing op emits an audit row with
+-        //    keyVersion, hashed sessionId, optional toolId/actionId.
+-        //    Raw sessionId MUST NEVER be logged."
+-        if (this.auditSink) {
+-            const ctx = input.auditContext ?? {};
+-            try {
+-                await this.auditSink.write(buildEvent({
+-                    action: 'key-custody.sign',
+-                    outcome: 'success',
+-                    actor: { type: 'system', id: 'local-secp256k1-signer' },
+-                    subject: { type: 'sign-digest', id: bytesToHex(input.digest) },
+-                    context: {
+-                        keyId: 'local-master-secp256k1',
+-                        signerAddress: this.addr,
+-                        toolId: ctx.toolId ?? null,
+-                        actionId: ctx.actionId ?? null,
+-                        // Hash sessionId — never log raw.
+-                        sessionHash: ctx.sessionId
+-                            ? toHex(keccak_256(new TextEncoder().encode(ctx.sessionId))).slice(0, 18)
+-                            : null,
+-                    },
+-                }));
+-            }
+-            catch {
+-                /* fail-soft */
+-            }
+-        }
+-        return {
+-            signature: out,
+-            keyId: 'local-master-secp256k1',
+-            signerAddress: this.addr,
+-        };
+-    }
+-    async getSignerAddress() {
+-        return this.addr;
+-    }
+-    /** Internal: returns the address as a hex string for use by adapters. */
+-    addressHex() {
+-        return this.addr;
+-    }
+-}
+-function numberTo32Bytes(n) {
+-    const out = new Uint8Array(32);
+-    let value = n;
+-    for (let i = 31; i >= 0; i--) {
+-        out[i] = Number(value & 0xffn);
+-        value >>= 8n;
+-    }
+-    return out;
+ }
+ export { hexToBytes, bytesToHex, toHex };
+@@ -302,3 +222,2 @@ export function verifyEs256(jwk, message, signature) {
+     }
+ }
+-//# sourceMappingURL=local.js.map
+\ No newline at end of file
+diff --git a/dist/relayer-account.d.ts b/dist/relayer-account.d.ts
+index 20430bbb4b62..50a74c5acefd 100644
+--- a/dist/relayer-account.d.ts
++++ b/dist/relayer-account.d.ts
+@@ -1,4 +1,4 @@
+ import { type LocalAccount } from 'viem';
+-import { type AuditSink } from '@agenticprimitives/audit';
++import type { AuditSink } from '@agenticprimitives/audit';
+ import type { KmsAccountBackend } from './types.js';
+ /**
+@@ -42,3 +42,2 @@ export interface CreateRelayerAccountOpts {
+  */
+ export declare function createRelayerAccount(backend: KmsAccountBackend, opts: CreateRelayerAccountOpts): Promise<LocalAccount>;
+-//# sourceMappingURL=relayer-account.d.ts.map
+\ No newline at end of file
+diff --git a/dist/relayer-account.js b/dist/relayer-account.js
+index 49eedfe688e0..5f15c234cc48 100644
+--- a/dist/relayer-account.js
++++ b/dist/relayer-account.js
+@@ -37,10 +37,8 @@
+ //                        the digest, never the digest itself
+ //
+-// Fail-soft: audit emission errors are caught and silently dropped so
+-// a logging outage cannot break the relay flow. Consumers who need
+-// fail-hard semantics should wrap the supplied sink with
+-// `composeFailHardSinks` from @agenticprimitives/audit.
++// The relay emits a separate role-tagged event. A failed audit write
++// withholds the signed result unless the sink is explicitly best-effort.
+ import { hashMessage, hashTypedData, keccak256, serializeTransaction, } from 'viem';
+-import { buildEvent } from '@agenticprimitives/audit';
++import { writeSigningAudit } from './signing-audit.js';
+ import { createKmsViemAccount } from './kms-viem-account.js';
+ import { assertTypedDataChainId } from './account.js';
+@@ -54,27 +52,20 @@ async function emitRelaySign(auditSink, role, signerAddress, opType, digest, txC
+     if (!auditSink)
+         return;
+-    try {
+-        await auditSink.write(buildEvent({
+-            action: 'key-custody.relay.sign',
+-            outcome: 'success',
+-            actor: { type: 'system', id: role },
+-            subject: { type: opType, id: digestFingerprint(digest) },
+-            context: {
+-                role,
+-                signerAddress,
+-                opType,
+-                to: txContext?.to ?? null,
+-                // Audit context values must be JSON-serialisable; emit value as
+-                // a decimal string (bigint loses precision on JSON.stringify).
+-                value: txContext?.value !== undefined ? txContext.value.toString() : null,
+-                digestFingerprint: digestFingerprint(digest),
+-            },
+-        }));
+-    }
+-    catch {
+-        // Fail-soft: an audit sink outage cannot break the relay flow.
+-        // Consumers who want fail-hard semantics wrap with
+-        // composeFailHardSinks from @agenticprimitives/audit.
+-    }
++    await writeSigningAudit(auditSink, {
++        action: 'key-custody.relay.sign',
++        outcome: 'success',
++        actor: { type: 'system', id: role },
++        subject: { type: opType, id: digestFingerprint(digest) },
++        context: {
++            role,
++            signerAddress,
++            opType,
++            to: txContext?.to ?? null,
++            // Audit context values must be JSON-serialisable; emit value as
++            // a decimal string (bigint loses precision on JSON.stringify).
++            value: txContext?.value !== undefined ? txContext.value.toString() : null,
++            digestFingerprint: digestFingerprint(digest),
++        },
++    });
+ }
+ /**
+@@ -146,3 +137,2 @@ export async function createRelayerAccount(backend, opts) {
+     };
+ }
+-//# sourceMappingURL=relayer-account.js.map
+\ No newline at end of file
+diff --git a/dist/signing-audit.d.ts b/dist/signing-audit.d.ts
+new file mode 100644
+index 000000000000..31bad220c53f
+--- /dev/null
++++ b/dist/signing-audit.d.ts
+@@ -0,0 +1,2 @@
++import { buildEvent, type AuditSink } from '@agenticprimitives/audit';
++export declare function writeSigningAudit(sink: AuditSink, event: Parameters<typeof buildEvent>[0]): Promise<void>;
+diff --git a/dist/signing-audit.js b/dist/signing-audit.js
+new file mode 100644
+index 000000000000..9a4f659c88db
+--- /dev/null
++++ b/dist/signing-audit.js
+@@ -0,0 +1,21 @@
++// Spec 458, ARCH-H5. A provider may already have signed. Keep its result private
++// until the configured audit sink has accepted this signing event.
++import { buildEvent } from '@agenticprimitives/audit';
++export async function writeSigningAudit(sink, event) {
++    let bestEffort = false;
++    try {
++        // Read the mark once, before a sink can change it during write. A bare sink
++        // may make its own durability choice per action, so honor its rejection.
++        const mode = sink.durability;
++        bestEffort = mode === 'best-effort';
++        const ack = await sink.write(buildEvent(event));
++        if (mode !== 'required' || ack?.stored === true)
++            return;
++    }
++    catch {
++        if (bestEffort)
++            return;
++    }
++    // Backend errors may carry sensitive request details. Do not attach a cause.
++    throw new Error('[key-custody] signing audit failed, signature withheld');
++}
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 7ade7b765877..47a41ad0aca4 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -73,5 +73,6 @@ export interface BuildOpts {
+      * Optional audit sink threaded into signers so every signing op emits
+      * `key-custody.sign`. Consumers share one sink across all primitives
+-     * so rows land in one trail. Fail-soft if the sink throws.
++     * so rows land in one trail. A rejected write withholds the signature
++     * unless the sink is marked best-effort. Required writes must acknowledge storage.
+      */
+     auditSink?: AuditSink;
+@@ -148,3 +149,2 @@ export interface KmsAccountBackend {
+ }
+ export {};
+-//# sourceMappingURL=types.d.ts.map
+\ No newline at end of file

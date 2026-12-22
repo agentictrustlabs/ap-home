@@ -23,12 +23,13 @@
 //
 // It DRIVES the existing tools rather than restating them: bootstrap-estate.mts for the custody root and service
 // agents; set-estate-secrets.sh for the secrets; rotate-custodian.mts for the harness agent's custody;
-// add-estate-agent.mts for the estate agent; check-estate-shape.mts last. The key-vault ceremonies are kms.mts — the
-// same commands estate-new runs, held to them by test/kms.test.mts.
+// add-estate-agent.mts for the estate agent; check-estate-shape.mts last. The key-vault ceremonies are kms.mts — tested only under --dry-run.
+// A real town build uses the approved estate-specific worker grant.
 //
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
+import { deployHomeRevision, homeSource } from './home-deployment.mts';
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
@@ -40,9 +41,10 @@ import { sealForOwner, openSealedWith, keyFingerprint } from './custody.mts';
 import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
-import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
+import { approvedWorkers } from './worker-grant.mts';
+import { deriveHomeEstateVars, deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, retryWhileBusy, withEgress, type AzRun, type CvmRun } from './kms.mts';
+import { azArgs, ensureKeyVault, mintToken, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
@@ -53,6 +55,10 @@ import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
+// Remove the handoff before any build command can inherit it.
+const workerRecord = { grant: process.env.ESTATE_WORKER_GRANT,
+  sha256: process.env.ESTATE_WORKER_GRANT_SHA256, issuerSpki: process.env.AKCS_ISSUER_SPKI };
+delete process.env.ESTATE_WORKER_GRANT;
 const argv = process.argv.slice(2);
 const arg = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 const DRY = argv.includes('--dry-run');
@@ -157,6 +163,8 @@ const GATEWAY = process.env.CHAIN_GATEWAY_URL || TOWN.chain.gateway;
 const WORKERS_SUBDOMAIN = OWN ? request.workersSubdomain! : (process.env.WORKERS_SUBDOMAIN || TOWN.hosted.workersSubdomain);
 const REPO = OWN ? request.repo! : (process.env.AP_HOME_REPO || TOWN.hosted.repo);
 
+const checkedHome = PART === 'all' || PART === 'estate' ? homeSource(REPO, DRY) : undefined;
+
 // ── the shell and HTTP the steps use: real, or recording ────────────────────────────────────────────────────
 export interface Ctx {
   sh: (cmd: string, args: string[], o?: { cwd?: string; input?: string; env?: Record<string, string>; secret?: boolean }) => string;
@@ -173,6 +181,7 @@ function makeCtx(): Ctx {
     return {
       recorded,
       sh: (cmd, args, o = {}) => {
+        if (cmd === 'az') throw new Error('Cloud administration is not a deployment step');
         try {
           return execFileSync(cmd, args, { cwd: o.cwd, input: o.input, env: { ...process.env, ...(o.env ?? {}) }, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', o.secret || cmd === 'az' ? 'pipe' : 'inherit'] });
         } catch (e) {
@@ -226,7 +235,7 @@ function makeCtx(): Ctx {
       if (url.includes('api.vercel.com') && url.includes('/projects') && init?.method === 'POST') return { status: 200, json: async () => ({ id: 'prj_dry', name: workerNames(request.id).home }) };
       if (url.includes('api.vercel.com') && url.includes('/domains')) return { status: 200, json: async () => ({ domains: [{ name: `${workerNames(request.id).home}.vercel.app` }] }) };
       if (url.includes('api.vercel.com') && url.includes('/deployments') && init?.method === 'POST') return { status: 200, json: async () => ({ id: 'dpl_dry', readyState: 'READY' }) };
-      if (url.includes('api.vercel.com') && url.includes('/deployments/')) return { status: 200, json: async () => ({ readyState: 'READY' }) };
+      if (url.includes('api.vercel.com') && url.includes('/deployments/')) return { status: 200, json: async () => ({ id: 'dpl_dry', readyState: 'READY', gitSource: checkedHome }) };
       if (url.includes('api.vercel.com') && url.includes('/integrations/configurations')) return { status: 200, json: async () => ([{ id: 'icfg_dry', slug: 'upstash' }]) };
       if (url.includes('api.vercel.com') && url.includes('/storage/stores/integration/direct')) { recorded.push(`  home store: ${String(init?.body)}`); return { status: 200, json: async () => ({ store: { id: 'store_dry' } }) }; }
       if (url.includes('api.vercel.com') && url.includes('/connections')) return { status: 201, json: async () => ({}) };
@@ -328,10 +337,25 @@ async function waitForHealth(url: string): Promise<void> {
   }
   throw new Error(`${url} did not answer within 3 minutes of its deploy`);
 }
-const deployWorker = (app: App) => wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
-/** One script on the town's key-custody CVM. */
-const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
-const az: AzRun = (args) => ctx.sh('az', args);
+const deployWorker = (app: App) => {
+  const cwd = dirname(TOML_PATHS[app]);
+  if (!DRY) execFileSync('python3', ['-I', '-B', 'scripts/check_deploy_safety.py', '--app', cwd.split('/').pop()!, '--target', request.id], { stdio: 'inherit' });
+  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd });
+};
+// Only the synthetic rehearsal exercises the local operator ceremony.
+const reviewedWorkers = !DRY && workerRecord.grant
+  ? approvedWorkers(request, TOWN, workerRecord) : undefined;
+function workerAccess() {
+  if (!DRY) {
+    if (!reviewedWorkers) throw new Error('A reviewed worker grant is required');
+    return reviewedWorkers;
+  }
+  const cvm: CvmRun = (script, o) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret });
+  const az: AzRun = (args) => ctx.sh('az', args);
+  const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id));
+  return { ids, vaultToken: mintToken(cvm, TOWN.kms, request.id, request.id + '-vault'),
+    runtimeToken: mintToken(cvm, TOWN.kms, request.id, request.id + '-runtime') };
+}
 
 /** Set (or replace) one var in this estate's [env.<id>.vars] of a wrangler.toml. */
 function setVar(app: App, key: string, value: string) {
@@ -548,19 +572,6 @@ async function setHomeEnv(sensitive: Record<string, string>, plain: Record<strin
   if (r.status >= 300) throw new Error(`Vercel refused the Home's settings (${r.status})`);
 }
 
-/** Build the Home from the estate's ref and wait for it: settings take effect only in a new deployment. */
-async function deployHome(): Promise<void> {
-  const [org, repo] = REPO.split('/');
-  const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
-  for (let i = 0; i < 120; i++) {
-    const st = await (await vercel(`/v13/deployments/${dep.id}`)).json();
-    if (st.readyState === 'READY') return;
-    if (st.readyState === 'ERROR' || st.readyState === 'CANCELED') throw new Error(`the Home's build ${st.readyState.toLowerCase()}`);
-    if (!DRY) await new Promise((ok) => setTimeout(ok, 10_000));
-  }
-  throw new Error('the Home did not finish building in 20 minutes');
-}
-
 // ── the steps (ids: plan.mts — the site shows them) ─────────────────────────────────────────────────────────
 /** A step's outcome: a state, or a state with a line for the site (a skipped step says why). Nothing = done. */
 type Outcome = StepState | { state: StepState; detail: string };
@@ -574,9 +585,7 @@ const steps: Record<string, Step> = {
     title: 'Open its key vault and its chain access (the town)',
     run: async () => {
       if (request.townPackage) return 'done'; // delivered already; the owner's build has it
-      const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
-      const vaultToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`);
-      const runtimeToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`);
+      const { ids, vaultToken, runtimeToken } = workerAccess();
       const chain = mintChainToken();
       try {
         const p: TownPackage = { v: 1, estate: request.id, relayKeyId: ids.relay, interactionsKeyId: ids.interactions, vaultToken, runtimeToken, chainToken: chain.token, chainId: TOWN.chain.id, gateway: GATEWAY };
@@ -683,9 +692,9 @@ const steps: Record<string, Step> = {
   'key-vault': {
     title: 'Open its own key vault',
     run: async () => {
-      // HOSTED: the town's own build runs the ceremonies (kms.mts). OWN: the town already ran them (town-access) and
+      // HOSTED: the town operator supplied the reviewed grant. OWN: the town already ran them (town-access) and
       // sealed the results to this build. Either way the two key ids go into the runtime's vars, and each Worker gets
-      // ITS OWN caller token — read into memory and piped straight into `wrangler secret put`, never printed.
+      // ITS OWN caller token — piped directly into `wrangler secret put`, never printed.
       let ids: { relay: string; interactions: string };
       let tokens: { vault: string; runtime: string };
       if (OWN) {
@@ -693,8 +702,9 @@ const steps: Record<string, Step> = {
         ids = { relay: p.relayKeyId, interactions: p.interactionsKeyId };
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
-        ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
-        tokens = { vault: mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`), runtime: mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`) };
+        const grant = workerAccess();
+        ids = grant.ids;
+        tokens = { vault: grant.vaultToken, runtime: grant.runtimeToken };
       }
       setVar('runtime', 'AKCS_RELAY_KEY_ID', ids.relay);
       setVar('runtime', 'AKCS_INTERACTIONS_KEY_ID', ids.interactions);
@@ -872,8 +882,9 @@ const steps: Record<string, Step> = {
       const vaultGate = useVaultGate();
       let gateVars: { sensitive: Record<string, string>; plain: Record<string, string> } = { sensitive: {}, plain: {} };
       if (vaultGate) {
-        const keyId = DRY ? 'dry-home-gate' : withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
-        const token = DRY ? 'dry' : mintToken(cvm, TOWN.kms, request.id, `${request.id}-home`);
+        if (!DRY && !reviewedWorkers?.home) throw new Error('Missing a reviewed Home gate grant for this estate request');
+        const keyId = DRY ? 'dry-home-gate' : reviewedWorkers!.home!.keyId;
+        const token = DRY ? 'dry' : reviewedWorkers!.home!.token;
         const rv = wranglerVars(TOML_PATHS.runtime, request.id);
         if (!DRY && (!rv.AKCS_BASE_URL || !rv.AKCS_TENANT_ID)) throw new Error('the runtime has no AKCS_BASE_URL / AKCS_TENANT_ID — run key-vault first');
         gateVars = {
@@ -886,6 +897,9 @@ const steps: Record<string, Step> = {
       await mustCheckpoint('home');
       const v = localVars();
       const home = `https://${d.homeHost}`;
+      if (!checkedHome || !state.vercelProjectId) throw new Error('Missing the approved Home source or project.');
+      const projectId = state.vercelProjectId;
+      const deployHome = () => deployHomeRevision(vercel, names.home, projectId, checkedHome);
       // Its OWN, EMPTY key-value store (runbook §5 ⚠: a shared store opens the wrong Home), made through the Vercel
       // account's Upstash integration, as the existing Homes' stores were (an Upstash account Vercel manages cannot
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
@@ -895,7 +909,7 @@ const steps: Record<string, Step> = {
       const sensitive: Record<string, string> = {
         ...(vaultGate ? gateVars.sensitive : { NAMING_GATE_PRIVATE_KEY: v.NAMING_GATE_PRIVATE_KEY }),
         RPC_URL: v.RPC_URL, A2A_CUSTODY_URL: d.hosts.runtime, A2A_CUSTODY_BRIDGE_SECRET: v.A2A_CUSTODY_BRIDGE_SECRET ?? '',
-        BROKER_PRIVATE_JWK: v.BROKER_PRIVATE_JWK, ...(v.DEMO_SIGNER_SECRET ? { DEMO_SIGNER_SECRET: v.DEMO_SIGNER_SECRET } : {}),
+        BROKER_PRIVATE_JWK: v.BROKER_PRIVATE_JWK, ...(demos && v.DEMO_SIGNER_SECRET ? { DEMO_SIGNER_SECRET: v.DEMO_SIGNER_SECRET } : {}),
         DEMO_A2A_URL: d.hosts.runtime, DEMO_EDGE_URL: d.hosts.edge, A2A_VAULT_URL: d.hosts.vault,
         // apps/home/next.config.mjs: production MUST set it, or /mcp-bind goes to faithnet's vault (the "demo-mcp" Worker).
         DEMO_MCP_URL: d.hosts.vault,
@@ -923,7 +937,7 @@ const steps: Record<string, Step> = {
         // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
         NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
         // A hosted rebuild must not restore an earlier demo roster.
-        ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
+        ...deriveHomeEstateVars(d), ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
         ...gateVars.plain,
       };
       await setHomeEnv(sensitive, plain);
@@ -1030,7 +1044,7 @@ const steps: Record<string, Step> = {
           const published = String((r0.status === 200 ? (await r0.json())?.credits?.treasury : '') ?? '');
           if (!/^0x[0-9a-fA-F]{40}$/.test(published)) throw new Error('the estate is custodied by its key vault and its Home names no treasury: there is nothing the vault can change — rebuild the estate');
           const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
-          const accounts = await estateVaultAccounts(wranglerVars(TOML_PATHS.runtime, request.id), mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`));
+          const accounts = await estateVaultAccounts(wranglerVars(TOML_PATHS.runtime, request.id), workerAccess().runtimeToken);
           signers = { ...accounts, addresses: { agent: d.agents.estate as `0x${string}`, treasury: published as `0x${string}` } };
         } else {
           if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks the interactions key or the relay key — re-run from agents');

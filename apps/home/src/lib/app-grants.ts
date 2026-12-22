@@ -5,16 +5,36 @@ import type { ConsentTermsV1 } from './consent-terms';
 
 /** Spec 397 §11 — one standing wire of an act-as-me set, as the Home lists it. */
 export interface AppGrantWire { v: 1; template: string; capability: string; wire: DelegationWire; ref: `0x${string}`; requirement: { type: string; actions: string[]; validUntil: number; limits?: Record<string, unknown> }; validUntil: number | null }
-export interface AppGrant { clientId: string; appName: string; template: string; delegate: string; delegation: DelegationWire; issuedAt: number; validUntil: number | null; /** Spec 445 §4 — what the Allow agreed to; absent on a row with no remembered consent. */ terms?: ConsentTermsV1; lastUsedAt?: number; askEveryTime?: true; ref?: string | null; askDelegation?: DelegationWire; selfVaultGrant?: DelegationWire; ask?: { ref: string | null; validUntil: number | null }; vault?: { ref: string | null; validUntil: number | null }; /** Older wires for this app, still live on chain until their own expiry. */ superseded?: Array<{ ref: string; kind: 'site' | 'ask' | 'vault'; validUntil: number | null; wire: DelegationWire }>; /** Spec 397 §11 — present on an act-as-me row. */ wires?: AppGrantWire[] }
+export interface AppGrant { restoredRef?: string; clientId: string; appName: string; template: string; delegate: string; delegation: DelegationWire; issuedAt: number; validUntil: number | null; /** Spec 445 §4 — what the Allow agreed to; absent on a row with no remembered consent. */ terms?: ConsentTermsV1; lastUsedAt?: number; askEveryTime?: true; ref?: string | null; askDelegation?: DelegationWire; selfVaultGrant?: DelegationWire; ask?: { ref: string | null; validUntil: number | null }; vault?: { ref: string | null; validUntil: number | null }; /** Older wires for this app, still live on chain until their own expiry. */ superseded?: Array<{ ref: string; kind: 'site' | 'ask' | 'vault'; validUntil: number | null; wire: DelegationWire }>; /** Spec 397 §11 — present on an act-as-me row. */ wires?: AppGrantWire[] }
 
-export async function listAppGrants(token: string): Promise<AppGrant[]> {
+export async function listAppGrants(token: string, onIncomplete?: (incomplete: boolean) => void): Promise<AppGrant[]> {
   const r = await fetch('/connect/app-grants', { headers: { authorization: `Bearer ${token}` } });
-  const b = (await r.json().catch(() => ({}))) as { grants?: AppGrant[] };
-  return b.grants ?? [];
+  const b = (await r.json().catch(() => ({}))) as { incomplete?: boolean; grants?: AppGrant[] };
+  if (!r.ok || !Array.isArray(b.grants)) throw new Error('Could not load connected apps.');
+  onIncomplete?.(b.incomplete === true);
+  return b.grants;
 }
 
-const post = (token: string, body: Record<string, unknown>) =>
-  fetch('/connect/app-grants', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+export class AppGrantUpdateError extends Error {
+  constructor(readonly status: number, recognitionRequired = false) {
+    super(status === 409 ? 'The permission list changed before Home could save this update.'
+      : recognitionRequired ? 'Sign in again to turn off Ask me every time.'
+      : 'Home could not confirm the update to your permission list.');
+  }
+}
+
+// A chain receipt and Home's acknowledgement are separate. Never retry a
+// write against a changed list or treat an error page as an acknowledgement.
+async function post(token: string, body: Record<string, unknown>): Promise<void> {
+  const r = await fetch('/connect/app-grants', {
+    method: 'POST', redirect: 'error',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  }).catch(() => null);
+  if (!r?.ok || (await r.json().catch(() => null))?.ok !== true) {
+    throw new AppGrantUpdateError(r?.status ?? 0, r?.status === 403 && body.askEveryTime === false);
+  }
+}
 
 /** Spec 445 §7 — the next sign-in shows the sheet. The row and its wires stay, so they can still be revoked. */
 export const forgetAppConsent = (token: string, clientId: string) => post(token, { clientId, forget: true });
@@ -32,10 +52,10 @@ export async function listRememberedSignIns(token: string): Promise<RememberedSi
 }
 
 export async function forgetAppGrant(token: string, clientId: string): Promise<void> {
-  await fetch('/connect/app-grants', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ clientId, revoked: true }) });
+  await post(token, { clientId, revoked: true });
 }
 
 /** Spec 397 §11 — forget ONE act wire after she revoked it on chain; the row (and its ask wire) stays. */
 export async function forgetAppGrantWire(token: string, clientId: string, ref: string): Promise<void> {
-  await fetch('/connect/app-grants', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ clientId, ref, revoked: true }) });
+  await post(token, { clientId, ref, revoked: true });
 }

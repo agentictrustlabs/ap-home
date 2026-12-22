@@ -20,6 +20,8 @@ vi.mock('@agenticprimitives/connect', () => ({
 }));
 const custodied = new Set<string>();
 vi.mock('../_lib/session-custody', () => ({
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'aa'.repeat(32) && (sub === 'eip155:1:' + PERSON),
+
   sessionCustodies: async (_env: unknown, _s: unknown, _t: unknown, _o: unknown, account: string) => custodied.has(account.toLowerCase()),
 }));
 vi.mock('../lib/relationships-doc', () => ({

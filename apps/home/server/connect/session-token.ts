@@ -30,10 +30,11 @@ const json = (b: unknown, s = 200): Response =>
 
 export const onRequestOptions = async (): Promise<Response> => new Response(null, { status: 204, headers: cors });
 
-function payloadOf(token: string): { aud?: unknown; exp?: unknown } | null {
+type Payload = { aud?: unknown; exp?: unknown; demo_custodian?: unknown; sub?: unknown };
+function payloadOf(token: string): Payload | null {
   try {
     const seg = token.split('.')[1] ?? '';
-    return JSON.parse(atob(seg.replace(/-/g, '+').replace(/_/g, '/'))) as { aud?: unknown; exp?: unknown };
+    return JSON.parse(atob(seg.replace(/-/g, '+').replace(/_/g, '/'))) as Payload;
   } catch {
     return null;
   }
@@ -62,21 +63,27 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const { jwks, signer, directory } = await getServer(env);
   const keys = await importJwks(jwks);
   const iss = ownIssuer(request, env);
-  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env.AUTH_CODES);
+  let v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: iss }, env);
   // A token minted from an app's token expires no later than the token presented.
   let notAfter: number | null = null;
   // Spec 448 rule 3 — a token minted from a demo-made session or a demo-marked app token is marked too.
   let demo = v.ok && principalIsDemo(env, (v.session as { principal?: { kind?: string; id?: string; madeBy?: string } }).principal);
   if (!v.ok) {
     const aud = unverifiedAud(token);
+    // Spec 426 allows a typed app session to renew only for that same app.
+    // An ID token also needs the curated session-token permission.
     if (aud && (await resolveClient(env, aud))) {
-      // A relying app's bearer is an ID TOKEN (typ JWT), never an agent session — verifySession requires
-      // `agent-session+jwt` since spec 445 ING-4 and refused every one of them (Field, Game Night: 401). Verify it as
-      // what it is: our signature, our issuer, a registered client as audience.
-      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env.AUTH_CODES);
+      // Verify a signed app session first, then the app's distinct ID token type.
+      v = await verifySession(token, { keys, expectedAud: aud, expectedIss: iss }, env);
       // The app's own ID TOKEN only when its curated entry lists this route (`home_api_bearer`).
       const sa = v.ok || !appMayBear(aud, 'session-token') ? null : await verifyIdTokenForRelyingClient(env, token, keys, iss);
-      if (sa) v = { ok: true, session: { ...(v as { session?: object }).session, sub: sa } } as unknown as typeof v;
+      if (sa) {
+        // Preserve the verified demo subject's chain on renewal. The verifier
+        // returns only its address, which cannot identify a chain on its own.
+        const subject = payloadOf(token)?.sub;
+        const sub = idTokenIsDemo(token) && typeof subject === 'string' ? subject : sa;
+        v = { ok: true, session: { sub } } as unknown as typeof v;
+      }
       // AN APP'S TOKEN MINTS FOR THAT APP ONLY. A token for another app comes from the person's own Home session (the
       // first reading above). Checked only once the token has verified, so an unverifiable token is still 401.
       if (v.ok && aud !== clientId) return json({ error: 'an app’s token can be renewed for that app only; a token for another app needs the person’s Home session' }, 403);
@@ -88,6 +95,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   }
   if (!v.ok) return json({ error: 'session not verified' }, 401);
 
+  // Carry only the address from the verified session or the verified app token.
+  const custodian = v.session.principal?.kind === 'siwe-eoa'
+    ? v.session.principal.id
+    : payloadOf(token)?.demo_custodian;
   const sub = v.session.sub;
   const self = addressOf(sub);
   if (!self) return json({ error: 'the session names no agent' }, 401);
@@ -110,6 +121,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     { iss: resolveOrigin(request, env), sub: sub as Parameters<typeof mintIdToken>[0]['sub'], aud: clientId, ttlSeconds: ttl, ...(agentName ? { agentName } : {}) },
     signer,
     demo,
+    demo && typeof custodian === 'string' ? custodian : undefined,
   );
   return json({ id_token: idToken, expires_in: ttl, sub, aud: clientId });
 };

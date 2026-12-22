@@ -87,7 +87,7 @@ import { MEMBER_CONSULT_TOOL, consultAskOf } from './member-consult.js';
 import { ENGAGEMENT_PROBE_TOOL } from './engagement-probe.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { relationshipCredentialDigest, termsDigestOf, type RelationshipCredentialBodyV1 } from '@agenticprimitives/agent-relationships';
-import { replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf, planMembershipOf, NotPerformed, valueDigest, type PlanMembershipV1 } from '@agenticprimitives/orchestration';
+import { intentForPlanner, principalWordsOf, replayingInvoker, inputsFor, type RunRecordV1, type RunMarks, type RunEvent, type CommitmentRefV1, externalExecutorsReadOnly, formatTraceparent, traceIdOf, spanIdOf, type TraceContextV1, fitEvidence, observed, isToolInvocationResult, reconcileByTool, type ReconcileRequest, type ReconcileAnswer, outcomeConformance, classifyOpenIntent , selectByDeclaredUtterances , selectByJudgment , selectByOntology, selectByOntologyThenJudgment, selectByProposalThenJudgment, selectByOntologyFirst, type OntologyFirstSelectionV1, type AskerContextV1, selectByFramedJudgment, addUsage, judgeAnswerPreference, type ModelUsageV1, type OntologySelectionV1, type JudgmentSelectionV1, type FramedSelectionV1, type ProposedSelectionV1, selectByOutcome, outcomeSteps, type OutcomeSelectionV1, type OutcomePlanV1, planForPicked, type SelectivePlanV1, choosePlanAround, planDigest as planDigestOf, planMembershipOf, NotPerformed, valueDigest, type PlanMembershipV1 } from '@agenticprimitives/orchestration';
 import { holdModeOf, stepsUnderHold } from './skeleton-hold.js';
 import { chainProceedModeOf, stepsUnderChainProceed } from './chain-proceed.js';
 import { recentParties, conversationForPrompt, preferredChoice as pickPreferred, CONFIRMATION_RECORD, standingFor, declareInstruction, forgetInstruction, instructionContextOf, STANDING_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1 } from '@agenticprimitives/context';
@@ -117,7 +117,7 @@ import type { AuditSink, RequiredAuditSink } from '@agenticprimitives/audit';
 import { enforcersFromEnv } from './org-wire.js';
 import { wireToDelegation, type DelegationWireV1 } from '@agenticprimitives/a2a';
 import { withGatewayVariant, routeProvider, routePolicy, meterFor, selectPlanner, selectComposer, defaultProvider, plannerPromptBudget, type LlmProvider, type RoutePolicy, type RouteDecision, type RouteNeed , RULE_BASED_PLANNER } from './orchestration.js';
-import { ASK_DISCOVERY_TOOLS } from '@agenticprimitives/context';
+import { ASK_DISCOVERY_TOOLS } from './ask-kind-listing.js';
 import { recentToolsOf } from './ops-index.js';
 import { structuredCallFor, textStreamFor, logprobChoiceFor, kbRetrievalMode, kbGraphQueriesServed, type StructuredCallRecordV1 } from './context-wiring.js';
 
@@ -496,10 +496,7 @@ export function expectedDeliversOf(steps: ReadonlyArray<{ tool: string; for?: st
   const last = steps[steps.length - 1];
   // A part of a whole the same skill produces (`within`) is not asked for on its own: the person asked for the whole.
   const made = skills.find((x) => x.id === last?.tool)?.produces ?? [];
-  // 2026-10-02 — and a terminal product's ALTERNATIVE GROUP (the definition's `produces[].alternative`, from the data
-  // graph's `skills:alternativeGroup`) rides along, so the outcome check (v3) scores the group once: the drafter writes a
-  // Letter of Inquiry OR a Grant Proposal, and 51 of 68 grant runs on chain panels 1–4 lost ~⅓ for the one it never wrote.
-  // Only the terminal skill's: an intermediate is a specific artifact the plan was built on, never "one of".
+  // Only the final step may supply alternative outputs. Intermediate artifacts are required individually.
   for (const k of made) if (!(k.within && made.some((w) => w.iri === k.within))) { out.set(k.iri, gloss(k.iri, k.label)); if (k.alternative && !required.has(k.iri)) alternative.set(k.iri, k.alternative); }
   // The intermediate artifacts are REQUIRED (the plan was built on them); the terminal skill's products are candidates —
   // the outcome check asks which of them the request wants (spec 418 A2 v2).
@@ -3921,8 +3918,7 @@ export interface PlannerTraceV1 {
    *  `skeleton` (2026-10-01, `skill-selection/hold`): a skill was chosen, a required input was missing, and the skill ran
    *  under the skeleton instruction instead of only asking — a comparison reads this, never the answer, to tell them apart. */
   skillStage?: 'chose' | 'handed-to-planner' | 'clarify' | 'skeleton';
-  /** 2026-10-02 (`plan/chain-proceed`) — a chain's TERMINAL step ran under the proceed-anyway instruction (the grant
-   *  chain paused at the drafter's Stage 1 soft gate in every arm, 0.35–0.46). Absent when it did not run. */
+  /** True if a chained plan used the optional final-step instruction. */
   chainProceed?: boolean;
   /** Spec 418 A2 — what the planned skills should DELIVER (each intermediate step's artifact + the final skill's
    *  products), glossed from the lexicon — the outcome check's expected classes. */
@@ -5602,14 +5598,17 @@ async function askReplyForInner(env: HarnessEnv, input: {
       const judged = unseen.size
         ? evidenceWithMemory.map((e) => (unseen.has(e.toolId) && e.citations ? { ...e, citations: undefined } : e))
         : evidenceWithMemory;
-      let text = await composer.compose({ intent: input.intent, observations: stepsWithMemory, evidence: fitted.items });
-      let violations = checkGroundedComposition(text, judged, input.intent.goal);
+      // Spec 448 rule 5. Frame relayed content on both model calls. Keep the original intent for the mandate.
+      const framed = intentForPlanner(input.intent);
+      const principalWords = principalWordsOf(input.intent);
+      let text = await composer.compose({ intent: framed, observations: stepsWithMemory, evidence: fitted.items });
+      let violations = checkGroundedComposition(text, judged, principalWords);
       if (violations.length) {
         text = await composer.compose({
-          intent: input.intent, observations: stepsWithMemory, evidence: fitted.items,
+          intent: framed, observations: stepsWithMemory, evidence: fitted.items,
           corrections: violations.map((v) => v.correction),
         });
-        violations = checkGroundedComposition(text, judged, input.intent.goal);
+        violations = checkGroundedComposition(text, judged, principalWords);
         if (violations.length) text = groundedFallback(evidence);
       }
       return withEvidence(text);
@@ -6100,6 +6099,7 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
   const mandateActChecks = mandateActChecksFor(deps, env);
   const chainVerifier = delegationMandateVerifier({
     actor: (env.HARNESS_AGENT_SA ?? '').toLowerCase() as Address,
+    mandateBinding: 'plan',
     principalFor: (req) => principals.get(principalKey(req)) ?? null,
     enforcers,
     // Spec 445 / AUTH-5 — the DURABLE record of a use (a per-isolate map is not a ledger). Keyed by the mandate's ROOT
@@ -6130,11 +6130,17 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
     ...(input.runRef ? { runRef: input.runRef } : {}), via: input.via ? `${input.via.client}:${input.via.template}` : null,
   });
   const verifier = auditGate.verifier({
+    // Spec 448 rule 4. Resolving the principal wraps only the decision. Keep the durable
+    // attempt hooks so re-verifying a resumed run cannot repeat a completed step.
+    ...chainVerifier,
     async verify(req) {
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
   } satisfies MandateVerifier);
+  if (typeof verifier.begin !== 'function' || typeof verifier.complete !== 'function' || typeof verifier.release !== 'function') {
+    throw new Error('harness: the verifier must preserve the mandate-use ledger lifecycle');
+  }
   const policy = riskLadderPolicy({ discharge: STEP_APPROVAL_DISCHARGE });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
     async (role, approver, party) => role === 'steward' && !!deps.readSubjectRecord
@@ -6478,10 +6484,7 @@ step is then handed to that agent under authority the person grants; leave it ou
           const outcomeStepsUnderHold = (plan: OutcomePlanV1, labelOf: (iri: string) => string, opts?: Parameters<typeof outcomeSteps>[3]) => {
             const r = stepsUnderHold(plan, holdMode, labelOf, (p) => outcomeSteps(p, pin.intent.goal, labelOf, opts));
             if (r.skeleton) trace.skillStage = 'skeleton';
-            // 2026-10-02 — A CHAIN'S TERMINAL STEP PROCEEDS (`plan/chain-proceed`, env PLAN_CHAIN_PROCEED_DEFAULT; `off`
-            // until the Lab measures it). The grant chain scored 0.35–0.46 in every arm because the drafter paused at its
-            // Stage 1 soft gate after the tracker ran (`chain-proceed.ts`). Applied AFTER the hold: a held plan is the
-            // hold's (the skeleton wins — one instruction, never two), so this only ever reaches a plan with nothing missing.
+            // Missing data takes priority over the optional continuation prompt.
             const cp = stepsUnderChainProceed(r.steps, chainProceedMode, plan.missing.length > 0);
             if (cp.chainProceed) trace.chainProceed = true;
             return cp.steps;
@@ -6642,8 +6645,7 @@ step is then handed to that agent under authority the person grants; leave it ou
               // Spec 418 D6 — adopted 2026-09-27 (ledger: pooled +12/−2 over six sets, p = 0.013, no set worse, no extra
               // cost): `SKILL_SELECTION_DEFAULT=selective` — after the pick, one small dataflow call only when the picked
               // skill has a producible upstream input the asker does not hold; the plan may then be a chain.
-              // Spec 418 §11 — adopted 2026-09-27 (chain panel 4: +12/−0, p = 0.0005; regressions not significant): the
-              // deployment's `SKILL_SELECTION_PLAN` (choice | questions); an explicit `skill-selection/plan` toggle wins.
+              // A comparison may override the configured plan selection method.
               const planMode = input.variant?.toggles?.['skill-selection/plan'] ?? ((env as { SKILL_SELECTION_PLAN?: string }).SKILL_SELECTION_PLAN?.trim() || 'questions');
               if (stageDefault === 'selective' && skills.some((x) => x.consumes?.length) && planMode === 'choice') {
                 const pc = await choosePlanAround(rest, r.chose, skills, call, { ...(playbook?.domainLexicon ? { lexicon: playbook.domainLexicon } : {}), ...(askerHeld ? { asker: askerHeld } : {}) });
@@ -7023,10 +7025,7 @@ step is then handed to that agent under authority the person grants; leave it ou
   // Spec 418 A1 — stream the answer (`answer/stream` on, or the deployment's ANSWER_STREAM_DEFAULT); never for the
   // side-by-side's second answer. Drafts go to the progress stream; the first words' time goes on the trace.
   const streamOn = ((input.variant?.toggles?.['answer/stream'] ?? ((env as { ANSWER_STREAM_DEFAULT?: string }).ANSWER_STREAM_DEFAULT?.trim() || 'off')) === 'on');
-  // 2026-10-15 — THE RECORD NEEDS ROOM. The answer's default cap (DEFAULT_ANSWER_TOKENS) is what a CIL document fills; with
-  // `skill/record: on` the record block comes LAST and was the first thing cut. The record arm gets 800 tokens more.
-  // …and a BODY that states its record (the -ol set since 2026-10-15) needs the same room with the toggle off, so the room
-  // follows the playbook: any instruction tool that produces a class gets it.
+  // Reserve room for a structured record when the playbook declares outputs or the caller requests one.
   const recordBodies = Object.values(playbook?.tools ?? {}).some((t) => !!(t as { produces?: unknown[] }).produces?.length);
   const applyWith = (tier: AnswerTier, recorded: boolean) => skillApplyInvoker({ call: undefined, ...(recordsOn || recordBodies ? { maxTokens: 4800 } : {}), callFor: (stepRef) => structuredCallFor(env as never, answerProvider, { purpose: 'answer', ...(recorded ? { onCall: recordStructured('structured', stepRef) } : {}), ...(tier !== 'default' ? { tier } : {}) }),
     ...(streamOn && recorded ? {

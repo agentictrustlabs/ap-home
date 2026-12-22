@@ -18,6 +18,11 @@ const RUNTIME = 'https://runtime.test';
 const RESOLVER = 'https://resolver.test';
 const PUBS = 'https://pubs.test';
 
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && ([ALICE, MALLORY].some(a => sub === 'eip155:34348:' + a)),
+}));
 function makeKV() {
   const m = new Map<string, string>();
   return { m, async get(k: string) { return m.get(k) ?? null; }, async put(k: string, v: string) { m.set(k, v); }, async delete(k: string) { m.delete(k); } };

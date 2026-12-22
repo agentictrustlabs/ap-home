@@ -81,9 +81,9 @@ const SHELL = (title: string, body: string) => `<!doctype html><html lang="en"><
 /** `/connect/key` — what a key is, what it is not, and one button per scope. */
 export function keyStartPage(origin: string, homeOrigin: string): string {
   return SHELL('Connection key', `
-<h1>A connection key for an assistant that cannot sign in with OAuth</h1>
-<p>Some assistants (Meta Muse's custom connectors, for one) ask for "an API key or a header" instead of finishing a sign-in. This page makes one <b>in your browser, by the same ceremony as a sign-in</b>: you authorize at your Home, and the key you get is a bearer for <code>${esc(origin)}/mcp</code> and nothing else.</p>
-<div class="warn"><p><b>What it is not.</b> Not a password, not a signature, not authority. Every call it makes still goes to your agent as <i>you</i> under the wire you sign at your Home; an act parks for your signature unless you pre-authorized it. Revoke the wire under Connected → Assistants at your Home and the key is dead everywhere.</p></div>
+<h1>Connect an assistant with a bearer key</h1>
+<p>If your connector supports a bearer token, authorize it at your Home. This key is for <code>${esc(origin)}/mcp</code> only.</p>
+<div class="warn"><p><b>Keep the key private.</b> Anyone with it can send requests as you within the permissions you grant. Actions outside your standing permissions require your approval. You can revoke the delegation under Connected → Assistants at your Home.</p></div>
 <form method="get" action="${esc(origin)}/connect/key/start">
 <label><input type="radio" name="scope" value="ask" checked> <b>Ask only</b> — put questions to your agent as you; every act waits for your signature.</label>
 <label><input type="radio" name="scope" value="ask act"> <b>Ask + the acts you check</b> — you will choose the acts and, for payments, the payee and the cap at your Home.</label>
@@ -105,8 +105,8 @@ Then list its tools, call the "ask" tool with the message "what is waiting on me
 <h1>Your connection key</h1>
 <p>Scope <code>${esc(scope)}</code> · valid ${days} days · bearer for <code>${esc(origin)}/mcp</code>. <b>Shown once.</b></p>
 <pre id="key">${esc(key)}</pre>
-<h2 style="font-size:1.1rem">Give it to the assistant</h2>
-<p>Send the header <code>Authorization: Bearer &lt;key&gt;</code> on every <code>POST ${esc(origin)}/mcp</code>. For Meta Muse, paste this into a chat and give the key through its secure credential prompt when it asks:</p>
+<h2 style="font-size:1.1rem">Configure the connector</h2>
+<p>Configure <code>Authorization: Bearer &lt;key&gt;</code> for each <code>POST ${esc(origin)}/mcp</code>. Enter the key only in a trusted credential field. <b>Never paste the key into chat.</b> The setup instructions below contain a placeholder.</p>
 <pre>${esc(paste)}</pre>
 <p class="muted">To end it: revoke the assistant under Connected → Assistants at your Home (the wire goes with it, on chain), or <code>POST ${esc(origin)}/oauth/revoke</code> with the key.</p>`);
 }

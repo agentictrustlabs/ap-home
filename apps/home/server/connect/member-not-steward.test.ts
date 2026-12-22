@@ -13,7 +13,7 @@ const OPERATOR = A(900), RYAN = A(1), PAUL = A(2), MEMBER = A(3), CREATOR = A(4)
 vi.mock('@agenticprimitives/connect', async (orig) => ({
   ...(await orig<object>()),
   importJwks: async () => [],
-  verifyAgentSession: async (token: string) => (token.startsWith('tok:') ? { ok: true, session: { sub: `eip155:28190:${token.slice(4)}`, principal: { kind: 'passkey' } } } : { ok: false, reason: 'bad' }),
+  verifyAgentSession: async (token: string) => (token.startsWith('tok:') ? { ok: true, session: { sub: `eip155:28190:${token.slice(4)}`, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32) } } } : { ok: false, reason: 'bad' }),
 }));
 vi.mock('../_lib/server-broker', async (orig) => ({ ...(await orig<object>()), getServer: async () => ({ jwks: {} }), ownIssuer: () => () => true }));
 // Stands for the on-chain check: org-signed, delegate = person, not revoked. A site grant passes it, as in production.
@@ -30,7 +30,10 @@ vi.mock('../lib/relationships-doc', () => ({
 
 // A persona's self link is written only on the session credential's on-chain custody of it (audit CR-5); here the
 // creator's credential custodies the persona it chartered.
-vi.mock('../_lib/session-custody', () => ({ sessionCustodies: async () => true }));
+vi.mock('../_lib/session-custody', () => ({
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && ([OPERATOR, RYAN, PAUL, MEMBER, CREATOR, NEWORG, A(950)].some(a => sub === 'eip155:28190:' + a)),
+  sessionCustodies: async () => true,
+}));
 import { onRequestGet as relatedGet, onRequestPost as relatedPost } from './related-orgs';
 import { onRequestPost as workspaceInvite } from './workspace-invite';
 import { stewardControl } from './org-invite';

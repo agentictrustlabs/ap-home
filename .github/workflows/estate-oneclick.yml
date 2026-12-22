@@ -45,6 +45,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: estate-oneclick
@@ -65,12 +66,8 @@ jobs:
         with: { fetch-depth: 0 }
 
       - name: Require green CI on this commit
-        # This job pushes to the default branch and spends cloud credentials; it does not run on a commit CI has not passed.
-        env: { GH_TOKEN: '${{ github.token }}', REPO: '${{ github.repository }}' }
-        run: |
-          concl=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status --jq '[.[] | select(.status=="completed")] | map(.conclusion) | if length==0 then "none" else (if any(.=="success") then "success" else .[0] end) end')
-          [ "$concl" = success ] || { echo "::error::CI has not passed on $GITHUB_SHA (latest: $concl). Fix CI on this commit first."; exit 1; }
-
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh
       - name: Resume from estate/<id> if an earlier attempt made it
         if: inputs.part == 'all' || inputs.part == 'estate'
         env: { ESTATE_ID: '${{ inputs.estate_id }}' }
@@ -80,14 +77,25 @@ jobs:
             # Take this run's master too, so a fix landed since the last attempt reaches the retry.
             git -c user.name="estate-oneclick" -c user.email="estate-oneclick@users.noreply.github.com" \
               merge --no-edit -m "estate: $ESTATE_ID — take master for this attempt" "$GITHUB_SHA"
+            # CI covered master. Only the generated state and deployment configuration may differ on resume.
+            git diff --quiet "$GITHUB_SHA" HEAD -- . \
+              ":(exclude)estates/$ESTATE_ID.estate.json" ":(exclude).estate-oneclick-$ESTATE_ID.json" \
+              ':(exclude)apps/agent-runtime/wrangler.toml' ':(exclude)apps/edge/wrangler.toml' \
+              ':(exclude)apps/vault/wrangler.toml' ':(exclude)apps/home-mcp/wrangler.toml' || {
+                echo "::error::Resume includes changes outside generated estate configuration. Review on master first."
+                exit 1
+              }
             echo "resuming from estate/$ESTATE_ID"
           fi
 
+      - name: Check resumed deployment settings
+        run: python3 -I -B scripts/check_deploy_safety.py
       - name: Check out ap-town (the town listing is committed there)
         if: env.NEEDS_TOWN == 'true'
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ${{ vars.AP_TOWN_REPO || 'agentictrustlabs/ap-town' }}
+          ref: master
           path: ap-town
           token: ${{ secrets.AP_TOWN_PUSH_TOKEN }}
           persist-credentials: true
@@ -98,26 +106,25 @@ jobs:
 
       # No secret is in the environment for these, and no install script runs at all (`--ignore-scripts`): the next
       # steps execute binaries out of node_modules with the secrets present, so a dependency's install script must
-      # never get to write there. ap-home installs from its committed lockfile (`--frozen-lockfile`); ap-town commits
-      # none yet, so its install still resolves fresh (ap-town owes a lockfile — audit P7-3).
+      # never get to write there. Each workspace must supply its own committed, current lockfile.
       - name: Install ap-home
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Check estate readiness provisioning
         run: pnpm exec tsx --test scripts/estate-oneclick/readiness.test.mts
+      - name: Verify Town master and push CI
+        if: env.NEEDS_TOWN == 'true'
+        env:
+          AP_TOWN_REPO: ${{ vars.AP_TOWN_REPO || 'agentictrustlabs/ap-town' }}
+          GH_TOKEN: ${{ secrets.AP_TOWN_PUSH_TOKEN }}
+        run: bash scripts/check-estate-ci.sh --town
       - name: Install ap-town
         if: env.NEEDS_TOWN == 'true'
         working-directory: ap-town
-        run: pnpm install --no-frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
-      # The KMS operator steps run on the town's AKCS CVM through `az vm run-command`, as the operator of record. The
-      # service principal is THAT operator's identity, scoped to run-command on the CVM and nothing else. Only the town's
-      # parts ever sign in: an owner's GitHub has no Azure credential and needs none.
-      - name: Sign in to Azure as the KMS operator
-        id: azlogin
-        if: inputs.part == 'all' || inputs.part == 'town'
-        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
-        with: { creds: '${{ secrets.AZURE_CREDENTIALS }}' }
-
+      - name: Confirm Home master and CI after setup
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: bash scripts/check-estate-ci.sh --confirm
       - name: Build the estate
         env:
           ESTATE_ID: ${{ inputs.estate_id }}
@@ -133,6 +140,10 @@ jobs:
           VERCEL_TEAM_ID: ${{ vars.VERCEL_TEAM_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.ESTATE_GEMINI_API_KEY }}
+          # The town operator supplies only the reviewed grant for this request.
+          ESTATE_WORKER_GRANT: ${{ (inputs.part == 'all' || inputs.part == 'town') && secrets.ESTATE_WORKER_GRANT || '' }}
+          ESTATE_WORKER_GRANT_SHA256: ${{ vars.ESTATE_WORKER_GRANT_SHA256 }}
+          AKCS_ISSUER_SPKI: ${{ vars.AKCS_ISSUER_SPKI }}
           # The town's only.
           WORKERS_SUBDOMAIN: ${{ vars.WORKERS_SUBDOMAIN }}
           INFERENCE_APP_KEY: ${{ secrets.ESTATE_INFERENCE_APP_KEY }}
@@ -152,22 +163,7 @@ jobs:
           ESTATE_EMAIL_FROM: ${{ vars.ESTATE_EMAIL_FROM }}
           # The owner's only: the build key file the createestate page gave them.
           ESTATE_BUILD_KEY: ${{ secrets.ESTATE_BUILD_KEY }}
-        run: npx tsx scripts/estate-oneclick/run.mts --estate "$ESTATE_ID" --part "$PART" ${REQUEST_ID:+--request-id "$REQUEST_ID"}
-
-      - name: Never leave the key custody open
-        # The builder opens a temporary NAT gateway for the key-vault ceremony and always removes it; this catches a
-        # cancelled run. A no-op when nothing is there.
-        if: always() && steps.azlogin.outcome == 'success'
-        env: { TOWN: "${{ vars.TOWN || 'faithchain' }}" }
-        run: |
-          P="scripts/estate-oneclick/towns/${TOWN}.json"
-          RG=$(jq -r .kms.resourceGroup "$P"); VNET=$(jq -r '.kms.egress.vnet // empty' "$P"); SUBNET=$(jq -r '.kms.egress.subnet // empty' "$P")
-          [ -n "$VNET" ] || exit 0
-          if az network nat gateway show -g "$RG" -n nat-akcs-skr-build -o none 2>/dev/null; then
-            az network vnet subnet update -g "$RG" --vnet-name "$VNET" -n "$SUBNET" --remove natGateway -o none
-            az network nat gateway delete -g "$RG" -n nat-akcs-skr-build
-          fi
-          az network public-ip show -g "$RG" -n pip-akcs-skr-build -o none 2>/dev/null && az network public-ip delete -g "$RG" -n pip-akcs-skr-build || true
+        run: node --import tsx scripts/estate-oneclick/run.mts --estate "$ESTATE_ID" --part "$PART" ${REQUEST_ID:+--request-id "$REQUEST_ID"}
 
       - name: Never keep the custody file on the runner
         if: always()

@@ -15,15 +15,15 @@ import type { Address } from '@agenticprimitives/types';
 import { canPerformSecurityAct, type SecurityAct } from '@agenticprimitives/connect';
 import { useSession } from '../../../../src/context/session';
 import { whitelabel } from '../../../../src/whitelabel/config';
-import { stepUpToAgent, rotationAvailability } from '../../../../src/connect-client';
-import { addCredentialCeremony, labelCredentialCeremony, recordLinkedChannel, unlinkChannelCeremony, type CeremonyCtx } from '../../../../src/home/security-ceremonies';
+import { passkeySignHash, stepUpToAgent, rotationAvailability } from '../../../../src/connect-client';
+import { addCredentialCeremony, labelCredentialCeremony, recordLinkedChannel, unlinkChannelCeremony, retryPasskeyLink, passkeyLinkWarning, type PendingPasskeyLink, type CeremonyCtx } from '../../../../src/home/security-ceremonies';
 import { loadPasskey } from '../../../../src/lib/passkey';
 import { sessionGrade } from '../../../../src/lib/security-grade';
 import { reviewedList, rotateThisDevicePasskey, type ReviewedWire, type RotationOutcome } from '../../../../src/home/rotation';
 import type { KeptModules } from '../../../../src/connect-client';
 import { parseMoveTicket, ticketRefToCredentialRef, type MoveTicketV1, type PasskeyCredentialRef } from '../../../../src/home/move';
-import { resolveVia, signHashFor } from '../../../../src/home/onboarding';
 import { emitControlEvent } from '../../../../src/home/control-plane';
+import { recoveryReadiness, testSpare } from '../../../../src/home/recovery-readiness';
 import { readCredentialSet, writeCredentialLabel, retireCredentialLabel, type CredentialSet, type CredentialRow } from '../../../../src/home/credentials';
 import { SectionShell } from '../../../../src/components/portal/SectionShell';
 import { BasisLine } from '../../../../src/components/portal/BasisLine';
@@ -65,7 +65,7 @@ function StepUp({ act, onDone }: { act: SecurityAct; onDone: () => void }) {
 }
 
 export default function SignInPage() {
-  const { session, profile, agentAddress } = useSession();
+  const { session, profile, agentAddress, openSession } = useSession();
   const personAgent = agentAddress as Address | null;
   const via = session?.via ?? '';
   const grade = sessionGrade(profile);
@@ -77,42 +77,45 @@ export default function SignInPage() {
   const reload = useCallback(async () => {
     if (!personAgent) return;
     try { setSet(await readCredentialSet(personAgent, { sessionCredential: profile?.credential, via })); setReadError(null); }
-    catch (e) { setReadError(e instanceof Error ? e.message : 'read failed'); }
+    catch { setSet(null); setReadError('Could not verify on-chain credentials. Check that this Home is deployed and try again'); }
   }, [personAgent, profile?.credential, via]);
   useEffect(() => { void reload(); }, [reload]);
 
   // ── Add (a passkey or a wallet) ──────────────────────────────────────────────────────────────────────
-  const [add, setAdd] = useState<{ open?: boolean; kind?: 'passkey' | 'wallet'; label?: string; step?: string; done?: string; error?: string }>({});
-  const currentAuthorizer = () => {
-    if (!personAgent || !session) throw new Error('no active session');
-    return signHashFor(resolveVia(profile?.credential, via), personAgent, { token: session.token });
-  };
+  const [add, setAdd] = useState<{ open?: boolean; kind?: 'passkey' | 'wallet'; label?: string; step?: string; done?: string; error?: string; pendingLink?: PendingPasskeyLink }>({});
   const ceremonyCtx = (): CeremonyCtx => { if (!personAgent || !session) throw new Error('no active session'); return { person: personAgent, session, profile, onStep: (st) => setAdd((a) => ({ ...a, step: st })) }; };
   const runAdd = async () => {
     if (!personAgent || !session || !add.kind) return;
     setAdd((a) => ({ ...a, step: 'Starting…', error: undefined }));
     try {
+      if (add.pendingLink) {
+        const linked = await retryPasskeyLink(ceremonyCtx(), add.pendingLink);
+        setAdd(linked ? { open: true, kind: 'passkey', done: 'Passkey linked to this Home' }
+          : (a) => ({ ...a, step: undefined, error: passkeyLinkWarning }));
+        return;
+      }
       const r = await addCredentialCeremony(ceremonyCtx(), { kind: add.kind, ...(add.label ? { label: add.label } : {}) });
-      setAdd(r.ok ? { done: r.said } : (a) => ({ ...a, step: undefined, error: r.error }));
-      if (r.ok) void reload();
+      setAdd(r.ok ? { open: true, kind: add.kind, done: r.said } : (a) => ({ ...a, step: undefined, error: r.error, pendingLink: r.pendingLink }));
+      if (r.ok || r.pendingLink) void reload();
     } catch (e) { setAdd((a) => ({ ...a, step: undefined, error: e instanceof Error ? e.message : 'add failed' })); }
   };
 
-  // ── Replace this device's passkey / Move to another Home — spec 410 §1.2, unchanged ceremony ───────────
-  const [rotate, setRotate] = useState<{ open?: boolean; loading?: boolean; wires?: ReviewedWire[]; keptModules?: KeptModules; warnings?: string[]; keep?: Set<string>; label?: string; step?: string; error?: string; done?: RotationOutcome; move?: boolean; ticketText?: string; ticket?: MoveTicketV1 }>({});
+  // ── Replace this device's passkey / Move to another Home — spec 410 §1.2 ───────────
+  const [rotate, setRotate] = useState<{ open?: boolean; loading?: boolean; reviewed?: boolean; wires?: ReviewedWire[]; keptModules?: KeptModules; warnings?: string[]; keep?: Set<string>; label?: string; step?: string; error?: string; done?: RotationOutcome; move?: boolean; ticketText?: string; ticket?: MoveTicketV1 }>({});
   const openRotation = async (move = false) => {
     if (!personAgent || !session) return;
     setRotate({ open: true, loading: true, move, label: `${profile?.name ?? 'My'} passkey (${new Date().toISOString().slice(0, 10)})` });
-    const r = await reviewedList({ person: personAgent, session: { token: session.token } });
+    const r = await reviewedList({ person: personAgent, session: { token: session.token } })
+      .catch(() => ({ ok: false as const, error: 'Could not load your grants. Close this window and try again.' }));
     if (!r.ok) { setRotate((x) => ({ ...x, loading: false, error: r.error })); return; }
     setRotate((x) => ({ ...x, loading: false, wires: r.wires, keptModules: r.keptModules, warnings: r.warnings, keep: new Set(r.wires.map((w) => w.digest.toLowerCase())) }));
   };
-  const toggleKeep = (digest: string) => setRotate((x) => { const keep = new Set(x.keep ?? []); const k = digest.toLowerCase(); if (keep.has(k)) keep.delete(k); else keep.add(k); return { ...x, keep }; });
+  const toggleKeep = (digest: string) => setRotate((x) => { const keep = new Set(x.keep ?? []); const k = digest.toLowerCase(); if (keep.has(k)) keep.delete(k); else keep.add(k); return { ...x, keep, reviewed: false }; });
   const runRotation = async () => {
-    if (!personAgent || !session || !rotate.wires) return;
+    if (!personAgent || !session || !rotate.wires || !rotate.reviewed || !rotate.keptModules || !rotate.keep) return;
     setRotate((x) => ({ ...x, step: 'Starting…', error: undefined }));
     try {
-      const signHash = await currentAuthorizer();
+      let activeToken = session.token;
       const old = loadPasskey();
       let addRef: { ref: PasskeyCredentialRef; home: string } | undefined;
       if (rotate.move) {
@@ -120,15 +123,21 @@ export default function SignInPage() {
         if (!parsed.ok) { setRotate((x) => ({ ...x, step: undefined, error: parsed.error })); return; }
         addRef = { ref: ticketRefToCredentialRef(parsed.ticket.ref), home: new URL(parsed.ticket.home).origin };
       }
-      const r = await rotateThisDevicePasskey({ person: personAgent, session: { token: session.token }, signHash, wires: rotate.wires, keep: rotate.keep ?? new Set(), ...(rotate.keptModules ? { kept: rotate.keptModules } : {}), label: rotate.label || 'My passkey', onStep: (step) => setRotate((x) => ({ ...x, step })), ...(addRef ? { add: addRef } : {}) });
+      const r = await rotateThisDevicePasskey({
+        person: personAgent, session: { token: session.token }, signHash: passkeySignHash,
+        wires: rotate.wires, keep: rotate.keep, kept: rotate.keptModules, label: rotate.label || 'My passkey',
+        onStep: (step) => setRotate((x) => ({ ...x, step })),
+        onSession: async token => { activeToken = token; await openSession(token, 'passkey', false); },
+        ...(addRef ? { add: addRef } : {}),
+      });
       if (!r.ok) { setRotate((x) => ({ ...x, step: undefined, error: r.error })); return; }
       // The labels follow the chain: the old passkey is superseded, the new one labelled.
       if (old) await retireCredentialLabel(personAgent, { kind: 'passkey', credentialIdDigest: old.credentialIdDigest }, 'superseded').catch(() => {});
       const fresh = addRef ? null : loadPasskey();
-      if (fresh) await writeCredentialLabel(personAgent, { ref: { kind: 'passkey', credentialIdDigest: fresh.credentialIdDigest }, label: rotate.label || 'My passkey', device: 'This device', createdAt: new Date().toISOString() }).catch(() => {});
+      if (fresh && fresh.credentialIdDigest === r.outcome.newCredentialIdDigest) await writeCredentialLabel(personAgent, { ref: { kind: 'passkey', credentialIdDigest: fresh.credentialIdDigest }, label: rotate.label || 'My passkey', device: 'This device', createdAt: new Date().toISOString() }).catch(() => {});
       if (addRef) await writeCredentialLabel(personAgent, { ref: { kind: 'passkey', credentialIdDigest: addRef.ref.credentialIdDigest }, label: `Passkey at ${addRef.home}`, device: addRef.home, createdAt: new Date().toISOString() }).catch(() => {});
-      void emitControlEvent(session.token, 'credential-retired');
-      void emitControlEvent(session.token, 'credential-added');
+      void emitControlEvent(activeToken, 'credential-retired');
+      void emitControlEvent(activeToken, 'credential-added');
       setRotate((x) => ({ ...x, step: undefined, done: r.outcome }));
       void reload();
     } catch (e) { setRotate((x) => ({ ...x, step: undefined, error: e instanceof Error ? e.message : 'rotation failed' })); }
@@ -178,7 +187,7 @@ export default function SignInPage() {
   const panelState = readError ? 'unknown' : !set ? 'loading' : rows.length === 0 && set.unlabelled.passkeys + set.unlabelled.custodians === 0 ? 'empty' : 'ready';
 
   const retireReason = custodyGoverned
-    ? 'this home is custody-governed — its credentials change through the custody policy under your trustees\' quorum'
+    ? 'This Home uses a custody policy. Check its approval rules first.'
     : !rotationOk.ok ? rotationOk.reason : undefined;
 
   return (
@@ -186,8 +195,8 @@ export default function SignInPage() {
       title="Sign-in"
       description="Which credentials open this home and sign for it, on which devices — and the emails and phones we tell when something changes."
       actions={<FlexRow gap={0.5}>
-        <Button variant="primary" onClick={() => setAdd({ open: true, kind: 'passkey', label: 'Passkey' })} disabled={!session}>Add a passkey</Button>
-        <Button onClick={() => setAdd({ open: true, kind: 'wallet', label: 'Wallet' })} disabled={!session}>Add a wallet</Button>
+        <Button id="add-passkey" variant="primary" onClick={() => setAdd({ open: true, kind: 'passkey', label: 'Passkey' })} disabled={!session}>Add a passkey</Button>
+        <Button id="add-wallet" onClick={() => setAdd({ open: true, kind: 'wallet', label: 'Wallet' })} disabled={!session}>Add a wallet</Button>
       </FlexRow>}
     >
       <BasisLine needs="a credential that signs for you" />
@@ -196,7 +205,7 @@ export default function SignInPage() {
       <Panel
         title="Signs for you"
         icon={<FingerprintIcon size={18} />}
-        count={custody.length}
+        count={total ?? undefined}
         state={panelState}
         aside={total != null && set ? <Meta>{total} on chain{set.unlabelled.passkeys + set.unlabelled.custodians > 0 ? ` · ${set.unlabelled.passkeys + set.unlabelled.custodians} unlabelled` : ''}{custodyGoverned ? ' · custody-governed' : ''}</Meta> : undefined}
         unknown={{ read: readError ?? 'your credentials' }}
@@ -212,6 +221,11 @@ export default function SignInPage() {
               side={<FlexRow gap={0.4}>
                 <Chip tone={STATE_TONE[r.state]}>{STATE_WORDS[r.state]}</Chip>
                 <Button size="sm" onClick={() => setRename({ row: r, label: r.label })}>Rename</Button>
+                {r.ref?.kind === 'passkey' && r.onChain && personAgent && whitelabel.onboarding.credentialMethods.includes('passkey') && (
+                  <Button size="sm" onClick={() => {
+                    if (r.ref?.kind === 'passkey') setAdd({ open: true, kind: 'passkey', pendingLink: { person: personAgent, credentialIdDigest: r.ref.credentialIdDigest } });
+                  }}>Retry sign-in link</Button>
+                )}
                 {r.kind === 'passkey' && r.thisDevice && thisDevicePasskey && (
                   <Button size="sm" onClick={() => void openRotation(false)} disabled={!!retireReason} title={retireReason}>Replace</Button>
                 )}
@@ -232,7 +246,7 @@ export default function SignInPage() {
         </List>
         <div className="ui-panel-body">
           {set && set.unknown.length > 0 && <Unknown read={set.unknown.join(', ')} partial />}
-          {total === 1 && <Note>One credential opens this home. Lose it and nothing can bring it back — add a second of another kind.</Note>}
+          {set && <Note>{recoveryReadiness(set).advice}</Note>}
           {thisDevicePasskey && !custodyGoverned && (
             <FlexRow gap={0.5} style={{ marginBottom: '.5rem' }}>
               <Button size="sm" onClick={() => setApprove(true)}>Add another device</Button>
@@ -282,15 +296,30 @@ export default function SignInPage() {
       )}
 
       {/* ── Dialogs ─────────────────────────────────────────────────────────────────────────────────── */}
-      <Dialog open={!!add.open} onClose={() => { if (!add.step) setAdd({}); }} title={add.kind === 'wallet' ? 'Add a wallet' : 'Add a passkey'} description="A second credential of another kind is what makes a lost device survivable. Adding one changes nothing you have granted (spec 408 §1.2): your address, your name and every grant stay as they are. You can also say “add a passkey” to your agent.">
+      <Dialog open={!!add.open} onClose={() => { if (!add.step) setAdd({}); }} title={add.pendingLink ? 'Link a registered passkey' : add.kind === 'wallet' ? 'Add a wallet' : 'Add a passkey'} description={add.pendingLink
+        ? 'Confirm the sign-in link for the existing passkey without adding a new credential.'
+        : 'Keep your current credential. Choose a spare you control independently and approve the addition with your current signer.'}>
         {add.done ? (
-          <Stack gap={0.5}><p className="onboarding-hint ok">✓ {add.done}.</p><FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow></Stack>
+          <Stack gap={0.5}>
+            <p className="onboarding-hint ok">✓ {add.done}.</p>
+            <Note>{testSpare}</Note>
+            {add.kind === 'passkey' && whitelabel.onboarding.credentialMethods.includes('passkey') && (
+              <Note>Visit the same site where you created the passkey. Compare the Home address before continuing.<br /><code style={{ overflowWrap: 'anywhere' }}>{personAgent}</code></Note>
+            )}
+            <FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow>
+          </Stack>
         ) : !can('credential.add').ok ? (
           <StepUp act="credential.add" onDone={() => { /* the session re-opened custody-grade; the dialog stays */ }} />
         ) : add.step ? (
           <FlexRow gap={0.4} className="muted"><span className="spinner" /> {add.step}</FlexRow>
+        ) : add.pendingLink ? (
+          <FlexRow gap={0.5} justify="flex-end">
+            <Button onClick={() => setAdd({})}>Close</Button>
+            <Button variant="primary" onClick={() => void runAdd()}>Retry link</Button>
+          </FlexRow>
         ) : (
           <Stack gap={0.6}>
+            {add.kind && !whitelabel.onboarding.credentialMethods.includes(add.kind) && <Note>This method is unavailable at sign-in here. Adding a signer alone cannot establish backup access.</Note>}
             <Field label={add.kind === 'wallet' ? 'Name for this wallet' : 'Name for this passkey'} hint="Shown in your list — the device or the wallet it lives in.">
               <input className="onboarding-input" value={add.label ?? ''} onChange={(e) => setAdd((a) => ({ ...a, label: e.target.value }))} />
             </Field>
@@ -313,12 +342,12 @@ export default function SignInPage() {
         onClose={() => { if (!rotate.step) setRotate({}); }}
         title={rotate.move ? 'Move to another Home' : 'Replace this device’s passkey'}
         description={rotate.move
-          ? 'At the other Home, open “Move your Home here”, create a passkey there and paste its ticket below. One signature here adds that passkey, retires this device’s, and re-approves everything you have granted — so nothing you connected has to reconnect. It is not a recovery: nothing was lost, and the other Home is trusted with a public key and nothing else.'
-          : 'A new passkey is created on this device and the old one retired. Everything you have granted — apps, your agent’s planes, friends — is re-approved under the new key in the same signature, so nothing you connected has to reconnect. Untick anything you want to stop.'}
+          ? 'At the other Home, open “Move your Home here”, create a passkey and paste its ticket below. Review the grants to keep before you retire this device’s passkey.'
+          : 'Review the grants to keep. Your current passkey approves the replacement. Then confirm the new passkey to sign in and update your grants. Some apps may need you to reconnect.'}
       >
         {rotate.done ? (
           <Stack gap={0.5}>
-            <p className="onboarding-hint ok">✓ {rotate.done.movedTo ? `Moved — sign in at ${rotate.done.movedTo} with the passkey you created there` : 'Passkey replaced'} — {rotate.done.reapproved} grant{rotate.done.reapproved === 1 ? '' : 's'} re-approved{rotate.done.reissued ? `, ${rotate.done.reissued} re-issued` : ''}{rotate.done.struck ? `, ${rotate.done.struck} revoked` : ''}. Your agent, name and connected apps are unchanged.</p>
+            <p className="onboarding-hint ok">✓ {rotate.done.movedTo ? `Moved — sign in at ${rotate.done.movedTo} with the passkey you created there` : 'Passkey replaced'} — {rotate.done.reapproved} grant{rotate.done.reapproved === 1 ? '' : 's'} re-approved{rotate.done.reissued ? `, ${rotate.done.reissued} re-issued` : ''}{rotate.done.struck ? `, ${rotate.done.struck} excluded` : ''}. Your account address stays the same.</p>
             {rotate.done.warnings.map((w, i) => <p key={i} className="onboarding-hint taken" style={{ fontSize: '.85rem' }}>{w}</p>)}
             <FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setRotate({})}>Done</Button></FlexRow>
           </Stack>
@@ -364,10 +393,15 @@ export default function SignInPage() {
               </div>
             )}
             {(rotate.warnings ?? []).map((w, i) => <p key={i} className="muted" style={{ fontSize: '.8rem', margin: 0 }}>{w}</p>)}
-            <p className="ui-note" style={{ margin: 0 }}>Signed by: the passkey being retired, as its last act. What does not change: your address, your name, your records.</p>
+            {rotate.wires && <label className="ui-note">
+              <input type="checkbox" checked={!!rotate.reviewed} onChange={e => {
+                const reviewed = e.target.checked;
+                setRotate(x => ({ ...x, reviewed }));
+              }} /> I reviewed this list and approve keeping the selected grants and listed modules. Unchecked grants may stop working.
+            </label>}
             <FlexRow gap={0.5} justify="flex-end">
               <Button onClick={() => setRotate({})}>Cancel</Button>
-              <Button variant="primary" disabled={!!rotate.move && !(rotate.ticketText ?? '').trim()} onClick={() => void runRotation()}>{rotate.move ? 'Move (sign once here)' : 'Replace passkey'}</Button>
+              <Button variant="primary" disabled={!rotate.reviewed || (!!rotate.move && !(rotate.ticketText ?? '').trim())} onClick={() => void runRotation()}>{rotate.move ? 'Move (sign once here)' : 'Replace passkey'}</Button>
             </FlexRow>
           </Stack>
         )}

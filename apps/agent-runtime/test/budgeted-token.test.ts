@@ -7,6 +7,7 @@
 // serialize a BigInt" against every real delegation — caught in the browser, not by a test. Hence the
 // BigInt fields below: the fixture is shaped like the real thing on purpose.
 import { describe, it, expect, beforeEach } from 'vitest';
+import { withRealAudit } from './helpers/audit-store.js';
 import { budgetedDelegationToken, forgetBudgetedToken } from '../src/index.js';
 
 const DELEGATOR = '0x3D653CbAB0C99B1513439758eb2eAc2039caa6E1';
@@ -26,12 +27,13 @@ function delegation(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+const env = withRealAudit({});
 let mints: number;
 const args = (d = delegation()) => ({
   delegation: d,
   signerAddress: SIGNER as `0x${string}`,
   signMessage: async () => { mints += 1; return `0x${'cd'.repeat(65)}` as `0x${string}`; },
-  auditSink: { write: async () => {} } as never,
+  env: env as never,
   correlationId: 'test',
 });
 
@@ -103,5 +105,24 @@ describe('the minted delegation token is reused within its budget', () => {
     forgetBudgetedToken(t);
     await budgetedDelegationToken(args(d));
     expect(mints).toBe(2);
+  });
+});
+
+describe('the audit store belongs to the minting environment', () => {
+  it('does not return a cached token or start a mint for an unconfigured environment', async () => {
+    const input = args(delegation({ salt: 501n }));
+    await budgetedDelegationToken(input);
+    const signMessage = async () => { throw new Error('unexpected signing'); };
+    await expect(budgetedDelegationToken({ ...input, env: {} as never, signMessage })).rejects.toThrow('required runtime audit');
+    await expect(budgetedDelegationToken({ ...input, env: undefined as never, signMessage })).rejects.toThrow('required runtime audit');
+  });
+
+  it('never shares an in-flight mint or cached token across independently audited Workers', async () => {
+    const input = args(delegation({ salt: 502n }));
+    const second = { ...input, env: withRealAudit({}) as never };
+    const [firstToken, secondToken] = await Promise.all([budgetedDelegationToken(input), budgetedDelegationToken(second)]);
+    expect(firstToken).not.toBe(secondToken);
+    expect(await budgetedDelegationToken(input)).toEqual(firstToken);
+    expect(await budgetedDelegationToken(second)).toEqual(secondToken);
   });
 });

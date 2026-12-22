@@ -10,6 +10,7 @@
 // promptless homes) run unchanged, their `/a2a/interactions/...` calls routed into a REAL InteractionsDO. What is faked
 // is only the chain: ERC-1271 accepts a signature that recovers to the account's key, or a 0x03 wire whose digest the
 // account approved; `hasPasskey` names the steward's passkey as a custodian of the organization.
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { recoverAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -96,6 +97,7 @@ beforeEach(() => {
     if (r) return r;
     return new Response(JSON.stringify({ ok: false }), { status: 404 });
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN_ID, [[PERSON, PASSKEY], [PERSON, '0x' + '99'.repeat(32)]]);
   restore = () => { globalThis.fetch = original; route = null; };
 });
 afterEach(() => restore());

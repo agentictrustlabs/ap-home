@@ -7,11 +7,13 @@
 // and the organization's records do (credential-issue.ts).
 import { createAkcsEs256Signer, p256JwkThumbprint, type AkcsEs256Signer } from '@agenticprimitives/key-custody';
 import { createEs256EvidenceMinter } from '@agenticprimitives/delegation';
+import { requiredRuntimeStore, type RuntimeAuditEnv } from './audit-d1.js';
+import { mintAuditedIssuanceEvidence } from './credential-issuance-audit.js';
 import { credentialDigestOf } from '@agenticprimitives/estate-projection';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import type { CredentialIssueDeps } from './credential-issue.js';
 
-export interface CredentialIssuerEnv extends AkcsEnv {
+export interface CredentialIssuerEnv extends AkcsEnv, RuntimeAuditEnv {
   /** The runtime's issuance-evidence key (P-256 private scalar, hex) — a secret; its JWK is in the key service's JWKS. */
   ISSUANCE_EVIDENCE_ES256_KEY?: string;
   /** The `iss` and `aud` the key service's `[authority_evidence]` pins. */
@@ -25,6 +27,7 @@ export function credentialIssuerDeps(env: CredentialIssuerEnv): Pick<CredentialI
   // ask on the estate answer 500 (2026-10-16, the key id uploaded in the key's place). A bad key now fails the issuing act
   // alone, with its reason.
   const { ISSUANCE_EVIDENCE_ES256_KEY: key, ISSUANCE_EVIDENCE_ISSUER: issuer, ISSUANCE_EVIDENCE_AUDIENCE: audience } = env;
+  const auditSink = requiredRuntimeStore(env);
   let minter: ReturnType<typeof createEs256EvidenceMinter> | null = null;
   const minterOf = () => (minter ??= createEs256EvidenceMinter({ privateKeyHex: key, issuer, audience }));
   // One signer per issuing key: its public key is read from the service once and every answer is checked against it.
@@ -32,16 +35,19 @@ export function credentialIssuerDeps(env: CredentialIssuerEnv): Pick<CredentialI
   const signerFor = (keyId: string): Promise<AkcsEs256Signer> => {
     let s = signers.get(keyId);
     if (!s) {
-      s = createAkcsEs256Signer(agenticKmsConfig(env), { keyId, signingPurpose: 'ES256_ISSUE_SHA256' });
+      s = createAkcsEs256Signer({ ...agenticKmsConfig(env), ...(auditSink ? { auditSink } : {}) }, { keyId, signingPurpose: 'ES256_ISSUE_SHA256' });
       s.catch(() => signers.delete(keyId));
       signers.set(keyId, s);
     }
     return s;
   };
   return {
-    issuingSign: async (akcsKeyId, message, evidence) => (await signerFor(akcsKeyId)).sign(message, evidence),
+    issuingSign: async (akcsKeyId, message, evidence) => {
+      if (!auditSink) throw new Error('required issuer audit unavailable');
+      return (await signerFor(akcsKeyId)).sign(message, evidence);
+    },
     issuerPublicJwk: async (akcsKeyId) => (await signerFor(akcsKeyId)).publicJwk() as unknown as Record<string, unknown>,
-    mintIssuanceEvidence: async (subject, claims) => minterOf().mint(subject, claims),
+    mintIssuanceEvidence: (subject, claims) => mintAuditedIssuanceEvidence(auditSink, minterOf, subject, claims),
     credentialDigestOf: async (jwt) => credentialDigestOf(jwt),
     thumbprintOf: (jwk) => p256JwkThumbprint(jwk),
     sha256Hex: async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join(''),

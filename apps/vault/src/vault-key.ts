@@ -32,10 +32,11 @@ import {
 } from '@agenticprimitives/delegation';
 import { selectVaultKeyProvider, akcsVaultKeyRef, AKCS_KEY_REF_PREFIX } from '@agenticprimitives/key-custody';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
-import { cachingDekWrapper } from './dek-cache';
+import { versionedAkcsWrapper } from './akcs-vault-versions.js';
+import { auditedDekWrapper } from './required-vault-audit.js';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
-import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
+import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
 // The UniversalSignatureValidator ABI lives in `chain-state-viem` — ONE declaration, so a
 // signature check here cannot drift from the one the authority reader makes.
 import { isRevokedAbi as DM_IS_REVOKED_ABI } from '@agenticprimitives/chain-state-viem';
@@ -219,10 +220,10 @@ export async function resolvePersonVault(env: VaultKeyEnv, owner: string): Promi
       serviceAccountJson: env.GCP_SERVICE_ACCOUNT_JSON,
     });
   }
-  // VL-W3 — memoize the KMS DEK-unwrap in-isolate (cachingDekWrapper). Sits downstream of this
-  // function's callers' per-op vault-key auth gate, so it never bypasses authorization; it only spares
-  // repeat reads the cross-cloud KMS `:decrypt` (the dominant read latency).
-  const wrapper = cachingDekWrapper(provider);
+  // Every object open needs an acknowledged decision, even with a cached data key.
+  const audited = auditedDekWrapper(env.DB, provider);
+  const wrapper = row.kms_key_ref.startsWith(AKCS_KEY_REF_PREFIX)
+    ? versionedAkcsWrapper(row.owner_address, audited) : audited;
   return {
     binding: bindingFromRow(row),
     authorization: delegationFromWire(row.authorization_json), // salt → bigint for hashDelegation
@@ -352,17 +353,12 @@ export function buildVaultKeyVerifier(
       if (grant.noSubdelegation !== true) return false;
       if (del.delegator.toLowerCase() !== binding.ownerPersonSA.toLowerCase()) return false;
 
-      // THE CHAIN DECIDES, ON A BOUNDED TERM (audit P1-3). The authorization is the person's standing permission for
-      // this host to unwrap her records, so it lasts exactly as long as the chain says it does: its signature must
-      // still verify (a recovery retires the credential that made it — recovery re-approves nothing) and its hash must
-      // not be revoked on the DelegationManager. A positive answer for the BOUND authorization (presented hash == the
-      // binding's pin) is remembered in D1 for SIG_VERDICT_TTL_SECONDS — the same term a delegation-signature verdict
-      // has — and then asked again. A miss, a different authorization, or bind time (`trustPin: false`) asks the chain.
-      const presentedHash = (await sha256Hex(canonicalize(delegationToWire(del)))) as Sha256;
-      const bound = trustPin && presentedHash === binding.authorizationHash;
-      const verdictKey = `vault-key-authorization:${presentedHash}`;
-      const legacyVerdictKey = (manager: Address) => `vault-key-authorization-legacy:${manager.toLowerCase()}:${presentedHash}`;
-      const legacy = bound ? legacyVaultKeyPolicy(env) : ({ allow: false } as const);
+      // A binding identifies the signed grant. Only current authority can permit its use.
+      // Never carry an allow verdict across requests, even for a previously pinned wire.
+      if (grant.kmsKeyRef.startsWith(AKCS_KEY_REF_PREFIX) && grant.kmsKeyRef !== akcsVaultKeyRef(del.delegator)) return false;
+      const presentedHash = await sha256Hex(canonicalize(delegationToWire(del)));
+      if (presentedHash !== binding.authorizationHash) return false;
+      const legacy = trustPin ? legacyVaultKeyPolicy(env) : ({ allow: false } as const);
       const servedAsLegacy = async (manager: Address) => {
         opts.onLegacy?.(manager);
         if (!countLegacyUse) return;
@@ -370,16 +366,7 @@ export function buildVaultKeyVerifier(
         await noteLegacyVaultKeyUse(env.DB, binding.ownerPersonSA, binding.allowedServerId, manager).catch((e) =>
           console.warn('[vault-key] legacy use not counted:', e instanceof Error ? e.message : String(e)));
       };
-      // AIMS M16 — what this answer rested on goes into the request's audit posture: a verdict served from D1 (B3) or a
-      // live read (which carries no block here). Recorded, never re-read.
       const vkNote = (source: string, answer: boolean | null) => noteObservation({ kind: 'vault-key-authorization', chainId: Number(env.CHAIN_ID), source, answer });
-      if (bound && (await hasSigVerdict(env.DB, verdictKey))) { vkNote('d1-verdict', true); return true; }
-      if (legacy.allow) {
-        for (const manager of legacy.managers) {
-          if (await hasSigVerdict(env.DB, legacyVerdictKey(manager))) { vkNote('d1-verdict-legacy', true); await servedAsLegacy(manager); return true; }
-        }
-      }
-
       const usv = env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim();
       if (!usv) {
         throw new Error('buildVaultKeyVerifier: UNIVERSAL_SIGNATURE_VALIDATOR is required to verify the vault-key authorization signature (fail-closed).');
@@ -398,14 +385,11 @@ export function buildVaultKeyVerifier(
         ]).then(([ok, revoked]) => ({ digest, ok, revoked }));
       };
       const current = await ask(env.DELEGATION_MANAGER as Address);
-      vkNote('chain-direct', current.ok === true && current.revoked === false);
-      if (current.ok === true && current.revoked === false) {
-        if (bound) await putSigVerdict(env.DB, verdictKey, Number(env.CHAIN_ID)).catch(() => {});
-        return true;
-      }
-      // Revoked on the current manager: withdrawn, whatever else is true.
-      if (current.revoked !== false || !legacy.allow) return false;
-      if (await isVaultKeyAuthorizationRevoked(env.DB, current.digest.toLowerCase())) return false;
+      const withdrawn = current.revoked !== false || await isVaultKeyAuthorizationRevoked(env.DB, current.digest.toLowerCase());
+      vkNote('chain-direct', current.ok === true && !withdrawn);
+      if (withdrawn) return false;
+      if (current.ok === true) return true;
+      if (!legacy.allow) return false;
       // Signed under a previous generation? Only if the owner's account accepts the signature NOW over that
       // generation's digest, and that manager has not revoked it, and it was not withdrawn here.
       for (const manager of legacy.managers) {
@@ -413,7 +397,6 @@ export function buildVaultKeyVerifier(
         if (prior.ok !== true) continue;
         if (prior.revoked !== false) return false;
         if (await isVaultKeyAuthorizationRevoked(env.DB, prior.digest.toLowerCase())) return false;
-        await putSigVerdict(env.DB, legacyVerdictKey(manager), Number(env.CHAIN_ID)).catch(() => {});
         await servedAsLegacy(manager);
         return true;
       }
@@ -573,8 +556,7 @@ export async function verifyAndStoreBinding(
   };
   // Validate the authorization end-to-end (caveat match + owner signature) using an
   // in-scope probe request (first authorized resource + op).
-  // `trustPin: false`: the candidate's pin was computed from this same authorization just above, so the per-op
-  // pin short-circuit does not apply here; bind time always runs the on-chain signature check.
+  // A new binding must be signed for the current deployment.
   const verdict = await buildVaultKeyVerifier(env, { trustPin: false }).verify({
     authorization: input.authorization,
     binding: candidate,
@@ -595,6 +577,9 @@ export async function verifyAndStoreBinding(
   // The same live authorization keeps the expiry it already has, or an earlier one: re-sending it cannot extend it.
   let expiresAt = input.expiresAt;
   const prior = await getAnyVaultKeyBindingRow(env.DB, input.owner, vaultServerId(env));
+  if (prior && (prior.vault_id !== input.vaultId || prior.kms_key_ref !== input.kmsKeyRef)) {
+    return { ok: false, reason: 'vault or wrapping key changed during reauthorization. Review data migration separately' };
+  }
   if (prior && !prior.revoked_at && (prior.authorization_digest === authorizationDigest || prior.authorization_hash === authorizationHash)) {
     const priorUntil = Date.parse(prior.expires_at);
     if (Number.isFinite(priorUntil) && priorUntil < until) expiresAt = prior.expires_at;
@@ -614,6 +599,6 @@ export async function verifyAndStoreBinding(
     authorization_hash: authorizationHash,
     authorization_digest: authorizationDigest,
   });
-  if (!written) return { ok: false, reason: 'this authorization was revoked; sign a new one' };
+  if (!written) return { ok: false, reason: 'authorization revoked or vault binding changed during reauthorization' };
   return { ok: true };
 }

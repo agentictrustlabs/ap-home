@@ -11,6 +11,7 @@
 //   RPC_URL=… RELAY_PRIVATE_KEY_FILE=~/.faithchain-deployer.key \
 //   npx tsx scripts/rotate-projection-signer.mts --from 0x<current signer agent> --to 0x<new> --estate-id 0x… \
 //     [--home https://… --by maya | --persona demo-admin | CUSTODIAN_KEY_ENV_FILE=… CUSTODIAN_KEY_VAR=…] [--dry-run]
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, type Address, type Hex } from 'viem';
@@ -30,7 +31,8 @@ const ENTRY_POINT = '0xf7855250B3363AB7649B10957d8908A9AFcdD4B5' as Address; con
 const PAYMASTER = (process.env.PAYMASTER ?? '0xbd93fEC6910ffD74F14709188b5a9B6C6965b2a7') as Address;
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };
 const envFile = process.env.CUSTODIAN_KEY_ENV_FILE ?? ''; const varName = process.env.CUSTODIAN_KEY_VAR ?? 'CUSTODIAN_PRIVATE_KEY';
-const fromRoster = persona ? ((JSON.parse(readFileSync('demo/personas.local.json', 'utf8')) as Record<string, { eoaPrivateKey?: string }>)[persona]?.eoaPrivateKey ?? '') : '';
+const fromRoster = persona ? ((JSON.parse(readFileSync(privateRosterPath(process.env.ROSTER), 'utf8')) as Record<string, { eoaPrivateKey?: string }>)[persona]?.eoaPrivateKey ?? '') : '';
+if (persona && !fromRoster) throw new Error('No key for the selected persona in ROSTER');
 const custodianKey = (fromRoster || process.env.CUSTODIAN_PRIVATE_KEY || (envFile ? (new RegExp(`^${varName}=['"]?(0x[0-9a-fA-F]{64})`, 'm').exec(readFileSync(envFile, 'utf8'))?.[1] ?? '') : '')) as Hex;
 let sign: (d: Hex) => Promise<Hex>; let who: string;
 if (home && by) {

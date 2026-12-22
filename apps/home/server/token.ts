@@ -20,6 +20,7 @@ import { resolveClient, isAllowedRelyingOriginAsync } from './_lib/oidc-registry
 import { CHAIN_ID } from '../src/lib/chain';
 import { idTokenTtl } from './_lib/session-ttl';
 import { DEMO_MARK, demoKeySigned, mintIdTokenWithProvenance } from './_lib/demo-provenance';
+import { demoSubjectAllowed } from './_lib/demo-subject';
 import { nameClaimForIdToken } from '../src/lib/new-member';
 
 
@@ -86,7 +87,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // accepting an unknown delegation.
       return jsonCors({ error: 'no enrollment binding for this delegation; re-enroll required' }, request, 401);
     }
-    const bind = JSON.parse(bindRaw) as { client_id: string; agent_name?: string; profile_name?: string; profile_email?: string; made_by?: string };
+    const bind = JSON.parse(bindRaw) as { client_id: string; agent_name?: string; profile_name?: string; profile_email?: string; made_by?: string; demo_custodian?: string };
     if (bind.client_id !== body.client_id) {
       return jsonCors({ error: 'delegation was issued for a different client; re-enroll required' }, request, 401);
     }
@@ -96,10 +97,16 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     // Spec 448 rule 3 — a renewal of a demo-made sign-in stays marked: the binding says so, or the delegation's own
     // signature was made by a demo key.
     const demo = bind.made_by === DEMO_MARK || (await demoKeySigned(env, v.digest, body.delegation.signature));
+    const sub = toCanonicalAgentId(CHAIN_ID, body.delegation.delegator);
+    // The delegation can remain valid on a separate organization after the
+    // original person has retired this demo key. Recheck both before renewal.
+    if (demo && !(await demoSubjectAllowed(env, { sub, made_by: DEMO_MARK, demo_custodian: bind.demo_custodian }, 'id-token'))) {
+      return jsonCors({ error: 'demo_custody_unverified' }, request, 401);
+    }
     const idToken = await mintIdTokenWithProvenance(
       {
         iss,
-        sub: toCanonicalAgentId(CHAIN_ID, body.delegation.delegator),
+        sub,
         aud: body.client_id,
         // Same rule as /oidc/grant: the `<label>.me` handle when there is one, the member's human
         // profile name when there isn't, nothing when there is neither.
@@ -113,6 +120,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       },
       signer,
       demo,
+      bind.demo_custodian,
     );
     // Refresh the binding window so a steadily-used delegation doesn't fall off the
     // cliff mid-session (same TTL semantics as the id_token).

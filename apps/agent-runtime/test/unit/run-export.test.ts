@@ -223,7 +223,7 @@ describe('a step’s substance reaches the asker’s inspector and nothing else'
 // check meaningless if it were.
 describe('an assessment refuses rather than inventing what it judges', () => {
   it('J2 — criteria stated AFTER the run are refused, not reordered', async () => {
-    const { validateAssessment } = await import('@agenticprimitives/evaluation');
+    const { validateAssessment } = await import('@agenticprimitives/provenance/observations');
     const late = {
       schema: 'apeval/AssessmentV1' as const,
       subject: { runRef: 'r1', recordDigest: 'sha256:a', at: '2026-02-01T00:00:00Z' },
@@ -239,7 +239,7 @@ describe('an assessment refuses rather than inventing what it judges', () => {
   });
 
   it('the criteria digest is the one the judging package computes, so every reader finds the same document', async () => {
-    const { outcomeCriteriaDigest } = await import('@agenticprimitives/evaluation');
+    const { outcomeCriteriaDigest } = await import('@agenticprimitives/provenance/observations');
     const spec = { outcomeId: 'out_1', revision: 1, criteria: [{ criterionId: 'c1', kind: 'acceptance', statement: 'answered' }] };
     // Stable across key order, and different for a different revision — the two properties an assessment's
     // citation rests on.

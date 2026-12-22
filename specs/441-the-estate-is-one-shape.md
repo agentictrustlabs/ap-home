@@ -186,12 +186,20 @@ the method, because a security claim nobody can reproduce is worse than no claim
 W1 is deliberately read-only: it measures before it changes anything, because the only reason this spec exists is
 that nothing was measuring.
 
-### 7.1 What W1 corrected in this spec, before a single deploy
+### 7.1 Current estate signing policy · NEW-C2, December 19
+
+The local person root established in D4 remains in place. The Core subject-only signer now
+accepts that dedicated root and a signing audit with managed relay and envelope settings.
+Each runtime forces `A2A_ALLOW_LOCAL_MASTER_KEY` to `false` even when the binding is absent. Upgrade the installed dependency,
+runtime and setting together. Do not change a live flag on a worker that still depends on it.
+The earlier W1 configuration below documents why older versions required the flag.
+
+#### Earlier W1 decision
 
 Writing the posture table, I set `A2A_ALLOW_LOCAL_MASTER_KEY = "false"`, reasoning that with the relayer and the
 interactions key in the KMS there is nothing local left to sign. The gate flagged both estates, and the code says
 why the flag exists: `key-custody`'s `LocalSecp256k1Signer` refuses `NODE_ENV=production` unless it is true, and
-custody is local on every estate by D4. `false` would have broken custody on both. The shape now carries `true`
+custody is local on every estate by D4. `false` would have broken custody on both. The earlier shape carried `true`
 with the reason written down — **it is the cost of D4 made visible, and it leaves the day custody moves into the
 tenant.** This is the argument for a gate that measures before it converges: the first thing it caught was the
 spec's own mistake.
@@ -331,3 +339,39 @@ not parse, and a wish to rename both estates' legacy callers (now recorded in th
   package would own is the derive function if a second product ever needs it (ADR-0021).
 - It does not promise the builder charters agents unattended. Chartering spends authority and signs as a custodian;
   the builder prepares and the human signs, as everywhere else.
+
+## Isolate key service administration from deployment (A1202-H-19 and H-20)
+
+A town or hosted one-click build consumes an operator-prepared grant. No cloud VM login, remote
+commands, network administration or token minting in an Actions runner. Retain local operator
+tooling as a separate privileged action. Require the approved estate and request, two distinct
+key identifiers and two distinct, time-limited worker credentials. Verify the exact grant hash
+against the reviewed deployment record and both signatures against the configured Ed25519 issuer.
+The test build uses only synthetic data. The owner deployment still consumes the sealed package.
+Do not change existing worker secrets, key material or account state during this source change.
+
+Limit new static pilot handoffs to seven days with at least two hours remaining on delivery.
+Allow shorter lifetimes with timely renewal. A production deployment needs renewable workload
+identity. Track replacement and withdrawal of legacy tokens separately from the build change.
+
+## Deploy the revision that passed CI (A1202-H-19)
+
+For every credentialed estate workflow, require successful push CI on the
+selected master revision. Check the current remote master again after setup,
+before running the operator step. Stop if that revision changed or the latest
+CI run is no longer successful. Preserve the generated-file exception for
+resuming an approved estate. Its Home source is the checked master revision,
+never the generated checkpoint. Check a separate Town checkout against its
+own repository, master revision and push CI before using its tools or files.
+
+Pin the Home GitHub repository and full revision in both the one-click
+and demo rebuild requests. Confirm the deployment ID and source revision
+when the provider reports readiness. An absent or inconsistent receipt
+requires operator reconciliation before proceeding. This check cannot
+reverse a completed deployment. Local operators retain their existing
+credentials. Local rebuilds use the current successful master commit of
+the named repository. A dry run must make no provider calls.
+
+CI checks on this path do not cover direct pushes of generated configuration,
+automatic provider deployments, or an independent review of the configuration.
+Track these separately before publication.

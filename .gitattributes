@@ -1,0 +1,32 @@
+# Source snapshots carry no release credentials or executable deployment workflows.
+/.github/workflows export-ignore
+.env export-ignore
+.env.local export-ignore
+.dev.vars export-ignore
+# Deployment-specific demo data stays with its operator.
+/demo/*.json export-ignore
+/demo/personas.json -export-ignore
+/apps/estate/assets/architecture/vetting export-ignore
+/docs/architecture/harness-architecture-diagrams.md export-ignore
+/docs/architecture/harness-feature-priorities.md export-ignore
+/docs/architecture/ux-strategy-product-brief.md export-ignore
+/docs/split-status.md export-ignore
+/specs/370-harness-parity-ledger-and-program.md export-ignore
+/specs/375-trigger-kinds-and-event-driven-coordination.md export-ignore
+/specs/397-home-mcp-claude-entrance-to-the-person-agent.md export-ignore
+/specs/398-agentic-primitives-ux-strategy.md export-ignore
+# Keep private tooling and operator state outside source archives.
+/.cursor export-ignore
+/.claude export-ignore
+/.claudeignore export-ignore
+/.codex export-ignore
+/.mcp.json export-ignore
+/apps/*/wrangler.toml export-ignore
+/apps/*/wrangler.jsonc export-ignore
+/estates export-ignore
+/.agentic/definitions export-ignore
+# Live review records belong with the operator. Keep the public record contract.
+/docs/faith/acceptance.md export-ignore
+/docs/faith/browser-evidence.json export-ignore
+/docs/faith/live-intent-evidence.json export-ignore
+/docs/faith/native-record-evidence.json export-ignore

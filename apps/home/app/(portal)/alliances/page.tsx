@@ -27,7 +27,16 @@ import {
 import { addToAllianceGroup, issueOrgEntitlement } from '../../../src/lib/entitlements-admin';
 
 import { Loading } from '../../../src/components/shared/Loading';
-const EXPLORER = 'https://sepolia.basescan.org/address/';
+import { ExplorerLink } from '../../../src/components/shared/ExplorerLink';
+
+function AllianceAddress({ address }: { address: string }) {
+  return (
+    <span style={{ fontSize: '.8rem', color: 'var(--color-text-muted)' }}>
+      {address.slice(0, 10)}…{address.slice(-6)} <ExplorerLink address={address} />
+    </span>
+  );
+}
+
 const isAddr = (s: string) => /^0x[0-9a-fA-F]{40}$/.test(s.trim());
 
 /** One entry of the person-vault `impact-relationships` projection (shape owned by the GC impact
@@ -137,9 +146,7 @@ export default function AlliancesPage() {
               {plainOrgs.map((o) => (
                 <div key={o.agent} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', padding: '0.55rem 0', borderBottom: '1px solid var(--color-border)', flexWrap: 'wrap', alignItems: 'center' }}>
                   <b>{o.agentName ?? `${o.agent.slice(0, 10)}…`}</b>
-                  <a href={`${EXPLORER}${o.agent}`} target="_blank" rel="noreferrer" style={{ fontSize: '.8rem', color: 'var(--color-text-muted)' }}>
-                    {o.agent.slice(0, 10)}…{o.agent.slice(-6)} · explorer ↗
-                  </a>
+                  <AllianceAddress address={o.agent} />
                 </div>
               ))}
             </div>
@@ -214,9 +221,7 @@ function AllianceCard({ alliance, personSA }: { alliance: ImpactRelationship; pe
     <div className="dash-section" style={{ marginTop: '1rem' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'baseline' }}>
         <h2 style={{ margin: 0 }}>{display} <span className="manage-card-badge live" style={{ marginLeft: '0.4rem' }}>alliance</span></h2>
-        <a href={`${EXPLORER}${allianceSA}`} target="_blank" rel="noreferrer" style={{ fontSize: '.8rem', color: 'var(--color-text-muted)' }}>
-          {allianceSA.slice(0, 10)}…{allianceSA.slice(-6)} · explorer ↗
-        </a>
+        <AllianceAddress address={allianceSA} />
       </div>
 
       {!stewardship ? (
@@ -264,9 +269,7 @@ function AllianceCard({ alliance, personSA }: { alliance: ImpactRelationship; pe
               <div>
                 <b>{m.name}</b> <span className="manage-card-badge live" style={{ marginLeft: '0.4rem' }}>member</span>
               </div>
-              <a href={`${EXPLORER}${m.sa}`} target="_blank" rel="noreferrer" style={{ fontSize: '.8rem', color: 'var(--color-text-muted)' }}>
-                {m.sa.slice(0, 10)}…{m.sa.slice(-6)} · explorer ↗
-              </a>
+              <AllianceAddress address={m.sa} />
             </div>
           ))}
         </>

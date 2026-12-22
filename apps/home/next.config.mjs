@@ -3,19 +3,20 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalWindowHeaders } from './src/lib/approval-window-headers.mjs';
 
-/** @type {import('next').NextConfig} */
-const DEMO_A2A_URL = process.env.DEMO_A2A_URL || 'https://demo-a2a-production.richardpedersen3.workers.dev';
-// spec 278 P5: the vault-key ceremony POSTs the signed VaultKeyAuthorization to demo-mcp's
-// /custody/vault-key/bind. Proxy it same-origin (the demo-mcp bind route has no CORS) — same
-// pattern as /a2a. Production MUST set DEMO_MCP_URL; the fallback is solo-dev convenience only.
-const DEMO_MCP_URL = process.env.DEMO_MCP_URL || 'https://demo-mcp-production.richardpedersen3.workers.dev';
-// spec 288 §6 — MCP DATA (`/a2a/mcp/*`) routes through the Agentic Edge (web → edge → a2a → MCP) so the edge
-// signs the GatewayAssertion demo-a2a requires (DEMO_REQUIRE_GATEWAY_ASSERTION=true); auth/session/custody
-// (`/a2a/*`) stay direct to demo-a2a. demo-a2a is edge-required in prod, so the Home MUST route through the
-// edge or `/a2a/mcp/*` writes (e.g. the profile save) 401 `gateway_assertion_required`. Defaults to the prod
-// edge (matching DEMO_A2A_URL/DEMO_MCP_URL) so this works on Vercel WITHOUT a per-deploy env var; `??` lets a
-// local dev DISABLE it with an explicit `DEMO_EDGE_URL=''` (then `/a2a/mcp/*` goes direct to a local demo-a2a).
-const DEMO_EDGE_URL = process.env.DEMO_EDGE_URL ?? 'https://demo-edge-production.richardpedersen3.workers.dev';
+import { assertHomeDeployment } from './src/lib/deployment-safety.mjs';
+
+assertHomeDeployment(process.env);
+
+// Each service needs an explicit deployment URL. Omit unconfigured proxy rules.
+const configured = value => value?.trim().replace(/\/+$/, '');
+const DEMO_A2A_URL = configured(process.env.DEMO_A2A_URL);
+const DEMO_MCP_URL = configured(process.env.DEMO_MCP_URL);
+const MYORGWALLET_ISSUER_URL = configured(process.env.MYORGWALLET_ISSUER_URL);
+// Spec 288. An unset gateway must keep MCP requests out of the general A2A rewrite.
+// Only an explicitly empty URL opts an edge-less local development stack into direct routing.
+const DEMO_EDGE_URL = process.env.DEMO_EDGE_URL === ''
+  ? ''
+  : configured(process.env.DEMO_EDGE_URL) || 'https://edge.invalid';
 
 // EXT-001 / EXT-009 — security headers baseline applied to every route. A strict CSP
 // with nonces will land in a follow-up wave (the OIDC SPA mixes inline event handlers
@@ -95,12 +96,6 @@ const nextConfig = {
     '@agenticprimitives/identity-directory',
     '@agenticprimitives/identity-directory-adapters',
   ],
-  // V1 parity with the Vite dev proxy + the Pages `/a2a/*` proxy: forward the
-  // relayer calls to demo-a2a (strip the `/a2a` prefix). V2 replaces this with a
-  // real Route Handler (`app/a2a/[...path]/route.ts`).
-  // EXT-009: the hardcoded fallback hits a worker owned by an individual contributor;
-  // production deployments MUST set `DEMO_A2A_URL` explicitly. The fallback is
-  // retained only for solo-dev convenience and is not part of the deployment surface.
   async rewrites() {
     return [
       // spec 288 §6 — MCP DATA through the edge when required (matched BEFORE the general /a2a rule). The edge
@@ -108,15 +103,17 @@ const nextConfig = {
       ...(DEMO_EDGE_URL
         ? [{ source: '/a2a/mcp/:path*', destination: `${DEMO_EDGE_URL}/mcp/:path*` }]
         : []),
-      ...[['status','issuer/status'],['configuration','issuer/configuration'],['register','issuer/register'],['a2a','a2a']].map(([source,target])=>({source:'/wallet-issuer/'+source,destination:'https://myorgwallet-a2a-faithnet.richardpedersen3.workers.dev/'+target})),
+      ...(MYORGWALLET_ISSUER_URL ? [
+        ['status', 'issuer/status'], ['configuration', 'issuer/configuration'], ['register', 'issuer/register'], ['a2a', 'a2a'],
+      ].map(([source, target]) => ({ source: '/wallet-issuer/' + source, destination: `${MYORGWALLET_ISSUER_URL}/${target}` })) : []),
       ...(DEMO_EDGE_URL ? [{ source:'/wallet-agent/:handle',destination:`${DEMO_EDGE_URL}/api/a2a/:handle` }] : []),
       // The Salt mandate binds this exact estate. Keep the approval endpoint
       // on that runtime even when the standard proxy uses a workers.dev alias.
       { source: '/a2a/presence/network-consent', has: [{ type: 'host', value: '(?:www[.])?faithnet[.]me' }],
         destination: 'https://a2a.faithnet.io/presence/network-consent' },
-      { source: '/a2a/:path*', destination: `${DEMO_A2A_URL}/:path*` },
+      ...(DEMO_A2A_URL ? [{ source: '/a2a/:path*', destination: `${DEMO_A2A_URL}/:path*` }] : []),
       // spec 278 P5 — vault-key ceremony → demo-mcp (server-side proxy; dodges CORS on /bind). NOT a data read.
-      { source: '/mcp-bind/:path*', destination: `${DEMO_MCP_URL}/:path*` },
+      ...(DEMO_MCP_URL ? [{ source: '/mcp-bind/:path*', destination: `${DEMO_MCP_URL}/:path*` }] : []),
     ];
   },
   async redirects() {

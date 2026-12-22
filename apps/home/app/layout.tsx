@@ -1,14 +1,9 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
 import './globals.css';
 import '../src/components/portal/chat/chat.css';
 import '../src/components/portal/settings/settings.css';
 import '../src/components/shared/ui/ui.css';
 import { GOOGLE_SITE_VERIFICATION, SITE_DESCRIPTION, SITE_KEYWORDS, SITE_ORIGIN } from '../src/seo/site';
-
-// Brand typeface (Inter) exposed as --font-brand; the warm palette + the rest of the
-// vertical identity live in app config (whitelabel) + globals.css (ADR-0021).
-const inter = Inter({ subsets: ['latin'], variable: '--font-brand', display: 'swap' });
 
 const BRAND = process.env.NEXT_PUBLIC_BRAND_NAME || 'Faithnet';
 // What a search engine and a link preview see (src/seo/site.ts owns the words and the origin). Pages that
@@ -35,7 +30,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en">
       <body>{children}</body>
     </html>
   );

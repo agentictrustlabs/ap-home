@@ -29,7 +29,7 @@ vi.mock('../_lib/verify-stewardship', () => ({
 import { onRequestGet } from './received-delegations';
 
 let store: Map<string, string>;
-const env = { AUTH_CODES: { get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => { store.set(k, v); }, delete: async () => {} } } as never;
+const env = { AUTH_CODES: { get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => { store.set(k, v); }, delete: async () => {} } };
 const read = async () => {
   const r = await onRequestGet({ request: new Request('https://home.test/connect/received-delegations', { headers: { authorization: 'Bearer t' } }), env } as never);
   return ((await r.json()) as { received: Array<{ viaOrg: string }> }).received;
@@ -44,6 +44,15 @@ beforeEach(() => {
 });
 
 describe('/connect/received-delegations — the roster of organizations the caller provably stewards', () => {
+  it('reports an unavailable configured relationships source before consulting any cached steward link', async () => {
+    store.set(`related-idx:${PERSON}`, JSON.stringify([MINE]));
+    store.set(`related:${PERSON}:${MINE}`, JSON.stringify({ stewardshipDelegation: { delegator: MINE, delegate: PERSON, signature: 'real' } }));
+    const request = new Request('https://home.test/connect/received-delegations', { headers: { authorization: 'Bearer t' } });
+    const r = await onRequestGet({ request, env: { ...env, A2A_CUSTODY_URL: 'https://runtime.invalid' } } as never);
+    expect(await r.json()).toEqual({ received: [], incomplete: true });
+    expect(h.verified).toEqual([]);
+  });
+
   it('KV path: a self-written steward link with no wire (or a forged one) reads nothing; a real wire reads the roster', async () => {
     store.set(`related-idx:${PERSON}`, JSON.stringify([MINE, THEIRS]));
     store.set(`related:${PERSON}:${MINE}`, JSON.stringify({ relationship: 'steward', stewardshipDelegation: { delegator: MINE, delegate: PERSON, signature: 'real' } }));

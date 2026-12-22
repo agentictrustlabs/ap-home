@@ -8,7 +8,7 @@
 // request body names is never that answer: custodians are public, so naming one proves nothing (spec 448 rule 1).
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import type { AgentSession } from '@agenticprimitives/types';
-import { DEFAULT_RPC_URL } from '../../src/lib/chain';
+import { CHAIN_ID, DEFAULT_RPC_URL } from '../../src/lib/chain';
 
 export type SessionCredential = { kind: 'eoa'; address: Address } | { kind: 'passkey'; digest: Hex };
 
@@ -56,12 +56,20 @@ export async function sessionCredential(
 export async function credentialCustodies(env: SessionCustodyEnv, account: Address, cred: SessionCredential): Promise<boolean> {
   const pc = createPublicClient({ transport: http(env.RPC_URL || DEFAULT_RPC_URL) });
   try {
+    if (cred.kind === 'passkey' && await pc.getChainId() !== CHAIN_ID) return false;
     return cred.kind === 'eoa'
       ? (await pc.readContract({ address: account, abi: CUSTODY_ABI, functionName: 'isCustodian', args: [cred.address] })) === true
       : (await pc.readContract({ address: account, abi: CUSTODY_ABI, functionName: 'hasPasskey', args: [cred.digest] })) === true;
   } catch {
     return false;
   }
+}
+
+/** A passkey login, including remembered consent, expires with that exact credential. */
+export async function currentPasskey(env: SessionCustodyEnv, sub: string, digest?: string): Promise<boolean> {
+  const match = /^eip155:(\d+):(0x[0-9a-fA-F]{40})$/.exec(sub);
+  if (!match || match[1] !== String(CHAIN_ID) || typeof digest !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(digest)) return false;
+  return credentialCustodies(env, match[2] as Address, { kind: 'passkey', digest: digest as Hex });
 }
 
 /** The session's own credential custodies `account` — the single custody test the Home's routes ask. */

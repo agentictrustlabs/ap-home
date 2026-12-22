@@ -1,0 +1,24 @@
+diff --git a/dist/approval-verifier.js b/dist/approval-verifier.js
+index ccb3f74c0142..c0b1d284f380 100644
+--- a/dist/approval-verifier.js
++++ b/dist/approval-verifier.js
+@@ -24,6 +24,12 @@ export function signedApprovalVerifier(opts) {
+     const rolesOf = async (approver) => {
+         try {
+-            const r = await opts.rolesOf(approver);
+-            return Array.isArray(r) ? r : [];
++            const roles = await opts.rolesOf(approver);
++            if (!Array.isArray(roles) || !roles.length)
++                return null;
++            for (const role of roles) {
++                if (typeof role !== 'string' || !role.trim())
++                    return null;
++            }
++            return roles;
+         }
+         catch {
+@@ -182,3 +188,2 @@ export function runRefLedger(uses) {
+ // `approvalsToSignWithMandate` lives in `./approval-binding.ts` (browser-safe subpath `@agenticprimitives/harness/approval-binding`).
+ export { approvalsToSignWithMandate } from './approval-binding.js';
+-//# sourceMappingURL=approval-verifier.js.map
+\ No newline at end of file

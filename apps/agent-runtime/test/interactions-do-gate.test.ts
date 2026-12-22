@@ -87,6 +87,7 @@ beforeEach(async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url);
     calls.push(url);
+    if (url === BROKER_ISS + '/connect/session-status') return Response.json({ active: true });
     if (url.includes('jwks')) {
       return jwksAvailable
         ? new Response(JSON.stringify(jwks), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -201,14 +202,10 @@ describe('the Home-session gate runs real verification', () => {
     expect((await call('channels.list', await mint(signer, caip(MEMBER), { exp: past }))).status).toBe(401);
   });
 
-  // `verifyAgentSession` rejects a future `iat` beyond clock skew — but the relying-app fallback does
-  // not check `iat`, so the request continues on that path. Asserted as the observed behaviour rather
-  // than the one I first assumed: the Home-session gate is strict; the relying path trades that for a
-  // downstream on-chain authorization check.
-  it('a future-dated iat fails the Home-session gate and falls through to the relying path', async () => {
+  it('refuses a future-dated iat on both session and relying-app paths', async () => {
     const future = Math.floor(Date.now() / 1000) + 3600;
     const r = await call('channels.list', await mint(signer, caip(MEMBER), { iat: future }));
-    expect(r.status).toBe(409);
+    expect(r.status).toBe(401);
   });
 
   // 400, not 401: the token is authentic, its SUBJECT is unusable. Distinguishing "I do not believe

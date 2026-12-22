@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-home/vault",
   "version": "0.0.2-alpha.25",
   "private": true,

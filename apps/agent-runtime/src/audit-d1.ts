@@ -5,7 +5,33 @@
 // `createRequiredD1AuditSink` rejects unless the row was stored (audit H-6) — the one to compose fail-hard.
 // Append-only by convention — INSERT only; no UPDATE/DELETE.
 
-import { asBestEffortAuditSink, createRequiredAuditSink, type AuditEvent, type BestEffortAuditSink, type RequiredAuditSink } from '@agenticprimitives/audit';
+import { asBestEffortAuditSink, createPiiGuardrailSink, createRequiredAuditSink, type AuditEvent, type BestEffortAuditSink, type RequiredAuditSink } from '@agenticprimitives/audit';
+import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
+
+export interface RuntimeAuditEnv extends ChainedSinkEnv {
+  DB?: D1Database;
+}
+
+/** The same store for action-selective sinks and providers that require a durable sink directly. */
+export function requiredRuntimeStore(env: RuntimeAuditEnv): RequiredAuditSink | null {
+  if (env.OPS || env.AUDIT_CHAIN) return chainedAuditSinkFor(env);
+  return env.DB ? createPiiGuardrailSink(createRequiredD1AuditSink(env.DB), { mode: 'redact' }) : null;
+}
+
+// These are the action names emitted by the pinned signing, delegation and
+// MCP packages. An authority event must be stored even when this request also
+// emits deferred telemetry. Keep the operation-specific spec 450 gates intact.
+const REQUIRED_RUNTIME_ACTIONS = new Set([
+  'key-custody.sign', 'key-custody.relay.sign', 'credential.issuance-evidence.mint',
+  'delegation.mint', 'delegation.revoke', 'delegation.verify.accept',
+  'mcp-runtime.service-mac.issue', 'mcp-runtime.service-mac.accept',
+  'mcp-runtime.with-delegation.accept', 'mcp-runtime.verify-resource.accept',
+  'mcp-runtime.invocation-proof.accept',
+  'key_release.approved', 'read',
+]);
+export function requiresRuntimeAudit(action: string): boolean {
+  return REQUIRED_RUNTIME_ACTIONS.has(action);
+}
 
 /**
  * THE REQUIRED FORM (audit H-6, spec 448 rule 7): a sink composed as required rejects when nothing was stored. Built on
@@ -16,7 +42,7 @@ export function createRequiredD1AuditSink(db: D1Database, table = 'audit_events'
   return createRequiredAuditSink(async (event: AuditEvent) => {
     const r = (await insertAuditRow(db, table, event)) as { success?: boolean; meta?: { changes?: number } } | null;
     const changes = r?.meta?.changes;
-    if (r?.success === false || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
+    if (r?.success !== true || changes !== 1) throw new Error(`audit event ${event.id} was not stored (changes=${String(changes)})`);
     return { stored: true } as const;
   });
 }

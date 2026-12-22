@@ -1,0 +1,150 @@
+diff --git a/dist/approval.js b/dist/approval.js
+index 0034d1b2b287..c06892707b4d 100644
+--- a/dist/approval.js
++++ b/dist/approval.js
+@@ -28,4 +28,6 @@ export async function approvalDigest(binding) {
+ }
+ const lc = (s) => String(s ?? '').toLowerCase();
++const named = (s) => typeof s === 'string' && s.length > 0 && s === s.trim();
++const names = (value) => Array.isArray(value) && Array.from(value).every(named);
+ /**
+  * THE binding an approval of this step is signed over — computed here for the loop and exported so a host computes the
+@@ -181,9 +183,15 @@ export async function judgeApprovals(input) {
+     for (let i = 0; i < obligations.length; i++) {
+         const o = obligations[i];
+-        const by = o.dischargeableBy ?? {};
++        const by = o.dischargeableBy;
++        if (!by || typeof by !== 'object' || Array.isArray(by)
++            || (by.role !== undefined && !named(by.role))
++            || (by.agents !== undefined && !names(by.agents))
++            || (by.distinctParty !== undefined && typeof by.distinctParty !== 'boolean')) {
++            return { ok: false, reason: `obligation ${o.kind} has malformed approver requirements` };
++        }
+         const agents = (by.agents ?? []).map(lc);
+         if (!by.role && agents.length === 0)
+             return { ok: false, reason: `obligation ${o.kind} names no approver (no role, no agents) — nobody can discharge it` };
+-        let threshold = by.threshold ?? (o.kind === 'quorum' ? 0 : 1);
++        let threshold = by.threshold === undefined ? (o.kind === 'quorum' ? 0 : 1) : by.threshold;
+         if (!Number.isSafeInteger(threshold) || threshold < 1)
+             return { ok: false, reason: `obligation ${o.kind} declares no usable threshold — a quorum must say how many` };
+@@ -195,5 +203,5 @@ export async function judgeApprovals(input) {
+         const mine = records.filter((r) => !!r && typeof r === 'object' && r.obligationIndex === i);
+         for (const record of mine) {
+-            if (typeof record.ref !== 'string' || !record.ref || typeof record.approver !== 'string' || !record.approver)
++            if (!named(record.ref) || !named(record.approver))
+                 continue;
+             const anchored = await bindingWithAnchor({ step, planDigest: input.planDigest, evidence: input.evidence, obligationKind: o.kind, obligationIndex: i, approver: record.approver, argsDigest });
+@@ -210,5 +218,5 @@ export async function judgeApprovals(input) {
+                 continue;
+             }
+-            if (!verdict || verdict.valid !== true)
++            if (!verdict || verdict.valid !== true || !named(verdict.approver))
+                 continue;
+             const who = lc(verdict.approver);
+@@ -217,8 +225,9 @@ export async function judgeApprovals(input) {
+             if (agents.length && !agents.includes(who))
+                 continue; // not among the declared approvers
+-            if (!(verdict.roles ?? []).length)
+-                continue; // a key that holds no verified role never discharges (spec 448 §0)
+-            if (by.role && !(verdict.roles ?? []).includes(by.role))
+-                continue; // does not hold the declared role
++            // Role data can arrive through a JSON port. Only a list of exact names establishes membership.
++            if (!names(verdict.roles) || !verdict.roles.length)
++                continue;
++            if (by.role && !verdict.roles.includes(by.role))
++                continue;
+             if (verdict.voice?.form === 'standing-approval') {
+                 // A standing approval is evidence only for a step that runs under the wire it names, and only bounded for the act.
+@@ -261,3 +270,2 @@ export async function judgeApprovals(input) {
+     return { ok: true, approved };
+ }
+-//# sourceMappingURL=approval.js.map
+\ No newline at end of file
+diff --git a/dist/loop.js b/dist/loop.js
+index f7c024cbc1ea..e1fcc3115c29 100644
+--- a/dist/loop.js
++++ b/dist/loop.js
+@@ -388,6 +388,10 @@ export async function runIntent(intent, opts) {
+             if (!ports.approvalVerifier)
+                 throw new OrchestrationError('no_approval_verifier', `step ${rs.stepRef} carries ${obligations.length} obligation(s) and no ApprovalVerifier is configured — an approval nobody evaluates is not an approval`);
+-            emit({ type: 'ApprovalRequested', runRef, stepRef: rs.stepRef, obligations });
+-            const outcome = await ports.approvalPort.request({ runRef, stepRef: rs.stepRef, intent, step: rs, obligations, evidence: decision.evidence, planDigest: currentPlanDigest });
++            // Spec 448 rule 6. Keep the requirements the policy set, including nested role and threshold fields,
++            // independent of what an observer displays or the collection port consumes.
++            emit({ type: 'ApprovalRequested', runRef, stepRef: rs.stepRef, obligations: structuredClone(obligations) });
++            const response = await ports.approvalPort.request({ runRef, stepRef: rs.stepRef, intent, step: rs, obligations: structuredClone(obligations), evidence: decision.evidence, planDigest: currentPlanDigest });
++            const outcome = response && (response.status === 'pending' || response.status === 'refused' || response.status === 'discharged')
++                ? response : { status: 'refused', reason: 'the approval port returned an unknown status' };
+             if (outcome.status === 'pending') {
+                 emit({ type: 'RunSuspended', runRef, stepRef: rs.stepRef, resumeToken: outcome.resumeToken });
+@@ -791,5 +795,5 @@ export async function runIntent(intent, opts) {
+     const isUntrusted = (value, toolId) => isUntrustedContent(value, { firstParty: !!toolId && firstPartyTool(toolId) });
+     /** The intent as admission judges it: only the principal's own words are "the words" (a marked goal is not hers). */
+-    const admissionIntent = intent.provenance?.goal ? { ...intent, goal: principalWordsOf(intent) } : intent;
++    const admissionIntent = { ...intent, goal: principalWordsOf(intent) };
+     const completedByRef = new Map((opts.resume?.completed ?? []).map((c) => [c.stepRef, c]));
+     // Spec 445 decision 8 — A REPLAYED UNTRUSTED OBSERVATION STILL MARKS THE RUN. The checkpoint carries what this run
+@@ -1629,3 +1633,2 @@ export async function runIntent(intent, opts) {
+     }
+ }
+-//# sourceMappingURL=loop.js.map
+\ No newline at end of file
+diff --git a/dist/provenance.js b/dist/provenance.js
+index 5e457f7b105d..533a69644d6a 100644
+--- a/dist/provenance.js
++++ b/dist/provenance.js
+@@ -49,14 +49,30 @@ export function isUntrustedContent(result, opts = {}) {
+     return walk(result, 0);
+ }
++/** Spec 448 rule 5. A stored plan step can predate provenance.goal. Recognise both a full descriptor
++ *  and its { goal, provenance } projection without changing the stored object or its signed digest.
++ *  An execution reference identifies a step but never says who wrote it. */
++function goalSourceOf(intent) {
++    const p = intent.provenance;
++    if (p?.goal)
++        return p.goal;
++    const source = 'goalProvenance' in intent ? intent.goalProvenance : undefined;
++    if (source && typeof source === 'object' && 'kind' in source && source.kind === 'plan-step') {
++        return { kind: 'plan-step', ...('from' in source && typeof source.from === 'string' ? { from: source.from } : {}) };
++    }
++    if (p && typeof p === 'object' && 'planId' in p && 'planHash' in p && 'stepId' in p && 'commitmentRef' in p) {
++        return { kind: 'plan-step' };
++    }
++    return undefined;
++}
+ /** Is any part of this intent marked as written by someone other than its principal? */
+ export function carriesThirdParty(intent) {
+-    const p = intent?.provenance;
+-    if (!p)
++    if (!intent)
+         return false;
+-    return !!p.goal || !!p.constraints || Object.keys(p.context ?? {}).length > 0;
++    const p = intent.provenance;
++    return !!goalSourceOf(intent) || !!p?.constraints || Object.keys(p?.context ?? {}).length > 0;
+ }
+ /** The principal's own words in this intent: the goal, or '' when the goal is marked third-party. */
+ export function principalWordsOf(intent) {
+-    return intent.provenance?.goal ? '' : String(intent.goal ?? '');
++    return goalSourceOf(intent) ? '' : String(intent.goal ?? '');
+ }
+ /**
+@@ -84,5 +100,6 @@ export function markThirdParty(intent, source, parts = { goal: true }) {
+         context[k] = source;
+     const constraints = parts.constraints ? source : prev.constraints;
+-    return { ...intent, provenance: { ...(parts.goal ? { goal: source } : prev.goal ? { goal: prev.goal } : {}), ...(Object.keys(context).length ? { context } : {}), ...(constraints ? { constraints } : {}) } };
++    const goal = parts.goal ? source : goalSourceOf(intent);
++    return { ...intent, provenance: { ...prev, ...(goal ? { goal } : {}), ...(Object.keys(context).length ? { context } : {}), ...(constraints ? { constraints } : {}) } };
+ }
+ const bounded = (v) => String(v).replace(/[\s\u2028\u2029]+/g, ' ').slice(0, 128);
+@@ -95,5 +112,5 @@ export function intentForPlanner(intent) {
+     if (!carriesThirdParty(intent))
+         return intent;
+-    const p = intent.provenance;
++    const p = { ...intent.provenance, goal: goalSourceOf(intent) };
+     const context = { ...(intent.context ?? {}) };
+     // Audit H-5 fix-up 3 — a marked entry's KEY may be the writer's words too (a caller-supplied context): it is shown inside
+@@ -125,3 +142,2 @@ export function intentForPlanner(intent) {
+     return { ...rest, goal, ...(Object.keys(context).length ? { context } : {}), ...(constraints ? { constraints } : {}), provenance };
+ }
+-//# sourceMappingURL=provenance.js.map
+\ No newline at end of file

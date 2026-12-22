@@ -568,12 +568,8 @@ export const POSTURE: Record<string, { value: string; why: string }> = {
     why: 'an estate requires the edge\'s assertion; false admits a request that reached the runtime by another route',
   },
   A2A_ALLOW_LOCAL_MASTER_KEY: {
-    value: 'true',
-    // W1 wrote `false` here first, reasoning that with the relayer and the interactions key in the KMS nothing
-    // local is left to sign. That was wrong, and the gate caught it before anything was deployed: custody IS
-    // local on every estate (D4), key-custody's LocalSecp256k1Signer refuses NODE_ENV=production unless this
-    // flag says otherwise, so `false` would have broken custody on both estates. This is the flag D4 pays for.
-    why: '441 D4 — custody derivation is local on every estate, and a local signer refuses production unless this says so. It is the cost of D4 made visible, and the day custody moves into the tenant this flag goes with it',
+    value: 'false',
+    why: 'NEW-C2 — subject derivation uses the existing, separate root and does not require the general local master signer',
   },
 };
 

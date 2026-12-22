@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "ap-home",
   "version": "0.0.0",
   "private": true,
@@ -9,18 +11,20 @@
     "pnpm": ">=9"
   },
   "scripts": {
+    "check:foundation": "node scripts/check-foundation.mjs",
     "estate:new": "tsx scripts/estate-new.mts",
     "check:estate-shape": "tsx scripts/check-estate-shape.mts",
-    "test:estate-scripts": "tsx --test scripts/estate-demo-settings.test.mts scripts/estate-text-bindings.test.mts scripts/estate-audit-archive.test.mts scripts/estate-oneclick/readiness.test.mts scripts/estate-oneclick/town-descriptor.test.mts scripts/wrangler-deploy.test.mts scripts/standing-wire-asset.test.mts scripts/aims-statement.test.mts scripts/aims-audit-health.test.mts scripts/aims-posture-health.test.mts scripts/estate-treasury.test.mts scripts/estate-oneclick/commons-name.test.mts scripts/lib/vault-custody.test.mts scripts/lib/estate-services-change.test.mts scripts/estate-oneclick/update.test.mts scripts/estate-oneclick/kms-unseal.test.mts scripts/estate-oneclick/kms-runtime-grant.test.mts scripts/lib/paymaster-service-sites.test.mts scripts/fixture.test.mts scripts/aims-adapter-census.test.mts",
+    "test:estate-scripts": "tsx --test scripts/gen-dev-vars.test.mts scripts/estate-demo-settings.test.mts scripts/estate-text-bindings.test.mts scripts/estate-audit-archive.test.mts scripts/estate-oneclick/readiness.test.mts scripts/estate-oneclick/town-descriptor.test.mts scripts/wrangler-deploy.test.mts scripts/standing-wire-asset.test.mts scripts/aims-statement.test.mts scripts/aims-audit-health.test.mts scripts/aims-posture-health.test.mts scripts/estate-treasury.test.mts scripts/estate-oneclick/commons-name.test.mts scripts/lib/vault-custody.test.mts scripts/lib/estate-services-change.test.mts scripts/estate-oneclick/update.test.mts scripts/estate-oneclick/kms-unseal.test.mts scripts/estate-oneclick/kms-runtime-grant.test.mts scripts/lib/paymaster-service-sites.test.mts scripts/fixture.test.mts scripts/aims-adapter-census.test.mts",
     "doctor": "ap doctor",
     "doctor:rules": "ap doctor --rules",
     "test": "pnpm -r test",
     "test:e2e": "playwright test -c tests/e2e-sso",
+    "test:demo-recovery": "node scripts/test-demo-recovery.mjs",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
     "check:public-links": "node scripts/check-public-links.mjs",
     "check": "pnpm typecheck && pnpm test && ap doctor",
-    "live-gates": "ap test --live-gates scripts/live-gates.json",
+    "live-gates": "tsx scripts/live-gates-runner.mts",
     "conform:a2a": "ap conform a2a",
     "conform:mcp": "ap conform mcp",
     "upgrade:canary": "ap upgrade --canary",
@@ -41,7 +45,8 @@
     "check:live-gates": "tsx scripts/live-gates.mts",
     "check:live-gates-trend": "tsx scripts/live-gates-trend.mts",
     "check:live-gates:runner": "tsx scripts/live-gates-runner.mts",
-    "pins:bump": "ap upgrade --pin newest"
+    "pins:bump": "ap upgrade --pin newest",
+    "test:release-tools": "node --test scripts/evaluation-install.test.mjs scripts/verify-oidc-recovery.test.mjs scripts/verify-oidc-enrollment.test.mjs scripts/verify-vault-key-bindings.test.mjs && tsx --test scripts/verify-custody-derivation.test.mts scripts/check-demo-isolation.test.mts scripts/ask-truth.test.mts scripts/live-gates.test.mts"
   },
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
@@ -53,7 +58,6 @@
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "@agenticprimitives/devkit": "0.0.0-alpha.39",
-    "@agenticprimitives/evaluation": "0.0.0-alpha.13",
     "@agenticprimitives/fabric": "0.0.0-alpha.44",
     "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
@@ -89,7 +93,16 @@
       "read-yaml-file>js-yaml": "^3.15.2",
       "nanoid@3": "^3.3.18",
       "zod@>=4.0.0 <4.6.6": "^4.6.7",
-      "hono@<4.13.16": "4.13.23"
+      "hono@<4.13.16": "4.13.23",
+      "@agenticprimitives/provenance-node>@agenticprimitives/evaluation": "-"
+    },
+    "patchedDependencies": {
+      "@agenticprimitives/coordination@0.0.0-alpha.33": "patches/coordination.patch",
+      "@agenticprimitives/harness@0.0.0-alpha.35": "patches/harness.patch",
+      "@agenticprimitives/orchestration@0.0.0-alpha.32": "patches/orchestration.patch",
+      "@agenticprimitives/key-custody@1.0.0-alpha.50": "patches/key-custody.patch",
+      "@agenticprimitives/provenance@0.0.0-alpha.7": "patches/provenance.patch",
+      "@agenticprimitives/provenance-node@0.0.0-alpha.29": "patches/provenance-node.patch"
     },
     "onlyBuiltDependencies": [
       "esbuild",

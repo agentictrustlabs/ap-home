@@ -56,7 +56,7 @@
     "kid": "akcs-pilot-1",
     "audience": "akcs-pilot",
     "signingKey": "/etc/akcs/issuer/issuer-signing-key.pem",
-    "tokenTtlSecs": 31536000,
+    "tokenTtlSecs": 604800,
     "_runtimeSigningPurposes": "Every act of the runtime names its purpose (spec 441 W6): no RAW_32_BYTE_DIGEST and no EIP7702_AUTHORIZATION, because both keys it signs with hold seats (spec 448 §P). A runtime bound with more is re-bound in place by the key-vault step (kms.mts ensureRuntimeGrant). policySigner: the key service's caller-policy signer (`akcs operator policy-signer`), pinned here; empty until the operator records it.",
     "runtimeSigningPurposes": "EIP712,ERC4337_USER_OPERATION,PERSONAL_SIGN_DIGEST,EIP155_TRANSACTION",
     "policySigner": "",

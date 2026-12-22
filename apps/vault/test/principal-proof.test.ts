@@ -16,7 +16,14 @@
 // verification error, or a false result all reject. Each is asserted separately, because "it returned
 // not-ok" is not the same claim as "it returned not-ok for the reason that protects you".
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// Fail the RPC read locally. Exercise the real signature classifier without a DNS lookup or a retry timer.
+const getCode = vi.hoisted(() => vi.fn(async () => { throw new Error('fixture unavailable'); }));
+vi.mock('viem', async (original) => ({
+  ...await original<typeof import('viem')>(),
+  createPublicClient: () => ({ getCode }),
+}));
 import {
   mintChallengeHash,
   provisionChallengeHash,
@@ -101,11 +108,12 @@ describe('the mint proof is fail-closed', () => {
     expect(future).toEqual({ ok: false, reason: 'proof_stale' });
   });
 
-  it('accepts a timestamp exactly at the skew bound', async () => {
-    const r = await verifyPrincipalControlProof(env(), base({ issuedAt: NOW - MINT_PROOF_MAX_SKEW_SECONDS }), PROOF, NOW);
-    // Past freshness — it now fails on the chain read, which is unreachable here. The point is that
-    // the boundary itself is inclusive rather than off-by-one.
-    expect(r).not.toEqual({ ok: false, reason: 'proof_stale' });
+  it.each([-1, 1])('reaches signature verification exactly at the skew bound (%i)', async direction => {
+    getCode.mockClear();
+    const issuedAt = NOW + direction * MINT_PROOF_MAX_SKEW_SECONDS;
+    const result = await verifyPrincipalControlProof(env(), base({ issuedAt }), PROOF, NOW);
+    expect(getCode).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ ok: false, reason: 'proof_verification_error' });
   });
 
   it.each([[NaN], [Infinity], [-Infinity]])('REJECTS a non-finite issuedAt (%s)', async (bad) => {

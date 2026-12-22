@@ -20,7 +20,7 @@ import { definitionDigest, validateAgentHarnessDefinition, type AgentHarnessDefi
 import type { Address, Hex } from '@agenticprimitives/types';
 import { createPublicClient, encodeFunctionData, http, keccak256, toBytes } from 'viem';
 import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
-import { demoPersonaFor, signDigestAsDemoPersona } from '../_lib/demo-custody';
+import { demoPersonaFor, demoPersonaMaySign, signDigestAsDemoPersona } from '../_lib/demo-custody';
 import { callInteractions } from './channels';
 import { CHAIN, CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { SKILLS_REGISTRY_ORIGIN } from '../../src/lib/domain';
@@ -47,7 +47,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!token) return json({ error: 'session required' }, request, 401);
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
-  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env.AUTH_CODES);
+  const v = await verifySession(token, { keys, expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso', expectedIss: ownIssuer(request, env) }, env);
   if (!v.ok) return json({ error: 'invalid session' }, request, 401);
   const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() as Address;
   if (!person) return json({ error: 'no agent in session' }, request, 400);
@@ -57,11 +57,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!d) return json({ ok: true, applied: [], skipped: ['no defaults for this app'] }, request);
   const persona = demoPersonaFor(env, person);
   if (!persona) return json({ ok: false, needsSignature: true, error: 'not a demo person — sign at the Home under Settings → Coaches' }, request);
+  if (!demoPersonaMaySign(env, persona)) return json({ error: 'system_role' }, request, 403);
   const a2a = (env as { A2A_CUSTODY_URL?: string }).A2A_CUSTODY_URL?.replace(/\/$/, '');
   if (!a2a) return json({ error: 'interactions execution point not configured' }, request, 503);
   const games = d.coaches.map((c) => ({ service: c.service, game: GAMES.find((g) => g.id === c.game)! })).filter((c) => c.game);
   const applied: string[] = []; const skipped: string[] = [];
-  const sign = (digest: Hex) => signDigestAsDemoPersona(persona, digest);
+  const sign = (digest: Hex) => signDigestAsDemoPersona(env, persona, digest);
   const rpcUrl = ((env as { RPC_URL?: string }).RPC_URL || DEFAULT_RPC_URL);
   const pc = createPublicClient({ chain: CHAIN, transport: http(rpcUrl) });
 

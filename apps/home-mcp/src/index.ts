@@ -1,4 +1,4 @@
-// home-mcp — spec 397. Claude.ai's entrance to a PERSON's own agent.
+// home-mcp — spec 397. MCP access to a person’s agent through their Home.
 //
 // Toward an MCP client this is an OAuth 2.1 authorization server + resource server (oauth.ts) and a Streamable HTTP
 // MCP server. Toward the person it is a REGISTERED RELYING APP of the Home (spec 230/295): `/oauth/authorize` sends
@@ -31,6 +31,7 @@ export interface Env {
   BROKER_JWKS_URL?: string;
   A2A_ORIGIN: string;
   CLIENT_ID: string;
+  ESTATE_STAGE?: string;
   DEMO_CONNECT_ENABLED?: string;
   /** Where a person's agent is served, by its registry label (`https://{label}.faithnet.ai`), for its public card. */
   AGENT_HOST_PATTERN?: string;
@@ -87,7 +88,7 @@ app.use('*', async (c, next) => {
 // (the assertion no longer recovers to the wire's delegate → 401 → the host re-authorizes; the Home mints a new wire).
 app.get('/health', (c) => c.json({ ok: true, service: 'home-mcp', spec: 397, tools: TOOLS.map((t) => t.name), home: c.env.HOME_ORIGIN, actKeyAddress: actKeyAddress(c.env), keyAddress: c.env.HOME_MCP_PRIVATE_KEY ? privateKeyToAccount(c.env.HOME_MCP_PRIVATE_KEY as Hex).address : null }));
 app.get('/', (c) => c.json({ service: SERVER.name, mcp: `POST ${resourceOf(c)} (Streamable HTTP; OAuth 2.1 — see /.well-known/oauth-protected-resource)`, tools: TOOLS.map((t) => t.name), skill: `${originOf(c)}/skill.md`, connectionKey: `${originOf(c)}/connect/key`, doctrine: SERVER.instructions }));
-// Spec 397 §11.4 — the skill a host keeps: how to ask questions of the person's Home (Muse saves it as the connector's skill).
+// Spec 397 §11.4 — instructions for asking questions through the Home MCP.
 app.get('/skill.md', (c) => new Response(homeSkillMarkdown(originOf(c)), { headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'public, max-age=300' } }));
 
 // ── RFC 9728 / RFC 8414 ──
@@ -115,7 +116,7 @@ app.post('/oauth/register', async (c) => {
 
 // ── /oauth/authorize — validated here, COMPLETED at the Home (a relying app never runs a credential ceremony). ──
 app.get('/oauth/authorize', async (c) => {
-  // A host that names no resource (Meta Muse's connector) gets this Worker's one resource; a host that names another is refused.
+  // Default an omitted resource to this Worker. Reject a different resource.
   const parsed = await parseAuthorize(store(c.env), withDefaultResource(new URL(c.req.url).searchParams, resourceOf(c)), resourceOf(c), SCOPES);
   if (!parsed.ok) return parsed.res;
   // Spec 397 §11.1 — scope `act` is served only to a registration a person allowed for herself (or this Worker's own
@@ -142,8 +143,8 @@ app.get('/oauth/authorize', async (c) => {
   home.searchParams.set('code_challenge', await sha256b64(homeVerifier));
   home.searchParams.set('code_challenge_method', 'S256');
   home.searchParams.set('delegation_template', act ? ACT_TEMPLATE : 'ask-as-me');
-  // The HOST's registered name (Claude, Muse, …) as a DISPLAY hint for the consent — never an identity, never a
-  // claim about what it may do: the Home's client registry still decides the template and the delegate.
+  // The registered name is a display hint for consent. The Home's client registry determines
+  // the delegation template and delegate independently of that label.
   const hostName = String(parsed.client.client_name ?? '').replace(/[^\p{L}\p{N} .,'()&_-]/gu, '').trim().slice(0, 60);
   if (hostName) home.searchParams.set('via_host', hostName);
   return c.redirect(home.toString(), 302);
@@ -231,7 +232,7 @@ app.get('/oauth/callback', async (c) => {
 // ── /oauth/demo-connect — the demo personas connect with no browser (the live gates; spec 392's rule). Off unless
 //    DEMO_CONNECT_ENABLED. The same Home path (`demo-signin`, template ask-as-me), the same code for the client. ──
 app.post('/oauth/demo-connect', async (c) => {
-  if (c.env.DEMO_CONNECT_ENABLED !== 'true') return json({ error: 'not_found' }, 404);
+  if (c.env.ESTATE_STAGE !== 'development' || c.env.DEMO_CONNECT_ENABLED !== 'true') return json({ error: 'not_found' }, 404);
   if (await tooMany(c.env, 'demo-connect', callerOf(c), 60, 600)) return tooManyResponse();
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const q = new URLSearchParams({ client_id: String(body.client_id ?? ''), redirect_uri: String(body.redirect_uri ?? ''), response_type: 'code', code_challenge: String(body.code_challenge ?? ''), code_challenge_method: 'S256', resource: String(body.resource ?? resourceOf(c)), ...(typeof body.scope === 'string' ? { scope: body.scope } : {}) });
@@ -326,7 +327,7 @@ async function personOf(env: Env, sub: string, token?: { client_id: string; scop
 }
 
 /** Her agent refused the wire this connection holds: the connection is over. Thrown from a tool call; the transport
- *  answers 401 with the resource metadata (a conformant host re-authorizes by itself) after the tokens are revoked. */
+ *  answers 401 with resource metadata after token revocation so the client can request authorization again. */
 class ConnectionRefused extends Error { constructor(readonly words: string) { super(words); this.name = 'ConnectionRefused'; } }
 
 /** ONE tool call, whichever transport carries it. */
@@ -378,7 +379,7 @@ async function endConnection(env: Env, sub: string, clientId: string): Promise<v
 
 const RESOURCES = (person: Person) => [
   { uri: 'ap://home-mcp/doctrine', name: 'How this connection works', description: 'What the Home MCP is, whose agent it speaks to, and what it will never do.', mimeType: 'text/markdown' },
-  { uri: 'ap://person/agent-card', name: `${person.agentName ?? 'the person'}'s agent card`, description: 'The public A2A card of the person\'s own agent — who Claude is talking to through this connection.', mimeType: 'application/json' },
+  { uri: 'ap://person/agent-card', name: `${person.agentName ?? 'the person'}'s agent card`, description: 'The public A2A card for the agent reached through this connection.', mimeType: 'application/json' },
   { uri: 'ap://home-mcp/host', name: 'What this host declared', description: 'Diagnostics: what the connected client said it is and can do (elicitation, streams, progress), and how its last call arrived — so the person can see what their host actually uses.', mimeType: 'application/json' },
 ];
 
@@ -517,8 +518,7 @@ app.post('/mcp', async (c) => {
   const res = await registryFor(c.env, person, mine ? sid : '').dispatch(req, { meta, protocolVersion: version, raw });
   const refused = (res as { result?: { __connectionRefused?: string } } | null)?.result?.__connectionRefused;
   if (typeof refused === 'string') {
-    // Spec 397 W4 — her agent refused the wire: this connection is over. The tokens die and the answer is the
-    // challenge, so a conformant host re-runs authorization by itself instead of showing an error.
+    // Spec 397 W4 — revoke tokens and return the challenge for a new authorization.
     await endConnection(c.env, token.sub, token.client_id);
     return buildUnauthorizedResponse({ resourceMetadataUrl, errorDescription: refused });
   }

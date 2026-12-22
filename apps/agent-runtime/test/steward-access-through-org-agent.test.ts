@@ -2,6 +2,7 @@
 // (its InteractionsDO, under the grant it holds), after the object verifies who is asking. Each feature that ran on the
 // bearer path (audit CR-3) is exercised here twice: a steward presenting the organization's oversight wire succeeds; a
 // person who is not a steward — with no wire, or with another organization's wire — is refused and nothing is written.
+import { fixturePasskey, installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeAllowedTargetsTerms, encodeTimestampTerms, encodeValueTerms, type Caveat } from '@agenticprimitives/delegation';
 import { oversightContractsFromEnv, oversightMintTargets } from '@ap-home/shared';
@@ -36,7 +37,7 @@ let signer: CryptoKey; let jwks: unknown;
 async function session(sub: string) {
   const now = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
-  const p = { iss: BROKER_ISS, aud: AUD, sub: caip(sub), iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: 'cred', assurance: 'onchain-confirmed', role: 'custody-grade' } };
+  const p = { iss: BROKER_ISS, aud: AUD, sub: caip(sub), iat: now, exp: now + 3600, jti: crypto.randomUUID(), assurance: 'onchain-confirmed', principal: { kind: 'passkey', id: fixturePasskey(sub), assurance: 'onchain-confirmed', role: 'custody-grade' } };
   const si = `${b64url(enc.encode(JSON.stringify({ alg: 'ES256', kid: KID, typ: 'agent-session+jwt' })))}.${b64url(enc.encode(JSON.stringify(p)))}`;
   return `${si}.${b64url(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signer, enc.encode(si))))}`;
 }
@@ -68,6 +69,7 @@ beforeEach(() => {
   entitlementCalls.length = 0;
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => new Response(JSON.stringify(String(typeof input === 'string' || input instanceof URL ? input : (input as Request).url).includes('jwks') ? jwks : { ok: true }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  installPasskeyRpc(CHAIN, [STEWARD, STRANGER, ORG]);
   restore = () => { globalThis.fetch = original; };
   const { vault } = sqliteVault();
   tools = vaultTools(vault, ORG);

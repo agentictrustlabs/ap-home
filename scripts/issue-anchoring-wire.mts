@@ -14,6 +14,7 @@
 //   RPC_URL=… npx tsx scripts/issue-anchoring-wire.mts --agent 0x… --delegate 0x… --registry 0x… \
 //     --persona demo-admin [--days 90] [--out …/anchoring-wire-<estate>.json]
 //   … or CUSTODIAN_KEY_ENV_FILE=…/.estate-impact-agent.local CUSTODIAN_KEY_VAR=A2A_INTERACTIONS_SESSION_PRIVATE_KEY
+import { privateRosterPath } from './lib/private-roster.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { createPublicClient, hashMessage, http, toFunctionSelector, type Address, type Hex } from 'viem';
@@ -35,7 +36,8 @@ const CHAIN_ID = Number(process.env.CHAIN_ID ?? 34348);
 const C = { delegationManager: DEP.delegationManager, timestampEnforcer: DEP.timestampEnforcer, allowedTargetsEnforcer: DEP.allowedTargetsEnforcer, allowedMethodsEnforcer: DEP.allowedMethodsEnforcer, universalSignatureValidator: DEP.universalSignatureValidator } as const;
 
 const envFile = process.env.CUSTODIAN_KEY_ENV_FILE ?? ''; const varName = process.env.CUSTODIAN_KEY_VAR ?? 'CUSTODIAN_PRIVATE_KEY';
-const fromRoster = persona ? ((JSON.parse(readFileSync(process.env.ROSTER ?? 'demo/personas.local.json', 'utf8')) as Record<string, { eoaPrivateKey?: string }>)[persona]?.eoaPrivateKey ?? '') : '';
+const fromRoster = persona ? ((JSON.parse(readFileSync(privateRosterPath(process.env.ROSTER), 'utf8')) as Record<string, { eoaPrivateKey?: string }>)[persona]?.eoaPrivateKey ?? '') : '';
+if (persona && !fromRoster) throw new Error('No key for the selected persona in ROSTER');
 const custodianKey = (fromRoster || process.env.CUSTODIAN_PRIVATE_KEY || (envFile ? (new RegExp(`^${varName}=['"]?(0x[0-9a-fA-F]{64})`, 'm').exec(readFileSync(envFile, 'utf8'))?.[1] ?? '') : '')) as Hex;
 // The custodian signs where it lives: at its Home (a persona of that estate — the shape to prefer), or from a key here.
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };

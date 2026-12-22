@@ -17,7 +17,9 @@
 // against the route's tool name by the package evaluator). Entitlement administration is granted only by a tool scope
 // naming the administration tool or by a record scope naming `vault:entitlements.admin` (judged in the route).
 import {
+  DATA_SCOPE_ENFORCER,
   MCP_TOOL_SCOPE_ENFORCER,
+  ROOT_AUTHORITY,
   PRESENTATION_SCOPE_ENFORCER,
   SESSION_AUDIENCE_ENFORCER,
   VAULT_KEY_USE_ENFORCER,
@@ -27,10 +29,10 @@ import {
 
 export type VaultAuthorityKind = 'record' | 'entitlement-admin';
 
-interface TokenCaveat { enforcer?: unknown; terms?: unknown }
-interface TokenDelegation { delegator?: unknown; delegate?: unknown; caveats?: unknown }
+interface TokenCaveat { enforcer: string; terms: string }
+interface TokenDelegation { delegator: string; delegate: string; authority: string; caveats: TokenCaveat[] }
 export interface PresentedTokenClaims {
-  delegation: { delegator: string; delegate: string; caveats: TokenCaveat[] };
+  delegation: TokenDelegation;
   sessionKeyAddress: string;
   hasSessionLeaf: boolean;
 }
@@ -44,6 +46,34 @@ function b64urlToString(s: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+function address(value: unknown): value is string {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) && !/^0x0+$/.test(value);
+}
+
+// Both supported forms are signed directly by the owner. The token verifier
+// receives one grant and an optional DEL-001 leaf, never a parent proof chain.
+// A child wire's parent digest alone cannot establish its inherited limits.
+function ownerWire(value: unknown): value is TokenDelegation {
+  const d = value as Partial<TokenDelegation> | undefined;
+  return address(d?.delegator) && address(d.delegate)
+    && typeof d.authority === 'string' && d.authority.toLowerCase() === ROOT_AUTHORITY
+    && Array.isArray(d.caveats) && d.caveats.every(c => address(c?.enforcer)
+      && typeof c.terms === 'string' && /^0x(?:[0-9a-fA-F]{2})*$/.test(c.terms));
+}
+
+// Only the grant's data, record and tool scopes reach the handlers. A session
+// leaf carrying its own such limits must never silently lose those restrictions.
+const NON_SESSION_SCOPES = new Set([
+  DATA_SCOPE_ENFORCER, VAULT_RECORD_SCOPE_ENFORCER, MCP_TOOL_SCOPE_ENFORCER,
+  VAULT_KEY_USE_ENFORCER, PRESENTATION_SCOPE_ENFORCER,
+].map(enforcer => enforcer.toLowerCase()));
+
+function sessionPurpose(leaf: TokenDelegation): boolean {
+  const enforcers = leaf.caveats.map(c => c.enforcer.toLowerCase());
+  return enforcers.filter(e => e === SESSION_AUDIENCE_ENFORCER.toLowerCase()).length === 1
+    && !enforcers.some(e => NON_SESSION_SCOPES.has(e));
+}
+
 /** The claims a token presents, read without verifying them. Every check made on them here only REFUSES; the
  *  package then verifies the same canonical bytes (token signature, root and leaf signatures, revocation). */
 export function readPresentedClaims(token: unknown): PresentedTokenClaims | null {
@@ -51,14 +81,17 @@ export function readPresentedClaims(token: unknown): PresentedTokenClaims | null
   const [head, sig, ...rest] = token.split('.');
   if (!head || !sig || rest.length) return null;
   try {
-    const c = JSON.parse(b64urlToString(head)) as { delegation?: TokenDelegation; sessionKeyAddress?: unknown; sessionDelegation?: unknown };
-    const d = c.delegation;
-    if (!d || typeof d.delegator !== 'string' || typeof d.delegate !== 'string' || !Array.isArray(d.caveats)) return null;
-    if (typeof c.sessionKeyAddress !== 'string') return null;
+    const c = JSON.parse(b64urlToString(head)) as {
+      sub?: unknown; delegation?: unknown; sessionKeyAddress?: unknown; sessionDelegation?: unknown;
+    };
+    if (!ownerWire(c.delegation) || !address(c.sessionKeyAddress) || !address(c.sub)
+      || c.sub.toLowerCase() !== c.delegation.delegator.toLowerCase()) return null;
+    if (c.sessionDelegation !== undefined
+      && (!ownerWire(c.sessionDelegation) || !sessionPurpose(c.sessionDelegation))) return null;
     return {
-      delegation: { delegator: d.delegator, delegate: d.delegate, caveats: d.caveats as TokenCaveat[] },
+      delegation: c.delegation,
       sessionKeyAddress: c.sessionKeyAddress,
-      hasSessionLeaf: c.sessionDelegation !== undefined && c.sessionDelegation !== null,
+      hasSessionLeaf: c.sessionDelegation !== undefined,
     };
   } catch {
     return null;
@@ -80,7 +113,7 @@ export type HolderBinding =
 export function holderBinding(token: unknown, kind: VaultAuthorityKind): HolderBinding {
   const claims = readPresentedClaims(token);
   if (!claims) return { ok: false, reason: 'malformed delegation token' };
-  const enforcers = claims.delegation.caveats.map((c) => (typeof c?.enforcer === 'string' ? c.enforcer.toLowerCase() : ''));
+  const enforcers = claims.delegation.caveats.map((c) => c.enforcer.toLowerCase());
   for (const [enforcer, what] of NOT_VAULT_AUTHORITY) {
     if (enforcers.includes(enforcer)) return { ok: false, reason: `${what} is not vault authority` };
   }
@@ -90,7 +123,7 @@ export function holderBinding(token: unknown, kind: VaultAuthorityKind): HolderB
   // refuses the whole token; a grant with no resource or no op counts for nothing.
   let recordScoped = false;
   for (const c of claims.delegation.caveats) {
-    if (typeof c?.enforcer !== 'string' || c.enforcer.toLowerCase() !== VAULT_RECORD_SCOPE_ENFORCER.toLowerCase()) continue;
+    if (c.enforcer.toLowerCase() !== VAULT_RECORD_SCOPE_ENFORCER.toLowerCase()) continue;
     let grants: ReadonlyArray<{ resources: readonly string[]; ops: readonly string[] }>;
     try {
       grants = decodeVaultRecordScopeTerms(c.terms as `0x${string}`);

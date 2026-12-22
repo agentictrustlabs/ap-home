@@ -4,6 +4,7 @@
 // the factory's `createAgentAccount` init params decoded from the initCode at submit). Any other deploy is a sign-up:
 // counted against the estate's quota and the per-address limit, or refused when it names custody that is not the
 // caller's. Authenticated deploys are capped per verified person per UTC day (`SESSION_DEPLOY_DAILY_CAP`, default 50).
+import { installPasskeyRpc } from './stubs/passkey-custody.js';
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { encodeFunctionData, type Address, type Hex } from 'viem';
 import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
@@ -42,6 +43,7 @@ beforeEach(() => {
       : { jsonrpc: '2.0', id: x.id, error: { code: -32000, message: 'not in this test' } };
     return json(Array.isArray(m) ? m.map(one) : one(m));
   }) as typeof fetch;
+  installPasskeyRpc(CHAIN, [[PERSON, PASSKEY], [OTHER_PERSON, PASSKEY]]);
   restore = () => { globalThis.fetch = original; };
 });
 afterEach(() => restore());
@@ -59,7 +61,7 @@ const personaSession = () => session(PERSON, { kind: 'siwe-eoa', id: PERSONA, ro
 const loginSession = () => session(PERSON, { kind: 'oidc', id: `${GOOGLE.iss}#${GOOGLE.sub}`, role: 'login-grade' });
 
 const kv = () => { const m = new Map<string, string>(); return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => { m.set(k, v); } }; };
-const env = (over: Record<string, unknown> = {}) => ({ CHAIN_ID: String(CHAIN), RPC_URL: RPC, ALLOWED_ORIGINS: ORIGIN, CSRF_SECRET: 'ab'.repeat(32), BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', PAYMASTER: '0x' + '1'.repeat(40), ENTRY_POINT: '0x' + '3'.repeat(40), AGENT_ACCOUNT_FACTORY: FACTORY, A2A_KMS_BACKEND: 'local-aes', A2A_ALLOW_LOCAL_AES: 'true', A2A_CUSTODY_ROOT_KEY: ROOT, BRIDGE_NONCES: kv(), ...over }) as unknown as Parameters<typeof app.fetch>[1];
+const env = (over: Record<string, unknown> = {}) => ({ ESTATE_STAGE: 'development', CHAIN_ID: String(CHAIN), RPC_URL: RPC, ALLOWED_ORIGINS: ORIGIN, CSRF_SECRET: 'ab'.repeat(32), BROKER_ISS: ISS, BROKER_JWKS_URL: `${ISS}/jwks`, DEMO_SSO_AUD: 'demo-sso', PAYMASTER: '0x' + '1'.repeat(40), ENTRY_POINT: '0x' + '3'.repeat(40), AGENT_ACCOUNT_FACTORY: FACTORY, A2A_KMS_BACKEND: 'local-aes', A2A_ALLOW_LOCAL_AES: 'true', A2A_CUSTODY_ROOT_KEY: ROOT, BRIDGE_NONCES: kv(), ...over }) as unknown as Parameters<typeof app.fetch>[1];
 async function post(path: string, body: unknown, e: Parameters<typeof app.fetch>[1], ip: string) {
   const t = await app.fetch(new Request('https://a2a.example.test/auth/csrf', { headers: { origin: ORIGIN } }), e);
   const token = ((await t.json().catch(() => ({}))) as { token?: string }).token ?? '';
@@ -161,4 +163,28 @@ describe('people keep doing what they do: sign up, create an organization, chart
       expect(reachedRelay((await post('/session/deploy/submit', { userOp: op }, e, ip)).status)).toBe(true);
     });
   }
+});
+
+describe('a production account deploy is metered before sponsorship', () => {
+  it('does not issue a build with a full quota, including two accounts using one passkey', async () => {
+    const { sqliteD1 } = await import('./helpers/audit-store.js');
+    const { reserveDeploy } = await import('../src/sponsorship-limits.js');
+    const { db } = sqliteD1();
+    const quota = { OPS: db, SESSION_DEPLOY_DAILY_CAP: '1', SIGNUP_DEPLOY_DAILY_QUOTA: '1' };
+    const runtime = env({
+      ...quota, ESTATE_STAGE: 'production', A2A_KMS_BACKEND: 'agentic-kms',
+      A2A_CUSTODY_KMS_BACKEND: 'local-aes', AKCS_BASE_URL: 'https://kms.example', AKCS_TENANT_ID: 'test',
+      AKCS_RELAY_KEY_ID: 'relay', AKCS_TOKEN: 'synthetic',
+      PAYMASTER_VERIFYING_SIGNER: WALLET, SUBJECT_SA_MAP: kv(),
+    });
+    const source = '203.0.113.210';
+    expect(await reserveDeploy(quota,'sign-up',source,'build')).toBeNull();
+    expect(await reserveDeploy(quota,{person:PERSON,credential:'passkey:'+PASSKEY},source,'build')).toBeNull();
+    const body = { initMethod:'passkey',credentialIdDigest:PASSKEY,pubKeyX:'1',pubKeyY:'1',rpIdHash:'0x'+'a'.repeat(64) };
+    expect((await post('/session/deploy',body,runtime,source)).status).toBe(429);
+    expect((await post('/session/deploy',{...body,session:await passkeySession(OTHER_PERSON)},runtime,source)).status).toBe(429);
+    expect(await reserveDeploy(quota,'sign-up',source,'submit')).toBeNull();
+    const userOp = deployOp(senderN(710), { passkey:PASSKEY });
+    expect((await post('/session/deploy/submit',{userOp},runtime,source)).status).toBe(429);
+  });
 });

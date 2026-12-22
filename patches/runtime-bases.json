@@ -1,0 +1,51 @@
+{
+  "audit": {
+    "version": "1.0.0-alpha.50",
+    "integrity": "sha512-RqKcIQNtktYuykjxJF2AQpCq+RMV8h+yqLbROK0CvIkVUBURTyN6nFbQzSN4cfhjMxsYrYu7wbezJzEtmwZgGw==",
+    "manifest": "46790991f7a8b8b128be8f5c187e74ce4fef0452430daf2116488fbd45ba361a",
+    "installedJS": "058b42adf48547ca422e2b5c3ef5eaa77d9e9f76bb9d04e8f378ef9e6f4fcad4",
+    "installedTypes": "9645ff7aec4059ea040b8c6bf1b026bf4ea179d0516dd4a0fe0957b7f13a2203"
+  },
+  "harness": {
+    "version": "0.0.0-alpha.35",
+    "integrity": "sha512-KAwUnJPu6OizVd0NAbUCahSU63N45P6hnuxpGqhzRIZU2reSdvebCMiR0t5QIyDwQAqJvx+Aksu01JOHjSmebg==",
+    "manifest": "bd0d2f2299f2d7a38ce891f108eed661597c5e2c560810c4ef4e211093ab9f07",
+    "originalJS": "c62b69641603bac745fbbfd1f2f996489324d02b184c3fdee65908330ba26dae",
+    "originalTypes": "6fdf7cad591aa2030f0260c6c6ba00b538f84c5168184250567a13f37f77ebcd"
+  },
+  "orchestration": {
+    "version": "0.0.0-alpha.32",
+    "integrity": "sha512-VNtQ/jnUfwOYFSY3O2wBRbtoV+TBuNdlCxmlHqBhOFaWOwDPNjqXRYCMdwEFQBlYlbobUbRywDphO3R2EqJalA==",
+    "manifest": "363f0f69de9bd7c0e3db20cf811a09f25bea132ab9509761bc7c1930e5123935",
+    "originalJS": "4b3cd33afc4e574e7fad29139e14eac4edf2f15507a45ffa4ee9f99066af5220",
+    "originalTypes": "1f4c0162aad67d9e017c1765935c784a1950d20c228555401aed6f0aa8a479a3"
+  },
+  "key-custody": {
+    "version": "1.0.0-alpha.50",
+    "integrity": "sha512-++AodMmAQi7wURQ9+pLSJ1vGnYi9COCNyx+3twUOupVju8E3U0Qh7Q07xtenJ3O0tN14ZAya2ieZ7QbQgxzz2g==",
+    "manifest": "361ae2a39b03515e5eabc43abbecb1d64cee7b9fdb220a853a46d0dfb18d8132",
+    "originalJS": "07218bbf8fe774987ed79e81d6d028c833260e59a7a76fd2f4730ed64acd8d6d",
+    "originalTypes": "6b9340dec934f3eecce1dda255f9f826b890014bf20007ccb48bbf5d18555f14"
+  },
+  "coordination": {
+    "version": "0.0.0-alpha.33",
+    "integrity": "sha512-Gb5Ihbdtdp426exhII8m5Mb2VZ6JRNw55KEvVq9Ic1TW8BKCWBJ50aJDIxyMGKNsLwSmZOAvUHtNRjqI/eDToQ==",
+    "manifest": "8bc8245eccc63181af876d1ca7c5e80e9723de7f9e217a23707e13af65ec1255",
+    "originalJS": "61f9c5a4d09b8a30c15e017706dae59b318ef51ccfb1b26f06257a836d6137a8",
+    "originalTypes": "b30e802e8a5f10913440a402d09582946ae29b9cea4a2d93fbbaf8ff9766b9bb"
+  },
+  "provenance": {
+    "version": "0.0.0-alpha.7",
+    "integrity": "sha512-GqaQRd7lrBh0ns5Ex0ZE2nygl5dyaYTGjt2SftK3gsr77oJ7VCRgNdymcATo6CNlSGKVVMj2xcOpq6aNjUiEqA==",
+    "manifest": "45d405a7018162b764a56e9df405928ac9e9c4f2f8f68815bf44acb72427849f",
+    "originalJS": "5f9676d10f296b5a89adeb66ad2d975bff581c67a02cb0be3c51e0fcbfcee137",
+    "originalTypes": "72ff6e0b52d8ba184e32c149a9f768da9bf6e6ca3dc5bc95f1867f2570a981e4"
+  },
+  "provenance-node": {
+    "version": "0.0.0-alpha.29",
+    "integrity": "sha512-vlaI8cwluYvHQ5sPtoCZHE76H7Lh/DKVHjxKYrNKK5gSNVJrGRMq9xL5QM860uc8Ty6rWysMOxszOaPUOVMxjA==",
+    "manifest": "a4955c61751ba15ac49618878e6e1d3f9d2bea36ac3fb490247a174a78c24b10",
+    "originalJS": "d96009818bf85dff602371cf485ff9fa1845dd259d8cc402b7f907c78391f381",
+    "originalTypes": "db06780b6cfe7d2452ba86f8dd49f9f2ddab51a18b086f9d5cfc19ff79b60ed6"
+  }
+}

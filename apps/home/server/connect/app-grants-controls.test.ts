@@ -3,8 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeTimestampTerms } from '@agenticprimitives/delegation';
 
 const PERSON = '0xeef5ed02e052ee221afcbbd2708919473c4e2b28';
+// This route fixture has an active passkey only for its signed-in test subjects.
+vi.mock('../_lib/session-custody', async (original) => ({
+  ...await original<typeof import('../_lib/session-custody')>(),
+  currentPasskey: async (_env: unknown, sub: string, digest: string) => digest === '0x' + 'ab'.repeat(32) && (sub === 'eip155:1:' + PERSON),
+}));
 vi.mock('../_lib/server-broker', () => ({ getServer: async () => ({ jwks: {} }), ownIssuer: () => 'https://home.test' }));
-vi.mock('@agenticprimitives/connect', () => ({ importJwks: async () => [], verifyAgentSession: async (t: string) => (t === 'good' ? { ok: true, session: { sub: `eip155:1:${PERSON}`, principal: { kind: 'passkey' } } } : t === 'id-token' ? { ok: true, session: { sub: `eip155:1:${PERSON}` } } : { ok: false, reason: 'no' }) }));
+vi.mock('@agenticprimitives/connect', () => ({ importJwks: async () => [], verifyAgentSession: async (t: string) => (t === 'good' ? { ok: true, session: { sub: `eip155:1:${PERSON}`, principal: { kind: 'passkey', id: '0x' + 'ab'.repeat(32) } } } : t === 'id-token' ? { ok: true, session: { sub: `eip155:1:${PERSON}` } } : { ok: false, reason: 'no' }) }));
 const h = vi.hoisted(() => ({ recognition: { value: null as null | { sub: string } } }));
 vi.mock('../_lib/recognition', () => ({ readRecognition: async () => h.recognition.value }));
 vi.mock('../../src/lib/chain', async (orig) => { const real = await orig<{ CONTRACTS: object }>(); return { ...real, CONTRACTS: { ...real.CONTRACTS, timestampEnforcer: '0x00000000000000000000000000000000000000aa' } }; });

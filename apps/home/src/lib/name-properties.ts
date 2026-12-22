@@ -20,7 +20,7 @@ export const EDITABLE_PROPS = [
   { key: 'a2aEndpoint', label: 'A2A endpoint', hint: 'HTTPS URL other agents use to reach this agent' },
   { key: 'mcpEndpoint', label: 'MCP endpoint', hint: 'HTTPS URL for this agent\u2019s MCP tools' },
   { key: 'metadataUri', label: 'Metadata URI', hint: 'Link to an extended agent card / metadata document' },
-  { key: 'nativeId', label: 'Native id (CAIP-10)', hint: 'e.g. eip155:84532:0x\u2026 \u2014 validated against the CAIP-10 grammar' },
+  { key: 'nativeId', label: 'Native id (CAIP-10)', hint: `e.g. eip155:${CHAIN_ID}:0x\u2026 \u2014 validated against the CAIP-10 grammar` },
 ] as const satisfies ReadonlyArray<{ key: keyof AgentNameRecords; label: string; hint: string }>;
 
 export type EditablePropKey = (typeof EDITABLE_PROPS)[number]['key'];

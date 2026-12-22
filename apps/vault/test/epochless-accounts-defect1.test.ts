@@ -86,7 +86,7 @@ describe('defect 1 — an affected account (generation-1 implementation, no cust
     const r = await sig(readers, AFFECTED);
     expect(r).toMatchObject({ valid: true, deployed: true });
     expect(source(r)).toBe('faithnet-rpc');
-    expect((r.evidence as { blockNumber: bigint }).blockNumber).toBe(BigInt(CAP.block));
+    expect(r.evidence).toMatchObject({ blockNumber: BigInt(CAP.block) });
     expect(authority.epochless.isServedEpochless(AFFECTED.address)).toBe(true);
     expect(rpc.misses).toEqual([]);
   });
@@ -162,16 +162,16 @@ describe('defect 1 — an affected account (generation-1 implementation, no cust
 
 describe('defect 1 — an unaffected account (generation 4) is unchanged', () => {
   for (const [name, settings] of [['development', DEV], ['production', PROD]] as const) {
-    it(`verifies on a ${name} estate, keyed by its real epoch, and the verdict is held within the private-read policy`, async () => {
+    it(`verifies on a ${name} estate, rechecking the current signature and epoch on each request`, async () => {
       const { readers, authority } = vaultFor(settings);
       const r = await sig(readers, UNAFFECTED as typeof AFFECTED);
       expect(r).toMatchObject({ valid: true, deployed: true });
-      expect((r.evidence as { custodyEpoch: bigint }).custodyEpoch).toBe(0n);
+      expect(r.evidence).toMatchObject({ custodyEpoch: 0n });
       expect(authority.epochless.isServedEpochless(UNAFFECTED.address)).toBe(false);
       const first = sigReads();
       clock += 1_000;
       expect((await sig(readers, UNAFFECTED as typeof AFFECTED)).valid).toBe(true);
-      expect(sigReads()).toBe(first); // served (derived) — the behaviour before the fix
+      expect(sigReads()).toBeGreaterThan(first);
       expect((await verifyToken(settings, UNAFFECTED as typeof AFFECTED)).error).toBeUndefined();
     });
   }

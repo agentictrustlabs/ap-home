@@ -249,7 +249,7 @@ export class AuditChainWriter {
         if ((await computeAuditEntryHash(back, ev.chain!.seq, ev.chain!.prevHash)) !== ev.chain!.entryHash) throw new Error(`audit event ${ev.id} does not round-trip through its stored row`);
         const cols = Object.keys(row);
         const r = await this.db.prepare(`INSERT INTO audit_events (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).bind(...cols.map((c) => row[c])).run();
-        if (r?.success === false || r?.meta?.changes !== 1) throw new Error(`audit event ${ev.id} was not stored (changes=${String(r?.meta?.changes)})`);
+        if (r?.success !== true || r?.meta?.changes !== 1) throw new Error(`audit event ${ev.id} was not stored (changes=${String(r?.meta?.changes)})`);
         stamp = ev.chain!;
         return { stored: true } as const;
       });
@@ -360,7 +360,7 @@ export function chainedAuditSinkFor(env: ChainedSinkEnv): RequiredAuditSink | nu
   if (!env.OPS || !env.AUDIT_CHAIN) return null;
   return guard(createRequiredAuditSink(async (event: AuditEvent) => {
     const { status, out } = await callAuditChain(env, { op: 'append', event });
-    if (status !== 200 || out.ok !== true) throw new Error(`audit event ${event.id} was not stored: ${out.code === 'chain-anchor' && !String(out.error ?? '').startsWith('chain-anchor') ? 'chain-anchor: ' : ''}${String(out.error ?? `status ${status}`)}`);
+    if (status !== 200 || out.ok !== true || out.stored !== true) throw new Error(`audit event ${event.id} was not stored: ${out.code === 'chain-anchor' && !String(out.error ?? '').startsWith('chain-anchor') ? 'chain-anchor: ' : ''}${String(out.error ?? `status ${status}`)}`);
     return { stored: true } as const;
   }));
 }

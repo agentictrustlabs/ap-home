@@ -86,6 +86,11 @@ beforeEach(() => {
       }
       if (x.method === 'eth_call') {
         const data = String((x.params[0] as { data?: string; input?: string }).data ?? (x.params[0] as { input?: string }).input ?? '');
+        if (data.startsWith(toFunctionSelector('hasPasskey(bytes32)'))) {
+          const target = (x.params[0] as { to: string }).to.toLowerCase();
+          const bound = target === PERSON && data.slice(10) === PASSKEY.slice(2) && x.params[1] === 'latest';
+          return ok(encodeAbiParameters([{ type: 'bool' }], [bound]));
+        }
         // EntryPoint.getUserOpHash: a hash of exactly the op asked about, so a stale hash shows.
         if (data.startsWith(GET_USER_OP_HASH)) { const h = keccak256(data as Hex); hashed.push(h); return ok(h); }
         return ok(encodeAbiParameters([{ type: 'address' }], [SENDER])); // the factory's counterfactual address; nonce reads as a small number
@@ -102,6 +107,7 @@ beforeEach(() => {
 });
 afterEach(() => restore());
 
+const PASSKEY = '0x' + 'a1'.repeat(32); const PERSON = '0x2222222222222222222222222222222222222222';
 const runtimeEnv = (over: Record<string, unknown> = {}) => ({ CHAIN_ID: String(CHAIN), RPC_URL: RPC, PAYMASTER, ENTRY_POINT, AGENT_ACCOUNT_FACTORY: FACTORY, ...over }) as never;
 const pmCalls = () => seen.filter((s) => s.method.startsWith('pm_'));
 
@@ -170,7 +176,6 @@ describe('the runtime\'s one build path (accountClient) under each setting', () 
 
 describe('a Home ceremony\'s op is built here, so it is sponsored here (/session/deploy)', () => {
   const ORIGIN = 'https://app.example.test'; const ISS = 'https://home.example.test'; const KID = 'k1';
-  const PASSKEY = '0x' + 'a1'.repeat(32); const PERSON = '0x2222222222222222222222222222222222222222';
   const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const kv = () => { const m = new Map<string, string>(); return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => { m.set(k, v); } }; };
   it('the deploy op handed to the browser to sign already carries the town\'s paymaster signature', async () => {

@@ -1,14 +1,15 @@
 // GET /oidc/youversion/callback?code=...&state=...  (YouVersion's redirect_uri target)
 //
 // The real OIDC callback, mirroring server/oidc/google/callback.ts: retrieve the stashed PKCE/state
-// context, exchange the code for tokens + verify the id_token (connect-auth/youversion — RS256/JWKS,
+// context, exchange the code for tokens + verify the id_token (local provider — RS256/JWKS,
 // alg-pinned, nonce), then treat the verified (iss, sub) as a credential facet, resolve it to a
 // canonical agent (KMS custody for the Personal Home, spec 235), issue an aud-bound AgentSession, and
 // deliver it via the §4a single-use code. YouVersion is a PUBLIC PKCE client (no client_secret) and is
 // KMS-custodied exactly like Google — the demo-a2a bridge derives the custodian from (iss, sub), so the
 // only differences from the Google handler are the provider module, the env vars, and `via=youversion`.
+import { custodyUnavailable } from '../custody-unavailable';
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
-import { completeLogin, oidcFacetId, type OidcLoginAttemptStore, type OidcLoginAttemptV1 } from '@agenticprimitives/connect-auth/youversion';
+import { completeLogin, oidcFacetId, type OidcLoginAttemptStore, type OidcLoginAttemptV1 } from './provider';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
 import { verifySession } from '../../_lib/home-session';
 import type { CanonicalAgentId, CredentialPrincipal } from '@agenticprimitives/types';
@@ -159,7 +160,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       return new Response(null, { status: 302, headers: { location: dest.toString() } });
     };
     const keys = await importJwks(jwks);
-    const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud }, env.AUTH_CODES);
+    const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud }, env);
     if (!v.ok) return back('link_failed', { reason: 'invalid session' });
     if (v.session.assurance !== 'onchain-confirmed') {
       return back('link_failed', { reason: 'a custody-grade session is required to link YouVersion' });
@@ -178,6 +179,12 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const derived = custodyEligible
     ? await resolveKmsAgent(env, oidcIss, oidcSub, rotation)
     : ({ ok: false, reason: 'not eligible' } as const);
+
+  if (custodyEligible && !derived.ok) {
+    const known = await readOidcFacet(env.AUTH_CODES, oidcIss, oidcSub);
+    const refusal = custodyUnavailable(derived.reason, !!known);
+    if (refusal) return json(refusal.body, refusal.status);
+  }
 
   let agent: CanonicalAgentId | null = null;
   let custodyGrade = false;

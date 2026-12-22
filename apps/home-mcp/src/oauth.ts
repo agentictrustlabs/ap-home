@@ -19,8 +19,8 @@ export const tokenEndpoint = (env: OAuthEnv, store: Store, body: URLSearchParams
 export const revokeEndpoint = (env: OAuthEnv, store: Store, body: URLSearchParams, authHeader: string | null): Promise<Response> => asRevoke(opts(env), asStore(store), body, authHeader);
 export const bearerOf = (env: OAuthEnv, store: Store, authHeader: string | null, resourceUrl: string): Promise<TokenRow | null> => asBearer(opts(env), asStore(store), authHeader, resourceUrl) as Promise<TokenRow | null>;
 
-/** RFC 8707 says a client MAY name the resource; MCP says it SHOULD. This Worker issues tokens for ONE resource, so a
- *  request that names none (Meta Muse's connector, 2026-10-01) is read as that one — never as a different one. */
+/** Supply this Worker's resource when the parameter is absent or blank.
+ *  An explicit resource remains subject to validation by the authorization server. */
 export function withDefaultResource(q: URLSearchParams, resourceUrl: string): URLSearchParams {
   const out = new URLSearchParams(q);
   if (!(out.get('resource') ?? '').trim()) out.set('resource', resourceUrl);

@@ -81,7 +81,7 @@ const naming = new AgentNamingClient({ rpcUrl: 'https://a2a.faithnet.io/rpc', ch
  * address is ever printed; a private key in either file is none of this script's business.
  */
 const custodianOf = (persona: string): string => {
-  for (const p of [process.env.ROSTER ?? '', 'demo/personas.local.json', 'demo/personas.json'].filter(Boolean)) {
+  for (const p of [process.env.ROSTER ?? '', 'demo/personas.local.json'].filter(Boolean)) {
     try {
       const roster = JSON.parse(readFileSync(resolvePath(p), 'utf8')) as Record<string, { eoaAddress?: string }>;
       const a = roster[persona]?.eoaAddress?.toLowerCase();

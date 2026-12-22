@@ -27,7 +27,7 @@ export interface Report {
   /** The town's own parts (no handover): notes for the town's operators, replacing the last set it sent. */
   operatorNotes?: string[];
   /** Only on the final report. `operatorNotes` is shown to town operators alone (it may carry a heartbeat token). */
-  result?: { homeOrigin: string; hosts: Record<string, string>; agents?: Record<string, string>; custody?: unknown; notes?: string[]; operatorNotes?: string[] };
+  result?: { homeOrigin: string; hosts: Record<string, string>; agents?: Record<string, string>; namingGate?: string; custody?: unknown; notes?: string[]; operatorNotes?: string[] };
 }
 
 export function sign(secret: string, timestamp: string, message: string): string {

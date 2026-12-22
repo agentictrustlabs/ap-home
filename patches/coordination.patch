@@ -1,0 +1,53 @@
+diff --git a/dist/execution/compile.d.ts b/dist/execution/compile.d.ts
+index 772f8462d754..411b936c7ef1 100644
+--- a/dist/execution/compile.d.ts
++++ b/dist/execution/compile.d.ts
+@@ -29,7 +29,5 @@ export interface ExecutionIntentDescriptorV1 {
+     goal: string;
+     /** Spec 448 rule 5 (audit T4-1) — WHO WROTE `goal`: a plan step's free text, written by whoever proposed the plan —
+-     *  never the executing principal's own words. Structurally `orchestration.IntentSourceV1`: a host building the run's
+-     *  `Intent` MUST carry it as `provenance: { goal: goalProvenance }`, so the text starts the run untrusted, reaches the
+-     *  planner framed as data and is never read as her instruction. */
++     *  never the executing principal's own words. Retained for adapters that map the source explicitly. */
+     goalProvenance: {
+         kind: 'plan-step';
+@@ -40,5 +38,9 @@ export interface ExecutionIntentDescriptorV1 {
+     /** `aps:Capability` requirements of the step — reference only, never authority (ADR-0053). */
+     capabilityRequirements?: CapabilityRequirementRef[];
+-    provenance: ExecutionProvenanceKeysV1;
++    /** The compiler also supplies the source where an orchestration intent reads it. Older stored descriptors
++     *  have only the execution keys here. Carry both goal and provenance when handing a step to the loop. */
++    provenance: ExecutionProvenanceKeysV1 & {
++        goal?: ExecutionIntentDescriptorV1['goalProvenance'];
++    };
+ }
+ export type CompilePlanResult = {
+@@ -66,3 +68,2 @@ export interface CompilePlanInput {
+  */
+ export declare function compilePlanToExecutionIntents(input: CompilePlanInput): CompilePlanResult;
+-//# sourceMappingURL=compile.d.ts.map
+\ No newline at end of file
+diff --git a/dist/execution/compile.js b/dist/execution/compile.js
+index 72a65aaf4691..6dbf43f9eb77 100644
+--- a/dist/execution/compile.js
++++ b/dist/execution/compile.js
+@@ -61,11 +61,13 @@ export function compilePlanToExecutionIntents(input) {
+             continue; // no active commitment — the step is not yet executable
+         const snapshot = snapshotByStep.get(step.stepId);
++        const goalProvenance = { kind: 'plan-step', from: plan.proposedBy };
+         intents.push({
+             schema: 'apcoord/ExecutionIntentDescriptorV1',
+             goal: step.description,
+-            goalProvenance: { kind: 'plan-step', from: plan.proposedBy },
++            goalProvenance,
+             stepKind: step.kind,
+             ...(step.capabilityRequirements?.length ? { capabilityRequirements: step.capabilityRequirements } : {}),
+             provenance: {
++                goal: goalProvenance,
+                 endeavorId: endeavor.endeavorId,
+                 planId: plan.planId,
+@@ -82,3 +84,2 @@ export function compilePlanToExecutionIntents(input) {
+     return { ok: true, intents };
+ }
+-//# sourceMappingURL=compile.js.map
+\ No newline at end of file

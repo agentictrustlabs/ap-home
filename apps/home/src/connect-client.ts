@@ -51,7 +51,7 @@ import { fastPollMs } from './lib/fast-poll';
 import { encodeFunctionData, createPublicClient, http, keccak256, toBytes } from 'viem';
 import { x402, computeMandateId, type PaymentMandate, type Hex32 } from '@agenticprimitives/payments';
 import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, recallHomeEoa, connectedAccountsSilent, rememberSessionCustodian, recallSessionCustodian } from './lib/wallet';
-import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
+import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, storePasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
 import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
 import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES } from './lib/chain';
 import { homeStanding, RETIRED_ACCOUNT_NOTICE } from './lib/home-standing';
@@ -780,6 +780,49 @@ export async function secureHomeGoogleNoName(
   return { ok: true, agent: body.agent };
 }
 
+/** A backup can be the only credential available on a fresh device. Resolve its existing
+ *  Home on this origin, without any path to registration or account derivation. */
+export async function linkedPasskeyLogin(expected?: { credentialIdDigest: Hex; agent: Address }): Promise<
+  { status: 'issued'; token: string; agent: Address } | { status: 'rejected'; reason: string }
+> {
+  const r = await fetch('/connect/passkey-challenge', { cache: 'no-store', redirect: 'error' });
+  const challenge: unknown = r.ok ? (await r.json())?.challenge : null;
+  if (typeof challenge !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(challenge)) {
+    throw new Error('Could not start backup sign-in. Try again at the Home where you added the passkey.');
+  }
+  const previous = loadPasskey();
+  // A planned replacement has both the retired and the new passkey on this device.
+  // Use the new credential's allow-list instead of asking the person to guess.
+  if (expected && previous?.credentialIdDigest.toLowerCase() !== expected.credentialIdDigest.toLowerCase()) {
+    return { status: 'rejected', reason: 'The replacement passkey is no longer selected.' };
+  }
+  const { credentialIdDigest, signature } = expected
+    ? { credentialIdDigest: expected.credentialIdDigest, signature: await signWithPasskey(challenge as Hex) }
+    : await connectAssertionDiscoverable(challenge as Hex, { preferLocalDevice: false });
+  let issued = false;
+  try {
+    const response = await fetch('/connect/passkey', {
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ linkedOnly: true, credentialIdDigest, challenge, signature, aud: AUD }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.status !== 'issued' || typeof body.token !== 'string' || !body.token ||
+        typeof body.agent !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(body.agent) ||
+        (expected && body.agent.toLowerCase() !== expected.agent.toLowerCase())) {
+      return { status: 'rejected', reason: 'Could not verify this backup passkey. Use the same site where you added it or check the sign-in link from your original Home.' };
+    }
+    issued = true;
+    return { status: 'issued', token: body.token, agent: body.agent as Address };
+  } finally {
+    // The chooser caches the selected ID. A failed attempt must not replace an existing
+    // local signer, including when the broker cannot be reached.
+    if (!issued && loadPasskey()?.credentialIdDigest === credentialIdDigest) {
+      if (previous) storePasskey(previous);
+      else clearPasskey();
+    }
+  }
+}
+
 /** Sign in with a passkey (registering one first if none on this device), then resolve. */
 export async function passkeyLogin(registerIfMissing = true): Promise<PasskeyOutcome> {
   let passkey = loadPasskey();
@@ -1113,19 +1156,17 @@ async function buildClaimCallData(
   return { ok: true, callData: buildExecuteBatchCallData(calls), calls, reveal, name: picked.name };
 }
 
-/** spec 253 — `ContractCall` for `ApprovedHashRegistry.approveHash(key)`. Batched into the delegator's
- *  DEPLOY userOp so a counterfactual org/person pre-approves its outbound grants' digests; each grant then
- *  validates via the SA's ERC-1271 `0x03` approved-hash branch. R917-C-2 (spec 408 §1.2): what is approved
- *  is the EPOCH-BOUND key — a counterfactual account is at custody epoch 0, which is the only epoch this
- *  deploy-time builder may assume. A DEPLOYED account approves through `approveGrantHashes`, which reads
- *  its current epoch first. */
-function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
-  // Spec 410 §1 (generation 3): a self-call on the account being deployed — it derives the key on chain.
-  // Generation 3 and later (4, and 5 — spec 447) are a self-call on the account; generation 5 fell into the
-  // generation-2 branch here, which calls the registry directly, and a gen-3+ registry refuses that
-  // (ApprovedHashRegistryOnlyViaAccount): every treasury birthright on fr-estate-8 reverted.
-  const scheme = CONTRACTS_GENERATION === 1 ? { generation: 1 as const } : CONTRACTS_GENERATION === 2 ? { generation: 2 as const, epoch: 0n } : { generation: CONTRACTS_GENERATION, account };
-  return buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, digest, scheme);
+// Specs 445/447. Both supported generations derive approval keys on the account,
+// including when these calls are batched into the counterfactual account's deployment.
+function accountScheme(account: Address) {
+  if (CONTRACTS_GENERATION !== 4 && CONTRACTS_GENERATION !== 5) {
+    throw new Error('Unsupported Home account generation');
+  }
+  return { generation: CONTRACTS_GENERATION, account } as const;
+}
+
+export function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
+  return buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, digest, accountScheme(account));
 }
 
 /** B4 — pre-approve a set of the DELEGATOR's own grant digests in ONE userOp on the delegator SA: batch an
@@ -2586,7 +2627,10 @@ export async function addPasskeyCredential(
   onStep?: (s: string) => void,
 ): Promise<{ ok: true; credentialIdDigest: Hex } | { ok: false; error: string }> {
   onStep?.('Creating the passkey to add…');
-  const pk = await registerPasskey(`${personAgent.slice(0, 8)}… passkey`); // fresh passkey, stored on this device
+  // registerPasskey derives a resident credential's user handle from the label. A backup
+  // must have a distinct handle even when the same authenticator holds another signer.
+  // The existing signer must authorize the add. Never replace its cached credential.
+  const pk = await registerPasskey(`${personAgent.slice(0, 8)}… backup ${crypto.randomUUID()}`, { cache: false });
 
   const rpIdHash = await derivePasskeyRpIdHash(); // must match the value used at registration (sha256(passkeyRpId()))
   const inner = encodeFunctionData({
@@ -2598,6 +2642,9 @@ export async function addPasskeyCredential(
   onStep?.('Adding the passkey — confirming with your current sign-in…');
   const res = await executeCall(personAgent, authorizerSignHash, callData, { attempts: 5 });
   if (!res.ok) return { ok: false, error: res.error };
+  // Discovery works without a cache. After a confirmed transaction even a storage
+  // failure must continue to linking, never invite a second registration.
+  try { if (!loadPasskey()) storePasskey(pk); } catch { /* device storage unavailable */ }
   return { ok: true, credentialIdDigest: pk.credentialIdDigest };
 }
 
@@ -3249,43 +3296,51 @@ export async function executeCalls(
 // Rotation = add the new credential → retire the old → re-approve every standing approved-digest wire under the new
 // custody epoch, in ONE userOp signed by the OLD credential as its last act. The batch's order is the SDK's
 // (`buildRotationBatch`), the key derivation is the account's (`approveDigest`), and this estate must run contracts
-// generation 3 or later (4 also re-affirms the kept modules) — an older estate has no `approveDigest`, and pretending with a computed future-epoch key is the
+// generation 4 or 5 (both re-affirm the kept modules) — an older estate has no `approveDigest`, and pretending with a computed future-epoch key is the
 // exact hole generation 3 closes (THESIS-1a). Governed accounts (custody mode > 0) rotate through the custody
 // policy's `RotateCredential` action under quorum, which is not this ceremony.
 
-/** Register a NEW passkey on this device and return it as the credential the rotation adds. Overwrites this
- *  device's stored passkey (as `registerPasskey` always has) — the caller keeps the old one to restore on failure. */
-export async function registerPasskeyCredentialRef(label: string): Promise<{ ref: Extract<CredentialRef, { kind: 'passkey' }>; passkey: DemoPasskey }> {
-  const pk = await registerPasskey(label);
+/** Only a destination Home can select the new key immediately. A local rotation must
+ *  keep the old credential selected until it has authorized the on-chain replacement. */
+export async function registerPasskeyCredentialRef(label: string, options: { cache?: boolean } = {}): Promise<{ ref: Extract<CredentialRef, { kind: 'passkey' }>; passkey: DemoPasskey }> {
+  const pk = await registerPasskey(label, options);
   const rpIdHash = await derivePasskeyRpIdHash();
   return { ref: { kind: 'passkey', credentialIdDigest: pk.credentialIdDigest, x: pk.pubKeyX, y: pk.pubKeyY, rpIdHash }, passkey: pk };
 }
 
 /** The account's custody mode from the canonical CustodyPolicy (0 = self-governing person; 1–3 governed). */
-export async function readCustodyMode(personAgent: Address): Promise<number> {
+export async function readCustodyMode(personAgent: Address, options: { requireVerified?: boolean } = {}): Promise<number> {
   const pc = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
   const cp = CONTRACTS.custodyPolicy;
-  if (!cp || /^0x0{40}$/.test(cp)) return 0;
+  if (!cp || /^0x0{40}$/.test(cp)) {
+    if (options.requireVerified) throw new Error('No custody policy configured');
+    return 0;
+  }
   try {
     return Number(await pc.readContract({ address: cp, abi: [{ type: 'function', name: 'custodyMode', stateMutability: 'view', inputs: [{ name: 'account', type: 'address' }], outputs: [{ type: 'uint8' }] }] as const, functionName: 'custodyMode', args: [personAgent] }));
-  } catch { return 0; }
+  } catch (error) {
+    if (options.requireVerified) throw error;
+    return 0;
+  }
 }
 
 /** Whether THIS estate can perform the rotation ceremony at all, and why not when it cannot. */
 export function rotationAvailability(): { ok: true } | { ok: false; reason: string } {
-  if (CONTRACTS_GENERATION < 3) return { ok: false, reason: `rotation is not available on this estate yet — its contracts are generation ${CONTRACTS_GENERATION}, and the ceremony needs generation 3 or later (spec 410 §1)` };
+  if (CONTRACTS_GENERATION !== 4 && CONTRACTS_GENERATION !== 5) {
+    return { ok: false, reason: 'Home credential rotation requires contracts generation 4 or 5' };
+  }
   return { ok: true };
 }
 
-/** What a rotation RE-AFFIRMS besides the wires (spec 445 §1.3, generation 4): on generation 4 a credential retirement
+/** What a rotation RE-AFFIRMS besides the wires (specs 445/447). On generations 4 and 5 retirement
  *  EXPELS every non-canonical executor module and a non-canonical delegation manager unless the rotation re-stamps
  *  them under the new custody epoch. Read from the account itself — the installed executor modules that are still
  *  current, minus the canonical custody policy (exempt), and the delegation manager when it is not this deployment's
- *  canonical one and is current. Generation 3 has no such concept: nothing to keep. RECOVERY re-affirms nothing. */
+ *  canonical one and is current. Recovery re-affirms nothing. */
 export interface KeptModules { modules: Address[]; delegationManager: Address | null }
 export async function readKeptModules(personAgent: Address): Promise<KeptModules> {
-  // Generation 5 (spec 447) keeps generation 4's modules and delegation manager.
-  if (CONTRACTS_GENERATION < 4) return { modules: [], delegationManager: null };
+  const available = rotationAvailability();
+  if (!available.ok) throw new Error(available.reason);
   const pc = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
   const abi = [
     { type: 'function', name: 'getInstalledModules', stateMutability: 'view', inputs: [{ name: 'moduleTypeId', type: 'uint256' }], outputs: [{ type: 'address[]' }] },
@@ -3314,7 +3369,7 @@ export async function rotateCredential(
      *  where every verifier reads it, not only implied by the missing re-approval. */
     revoke?: readonly DelegationWire[];
     /** The modules + delegation manager the person KEEPS (the reviewed list's "kept modules" section). Read from the
-     *  account when omitted — re-affirmed under the new custody epoch in the same batch (generation 4). */
+     *  account when omitted — re-affirmed under the new custody epoch in the same batch (generation 4 or 5). */
     kept?: KeptModules },
 ): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
   const avail = rotationAvailability();
@@ -3322,10 +3377,9 @@ export async function rotateCredential(
   let calls: ContractCall[];
   try {
     const kept = input.kept ?? (await readKeptModules(personAgent));
-    const generation = CONTRACTS_GENERATION >= 4 ? CONTRACTS_GENERATION as 4 | 5 : 3;
     calls = buildRotationBatch({
-      scheme: { generation, account: personAgent }, add: input.add, retire: input.retire, reapprove: input.reapprove,
-      ...(generation >= 4 ? { reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null } : {}),
+      scheme: accountScheme(personAgent), add: input.add, retire: input.retire, reapprove: input.reapprove,
+      reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null,
     });
     for (const w of input.revoke ?? []) {
       const d: Delegation = { delegator: w.delegator, delegate: w.delegate, authority: w.authority, caveats: w.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })), salt: BigInt(String(w.salt)), signature: w.signature };

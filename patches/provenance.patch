@@ -1,0 +1,1063 @@
+diff --git a/dist/observations/agent-record.d.ts b/dist/observations/agent-record.d.ts
+new file mode 100644
+index 000000000000..670a7ca9d35a
+--- /dev/null
++++ b/dist/observations/agent-record.d.ts
+@@ -0,0 +1,85 @@
++import type { RunEnding, RunEndingFactsV1 } from './rollup.js';
++import type { AssessmentOutcomeV1, SignedAssessmentV1 } from './assessment.js';
++/** How complete a run's record is, as `evidenceStatusOf` reports it. Projected BY THE CALLER: this package
++ *  is a leaf and does not import `orchestration`, so the run record never reaches it. */
++export type EvidenceCoverageV1 = 'complete' | 'incomplete' | 'unknown';
++/** One run, as this join needs to see it. Everything beyond the ending is optional, and every absence is a
++ *  distinct bucket below rather than a default — `unreported` is not `complete`. */
++export interface AgentRunFactsV1 extends RunEndingFactsV1 {
++    /** The digest of the record AS IT STANDS NOW. Absent ⇒ no assessment of this run can be called current,
++     *  because there is nothing to compare its subject digest against; those count as `undetermined`. */
++    recordDigest?: string;
++    evidence?: {
++        coverage: EvidenceCoverageV1;
++        effectUncertain?: boolean;
++    };
++    /** The work this run was attached to. Attaching is an act with an author; nothing is inferred (§3). */
++    work?: {
++        endeavorId: string;
++        commitmentId?: string;
++        planStepId?: string;
++    };
++    /** The run this one continued, when it was started from a continuation package (stage 5). */
++    continues?: string;
++}
++export interface AgentAssessmentSummaryV1 {
++    /** Runs with at least one STANDING assessment that examined the run's current digest. */
++    runsAssessed: number;
++    /** Runs with none. Not a failing grade: criteria are usually simply not stated yet. */
++    runsUnassessed: number;
++    /** Standing assessments examining the current document. */
++    current: number;
++    /** Standing assessments whose subject digest is NOT the run's current digest — a judgment of another
++     *  version of the same run. Shown as that, never folded into `current`. */
++    stale: number;
++    /** Assessments naming a run not in the facts given. Counted rather than dropped. */
++    orphaned: number;
++    /** The run has no digest to compare against, so currency cannot be decided either way. */
++    undetermined: number;
++    /** Assessments a later one supersedes. They stay readable; a correction is a new assessment (§5). */
++    superseded: number;
++    /** Distinct evaluator Smart Agents, sorted. A LIST of who has judged — never a weighting of them. */
++    evaluators: string[];
++    /** Distinct criteria judged against, as `outcomeId@revision`. Says what was being judged, not how well. */
++    criteria: string[];
++    /** EARL outcomes across current assessments' results. `cantTell` is a real verdict and is never rounded. */
++    outcomes: Record<AssessmentOutcomeV1, number>;
++}
++export interface AgentRecordV1 {
++    agent: string;
++    /** Stage 2 — every ending with a count, including the zeros. */
++    endings: Record<RunEnding, number>;
++    total: number;
++    firstEndedAt?: string;
++    lastEndedAt?: string;
++    /** Stage 3 — four buckets, and `unreported` is its own. A run whose coverage nobody computed is not a
++     *  complete one, and the only way to say so is to keep it apart. */
++    evidence: {
++        complete: number;
++        incomplete: number;
++        unknown: number;
++        unreported: number;
++        effectUncertain: number;
++    };
++    /** Stage 4. */
++    assessment: AgentAssessmentSummaryV1;
++    /** Stages 2 and 5 — the work the runs belong to, and the runs that continued another. */
++    work: {
++        runsWithWork: number;
++        endeavors: string[];
++        continuations: number;
++    };
++}
++/**
++ * Join one agent's runs with the assessments made of them.
++ *
++ * `runs` are that agent's; `assessments` are every signed assessment held for it, in any order and across any
++ * number of runs. Pure and order-independent: the same inputs in any order give the same record.
++ *
++ * Supersession is resolved first (`standingAssessments`), so a corrected judgment does not double-count —
++ * and the superseded ones are still COUNTED, because "two people judged this once each" and "one person
++ * judged it twice" are different facts about an agent.
++ */
++export declare function agentRecordOf(agent: string, runs: readonly AgentRunFactsV1[], assessments?: readonly SignedAssessmentV1[]): AgentRecordV1;
++/** The record in a person's words, for a surface that wants one line. Counts in pairs, never a ratio. */
++export declare function agentRecordWords(r: AgentRecordV1): string[];
+diff --git a/dist/observations/agent-record.js b/dist/observations/agent-record.js
+new file mode 100644
+index 000000000000..a04b6fe519f3
+--- /dev/null
++++ b/dist/observations/agent-record.js
+@@ -0,0 +1,110 @@
++import { agentHistoryOf } from './rollup.js';
++import { standingAssessments } from './assessment.js';
++const OUTCOMES = ['passed', 'failed', 'cantTell', 'inapplicable', 'untested'];
++const emptyOutcomes = () => Object.fromEntries(OUTCOMES.map((o) => [o, 0]));
++const sorted = (s) => [...new Set(s)].sort();
++/**
++ * Join one agent's runs with the assessments made of them.
++ *
++ * `runs` are that agent's; `assessments` are every signed assessment held for it, in any order and across any
++ * number of runs. Pure and order-independent: the same inputs in any order give the same record.
++ *
++ * Supersession is resolved first (`standingAssessments`), so a corrected judgment does not double-count —
++ * and the superseded ones are still COUNTED, because "two people judged this once each" and "one person
++ * judged it twice" are different facts about an agent.
++ */
++export function agentRecordOf(agent, runs, assessments = []) {
++    const mine = runs.filter((r) => r.agent === agent);
++    const history = agentHistoryOf(mine)[0] ?? {
++        agent,
++        endings: { completed: 0, failed: 0, denied: 0, suspended: 0, 'authority-required': 0, canceled: 0, unknown: 0 },
++        total: 0,
++    };
++    const evidence = { complete: 0, incomplete: 0, unknown: 0, unreported: 0, effectUncertain: 0 };
++    for (const r of mine) {
++        if (!r.evidence)
++            evidence.unreported += 1;
++        else {
++            // A coverage word this build does not know is `unknown`, counted — never a new key holding NaN (EVAL-12).
++            evidence[r.evidence.coverage === 'complete' || r.evidence.coverage === 'incomplete' ? r.evidence.coverage : 'unknown'] += 1;
++            if (r.evidence.effectUncertain)
++                evidence.effectUncertain += 1;
++        }
++    }
++    const digestOf = new Map(mine.map((r) => [r.runRef, r.recordDigest]));
++    const { standing, superseded } = standingAssessments(assessments);
++    const a = {
++        runsAssessed: 0, runsUnassessed: 0, current: 0, stale: 0, orphaned: 0, undetermined: 0,
++        superseded: superseded.length, evaluators: [], criteria: [], outcomes: emptyOutcomes(),
++    };
++    const evaluators = [];
++    const criteria = [];
++    const assessedRuns = new Set();
++    for (const s of standing) {
++        const { subject, criteria: c, evaluator, results } = s.assessment;
++        evaluators.push(String(evaluator.sa).toLowerCase());
++        criteria.push(`${c.outcomeId}@${c.revision}`);
++        if (!digestOf.has(subject.runRef)) {
++            a.orphaned += 1;
++            continue;
++        }
++        const current = digestOf.get(subject.runRef);
++        if (!current) {
++            a.undetermined += 1;
++            continue;
++        }
++        if (current !== subject.recordDigest) {
++            a.stale += 1;
++            continue;
++        }
++        a.current += 1;
++        assessedRuns.add(subject.runRef);
++        // Outcomes are counted only for assessments of the CURRENT document. A verdict on another version is
++        // reported as stale and nothing else: adding its outcomes here would be the misattribution in miniature.
++        // Only the EARL vocabulary is counted: an outcome word outside it is `cantTell` — it is a judgment this record
++        // cannot read, which is exactly what that word means, and it must not vanish or become a NaN bucket (EVAL-12).
++        for (const r of results)
++            a.outcomes[OUTCOMES.includes(r.outcome) ? r.outcome : 'cantTell'] += 1;
++    }
++    a.evaluators = sorted(evaluators);
++    a.criteria = sorted(criteria);
++    a.runsAssessed = assessedRuns.size;
++    a.runsUnassessed = mine.length - assessedRuns.size;
++    return {
++        agent,
++        endings: history.endings,
++        total: history.total,
++        ...(history.firstEndedAt ? { firstEndedAt: history.firstEndedAt } : {}),
++        ...(history.lastEndedAt ? { lastEndedAt: history.lastEndedAt } : {}),
++        evidence,
++        assessment: a,
++        work: {
++            runsWithWork: mine.filter((r) => !!r.work?.endeavorId).length,
++            endeavors: sorted(mine.map((r) => r.work?.endeavorId).filter((x) => !!x)),
++            continuations: mine.filter((r) => !!r.continues).length,
++        },
++    };
++}
++/** The record in a person's words, for a surface that wants one line. Counts in pairs, never a ratio. */
++export function agentRecordWords(r) {
++    const lines = [
++        `${r.total} run(s) recorded${r.lastEndedAt ? `, the last on ${r.lastEndedAt.slice(0, 10)}` : ''}: ` +
++            OUTCOME_ORDER.filter((k) => r.endings[k] > 0).map((k) => `${r.endings[k]} ${k}`).join(', '),
++        `Evidence: ${r.evidence.complete} complete, ${r.evidence.incomplete} incomplete, ${r.evidence.unknown} stopped before the plan finished` +
++            (r.evidence.unreported ? `, ${r.evidence.unreported} not read` : '') +
++            (r.evidence.effectUncertain ? `; ${r.evidence.effectUncertain} with an external effect still being reconciled` : ''),
++    ];
++    lines.push(r.assessment.current === 0
++        ? `Nobody has judged these runs. That is not a failing grade: an assessment needs criteria stated before the run it judges, and none has been.`
++        : `${r.assessment.runsAssessed} of ${r.total} run(s) have a standing judgment, by ${r.assessment.evaluators.length} evaluator(s) against ${r.assessment.criteria.length} stated criteri${r.assessment.criteria.length === 1 ? 'on' : 'a'}.`);
++    if (r.assessment.stale)
++        lines.push(`${r.assessment.stale} assessment(s) examined a different version of their run and are not counted as current — the record changed after they were made.`);
++    if (r.assessment.orphaned)
++        lines.push(`${r.assessment.orphaned} assessment(s) name a run not in this record.`);
++    lines.push(r.work.runsWithWork
++        ? `${r.work.runsWithWork} run(s) are attached to ${r.work.endeavors.length} endeavour(s)${r.work.continuations ? `; ${r.work.continuations} continued an earlier run` : ''}.`
++        : 'No run here names work. Nothing is inferred: a run joins an endeavour when somebody attaches it.');
++    lines.push('Counts, never a score. A rate over these buckets would fall whenever this agent correctly refused something.');
++    return lines;
++}
++const OUTCOME_ORDER = ['completed', 'failed', 'denied', 'authority-required', 'suspended', 'canceled', 'unknown'];
+diff --git a/dist/observations/assessment.d.ts b/dist/observations/assessment.d.ts
+new file mode 100644
+index 000000000000..ded4e319d8ef
+--- /dev/null
++++ b/dist/observations/assessment.d.ts
+@@ -0,0 +1,158 @@
++type JudgeKindV1 = 'mechanical' | 'model' | 'human';
++/** EARL's outcome vocabulary. `cantTell` is a real verdict — it is never rounded to a pass or a fail (J8). */
++export type AssessmentOutcomeV1 = 'passed' | 'failed' | 'cantTell' | 'inapplicable' | 'untested';
++export interface AssessmentSubjectV1 {
++    runRef: string;
++    /** The digest of the record as judged. A later reader comparing this to the record they fetched learns
++     *  whether the assessment is even about the same document. */
++    recordDigest: string;
++    /** ISO — when the subject came into being. Compared against `criteria.statedAt` for J2. */
++    at: string;
++    artifactDigests?: readonly string[];
++}
++export interface AssessmentCriteriaV1 {
++    outcomeId: string;
++    /** The `OutcomeSpecificationV1` revision judged against (revisions are new entities, never edits). */
++    revision: number;
++    digest: string;
++    /** ISO — when this revision was stated. MUST pre-date `subject.at` (J2). */
++    statedAt: string;
++}
++export interface AssessmentEvaluatorV1 {
++    /** The evaluator's Smart Agent address. For a mechanical or model evaluator this is a Service Agent. */
++    sa: string;
++    kind: JudgeKindV1;
++    /** Digest of the implementation (mechanical) — so J5 reproducibility can be claimed or honestly refused. */
++    implementation?: string;
++    modelRef?: string;
++    promptDigest?: string;
++}
++export interface AssessmentResultV1 {
++    criterionId: string;
++    outcome: AssessmentOutcomeV1;
++    /** What the verdict rests on. An empty list is allowed only for `untested` / `inapplicable`. */
++    evidenceRefs: readonly string[];
++    /** An optional number for criteria that are scored rather than passed. Aggregation uses it; nothing else does. */
++    score?: number;
++}
++export interface AssessmentV1 {
++    schema: 'apeval/AssessmentV1';
++    subject: AssessmentSubjectV1;
++    criteria: AssessmentCriteriaV1;
++    evaluator: AssessmentEvaluatorV1;
++    results: readonly AssessmentResultV1[];
++    /** ISO — when the judgment was made. */
++    at: string;
++    /** The digest of the assessment this one replaces. The replaced one remains readable. */
++    supersedes?: string;
++}
++export interface SignedAssessmentV1 {
++    assessment: AssessmentV1;
++    /** sha256 over the assessment's canonical JSON — what was signed. */
++    digest: `sha256:${string}`;
++    /** The signature, in whatever form the binding produced (ERC-1271, or the `0x51` session-wrapped form). */
++    signature: string;
++}
++/** The assessment's identity: sha256 over its canonical JSON. Two assessments with the same content have the
++ *  same digest whatever order their keys were written in. */
++export declare const assessmentDigest: (a: AssessmentV1) => Promise<`sha256:${string}`>;
++/**
++ * THE DIGEST AN ASSESSMENT CITES FOR THE CRITERIA IT JUDGED AGAINST.
++ *
++ * It lives here, beside the thing that validates an assessment, so the judge and every later reader hash the
++ * same bytes. Computing it at the call site is the obvious shortcut and the one that quietly breaks J2: two
++ * callers canonicalising a criteria revision slightly differently produce two digests for one revision, and
++ * an assessment then cites a criteria document nobody else can find.
++ *
++ * Only the fields that DEFINE the revision go in. A revision is a new entity rather than an edit (the
++ * `OutcomeSpecificationV1` rule), so its identity is its id, its number and its criteria — not when it was
++ * read, who read it, or which endeavour's log it came out of.
++ */
++export interface OutcomeCriteriaDigestInput {
++    outcomeId: string;
++    revision: number;
++    criteria: ReadonlyArray<{
++        criterionId: string;
++        kind: string;
++        statement: string;
++    }>;
++}
++export declare const outcomeCriteriaDigest: (o: OutcomeCriteriaDigestInput) => Promise<`sha256:${string}`>;
++export interface AssessmentValidationV1 {
++    ok: boolean;
++    /** Every problem found, not just the first: a caller fixing one at a time learns the next only by retrying. */
++    problems: string[];
++}
++/**
++ * The structural rules, checked without any cryptography — so they can be run before signing, in a test, or
++ * over an assessment that arrived from somewhere else.
++ */
++export declare function validateAssessment(a: AssessmentV1): AssessmentValidationV1;
++/** Signs the assessment's digest. Whatever key it uses, the binding must be the evaluator's own delegate. */
++export type AssessmentSigner = (digest: `sha256:${string}`) => Promise<string>;
++/**
++ * Who actually signed, as the binding can determine it.
++ *
++ * `delegator` is what makes the session form checkable: for a `0x51` session-wrapped signature the binding
++ * recovers the session key AND the wire it signed under, and the wire's delegator is the evaluator the
++ * assessment claims. For a human assessment (ERC-1271 by the person's own account) `signer` is the answer and
++ * `delegator` is absent.
++ */
++export interface AssessmentSignatureFacts {
++    ok: boolean;
++    signer?: string;
++    delegator?: string;
++    /** The selector the wire was pinned to, when there was one. Expected to be `assessment.issue`. */
++    selector?: string;
++    reason?: string;
++}
++export type AssessmentVerifier = (input: {
++    digest: `sha256:${string}`;
++    signature: string;
++}) => Promise<AssessmentSignatureFacts>;
++/** The selector an assessment-issuing wire is pinned to. A wire that may do anything is not this wire. */
++export declare const ASSESSMENT_SELECTOR = "assessment.issue";
++export declare function signAssessment(a: AssessmentV1, sign: AssessmentSigner): Promise<SignedAssessmentV1>;
++export interface AssessmentVerdictV1 {
++    ok: boolean;
++    problems: string[];
++    signer?: string;
++}
++/**
++ * Verify a signed assessment: the digest recomputes, the structure holds, and the signer is the evaluator's
++ * own delegate.
++ *
++ * Every failure is reported rather than thrown, because an assessment that does not verify is a FACT about
++ * the evidence someone is holding, and a thrown error tends to be caught and turned into silence.
++ */
++export declare function verifyAssessment(signed: SignedAssessmentV1, verify: AssessmentVerifier): Promise<AssessmentVerdictV1>;
++/** The vault record key for a run's assessments. Mirrors `runMeasuresRecordKey`. */
++export declare const runAssessmentRecordKey: (runRef: string) => string;
++export type AssessmentReadV1 = {
++    found: true;
++    assessments: SignedAssessmentV1[];
++} | {
++    found: false;
++} | {
++    refused: string;
++};
++export interface AssessmentStorePort {
++    readonly binding: string;
++    /** APPEND, never replace: a correction is a new assessment that supersedes an earlier one, and the earlier
++     *  one stays readable (§5). A store that overwrote would quietly make the chain unverifiable. */
++    append(agent: string, runRef: string, signed: SignedAssessmentV1): Promise<{
++        ok: true;
++    } | {
++        refused: string;
++    }>;
++    get(agent: string, runRef: string): Promise<AssessmentReadV1>;
++}
++/** The assessments that currently STAND: those nothing else supersedes. Pure, so a caller can resolve the
++ *  chain without the store. An assessment naming a `supersedes` digest nobody holds is kept and reported —
++ *  dropping it would hide a correction whose predecessor is merely missing. */
++export declare function standingAssessments(signed: readonly SignedAssessmentV1[]): {
++    standing: SignedAssessmentV1[];
++    superseded: SignedAssessmentV1[];
++    danglingSupersedes: string[];
++};
++export {};
+diff --git a/dist/observations/assessment.js b/dist/observations/assessment.js
+new file mode 100644
+index 000000000000..2f77dae3baa4
+--- /dev/null
++++ b/dist/observations/assessment.js
+@@ -0,0 +1,182 @@
++// ASSESSMENTS — spec 438 §5, finishing the seam spec 414 §3.4 opened and left to "a later spec".
++//
++// ── WHAT AN ASSESSMENT IS, AND WHAT MAKES IT SAFE ─────────────────────────────────────────────────
++// A run record is evidence of what happened. An assessment is somebody's judgment OF it. The one design
++// decision everything else follows from: **an assessment never edits the record it is about.** It is a
++// separate signed assertion, stored beside the run, and a correction is a NEW assessment that supersedes the
++// old one — the earlier one stays readable. A record of opinions that can be rewritten is not a record, and
++// a trace that a verdict can alter stops being a trace (414 J6).
++//
++// Three rules are enforced here rather than left to callers, because each is the kind of thing that is
++// obviously right and quietly skipped:
++//
++//   J2  The criteria must be STATED BEFORE the subject they judge, and cited by digest. An assessment whose
++//       criteria were written after the run is a verdict in search of premises; this module refuses it.
++//   J3  The evaluator is named and its kind declared. No anonymous verdicts.
++//   §5  The signer must be the evaluator's own delegate. A mechanical or model evaluator is a Service Agent
++//       signing with its KMS SESSION key under a wire `evaluator SA → session key` (the service-agent-signing
++//       rule: no evaluator ever holds an identity key); a human assessment is signed by the person's SA.
++//       An assessment signed by someone who is not that wire's delegate is refused.
++//
++// J1 holds throughout: **no verifier, admission stage or mandate reads an assessment.** It is evidence.
++//
++// ── WHY SIGNING IS A PORT ─────────────────────────────────────────────────────────────────────────
++// This package is a leaf with no `@agenticprimitives` dependencies, and that is worth keeping: the signature
++// scheme (ERC-1271, the 372 §S3c session-wrapped `0x51` form) lives in packages this one must not import.
++// So `sign` and `verify` are injected, exactly as `integrityOf` injects its canonicalizer. The RULES above
++// are enforced here, where they cannot be forgotten; the CRYPTOGRAPHY is bound outside, where it belongs.
++import { canonicalJson } from './canonical.js';
++const sha256 = async (s) => {
++    const b = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
++    return `sha256:${Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')}`;
++};
++/** The assessment's identity: sha256 over its canonical JSON. Two assessments with the same content have the
++ *  same digest whatever order their keys were written in. */
++export const assessmentDigest = (a) => sha256(canonicalJson(a));
++export const outcomeCriteriaDigest = (o) => sha256(canonicalJson({
++    outcomeId: o.outcomeId,
++    revision: o.revision,
++    criteria: o.criteria.map((c) => ({ criterionId: c.criterionId, kind: c.kind, statement: c.statement })),
++}));
++const JUDGE_KINDS = ['mechanical', 'model', 'human'];
++const ASSESSMENT_OUTCOMES = ['passed', 'failed', 'cantTell', 'inapplicable', 'untested'];
++/**
++ * The structural rules, checked without any cryptography — so they can be run before signing, in a test, or
++ * over an assessment that arrived from somewhere else.
++ */
++export function validateAssessment(a) {
++    const problems = [];
++    if (a.schema !== 'apeval/AssessmentV1')
++        problems.push(`schema must be apeval/AssessmentV1, got ${String(a.schema)}`);
++    if (!a.subject?.runRef)
++        problems.push('subject.runRef is required — an assessment of nothing is not a record');
++    if (!a.subject?.recordDigest)
++        problems.push('subject.recordDigest is required — without it nobody can tell which document was judged');
++    if (!a.criteria?.digest)
++        problems.push('criteria.digest is required (J2: the criterion is cited by digest)');
++    // J2, mechanically. The comparison is against the SUBJECT's time, not the assessment's: criteria written
++    // after the run but before the judgment are still post-hoc.
++    const stated = Date.parse(a.criteria?.statedAt ?? '');
++    const subject = Date.parse(a.subject?.at ?? '');
++    if (!Number.isFinite(stated))
++        problems.push('criteria.statedAt must be an ISO instant (J2 cannot be checked without it)');
++    else if (!Number.isFinite(subject))
++        problems.push('subject.at must be an ISO instant (J2 cannot be checked without it)');
++    else if (stated > subject) {
++        problems.push('the criteria were stated AFTER the subject they judge — J2 refuses a post-hoc expectation');
++    }
++    // J3.
++    if (!a.evaluator?.sa)
++        problems.push('evaluator.sa is required (J3: a verdict without a named judge is not recorded)');
++    if (!a.evaluator?.kind)
++        problems.push('evaluator.kind is required (J3: mechanical | model | human, never pooled)');
++    // The vocabularies are closed (2026-11-10, spec 445, EVAL-12): a word outside them is not a fourth kind or a sixth
++    // outcome that every reader must guess a bucket for — it is an invalid assessment, said here, once.
++    else if (!JUDGE_KINDS.includes(a.evaluator.kind))
++        problems.push(`evaluator.kind must be mechanical | model | human, got ${String(a.evaluator.kind).slice(0, 40)}`);
++    if (!Array.isArray(a.results) || a.results.length === 0)
++        problems.push('an assessment with no results asserts nothing');
++    for (const r of a.results ?? []) {
++        if (!r.criterionId)
++            problems.push('every result names its criterionId');
++        if (!ASSESSMENT_OUTCOMES.includes(r.outcome))
++            problems.push(`result ${String(r.criterionId).slice(0, 60)}: outcome must be passed | failed | cantTell | inapplicable | untested, got ${String(r.outcome).slice(0, 40)}`);
++        if (r.score !== undefined && (typeof r.score !== 'number' || !Number.isFinite(r.score)))
++            problems.push(`result ${String(r.criterionId).slice(0, 60)}: score must be a finite number`);
++        const needsEvidence = r.outcome === 'passed' || r.outcome === 'failed';
++        if (needsEvidence && (r.evidenceRefs?.length ?? 0) === 0) {
++            problems.push(`result ${r.criterionId}: a ${r.outcome} verdict must cite what it rests on`);
++        }
++    }
++    return { ok: problems.length === 0, problems };
++}
++/** The selector an assessment-issuing wire is pinned to. A wire that may do anything is not this wire. */
++export const ASSESSMENT_SELECTOR = 'assessment.issue';
++export async function signAssessment(a, sign) {
++    const v = validateAssessment(a);
++    // Refusing to SIGN an invalid assessment, not merely to accept one: an invalid record that carries a valid
++    // signature is worse than no record, because the signature invites trust the content has not earned.
++    if (!v.ok)
++        throw new Error(`refusing to sign an invalid assessment: ${v.problems.join('; ')}`);
++    const digest = await assessmentDigest(a);
++    return { assessment: a, digest, signature: await sign(digest) };
++}
++/**
++ * Verify a signed assessment: the digest recomputes, the structure holds, and the signer is the evaluator's
++ * own delegate.
++ *
++ * Every failure is reported rather than thrown, because an assessment that does not verify is a FACT about
++ * the evidence someone is holding, and a thrown error tends to be caught and turned into silence.
++ */
++export async function verifyAssessment(signed, verify) {
++    const problems = [];
++    const structural = validateAssessment(signed.assessment);
++    problems.push(...structural.problems);
++    const recomputed = await assessmentDigest(signed.assessment);
++    if (recomputed !== signed.digest) {
++        problems.push('the assessment does not hash to the digest it carries — the content changed after signing');
++        // No point asking about a signature over a digest that does not describe this document.
++        return { ok: false, problems };
++    }
++    let facts;
++    try {
++        facts = await verify({ digest: signed.digest, signature: signed.signature });
++    }
++    catch (e) {
++        return { ok: false, problems: [...problems, `the signature check failed to run: ${e instanceof Error ? e.message : String(e)}`] };
++    }
++    if (!facts.ok)
++        problems.push(`the signature did not verify${facts.reason ? `: ${facts.reason}` : ''}`);
++    const claimed = signed.assessment.evaluator?.sa?.toLowerCase();
++    if (facts.ok && claimed) {
++        if (facts.delegator !== undefined) {
++            // The session form: the signer is a key, and the wire says whose key it may be.
++            if (facts.delegator.toLowerCase() !== claimed) {
++                problems.push(`the signer is not the evaluator's delegate — the wire's delegator is ${facts.delegator}, the assessment claims ${signed.assessment.evaluator.sa}`);
++            }
++            // The wire must be PINNED to assessment issuing — and a binding that reports no selector has not shown that
++            // (2026-11-10, spec 445, EVAL-11). Before this, an absent selector passed: a session key under a wire that may
++            // do anything (or under a wire for something else, verified by a binding that did not look) could sign a
++            // judgment in the evaluator's name. Absent is refused exactly as a different selector is.
++            if (facts.selector !== ASSESSMENT_SELECTOR) {
++                problems.push(facts.selector === undefined
++                    ? `the binding did not say which selector the wire is pinned to — an assessment wire is pinned to ${ASSESSMENT_SELECTOR}, and an unpinned wire is not one`
++                    : `the wire is pinned to ${facts.selector}, not ${ASSESSMENT_SELECTOR} — a wire that may do anything is not an assessment wire`);
++            }
++        }
++        else if (facts.signer?.toLowerCase() !== claimed) {
++            problems.push(`the signer ${String(facts.signer)} is not the named evaluator ${signed.assessment.evaluator.sa}`);
++        }
++    }
++    return { ok: problems.length === 0, problems, ...(facts.signer ? { signer: facts.signer } : {}) };
++}
++// ── THE STORE (spec 438 §5) ───────────────────────────────────────────────────────────────────────
++// Assessments live at `run.assessment:<runRef>` in the evaluator's own vault, beside `run.measures:<runRef>`
++// and `run.provenance:<runRef>`. The port is declared structurally here for the same reason the signer is:
++// this package is a leaf, and the real binding is the vault behind demo-mcp. The one behaviour it must keep,
++// copied deliberately from `ProvenanceStorePort`: a FAILED READ IS `refused`, never `absent`. Folding an
++// error into "there is no assessment" turns an outage into the claim that nobody has judged this run.
++/** The vault record key for a run's assessments. Mirrors `runMeasuresRecordKey`. */
++export const runAssessmentRecordKey = (runRef) => `run.assessment:${runRef}`;
++/** The assessments that currently STAND: those nothing else supersedes. Pure, so a caller can resolve the
++ *  chain without the store. An assessment naming a `supersedes` digest nobody holds is kept and reported —
++ *  dropping it would hide a correction whose predecessor is merely missing. */
++export function standingAssessments(signed) {
++    const byDigest = new Map(signed.map((s) => [String(s.digest), s]));
++    const supersededDigests = new Set();
++    const dangling = [];
++    for (const s of signed) {
++        const target = s.assessment.supersedes;
++        if (!target)
++            continue;
++        if (byDigest.has(target))
++            supersededDigests.add(target);
++        else
++            dangling.push(target);
++    }
++    return {
++        standing: signed.filter((s) => !supersededDigests.has(String(s.digest))),
++        superseded: signed.filter((s) => supersededDigests.has(String(s.digest))),
++        danglingSupersedes: dangling,
++    };
++}
+diff --git a/dist/observations/canonical.d.ts b/dist/observations/canonical.d.ts
+new file mode 100644
+index 000000000000..273a58418cfc
+--- /dev/null
++++ b/dist/observations/canonical.d.ts
+@@ -0,0 +1,9 @@
++export declare class CanonicalJsonError extends Error {
++    readonly path: string;
++    constructor(message: string, path: string);
++}
++/** Nesting bound: past it a value is refused by name instead of exhausting the runtime's stack (whose depth differs
++ *  between runtimes, so the same document would canonicalise in one and throw in another). */
++export declare const CANONICAL_JSON_MAX_DEPTH = 256;
++/** Canonical JSON (RFC 8785). Throws `CanonicalJsonError` for anything it cannot represent faithfully. */
++export declare const canonicalJson: (v: unknown) => string;
+diff --git a/dist/observations/canonical.js b/dist/observations/canonical.js
+new file mode 100644
+index 000000000000..5dc59f5a36b6
+--- /dev/null
++++ b/dist/observations/canonical.js
+@@ -0,0 +1,98 @@
++// CANONICAL JSON — spec 445 (COR-2). RFC 8785 (JCS): the same rules as `@agenticprimitives/types` `jcsCanonicalize` and
++// as `@agenticprimitives/orchestration` `canonicalJson` (code-unit key order, ES number form, the RFC's escaping). It is
++// written here because this package has no dependencies; for JSON data all three produce identical bytes, and the bytes
++// the former sorted-key `JSON.stringify` replacer produced, so a record digest over JSON data is unchanged.
++//
++// The former replacer assigned `o[k] = x[k]` into a fresh object; for `k === '__proto__'` that sets the prototype, so an
++// own `__proto__` member vanished from the bytes and two records had one digest. Members are now concatenated, never
++// assigned, and what JCS cannot represent faithfully is REFUSED with a `CanonicalJsonError`: a lone surrogate, a
++// non-plain object (`Date`, `Map`, a class instance), an array hole or `undefined` element, a non-finite number, a
++// `bigint`, a cycle, nesting past `CANONICAL_JSON_MAX_DEPTH`. An `undefined` member is absent (as in JCS); a top-level
++// `undefined` is `null` (as before).
++export class CanonicalJsonError extends Error {
++    path;
++    constructor(message, path) {
++        super(`[canonical-json] ${message} at ${path}`);
++        this.path = path;
++        this.name = 'CanonicalJsonError';
++    }
++}
++/** Nesting bound: past it a value is refused by name instead of exhausting the runtime's stack (whose depth differs
++ *  between runtimes, so the same document would canonicalise in one and throw in another). */
++export const CANONICAL_JSON_MAX_DEPTH = 256;
++const jcsString = (s, path) => {
++    let out = '"';
++    for (let i = 0; i < s.length; i++) {
++        const c = s.charCodeAt(i);
++        if (c >= 0xd800 && c <= 0xdbff) {
++            const n = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
++            if (n < 0xdc00 || n > 0xdfff)
++                throw new CanonicalJsonError('lone surrogate in a string', path);
++            out += s[i] + s[i + 1];
++            i++;
++            continue;
++        }
++        if (c >= 0xdc00 && c <= 0xdfff)
++            throw new CanonicalJsonError('lone surrogate in a string', path);
++        if (c === 0x22)
++            out += '\\"';
++        else if (c === 0x5c)
++            out += '\\\\';
++        else if (c < 0x20)
++            out += c === 0x08 ? '\\b' : c === 0x09 ? '\\t' : c === 0x0a ? '\\n' : c === 0x0c ? '\\f' : c === 0x0d ? '\\r' : `\\u${c.toString(16).padStart(4, '0')}`;
++        else
++            out += s[i];
++    }
++    return `${out}"`;
++};
++const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
++const jcs = (v, path, depth, open) => {
++    if (v === null)
++        return 'null';
++    switch (typeof v) {
++        case 'boolean': return v ? 'true' : 'false';
++        case 'string': return jcsString(v, path);
++        case 'number':
++            if (!Number.isFinite(v))
++                throw new CanonicalJsonError(`non-finite number (${v})`, path);
++            return Object.is(v, -0) ? '0' : String(v);
++        case 'object': break;
++        default: throw new CanonicalJsonError(`${typeof v} is not JSON`, path);
++    }
++    const o = v;
++    if (depth >= CANONICAL_JSON_MAX_DEPTH)
++        throw new CanonicalJsonError(`nesting deeper than ${CANONICAL_JSON_MAX_DEPTH}`, path);
++    if (open.has(o))
++        throw new CanonicalJsonError('cycle', path);
++    open.add(o);
++    try {
++        if (Array.isArray(o)) {
++            const items = [];
++            for (let i = 0; i < o.length; i++) {
++                if (!(i in o))
++                    throw new CanonicalJsonError('array hole', `${path}[${i}]`);
++                if (o[i] === undefined)
++                    throw new CanonicalJsonError('undefined is not JSON', `${path}[${i}]`);
++                items.push(jcs(o[i], `${path}[${i}]`, depth + 1, open));
++            }
++            return `[${items.join(',')}]`;
++        }
++        const proto = Object.getPrototypeOf(o);
++        if (proto !== Object.prototype && proto !== null)
++            throw new CanonicalJsonError('not a plain object', path);
++        const rec = o;
++        const parts = [];
++        for (const k of Object.keys(rec).sort(byCodeUnit)) {
++            const x = rec[k];
++            if (x === undefined)
++                continue;
++            parts.push(`${jcsString(k, path)}:${jcs(x, `${path}.${k}`, depth + 1, open)}`);
++        }
++        return `{${parts.join(',')}}`;
++    }
++    finally {
++        open.delete(o);
++    }
++};
++/** Canonical JSON (RFC 8785). Throws `CanonicalJsonError` for anything it cannot represent faithfully. */
++export const canonicalJson = (v) => (v === undefined ? 'null' : jcs(v, '$', 0, new Set()));
+diff --git a/dist/observations/measure.d.ts b/dist/observations/measure.d.ts
+new file mode 100644
+index 000000000000..d1437afbdab5
+--- /dev/null
++++ b/dist/observations/measure.d.ts
+@@ -0,0 +1,62 @@
++/** UCUM codes. */
++export type MeasureUnitV1 = 'ms' | '{count}' | '1';
++export interface MeasurementV1 {
++    /** The metric's `skos:notation` in `apeval:Metrics` (`latency-ms`, `verdicts-allow` …). */
++    metric: string;
++    value: number;
++    unit: MeasureUnitV1;
++    /** Present when the number is about one step rather than the run. */
++    stepRef?: string;
++}
++export interface MeasureInputV1 {
++    runRef: string;
++    outcome: string;
++    /** ISO — when the request arrived (or the first step started), and when the run ended. */
++    startedAt?: string;
++    endedAt: string;
++    stepsPlanned?: number;
++    steps: ReadonlyArray<{
++        stepRef: string;
++        status: string;
++        startedAt?: string;
++        endedAt?: string;
++        authority?: {
++            decision: string;
++            afterApproval: boolean;
++        };
++        observation?: {
++            outcome: string;
++        };
++        replayed?: boolean;
++    }>;
++    modelCalls?: ReadonlyArray<{
++        tokensIn?: number;
++        tokensOut?: number;
++        stepRef?: string;
++    }>;
++    vaultCalls?: number;
++    /** Admission refusals that forced a replan. */
++    replans?: number;
++    /** Harness-capability engagements on the run and its steps. */
++    engagements?: number;
++}
++/** The run's measurements: run-level first (in a fixed order), then each step's, in step order. */
++export declare function measureRun(input: MeasureInputV1): MeasurementV1[];
++/** A metric's IRI, DERIVED from its notation (`latency-ms` → `apeval:m-latencyMs`) — the rule the T-box was written by. */
++export declare const metricIri: (notation: string) => string;
++export interface MeasuresJsonLdOptions {
++    /** The published `run-measures.jsonld` context (its `@context` value), or its URL. */
++    context: Record<string, unknown> | string;
++    /** The agent the run ran at, as the provenance graph names it (`urn:ap:agent:…`). */
++    agentIri: string;
++    /** The runtime that bore the run (`urn:ap:prov:runtime:…`) — the measuring is mechanical and ran there. */
++    runtimeIri: string;
++    /** ISO — when the measuring happened. */
++    at: string;
++}
++/** One run's measurements as ONE JSON-LD record (`run.measures:<runRef>`): an `apeval:RunMeasures` bundle derived from
++ *  the run's provenance bundle, a measuring activity that used it, and one `apeval:RunMeasurement` per number,
++ *  computedOn the run's or the step's activity (the same IRIs the provenance graph gives them). */
++export declare function measuresToJsonLd(runRef: string, measurements: readonly MeasurementV1[], opts: MeasuresJsonLdOptions): Record<string, unknown>;
++/** The vault record key a run's measurements live under, beside its provenance. */
++export declare const runMeasuresRecordKey: (runRef: string) => string;
+diff --git a/dist/observations/measure.js b/dist/observations/measure.js
+new file mode 100644
+index 000000000000..39fd78bcdcd2
+--- /dev/null
++++ b/dist/observations/measure.js
+@@ -0,0 +1,94 @@
++// MEASURING A RUN — spec 414 §7 / 415 A2. Numbers about a run, computed from its trace alone: whether it completed,
++// how many steps were planned and ran, the authority verdicts, the approvals it waited on, the replans admission
++// forced, the steps a resume replayed, latency, model calls, provider-reported tokens, vault calls, confirmed effects
++// and harness-capability engagements — per run and, where a number belongs to a step, per step.
++//
++// DESCRIPTIVE, NOT JUDGED. Nothing here says whether an answer was right; that is a judgment (spec 414 §3.4) with a
++// named criterion and judge, recorded separately. EVIDENCE, NEVER AUTHORITY: no gate reads a measurement. NO WORDS: a
++// measurement is a metric (by notation), a value and a unit. MECHANICAL: the same input yields the same measurements,
++// in the same order.
++//
++// STRUCTURAL INPUT (this package imports nothing): the fields the provenance view already carries, handed in by the
++// app. A token count is measured only when a provider reported one — an estimate is not a measurement.
++const ms = (a, b) => {
++    if (!a || !b)
++        return undefined;
++    const d = Date.parse(b) - Date.parse(a);
++    return Number.isFinite(d) && d >= 0 ? d : undefined;
++};
++/** The run's measurements: run-level first (in a fixed order), then each step's, in step order. */
++export function measureRun(input) {
++    const out = [];
++    const put = (metric, value, unit, stepRef) => {
++        if (value === undefined || !Number.isFinite(value))
++            return;
++        out.push({ metric, value, unit, ...(stepRef ? { stepRef } : {}) });
++    };
++    const steps = input.steps;
++    const count = (f) => steps.filter(f).length;
++    const executed = (s) => !s.replayed && (s.status === 'executed' || s.status === 'completed');
++    put('completed', input.outcome === 'completed' ? 1 : 0, '1');
++    put('steps-planned', input.stepsPlanned ?? steps.length, '{count}');
++    put('steps-run', count(executed), '{count}');
++    put('steps-refused', count((s) => s.status === 'refused' || s.status === 'denied' || s.authority?.decision === 'deny'), '{count}');
++    put('verdicts-allow', count((s) => s.authority?.decision === 'allow'), '{count}');
++    put('verdicts-deny', count((s) => s.authority?.decision === 'deny'), '{count}');
++    put('approvals-waited', count((s) => !!s.authority?.afterApproval), '{count}');
++    put('replans', input.replans ?? 0, '{count}');
++    put('resumed-steps', count((s) => !!s.replayed), '{count}');
++    put('latency-ms', ms(input.startedAt ?? steps.map((s) => s.startedAt).filter((x) => !!x).sort()[0], input.endedAt), 'ms');
++    put('model-calls', input.modelCalls?.length ?? 0, '{count}');
++    const tokens = (k) => {
++        const reported = (input.modelCalls ?? []).filter((m) => typeof m[k] === 'number');
++        return reported.length ? reported.reduce((n, m) => n + m[k], 0) : undefined;
++    };
++    put('tokens-in', tokens('tokensIn'), '{count}');
++    put('tokens-out', tokens('tokensOut'), '{count}');
++    put('vault-calls', input.vaultCalls, '{count}');
++    put('effects-confirmed', count((s) => s.observation?.outcome === 'confirmed'), '{count}');
++    put('engagements', input.engagements ?? 0, '{count}');
++    for (const s of steps) {
++        put('latency-ms', ms(s.startedAt, s.endedAt), 'ms', s.stepRef);
++        // Spec 417 §5 — what each step's OWN model calls cost (a skill's answer): tied by `stepRef`, never by time overlap.
++        const mine = (input.modelCalls ?? []).filter((m) => m.stepRef === s.stepRef);
++        if (!mine.length)
++            continue;
++        put('model-calls', mine.length, '{count}', s.stepRef);
++        const sum = (k) => { const r = mine.filter((m) => typeof m[k] === 'number'); return r.length ? r.reduce((n, m) => n + m[k], 0) : undefined; };
++        put('tokens-in', sum('tokensIn'), '{count}', s.stepRef);
++        put('tokens-out', sum('tokensOut'), '{count}', s.stepRef);
++    }
++    return out;
++}
++const APEVAL = 'https://agenticprimitives.dev/ns/evaluation#';
++const camel = (n) => n.split(/[/-]/).filter(Boolean).map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1))).join('');
++/** A metric's IRI, DERIVED from its notation (`latency-ms` → `apeval:m-latencyMs`) — the rule the T-box was written by. */
++export const metricIri = (notation) => `${APEVAL}m-${camel(notation)}`;
++/** One run's measurements as ONE JSON-LD record (`run.measures:<runRef>`): an `apeval:RunMeasures` bundle derived from
++ *  the run's provenance bundle, a measuring activity that used it, and one `apeval:RunMeasurement` per number,
++ *  computedOn the run's or the step's activity (the same IRIs the provenance graph gives them). */
++export function measuresToJsonLd(runRef, measurements, opts) {
++    const run = `urn:ap:prov:act:${runRef}`;
++    const measuring = `urn:ap:prov:act:${runRef}:measuring`;
++    const ids = measurements.map((m) => `urn:ap:prov:measure:${runRef}:${m.metric}${m.stepRef ? `:${m.stepRef}` : ''}`);
++    const nodes = measurements.map((m, i) => ({
++        id: ids[i], type: ['Entity', 'QualityMeasurement', 'RunMeasurement'],
++        computedOn: m.stepRef ? `${run}:${m.stepRef}` : run,
++        isMeasurementOf: metricIri(m.metric),
++        value: m.value, unit: m.unit, wasGeneratedBy: measuring,
++    }));
++    return {
++        '@context': opts.context,
++        id: `urn:ap:prov:measures:${runRef}`,
++        type: ['Entity', 'Bundle', 'QualityMeasurementDataset', 'RunMeasures'],
++        wasDerivedFrom: `urn:ap:prov:bundle:${runRef}`,
++        wasAttributedTo: opts.agentIri,
++        hasMeasurement: ids,
++        graph: [
++            { id: measuring, type: ['Activity', 'Measuring'], used: [`urn:ap:prov:bundle:${runRef}`], wasAssociatedWith: opts.runtimeIri, generated: ids, startedAtTime: opts.at, endedAtTime: opts.at },
++            ...nodes,
++        ],
++    };
++}
++/** The vault record key a run's measurements live under, beside its provenance. */
++export const runMeasuresRecordKey = (runRef) => `run.measures:${runRef}`;
+diff --git a/dist/observations/rollup.d.ts b/dist/observations/rollup.d.ts
+new file mode 100644
+index 000000000000..b138c57aba85
+--- /dev/null
++++ b/dist/observations/rollup.d.ts
+@@ -0,0 +1,90 @@
++import type { MeasurementV1 } from './measure.js';
++/** What one run contributes: where it slices, and its run-level measurements. Names and numbers only. */
++export interface RunRollupFactsV1 {
++    runRef: string;
++    agent: string;
++    /** ISO — when the run ended (its UTC day is the slice). */
++    endedAt: string;
++    variantDigest?: string;
++    /** Canonical ids of the SKILL.md contracts that governed its steps (or its playbook's id when no step names one). */
++    skillContracts?: readonly string[];
++    /** Notations of the harness capabilities that engaged on it. */
++    capabilities?: readonly string[];
++    measurements: readonly MeasurementV1[];
++}
++export type RollupSliceV1 = {
++    kind: 'all';
++} | {
++    kind: 'skill';
++    id: string;
++} | {
++    kind: 'capability';
++    id: string;
++};
++export interface RollupRowV1 {
++    agent: string;
++    day: string;
++    variant: string;
++    slice: RollupSliceV1;
++    metric: string;
++    /** How many runs contributed, and the sum / min / max of their values. */
++    n: number;
++    sum: number;
++    min: number;
++    max: number;
++}
++export interface RollupQueryV1 {
++    agent?: string;
++    fromDay?: string;
++    toDay?: string;
++    variant?: string;
++    slice?: RollupSliceV1['kind'];
++    metric?: string;
++}
++/** The port. A binding may be a DO table, D1, KV or memory — the numbers are the fold's, whatever holds them. */
++export interface RollupPort {
++    readonly binding: string;
++    add(facts: RunRollupFactsV1): Promise<void>;
++    rows(query?: RollupQueryV1): Promise<RollupRowV1[]>;
++    clear(): Promise<void>;
++}
++/** One run's contributions — a row per (slice × run-level metric). A run counted twice is still counted once: rows
++ *  are keyed by run too, below, so re-adding a run replaces its contribution rather than doubling it. */
++export declare function contributionsOf(f: RunRollupFactsV1): RollupRowV1[];
++/** Fold contributions into rows. Pure; the result is sorted by key so equal inputs compare equal. */
++export declare function foldRollup(contributions: Iterable<RollupRowV1>): RollupRowV1[];
++/** The reference binding: in memory, keyed by run so re-adding a run is idempotent. */
++export declare function memoryRollup(): RollupPort;
++/** C6 — rebuild a rollup from the records and say whether it gives the numbers the live one holds. */
++export declare function rollupRebuildsEqual(live: RollupPort, records: readonly RunRollupFactsV1[]): Promise<{
++    equal: boolean;
++    live: number;
++    rebuilt: number;
++}>;
++/** How one run ended, as the harness itself reports it. `unknown` is a real ending, not a missing value. */
++export type RunEnding = 'completed' | 'failed' | 'denied' | 'suspended' | 'authority-required' | 'canceled' | 'unknown';
++/** The minimum a caller must know about a run to count it. Plain data: this package is a leaf and does not
++ *  import the run record (the caller that holds records projects these). */
++export interface RunEndingFactsV1 {
++    runRef: string;
++    agent: string;
++    /** ISO — when the run ended. */
++    endedAt: string;
++    ending: RunEnding;
++}
++export interface AgentHistoryV1 {
++    agent: string;
++    /** Every ending with a count, INCLUDING the zeros: a bucket omitted reads as "never happened", and a reader
++     *  cannot tell that apart from "not counted". */
++    endings: Record<RunEnding, number>;
++    total: number;
++    firstEndedAt?: string;
++    lastEndedAt?: string;
++}
++/**
++ * Count how an agent's runs ended, sliced by agent.
++ *
++ * Pure and order-independent, like `foldRollup`: the same runs in any order give the same rows. Deliberately
++ * returns NO ratio, rate, score or rank — see the note above.
++ */
++export declare function agentHistoryOf(runs: Iterable<RunEndingFactsV1>): AgentHistoryV1[];
+diff --git a/dist/observations/rollup.js b/dist/observations/rollup.js
+new file mode 100644
+index 000000000000..923453ac0566
+--- /dev/null
++++ b/dist/observations/rollup.js
+@@ -0,0 +1,79 @@
++const sliceKey = (s) => (s.kind === 'all' ? 'all' : `${s.kind}:${s.id}`);
++const keyOf = (r) => [r.agent, r.day, r.variant, sliceKey(r.slice), r.metric].join('|');
++/** One run's contributions — a row per (slice × run-level metric). A run counted twice is still counted once: rows
++ *  are keyed by run too, below, so re-adding a run replaces its contribution rather than doubling it. */
++export function contributionsOf(f) {
++    const day = f.endedAt.slice(0, 10);
++    const variant = f.variantDigest ?? 'unknown';
++    const slices = [{ kind: 'all' }, ...[...new Set(f.skillContracts ?? [])].sort().map((id) => ({ kind: 'skill', id })), ...[...new Set(f.capabilities ?? [])].sort().map((id) => ({ kind: 'capability', id }))];
++    const out = [];
++    for (const m of f.measurements) {
++        if (m.stepRef)
++            continue;
++        for (const slice of slices)
++            out.push({ agent: f.agent.toLowerCase(), day, variant, slice, metric: m.metric, n: 1, sum: m.value, min: m.value, max: m.value });
++    }
++    return out;
++}
++/** Fold contributions into rows. Pure; the result is sorted by key so equal inputs compare equal. */
++export function foldRollup(contributions) {
++    const acc = new Map();
++    for (const c of contributions) {
++        const k = keyOf(c);
++        const r = acc.get(k);
++        if (!r)
++            acc.set(k, { ...c });
++        else {
++            r.n += c.n;
++            r.sum += c.sum;
++            r.min = Math.min(r.min, c.min);
++            r.max = Math.max(r.max, c.max);
++        }
++    }
++    return [...acc.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, r]) => r);
++}
++const matches = (r, q = {}) => (!q.agent || r.agent === q.agent.toLowerCase()) && (!q.fromDay || r.day >= q.fromDay) && (!q.toDay || r.day <= q.toDay)
++    && (!q.variant || r.variant === q.variant) && (!q.slice || r.slice.kind === q.slice) && (!q.metric || r.metric === q.metric);
++/** The reference binding: in memory, keyed by run so re-adding a run is idempotent. */
++export function memoryRollup() {
++    const byRun = new Map();
++    return {
++        binding: 'memory',
++        async add(f) { byRun.set(`${f.agent.toLowerCase()}|${f.runRef}`, contributionsOf(f)); },
++        async rows(q) { return foldRollup([...byRun.values()].flat()).filter((r) => matches(r, q)); },
++        async clear() { byRun.clear(); },
++    };
++}
++/** C6 — rebuild a rollup from the records and say whether it gives the numbers the live one holds. */
++export async function rollupRebuildsEqual(live, records) {
++    const rebuilt = foldRollup(records.flatMap(contributionsOf));
++    const now = await live.rows();
++    return { equal: JSON.stringify(now) === JSON.stringify(rebuilt), live: now.length, rebuilt: rebuilt.length };
++}
++const ENDINGS = ['completed', 'failed', 'denied', 'suspended', 'authority-required', 'canceled', 'unknown'];
++/**
++ * Count how an agent's runs ended, sliced by agent.
++ *
++ * Pure and order-independent, like `foldRollup`: the same runs in any order give the same rows. Deliberately
++ * returns NO ratio, rate, score or rank — see the note above.
++ */
++export function agentHistoryOf(runs) {
++    const byAgent = new Map();
++    for (const r of runs) {
++        let row = byAgent.get(r.agent);
++        if (!row) {
++            row = { agent: r.agent, endings: Object.fromEntries(ENDINGS.map((e) => [e, 0])), total: 0 };
++            byAgent.set(r.agent, row);
++        }
++        // An ending this version does not know is counted as `unknown` rather than dropped: a run that happened
++        // and was not counted is the one error this function must not make.
++        const ending = ENDINGS.includes(r.ending) ? r.ending : 'unknown';
++        row.endings[ending] += 1;
++        row.total += 1;
++        if (!row.firstEndedAt || r.endedAt < row.firstEndedAt)
++            row.firstEndedAt = r.endedAt;
++        if (!row.lastEndedAt || r.endedAt > row.lastEndedAt)
++            row.lastEndedAt = r.endedAt;
++    }
++    return [...byAgent.values()].sort((a, b) => (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0));
++}
+diff --git a/dist/observations.d.ts b/dist/observations.d.ts
+new file mode 100644
+index 000000000000..462bed0a881e
+--- /dev/null
++++ b/dist/observations.d.ts
+@@ -0,0 +1,5 @@
++export * from './observations/canonical.js';
++export * from './observations/measure.js';
++export * from './observations/rollup.js';
++export * from './observations/assessment.js';
++export * from './observations/agent-record.js';
+diff --git a/dist/observations.js b/dist/observations.js
+new file mode 100644
+index 000000000000..840f1c988ddf
+--- /dev/null
++++ b/dist/observations.js
+@@ -0,0 +1,6 @@
++// AP run facts and signed records only (specs 414, 438). No job runner or scoring.
++export * from './observations/canonical.js';
++export * from './observations/measure.js';
++export * from './observations/rollup.js';
++export * from './observations/assessment.js';
++export * from './observations/agent-record.js';
+diff --git a/package.json b/package.json
+index b07aadcc1b14..cbad8603c7c4 100644
+--- a/package.json
++++ b/package.json
+@@ -24,4 +24,8 @@
+       "types": "./dist/index.d.ts",
+       "import": "./dist/index.js"
++    },
++    "./observations": {
++      "types": "./dist/observations.d.ts",
++      "import": "./dist/observations.js"
+     }
+   },

@@ -22,6 +22,7 @@ vi.mock('../_lib/steward-record', () => ({
 import { onRequestPost } from './demo-steward-approve';
 import { resolveOrigin } from '../_lib/origin';
 import { getServer } from '../_lib/server-broker';
+import { FakeChain } from '../_lib/fake-chain.test-support';
 
 const MAYA = '0x1111111111111111111111111111111111111111';
 const MAYA_KEY = `0x${'a7'.repeat(32)}` as Hex;
@@ -36,6 +37,7 @@ let base: Record<string, unknown>;
 let iss: string;
 const runtimeCalls: string[] = [];
 let awaiting: Record<string, unknown> | null;
+let chain: FakeChain;
 beforeAll(async () => {
   const kp = await generateBrokerKeypair('ES256');
   base = {
@@ -53,14 +55,16 @@ beforeEach(() => {
   runtimeCalls.length = 0; stewardshipAsks.length = 0; stewardships.clear(); stewardships.add(`${STEWARD}->${MAYA}`);
   // The run record exactly as the runtime saves a signature park (apps/agent-runtime/src/index.ts, `awaiting`).
   awaiting = { kind: 'signature', prompt: 'This needs a second party to approve it: … the demo steward …', stepRef: 's0', expiresAt: Date.now() + 30 * 60_000, digest: DIGEST, signer: STEWARD };
-  vi.stubGlobal('fetch', async (u: string) => {
+  chain = new FakeChain();
+  chain.account(STEWARD, { custodians: [privateKeyToAccount(STEWARD_KEY).address] });
+  chain.install({ other: async (u: string) => {
     runtimeCalls.push(u);
     const q = new URL(u).searchParams;
     if (!u.startsWith(`${RUNTIME}/harness/run?`)) return new Response('{}', { status: 404 });
     // The runtime answers only a run the session's person may resume (claimableBy): maya's run on maya's agent.
     if (q.get('addressee') !== MAYA || q.get('runRef') !== RUN) return Response.json({ ok: false, error: 'no such run' }, { status: 404 });
     return Response.json({ ok: true, runRef: RUN, addressee: MAYA, message: 'add a passkey', supplied: [], awaiting, presentedCount: 0 });
-  });
+  } });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -90,6 +94,19 @@ describe('/connect/demo-steward-approve — the development estate\'s demo stewa
   it('the probe answers the declared steward on a development estate', async () => {
     const r = await call(base, {});
     expect(await r.json()).toEqual({ ok: true, steward: STEWARD });
+  });
+  it('requires the steward wallet still to control its own account before signing', async () => {
+    chain.account(STEWARD, { custodians: [] });
+    const r = await call(base, ask);
+    expect(r.status).toBe(403);
+    expect(await r.json()).toEqual({ error: 'demo_custody_unverified' });
+  });
+  it('refuses an approval before forwarding the session when the selected runtime is blank', async () => {
+    const r = await call({ ...base, A2A_CUSTODY_URL: '' }, ask);
+    expect(r.status).toBe(503);
+    expect(await r.json()).toEqual({ error: 'runtime_not_configured' });
+    expect(runtimeCalls).toHaveLength(0);
+    expect(stewardshipAsks).toHaveLength(0);
   });
   it('NEGATIVE TWIN: a PRODUCTION-declared estate has no such behaviour — 404, nothing read, nothing signed', async () => {
     for (const stage of ['production', undefined, ' development', 'Development']) {

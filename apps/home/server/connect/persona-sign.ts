@@ -9,18 +9,15 @@
 // name — opens a wallet prompt nobody can satisfy. With it, those ceremonies run the same way a
 // KMS-custodied (Google/email) home's do: server-side, no device prompt, in any tab.
 //
-// Gates, fail-closed: a valid Home session is required and the signature is ALWAYS for the SA in
-// that session's own `sub` — the request never names a subject, so no one can ask to be signed for
-// as someone else. A session whose SA isn't in the registry gets `persona: false` and the client
-// falls back to the real wallet path (never a silent substitution).
+// Only a marked session can use the credential that authenticated it. The
+// verifier checks roster eligibility and current custody before this route.
+// Ordinary sessions get persona: false and continue with their own wallet.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import type { Hex } from '@agenticprimitives/types';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
-import { demoCustodianAddress, demoPersonaFor, demoPersonaMaySign, demoPersonasEnabled, listDemoPersonas, signDigestAsDemoPersona, signTypedDataAsDemoPersona, type DemoPersona } from '../_lib/demo-custody';
+import { demoCustodianAddress, demoPersonaMaySign, demoPersonasEnabled, listDemoPersonas, signDigestAsDemoPersona, signTypedDataAsDemoPersona } from '../_lib/demo-custody';
 import { DEMO_MARK } from '../_lib/demo-provenance';
-import { credentialCustodies } from '../_lib/session-custody';
-import type { Address } from '@agenticprimitives/types';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
 const json = (b: unknown, s = 200): Response =>
@@ -40,20 +37,17 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     keys,
     expectedAud: env.DEMO_SSO_AUD ?? 'demo-sso',
     expectedIss: ownIssuer(request, env),
-  }, env.AUTH_CODES);
-  if (!v.ok) return json({ error: 'invalid session' }, 401);
+  }, env);
+  if (!v.ok) return json({ error: 'invalid session' }, v.reason === 'demo_access_denied' ? 403 : 401);
   const person = (v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   if (!person) return json({ error: 'no person address in token sub' }, 401);
 
-  // The persona whose key signs: the session's own subject when it is a roster persona; or, for a demo-signed
-  // session AS an agent the persona custodies (an organization, a treasury — spec 448 §D), the persona whose key
-  // minted it (`principal.id`, marked `madeBy`), and only while that key is still a custodian of the subject on chain.
-  let persona: DemoPersona | null = demoPersonaFor(env, person);
+  // The shared verifier has just checked the session key's custody of this subject.
+  // A second key listed under the subject cannot substitute for the authenticated key.
   const pr = v.session.principal as { kind?: string; id?: string; madeBy?: string } | undefined;
-  if (!persona && pr?.madeBy === DEMO_MARK && pr.kind === 'siwe-eoa' && /^0x[0-9a-fA-F]{40}$/.test(pr.id ?? '')) {
-    const byKey = listDemoPersonas(env).find((p) => demoCustodianAddress(p).toLowerCase() === pr.id!.toLowerCase()) ?? null;
-    if (byKey && (await credentialCustodies(env, person as Address, { kind: 'eoa', address: pr.id as Address }))) persona = byKey;
-  }
+  const persona = pr?.madeBy === DEMO_MARK && pr.kind === 'siwe-eoa'
+    ? listDemoPersonas(env).find(p => demoCustodianAddress(p).toLowerCase() === pr.id?.toLowerCase())
+    : undefined;
   if (!persona) return json({ ok: true, persona: false });
   // A persona whose key holds a system role (a chain's governance, a naming service's custody) signs nothing here
   // unless the deployment separately allows it (audit 2026-12-02 CR-5).
@@ -71,7 +65,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     }
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return json({ ok: true, persona: true, signature: await signTypedDataAsDemoPersona(persona, td as any) });
+      return json({ ok: true, persona: true, signature: await signTypedDataAsDemoPersona(env, persona, td as any) });
     } catch (e) {
       return json({ error: `could not sign typed data: ${e instanceof Error ? e.message : String(e)}` }, 500);
     }
@@ -82,7 +76,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!/^0x[0-9a-fA-F]{64}$/.test(digest)) return json({ error: 'digest must be a 32-byte hex string' }, 400);
 
   try {
-    return json({ ok: true, persona: true, signature: await signDigestAsDemoPersona(persona, digest as Hex) });
+    return json({ ok: true, persona: true, signature: await signDigestAsDemoPersona(env, persona, digest as Hex) });
   } catch (e) {
     return json({ error: `could not sign: ${e instanceof Error ? e.message : String(e)}` }, 500);
   }
