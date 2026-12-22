@@ -1578,6 +1578,7 @@ async function verifyAppDelegation(env: Env, url: string, auth: string, raw: str
   const chainId = Number(env.CHAIN_ID);
   const dm = env.DELEGATION_MANAGER as Address;
   const principal = sessionWirePrincipal({
+    skill: STANDARD_SURFACE_SKILL,
     enforcers: { timestamp: env.TIMESTAMP_ENFORCER, allowedMethods: env.ALLOWED_METHODS_ENFORCER, allowedTargets: env.ALLOWED_TARGETS_ENFORCER },
     // RUN-9 — the wire must name the agent this ask is AT: the receiver of a forwarded credential, else the asking
     // person's own agent (an ask at the asker's own agent — the only kind this scheme admits; a hop to another agent
