@@ -1,3 +1,5 @@
+import { prepareApprovedIssue } from '../src/evidence/prepare.js';
+import type { OpenAcOrder, WalletOrder } from '../src/evidence/client.js';
 // The private-scripture W3 vend: lbsb.svc issues a reader's credential for ONE settlement, claimed by the account that
 // paid, bound to a fresh device key — and nothing in its input or its records names who holds the key.
 import { describe, it, expect } from 'vitest';
@@ -15,7 +17,6 @@ const OTHER = '0x2222222222222222222222222222222222222222' as Address;
 const HASH = `0x${'ab'.repeat(32)}` as Hex;
 const cfg: VendConfig = { issuerAgent: LBSB, treasury: TREASURY, asset: USDC, priceUnits: 1_000_000n, passDays: 30, audience: `eip155:34348:${LBSB}` };
 const NOW = new Date('2026-10-17T12:00:00Z');
-const sha256Hex = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');
 const TRANSFER = keccak256(toBytes('Transfer(address,address,uint256)'));
 const transferLog = (from: Address, to: Address, amount: bigint, asset: Address = USDC) => ({ address: asset, topics: [TRANSFER, pad(from), pad(to)] as Hex[], data: encodeAbiParameters([{ type: 'uint256' }], [amount]) });
 
@@ -34,10 +35,10 @@ function world(opts: { logs?: ReturnType<typeof transferLog>[]; status?: 'succes
     issuer: {
       issuingSign: async (_k: string, message: Uint8Array) => issuingKey.sign(message),
       issuerPublicJwk: async () => issuingKey.publicJwk() as unknown as Record<string, unknown>,
-      mintIssuanceEvidence: async (_s: string, c: { digest: string }) => `ev.${c.digest}`,
+      prepareIssuance: (order: OpenAcOrder | WalletOrder) => prepareApprovedIssue(order, NOW.getTime() / 1000,
+        async (_s, c) => `ev.${c.digest}`),
       credentialDigestOf: async (jwt: string) => credentialDigestOf(jwt),
       thumbprintOf: (jwk: { x: string; y: string }) => p256JwkThumbprint(jwk),
-      sha256Hex,
     },
     now: () => NOW,
   };

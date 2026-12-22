@@ -45,9 +45,7 @@
   },
   "extras": {
     "REACH_LANES": "{\"scripture.faithnet.io\":\"LANE_SCRIPTURE\"}",
-    "ORCHESTRATION_LLM": "gemini",
-    "ISSUANCE_EVIDENCE_ISSUER": "https://presentation-release.faithnet.internal",
-    "ISSUANCE_EVIDENCE_AUDIENCE": "akcs-pilot-evidence"
+    "ORCHESTRATION_LLM": "gemini"
   },
   "_altZones": "the workers.dev host is a real domain this runtime answers on, so it belongs beside the zones rather than appearing only in A2A_PUBLIC_BASE_DOMAIN where nothing explains it.",
   "_extraOrigins": "BROWSER origins the Home admits — not the same list as the serving domains in altZones. The workers.dev host serves the runtime and is not an origin a browser posts from, which is why it is above and not here.",

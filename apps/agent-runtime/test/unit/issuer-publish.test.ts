@@ -436,3 +436,24 @@ describe('vault-backed status set', () => {
     expect(m.size).toBe(0);
   });
 });
+
+it('binds the private publication service exclusively for vault mode and refuses a bootstrap caller on that binding',async()=>{
+  const {issuer}=await setup();
+  const binding={
+    current:async()=>null,
+    publish:async()=>{throw Error('unconfigured');},
+    verifyRevision:async()=>false,
+  };
+  const env={BROKER_ISS:HOME,OPS:{} as D1Database,CHAIN_ID:String(issuer.chainId),RPC_URL:'https://chain.invalid',
+    ISSUER_PUBLICATION:binding,ISSUER:JSON.stringify(issuer)};
+  expect(()=>issuerPublishDeps(env)).toThrow('conflicting_publication_bindings');
+  issuer.statusMode='vault';
+  env.ISSUER=JSON.stringify(issuer);
+  expect(()=>issuerPublishDeps({...env,AKCS_ISSUER_TOKEN:'bootstrap'})).toThrow('conflicting_publication_bindings');
+  expect(()=>issuerPublishDeps({...env,ISSUER_STATUS_VAULT:binding})).toThrow('conflicting_publication_bindings');
+  const installed=issuerPublishDeps(env)!;
+  expect(installed.statusRevision).toBe(binding);
+  expect(installed.statusSource).toBe(binding);
+  expect(await installed.signerFor(issuer.facets[0]!)).toHaveProperty('unavailable');
+  expect((await serveIssuerStatus(installed,'/status/revision')).status).toBe(503);
+});

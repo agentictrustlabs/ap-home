@@ -594,7 +594,12 @@ export const REQUIRED_KEY_IDS = ['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID'
  * THE SECRETS NO ESTATE MAY HOLD (441 D3). Not "discouraged": a raw private key in a Worker secret is the one
  * divergence between our two estates where one side is simply worse, and the gate names it by name.
  */
+export const evidencePlaintextForbidden = (name: string) =>
+  name === 'CREDENTIAL_EVIDENCE' || name === 'AKCS_CREDENTIAL_ISSUE_TOKEN' || /^(?:ISSUANCE|PRESENTATION)_EVIDENCE_(?:ES256_KEY|ISSUER|AUDIENCE)$/.test(name);
+
 export const FORBIDDEN_SECRETS: Record<string, string> = {
+  ISSUANCE_EVIDENCE_ES256_KEY: 'only the isolated credential evidence authority may use the managed key',
+  PRESENTATION_EVIDENCE_ES256_KEY: 'the holder prover requests an externally authorized device signature',
   A2A_MASTER_PRIVATE_KEY: 'the relayer\'s key belongs in the estate\'s tenant as AKCS_RELAY_KEY_ID',
   A2A_INTERACTIONS_SESSION_PRIVATE_KEY: 'the interactions session key belongs in the tenant as AKCS_INTERACTIONS_KEY_ID',
 };

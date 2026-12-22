@@ -4,8 +4,8 @@
 // One call, POST /present: a person's anonymous credential + a verifier's proof request + the CHILD mandate the runtime
 // derived from her standing `credential.present` wire for exactly this statement (one audience, one predicate program, one
 // issuer facet, one presentation, minutes) → a presentation. Her device key lives in her key service and signs
-// `ES256_SHA256` only under BOUND evidence; that evidence is minted here only after the presentation release has judged
-// the mandate (on chain: signature, revocation, caveats) and allowed THIS digest for THIS venue and predicate. Without a
+// `ES256_SHA256` only under BOUND evidence; the external authority checks the mandate, signature,
+// revocation, venue and predicate before releasing a signature for the challenge. Without a
 // mandate that covers the statement, nothing is signed. This service holds no wire of its own and decides nothing.
 //
 // WHOSE KEY (spec 445 §3.2, audit H-8). The runtime names the HOLDER — the person in whose vault it read the credential —
@@ -24,43 +24,22 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createPublicClient, hashMessage, http as rpc } from 'viem';
 import { compileOpenAcPredicates, prepareOpenAcCredential, presentOpenAc } from '@agenticprimitives/privacy-credentials';
 import { createOpenAcBackend, OPENAC_SDK_VERSION, OPENAC_SDK_BUNDLE_VERSION } from '@agenticprimitives/privacy-credentials-openac';
-import { createPresentationRelease, createEs256EvidenceMinter, boundEvidenceFrom, hashDelegation, intentDigest } from '@agenticprimitives/delegation';
-import { createAkcsEs256Signer, staticTokenProvider, loadSecret } from '@agenticprimitives/key-custody';
+import { intentDigest } from '@agenticprimitives/delegation';
+import { deviceRelease } from './release-client.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const KEYS = process.env.OPENAC_KEYS_DIR ?? '/keys';
 const need = (k) => { const v = (process.env[k] ?? '').trim(); if (!v) { console.error(`${k} is required`); process.exit(2); } return v; };
 const SECRET = need('PROVER_SECRET');
-const HOLDER_TOKEN = need('AKCS_HOLDER_TOKEN');
-const EVIDENCE_KEY = need('PRESENTATION_EVIDENCE_ES256_KEY');
-const EVIDENCE_ISSUER = need('PRESENTATION_EVIDENCE_ISSUER');
-const EVIDENCE_AUDIENCE = need('PRESENTATION_EVIDENCE_AUDIENCE');
-const RPC_URL = need('RPC_URL');
-const USV = need('UNIVERSAL_SIGNATURE_VALIDATOR');
+const RELEASE = { origin: need('PRESENTATION_RELEASE_ORIGIN'), token: need('PRESENTATION_RELEASE_TOKEN'),
+  tenantId: need('AKCS_TENANT_ID'), chainId: Number(need('CHAIN_ID')) };
 
 const t0 = Date.now();
 const file = (n) => readFile(join(KEYS, n)).then((b) => new Uint8Array(b));
 const backend = await createOpenAcBackend({ keys: { '1k': { prepareProvingKey: await file('1k_prepare_proving.key'), prepareVerifyingKey: await file('1k_prepare_verifying.key'), showProvingKey: await file('1k_show_proving.key'), showVerifyingKey: await file('1k_show_verifying.key') } } });
 console.log(`prover: 1k keys loaded in ${Date.now() - t0} ms · openac-sdk ${OPENAC_SDK_VERSION} · bundle ${OPENAC_SDK_BUNDLE_VERSION}`);
-const evidence = boundEvidenceFrom(createEs256EvidenceMinter({ privateKeyHex: EVIDENCE_KEY, issuer: EVIDENCE_ISSUER, audience: EVIDENCE_AUDIENCE }));
-
-const VALIDATOR = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'sig', type: 'bytes' }], outputs: [{ type: 'bool' }] }];
-const IS_REVOKED = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ type: 'bool' }] }];
-
-/** The chain-side checks the release judges a mandate with, on the wire's own chain and delegation manager. */
-function checksFor(chainId, delegationManager) {
-  const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC_URL] } } };
-  const pub = createPublicClient({ chain, transport: rpc(RPC_URL) });
-  return {
-    isRevoked: async (d) => pub.readContract({ address: delegationManager, abi: IS_REVOKED, functionName: 'isRevoked', args: [hashDelegation(d, chainId, delegationManager)] }),
-    verifySignature: async ({ signer, digest, signature }) => pub.readContract({ address: USV, abi: VALIDATOR, functionName: 'isValidSig', args: [signer, hashMessage({ raw: digest }), signature] }),
-    delegationDigest: (d) => hashDelegation(d, chainId, delegationManager),
-  };
-}
-
 // ── the Prepare pool ─────────────────────────────────────────────────────────────────────────────────────────────
 const pool = new Map(); // `${credentialDigest}|${predicateDigest}` → { ready: prepared[], building: Promise|null }
 const POOL_DEPTH = 1;
@@ -93,19 +72,22 @@ async function present(body) {
   if (typeof holder !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(holder)) return { status: 400, body: { error: 'holder is required: the Smart Agent address of the person whose credential this is' } };
   const predicateDigest = predicateDigestOf(request);
   const statement = { audience: request.audience, predicateDigest, issuerKeyId: credential.issuerKeyId };
-  const m = { ...mandate, salt: BigInt(mandate.salt) };
-  // Her standing wire, as stored (its salt a string) — the parent the child names. The chain is `[child, standing]`.
-  const parent = { ...standing.wire, salt: BigInt(String(standing.wire.salt)) };
   const decisions = [];
-  const signer = await createAkcsEs256Signer(
-    { baseUrl: device.baseUrl, tenantId: device.tenantId, tokenProvider: staticTokenProvider(loadSecret(HOLDER_TOKEN)), acceptedProtectionLevels: ['CVM_WRAPPED', 'CVM_DERIVED'] },
-    { keyId: device.keyId, signingPurpose: 'ES256_SHA256' },
-  );
-  const release = createPresentationRelease({ mandate: m, holder: holder.toLowerCase(), chain: [m, parent], actor, enforcers: standing.enforcers, checks: checksFor(Number(standing.chainId), standing.delegationManager), now: () => Math.floor(Date.now() / 1000), signer, evidence, onDecision: (d) => decisions.push(d.decision.decision) });
+  const signer = deviceRelease(RELEASE, { holder, device, actor, standing, mandate, statement });
+  // The authority verifies both links against its own chain. Verify the
+  // resulting signature locally against the key bound into the credential.
+  const payload = JSON.parse(Buffer.from(credential.jwt.split('.')[1], 'base64url').toString());
+  const key = await crypto.subtle.importKey('jwk', payload.cnf.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const sign = async bytes => {
+    const signature = await signer.sign(bytes);
+    if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, bytes)) throw Error('device_signature_invalid');
+    decisions.push('allow');
+    return signature;
+  };
   const t = Date.now();
   const prepared = await takePrepared(credential, request);
   const tp = Date.now() - t;
-  const shown = await presentOpenAc({ prepared, issuerKeyId: credential.issuerKeyId, request, device: { kind: 'signer', sign: (bytes) => release.sign(statement, bytes) }, backend });
+  const shown = await presentOpenAc({ prepared, issuerKeyId: credential.issuerKeyId, request, device: { kind: 'signer', sign }, backend });
   refill(credential, request);
   if (!shown.ok) return { status: 422, body: { error: `Show refused: ${shown.reason}`, detail: shown.detail, decisions } };
   return { status: 200, body: { presentation: shown.presentation, decisions, ms: { prepare: tp, total: Date.now() - t } } };
@@ -124,7 +106,7 @@ http.createServer(async (req, res) => {
     const out = await present(body);
     return json(res, out.status, out.body);
   } catch (e) {
-    console.error('[prover] present failed:', e);
-    return json(res, 500, { error: 'present_failed', detail: e instanceof Error ? e.message : String(e) });
+    console.error('[prover] present failed');
+    return json(res, 500, { error: 'present_failed' });
   }
 }).listen(PORT, () => console.log(`prover: listening on ${PORT}`));

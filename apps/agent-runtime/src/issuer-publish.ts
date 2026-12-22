@@ -223,6 +223,7 @@ export interface IssuerPublishEnv extends AkcsEnv {
   AKCS_ISSUER_TOKEN?: string;
   OPS?: D1Database;
   // Private service bindings, never configured by a public request or a list URL.
+  ISSUER_PUBLICATION?: PublicationService & Pick<IssuerStatusSource, 'current'>;
   ISSUER_STATUS_VAULT?: Pick<IssuerStatusSource, 'current'>;
   ISSUER_STATUS_REVISION?: PublicationService;
 }
@@ -260,14 +261,17 @@ export function d1StatusCache(db: D1Database): IssuerPublishDeps['cache'] {
 export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: Pick<IssuerStatusSource, 'current'>): IssuerPublishDeps | null {
   const issuer = parseEstateIssuer(env.ISSUER);
   if (!issuer) return null;
+  const publication = env.ISSUER_PUBLICATION;
+  if (publication && (issuer.statusMode !== 'vault' || statusSource || env.ISSUER_STATUS_VAULT ||
+      env.ISSUER_STATUS_REVISION || env.AKCS_ISSUER_TOKEN)) throw Error('conflicting_publication_bindings');
   const homeOrigin = (env.BROKER_ISS ?? '').trim();
   if (!/^https?:\/\//.test(homeOrigin)) throw new Error('ISSUER is set but BROKER_ISS (the Home origin) is not');
   if (!env.OPS) throw new Error('ISSUER is set but the OPS database is not bound');
   const client = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR });
   return {
-    issuer, homeOrigin, statusSource:statusSource ?? env.ISSUER_STATUS_VAULT,
-    statusRevision:env.ISSUER_STATUS_REVISION,
+    issuer, homeOrigin, statusSource:publication ?? statusSource ?? env.ISSUER_STATUS_VAULT,
+    statusRevision:publication ?? env.ISSUER_STATUS_REVISION,
     liveness: () => facetLiveness(issuer, { client: client as never, signatures, nowMs: Date.now() }),
     cache: d1StatusCache(env.OPS),
     signerFor: async (facet) => {

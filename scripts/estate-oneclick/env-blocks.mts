@@ -21,7 +21,7 @@
 // Pure text in, text out. The `cloud-resources` step and the deploy run against what this writes.
 
 import { createHash } from 'node:crypto';
-import { POSTURE, VAULT_DECLARED_SETTINGS, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
+import { evidencePlaintextForbidden, POSTURE, VAULT_DECLARED_SETTINGS, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
 import { loadTown, type TownProfile } from './town.mts';
 
 export type App = 'runtime' | 'vault' | 'edge' | 'homeMcp';
@@ -145,12 +145,15 @@ const LATER = new Set(['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);
+  if (Object.keys(overrides).some(evidencePlaintextForbidden))
+    throw Error('credential evidence belongs in a scoped secret binding');
   if (input.app === 'runtime' && input.outboundEmail) {
     overrides.EMAIL_FROM = input.outboundEmail.from;
     overrides.EMAIL_FROM_NAME = input.outboundEmail.name;
   }
   const kept: Array<[string, string]> = [];
   for (const [k, v] of parseVars(body)) {
+    if (evidencePlaintextForbidden(k)) { dropped.push(k + ' — credential evidence binding'); continue; }
     if (k in overrides || LATER.has(k)) continue;
     // The vault's declared settings (pre-reset key bindings) are each estate's own declaration (spec 448): a new
     // estate has no pre-reset accounts, and check:estate-shape refuses a vault value its declaration does not carry.

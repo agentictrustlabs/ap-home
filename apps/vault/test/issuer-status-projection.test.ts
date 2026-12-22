@@ -1,3 +1,7 @@
+import { buildOrgEntitlement } from '../src/entitlements.js';
+import { InMemoryEntitlementResolver } from '@agenticprimitives/entitlements';
+import { bindIssuerPublication, type PublicationInstallation, type PublicationVaultHost } from '../src/issuer-publication.js';
+import { statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 import { issuerStatusResources, issuerStatusStore } from '../src/credential-status-store.js';
@@ -185,4 +189,68 @@ describe.skipIf(!sqliteAvailable)('issuer vault status projection', () => {
     expect(await source.current()).toBeNull();
     await expect(source.restore(expected)).rejects.toThrow();
   });
+});
+
+it.skipIf(!sqliteAvailable)('requires current vault key, publisher delegation, ledger and independent act permission together', async()=>{
+  const {vault,replay} = await fixture();
+  const profile = {chainId:41,issuer:owner as `0x${string}`,
+    resolver:'0x2222222222222222222222222222222222222222' as const,predicate:credentialDigestOf({predicate:'publication'})};
+  const head={type:'CredentialStatusHeadV1' as const,issuer,sequence:1,count:1,
+    inventoryDigest:fixtureDigest(1,[initial])};
+  const anchor=statusCommitmentCall(profile,head);
+  let height=1n, allowAct=false, allowKey=true, release=true;
+  const publisher='0x'+'cc'.repeat(20);
+  const publicationKeyId='issuer-publication:one';
+  const grant=vi.fn<PublicationInstallation['grant']>(async q=>q.action!=='release'||release);
+  const installation:PublicationInstallation={
+    profile,grant,now:()=>at,publisher,publicationKeyId,observerId:'eip155:42:0x'+'dd'.repeat(20),
+    expectedLists:['jose','token'],restoreSlots:replay,
+    observer:{readObservation:async()=>null,chain:{getChainId:async()=>42,getBlock:async()=>{throw Error();},
+      getCode:async()=>undefined,readContract:async()=>null}},
+    approveAct:async req=>allowAct && req.operation===digest,
+    chain:{getChainId:async()=>41,
+      getBlock:async()=>({number:height,hash:credentialDigestOf({block:String(height)}),timestamp:BigInt(at/1000)}),
+      readContract:async()=>height===1n?'0x'+'0'.repeat(64) as `0x${string}`:anchor.commitment},
+  };
+  const audience='https://vault.example.test/mcp';
+  const ledger=new InMemoryEntitlementResolver([
+    'vault:credential.publication:journal:41','vault:credential.publication:release:'+publicationKeyId,
+    'vault:credential.status:',issued,status,
+  ].map((resource,i)=>buildOrgEntitlement({issuer:owner,subject:publisher,id:'urn:ap:entitlement:'+i,
+    resource,audience,actions:['read','write'],classificationCeiling:'internal',
+    purpose:'credential-status-publication',validFromIso:new Date(at-1000).toISOString()})));
+  const resolve=vi.fn<PublicationVaultHost['ledger']['resolve']>(q=>ledger.resolve(q));
+  const open=vi.fn<PublicationVaultHost['open']>(async()=>{
+    if (!allowKey) throw Error('withdrawn_key');
+    return vault;
+  });
+  const host={ledger:{resolve},open,audience};
+  expect(()=>bindIssuerPublication({...installation,publisher:owner},host)).toThrow('invalid_publisher');
+  const {journal,source,authorizeRelease}=bindIssuerPublication(installation,host);
+  await expect(journal.begin(digest,0)).rejects.toThrow('journal_denied');
+  allowAct=true;
+  expect(await journal.begin(digest,0)).toBe('started');
+  height++;
+  await journal.finalize(digest,head);
+  const current=await source.current();
+  expect(current?.inventoryDigest).toBe(head.inventoryDigest);
+  expect(open).toHaveBeenCalledWith(owner,issued,'read');
+  expect(await authorizeRelease(current!)).toBe(true);
+  expect(resolve.mock.lastCall?.[0]).toMatchObject({actor:publisher,principal:owner,audience,
+    resource:'vault:credential.publication:release:'+publicationKeyId,action:'write'});
+  expect(grant.mock.lastCall?.[0].publisher).toBe(publisher);
+  const wrong=bindIssuerPublication(installation,{...host,audience:publicationKeyId});
+  expect(await wrong.source.current()).toBeNull();
+  resolve.mockResolvedValueOnce({decision:'allow',reason:'matched',matchedCredentials:['restricted'],constraints:{requiresQuorum:true}});
+  expect(await source.current()).toBeNull();
+  release=false;
+  expect(await authorizeRelease(current!)).toBe(false);
+  allowKey=false;
+  expect(await source.current()).toBeNull();
+  allowKey=true;
+  resolve.mockResolvedValueOnce({decision:'allow',reason:'matched',matchedCredentials:['partial'],allowedFields:['id']});
+  expect(await source.current()).toBeNull();
+  resolve.mockResolvedValueOnce({decision:'deny',reason:'revoked',matchedCredentials:[]});
+  expect(await source.current()).toBeNull();
+  expect(await source.current()).toEqual(current);
 });

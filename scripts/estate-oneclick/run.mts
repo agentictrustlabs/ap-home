@@ -1260,14 +1260,16 @@ const steps: Record<string, Step> = {
         keys, caller: true, agentTyped: true, facets: Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, 'anchored'])),
         declared: JSON.stringify(d.issuer ?? null) === issuerJson && rv.ISSUER === issuerJson,
         deployed: state.issuerDeployed === createHash('sha256').update(issuerJson).digest('hex'),
-        tokenInstalled: state.issuerTokenInstalled === true,
+        // A vault-backed deployment binds the isolated publisher. It must
+        // never reinstall the bootstrap list caller in the serving Worker.
+        tokenInstalled: issuer.statusMode === 'vault' || state.issuerTokenInstalled === true,
       });
       if (work.includes('declare')) {
         writeDecl({ ...d, issuer });
         setVar('runtime', 'ISSUER', issuerJson);
         if (wranglerVars(TOML_PATHS.runtime, request.id).ISSUER !== issuerJson) throw new Error('the issuer did not land in the runtime\'s settings');
       }
-      if (work.includes('token')) { putSecret('runtime', 'AKCS_ISSUER_TOKEN', issuerToken); state.issuerTokenInstalled = true; save(); }
+      if (issuer.statusMode === 'bootstrap' && work.includes('token')) { putSecret('runtime', 'AKCS_ISSUER_TOKEN', issuerToken); state.issuerTokenInstalled = true; save(); }
       if (work.includes('deploy-runtime')) {
         deployWorker('runtime');
         state.issuerDeployed = createHash('sha256').update(issuerJson).digest('hex');
