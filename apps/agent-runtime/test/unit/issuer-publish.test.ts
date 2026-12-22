@@ -1,0 +1,236 @@
+// Spec 461 §3.3 / §5 — the estate issuer's DID document and status lists, as the runtime serves them (issuer-publish.ts).
+// A local P-256 key stands in for the key vault's issuing key; the chain is a liveness port. What is asserted is what a
+// stranger's verifier would check: the document matches the chain view, each list is signed by ITS facet, fresh, and
+// at least 131,072 entries; a list the vault cannot sign is refused in words, never signed by another key.
+import { describe, expect, it, vi } from 'vitest';
+import { LocalEs256Signer } from '@agenticprimitives/key-custody';
+import { verifyIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
+import { checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
+import { checkTokenStatus } from '@agenticprimitives/privacy-credentials';
+import { computeFacetHash } from '@agenticprimitives/privacy-credentials';
+import {
+  estateIssuerFacet, facetAnchor, facetDigestOf, issuerDidChainView, statusListUrl, type EstateIssuerSuite, type EstateIssuerV1, type FacetLiveness,
+} from '@ap-home/shared/estate-issuer';
+import { issuerPublishDeps, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type CachedStatusList, type IssuerPublishDeps } from '../../src/issuer-publish.js';
+
+const AGENT = '0x964d26fb9bb5abac4350fdd138a47dcdf2ee657f';
+const REGISTRY = '0xe135d506b9a9b62e0b5d4f682212c7224aa6566f';
+const HOME = 'https://test-one-home.vercel.app';
+const NOW = Date.parse('2026-12-21T12:00:00Z');
+
+async function localKey() {
+  // Match the key service's low-S ES256 output for the real custody client.
+  const service = LocalEs256Signer.generate();
+  const jwk = service.publicJwk();
+  const signed: Uint8Array[] = [];
+  const signer = {
+    alg: 'ES256' as const,
+    sign: async (message: Uint8Array) => { signed.push(message); return service.sign(message); },
+    publicJwk: () => ({ x: jwk.x, y: jwk.y }),
+  };
+  return { jwk, signer, signed };
+}
+type LocalKey = Awaited<ReturnType<typeof localKey>>;
+
+async function issuerWith(keys: Record<EstateIssuerSuite, LocalKey>): Promise<EstateIssuerV1> {
+  const facets = [];
+  for (const suite of ['es256-vc-jose', 'es256-sd-jwt'] as const) {
+    const facet = estateIssuerFacet({ agent: AGENT, estate: 'test-one', suite, publicKeyJwk: keys[suite].jwk, validFrom: '2026-12-21T00:00:00.000Z' });
+    const facetHash = await computeFacetHash(facet);
+    const anchor = facetAnchor({ agent: AGENT, facetDigest: facetDigestOf(facetHash), chainId: 34348, attestationRegistry: REGISTRY });
+    facets.push({ suite, akcsKeyId: `akcs-${suite}`, document: { facet, facetHash, signature: '0x01' as const }, attestation: anchor.uid });
+  }
+  return { type: 'ap.estate-issuer.v1', agent: AGENT, chainId: 34348, attestationRegistry: REGISTRY, facets };
+}
+
+function memoryCache() {
+  const m = new Map<string, CachedStatusList>();
+  return { m, cache: { get: async (u: string) => m.get(u) ?? null, put: async (u: string, l: CachedStatusList) => { m.set(u, l); } } };
+}
+
+async function setup(over: Partial<IssuerPublishDeps> = {}, liveIds?: string[]) {
+  const keys = { 'es256-vc-jose': await localKey(), 'es256-sd-jwt': await localKey() };
+  const issuer = await issuerWith(keys);
+  const live: FacetLiveness[] = issuer.facets.map((f) => (!liveIds || liveIds.includes(f.document.facet.keyId)
+    ? { keyId: f.document.facet.keyId, live: true as const, facet: f.document.facet }
+    : { keyId: f.document.facet.keyId, live: false as const, reason: 'issuer_binding_invalid' }));
+  const { m, cache } = memoryCache();
+  let now = NOW;
+  const deps: IssuerPublishDeps = {
+    issuer, homeOrigin: HOME, liveness: async () => live, cache,
+    signerFor: async (f) => ({ signer: keys[f.suite].signer }),
+    now: () => now,
+    ...over,
+  };
+  return { deps, keys, issuer, live, m, setNow: (t: number) => { now = t; } };
+}
+
+const facetOf = (issuer: EstateIssuerV1, suite: EstateIssuerSuite) => issuer.facets.find((f) => f.suite === suite)!;
+
+describe('the issuer DID document (spec 461 §5)', () => {
+  it('is generated from the chain view: did:web on the Home host, one verification method per LIVE facet', async () => {
+    const { deps, issuer, live } = await setup();
+    const r = await serveIssuerDid(deps, AGENT);
+    expect(r.status).toBe(200);
+    expect(r.contentType).toBe('application/did+json');
+    const doc = JSON.parse(r.body);
+    expect(doc.id).toBe(`did:web:test-one-home.vercel.app:a:${AGENT}`);
+    expect(doc.verificationMethod.map((v: { id: string }) => v.id.split('#')[1]).sort()).toEqual(issuer.facets.map((f) => f.document.facet.keyId).sort());
+    expect(doc.alsoKnownAs).toEqual([`eip155:34348:${AGENT}`]);
+    expect(doc.service).toEqual([{ id: `${doc.id}#status`, type: 'CredentialStatus', serviceEndpoint: `${HOME}/status` }]);
+    // What the build's check does: the same chain view, and the registry-kit verifier accepts the served document.
+    expect(verifyIssuerDidDocument(doc, Object.assign(issuerDidChainView(issuer, live, HOME), { expectedIssuerDid: issuerDidWeb(new URL(HOME).host, issuer.agent) }))).toMatchObject({ ok: true, issuer: AGENT });
+    expect(JSON.stringify(doc)).not.toMatch(/"d"\s*:/);
+  });
+
+  it('leaves out a facet the chain does not hold live, and the old document no longer verifies', async () => {
+    const vcJose = 'issuer-key:vc-jose:test-one-connect-1';
+    const { deps, issuer, live } = await setup({}, [vcJose]);
+    const doc = JSON.parse((await serveIssuerDid(deps, AGENT)).body);
+    expect(doc.verificationMethod.map((v: { id: string }) => v.id.split('#')[1])).toEqual([vcJose]);
+    const allLive = issuer.facets.map((f) => ({ keyId: f.document.facet.keyId, live: true as const, facet: f.document.facet }));
+    expect(verifyIssuerDidDocument(doc, Object.assign(issuerDidChainView(issuer, allLive, HOME), { expectedIssuerDid: issuerDidWeb(new URL(HOME).host, issuer.agent) }))).toMatchObject({ ok: false, reason: 'document_mismatch' });
+    expect(verifyIssuerDidDocument(doc, Object.assign(issuerDidChainView(issuer, live, HOME), { expectedIssuerDid: issuerDidWeb(new URL(HOME).host, issuer.agent) })).ok).toBe(true);
+  });
+
+  it('answers only for its own issuer, and says when the chain cannot be read (never an empty document)', async () => {
+    const { deps } = await setup();
+    expect((await serveIssuerDid(deps, '0x' + '1'.repeat(40))).status).toBe(404);
+    expect((await serveIssuerDid(deps, 'not-an-address')).status).toBe(404);
+    const down = await setup({ liveness: async () => [{ keyId: 'issuer-key:vc-jose:test-one-connect-1', live: false, reason: 'unreadable: rpc down' }] });
+    const r = await serveIssuerDid(down.deps, AGENT);
+    expect(r.status).toBe(503);
+    expect(JSON.parse(r.body)).toMatchObject({ error: 'chain_unavailable' });
+  });
+});
+
+describe('the issuer status lists (spec 461 §3)', () => {
+  it('signs an empty Bitstring list on a miss: signed by its OWN facet, valid 48 hours, ≥ 131,072 entries', async () => {
+    const { deps, issuer, m } = await setup();
+    const facet = facetOf(issuer, 'es256-vc-jose');
+    const url = statusListUrl(HOME, facet.document.facet.keyId, 'revocation');
+    const r = await serveIssuerStatus(deps, new URL(url).pathname);
+    expect(r.status).toBe(200);
+    expect(r.contentType).toBe('application/vc+jwt');
+    const did = `did:web:test-one-home.vercel.app:a:${AGENT}`;
+    const v = await verifyStatusListJwt(r.body, { facet: facet.document.facet as never, kid: `${did}#${facet.document.facet.keyId}`, issuerDid: did, listUrl: url, nowMs: NOW });
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(Date.parse(v.list.validUntil) - Date.parse(v.list.validFrom)).toBe(48 * 3600 * 1000);
+    expect((await decodeStatusList(v.list.credentialSubject.encodedList)).length * 8).toBeGreaterThanOrEqual(131_072);
+    const entry = { id: `${url}#77`, type: 'BitstringStatusListEntry' as const, statusPurpose: 'revocation' as const, statusListIndex: '77', statusListCredential: url };
+    expect(await checkBitstringStatus(entry, v.list, { nowMs: NOW })).toEqual({ ok: true, status: 'valid' });
+    expect(m.has(url)).toBe(true);
+    // Signed by the other facet's key: refused (S3).
+    const other = facetOf(issuer, 'es256-sd-jwt').document.facet;
+    expect((await verifyStatusListJwt(r.body, { facet: { ...facet.document.facet, publicKeyJwk: other.publicKeyJwk } as never, kid: `${did}#${facet.document.facet.keyId}`, issuerDid: did, listUrl: url, nowMs: NOW })).ok).toBe(false);
+  });
+
+  it('signs the SD-JWT facet\'s Token Status List, which its own facet verifies', async () => {
+    const { deps, issuer } = await setup();
+    const facet = facetOf(issuer, 'es256-sd-jwt');
+    const url = statusListUrl(HOME, facet.document.facet.keyId, 'token');
+    const r = await serveIssuerStatus(deps, new URL(url).pathname);
+    expect(r.status).toBe(200);
+    expect(r.contentType).toBe('application/statuslist+jwt');
+    expect(await checkTokenStatus({ idx: 4242, uri: url }, r.body, { facet: facet.document.facet, nowSeconds: Math.floor(NOW / 1000) })).toMatchObject({ ok: true, status: 'valid' });
+  });
+
+  it('serves the cached list until it is due, then re-signs (daily: S2)', async () => {
+    const { deps, issuer, keys, setNow } = await setup();
+    const path = new URL(statusListUrl(HOME, facetOf(issuer, 'es256-vc-jose').document.facet.keyId, 'suspension')).pathname;
+    const first = await serveIssuerStatus(deps, path);
+    setNow(NOW + 23 * 3600 * 1000);
+    expect((await serveIssuerStatus(deps, path)).body).toBe(first.body);
+    expect(keys['es256-vc-jose'].signed).toHaveLength(1);
+    setNow(NOW + 25 * 3600 * 1000);
+    expect((await serveIssuerStatus(deps, path)).body).not.toBe(first.body);
+    expect(keys['es256-vc-jose'].signed).toHaveLength(2);
+  });
+
+  it('refuses in words when the key vault cannot sign, and never signs with another key', async () => {
+    const { deps, issuer } = await setup({ signerFor: async () => ({ unavailable: 'signing purpose ES256_STATUS_SHA256 is not known' }) });
+    const path = new URL(statusListUrl(HOME, facetOf(issuer, 'es256-vc-jose').document.facet.keyId, 'revocation')).pathname;
+    const r = await serveIssuerStatus(deps, path);
+    expect(r.status).toBe(503);
+    expect(JSON.parse(r.body)).toEqual({ error: 'status_signer_unavailable', reason: 'signing purpose ES256_STATUS_SHA256 is not known' });
+  });
+
+  it('keeps serving a list still within its 48 hours while a due re-sign cannot be made, and not past them', async () => {
+    let up = true;
+    const { deps, issuer, setNow } = await setup();
+    const signerFor = deps.signerFor;
+    deps.signerFor = async (f) => (up ? signerFor(f) : { unavailable: 'key service down' });
+    const path = new URL(statusListUrl(HOME, facetOf(issuer, 'es256-vc-jose').document.facet.keyId, 'revocation')).pathname;
+    expect((await serveIssuerStatus(deps, path)).status).toBe(200);
+    up = false;
+    setNow(NOW + 30 * 3600 * 1000);
+    expect((await serveIssuerStatus(deps, path)).status).toBe(200);
+    setNow(NOW + 49 * 3600 * 1000);
+    expect((await serveIssuerStatus(deps, path)).status).toBe(503);
+  });
+
+  it('answers 404 for a list the issuer does not publish', async () => {
+    const { deps, issuer } = await setup();
+    const vcJose = facetOf(issuer, 'es256-vc-jose').document.facet.keyId;
+    for (const path of [
+      `/status/${encodeURIComponent(vcJose)}/token/0`,                                  // a token list on the vc+jwt facet
+      `/status/${encodeURIComponent(vcJose)}/revocation/1`,                             // a second list (none yet)
+      `/status/${encodeURIComponent('issuer-key:vc-jose:other-connect-1')}/revocation/0`,
+      '/status/../revocation/0',
+    ]) expect((await serveIssuerStatus(deps, path)).status, path).toBe(404);
+  });
+
+  it('the hourly cron re-signs exactly the lists that are due', async () => {
+    const { deps, setNow } = await setup();
+    expect((await resignDueStatusLists(deps)).signed).toHaveLength(3);
+    setNow(NOW + 3600 * 1000);
+    expect((await resignDueStatusLists(deps)).signed).toHaveLength(0);
+    setNow(NOW + 24 * 3600 * 1000);
+    expect((await resignDueStatusLists(deps)).signed).toHaveLength(3);
+  });
+});
+
+it('does not sign an all-valid replacement when a bound status source is missing', async () => {
+  const { deps, issuer } = await setup({ listBits: async () => null });
+  const key = issuer.facets[0]!.document.facet.keyId;
+  const response = await serveIssuerStatus(deps, new URL(statusListUrl(HOME,key,'revocation')).pathname);
+  expect(response.status).toBe(503);
+  expect(JSON.parse(response.body).reason).toBe('status projection unavailable');
+});
+
+it('uses only the issuer caller and gives custody the exact status input without a digest or evidence key', async () => {
+  const { deps, keys, issuer } = await setup();
+  const env = {
+    ISSUER: JSON.stringify(issuer), BROKER_ISS: HOME, OPS: {} as D1Database,
+    CHAIN_ID: String(issuer.chainId), RPC_URL: 'https://chain.invalid',
+    AKCS_TOKEN: 'test-runtime', AKCS_BASE_URL: 'https://custody.invalid', AKCS_TENANT_ID: 'test-one',
+  };
+  const facet = facetOf(issuer, 'es256-vc-jose');
+  const key = keys[facet.suite];
+  const path = new URL(statusListUrl(HOME, facet.document.facet.keyId, 'revocation')).pathname;
+  const caller = issuerPublishDeps({ ...env, AKCS_ISSUER_TOKEN: 'test-status' })!;
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-status');
+    const data = { keyId: facet.akcsKeyId, keyVersion: 1, protectionLevel: 'CVM_DERIVED',
+      publicKeyJwk: key.jwk };
+    const prefix = env.AKCS_BASE_URL + '/v1/keys/' + facet.akcsKeyId;
+    if (url === prefix + '/public-key') return Response.json(data);
+    expect(url).toBe(prefix + '/sign');
+    const payload = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+    expect(payload).toEqual({ signingPurpose: 'ES256_STATUS_SHA256', signingInput: expect.any(String) });
+    sent.push(payload.signingInput);
+    const signature = await key.signer.sign(new TextEncoder().encode(payload.signingInput));
+    return Response.json({ ...data, signature: '0x' + Buffer.from(signature).toString('hex'), signatureEncoding: 'RS_64' });
+  });
+  try {
+    const unbound = issuerPublishDeps(env)!;
+    expect(await unbound.signerFor(facet)).toHaveProperty('unavailable');
+    const response = await serveIssuerStatus({ ...deps, signerFor: caller.signerFor }, path);
+    expect(response.status, response.body.slice(0, 180)).toBe(200);
+    expect(sent).toEqual([response.body.split('.').slice(0, 2).join('.')]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
