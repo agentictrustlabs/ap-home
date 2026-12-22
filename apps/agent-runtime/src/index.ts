@@ -1908,7 +1908,9 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
       const stub = c.env.A2A_TASKS.get(c.env.A2A_TASKS.idFromName(who.toLowerCase()));
       const res = await stub.fetch(new Request(`https://a2a-task-do/rpc?agent=${who}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ rpc, principal: principal ? { agent: principal.agent } : null }),
+        // A read with no principal is the package's runtime-backed STORE read: this server applies the party test itself
+        // (`canSeeTask`) before answering, so the object is told it is a store read (a2a-task-do.ts).
+        body: JSON.stringify({ rpc, principal: principal ? { agent: principal.agent } : null, ...(principal ? {} : { storeRead: true }) }),
       }));
       return (await res.json().catch(() => ({ error: { code: -32603, message: `the task object answered ${res.status}` } }))) as never;
     },
