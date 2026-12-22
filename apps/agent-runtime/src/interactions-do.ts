@@ -107,7 +107,7 @@ import type { Vault } from '@agenticprimitives/vault';
 import { caip10, demoSessionHolds, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
 import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hmac';
 // Hoisted-function import from index.js — the documented safe cycle (see a2a-task-do.ts:38).
-import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, harnessDeps, keyServiceCustodianOf, type Env, type IncomingDelegation } from './index.js';
+import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSignPersonal, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, harnessDeps, keyServiceCustodianOf, type Env, type IncomingDelegation } from './index.js';
 import { mayActFor, stewardshipOver, sessionCredentialOf, type Actor, type ActorCredential, type MayActForDeps } from './stands-for.js';
 import { checkSessionWireShape } from '@agenticprimitives/a2a';
 import { namedTargetOr } from './wire-target.js';
@@ -6799,11 +6799,8 @@ export class InteractionsDO {
               recipientSA: recipient as Address,
               chainId: chainIdOf(this.env),
               transportGrant: rec.transport,
-              signAsPerson: async (h: Hex) => {
-                const acct = await interactionsSessionAccount(this.env);
-                if (!acct.sign) throw new Error('interactions-session KMS account lacks raw-digest sign');
-                return wrapSessionSignature(rec.wire, await acct.sign({ hash: h }));
-              },
+              // Session-wrapped, signed as an EIP-191 message (PERSONAL_SIGN_DIGEST — spec 441 W6).
+              signAsPerson: async (h: Hex) => wrapSessionSignature(rec.wire, await interactionsSignPersonal(this.env, h)),
               payload: {
                 message: applicationMessage,
                 org: recipient,
@@ -6859,11 +6856,9 @@ export class InteractionsDO {
             // authorizes it is wrapped in alongside (`0x51`). The recipient unwraps and re-verifies
             // every leg per message — delegator is the claimed sender, the sig recovers to the
             // delegate, the wire is ERC-1271-valid and unrevoked.
-            signAsPerson: async (h: Hex) => {
-              const acct = await interactionsSessionAccount(this.env);
-              if (!acct.sign) throw new Error('interactions-session KMS account lacks raw-digest sign');
-              return wrapSessionSignature(rec.wire, await acct.sign({ hash: h }));
-            },
+            // Signed as an EIP-191 message (PERSONAL_SIGN_DIGEST): the recipient's session-wire check recovers that
+            // form, and this key holds a delegate seat, so it never signs a raw digest (spec 441 W6).
+            signAsPerson: async (h: Hex) => wrapSessionSignature(rec.wire, await interactionsSignPersonal(this.env, h)),
             payload: { envelope: envelope as never, bodyText: new TextDecoder().decode(bodyBytes), conversation: descriptor },
             skill: MESSAGING_DELIVER_SKILL,
             transport: this.a2aTransport(principal),

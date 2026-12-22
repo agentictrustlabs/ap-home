@@ -23,16 +23,14 @@ import { signHashFor, type Via } from '../../../home/onboarding';
 import { claimableSuffix, isPresented, clearingLeavesNoName, type HeldRoot } from '../../../lib/name-change';
 import { BusyButton } from '../../shared/BusyButton';
 import { PurchaseNameCard } from './PurchaseNameCard';
-import { CommonsNameCard, commonsSells } from './CommonsNameCard';
-import { loadEstateServices } from '../../../home/estate-services-client';
-import type { EstateServicesPublic } from '../../../lib/estate-services';
+import { CommonsNameCard, NameRouteNotice, usePersonNameRoute } from './CommonsNameCard';
 import { isPricedTld } from '../../../lib/naming-price';
 import { cardSty, btnSty, btnPrimarySty, mono, mutedText, errorText, inputSty } from '../theme';
 
 type Root = HeldRoot;
 
 export function ChangeNameCard({
-  agent, kind, via, token, onChanged, initialLabel,
+  agent, kind, via, token, onChanged, initialLabel, restoreOnly = false,
 }: {
   agent: Address;
   kind: AgentKind | 'person';
@@ -42,6 +40,8 @@ export function ChangeNameCard({
   onChanged: (claimed?: string) => void;
   /** A label the town's naming service sent along (spec 430 N2) — filled in, never submitted by itself. */
   initialLabel?: string | undefined;
+  /** The parent already offers a first claim. Keep access to previously held names. */
+  restoreOnly?: boolean;
 }) {
   const [held, setHeld] = useState<Root[] | null>(null);
   const [primary, setPrimary] = useState<Hex | null>(null);
@@ -60,12 +60,10 @@ export function ChangeNameCard({
     } catch (e) { setErr(String((e as Error)?.message ?? e)); }
   }, [agent]);
   useEffect(() => { void load(); }, [load]);
-  // Where this Home's names are sold: the estate-services config names the Commons desk's endings (none: this chain).
-  const [commonsCfg, setCommonsCfg] = useState<EstateServicesPublic | null>(null);
-  useEffect(() => { void loadEstateServices().then((c) => setCommonsCfg(c.enabled ? c : null)).catch(() => setCommonsCfg(null)); }, []);
-
   const typed = typedTldForKind(kind);
   const claimable = claimableSuffix(typed, held ?? []);
+
+  const route = usePersonNameRoute(claimable?.tld ?? typed?.tld ?? '');
 
   const run = async (what: string, fn: () => Promise<{ ok: true; claimed?: string } | { ok: false; error: string }>) => {
     setBusy(what); setErr(null); setStep('');
@@ -103,9 +101,12 @@ export function ChangeNameCard({
     return { ok: true as const, claimed: res.name };
   });
 
+  if (held === null && err) return <p role="alert">{err}</p>;
   if (held === null) {
     return <div style={cardSty}><p style={mutedText}>Reading the names this agent holds…</p></div>;
   }
+
+  if (restoreOnly && held.length === 0) return null;
 
   return (
     <div style={{ ...cardSty, marginBottom: '1.1rem' }}>
@@ -155,7 +156,9 @@ export function ChangeNameCard({
         </div>
       )}
 
-      {claimable && kind === 'person' && commonsSells(commonsCfg, claimable.tld) ? (
+      {restoreOnly ? null : claimable && kind === 'person' && (route === 'checking' || route === 'unavailable') ? (
+        <NameRouteNotice route={route} />
+      ) : claimable && kind === 'person' && route === 'commons' ? (
         // Spec 459/460 — this Home's names live on AP Commons (its town is rooted there): the ending is sold by the
         // Commons desk, paid by the estate (or the person's own APrim), never claimed on this chain.
         <CommonsNameCard owner={agent} via={via} token={token} tld={claimable.tld} initialLabel={initialLabel} onDone={(n) => { void load(); onChanged(n); }} />

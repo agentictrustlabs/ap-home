@@ -2,7 +2,8 @@
 // A local P-256 key stands in for the key vault's issuing key; the chain is a liveness port. What is asserted is what a
 // stranger's verifier would check: the document matches the chain view, each list is signed by ITS facet, fresh, and
 // at least 131,072 entries; a list the vault cannot sign is refused in words, never signed by another key.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { LocalEs256Signer } from '@agenticprimitives/key-custody';
 import { verifyIssuerDidDocument } from '@agenticprimitives/registry-kit';
 import { checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus } from '@agenticprimitives/privacy-credentials';
@@ -10,7 +11,7 @@ import { computeFacetHash } from '@agenticprimitives/privacy-credentials';
 import {
   estateIssuerFacet, facetAnchor, facetDigestOf, issuerDidChainView, statusListUrl, type EstateIssuerSuite, type EstateIssuerV1, type FacetLiveness,
 } from '@ap-home/shared/estate-issuer';
-import { resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type CachedStatusList, type IssuerPublishDeps } from '../../src/issuer-publish.js';
+import { issuerPublishDeps, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type CachedStatusList, type IssuerPublishDeps } from '../../src/issuer-publish.js';
 
 const AGENT = '0x964d26fb9bb5abac4350fdd138a47dcdf2ee657f';
 const REGISTRY = '0xe135d506b9a9b62e0b5d4f682212c7224aa6566f';
@@ -18,14 +19,13 @@ const HOME = 'https://test-one-home.vercel.app';
 const NOW = Date.parse('2026-12-21T12:00:00Z');
 
 async function localKey() {
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-  const { x, y } = await crypto.subtle.exportKey('jwk', pair.publicKey);
-  const jwk = { kty: 'EC', crv: 'P-256', x: x!, y: y! };
+  // Match the key service's low-S ES256 output for the real custody client.
+  const service = LocalEs256Signer.generate();
+  const jwk = service.publicJwk();
   const signed: Uint8Array[] = [];
   const signer = {
     alg: 'ES256' as const,
-    // WebCrypto's ECDSA signature is IEEE P1363 r||s, 64 bytes — the shape the key vault returns (RS_64).
-    sign: async (message: Uint8Array) => { signed.push(message); return new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, message as unknown as ArrayBuffer)); },
+    sign: async (message: Uint8Array) => { signed.push(message); return service.sign(message); },
     publicJwk: () => ({ x: jwk.x, y: jwk.y }),
   };
   return { jwk, signer, signed };
@@ -58,7 +58,7 @@ async function setup(over: Partial<IssuerPublishDeps> = {}, liveIds?: string[]) 
   let now = NOW;
   const deps: IssuerPublishDeps = {
     issuer, homeOrigin: HOME, liveness: async () => live, cache,
-    signerFor: async (f) => ({ signer: keys[f.suite].signer, evidence: async () => ({ evidenceToken: 'ev', audience: f.document.facet.keyId }) }),
+    signerFor: async (f) => ({ signer: keys[f.suite].signer }),
     now: () => now,
     ...over,
   };
@@ -189,4 +189,48 @@ describe('the issuer status lists (spec 461 §3)', () => {
     setNow(NOW + 24 * 3600 * 1000);
     expect((await resignDueStatusLists(deps)).signed).toHaveLength(3);
   });
+});
+
+it('does not sign an all-valid replacement when a bound status source is missing', async () => {
+  const { deps, issuer } = await setup({ listBits: async () => null });
+  const key = issuer.facets[0]!.document.facet.keyId;
+  const response = await serveIssuerStatus(deps, new URL(statusListUrl(HOME,key,'revocation')).pathname);
+  expect(response.status).toBe(503);
+  expect(JSON.parse(response.body).reason).toBe('status projection unavailable');
+});
+
+it('uses only the issuer caller and gives custody the exact status input without a digest or evidence key', async () => {
+  const { deps, keys, issuer } = await setup();
+  const env = {
+    ISSUER: JSON.stringify(issuer), BROKER_ISS: HOME, OPS: {} as D1Database,
+    CHAIN_ID: String(issuer.chainId), RPC_URL: 'https://chain.invalid',
+    AKCS_TOKEN: 'test-runtime', AKCS_BASE_URL: 'https://custody.invalid', AKCS_TENANT_ID: 'test-one',
+  };
+  const facet = facetOf(issuer, 'es256-vc-jose');
+  const key = keys[facet.suite];
+  const path = new URL(statusListUrl(HOME, facet.document.facet.keyId, 'revocation')).pathname;
+  const caller = issuerPublishDeps({ ...env, AKCS_ISSUER_TOKEN: 'test-status' })!;
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer test-status');
+    const data = { keyId: facet.akcsKeyId, keyVersion: 1, protectionLevel: 'CVM_DERIVED',
+      publicKeyJwk: key.jwk };
+    const prefix = env.AKCS_BASE_URL + '/v1/keys/' + facet.akcsKeyId;
+    if (url === prefix + '/public-key') return Response.json(data);
+    expect(url).toBe(prefix + '/sign');
+    const payload = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+    expect(payload).toEqual({ signingPurpose: 'ES256_STATUS_SHA256', signingInput: expect.any(String) });
+    sent.push(payload.signingInput);
+    const signature = await key.signer.sign(new TextEncoder().encode(payload.signingInput));
+    return Response.json({ ...data, signature: '0x' + Buffer.from(signature).toString('hex'), signatureEncoding: 'RS_64' });
+  });
+  try {
+    const unbound = issuerPublishDeps(env)!;
+    expect(await unbound.signerFor(facet)).toHaveProperty('unavailable');
+    const response = await serveIssuerStatus({ ...deps, signerFor: caller.signerFor }, path);
+    expect(response.status, response.body.slice(0, 180)).toBe(200);
+    expect(sent).toEqual([response.body.split('.').slice(0, 2).join('.')]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

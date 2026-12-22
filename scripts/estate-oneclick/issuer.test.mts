@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { HOSTED_STEPS, OWN_STEPS } from './plan.mts';
 import { commands, ensureIssuerVault, issuerBindRefusal, needsUnseal, ISSUER_KEY_SUFFIXES, type CvmRun } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type IssuerObserved } from './issuer.mts';
-import { estateIssuerKeyId, estateIssuerKeyName, parseStatusPath, statusListDue, statusListUrl, STATUS_LIST_VALIDITY_MS } from '../../apps/shared/src/estate-issuer-names.ts';
+import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId, estateIssuerKeyName, parseStatusPath, statusListDue, statusListUrl, STATUS_LIST_VALIDITY_MS } from '../../apps/shared/src/estate-issuer-names.ts';
 
 const kms = { resourceGroup: 'rg', vm: 'vm', config: '/etc/akcs.toml', envFile: '/etc/akcs.env', issuer: 'https://kms.example', signingKey: '/k', kid: 'kid', audience: 'aud', tokenTtlSecs: 60, runtimeSigningPurposes: 'EIP712' } as never;
 
@@ -30,8 +30,8 @@ test('the key vault: two P-256 issuing keys, purposes = facet key ids, and one c
   assert.match(c.createIssuerKeys, /create-key --tenant-id e1 --name e1-issuer-sd-jwt --kind SIGNING --algorithm P256 --purpose issuer-key:sd-jwt:e1-connect-1/);
   assert.match(c.bindIssuer, /--subject e1-issuer /);
   assert.match(c.bindIssuer, /--purposes issuer-key:vc-jose:e1-connect-1,issuer-key:sd-jwt:e1-connect-1 /);
-  assert.match(c.bindIssuer, /--signing-purposes ES256_ISSUE_SHA256,ES256_STATUS_SHA256 /);
-  assert.doesNotMatch(c.bindIssuer, /RAW_32_BYTE_DIGEST|EIP712|ERC4337|--profile/);
+  assert.match(c.bindIssuer, /--signing-purposes ES256_STATUS_SHA256 /);
+  assert.doesNotMatch(c.bindIssuer, /ES256_ISSUE_SHA256|RAW_32_BYTE_DIGEST|EIP712|ERC4337|--profile/);
   assert.equal(estateIssuerKeyId('e1', 'es256-vc-jose'), 'issuer-key:vc-jose:e1-connect-1');
   assert.equal(estateIssuerKeyName('e1', 'es256-sd-jwt'), 'e1-issuer-sd-jwt');
   // Creating the issuing keys opens the unseal path; binding the caller does not.
@@ -40,8 +40,8 @@ test('the key vault: two P-256 issuing keys, purposes = facet key ids, and one c
   assert.equal(needsUnseal({ ...st, keys: { ...st.keys, 'e1-issuer-vc-jose': 'c', 'e1-issuer-sd-jwt': 'd' } }, 'e1', ISSUER_KEY_SUFFIXES), false);
 });
 
-function fakeCvm(opts: { refuseCaller?: string } = {}) {
-  const kmsState = { tenant: true, callers: ['e1-vault', 'e1-runtime'], keys: { 'e1-relay': 'r', 'e1-interactions-session': 'i' } as Record<string, string> };
+function fakeCvm(opts: { refuseCaller?: string; purposes?: string[] } = {}) {
+  const kmsState = { tenant: true, issuerPurposes: opts.purposes ?? ['ES256_STATUS_SHA256'], callers: ['e1-vault', 'e1-runtime'], keys: { 'e1-relay': 'r', 'e1-interactions-session': 'i' } as Record<string, string> };
   const ran: string[] = [];
   const run: CvmRun = (script) => {
     if (/ status 2>/.test(script)) return `KMS ${JSON.stringify(kmsState)}\n`;
@@ -127,4 +127,19 @@ test('the builder\'s step publishes no raw key: the issuer token goes to a Worke
   assert.match(step, /putSecret\('runtime', 'AKCS_ISSUER_TOKEN', issuerToken\)/);
   assert.match(step, /setVar\('runtime', 'ISSUER', issuerJson\)/);
   assert.doesNotMatch(step, /generatePrivateKey|PRIVATE_KEY|privateKeyToAccount|setHomeEnv/);
+});
+
+test('Connect is local only and its caller cannot issue credentials', () => {
+  assert.deepEqual(ESTATE_ISSUER_CREDENTIAL_TYPES['es256-sd-jwt'], ['demo-person', 'email-connected']);
+  for (const purposes of [[], ['ES256_STATUS_SHA256','ES256_ISSUE_SHA256'], ['*']]) {
+    const f = fakeCvm({ purposes });
+    assert.equal(ensureIssuerVault(f.run, kms, 'e1').caller, false);
+  }
+});
+
+test('missing or duplicate status lists cannot complete the issuer step', () => {
+  const x = { url: 'one', ok: true as const, entries: 131072 };
+  for (const lists of [[x], [x,x,x]]) {
+    assert.equal(issuerOutcome({ did:'did:web:example.org', document:{ok:true}, lists }).state,'failed');
+  }
 });

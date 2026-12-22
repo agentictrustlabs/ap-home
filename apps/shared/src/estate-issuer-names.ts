@@ -8,11 +8,11 @@ export type EstateIssuerSuite = (typeof ESTATE_ISSUER_SUITES)[number];
 /** The agent role that issues: the estate's connect service agent (its interactions service agent). */
 export const ESTATE_ISSUER_ROLE = 'connect' as const;
 
-/** What the connect service vouches for (spec 461 §6: the Home's connect badges). vc+jwt binds by VC type (an Open
+/** Connect can attest a local connection. Spec 462 reserves independent verification for an accredited service. vc+jwt binds by VC type (an Open
  *  Badges 3.0 credential); SD-JWT by `vct`, the badge ids (apps/home estate-services `BadgeId`). */
 export const ESTATE_ISSUER_CREDENTIAL_TYPES: Record<EstateIssuerSuite, readonly string[]> = {
   'es256-vc-jose': ['OpenBadgeCredential'],
-  'es256-sd-jwt': ['demo-person', 'email-verified'],
+  'es256-sd-jwt': ['demo-person', 'email-connected'],
 };
 
 const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
@@ -67,4 +67,3 @@ export function statusListDue(cached: { validFrom: number; validUntil: number } 
   if (!cached) return true;
   return nowMs - cached.validFrom >= STATUS_LIST_RESIGN_MS || cached.validUntil - nowMs < STATUS_LIST_RESIGN_MS;
 }
-

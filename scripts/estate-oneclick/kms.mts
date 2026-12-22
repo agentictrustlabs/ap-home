@@ -31,9 +31,17 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   const op = operatorCmd(k);
   return {
     // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which keys exist (name → id).
-    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; print("KMS "+json.dumps({"tenant": bool(t), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}}))'`),
+    // `runtime`: the runtime caller's id and the signing purposes it holds (null from a key service too old to say).
+    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; print("KMS "+json.dumps({"tenant": bool(t), "issuerPurposes": i[0] if len(i)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
     createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
+    // Re-bind the runtime caller IN PLACE to the town's list (same caller, same token): how an estate bound before spec
+    // 441 W6 loses RAW_32_BYTE_DIGEST and EIP7702_AUTHORIZATION. Needs a key service with `apply-caller-profile
+    // --signing-purposes` (faithkms, 2026-12).
+    rebindRuntime: (callerId: string) => {
+      if (!/^[0-9a-f-]{36}$/.test(callerId)) throw new Error(`"${callerId}" is not a caller id`);
+      return withEnv(k, `${op} apply-caller-profile --tenant-id ${tenant} --caller-id ${callerId} --profile estate-runtime --signing-purposes ${k.runtimeSigningPurposes} 2>&1 | tail -1`);
+    },
     bindRuntime: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-runtime --name "${id} agent-runtime" --profile estate-runtime --signing-purposes ${k.runtimeSigningPurposes} 2>&1 | tail -1`),
     // The Home: confined to ONE key (purpose home-gate) and ONE kind of signature (EIP-712). Its gate signs claim
     // tickets and payments; it cannot read, use or sign with the relay or the interactions key (keys.rs checks the
@@ -41,11 +49,8 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     bindHome: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-home --name "${id} home" --operations status,key-read,key-public-key,key-sign --purposes home-gate --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes EIP712 2>&1 | tail -1`),
     createHomeGateKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-home-gate --kind SIGNING --purpose home-gate 2>&1 | tail -1`),
     createKeys: withEnv(k, `for s in relay interactions-session; do ${op} create-key --tenant-id ${tenant} --name ${id}-$s --kind SIGNING --purpose $s 2>&1 | python3 -c 'import json,sys; t=sys.stdin.read(); i=t.find("{"); d=json.loads(t[i:t.rfind("}")+1]); print(d["purpose"],d["keyId"])' ; done`),
-    // SPEC 461 §8.2 — THE ESTATE'S ISSUER. One P-256 ISSUING key per facet suite (`issuer-key:` purpose: it signs only
-    // ES256 under issuance evidence, faithkms spec 444 W2), and ONE caller confined to those two keys and to the two
-    // issuer purposes: issue (ES256_ISSUE_SHA256) and its own status lists (ES256_STATUS_SHA256, S3). The runtime
-    // presents this caller's token for issuer signatures only; its own caller keeps exactly what it had. The Home is
-    // not bound: it serves the issuer's DID document and lists, and signs nothing for it.
+    // Spec 462 B1. Publishing lists needs a dedicated caller scoped to those
+    // two facets and one purpose. Credential issuance needs separate accreditation.
     createIssuerKeys: withEnv(k, ESTATE_ISSUER_SUITES.map((s) => `${op} create-key --tenant-id ${tenant} --name ${estateIssuerKeyName(id, s)} --kind SIGNING --algorithm P256 --purpose ${estateIssuerKeyId(id, s)} 2>&1 | tail -1`).join('\n')),
     bindIssuer: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-issuer --name "${id} issuer" --operations status,key-read,key-public-key,key-sign --purposes ${ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyId(id, s)).join(',')} --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${ISSUER_SIGNING_PURPOSES} 2>&1 | tail -2`),
     mint: (subject: string) => {
@@ -55,12 +60,46 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   };
 }
 
-/** The issuer caller's signing purposes (spec 461 S3): issue, and sign its own status lists — nothing else. */
-export const ISSUER_SIGNING_PURPOSES = 'ES256_ISSUE_SHA256,ES256_STATUS_SHA256';
+/** The bootstrap caller can sign only the two facets’ status lists (spec 462 B1). */
+export const ISSUER_SIGNING_PURPOSES = 'ES256_STATUS_SHA256';
 /** The key names (after `<id>-`) the issuer step may create — what `withEgress` must know to open the unseal path. */
 export const ISSUER_KEY_SUFFIXES = ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName('x0', s).slice('x0-'.length));
 
-export interface KmsState { tenant: boolean; callers: string[]; keys: Record<string, string> }
+export interface KmsState {
+  tenant: boolean; callers: string[]; keys: Record<string, string>;
+  /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
+  issuerPurposes?: string[] | null;
+  runtime?: { callerId: string; signingPurposes: string[] | null } | null;
+}
+
+/** The purposes no runtime caller may hold: both keys it signs with hold seats (spec 441 W6; spec 448 §P). */
+export const RUNTIME_FORBIDDEN_PURPOSES = ['RAW_32_BYTE_DIGEST', 'EIP7702_AUTHORIZATION'] as const;
+
+/**
+ * Does the runtime caller hold exactly the town's signing purposes? Pure. `unknown` when the key service does not report
+ * a caller's purposes (an older binary) — then nothing is re-bound on a guess. A town list that itself names a forbidden
+ * purpose is refused outright: the town would be granting what spec 448 §P forbids.
+ */
+export function runtimeGrant(st: KmsState, k: Kms): 'unbound' | 'unknown' | 'current' | 'stale' {
+  const want = k.runtimeSigningPurposes.split(',').map((x) => x.trim()).filter(Boolean);
+  const bad = want.filter((p) => (RUNTIME_FORBIDDEN_PURPOSES as readonly string[]).includes(p) || p === '*');
+  if (bad.length) throw new Error(`the town grants its estates' runtime ${bad.join(', ')}: a key that holds a seat never signs those (spec 441 W6)`);
+  if (!st.runtime) return 'unbound';
+  if (!Array.isArray(st.runtime.signingPurposes)) return 'unknown';
+  const have = new Set(st.runtime.signingPurposes);
+  return have.size === want.length && want.every((p) => have.has(p)) ? 'current' : 'stale';
+}
+
+/** Re-bind the runtime caller to the town's purposes when it holds anything else. Idempotent. Returns what it found. */
+export function ensureRuntimeGrant(run: CvmRun, k: Kms, id: string): 'unbound' | 'unknown' | 'current' | 'rebound' {
+  const st = readStatus(run, k, id);
+  const g = runtimeGrant(st, k);
+  if (g !== 'stale') return g;
+  run(commands(k, id).rebindRuntime(st.runtime!.callerId));
+  const after = readStatus(run, k, id);
+  if (runtimeGrant(after, k) !== 'current') throw new Error(`the key custody did not re-bind ${id}-runtime to ${k.runtimeSigningPurposes}`);
+  return 'rebound';
+}
 
 export function readStatus(run: CvmRun, k: Kms, id: string): KmsState {
   const out = run(commands(k, id).status);
@@ -80,6 +119,8 @@ export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { r
   if (!st.tenant || !st.callers.includes(`${id}-vault`) || !st.callers.includes(`${id}-runtime`)) {
     throw new Error(`the key custody has no tenant ${id} with both callers after creating them — is az signed in as its operator?`);
   }
+  // A runtime bound before spec 441 W6 still holds RAW_32_BYTE_DIGEST / EIP7702_AUTHORIZATION: narrowed in place.
+  if (runtimeGrant(st, k) === 'stale') ensureRuntimeGrant(run, k, id);
   let relay = st.keys[`${id}-relay`];
   let interactions = st.keys[`${id}-interactions-session`];
   if (!relay || !interactions) {
@@ -138,6 +179,8 @@ export function ensureIssuerVault(run: CvmRun, k: Kms, id: string, label = id): 
     st = readStatus(run, k, id);
     if (!st.callers.includes(`${id}-issuer`)) return { keys, caller: false, blocked: issuerBindRefusal(out) };
   }
+  if (st.issuerPurposes?.length !== 1 || st.issuerPurposes[0] !== ISSUER_SIGNING_PURPOSES)
+    return { keys, caller: false, blocked: 'issuer caller must have exactly ES256_STATUS_SHA256. Review the key service binding.' };
   return { keys, caller: true };
 }
 

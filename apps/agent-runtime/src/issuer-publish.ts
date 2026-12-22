@@ -18,15 +18,13 @@
 // re-signed daily by the hourly cron whether or not anything changed (S2). No estate has a `credential.status:` record
 // yet (the revoke / suspend / reinstate acts are their own change), so today's projection is the empty list.
 //
-// NO FALLBACK SIGNER. The key service signs a P-256 issuing key only under issuance evidence; an estate whose runtime
-// cannot mint that evidence, or whose issuer caller is not bound, answers 503 `status_signer_unavailable` with the
-// reason — and the list is not served. It is never signed by another key (ADR-0013).
+// The external key service inspects the entire status-list input under ES256_STATUS_SHA256.
+// It rejects evidence tokens for this purpose. The publisher needs no local signing key.
 
 import { buildIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
-import { buildStatusListCredential, createStatusBitstring, encodeStatusList, issueVcJwt, type VcJwtIssuanceEvidenceClaims, type VcJwtSignContext } from '@agenticprimitives/verifiable-credentials';
+import { buildStatusListCredential, createStatusBitstring, encodeStatusList, issueVcJwt } from '@agenticprimitives/verifiable-credentials';
 import { buildStatusListToken, createTokenStatusList } from '@agenticprimitives/privacy-credentials';
 import { createAkcsEs256Signer } from '@agenticprimitives/key-custody';
-import { createEs256EvidenceMinter } from '@agenticprimitives/delegation';
 import { createPublicClient, http } from 'viem';
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
 import {
@@ -40,9 +38,9 @@ import { chainFor } from './chain.js';
 export interface CachedStatusList { body: string; validFrom: number; validUntil: number }
 
 /** ES256 over SHA-256(message) by a facet's key: raw 64-byte r||s. */
-export interface StatusSigner { readonly alg: 'ES256'; sign(message: Uint8Array, context?: VcJwtSignContext): Promise<Uint8Array>; publicJwk?(): { x: string; y: string } }
+export interface StatusSigner { readonly alg: 'ES256'; sign(message: Uint8Array): Promise<Uint8Array>; publicJwk?(): { x: string; y: string } }
 
-export type StatusSignerFor = (facet: EstateIssuerFacetEntry) => Promise<{ signer: StatusSigner; evidence: (claims: VcJwtIssuanceEvidenceClaims | { digest: string; issuer_key_id: string; credential_type: string }) => Promise<VcJwtSignContext> } | { unavailable: string }>;
+export type StatusSignerFor = (facet: EstateIssuerFacetEntry) => Promise<{ signer: StatusSigner } | { unavailable: string }>;
 
 export interface IssuerPublishDeps {
   issuer: EstateIssuerV1;
@@ -105,32 +103,32 @@ const b64u = (bytes: Uint8Array): string => {
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
-const sha256Hex = async (bytes: Uint8Array): Promise<`0x${string}`> =>
-  `0x${[...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as unknown as ArrayBuffer))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
-
 /** Build and sign one list (S1: ≥ 131,072 entries; S2: valid 48 hours from now). */
 export async function signStatusList(deps: IssuerPublishDeps, facet: EstateIssuerFacetEntry, purpose: StatusPurpose, url: string, now: number): Promise<CachedStatusList | { unavailable: string }> {
-  const s = await deps.signerFor(facet);
-  if ('unavailable' in s) return s;
   const validFrom = now;
   const validUntil = now + STATUS_LIST_VALIDITY_MS;
   const f = facet.document.facet;
   try {
+    const s = await deps.signerFor(facet);
+    if ('unavailable' in s) return s;
+    // Bootstrap has no credentials. Once a status source is bound, a failed
+    // or missing read can never clear a suspension or revocation.
+    const projection = deps.listBits ? await deps.listBits(facet, purpose) : undefined;
+    if (deps.listBits && !projection) return { unavailable: 'status projection unavailable' };
     if (purpose === 'token') {
-      const list = (await deps.listBits?.(facet, purpose)) ?? createTokenStatusList();
+      const list = projection ?? createTokenStatusList();
       const body = await buildStatusListToken({
         uri: url, keyId: f.keyId, list, issuedAt: Math.floor(validFrom / 1000), expiresAt: Math.floor(validUntil / 1000), ttl: 3600,
-        sign: async (input) => b64u(await s.signer.sign(input, await s.evidence({ digest: await sha256Hex(input), issuer_key_id: f.keyId, credential_type: 'TokenStatusList' }))),
+        sign: async (input) => b64u(await s.signer.sign(input)),
       });
       return { body, validFrom, validUntil };
     }
-    const bits = (await deps.listBits?.(facet, purpose)) ?? createStatusBitstring();
+    const bits = projection ?? createStatusBitstring();
     const issuerDid = issuerDidWeb(issuerDidHost(deps.homeOrigin), deps.issuer.agent);
     const credential = buildStatusListCredential({ issuerDid, listId: url, purpose, encodedList: await encodeStatusList(bits), validFrom: new Date(validFrom).toISOString(), validUntil: new Date(validUntil).toISOString() });
     const body = await issueVcJwt(credential, {
       facet: { subjectAgent: f.subjectAgent as `0x${string}`, keyId: f.keyId, suite: f.suite, ...(f.publicKeyJwk ? { publicKeyJwk: f.publicKeyJwk } : {}), ...(f.credentialTypes ? { credentialTypes: f.credentialTypes } : {}) },
       signer: s.signer,
-      evidence: (claims) => s.evidence(claims),
     });
     return { body, validFrom, validUntil };
   } catch (e) {
@@ -166,12 +164,8 @@ export interface IssuerPublishEnv extends AkcsEnv {
   RPC_URL?: string;
   CHAIN_ID?: string;
   UNIVERSAL_SIGNATURE_VALIDATOR?: string;
-  /** The issuer caller's token (bound by the `issuer` step to the two issuing keys and the two issuer purposes). */
+  /** The issuer caller's token (bound only to status signing for the two issuing keys). */
   AKCS_ISSUER_TOKEN?: string;
-  /** The issuance-evidence seam the spec-444 issuer uses (credential-issuer-deps.ts) — the same one, not a second. */
-  ISSUANCE_EVIDENCE_ES256_KEY?: string;
-  ISSUANCE_EVIDENCE_ISSUER?: string;
-  ISSUANCE_EVIDENCE_AUDIENCE?: string;
   OPS?: D1Database;
 }
 
@@ -203,24 +197,17 @@ export function issuerPublishDeps(env: IssuerPublishEnv): IssuerPublishDeps | nu
   if (!env.OPS) throw new Error('ISSUER is set but the OPS database is not bound');
   const client = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR });
-  const minter = env.ISSUANCE_EVIDENCE_ES256_KEY && env.ISSUANCE_EVIDENCE_ISSUER && env.ISSUANCE_EVIDENCE_AUDIENCE
-    ? createEs256EvidenceMinter({ privateKeyHex: env.ISSUANCE_EVIDENCE_ES256_KEY, issuer: env.ISSUANCE_EVIDENCE_ISSUER, audience: env.ISSUANCE_EVIDENCE_AUDIENCE })
-    : null;
   return {
     issuer, homeOrigin,
     liveness: () => facetLiveness(issuer, { client: client as never, signatures, nowMs: Date.now() }),
     cache: d1StatusCache(env.OPS),
     signerFor: async (facet) => {
       if (!env.AKCS_ISSUER_TOKEN) return { unavailable: 'the issuer caller is not bound in the key vault (no AKCS_ISSUER_TOKEN) — the build\'s issuer step binds it once the key service knows ES256_STATUS_SHA256' };
-      if (!minter) return { unavailable: 'this estate has no issuance-evidence minter: the key service signs an issuing key only under issuance evidence, and none can be made here without a raw key (spec 461 W4: an owner decision)' };
       const signer = await createAkcsEs256Signer(agenticKmsConfig({ ...env, AKCS_TOKEN: env.AKCS_ISSUER_TOKEN }), { keyId: facet.akcsKeyId, signingPurpose: 'ES256_STATUS_SHA256' });
       const jwk = signer.publicJwk();
       const want = facet.document.facet.publicKeyJwk as { x?: string; y?: string } | undefined;
       if (jwk.x !== want?.x || jwk.y !== want?.y) return { unavailable: `the key vault's key ${facet.akcsKeyId} is not the facet's key` };
-      return {
-        signer,
-        evidence: async (claims) => ({ evidenceToken: await minter.mint(issuer.agent, claims as unknown as Record<string, string>), audience: facet.document.facet.keyId }),
-      };
+      return { signer };
     },
     now: () => Date.now(),
   };
@@ -239,4 +226,3 @@ export function issuerDepsOr(env: IssuerPublishEnv): IssuerPublishDeps | Served 
     return refusal(503, 'issuer_misconfigured', e instanceof Error ? e.message.slice(0, 200) : String(e));
   }
 }
-

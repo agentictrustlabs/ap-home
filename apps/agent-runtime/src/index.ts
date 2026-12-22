@@ -1,3 +1,4 @@
+import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
@@ -129,6 +130,7 @@ import {
   type KmsBackend,
 } from '@agenticprimitives/key-custody';
 import { createKmsViemAccount } from '@agenticprimitives/key-custody/kms-viem';
+import { fetchKeyServicePolicy } from './key-service-policy.js';
 import {
   SessionManager,
   hashDelegation,
@@ -221,7 +223,7 @@ import { stateCheckOf, recordTypeOfClass, fieldsOfShape, type DomainShapeV1 } fr
 import { workersAiTranscriber, repairTranscript, hearingVocabulary, spokenFor } from './voice.js';
 import { DECISION_POINTS } from '@agenticprimitives/ontology';
 import { billed, chargeBill, memoRead, forgetMemo, projectRunState, draftRecipe, findingsOf } from '@agenticprimitives/harness';
-import { loadPlaybook, playbookOrBare, PlaybookRefusedError } from './playbook-aliases.js';
+import { loadPlaybook, playbookOrBare, PlaybookRefusedError, playbookCensus } from './playbook-aliases.js';
 import { cardRoomActOf, cardRoomTurn, verifyStudyGrant, type CardRoomAct, type StudyAccess } from './card-room.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { runUnderMandate, subjectRecordReader, askReplyFor, readSubjectReply, type AskReplyEnvelopeV1, type HarnessDeps, type HarnessEnv, type HarnessRunInput, type TeamGenesisDeps, type GenesisUserOpJson } from './harness-run.js';
@@ -1356,6 +1358,20 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
+// A signed-in person may check the two estate services. Caller data cannot select
+// the target, question, person, audience, transport or vault record.
+app.post('/session/pairwise-status', async (c) => {
+  const bearer = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!bearer) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(bearer, c.env);
+  if (!who.ok) return c.json({ error: 'session_refused' }, 401);
+  try {
+    const result = await queryPairwiseStatus(harnessDeps(c.env, buildAuditSink(c.env)), who.sa, c.env.BROKER_ISS, c.env.DEMO_EDGE_URL);
+    c.header('cache-control', 'no-store');
+    return c.json(result);
+  } catch { return c.json({ error: 'pairwise_status_unavailable' }, 503); }
+});
+
 app.get('/health', async (c) => {
   // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
   // its size as the last retention run read it (alarm at 70 % / 90 % of D1's 10 GB), and that run's outcome.
@@ -1369,6 +1385,9 @@ app.get('/health', async (c) => {
     factory: c.env.AGENT_ACCOUNT_FACTORY,
     runtime: 'cloudflare-workers',
     auditStore,
+    // Spec 450 §2 condition 6 / M17 — the loader's missingAdapter policy and the pinned definitions it may load; the
+    // adapter-census gate judges each digest against its committed snapshot (scripts/verify-aims-adapter-census.mts).
+    playbooks: playbookCensus(),
   }, red ? 503 : 200);
 });
 
@@ -2170,7 +2189,8 @@ function selfHostForwardAuth(env: Env, caller: Address): SelfHostForwardAuth {
     caller,
     mayOversee: (who, agent) => mayOverseeAgent(env, who, agent),
     wire: (agent) => getSelfHostWire(env as never, agent),
-    signDigest: async (digest) => { const acct = await interactionsSessionAccount(env); if (!acct.sign) throw new Error('the interactions-session account cannot sign a raw digest'); return acct.sign({ hash: digest }); },
+    // Session-wrapped (`0x51`): signed as an EIP-191 message, which the host's session-wire check recovers (spec 441 W6).
+    signDigest: (digest) => interactionsSignPersonal(env, digest),
   };
 }
 
@@ -6825,6 +6845,22 @@ app.get('/agent/relay-key', async (c) => {
 });
 
 /**
+ * The key service's SIGNED CALLER POLICY for this estate's tenant (faithkms `GET /v1/policy`), published unchanged: what
+ * each caller may sign with which key, and whether any key may sign a raw digest or an EIP-7702 authorization. An
+ * estate's AIMS statement reads it as a `key-service-declaration` and verifies the JWS against the key service's pinned
+ * policy signer (spec 441 W6). 404 off agentic-kms (no key service to speak for).
+ */
+app.get('/key-service/policy', async (c) => {
+  try {
+    const p = await fetchKeyServicePolicy(c.env);
+    if (!p) return c.json({ ok: false, error: 'no_key_service', detail: 'this runtime does not sign through a key service' }, 404);
+    return c.json(p, 200, { 'cache-control': 'no-store' });
+  } catch (err) {
+    return c.json({ ok: false, error: 'key_service_policy_unavailable', detail: err instanceof Error ? err.message : String(err) }, 502);
+  }
+});
+
+/**
  * Peer attestation (spec 338 §6, AR-L7 Residual 1) — "prove you are who I resolved".
  *
  * THE GAP THIS CLOSES. `checkResolvedPeer` shipped, `verifyPeerAttestation` shipped, and the live
@@ -6856,6 +6892,14 @@ app.post('/peer-attest', async (c) => {
   if (!interactionsSessionKeyConfigured(c.env)) {
     return c.json({ ok: false, error: 'attestation_unconfigured' }, 404, cors);
   }
+  // RETIRED ON KEY-SERVICE ESTATES (spec 441 W6, §7.6). ap.peer-attestation/1 is a bare ECDSA over a sha256 digest, so
+  // it needs RAW_32_BYTE_DIGEST — and the key that would sign it is the interactions-session key, which holds seats and
+  // so never signs a raw digest (spec 448 §P). Its only caller was the frozen ap-demos demo-resolution; a key of its own
+  // or a protocol change would add machinery for nothing in the product. Said before anything is signed or asked of the
+  // key service; a local dev key still attests.
+  if (interactionsKeyOnKeyService(c.env)) {
+    return c.json({ ok: false, error: 'attestation_retired', detail: PEER_ATTEST_RETIRED }, 410, cors);
+  }
 
   let body: { nonce?: string; audience?: string };
   try {
@@ -6886,6 +6930,7 @@ app.post('/peer-attest', async (c) => {
       expiresAt: new Date(now.getTime() + 120_000).toISOString(),
     };
     const digest = await peerAttestationDigest(core);
+    // Only a local (dev) or GCP key reaches here: a raw digest, labelled as one (see the retirement above).
     const signRaw = acct.sign;
     if (!signRaw) return c.json({ ok: false, error: 'attestation_unconfigured' }, 500, cors);
     const proof = await signRaw({ hash: digest });
@@ -7707,8 +7752,7 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
       }
       const { callGasLimit } = await sizeCallGas(env, sender, callData);
       const { userOp, userOpHash } = await accountClient(env).buildCallUserOp({ sender, callData, paymaster: env.PAYMASTER as Address, verifyingPaymaster, ...(callGasLimit ? { callGasLimit } : {}) });
-      const signer = await interactionsSessionAccount(env);
-      const signature = (await signer.signMessage({ message: { raw: userOpHash } })) as Hex;
+      const signature = await interactionsSignUserOp(env, userOpHash as Hex);
       const relayerAccount = await getRelayerAccount(env, 'direct-deploy', audit);
       // Sent until it has RUN — a receipt without our op may be a replaced send (chain-settle.ts).
       const opNonce = BigInt((userOp as { nonce: bigint | string }).nonce);
@@ -7775,13 +7819,9 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
   // never by watching a request fail — ADR-0013). Anything else is a network call. Either way the
   // receiver is the subject's serving handler, and the answer says which wire it came over.
   // Spec 376 — this harness's own Smart Agent signs (its custodian, the interactions-session key): how a
-  // mandate it holds as delegate is attenuated onward to a specialist. A raw 32-byte digest, the same
-  // shape every custodian signs a delegation hash with.
-  deps.signAsHarness = async (digest) => {
-    const acct = await interactionsSessionAccount(env);
-    if (!acct.sign) throw new Error('the interactions-session account cannot sign a raw digest');
-    return acct.sign({ hash: digest });
-  };
+  // mandate it holds as delegate is attenuated onward to a specialist. The digest is a DELEGATION HASH — an EIP-712
+  // typed-data digest (`hashDelegation`) — so it is signed as EIP712, bare, as AgentAccount's ERC-1271 recovers it.
+  deps.signAsHarness = (digest) => interactionsSignTypedHash(env, digest);
   // WHERE A SUBJECT IS ASKED (spec 366 R4) — its name's records, read once per name per minute; never a host
   // derived from the name's spelling. `subject-address.ts` says here / wire / nowhere.
   const nameRecordsOf = nameRecordsReader(env) ?? (async () => null);
@@ -11374,6 +11414,58 @@ async function forwardMcpToken(args: {
 // from the signature and checks the leaf binds it to the principal SA (spec 270 v4). No server-mint. The
 // sibling callMcpToolWithProof does the same for server-side callers via a per-call invocation proof (W3/W6).
 let _interactionsSessionAccount: Awaited<ReturnType<typeof createKmsViemAccount>> | null = null;
+let _interactionsSessionBackend: ReturnType<typeof buildSignerBackend> | null = null;
+
+/**
+ * WHAT THE INTERACTIONS-SESSION KEY SIGNS, EACH ACT BY ITS OWN NAME (spec 441 W6; spec 448 §P).
+ *
+ * This key holds seats — it is the custodian of the estate's service agents and the delegate of every principal's
+ * DEL-001 session leaf and signing wire — so the key service must never sign a raw 32-byte digest or an EIP-7702
+ * authorization with it. Every act it performs is one of three named things, and the purpose sent with each says which:
+ *
+ *   EIP712                  `signTypedHash` — a hash that IS an EIP-712 typed-data digest: a delegation the harness
+ *                           SA signs as custodian (a hand-off child mandate, a friend's invitation), a spec-287
+ *                           invocation proof. Signed bare, as the verifiers (AgentAccount ERC-1271, the vault's proof
+ *                           check) recover it — the bytes are unchanged, only the label is now true.
+ *   PERSONAL_SIGN_DIGEST    `account.signMessage` — an EIP-191 message: a DEL-001 bound token, a reader's child
+ *                           mandate, and every SESSION-WRAPPED signature (`0x51`: A2A messages, consult-rail and
+ *                           delegated-task digests, caller assertions, self-host reads). Every session-wire verifier
+ *                           (`verifySessionWrappedSignature`) and AgentAccount `_verifyEcdsa` recover the EIP-191 form,
+ *                           so an app-defined digest is signed as a message instead of as raw bytes.
+ *   ERC4337_USER_OPERATION  `signUserOp` — a service agent's userOp hash (EIP-191 over it, as AgentAccount validates).
+ *
+ * `account.sign({ hash })` stays labelled `RAW_32_BYTE_DIGEST` (key-custody's per-act default): a narrowed binding
+ * refuses it, so anything that still reaches for a bare digest fails closed instead of being mislabelled.
+ */
+const INTERACTIONS_PER_ACT_PURPOSES = { message: 'PERSONAL_SIGN_DIGEST', typedData: 'EIP712', digest: 'RAW_32_BYTE_DIGEST' } as const;
+
+async function interactionsBackend(env: Env): Promise<ReturnType<typeof buildSignerBackend>> {
+  await interactionsSessionAccount(env);
+  return _interactionsSessionBackend!;
+}
+
+async function signNamedDigest(env: Env, digest: Hex, signingPurpose: 'EIP712' | 'ERC4337_USER_OPERATION'): Promise<Hex> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(digest)) throw new Error(`the interactions-session key signs a 32-byte ${signingPurpose} digest`);
+  const { signature } = await (await interactionsBackend(env)).signA2AAction({ digest: toBytes(digest), signingPurpose });
+  if (signature.length !== 65) throw new Error(`the interactions-session key returned a ${signature.length}-byte signature; expected 65`);
+  return toHex(signature);
+}
+
+/** EIP712 — sign a hash that IS an EIP-712 digest (a delegation, an invocation proof) with the interactions-session key. */
+export function interactionsSignTypedHash(env: Env, hash: Hex): Promise<Hex> {
+  return signNamedDigest(env, hash, 'EIP712');
+}
+
+/** PERSONAL_SIGN_DIGEST — sign a 32-byte digest as an EIP-191 message: the form every session-wrapped (`0x51`)
+ *  signature and AgentAccount ERC-1271 recover. */
+export async function interactionsSignPersonal(env: Env, digest: Hex): Promise<Hex> {
+  return (await (await interactionsSessionAccount(env)).signMessage({ message: { raw: digest } })) as Hex;
+}
+
+/** ERC4337_USER_OPERATION — a service agent's userOp hash, signed as AgentAccount validates it (EIP-191 over the hash). */
+export function interactionsSignUserOp(env: Env, userOpHash: Hex): Promise<Hex> {
+  return signNamedDigest(env, hashMessage({ raw: userOpHash }), 'ERC4337_USER_OPERATION');
+}
 
 /** The InteractionsDO's DEL-001 session signer — a viem account over the interactions-session KMS key
  *  (GCP_KMS_INTERACTIONS_KEY_NAME). Cached per isolate (the key name is stable). Throws if unset. */
@@ -11397,21 +11489,11 @@ export async function interactionsSessionAccount(env: Env): Promise<Awaited<Retu
     backend = buildSignerBackend({
       backend: 'agentic-kms',
       // The signing purpose is the PAYLOAD TYPE, not the key's business purpose — AKCS rejects anything
-      // outside its enum, which is how `'interactions-session'` (a key attribute) surfaced as an
-      // INVALID_REQUEST here.
-      //
-      // THIS KEY KEEPS `RAW_32_BYTE_DIGEST`, AND THAT IS THE HONEST LABEL (spec 441 W2). Unlike the
-      // relayer, whose two acts both have names now, this one key signs genuinely different 32-byte
-      // digests through a single raw-digest path: peer attestations, harness digests (`signAsHarness`),
-      // DEL-001 bound tokens, invocation proofs, and the service SA's userOp hashes. Calling all of those
-      // `ERC4337_USER_OPERATION` or `EIP712` would put a FALSE statement in the operator's audit row, and
-      // the point of a purpose is that the row is true. `RAW_32_BYTE_DIGEST` says what is so: a digest
-      // whose meaning lives in this application.
-      //
-      // The way to drop it is NOT to relabel: it is to name the purpose at each act (the per-call
-      // `signingPurpose` that `signA2AAction` now takes) and then split the runtime's credential per key
-      // role, so the binding that may sign app-defined digests cannot also sign transactions. Spec 441 W6.
-      agenticKms: agenticKmsConfig(env, { signingPurpose: 'RAW_32_BYTE_DIGEST' }),
+      // outside its enum. Every act names its own purpose per call (INTERACTIONS_PER_ACT_PURPOSES above and the
+      // three `interactionsSign*` helpers); this default is what an unnamed call would carry, and no call is unnamed.
+      // `RAW_32_BYTE_DIGEST` is no longer requested by any act of this key (spec 441 W6), so the runtime's caller
+      // is bound without it.
+      agenticKms: agenticKmsConfig(env, { signingPurpose: 'PERSONAL_SIGN_DIGEST' }),
       config: { agenticKeyId: akcsKeyId },
       auditSink: buildAuditSink(env),
     });
@@ -11436,9 +11518,20 @@ export async function interactionsSessionAccount(env: Env): Promise<Awaited<Retu
       auditSink: buildAuditSink(env),
     });
   }
-  _interactionsSessionAccount = await createKmsViemAccount(backend);
+  _interactionsSessionBackend = backend;
+  _interactionsSessionAccount = await createKmsViemAccount(backend, { purposes: INTERACTIONS_PER_ACT_PURPOSES });
   return _interactionsSessionAccount;
 }
+
+/** Is the interactions-session key held by the key service (AKCS)? Then it is a seat-holding key the service never
+ *  signs a raw digest with (spec 441 W6). */
+export function interactionsKeyOnKeyService(env: Env): boolean {
+  return !!(env.AKCS_INTERACTIONS_KEY_ID ?? '').trim();
+}
+
+export const PEER_ATTEST_RETIRED =
+  'peer attestation (ap.peer-attestation/1) is retired on estates whose keys live in the key service: it signs a raw 32-byte digest, ' +
+  'and this runtime\'s session key holds seats, so it never does (spec 441 W6; spec 448 §P)';
 
 /** Is an interactions-session signer configured (KMS in production, a local dev key on a workstation)? */
 export function interactionsSessionKeyConfigured(env: Env): boolean {
@@ -11624,8 +11717,6 @@ export async function callMcpToolWithProof(args: {
   if (!args.caller || args.caller.toLowerCase() !== String(args.delegation.delegator).toLowerCase()) {
     return refuse('not_the_callers_grant', 'this runtime exercises a grant only for the verified caller that issued it');
   }
-  const signRaw = signer.sign; // the KMS viem account implements raw-digest sign (kms-viem-account.ts)
-  if (!signRaw) throw new Error('interactions-session KMS account lacks raw-digest sign (invocation proof, W3)');
   const principal = args.delegation.delegator as Address;
   const toolArgs = args.toolArgs ?? {};
   const token = await budgetedDelegationToken({
@@ -11649,7 +11740,8 @@ export async function callMcpToolWithProof(args: {
     requestId: correlationId,
     issuedAt: now,
     expiresAt: now + 60_000,
-    sign: (digest) => signRaw({ hash: digest }),
+    // `hashInvocationProof` is an EIP-712 digest (domain AgenticInvocationProof): named as such (spec 441 W6).
+    sign: (digest) => interactionsSignTypedHash(args.env, digest),
   });
   return forwardMcpToken({
     env: args.env,

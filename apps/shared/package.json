@@ -53,17 +53,21 @@
       "types": "./src/myorgwallet-issuer.ts",
       "import": "./src/myorgwallet-issuer.ts"
     },
-    "./estate-issuer-names": {
-      "types": "./src/estate-issuer-names.ts",
-      "import": "./src/estate-issuer-names.ts"
+    "./paymaster-service": {
+      "types": "./src/paymaster-service.ts",
+      "import": "./src/paymaster-service.ts"
+    },
+    "./pairwise-status": {
+      "types": "./src/pairwise-status.ts",
+      "import": "./src/pairwise-status.ts"
     },
     "./estate-issuer": {
       "types": "./src/estate-issuer.ts",
       "import": "./src/estate-issuer.ts"
     },
-    "./paymaster-service": {
-      "types": "./src/paymaster-service.ts",
-      "import": "./src/paymaster-service.ts"
+    "./estate-issuer-names": {
+      "types": "./src/estate-issuer-names.ts",
+      "import": "./src/estate-issuer-names.ts"
     }
   },
   "scripts": {
@@ -78,9 +82,10 @@
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "viem": "2.52.2",
-    "@agenticprimitives/attestations": "0.0.0-alpha.47",
+    "@agenticprimitives/attestations": "0.0.0-alpha.48",
     "@agenticprimitives/agent-account": "1.0.0-alpha.50",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.25"
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
+    "@agenticprimitives/a2a": "0.0.0-alpha.52"
   },
   "devDependencies": {
     "typescript": "5.7.3"

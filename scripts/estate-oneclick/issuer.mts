@@ -6,7 +6,7 @@
 // organization agent: its organizations are made later, by its people, and they become issuers through the steward
 // act `issuer.accredit` (§8.2 "Later issuers"). What it does have:
 //   interactions  salt 0, a SERVICE agent — the one the Home's connect surface names (NEXT_PUBLIC_INTERACTIONS_SERVICE_SA)
-//                 and the one that answers for the Home's connect badges (demo-person, email-verified: §6, 460 §0b′);
+//                 and the one that answers for the Home's connect badges (demo-person, email-connected: spec 462 §3);
 //   harness       salt 1, the working agent that acts under a person's mandate — it acts FOR people, never vouches;
 //   estate        salt 2, the estate agent — the ACCREDITOR of its issuers (§8.2 step 4), so not one of them;
 //   treasury      salt 3, holds the estate's coin;  registry  salt 4, the AIMS statement's subject.
@@ -15,7 +15,7 @@
 //
 // WHAT IS DONE, IN ORDER (each skipped when the world already shows it):
 //   keys         the two P-256 issuing keys in the estate's key vault (one per facet suite)
-//   caller       the issuer caller, confined to those keys and to ES256_ISSUE_SHA256 + ES256_STATUS_SHA256
+//   caller       the issuer caller, confined to those keys and to ES256_STATUS_SHA256 only
 //   agent-type   the issuer agent's atl:agentType = service
 //   facets       each facet document signed by the issuer agent (through the vault) and anchored by it
 //   declare      the published issuer (agent, facets, anchors — public data) in the estate's declaration, which
@@ -112,7 +112,9 @@ export function issuerOutcome(c: IssuerCheck): { state: 'done' | 'waiting' | 'fa
   const bad = c.lists.filter((l): l is { url: string; ok: false; reason: string } => !l.ok);
   const small = c.lists.filter((l) => l.ok && l.entries < 131_072);
   if (small.length) return { state: 'failed', detail: `${small.map((l) => l.url).join(', ')}: fewer than 131,072 entries (S1)` };
-  if (!bad.length && !c.callerBlocked && c.lists.length) return { state: 'done', detail: `${c.did} · ${c.lists.length} status lists signed and fresh` };
+  if (!bad.length && !c.callerBlocked && (c.lists.length !== 3 || new Set(c.lists.map(l => l.url)).size !== 3))
+    return { state: 'failed', detail: 'expected distinct revocation, suspension and token lists' };
+  if (!bad.length && !c.callerBlocked) return { state: 'done', detail: `${c.did} · ${c.lists.length} status lists signed and fresh` };
   if (c.callerBlocked) return { state: 'waiting', detail: `${c.did} resolves and matches the chain; its status lists wait for the key service — ${c.callerBlocked}` };
   if (!c.lists.length) return { state: 'failed', detail: `${c.did}: no status lists to check` };
   const signer = bad.filter((l) => /status_signer_unavailable|issuance evidence|ES256_STATUS_SHA256|signing purpose/i.test(l.reason));
