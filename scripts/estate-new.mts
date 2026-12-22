@@ -91,7 +91,9 @@ const derived = deriveVars(decl);
 // have it: imb-runtime-3 was bound before faithkms added EIP155_TRANSACTION, the relay's transaction send was refused, and
 // viem reported "unknown error". The profile carries the operations; the purposes are said here so a later purpose is a
 // visible edit, not a silent absence.
-const RUNTIME_SIGNING_PURPOSES = 'EIP712,ERC4337_USER_OPERATION,EIP7702_AUTHORIZATION,PERSONAL_SIGN_DIGEST,RAW_32_BYTE_DIGEST,EIP155_TRANSACTION';
+// No RAW_32_BYTE_DIGEST and no EIP7702_AUTHORIZATION: every act of the runtime names its purpose, and both keys it signs
+// with hold seats (spec 441 W6; spec 448 §P). The one-click town profile carries the same list (towns/faithchain.json).
+const RUNTIME_SIGNING_PURPOSES = 'EIP712,ERC4337_USER_OPERATION,PERSONAL_SIGN_DIGEST,EIP155_TRANSACTION';
 
 // ── the plan ──────────────────────────────────────────────────────────────────────────────────────────
 type Step = {

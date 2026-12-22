@@ -168,6 +168,9 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
           </p>
         </>
       )}
+      {bridged && free && price !== null && held !== null && held < price && coverage.state !== 'covers' && (
+        <p style={mutedText}>This name costs {aprim(price)} {APRIM_SYMBOL}. You hold {aprim(held)} {APRIM_SYMBOL}.</p>
+      )}
       {canSelf && price !== null && (
         <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', marginTop: showEstate ? '.5rem' : 0, flexWrap: 'wrap' }}>
           <span style={mutedText}>You hold {aprim(held!)} {APRIM_SYMBOL}.</span>
