@@ -75,14 +75,12 @@ export async function sendEmail(env: EmailEnv, msg: OutboundEmail, sendAs?: Send
   const a2a = env.A2A_CUSTODY_URL?.trim();
   if (a2a && env.A2A_CUSTODY_BRIDGE_SECRET?.trim()) {
     try {
-      const payload = { to: msg.to, subject: msg.subject, text: msg.text ?? '', ...(msg.html ? { html: msg.html } : {}) };
-      const url = `${a2a.replace(/\/$/, '')}/email/send`;
-      const r = sendAs
-        ? await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, session: sendAs.session, as: sendAs.as }) })
-        : await (async () => {
-            const envelope = await signBridgeCall({ secret: env.A2A_CUSTODY_BRIDGE_SECRET!, audience: 'email.send', payload });
-            return fetch(url, { method: 'POST', headers: envelope.headers, body: envelope.body, redirect: 'error', signal: msg.signal });
-          })();
+      // Browser sessions alone cannot send arbitrary mail through the Worker.
+      const payload = { to: msg.to, subject: msg.subject, text: msg.text ?? '',
+        ...(sendAs ? { session: sendAs.session, as: sendAs.as } : msg.html ? { html: msg.html } : {}) };
+      const url = a2a.replace(/\/$/, '') + '/email/send';
+      const envelope = await signBridgeCall({ secret: env.A2A_CUSTODY_BRIDGE_SECRET!, audience: 'email.send', payload });
+      const r = await fetch(url, { method: 'POST', headers: envelope.headers, body: envelope.body, redirect: 'error', signal: msg.signal });
       const body = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; via?: string };
       // A proxy timeout, non-JSON response or lost acknowledgement can arrive
       // after acceptance. A retry must preserve the original invitation in that case.
