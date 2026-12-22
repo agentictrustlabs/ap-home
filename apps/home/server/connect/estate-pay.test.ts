@@ -193,6 +193,30 @@ describe('one payment, signed by the gate, bound to the exact request', () => {
     return { t, sig, ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() } as unknown as Record<string, string> };
   };
 
+  it('a signed-in development member can claim one standard .me without a badge or a new spend counter', async () => {
+    session = { person: OTHER, custodies: true }; // not on the demo roster
+    const dev = { ...baseEnv, DEMO_PERSONAS_ENABLED: 'true', ESTATE_STAGE: 'development',
+      ESTATE_SERVICES_JSON: JSON.stringify({ ...JSON.parse(CONFIG), credits: { ...JSON.parse(CONFIG).credits,
+        rules: [{ id: 'demo-person', badge: 'demo-person', limit: '10', kinds: ['naming'] }] } }) };
+    const preview = { kind: 'naming', preview: true, label: 'longlabel', tld: 'me' };
+    leftUnits = 10_000000n;
+    expect((await ask(preview, dev)).body).toMatchObject({ ok: true, eligibility: 'development-member' });
+    const { ticket, sig } = await ticketFor({ owner: OTHER, price: leftUnits, label: 'longlabel' });
+    const claim = { kind: 'naming', ticket, ticketSignature: sig };
+    const r = await ask(claim, dev);
+    expect(r.body).toMatchObject({ ok: true, rule: 'demo-person', eligibility: 'development-member' });
+    expect(r.body).not.toHaveProperty('badgeCredential');
+    expect(r.body).not.toHaveProperty('badge');
+    expect((await ask({ ...claim, tld: 'me', ticket: { ...ticket, parentNode: ZERO32 } }, dev)).status).toBe(402);
+    expect((await ask(preview, { ...dev, ESTATE_STAGE: 'production' })).status).toBe(402);
+    expect((await ask(preview, { ...dev, DEMO_PERSONAS_ENABLED: 'false' })).status).toBe(402);
+    expect((await ask({ ...preview, kind: 'kms' }, dev)).status).toBe(404);
+    leftUnits = 0n;
+    expect((await ask(claim, dev)).body.error).toBe('over_limit');
+    session.custodies = false;
+    expect((await ask(preview, dev)).status).toBe(403);
+  });
+
   it('a name: dataHash is keccak256 of abi.encode(ticket, ticketSig, the estate treasury), bound to the name', async () => {
     const { t, sig, ticket } = await ticketFor();
     const r = await ask({ kind: 'naming', email: 'me@example.org', ticket, ticketSignature: sig });

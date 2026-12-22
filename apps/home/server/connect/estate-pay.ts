@@ -48,6 +48,8 @@ export interface EstatePayEnv {
   RPC_URL?: string;
   DEMO_SSO_AUD?: string;
   ESTATE_SERVICES_JSON?: string;
+  ESTATE_STAGE?: string;
+  DEMO_PERSONAS_ENABLED?: string;
   ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
   NAMING_GATE_PRIVATE_KEY?: string;
 }
@@ -137,7 +139,10 @@ export function makeEstateServicesGet() {
     }
     // Public by design: the federation's operator reads the naming gate, the payment gate, the treasury and the
     // estate's name here to approve the estate (spec 460). Addresses only — never a key.
-    return json(toPublic(cfg, await gateAddressOf(e as GateEnv, 'payment'), await gateAddressOf(e as GateEnv, 'naming')));
+    const pub = toPublic(cfg, await gateAddressOf(e as GateEnv, 'payment'), await gateAddressOf(e as GateEnv, 'naming'));
+    const memberNames = e.ESTATE_STAGE === 'development' && e.DEMO_PERSONAS_ENABLED === 'true'
+      && cfg.credits?.rules.some(r => r.badge === 'demo-person' && r.kinds.length === 1 && r.kinds[0] === 'naming' && r.limit <= 10_000000n);
+    return json(memberNames ? { ...pub, memberNames: { tld: 'me', eligibility: 'development-member' } } : pub);
   };
 }
 export const onRequestGet = makeEstateServicesGet();
@@ -185,6 +190,12 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     const rule = ruleFor(credits, kind, body.rule);
     if (!rule) return json({ error: 'not_covered', detail: `This estate does not pay for ${kind}.` }, 404);
 
+    // Development-only first name. Keep the same on-chain counter, so a roster member
+    // cannot claim twice. A paid request takes its suffix from the signed ticket only.
+    const memberName = e.ESTATE_STAGE === 'development' && e.DEMO_PERSONAS_ENABLED === 'true'
+      && kind === 'naming' && rule.badge === 'demo-person' && rule.kinds.length === 1
+      && rule.limit <= 10_000000n && (body.ticket ? body.ticket.parentNode === namehash('me')
+        : body.preview === true && body.tld === 'me');
     // THE BADGE, NOW. The person presents an address; the Home's own index says whose it is.
     const badge: BadgeId = rule.badge;
     if (badge === 'email-verified') {
@@ -193,7 +204,7 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
       const agent = await deps.emailAgent(e, email).catch(() => null);
       if (agent !== person) return json({ error: 'badge_required', badge, need: 'verify', detail: 'That is not a verified email of yours on this Home. Add it under Security, verify the code, then come back.' }, 402);
     }
-    if (badge === 'demo-person' && !deps.demoPerson(e, person)) {
+    if (!memberName && badge === 'demo-person' && !deps.demoPerson(e, person)) {
       return json({ error: 'badge_required', badge, need: 'demo', detail: 'This estate pays for this for its demo people only, and only while its Home runs demo people.' }, 402);
     }
 
@@ -257,7 +268,7 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     if (!listed) return json({ error: 'not_listed', detail: 'That service is not one the federation lists for estate payments.' }, 409);
     if (amount > left) return json({ error: 'over_limit', left: left.toString(), amount: amount.toString(), detail: 'The estate has paid what this rule allows for you.' }, 402);
 
-    const check = { rule: rule.id, badge, left: left.toString(), amount: amount.toString() };
+    const check = { rule: rule.id, ...(memberName ? { eligibility: 'development-member' } : { badge }), left: left.toString(), amount: amount.toString() };
     if (body.preview) return json({ ok: true, preview: true, ...check });
 
     // Where a refund from the desk goes: the estate's treasury, never the person (CommonsNameDesk `refundTo`).
@@ -268,6 +279,7 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
       amount, dataHash: keccak256(data), bind, expiry: BigInt(Math.floor(now.getTime() / 1000) + PAYMENT_TTL_S), nonce: deps.nonce(),
     };
     const signature = await gate.signTypedData({ domain: paymentDomain(CHAIN_ID, coin.credits), types: PAYMENT_TYPES, primaryType: 'Payment', message: payment });
+    if (memberName) return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address });
     const credential = badgeCredential({ badge, issuerOrigin: resolveOrigin(request, env as never), issuerName: whitelabel.brand.name, chainId: CHAIN_ID, person, now, ttlSeconds: PAYMENT_TTL_S, checkId: crypto.randomUUID() });
     return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address, badgeCredential: credential });
   };
