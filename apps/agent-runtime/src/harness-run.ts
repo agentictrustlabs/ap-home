@@ -1,3 +1,4 @@
+import { appMayInvoke } from './app-ask-policy.js';
 import {FAITH_CONTRIBUTIONS_TOOL,faithContributionEvidence,faithCollaborationGuidance,faithCollaborationTools, type FaithCollaborationRole} from './faith-collaboration.js';
 import {FAITH_TOOLS as FAITH_CONTEXT_TOOLS,faithContextInvoker,offersFaithContext} from './faith-context.js';
 // THE HARNESS ON THIS AGENT — spec 350 W2: a treasury payment (scenario 3) and a team's creation
@@ -3479,6 +3480,8 @@ const IS_NONCE_USED_ABI = [{
 }] as const;
 
 export interface HarnessRunInput {
+  /** Set exclusively by verified client admission, including a forwarded ask. */
+  appReadOnly?: boolean;
   /** aims-w2 H12 (spec 448 §0, N-1 review R2-2) — the run-reference ledger: a NEW run begins its reference once, durably;
    *  a turn that continues a parked run this runtime checkpointed (and claimed) passes a ledger that answers for it.
    *  Absent ⇒ an approval bound only to the run reference (a self-acting step's) cannot be judged and is refused. */
@@ -6942,7 +6945,20 @@ step is then handed to that agent under authority the person grants; leave it ou
   // offer must not carry acts that declare no adapter once the policy is 'refuse'. Under the dated 'report' policy
   // (decision D2) nothing is withheld and every such act is named on the trace.
   const adapterOffer = applyAdapterPolicy(composedOffer, MISSING_ADAPTER_POLICY);
-  const tools = adapterOffer.offered;
+  // An app message is not evidence of personal intent. Restrict the planner
+  // and check the final invocation again after re-planning and handoffs.
+  const appReadOnly = input.appReadOnly || !!input.appCredential;
+  const reads = new Set([
+    DISCOVERY_FIND_TOOL, DISCOVERY_INSPECT_TOOL, KB_QUESTION_TOOL, KB_RETRIEVE_TOOL,
+    PLAYBOOK_ANSWER_TOOL, UNSUPPORTED_TOOL, ASK_CLARIFY_TOOL, PROFILE_READ_TOOL,
+    HOUSEHOLD_READ_TOOL, MEMORY_LIST_TOOL, MEMBERSHIP_LIST_TOOL, PERSON_ROLES_TOOL,
+    BALANCE_READ_TOOL, HOLDINGS_READ_TOOL, INBOX_LIST_TOOL, FRIEND_LIST_TOOL,
+    INVITATIONS_RECEIVED_TOOL, WAITING_LIST_TOOL, ...ASK_DISCOVERY_TOOLS,
+  ].map(t => t.id));
+  const tools = appReadOnly
+    ? adapterOffer.offered.filter(t => reads.has(t.id) && !t.capability)
+    : adapterOffer.offered;
+  const appOffer = new Set(tools.map(t => t.id));
   if (adapterOffer.missing.length) trace.offerMissingAdapters = adapterOffer.missing;
   if (adapterOffer.withheld.length) trace.offerWithheld = adapterOffer.withheld;
   // ONE TOOL, ONE ENTRY. A family listed as both an act and a read reaches the planner twice, and a provider refuses the
@@ -7147,6 +7163,9 @@ step is then handed to that agent under authority the person grants; leave it ou
     // aims-w2 H10 — every act is recorded before its effect; not recorded ⇒ NotPerformed, nothing invoked. A replay
     // invokes nothing (the record answers), so it is not gated.
     invoke: auditedInvoke(async (toolId, args, ctx) => {
+      if (appReadOnly && !appMayInvoke(toolId, appOffer, ctx.step.executor)) {
+        throw new NotPerformed('Review this step in your Home. A connected client may only ask questions.');
+      }
       if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new NotPerformed('This read collaboration does not authorize this invocation or handoff.');
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
@@ -7622,7 +7641,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     // args; the surface mints exactly that and resumes.
     onMissingMandate: 'report' as const,
     // Spec 418 §12 — a comparison run (a variant) never commits a self-acting write: the estate stays the stated one.
-    ...(input.comparison || input.variant ? { dryRunSelfActs: true } : {}),
+    ...(input.comparison || input.variant || appReadOnly ? { dryRunSelfActs: true } : {}),
     // Spec 354 §4.5 — the playbook that admitted this run (canonical id + version + definition digest),
     // stamped onto every receipt by the loop. Absent ⇒ the bare harness; receipts carry no skillRef.
     ...(playbook ? { skillRef: { skillId: playbook.archetypeId, version: playbook.archetypeVersion, commitment: playbook.digest } } : {}),

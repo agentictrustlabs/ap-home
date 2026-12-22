@@ -19,7 +19,7 @@ import { progressAsPerson, refreshWire } from './a2a.js';
 import { ACT_TEMPLATE, ACT_SCOPE, requestsAct, clientMayAct, actKeyAddress, acceptStandingWires, type ActGrantV1, type ActClientFacts } from './act.js';
 import { authorizationServerMetadata, parseAuthorize, registerClient, tokenEndpoint, revokeEndpoint, bearerOf, withDefaultResource, PENDING_TTL_MS } from './oauth.js';
 import { KEY_CLIENT_ID, KEY_ACCESS_TTL_SECONDS, personFromHomeSession, listClients, setClientAct, ensureKeyClient, keyStartPage, keyDonePage, keyErrorPage, keyCookie, readKeyCookie } from './operator.js';
-import { TOOLS, askTool, grantLinkTool, discoverTool, engageTool, inspectTool, publicShelfTool, runTool, myRunsTool, needsReauthorization, type Person } from './tools.js';
+import { TOOLS, askTool, grantLinkTool, discoverTool, inspectTool, publicShelfTool, runTool, myRunsTool, needsReauthorization, type Person } from './tools.js';
 import { SERVER, SCOPES } from './whitelabel.js';
 import { homeSkillMarkdown } from './skill.js';
 
@@ -322,7 +322,7 @@ async function personOf(env: Env, sub: string, token?: { client_id: string; scop
   // Spec 397 §11 — the act grant is opened only for a bearer whose scope includes `act`; an ask-only client of the same
   // person never sees it, and it is never on the bearer. The client id is what the receipt names.
   const act = token && requestsAct(token.scope) && row.act_enc && row.act_iv ? (await openWire(kek, row.act_enc, row.act_iv)) as unknown as ActGrantV1 : undefined;
-  return { sub, identity: { agent: row.agent, privateKey: env.HOME_MCP_PRIVATE_KEY as Hex, wire }, ...(row.agent_name ? { agentName: row.agent_name } : {}), ...(token ? { client: token.client_id } : {}), ...(act && act.v === 1 ? { act } : {}) };
+  return { sub, identity: { agent: row.agent, privateKey: env.HOME_MCP_PRIVATE_KEY as Hex, wire }, ...(row.agent_name ? { agentName: row.agent_name } : {}), ...(token ? { client: token.client_id } : {}), ...(act && act.v === 1 && act.client_id === token?.client_id ? { act } : {}) };
 }
 
 /** Her agent refused the wire this connection holds: the connection is over. Thrown from a tool call; the transport
@@ -337,7 +337,7 @@ async function callTool(env: Env, person: Person, name: string, args: Record<str
     if (name === 'discover_agents') return discoverTool(env, p, args);
     if (name === 'inspect_agent') return inspectTool(env, p, args);
     if (name === 'public_shelf') return publicShelfTool(env, p, args);
-    if (name === 'engage') return engageTool(env, p, args);
+    if (name === 'engage') return { error: 'Open Home to review the recipient and send the message.', status: 403 };
     if (name === 'my_runs') return myRunsTool(env, p, args);
     if (name === 'run') return runTool(env, p, args);
     if (name === 'grant_link') return grantLinkTool(env, p, args);
@@ -454,23 +454,7 @@ async function streamToolCall(env: Env, person: Person, req: { id: unknown; para
     return;
   }
   stop = true; await tail.catch(() => undefined);
-  // ELICITATION — a data prompt, when the client said it can ask the person (bounded: three questions per call).
-  for (let round = 0; round < 3; round++) {
-    const sc = result.structuredContent as { kind?: string; prompt?: { kind?: string; prompt?: string; stepRef?: string; fields?: Array<{ name: string; label?: string; type?: string; required?: boolean; hint?: string }> }; resumeToken?: string; runRef?: string } | undefined;
-    if (!caps?.elicitation || sc?.kind !== 'prompt' || sc.prompt?.kind !== 'data') break;
-    const shaped = elicitationFor(sc.prompt);
-    if (!shaped) break;
-    const elicitId = `elicit-${randomToken(12)}`;
-    const stepRef = sc.resumeToken ?? sc.prompt.stepRef ?? 's0';
-    await store(env).putElicit(elicitId, { sub: person.sub, runRef: sc.runRef ?? runRef, stepRef });
-    await send({ jsonrpc: '2.0', id: elicitId, method: 'elicitation/create', params: shaped });
-    let answer: ElicitAnswer | undefined;
-    for (let i = 0; i < 240 && !answer; i++) { await new Promise((r) => setTimeout(r, 500)); answer = (await store(env).getElicit(elicitId))?.answer; }
-    await store(env).deleteElicit(elicitId);
-    if (sid) await store(env).updateSession(sid, { lastCall: { at: Date.now(), name, acceptedStream: true, progressToken: progressToken !== undefined, streamed: true, elicitation: answer?.action ?? 'timeout' } }).catch(() => undefined);
-    if (!answer || answer.action !== 'accept' || !answer.content) { result = toolResult({ ...(sc as Record<string, unknown>), elicitation: answer?.action ?? 'timeout', note: 'The person did not answer through the host; the run still waits — ask again with `supplied` when they do.' }); break; }
-    result = await callTool(env, person, 'ask', { run: sc.runRef ?? runRef, supplied: [{ stepRef, data: answer.content }] }).catch((e) => toolResult({ error: e instanceof Error ? e.message : String(e) }, true));
-  }
+  // The connected client cannot answer a Home prompt, even over a stream.
   await send({ jsonrpc: '2.0', id: req.id, result });
 }
 
