@@ -5,6 +5,7 @@
 // new config, not a code change.
 import { A2A_DOMAIN, AGENT_NAME_PARENT, CONNECT_DOMAIN, HOME_MCP_ORIGIN, VAULT_SERVER_ID } from '../lib/domain';
 
+import { studioWorkspaces } from './studio-workspaces';
 import type { WhiteLabelConfig } from './schema';
 
 /** `<NEXT_PUBLIC_TOWN_AGENT_ORIGIN>/connected`, when that is an https origin (http only for localhost). */
@@ -1682,7 +1683,12 @@ export function isPaymentTemplate(template: string | null | undefined): boolean 
   return template != null && PAYMENT_TEMPLATES.includes(template);
 }
 
-export const whitelabel: WhiteLabelConfig = faithImpact;
+const studioClients = studioWorkspaces(process.env.NEXT_PUBLIC_AP_WORKSPACES,
+  process.env.NEXT_PUBLIC_HOME_ORIGIN ?? '', process.env.NEXT_PUBLIC_A2A_DOMAIN ?? '',
+  process.env.NEXT_PUBLIC_CHAIN_ID ?? '', faithImpact.relyingApps);
+export const whitelabel: WhiteLabelConfig = studioClients.length
+  ? { ...faithImpact, relyingApps: [...faithImpact.relyingApps, ...studioClients] }
+  : faithImpact;
 
 /** Interpolate {name} / {app} (and any {token}) into a copy string. Missing tokens stay literal. */
 export function fmt(template: string, vars: Record<string, string | undefined> = {}): string {

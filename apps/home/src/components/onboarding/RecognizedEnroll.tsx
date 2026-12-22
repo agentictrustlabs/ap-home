@@ -1,4 +1,5 @@
 'use client';
+import { workspaceOwner } from './workspace-owner';
 import { INVITEE_EMAIL_KEY } from '../portal/EmailAuthCard';
 import { WorkingBar } from './WorkingBar';
 // Recognized-member fast-path for a relying-app site-login enroll (extends the ADR-0032 custody
@@ -97,6 +98,7 @@ function idTokenSub(jwt: string | undefined): string | undefined {
 export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: EnrollApi; reviewSession?: Session | null; onUnrecognized: () => void }) {
   const c = whitelabel.copy;
   const ran = useRef(false);
+  const wireProof = useRef<{state:string; aud:string; proof:string} | null>(null);
   const [phase, setPhase] = useState<Phase>('resolving');
   const [grantProgress, setGrantProgress] = useState<{
     step: number;
@@ -219,13 +221,21 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
       // `collectToken` subject. Otherwise a relying app could start an owner-op for a DIFFERENT owner than
       // the one it authenticated. Mismatch → reject (the user must sign in as the named owner / decline).
       if (isCeremonyTemplate(enroll.template)) {
-        const want = addressOf(idTokenSub(enroll.collectToken));
+        let owner = enroll.collectToken;
+        if (!owner && api.popupMode && enroll.template === 'service-agent-wire' && relyingApp?.serviceAgentConfig) {
+          try {
+            owner = await workspaceOwner(enroll.state, enroll.redirectUri, relyingApp.redirect_uris);
+          } catch (error) { return fail(error); }
+        }
+        const want = addressOf(idTokenSub(owner));
         if (!want) return fail('This authorization request is missing its owner token.');
         if (want.toLowerCase() !== addr.toLowerCase()) {
           return fail(
             `This authorization is for a different owner than your current session. Sign out and sign back in as the owner of ${want}.`,
           );
         }
+        if (enroll.template === 'service-agent-wire' && owner)
+          wireProof.current = {state:enroll.state, aud:enroll.aud, proof:owner};
       }
       // Sign with the credential that actually authenticated this session (wallet/passkey/KMS), not the
       // cookie's defaulted via — which sent a wallet member to passkey at authorize time.
@@ -312,12 +322,13 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
       if (enroll.template === 'service-agent-wire') {
         const cfg = relyingApp?.serviceAgentConfig;
         if (!cfg) return fail('this app is not configured for service-agent authorization');
-        if (!enroll.collectToken) return fail('missing owner token for service-agent authorization');
+        const bound = wireProof.current;
+        if (!bound || bound.state !== enroll.state || bound.aud !== enroll.aud) return fail('missing owner token for service-agent authorization');
         // Same reason as the grant path: the demo-custody probe needs the token on the wallet via.
         const swAuth: Auth | undefined = token ? { token } : undefined;
         // `grant_org` names the agent the service is to act AS (a card-room club's workspace, 2026-09-13); without
         // it the service names its own identity, as before.
-        const res = await authorizeServiceAgentWire(viaLower, swAuth, { a2aBase: cfg.a2aBase, idToken: enroll.collectToken, ...(enroll.grantOrg ? { identity: enroll.grantOrg } : {}) });
+        const res = await authorizeServiceAgentWire(viaLower, swAuth, { a2aBase: cfg.a2aBase, idToken: bound.proof, ...(enroll.grantOrg ? { identity: enroll.grantOrg } : {}) });
         if (!res.ok) return fail(res.error);
         setSsoCookie(token, viaLower);
         setPhase('connected');
