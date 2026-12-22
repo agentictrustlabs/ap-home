@@ -3,17 +3,33 @@
 // pays at the moment of paying). Used when this Home's town is rooted at AP Commons — another chain — so the ending is
 // not sold on this chain at all: availability is Commons' answer, and the payment is made here and relayed there
 // (EstatePaysName does both). A Home on Commons itself, or with no estate-services config, never shows this card.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import type { Via } from '../../../home/onboarding';
-import { isBridged, type EstateServicesPublic } from '../../../lib/estate-services';
+import { CHAIN_ID } from '../../../lib/chain';
+import { namesRoot } from '../../../lib/rooted-naming';
+import { personNameRoute } from '../../../lib/person-name-route';
+import { loadEstateServices } from '../../../home/estate-services-client';
+import type { EstateServicesPublic } from '../../../lib/estate-services';
 import { nameLabel } from '../../../lib/domain';
 import { cardSty, inputSty, mutedText } from '../theme';
 import { EstatePaysName } from './EstatePaysName';
 
-/** Does AP Commons sell this ending to this Home, on another chain? Pure. */
-export const commonsSells = (cfg: EstateServicesPublic | null, tld: string): boolean =>
-  !!cfg && isBridged(cfg.coin) && !!cfg.coin.commonsSubregistries[tld];
+export function usePersonNameRoute(tld: string) {
+  const [cfg, setCfg] = useState<EstateServicesPublic | null>();
+  useEffect(() => {
+    let active = true;
+    void loadEstateServices().then((c) => { if (active) setCfg(c.enabled ? c : null); });
+    return () => { active = false; };
+  }, []);
+  return personNameRoute(CHAIN_ID, namesRoot()?.chainId, cfg, tld);
+}
+
+export function NameRouteNotice({ route }: { route: 'checking' | 'unavailable' }) {
+  return <p role="status" style={mutedText}>{route === 'checking'
+    ? 'Checking where names are sold…'
+    : 'The AP Commons naming service is unavailable. Reload this page to check again.'}</p>;
+}
 
 export function CommonsNameCard({ owner, via, token, tld, initialLabel, onDone }: {
   owner: Address; via: Via; token: string | null; tld: string; initialLabel?: string | undefined; onDone: (name: string) => void;
