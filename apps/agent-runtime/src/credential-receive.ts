@@ -6,7 +6,7 @@
 // grant (the payee's-receipt pattern, as `credential.request`). Whoever hands it over gains nothing: the object admits
 // a credential only when, by its own checks,
 //   1. it is a genuine MyOrgWallet issuance: the issuer key's grant is live on chain, the signature and the delivery
-//      presentation verify (`verifyWorkspaceCredential`, the same check Home runs on its own saves);
+//      presentation verify (`verifyFreshWorkspaceCredential`, the same check Home runs on its own saves);
 //   2. its subject is THIS organization;
 //   3. it is a validated registration and nothing else, naming its validator;
 //   4. the validator is recorded as a vetter by the Salt Exchange governing organization, asked of that object.
@@ -17,7 +17,7 @@ import {
   RECEIVED_CREDENTIAL_TYPE,
   validationDraftProblem,
   validatorRole,
-  verifyWorkspaceCredential,
+  verifyFreshWorkspaceCredential,
   workspaceHash,
   type ReceivedCredentialV1,
 } from "@ap-home/shared/myorgwallet-issuer";
@@ -53,7 +53,7 @@ export async function receiveCredential(
   const hash = workspaceHash(sdJwt);
   let draft;
   try {
-    draft = await verifyWorkspaceCredential(
+    draft = await verifyFreshWorkspaceCredential(
       { sdJwt, delivery, salt: salt as Hex, binding: binding as ReceivedCredentialV1["binding"] },
       org as Address,
       hash,
