@@ -1,3 +1,4 @@
+import { appAskAllowed } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
@@ -5413,6 +5414,11 @@ app.post('/harness/ask', async (c) => {
   if ((!body?.session && !viaApp) || !body?.addressee || !(body.message?.trim() || body.runRef)) {
     return c.json({ ok: false, error: 'session (or an A2A-Session app delegation), addressee and either a message or the runRef of a run to resume are required' }, 400);
   }
+  // Apply the same boundary to direct and forwarded app delegations. Never
+  // derive authority from a caller-controlled template, plan or confirmation.
+  if (viaApp?.ok && !appAskAllowed(body)) {
+    return c.json({ ok: false, error: 'Connected clients may ask a question or perform discovery. Review actions at Home.' }, 403);
+  }
   let who: {ok:true;sa:Address;caip:string} | {ok:false;status:number;error:string} = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
   if (!who.ok && who.status === 401 && isInWorkerRequest(c.req.raw) && body.subjectAsk && body.session && body.addressee &&
       Object.keys(body).every(k => ['session','addressee','door','message','plan','subjectAsk','runRef'].includes(k))) {
@@ -5603,6 +5609,7 @@ app.post('/harness/ask', async (c) => {
     // someone else can pick up is a run someone else can finish.
     // A person's half-finished run is theirs; an unclaimed WORK ITEM (a plan step awaiting authority) is
     // claimable by whoever can actually mint its mandate — which is the gate on advancing it either way.
+    if (stored && viaApp?.ok) return c.json({ ok: false, error: 'Only a Home session may continue a pending run.' }, 403);
     if (stored && !await accessToRuns(c.env, who, viaApp ? undefined : body.session)(stored)) {
       return c.json({ ok: false, error: 'this run belongs to someone else' }, 403);
     }
@@ -5782,6 +5789,7 @@ app.post('/harness/ask', async (c) => {
     const { result, resolved, interactionFor, trace, tools: offeredTools, events: runEvents, presentedRefs, playbook: askedPlaybook, bill } = await runUnderMandateBilled(c.env as unknown as HarnessEnv, askDeps, {
       traceContext: traceContextOf(c.req.raw.headers), marks,
       ...(faithCollaboration ? {faithCollaborationRole: faithCollaboration.role} : {}),
+      appReadOnly: viaApp?.ok === true,
       intent, presented: turn.presented, person: who.sa as Address, session: body.session, runRefs: { begin: async () => true } /* begun above, by this turn */, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
       conversation: conversation && conversation.type === 'ap.context.conversation-memory.v1' ? conversation : null,
       ...(memory && memory.entries.length ? { memory } : {}),
