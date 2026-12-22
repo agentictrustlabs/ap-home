@@ -22,9 +22,12 @@ async function relay(env: IssuerPublishHomeEnv, path: string, fetchFn: Fetch): P
   if (!runtime) return new Response(JSON.stringify({ error: 'issuer_unavailable', reason: 'this Home has no runtime to ask (A2A_CUSTODY_URL)' }), { status: 503, headers: { 'content-type': 'application/json' } });
   let r: Response;
   try {
-    r = await fetchFn(`${runtime}${path}`, { headers: { accept: '*/*' }, signal: AbortSignal.timeout(20_000) });
+    r = await fetchFn(`${runtime}${path}`, { redirect: 'manual', headers: { accept: '*/*' }, signal: AbortSignal.timeout(20_000) });
   } catch (e) {
     return new Response(JSON.stringify({ error: 'issuer_unavailable', reason: e instanceof Error ? e.message.slice(0, 160) : 'the runtime did not answer' }), { status: 502, headers: { 'content-type': 'application/json' } });
+  }
+  if (r.status >= 300 && r.status < 400 || r.redirected) {
+    return Response.json({ error: 'issuer_redirect_refused' }, { status: 502, headers: { 'cache-control': 'no-store' } });
   }
   const headers = new Headers({ 'content-type': r.headers.get('content-type') ?? 'application/json', 'access-control-allow-origin': '*' });
   const cache = r.headers.get('cache-control');

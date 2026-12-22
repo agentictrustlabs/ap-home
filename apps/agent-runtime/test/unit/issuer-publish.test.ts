@@ -4,7 +4,7 @@
 // at least 131,072 entries; a list the vault cannot sign is refused in words, never signed by another key.
 import { describe, expect, it, vi } from 'vitest';
 import { LocalEs256Signer } from '@agenticprimitives/key-custody';
-import { verifyIssuerDidDocument } from '@agenticprimitives/registry-kit';
+import { verifyIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
 import { checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus } from '@agenticprimitives/privacy-credentials';
 import { computeFacetHash } from '@agenticprimitives/privacy-credentials';
@@ -79,7 +79,7 @@ describe('the issuer DID document (spec 461 §5)', () => {
     expect(doc.alsoKnownAs).toEqual([`eip155:34348:${AGENT}`]);
     expect(doc.service).toEqual([{ id: `${doc.id}#status`, type: 'CredentialStatus', serviceEndpoint: `${HOME}/status` }]);
     // What the build's check does: the same chain view, and the registry-kit verifier accepts the served document.
-    expect(verifyIssuerDidDocument(doc, issuerDidChainView(issuer, live, HOME))).toMatchObject({ ok: true, issuer: AGENT });
+    expect(verifyIssuerDidDocument(doc, Object.assign(issuerDidChainView(issuer, live, HOME), { expectedIssuerDid: issuerDidWeb(new URL(HOME).host, issuer.agent) }))).toMatchObject({ ok: true, issuer: AGENT });
     expect(JSON.stringify(doc)).not.toMatch(/"d"\s*:/);
   });
 
@@ -89,8 +89,8 @@ describe('the issuer DID document (spec 461 §5)', () => {
     const doc = JSON.parse((await serveIssuerDid(deps, AGENT)).body);
     expect(doc.verificationMethod.map((v: { id: string }) => v.id.split('#')[1])).toEqual([vcJose]);
     const allLive = issuer.facets.map((f) => ({ keyId: f.document.facet.keyId, live: true as const, facet: f.document.facet }));
-    expect(verifyIssuerDidDocument(doc, issuerDidChainView(issuer, allLive, HOME))).toMatchObject({ ok: false, reason: 'document_mismatch' });
-    expect(verifyIssuerDidDocument(doc, issuerDidChainView(issuer, live, HOME)).ok).toBe(true);
+    expect(verifyIssuerDidDocument(doc, Object.assign(issuerDidChainView(issuer, allLive, HOME), { expectedIssuerDid: issuerDidWeb(new URL(HOME).host, issuer.agent) }))).toMatchObject({ ok: false, reason: 'document_mismatch' });
+    expect(verifyIssuerDidDocument(doc, Object.assign(issuerDidChainView(issuer, live, HOME), { expectedIssuerDid: issuerDidWeb(new URL(HOME).host, issuer.agent) })).ok).toBe(true);
   });
 
   it('answers only for its own issuer, and says when the chain cannot be read (never an empty document)', async () => {

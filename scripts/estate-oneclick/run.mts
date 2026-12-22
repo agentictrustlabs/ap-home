@@ -1236,10 +1236,10 @@ const steps: Record<string, Step> = {
       // 5. The check (§8.3): what a stranger's software would do, from the Home's public URLs and this build's own
       //    chain reads.
       await waitForHealth(`${d.hosts.runtime}/health`);
-      const { checkIssuerPublication } = await import('../lib/issuer-check.mts');
+      const { checkIssuerPublication, readIssuerResource } = await import('../lib/issuer-check.mts');
       const check = await checkIssuerPublication({
         issuer, homeOrigin: `https://${d.homeHost}`, rpcUrl: localVars().RPC_URL, usv: rv.UNIVERSAL_SIGNATURE_VALIDATOR,
-        fetchText: async (url) => { const r = await fetch(url, { signal: AbortSignal.timeout(30_000) }); return { status: r.status, text: await r.text() }; },
+        fetchText: readIssuerResource,
       });
       const outcome = issuerOutcome(check);
       if (outcome.state === 'failed') throw new Error(outcome.detail);
