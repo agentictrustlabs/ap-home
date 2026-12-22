@@ -138,6 +138,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
     : commons === 'checking' ? 'Checking AP Commons…'
     : commons === 'available' ? `${name} is free on AP Commons, where names live.`
     : commons === 'mine' ? `${name} is already yours on AP Commons.`
+    : commons === 'target' ? name + ' points to your agent. Another account owns it on AP Commons.'
     : commons === 'taken' ? `${name} is taken on AP Commons.`
     : commons === 'unclaimable' ? `${name} cannot be claimed on AP Commons.`
     : 'AP Commons could not be asked just now; try again in a moment.';

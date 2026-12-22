@@ -425,15 +425,20 @@ export const isBridged = (coin: Pick<FederationCoinConfig, 'chainId' | 'commonsC
 
 /** What the federated naming service says of a name (`GET /api/name/<name>`; ap-town apps/naming NameView). */
 export interface CommonsNameRead { status: string; owner: string | null; agent: string | null }
-export type CommonsNameState = 'available' | 'mine' | 'taken' | 'unclaimable' | 'unknown';
+export type CommonsNameState = 'available' | 'mine' | 'target' | 'taken' | 'unclaimable' | 'unknown';
 
 /** The purchase card's reading of a Commons name, for `person`: free to claim, already theirs, someone else's. */
 export function commonsNameState(v: CommonsNameRead | null, person: string): CommonsNameState {
   if (!v || typeof v.status !== 'string') return 'unknown';
   if (v.status === 'available' || v.status === 'expired') return 'available';
   if (v.status === 'registered') {
+    // Spec 462 T04. The resolver target can change independently of ownership.
+    // This display result alone can never support credential issuance.
+    const account = (s: unknown): s is string => typeof s === 'string' && /^0x[0-9a-f]{40}$/i.test(s) && !/^0x0{40}$/i.test(s);
+    if (!account(person) || !account(v.owner)) return 'unknown';
     const p = person.toLowerCase();
-    return v.owner?.toLowerCase() === p || v.agent?.toLowerCase() === p ? 'mine' : 'taken';
+    if (v.owner.toLowerCase() === p) return 'mine';
+    return account(v.agent) && v.agent.toLowerCase() === p ? 'target' : 'taken';
   }
   return 'unclaimable'; // invalid, not-claimable
 }
