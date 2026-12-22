@@ -48,3 +48,21 @@ it('refuses identical origins, foreign card endpoints, missing responses and fai
     expect(writes).toBe(0);
   }
 });
+
+it('asks workerd for manual redirects and never follows one', async () => {
+  let requests = 0;
+  const redirect = (async (_url: string, init: RequestInit) => {
+    expect(init.redirect).toBe('manual');
+    requests++;
+    return Response.redirect('https://other.example/', 307);
+  }) as typeof fetch;
+  await expect(queryPairwiseStatus(deps, me, home, edge, redirect)).rejects.toThrow();
+  expect(requests).toBe(1);
+});
+it('a failed vault status never becomes a missing record', async () => {
+  let writes = 0;
+  const unavailable = { ...deps, readSubjectRecordStatus: async () => ({ ok: false, data: null }),
+    writeSubjectRecord: async () => { writes++; return { ok: true }; } };
+  await expect(queryPairwiseStatus(unavailable, me, home, edge, send)).rejects.toThrow();
+  expect(writes).toBe(0);
+});

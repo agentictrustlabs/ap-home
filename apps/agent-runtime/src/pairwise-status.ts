@@ -44,7 +44,10 @@ export async function queryPairwiseStatus(
           }
           expected = await observation(audience, seen.subject, seen.hop);
         } else if (init.method !== 'GET' || url !== cardUrl || init.body) throw refuse();
-        return send(url, { ...init, redirect: 'error', credentials: 'omit' });
+        // workerd accepts only manual or follow. Refuse redirects before any second request.
+        const response = await send(url, { ...init, redirect: 'manual' });
+        if (response.status >= 300 && response.status < 400) throw refuse();
+        return response;
       },
     });
     if (!outcome.ok || !expected || outcome.envelope.online !== true || outcome.envelope.receipt !== expected) throw refuse();
