@@ -5,9 +5,17 @@ import { VaultRevConflictError } from './db.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
 export const STATUS_RECORD_PREFIX = 'credential.status:';
+export const PUBLICATION_RECORD_PREFIX = 'credential.publication:';
+export const reservedIssuerResource = (resource: string) =>
+  [STATUS_RECORD_PREFIX, PUBLICATION_RECORD_PREFIX].some(key => resource.startsWith(VAULT_RECORD_PREFIX + key));
 const prefix = VAULT_RECORD_PREFIX + STATUS_RECORD_PREFIX;
 const hash = (d: string) => /^0x[0-9a-f]{64}$/.test(d);
 type Store = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
+
+export function issuerStatusResources(digest: Hex32) {
+  if (!hash(digest)) throw Error('invalid_status_digest');
+  return { resource: prefix + digest, issued: VAULT_RECORD_PREFIX + 'credential.issued:' + digest };
+}
 
 // Only the binding and revision are needed here. Transition semantics belong to the
 // versioned credential engine, which produces the replacement inside the trusted act.
@@ -17,6 +25,7 @@ interface StoredHistory {
   readonly credentialDigest: Hex32;
   readonly issuanceDigest: Hex32;
   readonly events: readonly unknown[];
+  readonly slots?: readonly { list: string; index: number }[];
 }
 
 export function issuerStatusStore(vault: Store, owner: string, chainId: number) {
@@ -26,9 +35,7 @@ export function issuerStatusStore(vault: Store, owner: string, chainId: number) 
   const issuer = 'eip155:' + chainId + ':' + address;
 
   async function load(digest: Hex32) {
-    if (!hash(digest)) throw Error('invalid_status_digest');
-    const resource = prefix + digest;
-    const issued = VAULT_RECORD_PREFIX + 'credential.issued:' + digest;
+    const { resource, issued } = issuerStatusResources(digest);
     const [record, status] = await Promise.all([vault.readStored(address, issued), vault.readStored(address, resource)]);
     const data = record?.data as Record<string, unknown> | null;
     if (!record || record.deleted || data?.type !== 'ap.issuance.v1' || data.digest !== digest)

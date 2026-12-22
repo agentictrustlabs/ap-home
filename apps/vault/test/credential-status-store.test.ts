@@ -48,6 +48,17 @@ describe.skipIf(!sqliteAvailable)('issuer status in the encrypted vault', () => 
     expect(await readVaultRecordData(vault,owner,resource)).toBeNull();
     expect(await store.histories()).toEqual([initial]);
   });
+  it('reserves publication receipts against ordinary reads, writes and deletion', async () => {
+    const { vault } = await fixture();
+    const type = 'credential.publication:' + digest;
+    const key = 'vault:'+type;
+    await vault.write({owner,resource:key,data:{protected:true}});
+    for (const data of [{},null]) {
+      expect(await writeVaultRecord(vault,owner,type,data)).toMatchObject({ok:false,error:'status_history_reserved'});
+    }
+    expect(await readVaultRecordData(vault,owner,key)).toBeNull();
+    expect((await vault.readStored(owner,key))?.data).toEqual({protected:true});
+  });
   it('refuses wrong issuer, wrong credential, withdrawn issuance and tombstones', async () => {
     const { store,vault } = await fixture();
     const a = await store.load(digest);

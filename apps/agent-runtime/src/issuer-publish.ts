@@ -1,6 +1,7 @@
 // THE ESTATE'S ISSUER, PUBLISHED — spec 461 §3.3 and §5 (W4), served at the estate Home's host (O1) through the Home.
 //
 //   GET /issuer/did/<address>                         the issuer's did:web document, GENERATED from chain state
+//   GET /issuer/status/revision                      one signature binding every list to the public revision
 //   GET /issuer/status/<facetKeyId>/<purpose>/<n>     its signed status list (`vc+jwt` Bitstring, or `statuslist+jwt`)
 //
 // The issuer is the estate's connect service agent, as the build's `issuer` step published it into the runtime's
@@ -22,8 +23,8 @@
 // It rejects evidence tokens for this purpose. The publisher needs no local signing key.
 
 import { buildIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
-import { buildStatusListCredential, createStatusBitstring, encodeStatusList, issueVcJwt } from '@agenticprimitives/verifiable-credentials';
-import { buildStatusListToken, createTokenStatusList } from '@agenticprimitives/privacy-credentials';
+import { buildStatusListCredential, createStatusBitstring, encodeStatusList, issueVcJwt, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
+import { buildStatusListToken, checkTokenStatus, createTokenStatusList } from '@agenticprimitives/privacy-credentials';
 import { createAkcsEs256Signer } from '@agenticprimitives/key-custody';
 import { createPublicClient, http } from 'viem';
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
@@ -32,7 +33,7 @@ import {
   type EstateIssuerFacetEntry, type EstateIssuerV1, type FacetLiveness, type StatusPurpose,
 } from '@ap-home/shared/estate-issuer';
 import { agenticKmsConfig, type AkcsEnv } from './akcs.js';
-import { currentStatusSet, SET_KEY, type IssuerStatusSource } from './issuer-status-set.js';
+import { currentStatusSet, REVISION_PATH, SET_KEY, type IssuerStatusSource, buildPublication, type PublicationService, type PublisherConfig, type RevisionCustody } from './issuer-status-set.js';
 import { chainFor } from './chain.js';
 
 /** A signed list as the cache holds it. */
@@ -52,7 +53,8 @@ export interface IssuerPublishDeps {
   cache: { get(url: string): Promise<CachedStatusList | null>; put(url: string, list: CachedStatusList): Promise<void> };
   signerFor: StatusSignerFor;
   /** Required for vault mode. Never synthesize a source when a binding is missing. */
-  statusSource?: IssuerStatusSource;
+  statusSource?: Pick<IssuerStatusSource, 'current'>;
+  statusRevision?: PublicationService;
   now: () => number;
 }
 
@@ -75,22 +77,31 @@ export async function serveIssuerDid(deps: IssuerPublishDeps, address: string): 
 
 /** GET /issuer/status/<facetKeyId>/<purpose>/<n> — the cached list, or a freshly signed one when it is missing or due. */
 export async function serveIssuerStatus(deps: IssuerPublishDeps, path: string): Promise<Served> {
+  if (path === REVISION_PATH) {
+    if (deps.issuer.statusMode !== 'vault') return refusal(404,'not_found');
+    try {
+      const set = await currentStatusSet(deps);
+      return { status:200, body:set.revision, contentType:'application/ap-status-revision+jwt', cacheSeconds:0 };
+    } catch {
+      return refusal(503,'status_projection_unavailable');
+    }
+  }
   const p = parseStatusPath(path);
   if (!p || p.n !== 0) return refusal(404, 'not_found');
   const facet = deps.issuer.facets.find((f) => f.document.facet.keyId === p.keyId);
   if (!facet || !STATUS_PURPOSES[facet.suite].includes(p.purpose)) return refusal(404, 'not_found');
   const url = statusListUrl(deps.homeOrigin, p.keyId, p.purpose, p.n);
   const now = deps.now();
-  if (deps.issuer.statusMode !== 'bootstrap' || deps.statusSource) {
+  if (deps.issuer.statusMode !== 'bootstrap') {
     try {
-      const set = await currentStatusSet(deps, (f, purpose, url, at, bits) => signStatusList(deps,f,purpose,url,at,bits));
+      const set = await currentStatusSet(deps);
       // A cache outside the issuer must never extend the lifetime of a verified head.
       return served(facet,{body:set.lists[url]!});
     } catch {
       return refusal(503,'status_projection_unavailable');
     }
   }
-  if (await hasVaultPublication(deps)) return refusal(503,'status_mode_rollback');
+  if (deps.statusSource || deps.statusRevision || await hasVaultPublication(deps)) return refusal(503,'status_mode_rollback');
   const cached = await deps.cache.get(url);
   if (cached && !statusListDue(cached, now)) return served(facet, cached);
   const signed = await signStatusList(deps, facet, p.purpose, url, now);
@@ -114,13 +125,26 @@ function served(facet: EstateIssuerFacetEntry, list: Pick<CachedStatusList,'body
   return { status: 200, body: list.body, contentType: facet.suite === 'es256-vc-jose' ? 'application/vc+jwt' : 'application/statuslist+jwt', cacheSeconds: 0 };
 }
 
+/** Install only in the private issuer publisher. Home's public runtime gets
+ * this two-method service binding, never the publisher's grants or signing ports. */
+export function createStatusPublisher(config: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody): PublicationService {
+  return {
+    async publish(...args: never[]) {
+      if (args.length) throw Error('publication_takes_no_input');
+      return buildPublication(config,source,custody,(facet,purpose,url,at,bits) =>
+        signStatusList(config,facet,purpose,url,at,bits));
+    },
+    verifyRevision: (token,input) => custody.verifyRevision(token,input),
+  };
+}
+
 const b64u = (bytes: Uint8Array): string => {
   let s = '';
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 /** Build and sign one list (S1: ≥ 131,072 entries; S2: valid 48 hours from now). */
-async function signStatusList(deps: IssuerPublishDeps, facet: EstateIssuerFacetEntry, purpose: StatusPurpose, url: string, now: number, projection?: Uint8Array): Promise<CachedStatusList | { unavailable: string }> {
+async function signStatusList(deps: PublisherConfig, facet: EstateIssuerFacetEntry, purpose: StatusPurpose, url: string, now: number, projection?: Uint8Array): Promise<CachedStatusList | { unavailable: string }> {
   const validFrom = now;
   const validUntil = now + STATUS_LIST_VALIDITY_MS;
   const f = facet.document.facet;
@@ -134,15 +158,20 @@ async function signStatusList(deps: IssuerPublishDeps, facet: EstateIssuerFacetE
         uri: url, keyId: f.keyId, list, issuedAt: Math.floor(validFrom / 1000), expiresAt: Math.floor(validUntil / 1000), ttl: 3600,
         sign: async (input) => b64u(await s.signer.sign(input)),
       });
+      // Check the complete signed document with its pinned facet. The index
+      // is only a probe for the suite verifier, unrelated to a holder slot.
+      if (projection && !(await checkTokenStatus({idx:0,uri:url},body,{facet:f,nowSeconds:validFrom/1000})).ok)
+        return { unavailable:'status list signature refused' };
       return { body, validFrom, validUntil };
     }
     const bits = projection ?? createStatusBitstring();
     const issuerDid = issuerDidWeb(issuerDidHost(deps.homeOrigin), deps.issuer.agent);
     const credential = buildStatusListCredential({ issuerDid, listId: url, purpose, encodedList: await encodeStatusList(bits), validFrom: new Date(validFrom).toISOString(), validUntil: new Date(validUntil).toISOString() });
-    const body = await issueVcJwt(credential, {
-      facet: { subjectAgent: f.subjectAgent as `0x${string}`, keyId: f.keyId, suite: f.suite, ...(f.publicKeyJwk ? { publicKeyJwk: f.publicKeyJwk } : {}), ...(f.credentialTypes ? { credentialTypes: f.credentialTypes } : {}) },
-      signer: s.signer,
-    });
+    const method = { ...f, subjectAgent:f.subjectAgent as `0x${string}` };
+    const body = await issueVcJwt(credential,{ facet:method, signer:s.signer });
+    if (projection && !(await verifyStatusListJwt(body,{
+      facet:method, kid:issuerDid+'#'+f.keyId, issuerDid, listUrl:url, nowMs:validFrom,
+    })).ok) return { unavailable:'status list signature refused' };
     return { body, validFrom, validUntil };
   } catch (e) {
     // The key service's refusal (unknown purpose, no evidence) is the reason the list is not served — said, not hidden.
@@ -154,16 +183,16 @@ async function signStatusList(deps: IssuerPublishDeps, facet: EstateIssuerFacetE
 export async function resignDueStatusLists(deps: IssuerPublishDeps): Promise<{ signed: string[]; unavailable: Array<{ url: string; reason: string }> }> {
   const out = { signed: [] as string[], unavailable: [] as Array<{ url: string; reason: string }> };
   const now = deps.now();
-  if (deps.issuer.statusMode !== 'bootstrap' || deps.statusSource) {
+  if (deps.issuer.statusMode !== 'bootstrap') {
     try {
-      const set = await currentStatusSet(deps, (f,purpose,url,at,bits) => signStatusList(deps,f,purpose,url,at,bits));
+      const set = await currentStatusSet(deps);
       out.signed = set.signed;
     } catch {
       out.unavailable.push({ url:deps.homeOrigin+'/status',reason:'status_projection_unavailable' });
     }
     return out;
   }
-  if (await hasVaultPublication(deps)) {
+  if (deps.statusSource || deps.statusRevision || await hasVaultPublication(deps)) {
     out.unavailable.push({ url:deps.homeOrigin+'/status',reason:'status_mode_rollback' });
     return out;
   }
@@ -193,6 +222,9 @@ export interface IssuerPublishEnv extends AkcsEnv {
   /** The issuer caller's token (bound only to status signing for the two issuing keys). */
   AKCS_ISSUER_TOKEN?: string;
   OPS?: D1Database;
+  // Private service bindings, never configured by a public request or a list URL.
+  ISSUER_STATUS_VAULT?: Pick<IssuerStatusSource, 'current'>;
+  ISSUER_STATUS_REVISION?: PublicationService;
 }
 
 const CACHE_SCHEMA = 'CREATE TABLE IF NOT EXISTS issuer_status_lists (url TEXT PRIMARY KEY, body TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_until INTEGER NOT NULL)';
@@ -225,7 +257,7 @@ export function d1StatusCache(db: D1Database): IssuerPublishDeps['cache'] {
 }
 
 /** The deps from this deployment's settings; null when the estate has no issuer (every route then answers 404). */
-export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: IssuerStatusSource): IssuerPublishDeps | null {
+export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: Pick<IssuerStatusSource, 'current'>): IssuerPublishDeps | null {
   const issuer = parseEstateIssuer(env.ISSUER);
   if (!issuer) return null;
   const homeOrigin = (env.BROKER_ISS ?? '').trim();
@@ -234,10 +266,12 @@ export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: IssuerSt
   const client = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR });
   return {
-    issuer, homeOrigin, statusSource,
+    issuer, homeOrigin, statusSource:statusSource ?? env.ISSUER_STATUS_VAULT,
+    statusRevision:env.ISSUER_STATUS_REVISION,
     liveness: () => facetLiveness(issuer, { client: client as never, signatures, nowMs: Date.now() }),
     cache: d1StatusCache(env.OPS),
     signerFor: async (facet) => {
+      if (issuer.statusMode !== 'bootstrap') return { unavailable:'use the private status publisher' };
       if (!env.AKCS_ISSUER_TOKEN) return { unavailable: 'the issuer caller is not bound in the key vault (no AKCS_ISSUER_TOKEN) — the build\'s issuer step binds it once the key service knows ES256_STATUS_SHA256' };
       const signer = await createAkcsEs256Signer(agenticKmsConfig({ ...env, AKCS_TOKEN: env.AKCS_ISSUER_TOKEN }), { keyId: facet.akcsKeyId, signingPurpose: 'ES256_STATUS_SHA256' });
       const jwk = signer.publicJwk();
@@ -255,7 +289,7 @@ export function asResponse(s: Served): Response {
 }
 
 /** For the routes: the deps, or the answer when there are none (no issuer) or they are misconfigured. */
-export function issuerDepsOr(env: IssuerPublishEnv, statusSource?: IssuerStatusSource): IssuerPublishDeps | Served {
+export function issuerDepsOr(env: IssuerPublishEnv, statusSource?: Pick<IssuerStatusSource, 'current'>): IssuerPublishDeps | Served {
   try {
     return issuerPublishDeps(env,statusSource) ?? refusal(404, 'not_found', 'this estate has no issuer yet');
   } catch (e) {

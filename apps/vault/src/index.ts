@@ -4,7 +4,7 @@
 // Production: wrangler deploy + wrangler d1 migrations apply demo-mcp
 
 import { CATALOG_RECORD } from './catalog-codec.js';
-import { STATUS_RECORD_PREFIX } from './credential-status-store.js';
+import { reservedIssuerResource } from './credential-status-store.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
@@ -1499,7 +1499,7 @@ async function listVaultRecordRun(env: Env, principal: Address, recordScopes: Pa
   if (!gate.ok) return { ok: false, error: gate.error, served_by: servedBy };
   const refs = await gate.pv.vault.list(principal);
   const records = refs
-    .filter((r) => r.resource.startsWith(VAULT_RECORD_PREFIX) && !r.resource.startsWith(VAULT_RECORD_PREFIX + STATUS_RECORD_PREFIX))
+    .filter((r) => r.resource.startsWith(VAULT_RECORD_PREFIX) && !reservedIssuerResource(r.resource))
     .filter((r) => recordScopeAllows(env, recordScopes, r.resource, 'read'))
     .map((r) => ({ record_type: r.resource.slice(VAULT_RECORD_PREFIX.length), updated_at: r.updatedAt }));
   return { ok: true, owner: principal, records, served_by: servedBy };
