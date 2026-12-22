@@ -17,12 +17,16 @@ export interface PairwiseSecretRecordV1 { type: 'ap.pairwise-secret.v1'; secret:
  *  she made). The secret is minted on first need and kept in HER vault by her own grant — initialising her own key
  *  material, not a fallback between mechanisms: a vault that will not keep it refuses the hop in words. No person on the
  *  run ⇒ no subject. */
-export function pairwiseSubjectPort(deps: { readSubjectRecord?: (s: string, rt: string) => Promise<unknown>; writeSubjectRecord?: (s: string, rt: string, r: unknown) => Promise<{ ok: boolean; error?: string }> }, person: string | undefined, random: () => Uint8Array = () => crypto.getRandomValues(new Uint8Array(32))): (audience: string) => Promise<string> {
+export function pairwiseSubjectPort(deps: { readSubjectRecordStatus?: (s: string, rt: string) => Promise<{ ok: boolean; data?: unknown; needsEnable?: boolean }>; readSubjectRecord?: (s: string, rt: string) => Promise<unknown>; writeSubjectRecord?: (s: string, rt: string, r: unknown) => Promise<{ ok: boolean; error?: string }> }, person: string | undefined, random: () => Uint8Array = () => crypto.getRandomValues(new Uint8Array(32))): (audience: string) => Promise<string> {
   return async (audience) => {
     if (!person) throw new Error('a pairwise asker is a person\'s pseudonym, and there is no person on this run');
     if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('this runtime cannot reach the person\'s vault for her pairwise secret');
     const me = person.toLowerCase();
-    let rec = (await deps.readSubjectRecord(me, PAIRWISE_SECRET_RECORD)) as PairwiseSecretRecordV1 | null;
+    const state = deps.readSubjectRecordStatus
+      ? await deps.readSubjectRecordStatus(me, PAIRWISE_SECRET_RECORD)
+      : { ok: true, data: await deps.readSubjectRecord(me, PAIRWISE_SECRET_RECORD) };
+    if (!state.ok || state.needsEnable) throw new Error('pairwise vault read failed');
+    let rec = state.data as PairwiseSecretRecordV1 | null;
     if (rec != null && (rec.type !== 'ap.pairwise-secret.v1' || !/^0x[0-9a-f]{64}$/.test(rec.secret ?? ''))) {
       throw new Error('invalid pairwise vault record');
     }

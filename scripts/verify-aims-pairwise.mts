@@ -18,9 +18,15 @@ assert.notEqual(home, edge);
 const endpoint = runtime + '/session/pairwise-status';
 const post = (url: string, headers: Record<string,string>, body?: string) =>
   fetch(url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(60_000) });
-assert.equal((await post(endpoint, {})).status, 401, 'the runtime must require its own session');
+assert.equal((await post(endpoint, {})).status, 403, 'a request without CSRF must be refused');
+const csrf = await fetch(runtime + '/auth/csrf', { headers: { origin: home }, redirect: 'error' });
+assert.equal(csrf.status, 200, 'the estate must issue an origin-bound CSRF token');
+const { token: csrfToken } = await csrf.json() as { token?: string };
+assert.ok(csrfToken);
+const sessionHeaders = { origin: home, 'x-csrf-token': csrfToken };
+assert.equal((await post(endpoint, sessionHeaders)).status, 401, 'the runtime must require its own session');
 const token = await personaSession(home, fixture.people.steward);
-const response = await post(endpoint, { authorization: 'Bearer ' + token });
+const response = await post(endpoint, { ...sessionHeaders, authorization: 'Bearer ' + token });
 assert.equal(response.status, 200, 'pairwise exchange failed');
 const answer = await response.json() as { origins: string[]; receipts: string[] };
 assert.deepEqual(Object.keys(answer).sort(), ['origins','receipts']);
