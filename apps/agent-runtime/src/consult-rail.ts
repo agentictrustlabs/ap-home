@@ -16,7 +16,7 @@ import { CONSULT_SKILL_ID, buildConsultRequest, validateConsultAnswer, type Cons
 import { keccak256, toBytes, type Address, type Hex } from 'viem';
 import { internalHeaders } from './internal-marker.js';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
-import { interactionsSessionAccount, type Env, type IncomingDelegation } from './index.js';
+import { interactionsSignPersonal, type Env, type IncomingDelegation } from './index.js';
 
 const hashBody = (data: unknown): Hex => keccak256(toBytes(JSON.stringify(data ?? null)));
 
@@ -31,14 +31,15 @@ export async function interactionsInternal(env: Env, principal: string, op: stri
   return out;
 }
 
-/** The raw-digest signer of the interactions-session key (injectable so a test signs with a stub). */
+/** The session key's signer over a rail digest (injectable so a test signs with a stub). */
 export type RawSigner = (args: { hash: Hex }) => Promise<Hex>;
 
 /** Session-wrapped org signature over a rail digest (§3.1): the interactions-session KMS key signs; the
- *  steward-minted org wire authorizes. No raw key at rest. */
+ *  steward-minted org wire authorizes. No raw key at rest. The digest is the rail's own (app-defined), so it is
+ *  signed as an EIP-191 MESSAGE (PERSONAL_SIGN_DIGEST), never as raw bytes: a key that holds a delegate seat may
+ *  not sign a raw digest (spec 441 W6, spec 448 §P), and `verifySessionWrappedSignature` recovers the EIP-191 form. */
 export async function signAsOrg(env: Env, orgWire: IncomingDelegation, digest: Hex, signRaw?: RawSigner): Promise<Hex> {
-  const sign = signRaw ?? (await interactionsSessionAccount(env)).sign;
-  if (!sign) throw new Error('interactions-session KMS account lacks raw-digest sign');
+  const sign: RawSigner = signRaw ?? (({ hash }) => interactionsSignPersonal(env, hash));
   return wrapSessionSignature(orgWire, await sign({ hash: digest }));
 }
 

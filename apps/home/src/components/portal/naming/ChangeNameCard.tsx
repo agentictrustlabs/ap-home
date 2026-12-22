@@ -23,9 +23,7 @@ import { signHashFor, type Via } from '../../../home/onboarding';
 import { claimableSuffix, isPresented, clearingLeavesNoName, type HeldRoot } from '../../../lib/name-change';
 import { BusyButton } from '../../shared/BusyButton';
 import { PurchaseNameCard } from './PurchaseNameCard';
-import { CommonsNameCard, commonsSells } from './CommonsNameCard';
-import { loadEstateServices } from '../../../home/estate-services-client';
-import type { EstateServicesPublic } from '../../../lib/estate-services';
+import { CommonsNameCard, NameRouteNotice, usePersonNameRoute } from './CommonsNameCard';
 import { isPricedTld } from '../../../lib/naming-price';
 import { cardSty, btnSty, btnPrimarySty, mono, mutedText, errorText, inputSty } from '../theme';
 
@@ -60,12 +58,10 @@ export function ChangeNameCard({
     } catch (e) { setErr(String((e as Error)?.message ?? e)); }
   }, [agent]);
   useEffect(() => { void load(); }, [load]);
-  // Where this Home's names are sold: the estate-services config names the Commons desk's endings (none: this chain).
-  const [commonsCfg, setCommonsCfg] = useState<EstateServicesPublic | null>(null);
-  useEffect(() => { void loadEstateServices().then((c) => setCommonsCfg(c.enabled ? c : null)).catch(() => setCommonsCfg(null)); }, []);
-
   const typed = typedTldForKind(kind);
   const claimable = claimableSuffix(typed, held ?? []);
+
+  const route = usePersonNameRoute(claimable?.tld ?? typed?.tld ?? '');
 
   const run = async (what: string, fn: () => Promise<{ ok: true; claimed?: string } | { ok: false; error: string }>) => {
     setBusy(what); setErr(null); setStep('');
@@ -155,7 +151,9 @@ export function ChangeNameCard({
         </div>
       )}
 
-      {claimable && kind === 'person' && commonsSells(commonsCfg, claimable.tld) ? (
+      {claimable && kind === 'person' && (route === 'checking' || route === 'unavailable') ? (
+        <NameRouteNotice route={route} />
+      ) : claimable && kind === 'person' && route === 'commons' ? (
         // Spec 459/460 — this Home's names live on AP Commons (its town is rooted there): the ending is sold by the
         // Commons desk, paid by the estate (or the person's own APrim), never claimed on this chain.
         <CommonsNameCard owner={agent} via={via} token={token} tld={claimable.tld} initialLabel={initialLabel} onDone={(n) => { void load(); onChanged(n); }} />

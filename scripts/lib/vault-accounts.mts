@@ -4,7 +4,8 @@
 // key, and no local key exists. A later change to the estate's payments (a rule, a limit) signs through the vault
 // itself: the town operator's Azure sign-in mints the estate runtime's caller token IN MEMORY (kms.mts `mintToken`,
 // the same way the build does), and the two keys the runtime signs with become viem accounts:
-//   custodian — AKCS_INTERACTIONS_KEY_ID, signs userOp hashes (RAW_32_BYTE_DIGEST, as the runtime does);
+//   custodian — AKCS_INTERACTIONS_KEY_ID, signs userOp hashes (ERC4337_USER_OPERATION: EIP-191 over the hash, as the
+//               runtime does — this key holds seats, so it never asks for RAW_32_BYTE_DIGEST; spec 441 W6);
 //   relayer   — AKCS_RELAY_KEY_ID, pays gas (EIP155_TRANSACTION, self-declared by signTransaction).
 // No raw key is made, read or written. The token lives only in this process and is never printed.
 import { buildSignerBackend, staticTokenProvider, loadSecret } from '@agenticprimitives/key-custody';
@@ -39,7 +40,7 @@ export async function estateVaultAccounts(v: VaultSettings, token: string): Prom
     config: { agenticKeyId: keyId },
   } as never)) as Promise<LocalAccount>;
   const [custodian, relayer] = await Promise.all([
-    account(v.AKCS_INTERACTIONS_KEY_ID!.trim(), 'RAW_32_BYTE_DIGEST'),
+    account(v.AKCS_INTERACTIONS_KEY_ID!.trim(), 'ERC4337_USER_OPERATION'),
     account(v.AKCS_RELAY_KEY_ID!.trim(), 'PERSONAL_SIGN_DIGEST'),
   ]);
   return { custodian, relayer };
