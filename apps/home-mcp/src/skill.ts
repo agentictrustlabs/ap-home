@@ -17,28 +17,28 @@ agent's answer with its evidence, never your own knowledge. The server is \`${or
 | You want to | Tool | Notes |
 | --- | --- | --- |
 | Ask about THEIR records, organizations, invitations, messages, treasury, playbook — anything of theirs | \`ask { message }\` | Their own agent. Say it in their words: "what is waiting on me", "what invitations do I have", "who are the members of my church". |
-| Do something as them: send a message, pay, invite, create, record | \`ask { message }\` | Their own agent plans the act. "send carol.me a message: …", "pay nathan.treasury 5 USDC", "invite dave.me to Probe Club". The act runs only under authority (below). |
+| Send a message, pay, invite or create a record | Open Home | The person reviews and starts actions there. |
 | Ask AT an organization they stand in | \`ask { message, addressee }\` | \`addressee\` is an ORGANIZATION name (missio-nexus.org). The org's agent answers under their standing there. NEVER a person's name. |
-| Find agents in the public registry | \`discover_agents { intent }\` | Through their agent, with provenance. Then \`inspect_agent\` or \`engage\` one. |
+| Find agents in the public registry | \`discover_agents { intent }\` | Through their agent, with provenance. Then use \`inspect_agent\`. |
 | Look at one agent before engaging it | \`inspect_agent { agent }\` | Its public card as its registry records pin it: who it says it is, its skills, whether the served card still matches. Read only. |
 | Read what an agent's owner made PUBLIC in their Library | \`public_shelf { agent, document? }\` | A listing of public documents with their signed releases, or one document — served to anyone, no credential. |
-| Ask a SERVICE or ORGANIZATION agent something, as them | \`engage { agent, message }\` | ligonier.svc, missio-nexus.org. NOT a person: a person's agent answers only its own person and refuses. |
-| Continue a run (answer a prompt, finish after they signed) | \`ask { run, supplied? }\` | The runRef from the earlier reply. |
+| Contact a service or organization | Open Home | Use the \`engage\` action there after reviewing the recipient. |
+| Continue a run | Open Home | Only the person can confirm a step or supply an answer. |
 | Read what a run did | \`run { run }\` · \`my_runs {}\` | Receipts, transactions, outcome — never a signature or a wire. |
 | Where they sign | \`grant_link { run }\` | The page on THEIR Home. |
 
 ## Reaching a person
 
-To reach **a person**, ask the connected person's OWN agent to send a message: \`ask { message: "send carol.me a message: hello from me" }\`.
-It lands in carol's inbox, where she reads it herself. \`engage\` and \`addressee\` are for services and organizations; a person's agent
+To reach **a person**, open the connected person’s Home and have them ask their own agent to send the message there. For example, “send carol.me a message”.
+The recipient reads the message in their own inbox. Requests through \`engage\` and \`addressee\` are for services and organizations. A person’s agent
 refuses them for anyone but its own person, and reads nothing of hers for you.
 
 ## Authority — what the replies mean
 
 - \`answer\` — their agent read and answered. Present it as THEIR agent's answer, with what it read.
-- \`done\` — an act completed. If \`acted_under\` is present it ran under a standing wire the person signed in advance (act-as-me); say so.
-- \`authority_required\` — the act needs the person's signature. Call \`grant_link { run }\`, give them the link, and after they sign call \`ask { run }\` on the same run. Never retry the act hoping it goes through; never claim it happened.
-- \`prompt\` — their agent needs an answer from the person (a field). Ask them, then \`ask { run, supplied: [{ stepRef, data }] }\`.
+- \`done\` — read the receipt. A historical \`acted_under\` field describes that past run only.
+- \`authority_required\` — give the person the \`grant_link { run }\` link and let them review and continue in Home.
+- \`prompt\` — direct the person to answer in Home. A connected client cannot confirm a step.
 - \`refused\` — in the agent's words. Relay the words; do not work around them.
 
 ## What never to do

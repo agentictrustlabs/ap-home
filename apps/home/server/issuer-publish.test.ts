@@ -66,3 +66,12 @@ describe('GET /status/<facetKeyId>/<purpose>/<n>', () => {
     expect(rt.asked).toEqual([]);
   });
 });
+
+it('refuses redirects before relaying the issuer document', async () => {
+  const r = await onIssuerDidGet({ env, address: AGENT }, async (_url, options) => {
+    expect(options?.redirect).toBe('manual');
+    return Response.redirect('https://unrelated.example', 302);
+  });
+  expect(r.status).toBe(502);
+  expect(r.headers.has('location')).toBe(false);
+});

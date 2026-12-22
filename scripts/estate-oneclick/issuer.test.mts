@@ -40,8 +40,9 @@ test('the key vault: two P-256 issuing keys, purposes = facet key ids, and one c
   assert.equal(needsUnseal({ ...st, keys: { ...st.keys, 'e1-issuer-vc-jose': 'c', 'e1-issuer-sd-jwt': 'd' } }, 'e1', ISSUER_KEY_SUFFIXES), false);
 });
 
+const label = 'estate-' + 'a'.repeat(32);
 function fakeCvm(opts: { refuseCaller?: string; purposes?: string[] } = {}) {
-  const kmsState = { tenant: true, issuerPurposes: opts.purposes ?? ['ES256_STATUS_SHA256'], callers: ['e1-vault', 'e1-runtime'], keys: { 'e1-relay': 'r', 'e1-interactions-session': 'i' } as Record<string, string> };
+  const kmsState = { tenant: true, label, issuerPurposes: opts.purposes ?? ['ES256_STATUS_SHA256'], callers: ['e1-vault', 'e1-runtime'], keys: { 'e1-relay': 'r', 'e1-interactions-session': 'i' } as Record<string, string> };
   const ran: string[] = [];
   const run: CvmRun = (script) => {
     if (/ status 2>/.test(script)) return `KMS ${JSON.stringify(kmsState)}\n`;
@@ -55,16 +56,16 @@ function fakeCvm(opts: { refuseCaller?: string; purposes?: string[] } = {}) {
 
 test('ensureIssuerVault makes what is missing once; a re-run makes nothing', () => {
   const f = fakeCvm();
-  const first = ensureIssuerVault(f.run, kms, 'e1');
+  const first = ensureIssuerVault(f.run, kms, 'e1', label);
   assert.deepEqual(first, { keys: { 'es256-vc-jose': 'id-e1-issuer-vc-jose', 'es256-sd-jwt': 'id-e1-issuer-sd-jwt' }, caller: true });
   assert.deepEqual(f.ran, ['create-key', 'bind-caller']);
-  assert.deepEqual(ensureIssuerVault(f.run, kms, 'e1'), first);
+  assert.deepEqual(ensureIssuerVault(f.run, kms, 'e1', label), first);
   assert.deepEqual(f.ran, ['create-key', 'bind-caller'], 'nothing twice');
 });
 
 test('a key service that will not bind the issuer caller is reported in its words, never worked around', () => {
   const f = fakeCvm({ refuseCaller: 'Error: unknown signing purpose ES256_STATUS_SHA256' });
-  const r = ensureIssuerVault(f.run, kms, 'e1');
+  const r = ensureIssuerVault(f.run, kms, 'e1', label);
   assert.equal(r.caller, false);
   assert.match((r as { blocked: string }).blocked, /does not know the purpose ES256_STATUS_SHA256 yet .*unknown signing purpose/);
   assert.equal(issuerBindRefusal('Error: tenant locked'), 'the key service would not bind the issuer caller: Error: tenant locked');
@@ -133,7 +134,7 @@ test('Connect is local only and its caller cannot issue credentials', () => {
   assert.deepEqual(ESTATE_ISSUER_CREDENTIAL_TYPES['es256-sd-jwt'], ['demo-person', 'email-connected']);
   for (const purposes of [[], ['ES256_STATUS_SHA256','ES256_ISSUE_SHA256'], ['*']]) {
     const f = fakeCvm({ purposes });
-    assert.equal(ensureIssuerVault(f.run, kms, 'e1').caller, false);
+    assert.equal(ensureIssuerVault(f.run, kms, 'e1', label).caller, false);
   }
 });
 
@@ -142,4 +143,10 @@ test('missing or duplicate status lists cannot complete the issuer step', () => 
   for (const lists of [[x], [x,x,x]]) {
     assert.equal(issuerOutcome({ did:'did:web:example.org', document:{ok:true}, lists }).state,'failed');
   }
+});
+
+test('issuer refuses a tenant bound to another approved request before key creation', () => {
+  const f = fakeCvm();
+  assert.throws(() => ensureIssuerVault(f.run, kms, 'e1', 'estate-' + 'b'.repeat(32)), /operator review/);
+  assert.deepEqual(f.ran, []);
 });

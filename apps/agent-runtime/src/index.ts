@@ -1,3 +1,4 @@
+import { appAskAllowed } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
@@ -169,7 +170,7 @@ import { vaultServerId } from './vault-server-id.js';
 import { bindHarnessAttempt, HarnessApprovalWorkflow, type HarnessWorkflowParams } from './harness-workflow.js';
 import { toErrorCode } from './harness-workflow-core.js';
 export { HarnessApprovalWorkflow };
-import { claimableBy, receiptEvidence, checkpointForCommittedStep, committedStepNote } from './endeavor-authority-steps.js';
+import { runAccess, receiptEvidence, checkpointForCommittedStep, committedStepNote } from './endeavor-authority-steps.js';
 import { parkableCommittedSteps } from './endeavor-committed-steps.js';
 import { publicLibraryRead } from './library-tools.js';
 import { isPublisherSkill, publisherRead } from './publisher-contract.js';
@@ -271,6 +272,7 @@ const RUN_ENDING_OF = (outcome: string): AgentRunFactsV1['ending'] =>
     : 'unknown';
 import { rootClassForDerivedType, type Address, type Hex } from '@agenticprimitives/types';
 import { SessionStoreDO, DurableObjectSessionStore } from './session-store-do';
+import { authenticateMail, reserveMail, validMailFields } from './outbound-mail-policy.js';
 import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hmac';
 import { CATALOG_ROOT_RECORD } from './catalog-pages.js';
 import {
@@ -1217,11 +1219,7 @@ app.use('*', async (c, next) => {
   // /invite/decline — "not interested", from an emailed link. The credential is possession of the emailed
   // token; the effect is a status on that one invitation, nothing else. A browser form post, no session.
   if (c.req.path === '/invite/decline') return next();
-  // /email/send (spec 365) — authorization is ENTIRELY body-carried: a broker-verified Home session (and, for
-  // `as`, stewardship derived from the chain). No ambient cookie authority to forge — a cross-site page
-  // cannot mint a session, and a JSON body is not a form post — so double-submit CSRF adds nothing; the
-  // same rationale as /interactions/*. This is what lets the Home's SERVER send an invitation through the
-  // Worker's email binding (caught live 2026-09-07: the invite ran, the mail never left — "csrf required").
+  // The sending Home authenticates every message with a nonce-bound envelope.
   if (c.req.path === '/email/send') return next();
   // /presence/* — authorization is the bearer (a Home session or a relying app's id_token), body-carried like
   // /email/send; a beat changes nothing of record and a read is gated by the person's own friends view.
@@ -1581,6 +1579,7 @@ async function verifyAppDelegation(env: Env, url: string, auth: string, raw: str
   const chainId = Number(env.CHAIN_ID);
   const dm = env.DELEGATION_MANAGER as Address;
   const principal = sessionWirePrincipal({
+    skill: STANDARD_SURFACE_SKILL,
     enforcers: { timestamp: env.TIMESTAMP_ENFORCER, allowedMethods: env.ALLOWED_METHODS_ENFORCER, allowedTargets: env.ALLOWED_TARGETS_ENFORCER },
     // RUN-9 — the wire must name the agent this ask is AT: the receiver of a forwarded credential, else the asking
     // person's own agent (an ask at the asker's own agent — the only kind this scheme admits; a hop to another agent
@@ -2248,7 +2247,7 @@ app.post('/harness/runs', async (c) => {
   const caller = String(who.sa).toLowerCase() as Address;
   // The SAME rule that gates a resume decides what is listed — one mechanism (ADR-0013). A run this
   // person could not resume is a run they are not shown.
-  const runs = (await runStoreFor(c.env as never).list(addressee)).filter((r) => claimableBy(r, caller));
+  const runs = await visibleRuns(await runStoreFor(c.env as never).list(addressee), accessToRuns(c.env, who, body.session));
   // Spec 398 §5.1 — each row also carries the ONE projected state every surface renders from (`state`), beside
   // the native `awaiting` it always carried. Additive: nothing a caller read before this line changes.
   const rows = runs.sort((a, b) => b.updatedAt - a.updatedAt).map((r) => ({ ...r, state: projectRunState({ kind: 'suspended', awaiting: r.awaiting?.kind, expired: isExpired(r) }).state }));
@@ -3024,6 +3023,21 @@ export async function runUnattendedAsk(env: Env, row: TriggerScheduleV1, runRef:
  * `self`, or a steward whose wire is a governance-shaped, ERC-1271-valid, unrevoked delegation FROM the org TO the
  * caller. A row without a verifying wire is a member, and a member is refused here.
  */
+// An app's ask delegation cannot supply a steward identity. Recheck the authenticated
+// person's standing against the checkpoint's principal on each new request.
+function accessToRuns(env: Env, who: { sa: string; app?: true }, session?: string) {
+  return runAccess(who.sa.toLowerCase() as Address, async principal => {
+    if (!session || who.app) return false;
+    return mayOverseeAgent(env, await actorOfSession(env, who, session), principal);
+  });
+}
+async function visibleRuns<T extends Parameters<ReturnType<typeof runAccess>>[0]>(
+  rows: T[], allowed: ReturnType<typeof runAccess>,
+): Promise<T[]> {
+  const decisions = await Promise.all(rows.map(allowed));
+  return rows.filter((_, i) => decisions[i]);
+}
+
 async function mayOverseeAgent(env: Env, caller: Address | Actor, agent: Address, presented: readonly unknown[] = []): Promise<boolean> {
   const actor: Actor = typeof caller === 'string' ? { sa: caller } : caller;
   return (await mayActFor(mayActForDeps(env), actor, agent, presented)).ok;
@@ -4790,7 +4804,7 @@ app.post('/harness/cancel', async (c) => {
   const caller = String(who.sa).toLowerCase() as Address;
   const stored = await runStoreFor(c.env as never).load(addressee, body.runRef).catch(() => null);
   if (!stored) return c.json({ ok: false, error: 'no such unfinished run — it finished, expired, or was never here' }, 404);
-  if (!claimableBy(stored, caller)) return c.json({ ok: false, error: 'this run is not yours to stop' }, 403);
+  if (!await accessToRuns(c.env, who, body.session)(stored)) return c.json({ ok: false, error: 'this run is not yours to stop' }, 403);
   const happened = (stored.executed?.completed ?? []).map((x) => x.stepRef);
   const at = Date.now();
   const existing = await getRecord(c.env as never, addressee, body.runRef).catch(() => null);
@@ -5320,7 +5334,7 @@ app.get('/harness/run', async (c) => {
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
   const stored = await runStoreFor(c.env as never).load(addressee, runRef).catch(() => null);
   if (!stored) return c.json({ ok: false, error: 'no such run' }, 404);
-  if (!claimableBy(stored, String(who.sa).toLowerCase() as Address)) return c.json({ ok: false, error: 'this run belongs to someone else' }, 403);
+  if (!await accessToRuns(c.env, who, session)(stored)) return c.json({ ok: false, error: 'this run belongs to someone else' }, 403);
   return c.json({
     ok: true, runRef: stored.runRef, addressee: stored.addressee, message: stored.message,
     ...(stored.plan ? { plan: stored.plan } : {}),
@@ -5401,6 +5415,11 @@ app.post('/harness/ask', async (c) => {
   }
   if ((!body?.session && !viaApp) || !body?.addressee || !(body.message?.trim() || body.runRef)) {
     return c.json({ ok: false, error: 'session (or an A2A-Session app delegation), addressee and either a message or the runRef of a run to resume are required' }, 400);
+  }
+  // Apply the same boundary to direct and forwarded app delegations. Never
+  // derive authority from a caller-controlled template, plan or confirmation.
+  if (viaApp?.ok && !appAskAllowed(body)) {
+    return c.json({ ok: false, error: 'Connected clients may ask a question or perform discovery. Review actions at Home.' }, 403);
   }
   let who: {ok:true;sa:Address;caip:string} | {ok:false;status:number;error:string} = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
   if (!who.ok && who.status === 401 && isInWorkerRequest(c.req.raw) && body.subjectAsk && body.session && body.addressee &&
@@ -5592,7 +5611,8 @@ app.post('/harness/ask', async (c) => {
     // someone else can pick up is a run someone else can finish.
     // A person's half-finished run is theirs; an unclaimed WORK ITEM (a plan step awaiting authority) is
     // claimable by whoever can actually mint its mandate — which is the gate on advancing it either way.
-    if (stored && !claimableBy(stored, String(who.sa).toLowerCase() as Address)) {
+    if (stored && viaApp?.ok) return c.json({ ok: false, error: 'Only a Home session may continue a pending run.' }, 403);
+    if (stored && !await accessToRuns(c.env, who, viaApp ? undefined : body.session)(stored)) {
       return c.json({ ok: false, error: 'this run belongs to someone else' }, 403);
     }
     if (faithCollaboration && body.runRef && (!stored || (stored.intent?.context as {faithBinding?:string}|undefined)?.faithBinding !== faithCommitmentDigest(faithCollaboration))) return c.json({ok:false,error:'The continuation belongs to a different faith contribution.'},403);
@@ -5771,6 +5791,7 @@ app.post('/harness/ask', async (c) => {
     const { result, resolved, interactionFor, trace, tools: offeredTools, events: runEvents, presentedRefs, playbook: askedPlaybook, bill } = await runUnderMandateBilled(c.env as unknown as HarnessEnv, askDeps, {
       traceContext: traceContextOf(c.req.raw.headers), marks,
       ...(faithCollaboration ? {faithCollaborationRole: faithCollaboration.role} : {}),
+      appReadOnly: viaApp?.ok === true,
       intent, presented: turn.presented, person: who.sa as Address, session: body.session, runRefs: { begin: async () => true } /* begun above, by this turn */, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
       conversation: conversation && conversation.type === 'ap.context.conversation-memory.v1' ? conversation : null,
       ...(memory && memory.entries.length ? { memory } : {}),
@@ -6091,7 +6112,7 @@ app.post('/harness/ask', async (c) => {
     // Started beside the wait above and the conversation write below — three independent reads and a write of
     // the asker's own planes, once run one after another (measured 2.5–3 s after the loop, 2026-09-21).
     const otherRunsP = marks.time('read:runs', () => runStoreFor(c.env as never).list(addressee)
-      .then((rs) => rs.filter((r) => r.runRef !== runRef && claimableBy(r, String(who.sa).toLowerCase() as Address)))
+      .then((rs) => visibleRuns(rs.filter(r => r.runRef !== runRef), accessToRuns(c.env, who, viaApp ? undefined : body.session)))
       .catch(() => []));
     // Spec 366 R2 — S: the profile answer naming R, with this agent's own run and receipts as evidence.
     // A READ THAT REFUSED IS A REFUSAL, not an answer (spec 366 R4). A tool answers a stranger with
@@ -12778,24 +12799,17 @@ app.post('/friend-invitation/:step', async (c) => {
 app.post('/email/send', async (c) => {
   const rawBody = await c.req.text();
   const body = (() => { try { return JSON.parse(rawBody); } catch { return null; } })() as { session?: string; to?: string; subject?: string; text?: string; html?: string; as?: string } | null;
-  if (!body?.to || !body.text?.trim()) return c.json({ ok: false, error: 'to and text are required' }, 400);
-  // TWO CREDENTIALS, one at a time. A PERSON's Home session writes as themselves (or as an organization
-  // they steward); the HOME'S SERVER, with no person in the loop — a sign-in code, a verification — writes
-  // SYSTEM mail under the same HMAC bridge envelope the custody routes accept (SEC-010: freshness + single-
-  // use nonce). System mail goes out as the deployment's own address and threads nowhere: there is no
-  // correspondent whose thread it belongs to.
-  let who: { ok: true; sa: string } | { ok: false; error: string; status: number };
-  let system = false;
+  const secret = c.env.A2A_CUSTODY_BRIDGE_SECRET;
+  if (!secret) return c.json({ ok: false, error: 'outbound mail is not configured' }, 503);
+  if (!await authenticateMail({ request: c.req.raw, rawBody, secret, nonces: bridgeNonceStore(c.env) }))
+    return c.json({ ok: false, error: 'a signed Home message is required' }, 401);
+  if (!body?.to || !body.text || !validMailFields(body)) return c.json({ ok: false, error: 'invalid mail fields' }, 400);
+  const system = body.session === undefined;
+  let who: { sa: string } = { sa: '' };
   if (body.session) {
     const v = await verifyHomeSession(body.session, c.env);
     if (!v.ok) return c.json({ ok: false, error: v.error }, v.status as 401);
-    who = { ok: true, sa: String(v.sa) };
-  } else {
-    const secret = c.env.A2A_CUSTODY_BRIDGE_SECRET;
-    if (!secret) return c.json({ ok: false, error: 'session required (no bridge configured for system mail)' }, 401);
-    const ev = await verifyBridgeCall({ request: c.req.raw, rawBody, secret, expectedAudience: 'email.send', nonces: bridgeNonceStore(c.env) });
-    if (!ev.ok) return c.json({ ok: false, error: `unauthorized: ${ev.reason}` }, 401);
-    who = { ok: true, sa: '' }; system = true;
+    who = v;
   }
   const to = body.to.trim().toLowerCase();
   if (!isEmailAddress(to)) return c.json({ ok: false, error: `"${body.to}" is not an email address` }, 400);
@@ -12827,6 +12841,10 @@ app.post('/email/send', async (c) => {
     if (standing?.relation !== 'steward' && standing?.relation !== 'self') return c.json({ ok: false, error: `you do not steward ${org} — mail goes out only as an agent you steward` }, 403);
     from = org;
   }
+  const admission = await reserveMail(c.env.OPS, secret, {
+    nonce: c.req.header('x-bridge-nonce') ?? '', to, sender: system ? null : who.sa,
+  });
+  if (admission !== 200) return c.json({ ok: false, error: admission === 429 ? 'mail limit reached' : 'mail counters unavailable' }, admission);
   const fromName = system ? (c.env.EMAIL_FROM_NAME ?? null) : c.env.AGENT_NAME_REGISTRY && c.env.AGENT_NAME_UNIVERSAL_RESOLVER
     ? await new AgentNamingClient({
         rpcUrl: c.env.RPC_URL, chainId: Number(c.env.CHAIN_ID),
@@ -12836,7 +12854,7 @@ app.post('/email/send', async (c) => {
   const subject = (body.subject ?? '').trim() || `A message from ${fromName ?? 'an agent'}`;
   // System mail is sent VERBATIM — a sign-in code with a signature line appended is a stranger's mail.
   const text = system ? body.text.trim() : `${body.text.trim()}\n\n— ${fromName ?? from}, via ${new URL(c.env.ALLOWED_ORIGINS?.split(',')[0] ?? 'https://faithnet.me').host}`;
-  const sent = await sender.send({ to, subject, text, ...(body.html?.trim() ? { html: body.html } : {}) });
+  const sent = await sender.send({ to, subject, text, ...(system && body.html?.trim() ? { html: body.html } : {}) });
   if (!sent.ok) return c.json({ ok: false, error: sent.error ?? 'the email did not go', via: sent.via }, 502);
 
   // THEIR OWN COPY, in the thread with that address. Best-effort: the mail HAS gone, and failing the

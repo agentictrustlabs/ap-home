@@ -5,7 +5,7 @@
 //   2. every status list the Home serves is signed by ITS facet, within its 48 hours, and ≥ 131,072 entries
 //      (verifiable-credentials `verifyStatusListJwt`, privacy-credentials `checkTokenStatus`).
 // It returns findings; estate-oneclick/issuer.mts `issuerOutcome` turns them into the step's state.
-import { verifyIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
+import { verifyIssuerDidDocument, issuerDidWeb, issuerDidDocumentUrl, type IssuerDidChainView } from '@agenticprimitives/registry-kit';
 import { decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus } from '@agenticprimitives/privacy-credentials';
 import { createPublicClient, http } from 'viem';
@@ -13,7 +13,41 @@ import { classifiedSignatureVerifier } from '../../apps/shared/src/classified-si
 import { STATUS_PURPOSES, facetLiveness, issuerDidChainView, issuerDidHost, statusListUrl, type EstateIssuerV1 } from '../../apps/shared/src/estate-issuer.ts';
 import type { IssuerCheck } from '../estate-oneclick/issuer.mts';
 
-export type FetchText = (url: string) => Promise<{ status: number; text: string }>;
+export type FetchText = (url: string) => Promise<{ status: number; text: string; mediaType: string }>;
+
+/** Public issuer artifacts only. A login page or a redirected document is not an issuer. */
+export async function readIssuerResource(url: string, read: typeof fetch = fetch) {
+  const res = await read(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+  if (res.redirected || (res.status >= 300 && res.status < 400)) throw Error('Issuer resource redirect refused');
+  const mediaType = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  const cap = 1024 * 1024;
+  const reader = res.body?.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '', size = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > cap) throw Error('Issuer resource exceeds one MiB');
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+  return { status: res.status, text, mediaType };
+}
+
+export function verifyPublishedDid(doc: unknown, view: IssuerDidChainView, expectedIssuerDid: string) {
+  // Enforce the pin here too while installed registry-kit releases are transitioning.
+  if ((doc as { id?: unknown } | null)?.id !== expectedIssuerDid)
+    return { ok: false as const, reason: 'document_mismatch', detail: 'The DID differs from the approved Home and issuer.' };
+  const pinned = { ...view, expectedIssuerDid };
+  return verifyIssuerDidDocument(doc, pinned);
+}
 
 export async function checkIssuerPublication(input: {
   issuer: EstateIssuerV1;
@@ -26,18 +60,23 @@ export async function checkIssuerPublication(input: {
 }): Promise<IssuerCheck> {
   const { issuer, homeOrigin } = input;
   const now = input.nowMs ?? Date.now();
+  const origin = new URL(homeOrigin);
+  if (origin.protocol !== 'https:' || origin.origin !== homeOrigin || /^\d+\.\d+\.\d+\.\d+$/.test(origin.hostname))
+    throw Error('Issuer publication requires the approved HTTPS Home origin');
   const did = issuerDidWeb(issuerDidHost(homeOrigin), issuer.agent);
   const chain = { id: issuer.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
   const live = await facetLiveness(issuer, { client: pc as never, signatures: classifiedSignatureVerifier(pc as never, { usv: input.usv }), nowMs: now });
 
   let document: IssuerCheck['document'];
-  const served = await input.fetchText(`${new URL(homeOrigin).origin}/a/${issuer.agent.toLowerCase()}/did.json`);
+  const served = await input.fetchText(issuerDidDocumentUrl(did));
   if (served.status !== 200) document = { ok: false, reason: `the Home answered ${served.status}: ${served.text.slice(0, 160)}` };
+  else if (!['application/did+json', 'application/did+ld+json', 'application/json'].includes(served.mediaType))
+    document = { ok: false, reason: 'Unexpected DID document media type' };
   else {
     let doc: unknown;
     try { doc = JSON.parse(served.text); } catch { doc = null; }
-    const v = verifyIssuerDidDocument(doc, issuerDidChainView(issuer, live, homeOrigin));
+    const v = verifyPublishedDid(doc, issuerDidChainView(issuer, live, homeOrigin), did);
     document = v.ok ? { ok: true } : { ok: false, reason: `${v.reason}: ${v.detail}` };
     const dead = live.filter((l) => !l.live);
     if (v.ok && dead.length) document = { ok: false, reason: `facets not live on chain: ${dead.map((l) => `${l.keyId} (${l.live ? '' : l.reason})`).join(', ')}` };
@@ -53,6 +92,10 @@ export async function checkIssuerPublication(input: {
         let reason = `the Home answered ${r.status}`;
         try { const j = JSON.parse(r.text) as { error?: string; reason?: string }; reason = [j.error, j.reason].filter(Boolean).join(': ') || reason; } catch { /* not JSON */ }
         lists.push({ url, ok: false, reason });
+        continue;
+      }
+      if (r.mediaType !== (purpose === 'token' ? 'application/statuslist+jwt' : 'application/vc+jwt')) {
+        lists.push({ url, ok: false, reason: 'Unexpected status list media type' });
         continue;
       }
       if (purpose === 'token') {
