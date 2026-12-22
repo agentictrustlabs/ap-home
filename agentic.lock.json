@@ -51,7 +51,7 @@
     "@agenticprimitives/provenance-node": "0.0.0-alpha.29",
     "@agenticprimitives/rate-control": "0.0.0-alpha.6",
     "@agenticprimitives/rate-control-cloudflare": "0.0.0-alpha.6",
-    "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
+    "@agenticprimitives/registry-kit": "0.0.0-alpha.33",
     "@agenticprimitives/related-agents": "0.0.0-alpha.46",
     "@agenticprimitives/runtime-member": "0.0.0-alpha.31",
     "@agenticprimitives/situations": "0.0.0-alpha.34",

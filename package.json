@@ -59,7 +59,7 @@
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/orchestration": "0.0.0-alpha.32",
-    "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
+    "@agenticprimitives/registry-kit": "0.0.0-alpha.33",
     "@agenticprimitives/runtime-member": "0.0.0-alpha.31",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "@playwright/test": "1.63.0",
