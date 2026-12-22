@@ -308,9 +308,8 @@ export type EstateStage = 'development' | 'production';
 export const DEMO_SETTINGS = ['DEMO_PERSONAS_ENABLED', 'DEMO_PERSONA_SYSTEM_SIGNING'] as const;
 export type DemoSetting = (typeof DEMO_SETTINGS)[number];
 
-/** The demo settings a NEW development estate is declared with: on. Demo people must keep doing on a development
- *  estate everything they do today (spec 448 §0, 2026-12-02). */
-export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'true'> = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' };
+/** A new estate can be internet-facing from its first build. Keep demo identities off. */
+export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'false'> = { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false' };
 
 /** The Home's demo settings, as the declaration decides them. A production estate is off whatever it says (and
  *  `demoSettingFindings` fails it for saying otherwise); a development estate gets exactly what it declares. */

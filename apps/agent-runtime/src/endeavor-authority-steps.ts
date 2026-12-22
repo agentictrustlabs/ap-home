@@ -234,20 +234,26 @@ export function engagesProvider(step: WorkStep, capability: string, ownOffers: R
   return null;
 }
 
-/**
- * May this caller resume this run?
- *
- * Ownership here protects a person's HALF-FINISHED ANSWERS — their signatures, the credential they named
- * — from being driven by somebody else. A work item awaiting authority has none of that: nobody has
- * answered anything, and the only way to advance it is to present a mandate, which requires custody of
- * the principal. So an unclaimed work item is claimable by whoever can actually authorize it, and the
- * moment a person answers into it, it is theirs.
- *
- * The gate on ADVANCING a run is always the mandate, never this.
- */
-export function claimableBy(checkpoint: Pick<HarnessRunCheckpointV1, 'asker' | 'openToStewards' | 'supplied'>, caller: Address): boolean {
+type RunOwner = Pick<HarnessRunCheckpointV1, 'asker' | 'openToStewards' | 'supplied'>;
+
+/** The verified principal is derived server-side for this request. A run drops out
+ * of shared stewardship as soon as the first answer is stored. */
+export function claimableBy(checkpoint: RunOwner, caller: Address, verifiedPrincipal?: Address): boolean {
   if (checkpoint.asker.toLowerCase() === caller.toLowerCase()) return true;
-  return !!checkpoint.openToStewards && checkpoint.supplied.length === 0;
+  return checkpoint.openToStewards === true && checkpoint.supplied.length === 0 &&
+    checkpoint.asker.toLowerCase() === verifiedPrincipal?.toLowerCase();
+}
+
+/** Memoize only within one request, independently for each principal on a listing. */
+export function runAccess(caller: Address, oversees: (principal: Address) => Promise<boolean>) {
+  const checks = new Map<Address, Promise<boolean>>();
+  return async (cp: RunOwner): Promise<boolean> => {
+    if (claimableBy(cp, caller)) return true;
+    if (!cp.openToStewards || cp.supplied.length !== 0) return false;
+    const principal = cp.asker.toLowerCase() as Address;
+    if (!checks.has(principal)) checks.set(principal, Promise.resolve().then(() => oversees(principal)).catch(() => false));
+    return await checks.get(principal) === true && claimableBy(cp, caller, principal);
+  };
 }
 
 /** What the endeavor is told while the step waits. Names the capability, the principal whose authority is
