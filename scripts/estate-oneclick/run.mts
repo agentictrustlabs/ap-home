@@ -43,7 +43,7 @@ import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signed
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, retryWhileBusy, withEgress, type AzRun, type CvmRun } from './kms.mts';
+import { azArgs, hostedVault, ensureHomeGate, ensureKeyVault, mintToken, retryWhileBusy, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
@@ -199,9 +199,16 @@ function makeCtx(): Ctx {
       const joined = args.join(' ');
       if (cmd === 'az') {
         const script = args[args.indexOf('--scripts') + 1] ?? '';
-        if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, callers: [...kms.callers], keys: kms.keys })}`);
+        if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, callers: [...kms.callers], keys: kms.keys,
+          runtime: kms.callers.has(request.id+'-runtime') ? {callerId:fakeUuid('runtime'), signingPurposes:TOWN.kms.runtimeSigningPurposes.split(',')} : null })}`);
         if (script.includes('create-tenant')) kms.tenant = true;
         for (const m of script.matchAll(/bind-caller .*?--subject (\S+)/g)) kms.callers.add(m[1]);
+        if (script.includes('AP_PROVISION_DONE')) {
+          for (const purpose of ['relay','interactions-session','home-gate']) {
+            if (script.includes('--purpose '+purpose)) kms.keys[request.id+'-'+purpose] = fakeUuid(purpose);
+          }
+          return cvmOut('AP_PROVISION_DONE');
+        }
         if (script.includes('create-key')) {
           kms.keys[`${request.id}-relay`] = fakeUuid('relay');
           kms.keys[`${request.id}-interactions-session`] = fakeUuid('interactions');
@@ -262,6 +269,7 @@ const names = workerNames(request.id);
 // A saved Vercel project always retains its original origin.
 const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
 if (cloudHome && !TOWN.deployment) throw Error('Cloudflare Home requires a descriptor town');
+let verifiedGateId: string | undefined; // in memory only. A resumed Home rechecks its own vault.
 let cloudBuild: Record<string,string> | undefined;
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
 const ctx = makeCtx();
@@ -721,7 +729,13 @@ const steps: Record<string, Step> = {
         ids = { relay: p.relayKeyId, interactions: p.interactionsKeyId };
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
-        ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
+        if (cloudHome && useVaultGate()) {
+          const verified = hostedVault(az, cvm, TOWN.kms, request.id, tenantLabel);
+          ids = verified;
+          verifiedGateId = verified.homeGate;
+        } else {
+          ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
+        }
         tokens = { vault: mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`), runtime: mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`) };
       }
       setVar('runtime', 'AKCS_RELAY_KEY_ID', ids.relay);
@@ -811,7 +825,7 @@ const steps: Record<string, Step> = {
       const forbidden = /^(A2A_MASTER_PRIVATE_KEY|A2A_INTERACTIONS_SESSION_PRIVATE_KEY)=.*$/gm;
       try {
         writeFileSync(LOCAL, full.replace(forbidden, ''), { mode: 0o600 });
-        ctx.sh('bash', ['scripts/set-estate-secrets.sh', request.id]);
+        ctx.sh('bash', ['scripts/set-estate-secrets.sh', request.id, ...(cloudHome ? ['--bulk'] : [])], { secret: true });
       } finally {
         writeFileSync(LOCAL, full, { mode: 0o600 });
       }
@@ -900,7 +914,7 @@ const steps: Record<string, Step> = {
       const vaultGate = useVaultGate();
       let gateVars: { sensitive: Record<string, string>; plain: Record<string, string> } = { sensitive: {}, plain: {} };
       if (vaultGate) {
-        const keyId = DRY ? 'dry-home-gate' : withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
+        const keyId = DRY ? 'dry-home-gate' : verifiedGateId ?? withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
         const token = DRY ? 'dry' : mintToken(cvm, TOWN.kms, request.id, `${request.id}-home`);
         const rv = wranglerVars(TOML_PATHS.runtime, request.id);
         if (!DRY && (!rv.AKCS_BASE_URL || !rv.AKCS_TENANT_ID)) throw new Error('the runtime has no AKCS_BASE_URL / AKCS_TENANT_ID — run key-vault first');

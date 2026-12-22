@@ -46,6 +46,8 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     // tickets and payments; it cannot read, use or sign with the relay or the interactions key (keys.rs checks the
     // caller's purposes against the key's own purpose on every operation).
     bindHome: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-home --name "${id} home" --operations status,key-read,key-public-key,key-sign --purposes home-gate --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes EIP712 2>&1 | tail -1`),
+    createSigningKey: (purpose: 'relay' | 'interactions-session' | 'home-gate') =>
+      withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-${purpose} --kind SIGNING --purpose ${purpose}`),
     createHomeGateKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-home-gate --kind SIGNING --purpose home-gate 2>&1 | tail -1`),
     createKeys: withEnv(k, `for s in relay interactions-session; do ${op} create-key --tenant-id ${tenant} --name ${id}-$s --kind SIGNING --purpose $s 2>&1 | python3 -c 'import json,sys; t=sys.stdin.read(); i=t.find("{"); d=json.loads(t[i:t.rfind("}")+1]); print(d["purpose"],d["keyId"])' ; done`),
     mint: (subject: string) => {
@@ -141,6 +143,54 @@ export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label = id): str
   const key = st.keys[`${id}-home-gate`];
   if (!key) throw new Error(`the key custody has no key ${id}-home-gate after creating it`);
   return key;
+}
+
+/**
+ * Hosted estate with a vault-backed Home gate. One attestation window for all
+ * three keys. Only send non-secret setup commands together. Each batch is
+ * sequential on the VM, followed by an authoritative read before proceeding.
+ * Tokens are still minted separately, after the temporary network is removed.
+ */
+export function hostedVault(az: AzRun, run: CvmRun, k: Kms, id: string, label = id) {
+  const c = commands(k, id, id, label);
+  const purposes = ['relay', 'interactions-session', 'home-gate'] as const;
+  const batch = (steps: string[]) => {
+    if (!steps.length) return;
+    const out = run(`bash -eo pipefail <<'AP_PROVISION'
+${steps.map(step => `(\n${step}\n) >/dev/null`).join('\n')}
+echo AP_PROVISION_DONE
+AP_PROVISION`, { secret: true });
+    // Azure also returns a message for a command whose guest process failed.
+    if (!/^AP_PROVISION_DONE\s*$/m.test(out)) throw Error('Vault setup interrupted. Resume from the last verified state.');
+  };
+  return withEgress(az, run, k, id, () => {
+    let st = readStatus(run, k, id);
+    const grant = runtimeGrant(st, k);
+    const setup = [];
+    if (!st.tenant) setup.push(c.createTenant);
+    if (!st.callers.includes(id+'-vault')) setup.push(c.bindVault);
+    if (!st.callers.includes(id+'-runtime')) setup.push(c.bindRuntime);
+    else if (grant === 'stale') setup.push(c.rebindRuntime(st.runtime!.callerId));
+    if (!st.callers.includes(id+'-home')) setup.push(c.bindHome);
+    if (setup.length) {
+      batch(setup);
+      st = readStatus(run, k, id);
+    }
+    const verify = (s: KmsState) => {
+      if (!s.tenant || !['vault','runtime','home'].every(role=>s.callers.includes(id+'-'+role))
+          || runtimeGrant(s,k) !== 'current') throw Error('The vault cannot confirm the three callers and runtime signing purposes');
+    };
+    verify(st);
+    const missing = purposes.filter(p=>!st.keys[id+'-'+p]);
+    if (missing.length) {
+      batch(missing.map(p=>c.createSigningKey(p)));
+      st = readStatus(run,k,id);
+      verify(st);
+    }
+    const keys = purposes.map(p=>st.keys[id+'-'+p]);
+    if (keys.some(key=>!key) || new Set(keys).size!==3) throw Error('The three distinct vault key IDs could not be confirmed');
+    return {relay:keys[0]!, interactions:keys[1]!, homeGate:keys[2]!};
+  }, purposes);
 }
 
 /** A caller token for one Worker: minted on the CVM, returned to the caller, never printed. */
