@@ -1425,7 +1425,7 @@ async function main() {
       const cp = await checkpoint();
       // The town's parts carry their operator notes on every report (there is no handover to carry them).
       const notes = PART === 'town' || PART === 'finish' ? { operatorNotes: state.operatorNotes } : {};
-      const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, { retries: cp ? 4 : 0 });
+      const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, cp ? { retries: 4 } : {});
       if (cp && SITE && !delivered && !DRY) throw new Error('the site did not confirm the custody checkpoint — stopping rather than risk losing the only copy');
       if (outcome === 'done') state.done.push(id);
       save();
