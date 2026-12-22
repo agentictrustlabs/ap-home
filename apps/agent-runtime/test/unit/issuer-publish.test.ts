@@ -40,7 +40,7 @@ async function issuerWith(keys: Record<EstateIssuerSuite, LocalKey>): Promise<Es
     const anchor = facetAnchor({ agent: AGENT, facetDigest: facetDigestOf(facetHash), chainId: 34348, attestationRegistry: REGISTRY });
     facets.push({ suite, akcsKeyId: `akcs-${suite}`, document: { facet, facetHash, signature: '0x01' as const }, attestation: anchor.uid });
   }
-  return { type: 'ap.estate-issuer.v1', agent: AGENT, chainId: 34348, attestationRegistry: REGISTRY, facets };
+  return { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent: AGENT, chainId: 34348, attestationRegistry: REGISTRY, facets };
 }
 
 function memoryCache() {
@@ -192,11 +192,12 @@ describe('the issuer status lists (spec 461 §3)', () => {
 });
 
 it('does not sign an all-valid replacement when a bound status source is missing', async () => {
-  const { deps, issuer } = await setup({ listBits: async () => null });
+  const { deps, issuer } = await setup();
+  issuer.statusMode = 'vault';
   const key = issuer.facets[0]!.document.facet.keyId;
   const response = await serveIssuerStatus(deps, new URL(statusListUrl(HOME,key,'revocation')).pathname);
   expect(response.status).toBe(503);
-  expect(JSON.parse(response.body).reason).toBe('status projection unavailable');
+  expect(JSON.parse(response.body).error).toBe('status_projection_unavailable');
 });
 
 it('uses only the issuer caller and gives custody the exact status input without a digest or evidence key', async () => {
@@ -233,4 +234,117 @@ it('uses only the issuer caller and gives custody the exact status input without
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('vault-backed status set', () => {
+  async function configured() {
+    const ctx = await setup();
+    ctx.issuer.statusMode = 'vault';
+    const facet = facetOf(ctx.issuer, 'es256-vc-jose').document.facet;
+    const token = facetOf(ctx.issuer, 'es256-sd-jwt').document.facet;
+    const head = { issuer:'eip155:34348:'+AGENT, sequence:1, count:1,
+      inventoryDigest:'0x'+'1'.repeat(64),freshUntilMs:NOW+30000 };
+    const slots: Array<{list:string; index:number; status:'valid'|'suspended'|'revoked'}> = [
+      { list:facet.keyId,index:77,status:'suspended' },{ list:token.keyId,index:4242,status:'suspended' },
+    ];
+    ctx.deps.statusSource = { current:async()=>head,restore:async()=>slots };
+    const read = (purpose: 'revocation'|'suspension'|'token') =>
+      serveIssuerStatus(ctx.deps,new URL(statusListUrl(HOME,purpose === 'token' ? token.keyId : facet.keyId,purpose)).pathname);
+    return { ...ctx,head,slots,facet,token,read };
+  }
+  it('publishes three lists together, recovers after a cache wipe and follows a changed head immediately', async () => {
+    const { read,token,facet,head,slots,m,deps } = await configured();
+    const check = async (status: 'valid'|'suspended'|'revoked') => {
+      const list = await read('token');
+      expect(list.status).toBe(200);
+      expect(list.cacheSeconds).toBe(0);
+      const uri = statusListUrl(HOME,token.keyId,'token');
+      expect(await checkTokenStatus({idx:4242,uri},list.body,{facet:token,nowSeconds:NOW/1000})).toMatchObject({ok:true,status});
+      for (const purpose of ['revocation','suspension'] as const) {
+        const url = statusListUrl(HOME,facet.keyId,purpose);
+        const did = 'did:web:test-one-home.vercel.app:a:'+AGENT;
+        const result = await verifyStatusListJwt((await read(purpose)).body,{facet:facet as never,
+          kid:did+'#'+facet.keyId,issuerDid:did,listUrl:url,nowMs:NOW});
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        const entry = { id:url+'#77',type:'BitstringStatusListEntry' as const,statusPurpose:purpose,statusListIndex:'77',statusListCredential:url };
+        const expected = purpose === 'revocation' ? 'revoked' : 'suspended';
+        expect(await checkBitstringStatus(entry,result.list,{nowMs:NOW})).toEqual({ok:true,status:status===expected ? status : 'valid'});
+      }
+    };
+    expect((await resignDueStatusLists(deps)).signed).toHaveLength(3);
+    expect(m.size).toBe(1);
+    await check('suspended');
+    m.clear();
+    await check('suspended');
+    for (const state of ['valid','revoked'] as const) {
+      head.sequence++;
+      head.inventoryDigest = '0x'+String(head.sequence).repeat(64);
+      slots.forEach(s=>{ s.status = state; });
+      await check(state);
+    }
+    head.sequence--;
+    expect((await read('token')).status).toBe(503);
+  });
+  it('a cache hit never excuses a stale, missing or conflicting head or a withdrawn facet', async () => {
+    const { read,head,deps } = await configured();
+    expect((await read('token')).status).toBe(200);
+    head.freshUntilMs = NOW;
+    expect((await read('token')).status).toBe(503);
+    head.freshUntilMs = NOW+1;
+    head.inventoryDigest = '0x'+'7'.repeat(64);
+    expect((await read('token')).status).toBe(503);
+    head.inventoryDigest = '0x'+'1'.repeat(64);
+    deps.liveness = async()=>[];
+    expect((await read('token')).status).toBe(503);
+    deps.statusSource = undefined;
+    expect((await read('token')).status).toBe(503);
+  });
+  it('never publishes part of a failed set, including after the last signature fails', async () => {
+    const { read,head,slots,m,deps } = await configured();
+    await read('revocation');
+    const before = [...m.values()];
+    head.sequence++;
+    deps.signerFor = async () => ({ unavailable:'private diagnostic' });
+    const response = await read('token');
+    expect(response.status).toBe(503);
+    expect(response.body).not.toContain('private');
+    const failLast = await configured();
+    const original = failLast.deps.signerFor;
+    failLast.deps.signerFor = f => f.suite === 'es256-sd-jwt' ? Promise.resolve({unavailable:'last'}) : original(f);
+    expect((await failLast.read('revocation')).status).toBe(503);
+    expect(failLast.m.size).toBe(0);
+    slots.pop();
+    expect((await read('token')).status).toBe(503);
+    expect([...m.values()]).toEqual(before);
+  });
+  it('refuses downgrade to bootstrapping after a vault publication', async () => {
+    const { read,deps,issuer } = await configured();
+    expect((await read('token')).status).toBe(200);
+    issuer.statusMode = 'bootstrap';
+    deps.statusSource = undefined;
+    expect((await read('revocation')).status).toBe(503);
+    expect((await resignDueStatusLists(deps)).unavailable[0]?.reason).toBe('status_mode_rollback');
+  });
+  it('rebuilds changed cache bytes and refuses an incomplete projection even with a valid signer', async () => {
+    const { read,m,slots,head } = await configured();
+    expect((await read('token')).status).toBe(200);
+    const [url,cache] = [...m.entries()][0]!;
+    const corrupt = JSON.parse(cache.body);
+    for (const key of Object.keys(corrupt.lists)) corrupt.lists[key] = 'corrupt';
+    m.set(url,{ ...cache,body:JSON.stringify(corrupt) });
+    const restored = await read('token');
+    expect(restored.status).toBe(200);
+    expect(restored.body).not.toBe('corrupt');
+    head.sequence++;
+    slots.pop();
+    expect((await read('token')).status).toBe(503);
+  });
+  it('fails before cache commit if the verified revision advances during signing', async () => {
+    const { read,head,m,deps } = await configured();
+    const original = deps.signerFor;
+    deps.signerFor = async f => { head.sequence++; return original(f); };
+    expect((await read('token')).status).toBe(503);
+    expect(m.size).toBe(0);
+  });
 });

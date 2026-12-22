@@ -1192,7 +1192,7 @@ const steps: Record<string, Step> = {
       let issuer: import('../../apps/shared/src/estate-issuer.ts').EstateIssuerV1;
       if (DRY) {
         ctx.recorded.push(`issuerOnChain --estate ${request.id} --agent ${agent} --facets ${facets.map((f) => f.facet.keyId).join(',')} --run   (in process, through the key vault)`);
-        issuer = { type: 'ap.estate-issuer.v1', agent, chainId: TOWN.chain.id, attestationRegistry: fakeAddr('registry') as `0x${string}`, facets: [] };
+        issuer = { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent, chainId: TOWN.chain.id, attestationRegistry: fakeAddr('registry') as `0x${string}`, facets: [] };
       } else {
         const v = localVars();
         if (!v.RPC_URL) throw new Error('the custody file lacks RPC_URL — re-run from chain-access');
