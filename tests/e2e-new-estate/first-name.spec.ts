@@ -32,12 +32,15 @@ test('an unnamed deployed member checks a .me name at AP Commons', async ({ page
     await page.goto('/you#session=' + homeSession + '&via=Wallet');
     await page.waitForLoadState('networkidle');
     await page.goto('/naming');
+    // The independent roots lookup can finish after the first claim form appears.
+    await expect(page.getByText('Reading the names this agent holds…')).toHaveCount(0, { timeout: 45_000 });
     await expect(page.getByRole('heading', { name: 'Claim your .me name' })).toBeVisible({ timeout: 45_000 });
     await expect(page.getByRole('button', { name: 'Claim name', exact: true })).toHaveCount(0);
-    await expect(page.getByText('Change the name this agent presents')).toHaveCount(0);
+    await expect(page.getByLabel('New .me name')).toHaveCount(1);
     const label = 'preview' + Date.now().toString(36);
     await page.getByLabel('New .me name').fill(label);
     await expect(page.getByText(label + '.me is free on AP Commons', { exact: false })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByLabel('New .me name')).toHaveCount(1);
   } finally {
     await page.unrouteAll({ behavior: 'wait' });
   }

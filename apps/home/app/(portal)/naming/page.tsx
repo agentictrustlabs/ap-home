@@ -166,6 +166,7 @@ function NamingPageInner() {
           cleared name still HOLDS its labels, and presenting one again is the way back. */}
       {agentAddress && agentDeployed && (
         <ChangeNameCard
+          restoreOnly={isNameless}
           agent={agentAddress}
           kind="person"
           via={memberVia}
