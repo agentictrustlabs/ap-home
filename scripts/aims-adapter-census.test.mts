@@ -36,13 +36,13 @@ test('every pinned digest has a committed snapshot (the census can read what the
   for (const p of pinned()) assert.ok(snapshots.some((s) => deps.digestOf(s.definition) === p.digest), p.key);
 });
 
-test("TODAY'S TRUTH: the pinned snapshots predate the adapter declarations, so under 'report' the census is red and names every act", () => {
+test("the new pins cover every act, but 'report' still fails the census", () => {
   const v = judgeAdapterCensus({ missingAdapter: 'report', pinned: pinned() }, snapshots, deps);
   assert.equal(v.ok, false);
   assert.ok(v.failures.some((f) => f.includes("not 'refuse'")));
-  assert.ok(v.missingAdapters.length > 0);
-  assert.ok(v.missingAdapters.includes('treasury.payment.execute'));
-  assert.deepEqual(v.missingAdapters, [...v.missingAdapters].sort());
+  assert.deepEqual(v.missingAdapters, []);
+  const strict = judgeAdapterCensus({ missingAdapter: 'refuse', pinned: pinned() }, snapshots, deps);
+  assert.equal(strict.ok, true, strict.failures.join(', '));
   assert.equal(v.definitions.length, pinned().length);
   for (const d of v.definitions) assert.ok(d.snapshot, d.key);
 });

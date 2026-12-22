@@ -41,10 +41,14 @@ describe('H7 — every PINNED definition loads through the runtime loader (the p
     });
   }
 
-  it('NEGATIVE TWIN: the SAME pinned person-steward under the harness default (\'refuse\') is REFUSED, naming its acts — what an omitted setting would do', async () => {
+  it('refuses the same approved playbook after one adapter is removed', async () => {
     const def = snapshot('agentic-trust/person-steward');
-    const out = await loadPlaybookPkg(reader(assignment(def)), '0xa1', () => {}, { isApproved: () => true, missingAdapter: 'refuse' });
-    expect(out).toBeNull();
+    const load = () => loadPlaybookPkg(reader(assignment(def)), '0xa1', () => {}, { isApproved: () => true, missingAdapter: 'refuse' });
+    expect(await load()).not.toBeNull();
+    const tool = def.tools.find(t => t.id === 'treasury.fund')!;
+    expect(tool.adapter).toBeDefined();
+    Reflect.deleteProperty(tool, 'adapter');
+    expect(await load()).toBeNull();
   });
 });
 
