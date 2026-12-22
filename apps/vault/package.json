@@ -22,7 +22,7 @@
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
     "@agenticprimitives/entitlements": "0.0.0-alpha.6",
     "@agenticprimitives/key-authorization": "0.0.0-alpha.27",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.51",
     "@agenticprimitives/mcp-oauth": "0.0.0-alpha.25",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "@agenticprimitives/mcp-runtime": "1.0.0-alpha.50",
