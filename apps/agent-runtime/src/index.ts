@@ -1,3 +1,4 @@
+import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
 import {verifySessionLeafSignatureAt, sessionBodyHash} from '@agenticprimitives/a2a';
@@ -1356,6 +1357,20 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
+// A signed-in person may check the two estate services. Caller data cannot select
+// the target, question, person, audience, transport or vault record.
+app.post('/session/pairwise-status', async (c) => {
+  const bearer = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!bearer) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(bearer, c.env);
+  if (!who.ok) return c.json({ error: 'session_refused' }, 401);
+  try {
+    const result = await queryPairwiseStatus(harnessDeps(c.env, buildAuditSink(c.env)), who.sa, c.env.BROKER_ISS, c.env.DEMO_EDGE_URL);
+    c.header('cache-control', 'no-store');
+    return c.json(result);
+  } catch { return c.json({ error: 'pairwise_status_unavailable' }, 503); }
+});
+
 app.get('/health', async (c) => {
   // aims-w2 H10 — the audit store: bound or not, the chain object's state (review F1/F3: red when acts would be refused),
   // its size as the last retention run read it (alarm at 70 % / 90 % of D1's 10 GB), and that run's outcome.

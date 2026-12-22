@@ -22,8 +22,11 @@ export function pairwiseSubjectPort(deps: { readSubjectRecord?: (s: string, rt: 
     if (!person) throw new Error('a pairwise asker is a person\'s pseudonym, and there is no person on this run');
     if (!deps.readSubjectRecord || !deps.writeSubjectRecord) throw new Error('this runtime cannot reach the person\'s vault for her pairwise secret');
     const me = person.toLowerCase();
-    let rec = (await deps.readSubjectRecord(me, PAIRWISE_SECRET_RECORD).catch(() => null)) as PairwiseSecretRecordV1 | null;
-    if (!rec || rec.type !== 'ap.pairwise-secret.v1' || !/^0x[0-9a-f]{64}$/.test(rec.secret ?? '')) {
+    let rec = (await deps.readSubjectRecord(me, PAIRWISE_SECRET_RECORD)) as PairwiseSecretRecordV1 | null;
+    if (rec != null && (rec.type !== 'ap.pairwise-secret.v1' || !/^0x[0-9a-f]{64}$/.test(rec.secret ?? ''))) {
+      throw new Error('invalid pairwise vault record');
+    }
+    if (rec == null) {
       const secret = `0x${[...random()].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
       rec = { type: 'ap.pairwise-secret.v1', secret, rotation: 0, createdAt: new Date().toISOString() };
       const w = await deps.writeSubjectRecord(me, PAIRWISE_SECRET_RECORD, rec);
