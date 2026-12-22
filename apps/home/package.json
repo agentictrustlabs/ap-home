@@ -22,7 +22,6 @@
     "@agenticprimitives/audit": "1.0.0-alpha.50",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
     "@agenticprimitives/connect": "1.0.0-alpha.50",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/connect-auth": "1.0.0-alpha.50",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
@@ -32,6 +31,7 @@
     "@agenticprimitives/home": "0.0.0-alpha.44",
     "@agenticprimitives/identity-directory": "1.0.0-alpha.50",
     "@agenticprimitives/identity-directory-adapters": "1.0.0-alpha.50",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/organization": "0.0.0-alpha.34",
     "@agenticprimitives/payments": "0.0.0-alpha.46",
@@ -51,7 +51,7 @@
     "elkjs": "0.12.0",
     "jose": "6.2.19",
     "mermaid": "11.17.2",
-    "next": "15.5.29",
+    "next": "15.5.31",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "react-markdown": "10.1.0",
@@ -59,10 +59,12 @@
     "viem": "2.52.2"
   },
   "devDependencies": {
-    "@types/node": "20.19.41",
+    "@opennextjs/cloudflare": "1.21.2",
+    "@types/node": "22.20.8",
     "@types/react": "19.2.16",
     "@types/react-dom": "19.2.3",
     "typescript": "5.7.3",
-    "vitest": "4.1.8"
+    "vitest": "4.1.8",
+    "wrangler": "4.160.1"
   }
 }

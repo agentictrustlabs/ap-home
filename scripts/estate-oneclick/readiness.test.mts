@@ -153,3 +153,16 @@ test('the step\'s check: the Home publishes naming gate, payment gate, treasury 
   assert.match(publishedFindings({ enabled: true, ...want, namingGate: null }, want).join(), /namingGate is null/);
   assert.match(publishedFindings({ enabled: true, ...want, treasury: fa(9) }, want).join(), /treasury is/);
 });
+
+test('the Cloudflare operator must reserve the exact estate, town, domain and isolated auth store', async () => {
+  const {reservation} = await import('./cloudflare-home.mts');
+  const bindings = [
+    ...Object.entries({AP_HOME_TOWN:'example-town', AP_HOME_ESTATE:'ap1-estate',
+      AP_HOME_DOMAIN:'ap1.example.org',AP_HOME_STORAGE:'d1'}).map(([name,text])=>({name,type:'plain_text',text})),
+    {name:'HOME_AUTH',type:'d1',id:'example-id'},
+  ];
+  assert.deepEqual(reservation('ap1-estate','example-town',bindings), {host:'ap1.example.org',db:'example-id'});
+  assert.throws(()=>reservation('ap2-estate','example-town',bindings));
+  assert.throws(()=>reservation('ap1-estate','other',bindings));
+  assert.throws(()=>reservation('ap1-estate','example-town',bindings.slice(0,-1)));
+});

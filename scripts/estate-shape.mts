@@ -26,6 +26,7 @@ export const homeProjectOf = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'ho
 export type EstateDeclaration = {
   id: string;
   homeHost: string;
+  homeProvider?: 'cloudflare' | 'vercel';
   /** The Vercel project that serves the Home, when it is not `<id>-home` (impact-agent's is `imb-home`). Scripts that write
    *  the Home's settings take the project from here (`homeProjectOf`), never from a guess. */
   homeProject?: string;

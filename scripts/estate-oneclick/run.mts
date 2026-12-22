@@ -29,6 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
+import { prepareCloudflare, deployCloudflare, installSettings, waitForHome } from './cloudflare-home.mts';
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
@@ -257,6 +258,11 @@ function deployedDigest(): string {
   return h.digest('hex');
 }
 const names = workerNames(request.id);
+// The operator has reserved the exact hostname and a fresh D1 store for this series.
+// A saved Vercel project always retains its original origin.
+const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
+if (cloudHome && !TOWN.deployment) throw Error('Cloudflare Home requires a descriptor town');
+let cloudBuild: Record<string,string> | undefined;
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
 const ctx = makeCtx();
 const wrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('npx', ['--no', 'wrangler', ...args], o);
@@ -540,6 +546,13 @@ function reportedResult(): Result {
 
 /** Write settings to the Home's Vercel project (upsert: a re-run replaces, never duplicates). Values are never logged. */
 async function setHomeEnv(sensitive: Record<string, string>, plain: Record<string, string>): Promise<void> {
+  if (cloudHome) {
+    if (DRY) { ctx.recorded.push('Cloudflare Home settings'); return; }
+    const settings = Object.fromEntries(Object.entries({...plain,...sensitive}).filter(([,v])=>v!=null && v!==''));
+    installSettings(names.home,settings);
+    if (plain.NEXT_PUBLIC_HOME_ORIGIN) cloudBuild = {...settings, NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: process.env.ESTATE_FUNDER_PRIVATE_KEY ? 'true' : 'false'};
+    return;
+  }
   const vars = [
     ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production', 'preview'] })),
     ...Object.entries(plain).map(([key, value]) => ({ key, value, type: 'plain', target: ['production', 'preview'] })),
@@ -550,6 +563,16 @@ async function setHomeEnv(sensitive: Record<string, string>, plain: Record<strin
 
 /** Build the Home from the estate's ref and wait for it: settings take effect only in a new deployment. */
 async function deployHome(): Promise<void> {
+  if (cloudHome) {
+    if (DRY) { ctx.recorded.push('Deploy Cloudflare Home'); return; }
+    // Runtime-only changes (including a steward or treasury) are already live after secret bulk.
+    if (cloudBuild) {
+      deployCloudflare(names.home,cloudBuild);
+      cloudBuild = undefined;
+    }
+    await waitForHome(decl().homeHost);
+    return;
+  }
   const [org, repo] = REPO.split('/');
   const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
   for (let i = 0; i < 120; i++) {
@@ -598,6 +621,10 @@ const steps: Record<string, Step> = {
   'home-address': {
     title: 'Reserve its Home\'s address',
     run: async () => {
+      if (cloudHome) {
+        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town);
+        return;
+      }
       // The Home's host is the passkey rpId and cannot change later, so it is read from what Vercel ASSIGNED, never assumed.
       const r = await vercel('/v10/projects', { method: 'POST', body: JSON.stringify({ name: names.home, framework: 'nextjs', rootDirectory: 'apps/home', gitRepository: { type: 'github', repo: REPO } }) });
       const p = await r.json();
@@ -618,6 +645,7 @@ const steps: Record<string, Step> = {
       }
       const fresh = buildDeclaration({ name: request.name, id: request.id, requestedBy: request.requestedBy, workersSubdomain: WORKERS_SUBDOMAIN, homeHost: state.homeHost, town: TOWN.town, createdBy: new URL(TOWN.site).host });
       if (request.estateServices) { estateServicesChoice(request.estateServices); (fresh as { estateServices?: DeclaredEstateServices }).estateServices = request.estateServices; }
+      if (cloudHome) Object.assign(fresh, { homeProvider: 'cloudflare' });
       writeDecl(fresh);
     },
   },
@@ -889,7 +917,9 @@ const steps: Record<string, Step> = {
       // Its OWN, EMPTY key-value store (runbook §5 ⚠: a shared store opens the wrong Home), made through the Vercel
       // account's Upstash integration, as the existing Homes' stores were (an Upstash account Vercel manages cannot
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
-      await homeStore();
+      if (cloudHome) {
+        if (!DRY) await prepareCloudflare(request.id,TOWN.town,d.homeHost);
+      } else await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
       // Demo people to sign in as (scripts/estate-oneclick/demo-people.mts): until Google or email is set up for this Home,
       // they are the only way in. Their keys go straight into the Home's DEMO_PERSONA_KEYS secret. Paid by the town's funder.
@@ -1263,7 +1293,7 @@ async function listInRegistry(facts: { homeOrigin: string; hosts: Hosts; estateN
   // The builder's own secret first; else the token the town handed the site when it joined (no operator step).
   const token = tokens[TOWN.town] ?? request.townRegistryToken ?? '';
   if (!token && !DRY) throw new Error(`no registry writer token for ${TOWN.town}: the town gives one when it joins this site (ap-studio town join --site <site> --run), or its operator adds one to TOWN_REGISTRY_TOKENS`);
-  const row = townRowObject({ id: request.id, name: request.name, homeOrigin: facts.homeOrigin, hosts: facts.hosts, workers: names, vercelProject: names.home, repo: REPO, sameAccount: false, townName: TOWN.displayName, nameRoots: TOWN.nameRoots, ...(facts.estateName ? { estateName: facts.estateName } : {}) });
+  const row = townRowObject({ id: request.id, name: request.name, homeOrigin: facts.homeOrigin, hosts: facts.hosts, workers: names, cloudflareHome: cloudHome, vercelProject: names.home, repo: REPO, sameAccount: false, townName: TOWN.displayName, nameRoots: TOWN.nameRoots, ...(facts.estateName ? { estateName: facts.estateName } : {}) });
   if (DRY || !token) { console.log(`[dry] PUT ${TOWN.registry}/estates/${request.id}`); return; }
   const put = async (path: string, body: unknown) => {
     const r = await fetch(`${TOWN.registry}${path}`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });

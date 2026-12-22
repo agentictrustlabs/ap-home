@@ -1,5 +1,5 @@
 // Build the broker `Env` (the shape the ported Pages-Function bodies expect)
-// from Vercel's `process.env` + the Vercel KV adapter. This is the ONLY runtime
+// from runtime settings and the selected atomic store. This is the ONLY runtime
 // seam that changes between the Cloudflare Pages broker and the Vercel one — the
 // endpoint logic in `server/**` is ported verbatim (spec 232 §3).
 //
@@ -9,6 +9,17 @@
 import type { Env } from '../../server/_lib/server-broker';
 import { DEMO_EDGE_ORIGIN_DEFAULT } from '../../src/lib/domain';
 import { kv } from './kv';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { d1Broker, type BrokerDB } from './broker-d1';
+
+function authStore() {
+  if (process.env.AP_HOME_STORAGE === 'd1') {
+    const env = getCloudflareContext().env as unknown as { HOME_AUTH: BrokerDB };
+    return d1Broker(env.HOME_AUTH);
+  }
+  if (process.env.AP_HOME_STORAGE) throw Error('Unsupported Home authentication store');
+  return kv;
+}
 
 // Trim surrounding whitespace from env values — pasted dashboard values often carry a trailing
 // space/newline, and e.g. a GOOGLE_REDIRECT_URI with a trailing space no longer EXACTLY matches
@@ -23,7 +34,7 @@ export function makeEnv(): Env {
   return {
     BROKER_PRIVATE_JWK: process.env.BROKER_PRIVATE_JWK ?? '',
     BROKER_KID: t(process.env.BROKER_KID),
-    AUTH_CODES: kv,
+    AUTH_CODES: authStore(),
     RPC_URL: t(process.env.RPC_URL),
     REDIRECT_URI_ALLOWLIST: t(process.env.REDIRECT_URI_ALLOWLIST),
     LINKEDIN_CLIENT_ID: t(process.env.LINKEDIN_CLIENT_ID),
