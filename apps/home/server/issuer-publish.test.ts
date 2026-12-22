@@ -58,6 +58,16 @@ describe('GET /status/<facetKeyId>/<purpose>/<n>', () => {
       expect(await r.text()).toBe('eyJhbGciOiJFUzI1NiJ9.e30.sig');
     }
   });
+  it('relays only the exact signed revision path and prevents a stale intermediate copy',async()=>{
+    const rt=runtime({body:'revision',type:'application/ap-status-revision+jwt',cache:'public, max-age=300'});
+    const r=await onIssuerStatusGet({env,segments:['revision']},rt.fetchFn);
+    expect(await r.text()).toBe('revision');
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    expect(r.headers.get('content-type')).toBe('application/ap-status-revision+jwt');
+    for(const segments of [['revision','0'],['%72evision'],['..','revision']])
+      expect((await onIssuerStatusGet({env,segments},rt.fetchFn)).status).toBe(404);
+    expect(rt.asked).toEqual(['https://test-one-runtime.example.workers.dev/issuer/status/revision']);
+  });
   it('refuses any other path without asking the runtime', async () => {
     const rt = runtime();
     for (const segments of [[KEY, 'revocation'], [KEY, 'other', '0'], ['not-a-key', 'revocation', '0'], [KEY, 'revocation', '-1'], ['..', 'revocation', '0'], ['%E0%A4%A', 'token', '0'], [KEY, 'token', '0', 'x']]) {

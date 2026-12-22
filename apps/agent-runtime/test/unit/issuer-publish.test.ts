@@ -11,7 +11,8 @@ import { computeFacetHash } from '@agenticprimitives/privacy-credentials';
 import {
   estateIssuerFacet, facetAnchor, facetDigestOf, issuerDidChainView, statusListUrl, type EstateIssuerSuite, type EstateIssuerV1, type FacetLiveness,
 } from '@ap-home/shared/estate-issuer';
-import { issuerPublishDeps, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type CachedStatusList, type IssuerPublishDeps } from '../../src/issuer-publish.js';
+import type { RevisionCustody } from '../../src/issuer-status-set.js';
+import { createStatusPublisher, issuerPublishDeps, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type CachedStatusList, type IssuerPublishDeps } from '../../src/issuer-publish.js';
 
 const AGENT = '0x964d26fb9bb5abac4350fdd138a47dcdf2ee657f';
 const REGISTRY = '0xe135d506b9a9b62e0b5d4f682212c7224aa6566f';
@@ -247,11 +248,98 @@ describe('vault-backed status set', () => {
     const slots: Array<{list:string; index:number; status:'valid'|'suspended'|'revoked'}> = [
       { list:facet.keyId,index:77,status:'suspended' },{ list:token.keyId,index:4242,status:'suspended' },
     ];
-    ctx.deps.statusSource = { current:async()=>head,restore:async()=>slots };
+    const source = { current:async()=>head,restore:async()=>slots };
+    ctx.deps.statusSource = { current:source.current };
+    // Stand-in for the restricted revision authority. The Studio interop run
+    // uses the real Core signature and an independent public reader.
+    const issued = new Map<string,string>();
+    const custody: RevisionCustody = {
+      authorize:async observed=>observed.sequence === head.sequence,
+      async issueRevision(input) {
+        const token = 'test-revision-' + issued.size;
+        issued.set(token,JSON.stringify(input));
+        return token;
+      },
+      async verifyRevision(token,input) { return issued.get(token) === JSON.stringify(input); },
+    };
+    ctx.deps.statusRevision = createStatusPublisher(ctx.deps,source,custody);
     const read = (purpose: 'revocation'|'suspension'|'token') =>
       serveIssuerStatus(ctx.deps,new URL(statusListUrl(HOME,purpose === 'token' ? token.keyId : facet.keyId,purpose)).pathname);
-    return { ...ctx,head,slots,facet,token,read };
+    return { ...ctx,head,slots,facet,token,read,custody };
   }
+  it('serves a public revision bound to the committed list set without exposing the private head', async () => {
+    const { deps,head,read,m } = await configured();
+    const revision = () => serveIssuerStatus(deps,'/status/revision');
+    const response = await revision();
+    expect(response).toMatchObject({status:200,cacheSeconds:0,contentType:'application/ap-status-revision+jwt'});
+    expect(response.body).not.toContain(head.inventoryDigest);
+    expect((await read('token')).status).toBe(200);
+    expect((await revision()).body).toBe(response.body);
+    head.sequence++;
+    expect((await revision()).body).not.toBe(response.body);
+    expect(m.size).toBe(1);
+    deps.statusRevision!.verifyRevision = async()=>false;
+    expect((await read('suspension')).status).toBe(503);
+    expect((await revision()).status).toBe(503);
+    deps.statusRevision = undefined;
+    expect((await read('token')).status).toBe(503);
+    expect((await revision()).status).toBe(503);
+    const bootstrap = await setup();
+    expect((await serveIssuerStatus(bootstrap.deps,'/status/revision')).status).toBe(404);
+  });
+  it('admits no caller-supplied list bytes and checks the publication grant before each signature', async () => {
+    const {deps,custody,read,m} = await configured();
+    const issue = vi.spyOn(custody,'issueRevision');
+    const sign = vi.spyOn(deps,'signerFor');
+    await expect(Reflect.apply(deps.statusRevision!.publish,undefined,[{lists:{}}])).rejects.toThrow();
+    expect(sign).not.toHaveBeenCalled();
+    let checks = 0;
+    custody.authorize = async()=> ++checks <= 2;
+    expect((await read('token')).status).toBe(503);
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(issue).not.toHaveBeenCalled();
+    expect(m.size).toBe(0);
+  });
+  it('checks facet withdrawal and the original deadline after a slow verification on a warm cache', async () => {
+    for (const reason of ['withdrawn','expired','deadline']) {
+      const {deps,read,setNow,head} = await configured();
+      expect((await read('token')).status).toBe(200);
+      const verify = deps.statusRevision!.verifyRevision;
+      deps.statusRevision!.verifyRevision = async (...args) => {
+        if (reason === 'withdrawn') deps.liveness = async()=>[];
+        else {
+          const at = NOW + (reason === 'deadline' ? 30_000 : 48*3600_000);
+          setNow(at);
+          head.freshUntilMs = at + 60_000;
+        }
+        return verify(...args);
+      };
+      expect((await read('token')).status).toBe(503);
+    }
+  });
+  it('checks every list signature before asking for a revision', async () => {
+    for (const suite of ['es256-vc-jose','es256-sd-jwt']) {
+      const {deps,custody,read,m} = await configured();
+      const issue = vi.spyOn(custody,'issueRevision');
+      const original = deps.signerFor;
+      const other = await localKey();
+      deps.signerFor = async facet=>facet.suite===suite ? {signer:other.signer} : original(facet);
+      expect((await read('token')).status).toBe(503);
+      expect(issue).not.toHaveBeenCalled();
+      expect(m.size).toBe(0);
+    }
+  });
+  it('never commits a failed revision or one signed across a change in finality', async () => {
+    const {m,head,read,custody:authority} = await configured();
+    const issue = authority.issueRevision;
+    authority.issueRevision = async()=>{ throw Error('private signing diagnostics'); };
+    expect(await read('token')).toMatchObject({status:503,body:'{"error":"status_projection_unavailable"}'});
+    authority.issueRevision = async()=> 'wrong';
+    expect((await read('token')).status).toBe(503);
+    authority.issueRevision = async input=>{ head.sequence++; return issue(input); };
+    expect((await read('revocation')).status).toBe(503);
+    expect(m.size).toBe(0);
+  });
   it('publishes three lists together, recovers after a cache wipe and follows a changed head immediately', async () => {
     const { read,token,facet,head,slots,m,deps } = await configured();
     const check = async (status: 'valid'|'suspended'|'revoked') => {

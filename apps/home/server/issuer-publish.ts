@@ -30,7 +30,7 @@ async function relay(env: IssuerPublishHomeEnv, path: string, fetchFn: Fetch): P
     return Response.json({ error: 'issuer_redirect_refused' }, { status: 502, headers: { 'cache-control': 'no-store' } });
   }
   const headers = new Headers({ 'content-type': r.headers.get('content-type') ?? 'application/json', 'access-control-allow-origin': '*' });
-  const cache = r.headers.get('cache-control');
+  const cache = path === '/issuer/status/revision' ? 'no-store' : r.headers.get('cache-control');
   headers.set('cache-control', r.ok && cache ? cache : 'no-store');
   return new Response(await r.text(), { status: r.status, headers });
 }
@@ -43,6 +43,7 @@ export async function onIssuerDidGet({ env, address }: { env: IssuerPublishHomeE
 
 /** GET /status/<facetKeyId>/<purpose>/<n> — `segments` are the path's parts after /status, as the router decoded them. */
 export async function onIssuerStatusGet({ env, segments }: { env: IssuerPublishHomeEnv; segments: string[] }, fetchFn: Fetch = fetch): Promise<Response> {
+  if (segments.length === 1 && segments[0] === 'revision') return relay(env, '/issuer/status/revision', fetchFn);
   // A router may hand the segments decoded or not (`issuer-key%3Avc-jose…`); a key id never holds a `%`, so one decode
   // is exact, and anything that does not decode is not a list.
   const once = (s: string) => { try { return decodeURIComponent(s); } catch { return null; } };
