@@ -163,6 +163,18 @@ const faithImpact: WhiteLabelConfig = {
     ],
   },
   relyingApps: [
+    ...(CONNECT_DOMAIN === 'ap2.agenticprimitives.net' ? [{
+      client_id: 'saltexchange',
+      name: 'Salt Exchange',
+      remembered_consent: 'on',
+      redirect_uris: ['https://saltexchange-web-ap2-estate.richardpedersen3.workers.dev/'],
+      allowed_scopes: ['openid', 'agent'],
+      allowed_delegation_templates: ['site-login', 'org-create', 'workspace-create', 'workspace-member-invite', 'workspace-join', 'service-agent-wire', 'workspace-playbook'],
+      home_api_bearer: ['related-orgs', 'channels', 'app-invite'],
+      delegate: '0xc471d956cf10fad8c1693608c5fcd6c5b6ed9501',
+      serviceAgentConfig: { a2aBase: 'https://saltexchange-a2a-ap2-estate.richardpedersen3.workers.dev' },
+      workspacePlaybookConfig: { context: 'saltexchange', archetype: 'saltexchange-agent' },
+    }] satisfies WhiteLabelConfig['relyingApps'] : []),
     // create-estate — the FEDERATION's estate service (faithnet-estate-kit), in every Home. A person asks for an estate
     // there as who their own Home says they are; the service trusts the Homes the federation directory lists, so no one
     // Home is a gatekeeper for it. Sign-in only: it reads the id_token and never uses the delegation. Being built in, it

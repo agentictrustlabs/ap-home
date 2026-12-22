@@ -347,3 +347,39 @@ service = "front-range-churches-vault"
 [[env.front-range-churches.services]]
 binding = "A2A"
 service = "front-range-churches-runtime"
+
+# ── ap2-estate (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.ap2-estate]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "ap2-estate-edge"
+workers_dev = true
+
+[env.ap2-estate.vars]
+EDGE_ALLOWED_ORIGINS = "https://ap2.agenticprimitives.net,https://*.ap2.agenticprimitives.net,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3436996"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.ap2-estate.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.ap2-estate.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.ap2-estate.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "36485"
+simple = { limit = 120, period = 60 }
+
+[[env.ap2-estate.services]]
+binding = "MCP"
+service = "ap2-estate-vault"
+
+[[env.ap2-estate.services]]
+binding = "A2A"
+service = "ap2-estate-runtime"

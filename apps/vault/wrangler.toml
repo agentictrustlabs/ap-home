@@ -540,3 +540,55 @@ class_name = "SmartAgentBudgetDO"
 [[env.front-range-churches.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+# ── ap2-estate (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.ap2-estate]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "ap2-estate-vault"
+workers_dev = true
+
+[env.ap2-estate.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
+
+[env.ap2-estate.vars]
+VAULT_KEY_SERVER_DELEGATE = "0x57Caa3253F41499c4f0e96dE52c31fE4c0dEEF16"
+AKCS_TENANT_ID = "ap2-estate"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+MCP_AUDIENCE = "urn:mcp:server:person"
+ESTATE_ID = "ap2-estate"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+TIMESTAMP_ENFORCER = "0x0Aec8202FBdDA9C2336b9D1aE876849F40f69160"
+ALLOWED_TARGETS_ENFORCER = "0x018CD3a6a1d129131441b062dfAB14F39508b349"
+ALLOWED_METHODS_ENFORCER = "0xeb9835d78B765f6d065beb8F8DF68bfDF46F8c3d"
+VALUE_ENFORCER = "0x035836B6701bEbb7C428aB17EE03c35E78A43eaa"
+CHAIN_ID = "3436996"
+DEMO_OAUTH_MINT_ENABLED = "false"
+DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_SKIP_PROOF = "false"
+DEMO_NATIVE_MCP_ENABLED = "true"
+SA_BUDGET_LIMIT_UNITS = "50000"
+STAGE2_VERIFIED_LIMIT = "600"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
+A2A_KMS_BACKEND = "agentic-kms"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
+
+[[env.ap2-estate.d1_databases]]
+binding = "DB"
+database_name = "ap2-estate-db"
+database_id = "cc21df81-1da0-484d-a086-b46bde524f25"
+migrations_dir = "migrations"
+
+[[env.ap2-estate.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "ap2-estate-vault-audit-archive"
+
+[[env.ap2-estate.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.ap2-estate.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
