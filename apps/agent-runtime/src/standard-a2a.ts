@@ -160,12 +160,20 @@ interface AskEnvelope {
  *  request's execution context and card (a stale context would refuse the ask route's `waitUntil`). */
 const stores = new Map<string, { tasks: ReturnType<typeof createMemoryTaskStore>; push: ReturnType<typeof createMemoryPushStore> }>();
 
+// An ask-as-me client has harness.ask only. The agent transport also covers
+// plan execution, continuation and task control, so it requires its own grant
+// per signed JSON-RPC method. The package verifies the method against the body.
+// Direct agent proofs, Home sessions and in-process calls keep their own checks.
+export function standardAgentPrincipal(deps: SessionWirePrincipalDeps) {
+  return sessionWirePrincipal({ ...deps, skill: method => 'a2a.' + method });
+}
+
 export function standardServerFor(agent: Address, card: AgentCardV1, host: string, deps: StandardMountDeps): StandardServer {
   const key = `${agent.toLowerCase()}@${host}`;
   let st = stores.get(key);
   if (!st) { st = { tasks: createMemoryTaskStore(), push: createMemoryPushStore() }; stores.set(key, st); }
   const byWire = deps.wire
-    ? sessionWirePrincipal({
+    ? standardAgentPrincipal({
         ...deps.wire,
         // RUN-9 — the ADDRESSED agent is the host: a wire minted for another agent is not a credential here.
         target: agent,
