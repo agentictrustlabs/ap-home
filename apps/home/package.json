@@ -22,7 +22,7 @@
     "@agenticprimitives/audit": "1.0.0-alpha.50",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
     "@agenticprimitives/connect": "1.0.0-alpha.50",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.51",
     "@agenticprimitives/connect-auth": "1.0.0-alpha.50",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
