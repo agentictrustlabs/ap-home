@@ -8,6 +8,7 @@
 // Every step asks the CVM what already exists first, so a re-run creates nothing twice. Nothing secret is printed:
 // the status line carries names and ids only, and a minted token goes from the CVM's stdout straight to its caller.
 
+import { createHash } from 'node:crypto';
 import type { TownProfile } from './town.mts';
 
 type Kms = TownProfile['kms'];
@@ -21,7 +22,23 @@ const withEnv = (k: Kms, body: string) => `set -a; . ${k.envFile} 2>/dev/null; s
 /** `az` arguments that run a script on the town's CVM. */
 export const azArgs = (k: Kms, script: string) => ['vm', 'run-command', 'invoke', '-g', k.resourceGroup, '-n', k.vm, '--command-id', 'RunShellScript', '--scripts', script, '--query', 'value[0].message', '-o', 'tsv'];
 
-// A tenant's label says which town its estate is in: every town's estates are tenants of the one shared custody.
+// Only the operator can set the canonical tenant name. Bind it to the approved
+// request including its recipient, so retries cannot redirect vault access.
+export function estateTenantLabel(town: string, chain: number, request: {
+  id: string; requestId: string; requestedBy: string; ownerKey: { n?: string; e?: string };
+}): string {
+  if (!town || town === request.id || !Number.isSafeInteger(chain) || chain < 1 ||
+      !request.requestId || !request.requestedBy || !request.ownerKey?.n || !request.ownerKey.e)
+    throw Error('Missing or conflicting estate custody identity');
+  const scope = [town, chain, request.id, request.requestId, request.requestedBy, request.ownerKey.n, request.ownerKey.e];
+  return 'estate-' + createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
+}
+
+function requireOwner(st: KmsState, label: string) {
+  if (!/^estate-[a-f0-9]{32}$/.test(label) || !st.tenant || st.label !== label)
+    throw Error('Key custody did not confirm this estate request. Existing or legacy tenants require operator review.');
+}
+
 const LABEL_RE = /^[a-z][a-z0-9-]{1,40}(\/[a-z][a-z0-9-]{1,30})?$/;
 
 export function commands(k: Kms, id: string, tenant = id, label = id) {
@@ -31,7 +48,7 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   return {
     // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which keys exist (name → id).
     // `runtime`: the runtime caller's id and the signing purposes it holds (null from a key service too old to say).
-    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; print("KMS "+json.dumps({"tenant": bool(t), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
+    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
     createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
     // Re-bind the runtime caller IN PLACE to the town's list (same caller, same token): how an estate bound before spec
@@ -56,7 +73,7 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
 }
 
 export interface KmsState {
-  tenant: boolean; callers: string[]; keys: Record<string, string>;
+  tenant: boolean; label?: string; callers: string[]; keys: Record<string, string>;
   /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
   runtime?: { callerId: string; signingPurposes: string[] | null } | null;
 }
@@ -98,14 +115,19 @@ export function readStatus(run: CvmRun, k: Kms, id: string): KmsState {
 }
 
 /** Tenant, two callers by profile, two signing keys — each only if it is not there yet. Returns the key ids. */
-export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { relay: string; interactions: string } {
+export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label: string): { relay: string; interactions: string } {
   const c = commands(k, id, id, label);
   let st = readStatus(run, k, id);
-  if (!st.tenant) run(c.createTenant);
+  if (!st.tenant) {
+    run(c.createTenant);
+    st = readStatus(run, k, id);
+  }
+  requireOwner(st, label);
   if (!st.callers.includes(`${id}-vault`)) run(c.bindVault);
   if (!st.callers.includes(`${id}-runtime`)) run(c.bindRuntime);
   st = readStatus(run, k, id);
-  if (!st.tenant || !st.callers.includes(`${id}-vault`) || !st.callers.includes(`${id}-runtime`)) {
+  requireOwner(st, label);
+  if (!st.callers.includes(`${id}-vault`) || !st.callers.includes(`${id}-runtime`)) {
     throw new Error(`the key custody has no tenant ${id} with both callers after creating them — is az signed in as its operator?`);
   }
   // A runtime bound before spec 441 W6 still holds RAW_32_BYTE_DIGEST / EIP7702_AUTHORIZATION: narrowed in place.
@@ -130,17 +152,27 @@ export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { r
 }
 
 /** The Home's caller and its one gate key — each only if it is not there yet. Returns the key id. */
-export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label = id): string {
+export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label: string): string {
   const c = commands(k, id, id, label);
   let st = readStatus(run, k, id);
-  if (!st.tenant) throw new Error(`the key custody has no tenant ${id} — the key-vault step makes it first`);
+  requireOwner(st, label);
   if (!st.callers.includes(`${id}-home`)) run(c.bindHome);
   if (!st.keys[`${id}-home-gate`]) run(c.createHomeGateKey);
   st = readStatus(run, k, id);
+  requireOwner(st, label);
   if (!st.callers.includes(`${id}-home`)) throw new Error(`the key custody did not bind the caller ${id}-home`);
   const key = st.keys[`${id}-home-gate`];
   if (!key) throw new Error(`the key custody has no key ${id}-home-gate after creating it`);
   return key;
+}
+
+/** Also guard partial retries that skip the initial key-vault step. */
+export function mintEstateToken(run: CvmRun, k: Kms, id: string, label: string, subject: string): string {
+  const st = readStatus(run, k, id);
+  requireOwner(st, label);
+  if (!['vault', 'runtime', 'home'].some(role => subject === `${id}-${role}`) || !st.callers.includes(subject))
+    throw Error('Unbound estate caller');
+  return mintToken(run, k, id, subject);
 }
 
 /** A caller token for one Worker: minted on the CVM, returned to the caller, never printed. */

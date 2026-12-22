@@ -42,7 +42,7 @@ import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signed
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureHomeGate, ensureKeyVault, mintToken, retryWhileBusy, withEgress, type AzRun, type CvmRun } from './kms.mts';
+import { azArgs, ensureHomeGate, ensureKeyVault, estateTenantLabel, mintEstateToken, retryWhileBusy, withEgress, type AzRun, type CvmRun } from './kms.mts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
 import { stepsFor, type Hosting, type Part } from './plan.mts';
 import { ensureNamingGate, ensurePaymentGate } from './naming-gate.mts';
@@ -110,7 +110,7 @@ if (request.townRegistryToken && process.env.GITHUB_ACTIONS) console.log(`::add-
 // Checked BEFORE anything uses it: the id becomes file names, Worker and Vercel names, and words in a script run on the
 // KMS machine. A request that is not exactly this shape is not built.
 const die = (msg: string): never => { console.error(msg); process.exit(2); };
-if (!ID_RE.test(request.id) || RESERVED_IDS.has(request.id)) die(`"${request.id}" is not a usable estate id`);
+if (typeof request.id !== 'string' || !ID_RE.test(request.id) || RESERVED_IDS.has(request.id)) die(`"${request.id}" is not a usable estate id`);
 if (!/^0x[0-9a-f]{40}$/.test(String(request.requestedBy))) die('requestedBy must be a lowercased Smart Agent address');
 if (!/^req_[A-Za-z0-9]{6,40}$/.test(String(request.requestId))) die('requestId is malformed');
 if (request.ownerKey?.kty !== 'RSA' || !request.ownerKey.n || (request.ownerKey as { d?: string }).d) die('ownerKey must be an RSA public key');
@@ -123,12 +123,11 @@ if (request.town) {
 // The town: its profile file, or (TOWN_DESCRIPTOR_URL) its signed descriptor, checked — then every script reads the same.
 const TOWN = await resolveTown();
 const OWN = request.hosting === 'own';
-// In the shared key custody, a tenant from another town is labelled `<town>/<estate>`; faithnet's stay as they were.
 /** The Home's gate is its vault key (ap-home #279) for a HOSTED estate on a town rooted at AP Commons. Elsewhere —
  *  an own-accounts estate, or a town whose names live on its own chain (the names step registers the gate there
  *  BEFORE the Home exists) — the legacy naming/payment gate keys remain, until those paths take the vault key too. */
 function useVaultGate(): boolean { return !OWN && namesAtCommons(); }
-const tenantLabel = TOWN.deployment ? `${TOWN.town}/${request.id}` : request.id;
+const tenantLabel = estateTenantLabel(TOWN.town, TOWN.chain.id, request);
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
 if (!OWN && PART !== 'all') die('this estate is hosted by the town: run --part all');
@@ -575,8 +574,8 @@ const steps: Record<string, Step> = {
     run: async () => {
       if (request.townPackage) return 'done'; // delivered already; the owner's build has it
       const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
-      const vaultToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`);
-      const runtimeToken = mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`);
+      const vaultToken = mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-vault`);
+      const runtimeToken = mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`);
       const chain = mintChainToken();
       try {
         const p: TownPackage = { v: 1, estate: request.id, relayKeyId: ids.relay, interactionsKeyId: ids.interactions, vaultToken, runtimeToken, chainToken: chain.token, chainId: TOWN.chain.id, gateway: GATEWAY };
@@ -694,7 +693,7 @@ const steps: Record<string, Step> = {
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
         ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
-        tokens = { vault: mintToken(cvm, TOWN.kms, request.id, `${request.id}-vault`), runtime: mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`) };
+        tokens = { vault: mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-vault`), runtime: mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`) };
       }
       setVar('runtime', 'AKCS_RELAY_KEY_ID', ids.relay);
       setVar('runtime', 'AKCS_INTERACTIONS_KEY_ID', ids.interactions);
@@ -873,7 +872,7 @@ const steps: Record<string, Step> = {
       let gateVars: { sensitive: Record<string, string>; plain: Record<string, string> } = { sensitive: {}, plain: {} };
       if (vaultGate) {
         const keyId = DRY ? 'dry-home-gate' : withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
-        const token = DRY ? 'dry' : mintToken(cvm, TOWN.kms, request.id, `${request.id}-home`);
+        const token = DRY ? 'dry' : mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-home`);
         const rv = wranglerVars(TOML_PATHS.runtime, request.id);
         if (!DRY && (!rv.AKCS_BASE_URL || !rv.AKCS_TENANT_ID)) throw new Error('the runtime has no AKCS_BASE_URL / AKCS_TENANT_ID — run key-vault first');
         gateVars = {
@@ -1030,7 +1029,7 @@ const steps: Record<string, Step> = {
           const published = String((r0.status === 200 ? (await r0.json())?.credits?.treasury : '') ?? '');
           if (!/^0x[0-9a-fA-F]{40}$/.test(published)) throw new Error('the estate is custodied by its key vault and its Home names no treasury: there is nothing the vault can change — rebuild the estate');
           const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
-          const accounts = await estateVaultAccounts(wranglerVars(TOML_PATHS.runtime, request.id), mintToken(cvm, TOWN.kms, request.id, `${request.id}-runtime`));
+          const accounts = await estateVaultAccounts(wranglerVars(TOML_PATHS.runtime, request.id), mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`));
           signers = { ...accounts, addresses: { agent: d.agents.estate as `0x${string}`, treasury: published as `0x${string}` } };
         } else {
           if (!v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks the interactions key or the relay key — re-run from agents');
