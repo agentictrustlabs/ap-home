@@ -20,7 +20,7 @@ export function loadEstateServices(): Promise<EstateServicesAnswer> {
 }
 
 export type GateAnswer =
-  | { ok: true; preview?: boolean; rule: string; badge: BadgeId; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
+  | { ok: true; preview?: boolean; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
   | { ok: false; error: string; detail?: string; left?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' };
 
 /** Ask the estate's payment gate. A preview signs nothing. */
