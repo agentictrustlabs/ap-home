@@ -8,19 +8,37 @@ test('an unnamed deployed member checks a .me name at AP Commons', async ({ page
   const signin = await request.post('/connect/demo-signin', { data: { handle: process.env.E2E_PERSONA ?? 'maya', client_id: 'demo-jp' } });
   expect(signin.ok()).toBeTruthy();
   const { homeSession } = await signin.json();
+  const services = await (await request.get('/connect/estate-services')).json();
+  if (services.memberNames?.eligibility === 'development-member') {
+    const preview = await request.post('/connect/estate-pay', {
+      headers: { authorization: 'Bearer ' + homeSession },
+      data: { kind: 'naming', tld: 'me', label: 'previewmember', preview: true },
+    });
+    // Existing roster members may have already used their one name. The same
+    // on-chain counter must still apply, without requiring a badge.
+    const result = await preview.json();
+    if (preview.ok()) {
+      expect(result.eligibility).toBe('development-member');
+      expect(result.badge).toBeUndefined();
+    } else expect(result.error).toBe('over_limit');
+  }
   await page.route('**/me/profile', async (route) => {
     const response = await route.fetch();
     const json = await response.json();
     expect(json.profile.deployed).toBe(true);
     await route.fulfill({ response, json: { ...json, profile: { ...json.profile, name: null } } });
   });
-  await page.goto('/you#session=' + homeSession + '&via=Wallet');
-  await page.waitForLoadState('networkidle');
-  await page.goto('/naming');
-  await expect(page.getByRole('heading', { name: 'Claim your .me name' })).toBeVisible({ timeout: 45_000 });
-  await expect(page.getByRole('button', { name: 'Claim name', exact: true })).toHaveCount(0);
-  await expect(page.getByText('Change the name this agent presents')).toHaveCount(0);
-  const label = 'preview' + Date.now().toString(36);
-  await page.getByLabel('New .me name').fill(label);
-  await expect(page.getByText(label + '.me is free on AP Commons', { exact: false })).toBeVisible({ timeout: 60_000 });
+  try {
+    await page.goto('/you#session=' + homeSession + '&via=Wallet');
+    await page.waitForLoadState('networkidle');
+    await page.goto('/naming');
+    await expect(page.getByRole('heading', { name: 'Claim your .me name' })).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByRole('button', { name: 'Claim name', exact: true })).toHaveCount(0);
+    await expect(page.getByText('Change the name this agent presents')).toHaveCount(0);
+    const label = 'preview' + Date.now().toString(36);
+    await page.getByLabel('New .me name').fill(label);
+    await expect(page.getByText(label + '.me is free on AP Commons', { exact: false })).toBeVisible({ timeout: 60_000 });
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });
