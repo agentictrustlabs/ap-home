@@ -85,6 +85,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -118,7 +123,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-treasury-fund",
         "version": "0",
-        "contractDigest": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287"
+        "contractDigest": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495"
       }
     },
     {
@@ -154,6 +159,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -209,7 +219,7 @@
       "source": {
         "skillId": "skill:agentic-trust/treasury-payment-execute",
         "version": "0",
-        "contractDigest": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce"
+        "contractDigest": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d"
       }
     },
     {
@@ -248,6 +258,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -274,7 +289,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-primary-payee",
         "version": "0",
-        "contractDigest": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06"
+        "contractDigest": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d"
       }
     },
     {
@@ -392,9 +407,9 @@
   "sourceCommitments": {
     "skill:agentic-trust/treasury-steward": "0xdb3a65b3897f8ad87fa11a8f26fec9c6db7a32678ab4a26503d114df8f30d21c",
     "skill:agentic-trust/person-records-read": "0x4a382d31db6bb2181bba65c1d82512ee7b4628ff744f537ce99a7e393e2dfb91",
-    "skill:agentic-trust/person-treasury-fund": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287",
-    "skill:agentic-trust/person-primary-payee": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06",
-    "skill:agentic-trust/treasury-payment-execute": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce",
+    "skill:agentic-trust/person-treasury-fund": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495",
+    "skill:agentic-trust/person-primary-payee": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d",
+    "skill:agentic-trust/treasury-payment-execute": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d",
     "skill:agentic-trust/treasury-balance-read": "0x6da6c0cbd4776d7d4e3e2e840a89f1307a7c4494a7e4f530fd49c342afa5c260"
   }
 }

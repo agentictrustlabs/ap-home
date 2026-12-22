@@ -323,6 +323,8 @@ const REGISTRY_EXISTS_ABI = [
  *  for — is an error, never some other root (ADR-0013). */
 function subregistryForTld(tld: string | undefined): { ok: true; subregistry: Address; typed: true; tld: string } | { ok: false; error: string } {
   if (!tld) return { ok: false, error: 'This deployment has no naming root for that kind of agent, so it cannot be named here.' };
+  const root = Number(process.env.NEXT_PUBLIC_NAMES_ROOT_CHAIN_ID || CHAIN_ID);
+  if (root !== CHAIN_ID) return { ok: false, error: 'Names here are registered through AP Commons. Open Naming to check the price and claim your name.' };
   const a = isAgentTld(tld) ? PERMISSIONLESS_SUBREGISTRIES[tld] : undefined;
   if (!a) return { ok: false, error: `".${tld}" is not claimable on this deployment` };
   return { ok: true, subregistry: a, typed: true, tld };
@@ -493,7 +495,9 @@ async function finishNameClaim(agent: Address, signHash: SignHash, reveal: Contr
     if (!/CommitmentTooNew/i.test(last)) break;
     await new Promise((res) => setTimeout(res, 6000));
   }
-  return { ok: false, error: `name claim (reveal) failed: ${last}` };
+  return { ok: false, error: /buildCallUserOp|Estimate Gas|0x[0-9a-f]{64}/i.test(last)
+    ? 'The registrar could not complete this claim. Check the name and its availability in Naming.'
+    : `name claim (reveal) failed: ${last}` };
 }
 
 /** The root a PERSON's name is claimed under — `.me` (a deployment without that root refuses the claim).

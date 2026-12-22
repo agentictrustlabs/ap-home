@@ -6,13 +6,19 @@
 //   governance.{executor, timelockSeats, guardianVeto, privilegedRoles}    ← the pinned deployment record (output digest)
 //   governance.timelock                                                    ← the chain (getMinDelay, re-readable at a block)
 //   operationalKeys                                                        ← the pinned deployment record (output digest)
+//   keyService (unless declared absent)                                    ← the key service's signed caller policy
+//                                                                            (faithkms GET /v1/policy via the runtime's
+//                                                                            /key-service/policy; JWS by the PINNED signer)
 //   requirements.M1…M17                                                    ← a live-gates report (output digest), or
 //                                                                            lastGreen null for every row when none is given
+//   missingAdapters                                                        ← the adapter census (verify-aims-adapter-census,
+//                                                                            output digest) when green, fresh and about this
+//                                                                            estate; else the declaration's absence
 // The generator is Ring 0's; this file only gathers facts and checks attestations. It never supplies a clearing value
 // the producer did not state, and it has ONE mechanism per input: no RPC ⇒ it refuses (the timelock delay is not in the
 // record and is never assumed).
 //
-//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates live-gates-report.json] [--out f.json]
+//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates live-gates-report.json] [--census aims-adapter-census.json] [--out f.json]
 //
 // The output is UNSIGNED: signing needs the registry agent's `statement`-scope ClientKeyBindingV1 and its key-service
 // P-256 key (signAimsConformanceStatementEs256), which is a custodian ceremony this script does not perform.
@@ -24,6 +30,9 @@ import {
   type AimsStatementInputsV1, type AimsFactSubjectV1, type AimsFactSourceV1, type AimsFactSourceKind, type SourcedFactV1,
   type AimsConformanceStatementV1, type AimsRequirementId,
 } from '@agenticprimitives/registry-kit/conformance';
+import { verifyCallerPolicyJws, keyServiceValue, readKeyPolicy, type KeyPolicyEnvelope } from './lib/key-service-policy.mts';
+import { censusUnusable, type AdapterCensusReportV1 } from './lib/aims-adapter-census.mts';
+import { runtimeOf } from './lib/estate-hosts.mts';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
@@ -70,6 +79,15 @@ export interface GatherOptions {
   gatesReport?: string;
   /** For tests: the deployment record to read instead of the pinned one (a path relative to root). */
   deploymentFile?: string;
+  /** The key service's signed caller policy (the runtime's `/key-service/policy` answer) and where it was read. Required
+   *  unless the declaration declares `aims.absent.keyService`; refused if it does (one mechanism per input). */
+  keyPolicy?: { envelope: KeyPolicyEnvelope; ref: string };
+  /** The key service's policy signer, pinned (town profile `kms.policySigner`). */
+  policySigner?: string;
+  /** The adapter census `verify-aims-adapter-census.mts` wrote (relative to root): the `missingAdapters` fact's producer. */
+  census?: string;
+  /** Where a census that cannot be used says why (it then stays the declaration's absence). */
+  note?: (line: string) => void;
 }
 
 /** Gather every input as a sourced, attested fact. Throws (never guesses) when a producer is missing. */
@@ -104,6 +122,22 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     const why = absent[k];
     if (!why) throw new Error(`${d.id}: ${k} has no producer in this repository and the declaration does not declare it absent (aims.absent.${k})`);
     return notAvailableFact({ reason: why, subject, source: decl('estate-declaration aims.absent') });
+  };
+
+  // ── the key service: its own signed caller policy, or a declared absence — never both, never neither ─────────────
+  const keyServiceFact = async () => {
+    if (absent.keyService) {
+      if (o.keyPolicy) throw new Error(`${d.id}: declares aims.absent.keyService AND a key-service policy was given — one mechanism per input (remove the absence once the policy is read)`);
+      return absence('keyService');
+    }
+    if (!o.keyPolicy) throw new Error(`${d.id}: keyService is not declared absent, so the key service's signed caller policy is required (--key-policy <runtime>/key-service/policy)`);
+    const policy = await verifyCallerPolicyJws(o.keyPolicy.envelope.jws, o.policySigner ?? '');
+    const tenant = d.kmsTenant ?? d.id;
+    if (policy.tenantId !== tenant) throw new Error(`the key-service policy is for tenant ${policy.tenantId}, not ${d.id}'s ${tenant}`);
+    return fact(keyServiceValue(policy), {
+      kind: 'key-service-declaration', ref: `${o.keyPolicy.ref}#${tenant}`, producedBy: 'faithkms GET /v1/policy (akcs.caller-policy.v1)', at: new Date(Date.parse(policy.issuedAt)).toISOString(),
+      attestation: { kind: 'signature', signer: o.policySigner!, jws: o.keyPolicy.envelope.jws },
+    });
   };
 
   // ── the standards lock ─────────────────────────────────────────────────────────────────────────────────────────
@@ -157,6 +191,22 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     });
   });
 
+  // ── the adapter census (spec 450 §2 condition 6) ───────────────────────────────────────────────────────────────
+  // Its producer is the gate: a GREEN run, fresh by the gate bound, about this estate's runtime. Anything else leaves the
+  // declaration's absence standing (the blocker holds) and says why — a red or stale census never clears, and is never
+  // read as an empty list.
+  const censusFact = (): SourcedFactV1<{ capabilities: string[] }> | null => {
+    if (!o.census) return null;
+    let c: AdapterCensusReportV1 | null = null;
+    try { c = JSON.parse(readFileSync(join(o.root, o.census), 'utf8')) as AdapterCensusReportV1; } catch (e) { o.note?.(`census ${o.census}: unreadable (${e instanceof Error ? e.message : String(e)}) — the declared absence stands`); return null; }
+    const why = censusUnusable(c, { estate: d.id, runtime: runtimeOf(d), now: o.now, maxAgeMs: AIMS_FACT_MAX_AGE_MS.gate });
+    if (why) { o.note?.(`census ${o.census}: ${why} — the declared absence stands`); return null; }
+    return fact({ capabilities: [...c!.missingAdapters] }, {
+      kind: 'gate', ref: o.census, producedBy: 'verify-aims-adapter-census (green)', at: c!.at,
+      attestation: { kind: 'output-digest', outputDigest: fileDigest(o.root, o.census) },
+    });
+  };
+
   const inputs: AimsStatementInputsV1 = {
     estate: fact(`eip155:${chainId}:${registry}`, decl('estate-declaration agents.registry')),
     standards: fact(lock, fileSource('standards-lock', STANDARDS_LOCK_FILE, '@agenticprimitives/registry-kit standards-lock.json (pinned)')),
@@ -176,19 +226,44 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     // A record that does not say the paymaster is out of dev mode has not said it: only an explicit `false` (read from the
     // chain by whoever wrote the record) clears it. Absent is dev mode, never a clearing value the producer did not state.
     operationalKeys: fact({ deployer: String(dep.deployer ?? ''), keys: opKeys, paymasterDevMode: dep.paymasterDevMode !== false }, manifest('deployment record paymasterDevMode')),
-    keyService: absence('keyService'),
+    keyService: await keyServiceFact(),
     contracts: absence('contracts'),
     durableResume: absence('durableResume'),
-    missingAdapters: absence('missingAdapters'),
+    missingAdapters: censusFact() ?? absence('missingAdapters'),
     httpSignatureProfile: absence('httpSignatureProfile'),
     requirements,
   };
   return { inputs, subject };
 }
 
-/** Check a fact's attestation the way a verifier with the repository and an RPC would. */
-export function attestationVerifier(root: string, chain: ChainReader | null) {
-  return async (f: { source: AimsFactSourceV1 }): Promise<boolean> => {
+/**
+ * Where the key service's signed caller policy comes from, for a generator or a verifier: `explicit` (a URL or a file),
+ * else — when the declaration does NOT declare `aims.absent.keyService` — the estate runtime's `/key-service/policy`
+ * (`runtime`, or the declaration's `hosts.runtime`). The signer is the pinned one: `AIMS_KEY_POLICY_SIGNER`, else the
+ * town profile's `kms.policySigner`. A declared absence reads nothing (one mechanism per input).
+ */
+export async function keyPolicyOptions(o: {
+  declaration: Pick<EstateDeclaration, 'aims' | 'hosts'>;
+  explicit?: string;
+  runtime?: string;
+  read?: (where: string) => Promise<KeyPolicyEnvelope>;
+  pinned?: string;
+}): Promise<Pick<GatherOptions, 'keyPolicy' | 'policySigner'>> {
+  const runtime = (o.runtime ?? o.declaration.hosts?.runtime ?? '').replace(/\/+$/, '');
+  const where = o.explicit ?? (o.declaration.aims?.absent?.keyService ? undefined : runtime ? `${runtime}/key-service/policy` : undefined);
+  const read = o.read ?? ((w: string) => readKeyPolicy(w, (p) => readFileSync(resolve(p), 'utf8')));
+  const policySigner = o.pinned ?? (process.env.AIMS_KEY_POLICY_SIGNER || (await import('./estate-oneclick/town.mts')).loadTown().kms.policySigner || undefined);
+  return {
+    ...(where ? { keyPolicy: { envelope: await read(where), ref: where } } : {}),
+    ...(policySigner ? { policySigner } : {}),
+  };
+}
+
+/** Check a fact's attestation the way a verifier with the repository and an RPC would. `policySigner`: the key service's
+ *  pinned policy signer — a `signature` attestation is accepted only from it, only on a key-service declaration, and only
+ *  when the value is exactly what its signed payload derives. */
+export function attestationVerifier(root: string, chain: ChainReader | null, policySigner?: string) {
+  return async (f: { name?: string; value?: unknown; source: AimsFactSourceV1 }): Promise<boolean> => {
     const a = f.source.attestation;
     if (a.kind === 'output-digest') { try { return fileDigest(root, f.source.ref) === a.outputDigest; } catch { return false; } }
     if (a.kind === 'chain-read') {
@@ -196,13 +271,20 @@ export function attestationVerifier(root: string, chain: ChainReader | null) {
       if ((await chain.blockHash(a.blockNumber)) !== a.blockHash) return false;
       return aimsChainReadResultDigest(await chain.call(a.read.to, a.read.data, a.blockNumber)) === a.resultDigest;
     }
-    return false; // a signature attestation needs a declared producer key; none is declared here
+    if (a.kind === 'signature' && f.source.kind === 'key-service-declaration' && policySigner && a.signer.toLowerCase() === policySigner.toLowerCase()) {
+      try {
+        const v = keyServiceValue(await verifyCallerPolicyJws(a.jws, policySigner));
+        const got = f.value as Record<string, unknown> | undefined;
+        return !!got && got.signsRawDigestForRoleKeys === v.signsRawDigestForRoleKeys && got.signsEip7702AuthorizationForRoleKeys === v.signsEip7702AuthorizationForRoleKeys;
+      } catch { return false; }
+    }
+    return false; // any other signature attestation needs a declared producer key; none is declared here
   };
 }
 
 export async function generateEstateStatement(o: GatherOptions): Promise<AimsConformanceStatementV1> {
   const { inputs, subject } = await gatherAimsInputs(o);
-  return generateAimsConformanceStatement(inputs, { subject, now: o.now, verifyAttestation: attestationVerifier(o.root, o.chain) });
+  return generateAimsConformanceStatement(inputs, { subject, now: o.now, verifyAttestation: attestationVerifier(o.root, o.chain, o.policySigner) });
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -210,14 +292,18 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
   const estate = flag('estate');
-  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
+  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--key-policy <url|file>] [--census aims-adapter-census.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
   const rpc = process.env.AIMS_RPC_URL;
   const root = resolve(new URL('..', import.meta.url).pathname);
   // A town that publishes its own descriptor (TOWN_DESCRIPTOR_URL): its deployment record is the one its signature
   // covers (DEPLOYMENT_FILE), as verify-aims-statement and the build read it — not the published package's.
   if (process.env.TOWN_DESCRIPTOR_URL) await (await import('./estate-oneclick/town.mts')).resolveTown();
   try {
-    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates') });
+    // The key service's caller policy: --key-policy, else (when the declaration does not declare it absent) the estate
+    // runtime's /key-service/policy. Its signer is the town's pinned policy signer (AIMS_KEY_POLICY_SIGNER overrides).
+    const decl = JSON.parse(readFileSync(join(root, `estates/${estate}.estate.json`), 'utf8')) as EstateDeclaration;
+    const kp = await keyPolicyOptions({ declaration: decl, explicit: flag('key-policy') });
+    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates'), census: flag('census'), note: (l) => console.log(`  · ${l}`), ...kp });
     const out = flag('out');
     if (out) writeFileSync(out, JSON.stringify(s, null, 2));
     console.log(`${s.estate} · ${s.subject.deployment} · claimable ${s.claimable}`);

@@ -67,12 +67,12 @@
       "note": "The digest is bound by the runtime before anything is submitted (a signature over another digest is refused: not the hash of the supplied userOp), and whose approval it is comes from the verified Home session. For a signature prompt the runtime does not recover the signer itself before submitting: another person's signature over the bound digest is refused by the account's own validation on chain (the operation reverts), so the voice check there is the account's, after submission."
     },
     "M10": {
-      "mechanism": "pairwise subject, predicate proofs, opaque tokens at the company's door (ap-federation pap-door)",
-      "gate": null,
+      "mechanism": "The signed-in member asks Home and edge for public status via the routed pairwise A2A profile. Each ask uses a fresh vault-derived subject and fresh opaque correlation. Only the fixed question crosses either domain.",
+      "gate": "verify-aims-pairwise",
       "described": true,
-      "implemented": false,
-      "enforcedAtBoundary": false,
-      "note": "Not implemented for an estate this repository builds. The PAP company door and the PAP personal agent are ap-federation services registered for the faithnet estate only (one door, in front of one company agent on faithchain); ap-home holds no PAP client, and the one-click build removes FEDERATION_DOORS, so a one-click estate has no company door and no route to one. The estate-side part, a per-audience pairwise asker derived from the person's vault secret (spec 442 \u00a74.1, apps/agent-runtime/src/subject-hop-credential.ts), is built in the runtime, but it engages only toward a target whose card declares the pairwise-asker extension, and no such target exists on a town an estate is built on, so no gate can observe it. Re-open when the town hosts a company door or a pairwise-asker target a gate can read."
+      "implemented": true,
+      "enforcedAtBoundary": true,
+      "note": "Scope is the two public status receivers. Each rejects a wrong audience and additional identity fields. This does not test a separate PAP company service or all third-party capabilities."
     },
     "M11": {
       "mechanism": "PROV-O trace of every intent at the A2A door (run.provenance:<runRef>)",
@@ -118,11 +118,12 @@
       "enforcedAtBoundary": true
     },
     "M17": {
-      "mechanism": "each adapter's standards-lock entry lists the security BCP it follows",
-      "gate": null,
+      "mechanism": "each adapter's standards-lock entry names the security BCP it follows (the lock registry-kit ships: wimse-credential, authzen-pdp, oauth-outbound and shared-signals each map to pinned entries whose securityBcp keys are pinned BCP 195 / 225 / 240 documents, judged by aimsAdapterSecurity); the gate also takes the adapter census of what the runtime may load (missingAdapter 'refuse', every pinned act declares its adapter)",
+      "gate": "verify-aims-adapter-census",
       "described": true,
-      "implemented": false,
-      "enforcedAtBoundary": false
+      "implemented": true,
+      "enforcedAtBoundary": false,
+      "note": "The row reads demonstrated only on a green census, which needs the pinned registry-kit to carry the adapter lock entries (agenticprimitives spec-450-m17), the ~/skills adapter declarations republished to the corpus and the recompiled definitions re-pinned here, and the runtime's MISSING_ADAPTER_POLICY at 'refuse'. A lock entry is a declaration, not an enforcement: enforcedAtBoundary stays false until the four ap-federation adapters exist and a conformance fixture exercises each BCP."
     }
   }
 }
