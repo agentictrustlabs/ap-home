@@ -99,3 +99,17 @@ describe('H7 — the adapter rule applies to the OFFER (built-ins included)', ()
     expect(r.withheld).toEqual([]);
   });
 });
+
+describe('spec 450 condition 6 / M17 — the census /health publishes is the loader\'s own policy and pinned set', () => {
+  it('names the policy the loader runs under and every pinned digest, nothing else', async () => {
+    const { playbookCensus } = await import('../src/playbook-aliases.js');
+    const c = playbookCensus();
+    expect(c.missingAdapter).toBe(MISSING_ADAPTER_POLICY);
+    expect(c.pinned).toEqual(pins.map(([key, p]) => ({ key, digest: p.digest.toLowerCase() })).sort((a, b) => (a.key < b.key ? -1 : 1)));
+    expect(Object.keys(c).sort()).toEqual(['missingAdapter', 'pinned']);
+    // A digest outside the census is not one the loader approves (the census is the whole loadable set).
+    const def = { ...snapshot('agentic-trust/person-steward'), instructions: 'not in the census' };
+    expect(c.pinned.some((p) => p.digest === definitionDigest(def))).toBe(false);
+    expect(await loadPlaybookOutcome(reader(assignment(def)), '0xa1', () => {})).toMatchObject({ kind: 'refused', reason: 'not-approved' });
+  });
+});

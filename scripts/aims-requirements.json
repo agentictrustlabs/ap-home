@@ -118,11 +118,12 @@
       "enforcedAtBoundary": true
     },
     "M17": {
-      "mechanism": "each adapter's standards-lock entry lists the security BCP it follows",
-      "gate": null,
+      "mechanism": "each adapter's standards-lock entry names the security BCP it follows (the lock registry-kit ships: wimse-credential, authzen-pdp, oauth-outbound and shared-signals each map to pinned entries whose securityBcp keys are pinned BCP 195 / 225 / 240 documents, judged by aimsAdapterSecurity); the gate also takes the adapter census of what the runtime may load (missingAdapter 'refuse', every pinned act declares its adapter)",
+      "gate": "verify-aims-adapter-census",
       "described": true,
-      "implemented": false,
-      "enforcedAtBoundary": false
+      "implemented": true,
+      "enforcedAtBoundary": false,
+      "note": "The row reads demonstrated only on a green census, which needs the pinned registry-kit to carry the adapter lock entries (agenticprimitives spec-450-m17), the ~/skills adapter declarations republished to the corpus and the recompiled definitions re-pinned here, and the runtime's MISSING_ADAPTER_POLICY at 'refuse'. A lock entry is a declaration, not an enforcement: enforcedAtBoundary stays false until the four ap-federation adapters exist and a conformance fixture exercises each BCP."
     }
   }
 }

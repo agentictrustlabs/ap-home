@@ -11,11 +11,14 @@
 //                                                                            /key-service/policy; JWS by the PINNED signer)
 //   requirements.M1…M17                                                    ← a live-gates report (output digest), or
 //                                                                            lastGreen null for every row when none is given
+//   missingAdapters                                                        ← the adapter census (verify-aims-adapter-census,
+//                                                                            output digest) when green, fresh and about this
+//                                                                            estate; else the declaration's absence
 // The generator is Ring 0's; this file only gathers facts and checks attestations. It never supplies a clearing value
 // the producer did not state, and it has ONE mechanism per input: no RPC ⇒ it refuses (the timelock delay is not in the
 // record and is never assumed).
 //
-//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates live-gates-report.json] [--out f.json]
+//   AIMS_RPC_URL=https://a2a.faithnet.ai/rpc npx tsx scripts/aims-statement.mts --estate faithnet [--gates live-gates-report.json] [--census aims-adapter-census.json] [--out f.json]
 //
 // The output is UNSIGNED: signing needs the registry agent's `statement`-scope ClientKeyBindingV1 and its key-service
 // P-256 key (signAimsConformanceStatementEs256), which is a custodian ceremony this script does not perform.
@@ -28,6 +31,8 @@ import {
   type AimsConformanceStatementV1, type AimsRequirementId,
 } from '@agenticprimitives/registry-kit/conformance';
 import { verifyCallerPolicyJws, keyServiceValue, readKeyPolicy, type KeyPolicyEnvelope } from './lib/key-service-policy.mts';
+import { censusUnusable, type AdapterCensusReportV1 } from './lib/aims-adapter-census.mts';
+import { runtimeOf } from './lib/estate-hosts.mts';
 import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
@@ -79,6 +84,10 @@ export interface GatherOptions {
   keyPolicy?: { envelope: KeyPolicyEnvelope; ref: string };
   /** The key service's policy signer, pinned (town profile `kms.policySigner`). */
   policySigner?: string;
+  /** The adapter census `verify-aims-adapter-census.mts` wrote (relative to root): the `missingAdapters` fact's producer. */
+  census?: string;
+  /** Where a census that cannot be used says why (it then stays the declaration's absence). */
+  note?: (line: string) => void;
 }
 
 /** Gather every input as a sourced, attested fact. Throws (never guesses) when a producer is missing. */
@@ -182,6 +191,22 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     });
   });
 
+  // ── the adapter census (spec 450 §2 condition 6) ───────────────────────────────────────────────────────────────
+  // Its producer is the gate: a GREEN run, fresh by the gate bound, about this estate's runtime. Anything else leaves the
+  // declaration's absence standing (the blocker holds) and says why — a red or stale census never clears, and is never
+  // read as an empty list.
+  const censusFact = (): SourcedFactV1<{ capabilities: string[] }> | null => {
+    if (!o.census) return null;
+    let c: AdapterCensusReportV1 | null = null;
+    try { c = JSON.parse(readFileSync(join(o.root, o.census), 'utf8')) as AdapterCensusReportV1; } catch (e) { o.note?.(`census ${o.census}: unreadable (${e instanceof Error ? e.message : String(e)}) — the declared absence stands`); return null; }
+    const why = censusUnusable(c, { estate: d.id, runtime: runtimeOf(d), now: o.now, maxAgeMs: AIMS_FACT_MAX_AGE_MS.gate });
+    if (why) { o.note?.(`census ${o.census}: ${why} — the declared absence stands`); return null; }
+    return fact({ capabilities: [...c!.missingAdapters] }, {
+      kind: 'gate', ref: o.census, producedBy: 'verify-aims-adapter-census (green)', at: c!.at,
+      attestation: { kind: 'output-digest', outputDigest: fileDigest(o.root, o.census) },
+    });
+  };
+
   const inputs: AimsStatementInputsV1 = {
     estate: fact(`eip155:${chainId}:${registry}`, decl('estate-declaration agents.registry')),
     standards: fact(lock, fileSource('standards-lock', STANDARDS_LOCK_FILE, '@agenticprimitives/registry-kit standards-lock.json (pinned)')),
@@ -204,7 +229,7 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
     keyService: await keyServiceFact(),
     contracts: absence('contracts'),
     durableResume: absence('durableResume'),
-    missingAdapters: absence('missingAdapters'),
+    missingAdapters: censusFact() ?? absence('missingAdapters'),
     httpSignatureProfile: absence('httpSignatureProfile'),
     requirements,
   };
@@ -267,7 +292,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const flag = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
   const estate = flag('estate');
-  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--key-policy <url|file>] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
+  if (!estate) { console.error('usage: aims-statement.mts --estate <id> [--gates live-gates-report.json] [--key-policy <url|file>] [--census aims-adapter-census.json] [--out file]   (AIMS_RPC_URL required)'); process.exit(2); }
   const rpc = process.env.AIMS_RPC_URL;
   const root = resolve(new URL('..', import.meta.url).pathname);
   // A town that publishes its own descriptor (TOWN_DESCRIPTOR_URL): its deployment record is the one its signature
@@ -278,7 +303,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     // runtime's /key-service/policy. Its signer is the town's pinned policy signer (AIMS_KEY_POLICY_SIGNER overrides).
     const decl = JSON.parse(readFileSync(join(root, `estates/${estate}.estate.json`), 'utf8')) as EstateDeclaration;
     const kp = await keyPolicyOptions({ declaration: decl, explicit: flag('key-policy') });
-    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates'), ...kp });
+    const s = await generateEstateStatement({ root, declarationFile: `estates/${estate}.estate.json`, now: new Date().toISOString(), chain: rpc ? rpcChainReader(rpc) : null, gatesReport: flag('gates'), census: flag('census'), note: (l) => console.log(`  · ${l}`), ...kp });
     const out = flag('out');
     if (out) writeFileSync(out, JSON.stringify(s, null, 2));
     console.log(`${s.estate} · ${s.subject.deployment} · claimable ${s.claimable}`);
