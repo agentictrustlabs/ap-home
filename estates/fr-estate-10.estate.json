@@ -64,7 +64,7 @@
   "requestedBy": "0xa69fe14d4d56c7e6a5edd9c0f792c0d8e24002e4",
   "createdBy": "createestate.faithnet.town",
   "estateServices": {
-    "limit": "40",
+    "limit": "60",
     "rules": [
       {
         "id": "demo-person",
