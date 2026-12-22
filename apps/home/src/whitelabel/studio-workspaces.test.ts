@@ -1,0 +1,20 @@
+import { expect, it } from 'vitest';
+import { studioWorkspaces } from './studio-workspaces';
+
+const client = { name:'fr-pilot', delegate:'0x' + '1'.repeat(40) };
+const profile = { home:'https://home.example', estate:'fr-estate-10', chain:3432073, clients:[client] };
+const read = (data: object) => studioWorkspaces(JSON.stringify(data), profile.home, 'fr-estate-10-runtime.operator.workers.dev', '3432073', []);
+it('leaves all other estates unchanged', () => expect(studioWorkspaces(undefined,'','','',[])).toEqual([]));
+it('derives exact origins, a unique audience and only the required templates', () => {
+  expect(read(profile)).toEqual([{ client_id:'ws-fr-estate-10-fr-pilot', ...client,
+    serviceAgentConfig:{a2aBase:'https://fr-pilot-a2a-fr-estate-10.operator.workers.dev'},
+    redirect_uris:['https://fr-pilot-web-fr-estate-10.operator.workers.dev/', 'http://127.0.0.1:8794/'],
+    home_api_bearer:['related-orgs'], allowed_scopes:['openid','agent'],
+    allowed_delegation_templates:['site-login','workspace-create','service-agent-wire'] }]);
+});
+it.each([{ home:'https://other.example' }, { estate:'other' }, { chain:1 }, { clients:[client,client] },
+  { clients:[{...client,name:'a.example'}] }, {clients:[{...client,delegate:'0x'+'0'.repeat(40)}]},
+  { clients:[{...client,redirect_uris:['https://outside.example']}] },
+  { clients:[{...client,allowed_scopes:['all']}] }])('refuses scope drift %#', patch => {
+  expect(()=>read({...profile,...patch})).toThrow(/registration/);
+});
