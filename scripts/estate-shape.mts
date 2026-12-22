@@ -272,11 +272,11 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
 export const AIMS_ABSENT_INPUTS = ['keyService', 'contracts', 'durableResume', 'missingAdapters', 'httpSignatureProfile'] as const;
 export type AimsAbsentInput = (typeof AIMS_ABSENT_INPUTS)[number];
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-/** The absences every estate declares TODAY (2026-12-04), each with the work that ends it. A new estate gets these from
- *  the builder; an input leaves this list only when its producer exists and the estate's statement reads it from there. */
+/** A new estate inherits these absences from the builder. Remove an input only when the estate's statement
+ *  reads it from its producer. */
 export const AIMS_DEFAULT_ABSENCES: Readonly<Record<AimsAbsentInput, string>> = {
   keyService: "the key service's signed caller policy (faithkms GET /v1/policy, served by the estate runtime at /key-service/policy) is not read yet: the absence is removed once the key service that publishes it runs, its policy signer is pinned (town profile kms.policySigner) and the estate's runtime caller holds no RAW_32_BYTE_DIGEST or EIP7702_AUTHORIZATION (spec 441 W6)",
-  contracts: "no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)",
+  contracts: "Home lacks a trusted source of automated audit ledger evidence for the deployed contract generation. A separate run must verify closure of applicable findings and passing gates after the production switches are set (ADR-0064).",
   durableResume: "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
   missingAdapters: "the adapter census (verify-aims-adapter-census) is not green for this estate yet: the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are republished, recompiled by the corpus service and re-pinned (aims-w2 H14); aims-statement --census replaces this absence once a green census exists",
   httpSignatureProfile: "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)",
