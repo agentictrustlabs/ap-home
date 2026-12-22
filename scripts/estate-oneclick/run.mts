@@ -29,6 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
+import { prepareCloudflare, deployCloudflare, installSettings, waitForHome } from './cloudflare-home.mts';
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
@@ -42,7 +43,7 @@ import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signed
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, ensureHomeGate, ensureIssuerVault, ensureKeyVault, estateTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
+import { azArgs, hostedVault, ensureHomeGate, ensureIssuerVault, ensureKeyVault, estateTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -199,12 +200,18 @@ function makeCtx(): Ctx {
       const joined = args.join(' ');
       if (cmd === 'az') {
         const script = args[args.indexOf('--scripts') + 1] ?? '';
-        if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, label: kms.tenant ? tenantLabel : undefined, issuerPurposes: ['ES256_STATUS_SHA256'], callers: [...kms.callers], keys: kms.keys })}`);
+        if (/ status 2>/.test(script)) return cvmOut(`KMS ${JSON.stringify({ tenant: kms.tenant, label: kms.tenant ? tenantLabel : undefined, issuerPurposes: ['ES256_STATUS_SHA256'], callers: [...kms.callers], keys: kms.keys, runtime: kms.callers.has(request.id+"-runtime") ? {callerId:fakeUuid("runtime"), signingPurposes:TOWN.kms.runtimeSigningPurposes.split(",")} : null })}`);
         if (script.includes('create-tenant')) kms.tenant = true;
         for (const m of script.matchAll(/bind-caller .*?--subject (\S+)/g)) kms.callers.add(m[1]);
         if (script.includes('create-key') && script.includes('--algorithm P256')) {
           for (const m of script.matchAll(/--name (\S+-issuer-\S+)/g)) kms.keys[m[1]] = fakeUuid(m[1]);
           return cvmOut('');
+        }
+        if (script.includes('AP_PROVISION_DONE')) {
+          for (const purpose of ['relay','interactions-session','home-gate']) {
+            if (script.includes('--purpose '+purpose)) kms.keys[request.id+'-'+purpose] = fakeUuid(purpose);
+          }
+          return cvmOut('AP_PROVISION_DONE');
         }
         if (script.includes('create-key')) {
           kms.keys[`${request.id}-relay`] = fakeUuid('relay');
@@ -262,6 +269,12 @@ function deployedDigest(): string {
   return h.digest('hex');
 }
 const names = workerNames(request.id);
+// The operator has reserved the exact hostname and a fresh D1 store for this series.
+// A saved Vercel project always retains its original origin.
+const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
+if (cloudHome && !TOWN.deployment) throw Error('Cloudflare Home requires a descriptor town');
+let verifiedGateId: string | undefined; // in memory only. A resumed Home rechecks its own vault.
+let cloudBuild: Record<string,string> | undefined;
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
 const ctx = makeCtx();
 const wrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('npx', ['--no', 'wrangler', ...args], o);
@@ -552,6 +565,13 @@ function reportedResult(): Result {
 
 /** Write settings to the Home's Vercel project (upsert: a re-run replaces, never duplicates). Values are never logged. */
 async function setHomeEnv(sensitive: Record<string, string>, plain: Record<string, string>): Promise<void> {
+  if (cloudHome) {
+    if (DRY) { ctx.recorded.push('Cloudflare Home settings'); return; }
+    const settings = Object.fromEntries(Object.entries({...plain,...sensitive}).filter(([,v])=>v!=null && v!==''));
+    installSettings(names.home,settings);
+    if (plain.NEXT_PUBLIC_HOME_ORIGIN) cloudBuild = {...settings, NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: process.env.ESTATE_FUNDER_PRIVATE_KEY ? 'true' : 'false'};
+    return;
+  }
   const vars = [
     ...Object.entries(sensitive).filter(([, val]) => val).map(([key, value]) => ({ key, value, type: 'sensitive', target: ['production', 'preview'] })),
     ...Object.entries(plain).map(([key, value]) => ({ key, value, type: 'plain', target: ['production', 'preview'] })),
@@ -562,6 +582,16 @@ async function setHomeEnv(sensitive: Record<string, string>, plain: Record<strin
 
 /** Build the Home from the estate's ref and wait for it: settings take effect only in a new deployment. */
 async function deployHome(): Promise<void> {
+  if (cloudHome) {
+    if (DRY) { ctx.recorded.push('Deploy Cloudflare Home'); return; }
+    // Runtime-only changes (including a steward or treasury) are already live after secret bulk.
+    if (cloudBuild) {
+      deployCloudflare(names.home,cloudBuild);
+      cloudBuild = undefined;
+    }
+    await waitForHome(decl().homeHost);
+    return;
+  }
   const [org, repo] = REPO.split('/');
   const dep = await (await vercel('/v13/deployments', { method: 'POST', body: JSON.stringify({ name: names.home, project: state.vercelProjectId, target: 'production', gitSource: { type: 'github', org, repo, ref: process.env.AP_HOME_REF || 'master' } }) })).json();
   for (let i = 0; i < 120; i++) {
@@ -613,6 +643,10 @@ const steps: Record<string, Step> = {
   'home-address': {
     title: 'Reserve its Home\'s address',
     run: async () => {
+      if (cloudHome) {
+        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town);
+        return;
+      }
       // The Home's host is the passkey rpId and cannot change later, so it is read from what Vercel ASSIGNED, never assumed.
       const r = await vercel('/v10/projects', { method: 'POST', body: JSON.stringify({ name: names.home, framework: 'nextjs', rootDirectory: 'apps/home', gitRepository: { type: 'github', repo: REPO } }) });
       const p = await r.json();
@@ -633,6 +667,7 @@ const steps: Record<string, Step> = {
       }
       const fresh = buildDeclaration({ name: request.name, id: request.id, requestedBy: request.requestedBy, workersSubdomain: WORKERS_SUBDOMAIN, homeHost: state.homeHost, town: TOWN.town, createdBy: new URL(TOWN.site).host });
       if (request.estateServices) { estateServicesChoice(request.estateServices); (fresh as { estateServices?: DeclaredEstateServices }).estateServices = request.estateServices; }
+      if (cloudHome) Object.assign(fresh, { homeProvider: 'cloudflare' });
       writeDecl(fresh);
     },
   },
@@ -708,7 +743,13 @@ const steps: Record<string, Step> = {
         ids = { relay: p.relayKeyId, interactions: p.interactionsKeyId };
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
-        ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
+        if (cloudHome && useVaultGate()) {
+          const verified = hostedVault(az, cvm, TOWN.kms, request.id, tenantLabel);
+          ids = verified;
+          verifiedGateId = verified.homeGate;
+        } else {
+          ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
+        }
         tokens = { vault: mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-vault`), runtime: mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`) };
       }
       setVar('runtime', 'AKCS_RELAY_KEY_ID', ids.relay);
@@ -798,7 +839,7 @@ const steps: Record<string, Step> = {
       const forbidden = /^(A2A_MASTER_PRIVATE_KEY|A2A_INTERACTIONS_SESSION_PRIVATE_KEY)=.*$/gm;
       try {
         writeFileSync(LOCAL, full.replace(forbidden, ''), { mode: 0o600 });
-        ctx.sh('bash', ['scripts/set-estate-secrets.sh', request.id]);
+        ctx.sh('bash', ['scripts/set-estate-secrets.sh', request.id, ...(cloudHome ? ['--bulk'] : [])], { secret: true });
       } finally {
         writeFileSync(LOCAL, full, { mode: 0o600 });
       }
@@ -887,7 +928,7 @@ const steps: Record<string, Step> = {
       const vaultGate = useVaultGate();
       let gateVars: { sensitive: Record<string, string>; plain: Record<string, string> } = { sensitive: {}, plain: {} };
       if (vaultGate) {
-        const keyId = DRY ? 'dry-home-gate' : withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
+        const keyId = DRY ? 'dry-home-gate' : verifiedGateId ?? withEgress(az, cvm, TOWN.kms, request.id, () => ensureHomeGate(cvm, TOWN.kms, request.id, tenantLabel), ['home-gate']);
         const token = DRY ? 'dry' : mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-home`);
         const rv = wranglerVars(TOML_PATHS.runtime, request.id);
         if (!DRY && (!rv.AKCS_BASE_URL || !rv.AKCS_TENANT_ID)) throw new Error('the runtime has no AKCS_BASE_URL / AKCS_TENANT_ID — run key-vault first');
@@ -904,7 +945,9 @@ const steps: Record<string, Step> = {
       // Its OWN, EMPTY key-value store (runbook §5 ⚠: a shared store opens the wrong Home), made through the Vercel
       // account's Upstash integration, as the existing Homes' stores were (an Upstash account Vercel manages cannot
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
-      await homeStore();
+      if (cloudHome) {
+        if (!DRY) await prepareCloudflare(request.id,TOWN.town,d.homeHost);
+      } else await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
       // Hosted estates are reachable from the internet. Build no synthetic owners or stewards.
       const sensitive: Record<string, string> = {
@@ -1356,7 +1399,7 @@ async function listInRegistry(facts: { homeOrigin: string; hosts: Hosts; estateN
   // The builder's own secret first; else the token the town handed the site when it joined (no operator step).
   const token = tokens[TOWN.town] ?? request.townRegistryToken ?? '';
   if (!token && !DRY) throw new Error(`no registry writer token for ${TOWN.town}: the town gives one when it joins this site (ap-studio town join --site <site> --run), or its operator adds one to TOWN_REGISTRY_TOKENS`);
-  const row = townRowObject({ id: request.id, name: request.name, homeOrigin: facts.homeOrigin, hosts: facts.hosts, workers: names, vercelProject: names.home, repo: REPO, sameAccount: false, townName: TOWN.displayName, nameRoots: TOWN.nameRoots, ...(facts.estateName ? { estateName: facts.estateName } : {}) });
+  const row = townRowObject({ id: request.id, name: request.name, homeOrigin: facts.homeOrigin, hosts: facts.hosts, workers: names, cloudflareHome: cloudHome, vercelProject: names.home, repo: REPO, sameAccount: false, townName: TOWN.displayName, nameRoots: TOWN.nameRoots, ...(facts.estateName ? { estateName: facts.estateName } : {}) });
   if (DRY || !token) { console.log(`[dry] PUT ${TOWN.registry}/estates/${request.id}`); return; }
   const put = async (path: string, body: unknown) => {
     const r = await fetch(`${TOWN.registry}${path}`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
@@ -1474,7 +1517,7 @@ async function main() {
       const cp = await checkpoint();
       // The town's parts carry their operator notes on every report (there is no handover to carry them).
       const notes = PART === 'town' || PART === 'finish' ? { operatorNotes: state.operatorNotes } : {};
-      const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, { retries: cp ? 4 : 0 });
+      const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, cp ? { retries: 4 } : {});
       if (cp && SITE && !delivered && !DRY) throw new Error('the site did not confirm the custody checkpoint — stopping rather than risk losing the only copy');
       if (outcome === 'done') state.done.push(id);
       save();

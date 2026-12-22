@@ -1,0 +1,82 @@
+// Cloudflare Home for new AP-series estates. Secrets use stdin and stay on the
+// single estate Worker across builds. Only public browser settings reach Next.
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+type Settings = Record<string, string>;
+const home = resolve('apps/home');
+const binary = resolve(home, 'node_modules/.bin/wrangler');
+const cfg = resolve(home, 'wrangler.local.json');
+function run(args: string[], input?: string) {
+  try {
+    return execFileSync(binary, args, { cwd:home, input, encoding:'utf8',
+      stdio: ['pipe','pipe',input ? 'pipe' : 'inherit'], maxBuffer: 32*1024*1024 });
+  } catch (e) {
+    if (input) throw Error('Failed to install Home secrets');
+    throw e;
+  }
+}
+
+export function homeSecrets(name: string) {
+  const list = JSON.parse(run(['secret','list','--name',name])) as {name:string}[];
+  return new Set(list.map(v=>v.name));
+}
+
+export function installSettings(name: string, settings: Settings) {
+  // NEXT_PUBLIC_* values are embedded by Next. The contracts manifest can
+  // exceed the individual Worker secret limit, and contains only public data.
+  const runtime = Object.fromEntries(Object.entries(settings).filter(([k])=>!k.startsWith('NEXT_PUBLIC_')));
+  if (Object.keys(runtime).length) run(['secret','bulk','--name',name], JSON.stringify(runtime));
+}
+
+type Binding = {name:string;type:string;text?:string;id?:string};
+export function reservation(id:string,town:string,bindings:Binding[]) {
+  const read=(key:string)=>bindings.find(b=>b.type==='plain_text' && b.name===key)?.text;
+  const db=bindings.find(b=>b.name==='HOME_AUTH' && b.type==='d1')?.id;
+  const host=read('AP_HOME_DOMAIN');
+  if (!db || !host || !/^[a-z0-9.-]+$/.test(host) || read('AP_HOME_ESTATE')!==id ||
+      read('AP_HOME_TOWN')!==town || read('AP_HOME_STORAGE')!=='d1') {
+    throw Error('Home reservation does not match this estate, town and database');
+  }
+  return {host,db};
+}
+
+export async function prepareCloudflare(id:string,town:string,expected?:string) {
+  const name=id+'-home';
+  const account=process.env.CLOUDFLARE_ACCOUNT_ID;
+  const token=process.env.CLOUDFLARE_API_TOKEN;
+  if(!account || !token) throw Error('Missing Cloudflare account or token');
+  const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
+  const response=await fetch(base+'scripts/'+name+'/settings',{headers:{authorization:'Bearer '+token}});
+  if(!response.ok) throw Error('Reserve the Home first with ap-studio estate cloudflare ('+response.status+')');
+  const {host,db}=reservation(id,town,((await response.json()) as {result:{bindings:Binding[]}}).result.bindings);
+  if(expected && expected!==host) throw Error('Refusing a change of passkey domain');
+  const config=JSON.parse(readFileSync(resolve(home,'wrangler.jsonc'),'utf8'));
+  Object.assign(config,{name,vars:{...config.vars, AP_HOME_DOMAIN:host,AP_HOME_TOWN:town,AP_HOME_ESTATE:id},
+    d1_databases:[{binding:'HOME_AUTH',database_name:name+'-auth',database_id:db}]});
+  writeFileSync(cfg,JSON.stringify(config),{mode:0o600});
+  run(['d1','execute','HOME_AUTH','--remote','--config',cfg,'--file','app/_lib/broker.sql','--yes']);
+  return host;
+}
+
+export function deployCloudflare(name: string, params: Settings) {
+  const allowed = ['PATH','HOME','CI','PNPM_HOME','TMPDIR','DEMO_A2A_URL','DEMO_EDGE_URL','DEMO_MCP_URL'];
+  const env = Object.fromEntries(Object.entries({...process.env,...params}).filter(([key])=>allowed.includes(key)||key.startsWith('NEXT_PUBLIC_') && Object.hasOwn(params,key)));
+  execFileSync(resolve(home,'node_modules/.bin/opennextjs-cloudflare'), ['build'], {
+    cwd:home,env:{ ...env, NODE_OPTIONS:'--max-old-space-size=5120', NEXT_TELEMETRY_DISABLED:'1', AP_HOME_STORAGE:'d1' },
+    stdio:'inherit',
+  });
+  run(['deploy','--config',cfg,'--dry-run']);
+  console.log(run(['deploy','--config',cfg,'--name',name]).split('\n').slice(-5).join('\n'));
+}
+
+export async function waitForHome(host: string) {
+  const origin = 'https://'+host;
+  for (let i=0; i<30; i++) {
+    const r = await fetch(origin+'/.well-known/openid-configuration',{redirect:'error',signal:AbortSignal.timeout(8000)}).catch(()=>null);
+    if (r?.ok && (await r.json() as {issuer:string}).issuer === origin) return;
+    await new Promise(ok=>setTimeout(ok,3000));
+  }
+  throw Error('The deployed Home did not confirm its own issuer');
+}

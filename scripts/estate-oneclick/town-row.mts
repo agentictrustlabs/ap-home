@@ -18,6 +18,7 @@ export interface TownRowInput {
   hosts: Hosts;
   workers: { runtime: string; vault: string; edge: string; homeMcp: string; approval: string };
   vercelProject: string;
+  cloudflareHome?: boolean;
   /** `<label>.estate` — set once the town has registered it. */
   estateName?: string;
   repo?: string;
@@ -74,8 +75,8 @@ export function townRowObject(r: TownRowInput): Record<string, unknown> {
     nameRoots: r.nameRoots ?? DEFAULT_NAME_ROOTS,
     ...(r.estateName ? { estateName: r.estateName } : {}),
     kms: { tenant: r.id },
-    workers: [r.workers.runtime, r.workers.vault, r.workers.edge, r.workers.homeMcp, r.workers.approval],
-    vercelProjects: [r.vercelProject],
+    workers: [r.workers.runtime, r.workers.vault, r.workers.edge, r.workers.homeMcp, r.workers.approval, ...(r.cloudflareHome ? [r.id+'-home'] : [])],
+    vercelProjects: r.cloudflareHome ? [] : [r.vercelProject],
   };
 }
 
