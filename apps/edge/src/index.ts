@@ -33,6 +33,7 @@ import type {
 // The Stage-3 hard-budget Durable Object must be exported from the Worker entry so CF can bind it
 // (spec 290 §8). One DO instance per Smart Agent shard.
 export { SmartAgentBudgetDO } from '@agenticprimitives/rate-control-cloudflare';
+export { WorkloadNonceDO } from './workload-nonces';
 
 interface Env {
   /** Service Bindings to the private origins (no public hop). */
