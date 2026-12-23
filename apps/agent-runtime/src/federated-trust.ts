@@ -115,7 +115,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
     return { subjectAgent:c.issuerAddress, keyId:p.keyId, suite:'es256-vc-jose',
       credentialTypes:[p.typeId], publicKeyJwk:{kty, crv, x, y} };
   }
-  async function status(type: BadgeType, purpose: 'revocation' | 'suspension') {
+  async function status(type: BadgeType, purpose: 'revocation' | 'suspension', paired: boolean) {
     const p = profiles[type], pin = pins[type];
     requireValid(p && pin);
     const current = async () => {
@@ -153,16 +153,20 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       },
     }) === true);
     // Validate the token list itself. Its first slot is not this holder's status.
-    requireValid((await verify(lists.revocation, p.revocationList)).ok &&
-      (await verify(lists.suspension, p.suspensionList)).ok &&
+    const revoked = await verify(lists.revocation, p.revocationList);
+    const suspended = await verify(lists.suspension, p.suspensionList);
+    requireValid(revoked.ok && suspended.ok &&
       (await checkTokenStatus({idx:0, uri:tokenList}, lists.token, {facet:tokenFacet, nowSeconds})).ok);
     const latest = await current();
-    requireValid(latest.sequence === head.sequence && latest.revisionDigest === head.revisionDigest &&
-      clock() < Math.min(head.freshUntil, expiresAt));
-    return { jwt:lists[purpose] };
+    // Both list signatures, the revision and both independent head reads
+    // bound the lifetime of this one projection. Never cache it across offers.
+    const freshUntil = Math.min(head.freshUntil, latest.freshUntil, expiresAt,
+      Math.floor(Date.parse(revoked.list.validUntil) / 1000), Math.floor(Date.parse(suspended.list.validUntil) / 1000));
+    requireValid(latest.sequence === head.sequence && latest.revisionDigest === head.revisionDigest && clock() < freshUntil);
+    return paired ? { revocation:lists.revocation, suspension:lists.suspension, freshUntil } : { jwt:lists[purpose] };
   }
 
-  return privateCredentialService('trust', async (path, body) => {
+  return privateCredentialService('trust', async (path, body, headers) => {
     if (path === '/facet') {
       fields(body, ['keyId', 'context']);
       const c = body.context;
@@ -177,9 +181,10 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
     }
     if (path === '/status') {
       fields(body, ['url']);
+      const paired = headers.get('x-ap-status-pair') === '1';
       for (const type of types) {
-        if (body.url === profiles[type]?.revocationList) return status(type, 'revocation');
-        if (body.url === profiles[type]?.suspensionList) return status(type, 'suspension');
+        if (body.url === profiles[type]?.revocationList) return status(type, 'revocation', paired);
+        if (body.url === profiles[type]?.suspensionList) return status(type, 'suspension', paired);
       }
       throw Error('unapproved_list');
     }
@@ -205,8 +210,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       if (grant.decision !== 'match') return {decision:'indeterminate'};
       requireValid(grant.checkedAt === query.now && uint(grant.freshUntil) && hash(grant.leafDigest) &&
         grant.path.length >= 2 && grant.path.at(-1)?.subject === p.account && grant.path.at(-1)?.role === 'issuer');
-      // Home starts its check before reading both lists. Recheck if the second
-      // rolled over so a dated query cannot rescue a withdrawn grant.
+      // Recheck if the second rolled over during the authority read.
       const t = clock();
       const live = t === query.now ? grant : await resolve(t);
       requireValid(live.decision === 'match' && live.checkedAt === t && live.leafDigest === grant.leafDigest &&
