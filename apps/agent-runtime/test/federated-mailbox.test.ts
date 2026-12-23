@@ -1,16 +1,24 @@
 // Offline contracts for the dedicated grant and the owner object's private storage adapter.
 import { describe, expect, it, vi } from 'vitest';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
+import { credentialDigestOf as digest } from '@agenticprimitives/verifiable-credentials';
 import type { Address } from 'viem';
-import { HOLDER_MAILBOX, type HolderMailbox, type HolderPrincipal } from '../src/federated-holder';
+import { HOLDER_MAILBOX, type HolderMailbox, type MailboxView, type HolderPrincipal, type HolderAuthorization, type HolderIntent, type HolderProofRequest } from '../src/federated-holder';
 import { MailboxAccess, type MailboxPorts, type MailboxRequest } from '../src/federated-mailbox';
+import { createEmailHolderWorker } from '../src/federated-holder-worker';
+import { federatedHome } from '../src/federated-home-bindings';
+import { privateLimits } from '../src/holder-email-policy';
 import { SessionPort, CustodyPort, MailboxPort } from '../src/federated-holder-ports';
 import { liveBearer } from '../src/federated-holder-runtime';
 import type { Env, IncomingDelegation } from '../src/index';
 
 const addr = (n:string) => ('0x'+n.repeat(40)) as Address;
 const scope = {subject:'eip155:321:'+addr('1'),origin:'https://estate.example.invalid',estate:'first',audience:addr('2')};
-const env = { TIMESTAMP_ENFORCER:addr('3'), VALUE_ENFORCER:addr('4'), INTERACTIONS_SERVICE_SA:addr('5'), VAULT_SERVER_ID:'test-vault' };
+const issuer=addr('9');
+const env = {
+  HOLDER_LIMIT_KEY:btoa('fixture-'.repeat(4)).replace(/=/g,''),
+  FEDERATED_CREDENTIALS_PROFILE: JSON.stringify({audience:scope.audience,profiles:{EmailVerified:{account:'eip155:123:'+issuer}}}),
+  TIMESTAMP_ENFORCER:addr('3'), VALUE_ENFORCER:addr('4'), INTERACTIONS_SERVICE_SA:addr('5'), VAULT_SERVER_ID:'test-vault' };
 const now = 1900000000000;
 const actor = {kind:'eoa' as const,address:addr('6')};
 const access = {actor,validUntil:now + 30000};
@@ -29,18 +37,39 @@ function setup() {
   const ports = {
     load: async () => db.wire, store: async (w:IncomingDelegation) => { db.wire = w; },
     verify: vi.fn(async () => true), custody: vi.fn(async()=>true),
+    delegationDigest: (wire:IncomingDelegation)=>digest(wire),
     read: vi.fn(async()=>db.mailbox),
     write: vi.fn(async(_wire:IncomingDelegation, next:HolderMailbox) => {db.mailbox=structuredClone(next);}),
   } satisfies MailboxPorts;
   const run = (input:MailboxRequest) => store.run(env,scope,input,ports,()=>db.time);
   const next:HolderMailbox = {type:'ap.federated-mailbox.v1',scope,email:'fixture@example.invalid',
     holder:crypto.randomUUID(),request:crypto.randomUUID(),mailboxVersion:crypto.randomUUID(),revision:1,validUntil:now+3600000};
+  async function begin(intent:HolderIntent) {
+    const out = await run({action:'consent',...access,intent}) as {reference:string};
+    const reference = out.reference.split('.')[2]!;
+    const {owner} = await run({action:'redeem',reference}) as {owner:HolderPrincipal};
+    return {owner,reference};
+  }
   async function open() {
     await run({ action:'grant',...access,wire:grant() });
-    const {owner} = await run({action:'session',...access}) as { owner:HolderPrincipal };
+    const intent:HolderIntent = {scope,operation:'open',email:next.email};
+    const {owner}=await begin(intent);
+    await run({action:'authorize',owner,intent});
     return {owner,scope,key:HOLDER_MAILBOX} as const;
   }
-  return {db,ports,run,next,open};
+  async function proof(operation:'send'|'confirm'='send') {
+    const {request,holder,mailboxVersion,validUntil} = next;
+    const connection = {request,holder,mailboxVersion};
+    const action = {issuer,purpose:'email.connect' as const,operation,
+      ...(operation==='confirm'?{challenge:crypto.randomUUID()}:{})};
+    const intent:HolderIntent = {scope,operation:'proof',connection,action};
+    const {owner}=await begin(intent);
+    const nonce = crypto.randomUUID();
+    const {authorization}=await run({action:'authorize',owner,intent,nonce}) as {authorization:HolderAuthorization};
+    return {binding:{...scope,...connection,validUntil},action,authorization,nonce,
+      expiresAt:authorization.validUntil} satisfies HolderProofRequest;
+  }
+  return {db,ports,run,next,open,begin,proof};
 }
 
 describe('holder mailbox', () => {
@@ -68,7 +97,10 @@ describe('holder mailbox', () => {
     expect(await run(write)).toEqual({written:true});
     expect(await run(write)).toEqual({written:false});
     expect(ports.write).toHaveBeenCalledTimes(1);
-    expect(await run({action:'read',...req})).toEqual({mailbox:next});
+    const {email,...metadata}=next;
+    const view=await run({action:'read',...req});
+    expect(view).toEqual({mailbox:{...metadata,matchesAddress:true}});
+    expect(JSON.stringify(view)).not.toContain(email);
     expect(ports.read).toHaveBeenCalledWith(grant());
     await expect(run({action:'read',...req,scope:{...scope,audience:addr('7')}})).rejects.toThrow();
     await expect(run({action:'read',...req,owner:{...req.owner,credential:crypto.randomUUID()}})).rejects.toThrow();
@@ -129,4 +161,149 @@ it('binds the three private roles to one estate and forwards only the scoped pri
   await expect(mailbox.read({...scope,origin:'https://elsewhere.example.invalid'},HOLDER_MAILBOX,owner)).rejects.toThrow();
   expect(hasCustody).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+describe('exact approval and private issuer release',()=>{
+  it('checks the one-use Home command before policy, including the approved destination',async()=>{
+    const {run,begin,open,next}=setup();
+    const req=await open();
+    await expect(run({action:'write',...req,revision:0,next:{...next,email:'other@example.invalid'}})).rejects.toThrow();
+    const intent:HolderIntent={scope,operation:'open',email:next.email};
+    const {reference,owner}=await begin(intent);
+    await expect(run({action:'redeem',reference})).rejects.toThrow();
+    await expect(run({action:'read',...req,owner})).rejects.toThrow();
+    await expect(run({action:'authorize',owner,intent:{...intent,email:'other@example.invalid'}})).rejects.toThrow();
+    await run({action:'authorize',owner,intent});
+    await expect(run({action:'authorize',owner,intent})).rejects.toThrow();
+    const direct=await run({action:'session',...access}) as {owner:HolderPrincipal};
+    await expect(run({action:'authorize',owner:direct.owner,intent})).rejects.toThrow();
+  });
+
+  it('consumes exactly one signing check and releases once to the sender for a matching send',async()=>{
+    const {run,open,next,proof}=setup(), req=await open();
+    await run({action:'write',...req,revision:0,next});
+    const approved=await proof(), proofDigest=digest(approved);
+    await expect(run({action:'inspect',proof:approved})).rejects.toThrow();
+    for (const miss of [
+      {...approved,proof:'unexpected'}, {...approved,nonce:crypto.randomUUID()}, {...approved,expiresAt:approved.expiresAt-1},
+      {...approved,binding:{...approved.binding,request:crypto.randomUUID()}},
+      {...approved,authorization:{...approved.authorization,delegationDigest:digest({other:true})}},
+      {...approved,authorization:{...approved.authorization,consentDigest:digest({other:true})}},
+      {...approved,action:{...approved.action,operation:'confirm' as const}},
+    ]) await expect(run({action:'sign',proof:miss})).rejects.toThrow();
+    const decision={proofDigest,validUntil:approved.expiresAt};
+    expect(await run({action:'sign',proof:approved})).toEqual(decision);
+    await expect(run({action:'sign',proof:approved})).rejects.toThrow();
+    const status=await run({action:'inspect',proof:approved});
+    expect(status).toEqual({...decision,limits:{destination:expect.any(String),holder:expect.any(String),source:expect.any(String)}});
+    expect(JSON.stringify(status)).not.toContain(next.email);
+    expect(await run({action:'deliver',proof:approved})).toEqual({proofDigest,address:next.email,
+      request:next.request,mailboxVersion:next.mailboxVersion});
+    await expect(run({action:'deliver',proof:approved})).rejects.toThrow();
+    expect(await run({action:'inspect',proof:approved})).toEqual(status);
+    const confirm=await proof('confirm');
+    await run({action:'sign',proof:confirm});
+    await expect(run({action:'deliver',proof:confirm})).rejects.toThrow();
+  });
+
+  it('blocks a superseded record, grant change, revocation, custody loss and expiry',async()=>{
+    const {run,db,ports,open,next,proof}=setup(), req=await open();
+    await run({action:'write',...req,revision:0,next});
+    const approved=await proof();
+    db.mailbox={...next,revision:2};
+    await expect(run({action:'sign',proof:approved})).rejects.toThrow();
+    db.mailbox=next;
+    await run({action:'sign',proof:approved});
+    ports.custody.mockResolvedValueOnce(false);
+    await expect(run({action:'inspect',proof:approved})).rejects.toThrow();
+    ports.verify.mockResolvedValueOnce(false);
+    await expect(run({action:'deliver',proof:approved})).rejects.toThrow();
+    db.wire={...grant(),salt:'8'};
+    await expect(run({action:'inspect',proof:approved})).rejects.toThrow();
+    db.wire=grant();
+    db.time=approved.expiresAt;
+    await expect(run({action:'deliver',proof:approved})).rejects.toThrow();
+  });
+});
+
+it('keeps keyed limits stable across request rotation and scoped by address, holder and estate',async()=>{
+  const {next}=setup();
+  const key=env.HOLDER_LIMIT_KEY, a=await privateLimits(key,next);
+  const b=await privateLimits(key,{...next,request:crypto.randomUUID(),email:next.email.toUpperCase(),holder:crypto.randomUUID()});
+  expect(a).toEqual(b);
+  expect(new Set(Object.values(a)).size).toBe(3);
+  for (const value of Object.values(a)) expect(value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  const c=await privateLimits(key,{...next,email:'other@example.invalid'});
+  expect(c).toEqual({...a,destination:expect.not.stringMatching(a.destination)});
+  const d=await privateLimits(key,{...next,scope:{...scope,subject:'eip155:321:'+addr('3')}});
+  expect(d).toEqual({...a,holder:expect.not.stringMatching(a.holder)});
+  const e=await privateLimits(key,{...next,scope:{...scope,estate:'other'}});
+  expect(e).toEqual({...a,source:expect.not.stringMatching(a.source)});
+  await expect(privateLimits(undefined,next)).rejects.toThrow();
+});
+
+it('runs Home through the holder Worker and owner checks, with only the private signing and delivery endpoints stubbed',async()=>{
+  const {run,next}=setup();
+  await run({action:'grant',...access,wire:grant()});
+  const {estate,origin,audience}=scope;
+  const holder = createEmailHolderWorker({
+    HOLDER_SITE:JSON.stringify({estate,origin,audience,chainId:321,emailIssuer:issuer}),
+    HOLDER_SESSION:{async verifySession(token) {
+      expect(token).toMatch(/^home\./);
+      const result=await run({action:'redeem',reference:token.split('.')[2]!});
+      return (result as {owner:HolderPrincipal}).owner;
+    }},
+    HOLDER_CUSTODY:{async hasCustody(owner){return 'authorized' in await run({action:'custody',owner});}},
+    HOLDER_POLICY:{async authorize(owner,intent,nonce){
+      const result=await run({action:'authorize',owner,intent,nonce});
+      return (result as {authorization:HolderAuthorization}).authorization;
+    }},
+    HOLDER_MAILBOX:{
+      async read(scope,key,owner){return (await run({action:'read',scope,key,owner}) as {mailbox:MailboxView|null}).mailbox;},
+      async compareAndSet(scope,key,revision,next,owner){
+        return (await run({action:'write',scope,key,owner,revision,next}) as {written:boolean}).written;
+      },
+    },
+    HOLDER_SIGNER:{async sign(proof){
+      expect(await run({action:'sign',proof})).toEqual({proofDigest:digest(proof),validUntil:proof.expiresAt});
+      return 'offline-proof';
+    }},
+    HOLDER_EVIDENCE:{async verify(proof){return proof==='offline-proof';}},
+  },()=>now);
+  const send=vi.fn(async(request:Request)=>{
+    expect(await request.json()).toEqual({proof:'offline-proof'});
+    return Response.json({state:'accepted',challenge:crypto.randomUUID()});
+  });
+  const unused=async()=>{throw Error('unexpected service');};
+  const records:unknown[]=[];
+  const home=federatedHome({
+    FEDERATED_CREDENTIALS_PROFILE:env.FEDERATED_CREDENTIALS_PROFILE,
+    FEDERATED_HOLDER:holder,FEDERATED_ISSUERS:{fetch:send},FEDERATED_TRUST:{fetch:unused},FEDERATED_RECEIPTS:{fetch:unused},
+  },scope,'opaque-home-session',{
+    read:async()=>null,write:async(_key,value)=>{records.push(value);},
+  },()=>now,async intent=>(await run({action:'consent',...access,intent}) as {reference:string}).reference);
+  expect((await home.act({action:'send',email:next.email})).connection).toBe('code');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(records)).not.toContain(next.email);
+});
+
+it('keeps the runtime credential route closed without an approved estate profile',async()=>{
+  const app=(await import('../src/index.js')).default;
+  const target='https://runtime.example.invalid';
+  const site={CHAIN_ID:'321',ALLOWED_ORIGINS:scope.origin,CSRF_SECRET:'ab'.repeat(32)} as Env;
+  const prior=process.env.CSRF_SECRET;
+  try {
+    const csrf=await app.fetch(new Request(target+'/auth/csrf',{headers:{origin:scope.origin}}),site);
+    const {token}=await csrf.json() as {token:string};
+    const cookie=csrf.headers.get('set-cookie')!.split(';')[0]!;
+    const result=await app.fetch(new Request(target+'/session/federated-credentials',{
+      method:'POST',headers:{origin:scope.origin,cookie,'x-csrf-token':token,'content-type':'application/json'},
+      body:JSON.stringify({action:'status'}),
+    }),site);
+    expect(result.status).toBe(404);
+    expect(await result.json()).toEqual({error:'not_configured'});
+  } finally {
+    if (prior===undefined) delete process.env.CSRF_SECRET;
+    else process.env.CSRF_SECRET=prior;
+  }
 });

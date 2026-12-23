@@ -6,15 +6,16 @@ The Home dashboard uses `POST /a2a/session/federated-credentials`. The runtime h
 
 Give the runtime a direct service binding to the estate Home called `HOLDER_HOME_AUTH`. Home checks the exact bearer at `GET /me/holder-session` with the existing broker sign-out cutoff. A valid session returns an empty 204 and its expiry. The runtime requires the canonical `FEDERATED_HOME_ORIGIN`, estate, chain and custody-grade session. It cannot query the broker database.
 
-Use `apps/agent-runtime/wrangler.federated-holder.toml` and the holder ports template in the same directory. Replace every template service with the approved private target. Give the three role Workers and holder the same public `HOLDER_SITE` JSON containing `estate`, numeric `chainId`, `origin`, `audience` and `emailIssuer`. Each role has one `ESTATE` service binding to a named runtime entrypoint.
+Use `apps/agent-runtime/wrangler.federated-holder.toml` and `wrangler.holder-ports.toml` in the same directory. Replace every template service with the approved private target. Give the four role Workers and holder the same public `HOLDER_SITE` JSON containing `estate`, numeric `chainId`, `origin`, `audience` and `emailIssuer`. Each role has one `ESTATE` service binding to a named runtime entrypoint.
 
 | Holder binding | Template environment | Runtime RPC |
 | --- | --- | --- |
 | `HOLDER_SESSION` | `session` | `HolderSession.verifySession(token)` |
 | `HOLDER_CUSTODY` | `custody` | `HolderCustody.hasCustody(owner)` |
+| `HOLDER_POLICY` | `policy` | `HolderPolicy.authorize(owner,intent,nonce?)` |
 | `HOLDER_MAILBOX` | `mailbox` | `HolderMailboxVault.read(scope,key,owner)` and `compareAndSet(scope,key,revision,next,owner)` |
 
-These three workers share one estate authority. Keep HTTP routes, workers.dev and previews off. Release the holder and mailbox RPC versions together. The short-lived owner reference is valid for up to 30 seconds in the person's object. Each new action requires a fresh Home session check. Custody and the associated mailbox grant are checked again on each read and write.
+These four workers share one estate authority. Keep HTTP routes, workers.dev and previews off. Release the holder and mailbox RPC versions together. The short-lived owner reference is valid for up to 30 seconds in the person's object. Each new action requires a fresh Home session check. Custody and the associated mailbox grant are checked again on each read and write.
 
 ## Approval and storage
 
@@ -26,7 +27,15 @@ Build Home with the exact estate `NEXT_PUBLIC_INTERACTIONS_SERVICE_SA` and `NEXT
 
 - Supply the audience and approved `EmailVerified` profile in `FEDERATED_CREDENTIALS_PROFILE`. Preserve any existing `NameRegistered` profile. Protected naming additionally needs that profile and `FEDERATED_SPONSOR`.
 - Bind separate private `FEDERATED_HOLDER`, `FEDERATED_ISSUERS`, `FEDERATED_RECEIPTS` and `FEDERATED_TRUST` services. The issuer needs authorized mailbox resolution for the exact request and version, an approved sender and current signing authority.
-- Supply independent `HOLDER_POLICY.authorize` checks for delegated authority, consent, cost and `credentialDigestOf(intent)`, purpose-scoped `HOLDER_SIGNER.sign` and `HOLDER_EVIDENCE.verify`. Mailbox access alone cannot approve issuance.
+- The email policy verifies exact consent and delegated authority for zero-value email operations. Supply purpose-scoped `HOLDER_SIGNER.sign` and `HOLDER_EVIDENCE.verify`. Mailbox access alone cannot approve issuance.
 - Configure `wrangler.federated-trust.toml` with the same profile, `CHAIN_ID`, `FEDERATED_TRUST_PINS` and verified sources for `TRUST_FACETS`, `TRUST_GRANTS`, `TRUST_HEADS`, `TRUST_PUBLICATIONS` and `TRUST_REVISIONS`. Include `TRUST_OWNERS` when checking names.
+
+## Approval, signing and delivery
+
+An authenticated Home command selects the action, private references, pinned issuer and vault scope. The owner object admits each intent through a one-use private session reference with a lifetime of at most 30 seconds. Mailbox reads return a matching-address flag and record references. Policy approval commits to the exact operation, session, live delegation, mailbox revision and request nonce. Replacing the grant invalidates outstanding references. An evicted session requires a new action.
+
+Bind the signer's `HOLDER_APPROVAL` to the runtime's `HolderSigning` entrypoint. Its `authorizeSigning(proof)` consumes the exact approved signing input once. Give the private issuer authority access to `HolderRelease.inspect(proof)` and `HolderRelease.deliver(proof)` only. Inspection returns the proof digest, deadline and rate-limit handles. The sender can retrieve a destination once for the matching send after signature authorization. All three checks re-read the current grant, custody and encrypted mailbox. A proof expires no later than the consent window.
+
+Provision the runtime's `HOLDER_LIMIT_KEY` separately as 32 random bytes encoded with unpadded base64url. Keep it stable across releases. It derives distinct private HMAC handles for the normalized destination, canonical subject and source estate. Rotation changes the handles and requires coordination with the issuer's quota window.
 
 The templates leave profiles and approvals unset. Keep mailbox data, bearers, wires and codes out of logs and release artifacts.

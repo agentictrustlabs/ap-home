@@ -14,6 +14,9 @@ export interface HolderMailbox extends Connection {
   email: string;
   validUntil: number;
 }
+// Only a new open can compare its approved destination with the previous
+// record. The owner object never returns the stored address to the holder.
+export type MailboxView = Omit<HolderMailbox,'email'> & { matchesAddress:boolean };
 export type HolderPrincipal = Omit<HomeScope, 'audience'> & {
   credential: string; role: 'custody-grade'; validUntil: number;
 };
@@ -64,9 +67,9 @@ export interface FederatedHolderConfig {
   hasCustody(principal: HolderPrincipal): Promise<boolean>;
   /** Verify current scoped authority, exact consent and cost. Return the commitment
    * credentialDigestOf(intent) and references to the private evidence. */
-  authorize(principal: HolderPrincipal, intent: HolderIntent): Promise<HolderAuthorization | null>;
+  authorize(principal: HolderPrincipal, intent: HolderIntent, nonce?: string): Promise<HolderAuthorization | null>;
   vault: {
-    read(scope: HomeScope, key: typeof HOLDER_MAILBOX, principal: HolderPrincipal): Promise<HolderMailbox | null>;
+    read(scope: HomeScope, key: typeof HOLDER_MAILBOX, principal: HolderPrincipal): Promise<HolderMailbox | MailboxView | null>;
     /** Insert only at revision zero. Serialize by holder and key. Errors must throw. */
     compareAndSet(scope: HomeScope, key: typeof HOLDER_MAILBOX, revision: number, next: HolderMailbox, principal: HolderPrincipal): Promise<boolean>;
   };
@@ -121,7 +124,18 @@ function refs({ holder, request, mailboxVersion }: Connection) {
 }
 async function mailbox(vault: FederatedHolderConfig['vault'], scope: HomeScope, principal: HolderPrincipal) {
   const current = await vault.read(structuredClone(scope), HOLDER_MAILBOX, structuredClone(principal));
-  return checkedMailbox(current, scope);
+  return current && 'matchesAddress' in current ? checkedMailboxView(current,scope) : checkedMailbox(current, scope);
+}
+function matchesAddress(mailbox:HolderMailbox|MailboxView,email:string) {
+  return 'matchesAddress' in mailbox ? mailbox.matchesAddress : mailbox.email===email;
+}
+export function checkedMailboxView(current:MailboxView | HolderMailbox | null,scope:HomeScope):MailboxView|null {
+  if (current===null) return null;
+  requireThat('matchesAddress' in current && typeof current.matchesAddress==='boolean' &&
+    exact(current,['type','scope','revision','matchesAddress','validUntil','holder','request','mailboxVersion']) &&
+    current.type==='ap.federated-mailbox.v1' && same(current.scope,scope) && number(current.revision) && number(current.validUntil));
+  refs(current);
+  return current;
 }
 export function checkedMailbox(current: HolderMailbox | null, scope: HomeScope) {
   if (current === null) return null;
@@ -137,7 +151,7 @@ function quoteFor(q: unknown, subject: string): q is Quote {
     word(q.rule) && /^[A-Za-z0-9_.:-]{1,128}$/.test(q.rule) && amount(q.price) && number(q.expiresAt) &&
     word(q.name) && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(q.name);
 }
-function issuerIntent(scope: HomeScope, cmd: Body, issuers: FederatedHolderConfig['issuers']): HolderIntent & { operation: 'proof' } {
+export function issuerIntent(scope: HomeScope, cmd: Body, issuers: FederatedHolderConfig['issuers']): HolderIntent & { operation: 'proof' } {
   const { operation, purpose } = cmd;
   const keys = [...scopeKeys, 'operation', 'purpose'];
   if (purpose === 'email.connect') {
@@ -211,8 +225,8 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       (path === '/approve-badge' ? exact(cmd, ['subject', 'estate', 'origin']) :
         cmd.audience === scope.audience && (path === '/proof' || exact(cmd, scopeKeys))));
     requireThat(await config.hasCustody(structuredClone(principal)) === true && principal.validUntil > now());
-    const authorize = async (intent: HolderIntent) => {
-      const grant = await config.authorize(structuredClone(principal), structuredClone(intent));
+    const authorize = async (intent: HolderIntent, nonce?: string) => {
+      const grant = await config.authorize(structuredClone(principal), structuredClone(intent), nonce);
       requireThat(grant && exact(grant, ['decision', 'intentDigest', 'delegationDigest', 'consentDigest', 'validUntil']) &&
         grant.decision === 'match' && hash(grant.delegationDigest) && hash(grant.consentDigest) &&
         grant.intentDigest === credentialDigestOf(intent) && number(grant.validUntil));
@@ -241,10 +255,10 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       if (previous && current && current.validUntil > now()) {
         // A concurrent/retried restart can reuse its new binding. It cannot
         // replace an active request or change a different tab's new mailbox.
-        requireThat(!same(refs(current), previous) && current.email === email);
+        requireThat(!same(refs(current), previous) && matchesAddress(current,email));
         return refs(current);
       }
-      if (current && current.email === email && current.validUntil > now()) return refs(current);
+      if (current && matchesAddress(current,email) && current.validUntil > now()) return refs(current);
       const revision = current?.revision ?? 0;
       const next: HolderMailbox = { type: 'ap.federated-mailbox.v1', revision: revision + 1, scope, email,
         request: crypto.randomUUID(), holder: crypto.randomUUID(), mailboxVersion: crypto.randomUUID(), validUntil: now() + 3_600_000 };
@@ -258,14 +272,15 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       // A concurrent identical open may have won. Never clobber a different mailbox.
       const winner = await mailbox(vault, scope, principal);
       fresh();
-      requireThat(winner && winner.revision > revision && winner.email === email && winner.validUntil > now());
+      requireThat(winner && winner.revision > revision && matchesAddress(winner,email) && winner.validUntil > now());
       return refs(winner);
     }
 
     if (path === '/proof') {
       requireThat(exact(body, ['session', 'scope']));
       const intent = issuerIntent(scope, cmd, issuers);
-      const { grant, fresh, expiry } = await authorize(intent);
+      const nonce = crypto.randomUUID();
+      const { grant, fresh, expiry } = await authorize(intent, nonce);
       let binding: Binding;
       if ('connection' in intent) {
         const current = await mailbox(vault, scope, principal);
@@ -282,7 +297,7 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       fresh();
       const expiresAt = expiry(binding.validUntil);
       requireThat(expiresAt > now());
-      const request = { action: intent.action, binding, authorization: grant, expiresAt, nonce: crypto.randomUUID() };
+      const request = { action: intent.action, binding, authorization: grant, expiresAt, nonce };
       const proof = await config.sign(structuredClone(request));
       requireThat(word(proof) && proof !== session && proof !== principal.credential &&
         await config.verify(proof, structuredClone(request)) === true && expiresAt > now());
