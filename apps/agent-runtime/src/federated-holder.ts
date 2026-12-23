@@ -48,7 +48,8 @@ export interface HolderBadgeChallenge {
   credits: string; payment: Payment; nonce: string; expiry: number;
 }
 export type HolderIntent = { scope: HomeScope } & (
-  | { operation: 'open'; email: string }
+  | { operation: 'open'; email: string; previous?: Connection }
+  | { operation: 'mailbox-status'; connection: Connection }
   | { operation: 'proof'; action: IssuerAction; connection: Connection }
   | { operation: 'proof'; action: IssuerAction; operationId: string }
   | { operation: 'authorize' | 'present'; quote: Quote; request: Predicate }
@@ -218,12 +219,28 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       return { grant, fresh, expiry };
     };
 
-    if (path === '/open') {
-      const { email } = body;
-      requireThat(exact(body, ['session', 'email', 'scope']) && emailAddress(email));
-      const { fresh } = await authorize({ scope, operation: 'open', email });
+    if (path === '/mailbox-status') {
+      requireThat(exact(body, ['session', 'scope', 'connection']) && connection(body.connection));
+      const { fresh } = await authorize({ scope, operation: 'mailbox-status', connection: body.connection });
       const current = await mailbox(vault, scope);
       fresh();
+      // This is the same binding required to produce any issuer proof. A
+      // purged or superseded version can no longer authorize an offer read.
+      return { restartable: !current || current.validUntil <= now() || !same(refs(current), body.connection) };
+    }
+    if (path === '/open') {
+      const { email, previous } = body;
+      requireThat(exact(body, ['session', 'email', 'scope', ...(previous === undefined ? [] : ['previous'])]) &&
+        emailAddress(email) && (previous === undefined || connection(previous)));
+      const { fresh } = await authorize({ scope, operation: 'open', email, ...(previous ? { previous } : {}) });
+      const current = await mailbox(vault, scope);
+      fresh();
+      if (previous && current && current.validUntil > now()) {
+        // A concurrent/retried restart can reuse its new binding. It cannot
+        // replace an active request or change a different tab's new mailbox.
+        requireThat(!same(refs(current), previous) && current.email === email);
+        return refs(current);
+      }
       if (current && current.email === email && current.validUntil > now()) return refs(current);
       const revision = current?.revision ?? 0;
       const next: HolderMailbox = { type: 'ap.federated-mailbox.v1', revision: revision + 1, scope, email,

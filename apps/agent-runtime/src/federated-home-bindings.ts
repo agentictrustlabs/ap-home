@@ -9,6 +9,7 @@ import { createHomeOfferVerifier, type HomeIssuerProfile, type IssuerProfiles, t
 
 interface Service { fetch(request: Request): Promise<Response> }
 export interface FederatedHomeEnv {
+  FEDERATED_HOME_ORIGIN?: string;
   FEDERATED_CREDENTIALS_PROFILE?: string;
   FEDERATED_HOLDER?: Service;
   FEDERATED_ISSUERS?: Service;
@@ -83,7 +84,11 @@ export function federatedHome(
   const journey = createHomeCredentialJourney<string>({
     ...scope, now, vault, sponsorship, issuers: privateIssuers(env.FEDERATED_ISSUERS),
     checks: {
-      open: (email, scope) => holder('open', { session, email, scope }),
+      open: (email, scope, previous) => holder('open', { session, email, scope, ...(previous ? { previous } : {}) }),
+      async restartable(scope, connection) {
+        const result = await holder<{ restartable: boolean }>('mailbox-status', { session, scope, connection });
+        return Object.keys(result).length === 1 && result.restartable === true;
+      },
       proof: async scope => {
         const { proof } = await holder<{ proof: string }>('proof', { session, scope });
         if (typeof proof !== 'string' || !proof || proof === session) throw new Error('holder_proof_required');

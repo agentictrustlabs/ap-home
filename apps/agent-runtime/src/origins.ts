@@ -87,3 +87,14 @@ export function hostnameAllowed(hostname: string | undefined | null, patterns: I
   }
   return false;
 }
+
+/** The authenticated calling origin has already passed the estate allow-list.
+ * A signed Home release pins the holder's service origin separately. Earlier
+ * releases retain their per-origin records until an operator installs a pin. */
+export function credentialHomeOrigin(pin: string | undefined, origin: string, allowed?: string): string {
+  if (pin === undefined) return origin;
+  const target = new URL(pin);
+  if (target.protocol !== 'https:' || target.origin !== pin || target.port || target.hostname.includes('*') ||
+      !originAllowed(pin, (allowed ?? '').split(','))) throw Error('invalid_credential_home');
+  return pin;
+}

@@ -31,7 +31,8 @@ export interface Expectation extends HomeScope {
 }
 export interface HolderChecks<Proof> {
   // Deposit in the approved private mailbox store. No caller-chosen refs.
-  open(email: string, scope: HomeScope): Promise<Connection>;
+  open(email: string, scope: HomeScope, previous?: Connection): Promise<Connection>;
+  restartable(scope: HomeScope, connection: Connection): Promise<boolean>;
   // Current session and holder proof of possession, externally signed. No code in this proof.
   proof(scope: HomeScope & Command): Promise<Proof>;
   receipt(jwt: string, expected: ReceiptExpected): Promise<boolean>;
@@ -62,7 +63,7 @@ export interface JourneyOptions<Proof> extends HomeScope {
   sponsorship?: ProtectedNaming; now?: () => number;
 }
 type Badge = { offerRef: string; held?: Offer; declined?: true };
-type Delivery = Connection & { challenge: string; retryAt?: number; receiptRef?: string; linked?: boolean };
+type Delivery = Connection & { challenge: string; retryAt?: number; receiptRef?: string; receiptExpiresBy?: number; linked?: boolean };
 type RecordV1 = {
   type: 'ap.home-federated-credentials.v1'; revision: number; subject: string; estate: string; audience: string;
   origin: string; connection?: Delivery; purchase?: Purchase; EmailVerified?: Badge; NameRegistered?: Badge;
@@ -115,32 +116,79 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       return p;
     };
     const standing = async (type: BadgeType, badge: Badge, offer: Offer): Promise<Standing> => {
-      if (offer.type !== type || offer.format !== 'vc+jwt' || !offer.credential || offer.credential.length > 48_000 ||
+      if (offer.type !== type || offer.format !== 'vc+jwt' || typeof offer.credential !== 'string' || !offer.credential || offer.credential.length > 48_000 ||
           !opaque(badge.offerRef)) return 'unknown';
       const result = await checks.verify(offer, { ...scope, type, offerRef: badge.offerRef,
         ...(type === 'NameRegistered' ? { operationId: data.purchase!.quote.operationId, name: data.purchase!.quote.name } : {})
       }).catch(() => 'unknown' as const);
       return result === 'valid' || result === 'suspended' || result === 'revoked' ? result : 'unknown';
     };
+    // Verification is local to this action. Every subsequent read checks live
+    // standing again, including a retry after the vault committed the change.
+    let verified: BadgeType | undefined;
+    const hold = async (type: BadgeType, badge: Badge) => {
+      requireThat(opaque(badge.offerRef) && !badge.declined);
+      const offer = badge.held ?? await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef);
+      requireThat(await standing(type, badge, offer) === 'valid');
+      badge.held ??= { type, format: 'vc+jwt', credential: offer.credential };
+      verified = type;
+    };
     const display = async (type: BadgeType): Promise<Display> => {
       const b = data[type];
       if (!b || b.declined) return b?.declined ? 'declined' : 'none';
+      if (verified === type) return 'valid';
       return b.held ? standing(type, b, b.held) : 'offered';
     };
     const c = data.connection;
+    const canRestart = async () => {
+      const pending = data.connection, badge = data.EmailVerified;
+      if (!pending || !opaque(pending.challenge) || pending.linked !== undefined) return false;
+      if (pending.receiptRef === undefined ? badge !== undefined :
+        !opaque(pending.receiptRef) || !badge || !opaque(badge.offerRef) || badge.declined !== undefined || badge.held !== undefined)
+        return false;
+      // Even legacy checkpoints without dates have exact immutable refs. A
+      // failed probe or an expired OTP alone cannot invalidate a usable offer.
+      try { return await checks.restartable(scope, mailbox(pending)) === true; }
+      catch { return false; }
+    };
+    const setConnection = async (action: 'connect' | 'connect-and-save' | 'disconnect') => {
+      const badge = data.EmailVerified;
+      requireThat(c && opaque(c.receiptRef) && opaque(c.challenge) && badge && opaque(badge.offerRef));
+      requireThat(c.linked === undefined || typeof c.linked === 'boolean');
+      const link = action !== 'disconnect';
+      const accept = action === 'connect-and-save';
+      requireThat(!accept || !badge.declined);
+      if (c.linked === link && (!accept || badge.held)) return;
+      if (link && c.linked === undefined) {
+        const jwt = await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef }), c.receiptRef);
+        const expected = { ...mailbox(c), origin, estate, audience, challenge: c.challenge,
+          receiptRef: c.receiptRef, offerRef: badge.offerRef };
+        requireThat(await checks.receipt(jwt, expected) === true);
+      }
+      // Only an explicit connection action may link the mailbox. Stage both
+      // decisions before the single revision-checked holder vault write.
+      requireThat(link || c.linked !== undefined);
+      if (accept) await hold('EmailVerified', badge);
+      c.linked = link;
+      await save();
+    };
     const purchase = data.purchase;
     switch (input.action) {
       case 'status':
         exact(input, ['action']);
         break;
       case 'resend':
+      case 'restart':
       case 'send': {
-        requireThat(!c?.receiptRef);
+        const restart = input.action === 'restart';
+        if (restart) requireThat(c && await canRestart());
+        else requireThat(!c?.receiptRef);
         let refs: Connection;
-        if (input.action === 'send') {
+        if (input.action === 'send' || input.action === 'restart') {
           exact(input, ['action', 'email']);
           requireThat(typeof input.email === 'string' && input.email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.email));
-          refs = mailbox(await checks.open(input.email, scope));
+          refs = mailbox(await checks.open(input.email, scope, restart ? mailbox(c!) : undefined));
+          if (restart) requireThat(c && refs.request !== c.request && refs.holder !== c.holder && refs.mailboxVersion !== c.mailboxVersion);
         } else {
           exact(input, ['action']);
           requireThat(c);
@@ -154,43 +202,48 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         data.connection = { ...refs, challenge: '' };
         const sent = await issuers.send(await proof('EmailVerified', { operation: 'send' }));
         requireThat(sent.state === 'accepted' && opaque(sent.challenge));
+        if (restart) delete data.EmailVerified;
         data.connection.challenge = sent.challenge;
         data.connection.retryAt = now() + 30_000;
         await save();
         break;
       }
       case 'confirm':
+      case 'confirm-and-save':
       case 'resume': {
-        exact(input, input.action === 'confirm' ? ['action', 'code'] : ['action']);
+        const confirming = input.action === 'confirm' || input.action === 'confirm-and-save';
+        exact(input, confirming ? ['action', 'code'] : ['action']);
         requireThat(c && opaque(c.challenge));
-        if (c.receiptRef && input.action === 'resume') break;
-        requireThat(!c.receiptRef);
-        if (input.action === 'confirm') requireThat(typeof input.code === 'string' && /^\d{8}$/.test(input.code));
-        const p = await proof('EmailVerified', { operation: input.action, challenge: c.challenge });
-        const confirmed = input.action === 'confirm'
+        if (confirming) requireThat(typeof input.code === 'string' && /^\d{8}$/.test(input.code));
+        // A late retry can observe the saved result but cannot consent to an
+        // existing offer, reverse a decline, or reconnect after a disconnect.
+        if (c.receiptRef !== undefined) {
+          requireThat(input.action !== 'confirm' && opaque(c.receiptRef) && opaque(data.EmailVerified?.offerRef));
+          break;
+        }
+        requireThat(!data.EmailVerified && c.linked === undefined);
+        const operation = confirming ? 'confirm' : 'resume';
+        const p = await proof('EmailVerified', { operation, challenge: c.challenge });
+        const confirmed = confirming
           ? await issuers.confirm(p, c.challenge, input.code) : await issuers.resume(p, c.challenge);
         requireThat(confirmed.state === 'recorded' && opaque(confirmed.offerRef) && opaque(confirmed.receiptRef));
         c.receiptRef = confirmed.receiptRef;
+        // The issuer clocks the signed receipt from its observation and rounds
+        // exp down to seconds. A delayed resume can only shorten this window.
+        c.receiptExpiresBy = Math.floor(now() / 1000) * 1000 + 300_000;
         delete c.retryAt;
         data.EmailVerified = { offerRef: confirmed.offerRef };
+        // Persist the exact offer first. If the second step fails, it can be
+        // retried explicitly without a new code. Both writes check the revision.
         await save();
+        if (input.action === 'confirm-and-save') await setConnection('connect-and-save');
         break;
       }
       case 'connect':
+      case 'connect-and-save':
       case 'disconnect': {
         exact(input, ['action']);
-        requireThat(c && opaque(c.receiptRef) && data.EmailVerified);
-        if (input.action === 'connect' && c.linked === undefined) {
-          const jwt = await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef }), c.receiptRef);
-          const expected = { ...mailbox(c), origin, estate, audience, challenge: c.challenge,
-            receiptRef: c.receiptRef, offerRef: data.EmailVerified.offerRef };
-          requireThat(await checks.receipt(jwt, expected) === true);
-        }
-        // Disconnect toggles this local connection only. Reconnecting the exact
-        // previously verified binding does not consume another receipt or issue a VC.
-        requireThat(input.action !== 'disconnect' || c.linked !== undefined);
-        c.linked = input.action === 'connect';
-        await save();
+        await setConnection(input.action);
         break;
       }
       case 'accept':
@@ -203,11 +256,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         if (badge.held && input.action === 'accept') break;
         requireThat(!badge.held);
         if (input.action === 'decline') badge.declined = true;
-        else {
-          const offer = await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef);
-          requireThat(await standing(type, badge, offer) === 'valid');
-          badge.held = { type, format: 'vc+jwt', credential: offer.credential };
-        }
+        else await hold(type, badge);
         await save();
         break;
       }
@@ -262,8 +311,13 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       default: throw new Error('credential_action_refused');
     }
     const [email, name] = await Promise.all([display('EmailVerified'), display('NameRegistered')]);
+    const restartAvailable = await canRestart();
     const retryAfterSeconds = Math.ceil(((data.connection?.retryAt ?? 0) - now()) / 1000);
     return { email, name, ...(retryAfterSeconds > 0 ? { retryAfterSeconds } : {}), connected: data.connection?.linked === true,
+      ...(data.connection?.linked === false ? { emailDisconnected: true } : {}),
+      ...(restartAvailable ? { emailRestartAvailable: true } : {}),
+      ...(data.connection?.linked === undefined && data.connection?.receiptExpiresBy !== undefined &&
+        now() >= data.connection.receiptExpiresBy ? { emailReceiptExpired: true } : {}),
       connection: !data.connection ? 'none' : data.connection.receiptRef ? 'verified' : 'code',
       protectedNaming: !!sponsorship, ...(data.purchase ? { purchase: data.purchase } : {}) };
   }

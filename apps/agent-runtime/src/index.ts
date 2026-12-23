@@ -120,7 +120,7 @@ import {
   caip10,
 } from './custody-oidc';
 import { credentialCustodies, mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
-import { originAllowed, hostnameAllowed } from './origins';
+import { credentialHomeOrigin, originAllowed, hostnameAllowed } from './origins';
 import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
 import { ardHostManifest, ARD_WELL_KNOWN_PATH } from './ard';
 import { cardContentDigest, jcsDigest as cardJcsDigest, readPlaybookBinding } from '@agenticprimitives/agent-profile/a2a';
@@ -1384,6 +1384,10 @@ app.post('/session/federated-credentials', async (c) => {
     const identity = { estate: env.ESTATE_ID, origin, subject: who.caip.toLowerCase() };
     const command = JSON.parse(body);
     if (command?.action === 'approve-estate-badge') return c.json(await approveEstateBadge(env, identity, session, command));
+    // A named Home may open this session but cannot use the pinned holder
+    // origin. Do not forward its token, replay a write or read its vault here.
+    const home = credentialHomeOrigin(env.FEDERATED_HOME_ORIGIN, origin, env.ALLOWED_ORIGINS);
+    if (home !== origin) return c.json({ error: 'canonical_home_required', home }, 409);
     const journey = federatedHome(env, identity, session, {
       read: async recordType => {
         const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, federatedHome: true });

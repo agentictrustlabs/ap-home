@@ -54,17 +54,21 @@ export async function runHomeJourney({coreRoot, studioRoot, federationRoot}: Roo
       return view;
     }
     assert.equal((await act({ action: 'send', email: mailbox })).connection, 'code');
-    const offered = await act({ action: 'confirm', code: f.state.code });
-    assert.equal(offered.email, 'offered');
-    assert.equal(offered.connected, false);
-    await assert.rejects(act({ action: 'confirm', code: f.state.code }), /credential_action_refused/);
-    assert.equal((await act({ action: 'connect' })).connected, true);
-    const { email } = await act({ action: 'accept', type: 'EmailVerified' });
+    const saveEmail = { action: 'confirm-and-save', code: f.state.code } as const;
+    const { email, connected: linked } = await act(saveEmail);
     assert.equal(email, 'valid');
+    assert.equal(linked, true);
+    assert.equal(data.revision, 3); // challenge, recoverable offer, accepted connection and credential
+    assert.equal((await act(saveEmail)).email, 'valid');
+    assert.equal((await act({ action: 'connect-and-save' })).email, 'valid');
+    assert.equal(data.revision, 3);
+    await assert.rejects(act({ action: 'confirm', code: f.state.code }), /credential_action_refused/);
     assert.equal((await act({ action: 'disconnect' })).email, 'valid');
+    assert.equal((await act(saveEmail)).connected, false);
     const { connected } = await act({ action: 'connect' });
     assert.equal(connected, true);
     assert.equal(sends, 1);
+    assert.equal(f.state.receiptCount, 1);
     await act({ action: 'quote', name });
     const buy = { action: 'purchase', operationId, consent: true } as const;
     await assert.rejects(act(buy), /credential_service_refused/);

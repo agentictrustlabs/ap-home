@@ -29,6 +29,7 @@ import { SectionShell } from '../../../../src/components/portal/SectionShell';
 import { BasisLine } from '../../../../src/components/portal/BasisLine';
 import { ApproveDevice } from '../../../../src/components/device-link';
 import { ConfirmSession } from '../../../../src/components/portal/ConfirmSession';
+import { PersonalEmailCredentials } from '../../../../src/components/portal/PersonalEmailCredentials';
 import { EmailAuthCard } from '../../../../src/components/portal/EmailAuthCard';
 import { PhoneAuthCard } from '../../../../src/components/portal/PhoneAuthCard';
 import { FingerprintIcon, MailIcon, LockIcon } from '../../../../src/components/shared/Icons';
@@ -124,9 +125,11 @@ export default function SignInPage() {
   // ── Channels ─────────────────────────────────────────────────────────────────────────────────────────
   const [channel, setChannel] = useState<{ open?: 'email' | 'phone' }>({});
   const [unlink, setUnlink] = useState<{ row?: CredentialRow; step?: string; error?: string }>({});
+  const [emailLink, setEmailLink] = useState<{ agent: Address; revision: number }>();
   const onLinked = (kind: 'email' | 'phone') => async (value: string) => {
     if (!personAgent || !session) return;
     await recordLinkedChannel({ person: personAgent, session, profile }, { kind, value });
+    if (kind === 'email') setEmailLink(previous => ({ agent: personAgent, revision: (previous?.revision ?? 0) + 1 }));
     setChannel({}); void reload();
   };
   const runUnlink = async () => {
@@ -248,10 +251,9 @@ export default function SignInPage() {
           <Note>These channels open your Home and receive alerts. They cannot sign, approve actions or recover your Home.</Note>
         </div>
       </Panel>
-      {session && <Note>
-        To prove mailbox access elsewhere, <a href="/credentials">request an Email Verified credential</a>.
-        The federation checks the mailbox with its own code. Your sign-in stays the same.
-      </Note>}
+      {session && personAgent && (emailLink?.agent === personAgent || channels.some(r => r.kind === 'email') || via === 'email')
+        ? <PersonalEmailCredentials key={emailLink?.revision ?? 0} onConnect />
+        : session && <Note>To prove mailbox access elsewhere, <a href="/credentials">request an Email Verified credential</a>.</Note>}
 
       {/* ── Retired ─────────────────────────────────────────────────────────────────────────────────── */}
       {retired.length > 0 && (

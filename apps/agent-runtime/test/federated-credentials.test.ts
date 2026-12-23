@@ -16,17 +16,231 @@ function fixture() {
     estate: 'estate-one', audience: '0x' + '1'.repeat(40), origin: 'https://home.example',
     subject: 'eip155:333:0x' + '2'.repeat(40),
     vault: { read: async () => structuredClone(data), write: async (_, r) => { data = structuredClone(r); } },
-    checks: { open: async () => ({ holder, request, mailboxVersion }), proof, verify: async () => 'valid', receipt },
+    checks: { open: async () => ({ holder, request, mailboxVersion }), restartable: async () => false,
+      proof, verify: async () => 'valid', receipt },
     issuers: { send, confirm, resume: async () => confirmed, receipt: async () => 'signed.connection.receipt', offer,
       registered: async () => { throw Error('unused'); } },
   };
-  return { opts, send, proof, confirm, receipt, offer, view: () => structuredClone(data),
+  return { opts, send, proof, confirm, confirmed, receipt, offer, view: () => structuredClone(data),
     act: (input: Parameters<ReturnType<typeof createHomeCredentialJourney>['act']>[0]) => createHomeCredentialJourney(opts).act(input),
   };
 }
 const start = { action: 'send', email: 'person@example.invalid' } as const;
+const confirmAndSave = { action: 'confirm-and-save', code: '01234567' } as const;
+const connectAndSave = { action: 'connect-and-save' } as const;
+const restart = { action: 'restart', email: start.email } as const;
 
 describe('Home personal credential ceremony', () => {
+  it.each(['code','offer'])('restarts an expired pending %s only at the holder’s confirmed deadline', async pending => {
+    const f = fixture();
+    let now = 10_999;
+    const deadline = now + 3_600_000;
+    const refs = await f.opts.checks.open(start.email, f.opts);
+    f.opts.now = () => now;
+    f.opts.checks.restartable = async (_, binding) => binding.request === refs.request && now >= deadline;
+    await f.act(start);
+    if (pending === 'offer') await f.act({ action:'confirm', code:confirmAndSave.code });
+    const original = f.view();
+    now = deadline - 1;
+    expect(await f.act({action:'status'})).not.toHaveProperty('emailRestartAvailable');
+    await expect(f.act(restart)).rejects.toThrow();
+    now++;
+    expect(await f.act({action:'status'})).toMatchObject({emailRestartAvailable:true});
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(f.view()).toEqual(original);
+    await expect(f.act(restart)).rejects.toThrow(); // old refs cannot carry a new issuance
+    const fresh = {request:crypto.randomUUID(), mailboxVersion:crypto.randomUUID(), holder:crypto.randomUUID()};
+    f.opts.checks.open = async (email,_,previous) => {
+      expect(email).toBe(start.email);
+      expect(previous).toEqual(refs);
+      return fresh;
+    };
+    f.send.mockRejectedValueOnce(Error('offline'));
+    await expect(f.act(restart)).rejects.toThrow();
+    expect(f.view()).toEqual(original);
+    const challenge = crypto.randomUUID();
+    f.send.mockResolvedValueOnce({state:'accepted',challenge});
+    const view = await f.act(restart);
+    expect(view).toMatchObject({connection:'code', email:'none', connected:false, retryAfterSeconds:30});
+    expect(view).not.toHaveProperty('emailRestartAvailable');
+    expect(f.view()).toMatchObject({connection:{...fresh, challenge}});
+    expect(f.view()).not.toHaveProperty('EmailVerified');
+    expect(JSON.stringify(f.view())).not.toContain(start.email);
+    await expect(f.act(restart)).rejects.toThrow();
+    expect(f.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the offer usable when only the five-minute connection receipt has expired', async () => {
+    const f = fixture();
+    let now = 10_999;
+    f.opts.now = () => now;
+    await f.act(start);
+    await f.act({action:'confirm',code:confirmAndSave.code});
+    now = 309_999;
+    expect(await f.act({action:'status'})).not.toHaveProperty('emailReceiptExpired');
+    now++;
+    const view = await f.act({action:'status'});
+    expect(view).toMatchObject({emailReceiptExpired:true, email:'offered'});
+    expect(view).not.toHaveProperty('emailRestartAvailable');
+    await expect(f.act(restart)).rejects.toThrow();
+    expect(await f.act({action:'accept',type:'EmailVerified'})).toMatchObject({email:'valid',connected:false});
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+
+  it('never assumes an undated v1 offer expired when the holder cannot answer', async () => {
+    const f = fixture();
+    await f.act(start);
+    await f.act({action:'confirm',code:confirmAndSave.code});
+    const legacy = f.view() as {connection:{receiptExpiresBy?:number}};
+    delete legacy.connection.receiptExpiresBy;
+    f.opts.vault.read = async () => structuredClone(legacy);
+    f.opts.checks.restartable = async () => { throw Error('unavailable'); };
+    const view = await f.act({action:'status'});
+    expect(view).not.toHaveProperty('emailReceiptExpired');
+    expect(view).not.toHaveProperty('emailRestartAvailable');
+    await expect(f.act(restart)).rejects.toThrow();
+    f.opts.checks.restartable = async () => true;
+    expect((await f.act({action:'status'})).emailRestartAvailable).toBe(true);
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+
+  it.each(['accept','decline','connect','disconnect'] as const)('never restarts over an explicit %s decision', async decision => {
+    const f = fixture();
+    await f.act(start);
+    await f.act({action:'confirm',code:confirmAndSave.code});
+    if (decision === 'accept' || decision === 'decline') await f.act({action:decision,type:'EmailVerified'});
+    else {
+      await f.act({action:'connect'});
+      if (decision === 'disconnect') await f.act({action:'disconnect'});
+    }
+    const saved = f.view();
+    f.opts.checks.restartable = vi.fn(async () => true);
+    expect(await f.act({action:'status'})).not.toHaveProperty('emailRestartAvailable');
+    await expect(f.act(restart)).rejects.toThrow();
+    expect(f.opts.checks.restartable).not.toHaveBeenCalled();
+    expect(f.view()).toEqual(saved);
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+
+  it('checkpoints the exact offer, then connects and stores its verified credential in one write', async () => {
+    const f = fixture();
+    await f.act(start);
+    const write = vi.spyOn(f.opts.vault, 'write');
+    const verify = vi.spyOn(f.opts.checks, 'verify');
+    const result = await f.act(confirmAndSave);
+    expect(result).toMatchObject({ connection: 'verified', connected: true, email: 'valid' });
+    expect(write).toHaveBeenCalledTimes(2);
+    const { offerRef, receiptRef } = f.confirmed;
+    const checkpoint = write.mock.calls[0]![1];
+    expect(checkpoint).toMatchObject({ revision: 2, EmailVerified: { offerRef }, connection: { receiptRef } });
+    expect(checkpoint).not.toHaveProperty('connection.linked');
+    expect(checkpoint).not.toHaveProperty('EmailVerified.held');
+    expect(f.receipt).toHaveBeenCalledWith('signed.connection.receipt', expect.objectContaining({ offerRef, receiptRef }));
+    expect(verify).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: 'EmailVerified', offerRef, subject: f.opts.subject }));
+    expect(write.mock.calls[1]![1]).toMatchObject({ revision: 3, connection: { linked: true, receiptRef },
+      EmailVerified: { offerRef, held: { credential: 'private.credential.jwt' } } });
+    for (const secret of [offerRef, receiptRef, start.email, confirmAndSave.code, 'private.credential.jwt'])
+      expect(JSON.stringify(result)).not.toContain(secret);
+    for (const retry of [confirmAndSave, connectAndSave]) expect(await f.act(retry)).toEqual(result);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.confirm).toHaveBeenCalledOnce();
+    expect(f.receipt).toHaveBeenCalledOnce();
+    expect(f.offer).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledTimes(3);
+  });
+
+  it('recovers a saved offer after a failed receipt check without submitting the code again', async () => {
+    const f = fixture();
+    await f.act(start);
+    f.receipt.mockResolvedValueOnce(false);
+    await expect(f.act(confirmAndSave)).rejects.toThrow();
+    expect(await f.act(confirmAndSave)).toMatchObject({ email: 'offered', connected: false });
+    expect(f.offer).not.toHaveBeenCalled();
+    const write = vi.spyOn(f.opts.vault, 'write');
+    expect(await f.act(connectAndSave)).toMatchObject({ email: 'valid', connected: true });
+    expect(write).toHaveBeenCalledOnce();
+    expect(f.confirm).toHaveBeenCalledOnce();
+  });
+
+  it('recovers a lost vault acknowledgement without re-consuming or auto-accepting a saved offer', async () => {
+    const f = fixture();
+    await f.act(start);
+    const persist = f.opts.vault.write;
+    f.opts.vault.write = async (type, record) => {
+      await persist(type, record);
+      throw Error('acknowledgement lost');
+    };
+    await expect(f.act(confirmAndSave)).rejects.toThrow('acknowledgement lost');
+    expect(await f.act(confirmAndSave)).toMatchObject({ email: 'offered', connected: false });
+    expect(f.offer).not.toHaveBeenCalled();
+    await expect(f.act(connectAndSave)).rejects.toThrow('acknowledgement lost');
+    expect(await f.act(connectAndSave)).toMatchObject({ email: 'valid', connected: true });
+    expect(f.confirm).toHaveBeenCalledOnce();
+    expect(f.receipt).toHaveBeenCalledOnce();
+    expect(f.offer).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an existing linked offer and leaves later disconnection alone until explicitly requested', async () => {
+    const f = fixture();
+    expect(await f.act({ action:'status' })).not.toHaveProperty('emailDisconnected');
+    expect(await f.act(start)).not.toHaveProperty('emailDisconnected');
+    expect(await f.act({ action: 'confirm', code: confirmAndSave.code })).not.toHaveProperty('emailDisconnected');
+    expect(await f.act({ action: 'connect' })).toMatchObject({ email: 'offered', connected: true });
+    expect(await f.act(connectAndSave)).toMatchObject({ email: 'valid', connected: true });
+    expect((await f.act({ action: 'disconnect' })).emailDisconnected).toBe(true);
+    const saved = f.view();
+    for (const retry of [confirmAndSave, {action:'status'}, {action:'resume'}, {action:'accept', type:'EmailVerified'}] as const)
+      expect(await f.act(retry)).toMatchObject({ email: 'valid', connected: false, emailDisconnected: true });
+    expect(f.view()).toEqual(saved);
+    const reconnected = await f.act(connectAndSave);
+    expect(reconnected).toMatchObject({ email: 'valid', connected: true });
+    expect(reconnected).not.toHaveProperty('emailDisconnected');
+    expect(f.receipt).toHaveBeenCalledOnce();
+    expect(f.offer).toHaveBeenCalledOnce();
+  });
+
+  it.each(['suspended','revoked','unknown'] as const)('refuses a %s offer and preserves a previously held credential', async status => {
+    const f = fixture();
+    const verify = vi.spyOn(f.opts.checks, 'verify');
+    await f.act(start);
+    verify.mockResolvedValueOnce(status);
+    await expect(f.act(confirmAndSave)).rejects.toThrow();
+    expect(await f.act({ action: 'status' })).toMatchObject({ email: 'offered', connected: false });
+    expect(f.view()).not.toHaveProperty('EmailVerified.held');
+    await f.act(connectAndSave);
+    const held = f.view();
+    verify.mockResolvedValue(status);
+    for (const retry of [confirmAndSave, connectAndSave]) expect((await f.act(retry)).email).toBe(status);
+    expect(f.view()).toEqual(held);
+    await f.act({ action: 'disconnect' });
+    await expect(f.act(connectAndSave)).rejects.toThrow();
+    expect((await f.act({ action: 'status' })).connected).toBe(false);
+    expect(f.confirm).toHaveBeenCalledOnce();
+    expect(f.offer).toHaveBeenCalledTimes(2);
+  });
+
+  it('cannot overwrite a concurrent decline or let a caller supply the offer', async () => {
+    const f = fixture();
+    await f.act(start);
+    await expect(f.act({...confirmAndSave, offerRef: crypto.randomUUID()} as never)).rejects.toThrow();
+    expect(f.confirm).not.toHaveBeenCalled();
+    const write = f.opts.vault.write;
+    f.opts.vault.write = async (type, next) => {
+      const current = f.view() as {revision:number};
+      if ((next as {revision:number}).revision !== current.revision+1) throw Error('holder record changed');
+      await write(type,next);
+    };
+    f.opts.checks.verify = async () => {
+      await f.act({ action: 'decline', type: 'EmailVerified' });
+      return 'valid';
+    };
+    await expect(f.act(confirmAndSave)).rejects.toThrow('holder record changed');
+    expect(await f.act(confirmAndSave)).toMatchObject({ email: 'declined', connected: false });
+    await expect(f.act(connectAndSave)).rejects.toThrow();
+    expect(f.confirm).toHaveBeenCalledOnce();
+    expect(f.offer).toHaveBeenCalledOnce();
+  });
+
   it('recovers an interrupted confirmation and keeps the connection separate from acceptance', async () => {
     const f = fixture();
     await f.act(start);

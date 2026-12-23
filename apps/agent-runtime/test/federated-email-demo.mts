@@ -121,6 +121,9 @@ async function estate(session: string) {
             const next = value as DemoRecord;
             assert.equal(next.revision,(staged?.revision??0)+1);
             staged=structuredClone(next);
+            // Confirmation is a durable checkpoint even if saving the offer
+            // fails. Only sends are staged until the test mailbox acknowledges.
+            if (action.action!=='send' && action.action!=='resend') record=staged;
           },
         },now);
         const view = await home.act(action);
