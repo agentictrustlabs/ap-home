@@ -7,10 +7,10 @@ import { resolveVia, signHashFor } from './onboarding';
 
 export async function mailboxGrant(agent: Address, token: string, via: string, credential?: string) {
   // An estate must explicitly configure the delegate before asking for a signature.
-  const configured = process.env.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA?.trim();
-  if (!INTERACTIONS_SERVICE_SA || configured !== INTERACTIONS_SERVICE_SA ||
+  const configured = process.env.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA?.trim().toLowerCase();
+  if (!INTERACTIONS_SERVICE_SA || configured !== INTERACTIONS_SERVICE_SA.toLowerCase() ||
       !/^0x[a-f0-9]{40}$/i.test(configured) || /^0x0{39}[01]$/i.test(configured) ||
-      configured.toLowerCase() === agent.toLowerCase() || !MCP_SERVER_ID || MCP_SERVER_ID.includes('*'))
+      configured === agent.toLowerCase() || !MCP_SERVER_ID || MCP_SERVER_ID.includes('*'))
     throw Error('mailbox_service_unavailable');
   const sign = await signHashFor(resolveVia(credential, via),agent,{token});
   return toWire(await issueVaultRecordScopeDelegation(agent, INTERACTIONS_SERVICE_SA, [{
