@@ -26,6 +26,8 @@ export interface CustodiedPublication {
   source: IssuerStatusSource;
   core: PublicationCore;
   lists: AgenticKmsConfig;
+  /** Separate Token Status List caller for a deployment with per-key grants. */
+  tokenLists?: AgenticKmsConfig;
   revisions: AgenticKmsConfig;
   keyId: string;
   publicationKeyId: string;
@@ -48,6 +50,10 @@ export function createCustodiedPublication(options: CustodiedPublication):Public
   const issuer=structuredClone(options.publisher.issuer);
   const account='eip155:'+issuer.chainId+':'+issuer.agent.toLowerCase();
   const lists={...options.lists}, revisions={...options.revisions};
+  const tokenLists=options.tokenLists ? {...options.tokenLists} : undefined;
+  if (tokenLists && (tokenLists.tenantId!==lists.tenantId || tokenLists.baseUrl!==lists.baseUrl ||
+      new Set([tokenLists.tokenProvider,lists.tokenProvider,revisions.tokenProvider]).size!==3))
+    throw Error('publication_configuration_invalid');
   const publicKeyJwk={...options.publicKeyJwk};
   const revisionKid=keyId(publicKeyJwk);
   const {issuer:iss,audience:aud,managed}=options.approval;
@@ -87,7 +93,8 @@ export function createCustodiedPublication(options: CustodiedPublication):Public
       return original;
     }
     const publisher=createStatusPublisher({issuer,homeOrigin,liveness,now,async signerFor(facet) {
-      const signer=await core.createAkcsEs256Signer(lists,{keyId:facet.akcsKeyId,signingPurpose:'ES256_STATUS_SHA256'});
+      const caller=facet.suite==='es256-sd-jwt' && tokenLists ? tokenLists : lists;
+      const signer=await core.createAkcsEs256Signer(caller,{keyId:facet.akcsKeyId,signingPurpose:'ES256_STATUS_SHA256'});
       if (keyId(signer.publicJwk())!==keyId(facet.document.facet.publicKeyJwk)) throw Error('publication_list_key_changed');
       return {signer:{alg:'ES256',async sign(message) {
         await requireCurrent();

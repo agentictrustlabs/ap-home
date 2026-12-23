@@ -121,3 +121,14 @@ export class HolderRelease extends WorkerEntrypoint<Env> {
     return {proofDigest,request,mailboxVersion,address};
   }
 }
+
+// The evidence service rechecks consent without delivery or rate-limit access.
+export class HolderApprovalReader extends WorkerEntrypoint<Env> {
+  async inspect(proof:HolderProofRequest):Promise<Decision|null> {
+    try {
+      const {proofDigest,validUntil} = await mailboxCall(this.env,proof.binding.subject,{action:'inspect',proof});
+      requireHolder(typeof proofDigest==='string' && typeof validUntil==='number' && validUntil>Date.now());
+      return {proofDigest,validUntil};
+    } catch { return null; }
+  }
+}

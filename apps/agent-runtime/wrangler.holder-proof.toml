@@ -23,7 +23,7 @@ binding = "HOLDER_AUTHORITY"
 service = "replace-holder-authority"
 [[env.signer.services]]
 binding = "AKCS"
-service = "replace-holder-custody-gateway"
+service = "ap-federation-email-custody-split"
 
 [env.evidence]
 name = "replace-holder-evidence"
