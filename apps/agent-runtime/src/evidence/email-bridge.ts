@@ -1,4 +1,5 @@
 // The access credentials below belong only to these private decision Workers.
+// A default Worker needs an event handler. Only service RPC is usable.
 // The requester cannot select the upstream, supply approval or create a JWT.
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
@@ -11,6 +12,7 @@ type HolderEvidence = Parameters<Approval['evidence']>[0];
 export class HolderBridge extends WorkerEntrypoint<Bridge & {
   HOLDER_CURRENT:{inspect(proof:HolderProofRequest):Promise<{proofDigest:string;validUntil:number}|null>};
 }> {
+  override async fetch() {return new Response(null,{status:404});}
   async workload(access:Parameters<Approval['workload']>[0]){
     return callBroker(this.env,'holder',{operation:'workload',access});
   }
@@ -30,6 +32,7 @@ export interface IssuerDecision {
 export class IssuerBridge extends WorkerEntrypoint<Bridge & {
   ISSUER_STATE:{current(reservationDigest:string):Promise<IssuerDecision|null>};
 }> {
+  override async fetch() {return new Response(null,{status:404});}
   async workload(access:object) {
     return callBroker(this.env,'issuer',{operation:'workload',access});
   }
@@ -50,6 +53,7 @@ export class IssuerBridge extends WorkerEntrypoint<Bridge & {
 }
 
 export class VaultKeys extends WorkerEntrypoint<Bridge> {
+  override async fetch() {return new Response(null,{status:404});}
   async workload(access:object) {
     return callBroker(this.env,'vault',{operation:'workload',access});
   }
