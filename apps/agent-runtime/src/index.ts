@@ -1371,7 +1371,7 @@ app.get('/ops/heartbeat', async (c) => {
 // Never classify a refusal by matching a raw provider message.
 type CredentialStageFailure = 'holder_session_unavailable' | 'credential_vault_unavailable' | 'holder_mailbox_unavailable';
 class CredentialFailure extends Error {
-  constructor(readonly code: CredentialStageFailure | 'credential_vault_grant_required') { super(code); }
+  constructor(readonly code: CredentialStageFailure | 'credential_vault_grant_required' | 'credential_vault_key_required') { super(code); }
 }
 async function credentialStep<T>(code: CredentialStageFailure, run: () => Promise<T>): Promise<T> {
   try { return await run(); }
@@ -1445,7 +1445,7 @@ app.post('/session/federated-credentials', async (c) => {
     return c.json(view);
   } catch (e) {
     if (e instanceof CredentialFailure)
-      return c.json({error:e.code}, e.code === 'credential_vault_grant_required' ? 409 : 503);
+      return c.json({error:e.code}, e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required' ? 409 : 503);
     // Never relay service, vault or JSON parser details. Re-read state to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
@@ -7307,9 +7307,11 @@ export async function callInteractionsInternal(env: Env, principal: string, op: 
   chargeBill(res.headers, op); // spec 396 W3 — the op's cost, onto the run's bill when one is open
   const out = (await res.json().catch(() => ({}))) as Record<string, unknown> & { ok?: boolean; error?: string };
   if ((op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite') &&
-      out.ok === false && out.needsEnable === true && out.recordType === FEDERATED_HOME &&
-      (payload as {federatedHome?:boolean} | null)?.federatedHome === true)
-    throw new CredentialFailure('credential_vault_grant_required');
+      out.ok === false && out.recordType === FEDERATED_HOME &&
+      (payload as {federatedHome?:boolean} | null)?.federatedHome === true) {
+    if (out.needsEnable === true) throw new CredentialFailure('credential_vault_grant_required');
+    if (out.vaultKeyRequired === true) throw new CredentialFailure('credential_vault_key_required');
+  }
   if (!res.ok || out.ok === false) throw new Error(String(out.error ?? `${op} failed (${res.status})`));
   return out;
 }

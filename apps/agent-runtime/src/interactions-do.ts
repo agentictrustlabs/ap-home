@@ -390,7 +390,19 @@ export const REQUIRED_SCOPES = ['vault:conversation.index', 'vault:conversation.
 
 const HOLDER_RECORD_REQUIREMENT = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + FEDERATED_HOME]);
 const holderGrantRequired = () => json({ok:false, recordType:FEDERATED_HOME, needsEnable:true}, 409);
-const holderVaultUnavailable = () => json({ok:false, recordType:FEDERATED_HOME}, 503);
+class HolderVaultRefusal extends Error {
+  constructor(readonly kind: 'grant' | 'key') { super('holder vault refused'); }
+}
+function checkHolderReply(resource: string, resp: Response, out: {ok?:boolean; error?:string}) {
+  if (resource !== FEDERATED_HOME || (resp.ok && out.ok === true)) return;
+  if (out.error === 'record_scope_denied' || out.error === 'session_leaf_required') throw new HolderVaultRefusal('grant');
+  if (out.error === 'vault_key_unauthorized') throw new HolderVaultRefusal('key');
+}
+function holderVaultFailure(e: unknown) {
+  if (e instanceof HolderVaultRefusal) return e.kind === 'grant' ? holderGrantRequired() :
+    json({ok:false, recordType:FEDERATED_HOME, vaultKeyRequired:true}, 409);
+  return json({ok:false, recordType:FEDERATED_HOME}, 503);
+}
 
 /** What a stored interactions grant must carry: the REQUIRED_SCOPES resources, each with the access the grant the Home
  *  and the genesis planes BUILD gives it (`INTERACTIONS_GRANT_SCOPES` = the fabric core + `@ap-home/shared`'s extension)
@@ -1242,6 +1254,7 @@ export class InteractionsDO {
         // the record was 4.7 MB and sending it exhausted this object's memory on every Library save. Its pages too.
         const resp = await callTool('set_vault_record', { recordType: resource, data: isIndexData(resource) ? compactCatalog(data) : data, ...extra });
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; code?: string; detail?: string };
+        checkHolderReply(resource, resp, out);
         if (resp.ok && out.ok !== false) {
           if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX) && out.ok !== true)
             throw Error('invalid holder vault acknowledgement');
@@ -1265,6 +1278,7 @@ export class InteractionsDO {
       for (let attempt = 0; attempt < 4; attempt++) {
         const resp = await callTool('get_vault_record', { recordType: resource });
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; data?: T | null; error?: string; code?: string };
+        checkHolderReply(resource, resp, out);
         if (!resp.ok) {
           // Transient throughput reject (stage-2 limiter) ⇒ back off + retry; never an auth verdict.
           if (isRetryableVaultToolFailure(resp.status, out)) {
@@ -3627,8 +3641,7 @@ export class InteractionsDO {
                 return json({ ok: false, error: 'holder record changed' }, 409);
               await this.writeDoc(g, recordType, next);
               return json({ ok: true, recordType });
-            }).catch(e => e instanceof Error && e.message === 'record_scope_denied'
-              ? holderGrantRequired() : holderVaultUnavailable());
+            }).catch(holderVaultFailure);
           }
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
             return json({ ok: false, error: `internal.coordination.vaultWrite may not write "${recordType}" — declared-effect artifacts only` }, 403);
@@ -4106,8 +4119,7 @@ export class InteractionsDO {
             return json({ ok: true, recordType, data });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
-            if (recordType === FEDERATED_HOME)
-              return msg === 'record_scope_denied' ? holderGrantRequired() : holderVaultUnavailable();
+            if (recordType === FEDERATED_HOME) return holderVaultFailure(e);
             // WHAT "NEEDS ENABLING" LOOKS LIKE FROM HERE. A scope denial is one shape; the other is an
             // agent whose interactions plane was never provisioned at all — its vault has no grant, so
             // the MCP hop fails to AUTHENTICATE rather than to authorize ("auth failed"). Both are the

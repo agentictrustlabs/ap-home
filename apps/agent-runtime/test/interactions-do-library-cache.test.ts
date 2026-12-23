@@ -27,7 +27,7 @@ function world(grantState = 'legacy', readResult?: unknown) {
         records.set(String(a.recordType), a.data);
         return ok({ ok: true });
       }
-      if (tool === 'get_vault_record') { reads.push(String(a.recordType)); return ok(readResult ?? { ok: true, data: records.get(String(a.recordType)) ?? null }); }
+      if (tool === 'get_vault_record') { reads.push(String(a.recordType)); if (readResult instanceof Response) return readResult.clone(); return ok(readResult ?? { ok: true, data: records.get(String(a.recordType)) ?? null }); }
       return ok({ ok: true, records: [] });
     },
   };
@@ -142,7 +142,12 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     }
     expect(await status(world('current',{ok:false,error:'record_scope_denied'}),409))
       .toEqual({error:'credential_vault_grant_required'});
-    for (const broken of [{ok:true},{}, {ok:false,error:'private service auth failed'}])
+    const leaf = Response.json({ok:false,error:'session_leaf_required',detail:'private'},{status:409});
+    expect(await status(world('current',leaf),409)).toEqual({error:'credential_vault_grant_required'});
+    expect(await status(world('current',{ok:false,error:'vault_key_unauthorized'}),409))
+      .toEqual({error:'credential_vault_key_required'});
+    for (const broken of [{ok:true},{}, {ok:false,error:'private service auth failed'},
+      {ok:false,error:'vault_key_unauthorized extra detail'}])
       expect(await status(world('current',broken),503)).toEqual({error:'credential_vault_unavailable'});
     home.mockResolvedValueOnce(new Response('private refusal',{status:401}));
     expect(await status(world('current'),503)).toEqual({error:'holder_session_unavailable'});
