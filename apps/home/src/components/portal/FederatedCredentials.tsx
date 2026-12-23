@@ -14,6 +14,7 @@ type Gate = 'disabled' | 'custody' | 'signed-out' | { canonicalHome: string };
 type Props = {
   token: string;
   onConnect?: boolean;
+  grantMailbox?: () => Promise<unknown>;
   readSavedEmails?: () => Promise<string[]>;
   confirmCustody?: ReactNode;
   fixedMailbox?: { address: string; instructions: ReactNode; inbox: ReactNode };
@@ -21,7 +22,7 @@ type Props = {
 
 // Only the display projection comes back. No browser or telemetry persistence,
 // query strings, general agent messages, sign-in flow, or automatic purchase.
-async function request(token: string, action: JourneyAction): Promise<JourneyView | Gate> {
+async function request(token: string, action: JourneyAction | { action: 'grant-mailbox'; wire: unknown }): Promise<JourneyView | Gate> {
   const csrf = await ensureCsrfToken();
   const response = await fetch('/a2a/session/federated-credentials', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
@@ -41,10 +42,14 @@ async function request(token: string, action: JourneyAction): Promise<JourneyVie
     }
   }
   if (!response.ok) throw new Error('credential_action_failed');
+  if (action.action === 'grant-mailbox') {
+    if ((await response.json() as { granted?: boolean }).granted !== true) throw Error('mailbox_grant_refused');
+    return request(token, {action:'status'});
+  }
   return response.json() as Promise<JourneyView>;
 }
 
-export function FederatedCredentials({ token, readSavedEmails, confirmCustody, fixedMailbox, onConnect = false }: Props) {
+export function FederatedCredentials({ token, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, onConnect = false }: Props) {
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
   const view = result && typeof result === 'object' && !('canonicalHome' in result) ? result : null;
   const generation = useRef(0);
@@ -108,7 +113,7 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
       if (current === generation.current) setHint('Could not read your saved email. Enter it here instead.');
     } finally { if (current === generation.current) setBusy(false); }
   };
-  const run = async (action: JourneyAction) => {
+  const run = async (action: JourneyAction | {action:'grant-mailbox'}) => {
     if (busy) return;
     const current = generation.current;
     setBusy(true);
@@ -116,7 +121,11 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
     setProblem(false);
     clearPrivateInputs();
     try {
-      const next = await request(token, action);
+      const command = action.action === 'grant-mailbox'
+        ? { action: 'grant-mailbox' as const, wire: await grantMailbox!() }
+        : action;
+      if (current !== generation.current) return;
+      const next = await request(token, command);
       if (current !== generation.current) return;
       setResult(next);
       if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
@@ -127,6 +136,7 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
       if (current !== generation.current) return;
       // The readback can already show the operation completed.
       const recovered = next && typeof next === 'object' && !('canonicalHome' in next) && (
+        (action.action === 'grant-mailbox' && !next.mailboxGrantRequired) ||
         (action.action === 'send' && view?.connection === 'none' && next.connection === 'code') ||
         (action.action === 'restart' && !next.emailRestartAvailable && next.connection === 'code') ||
         ((action.action === 'confirm' || action.action === 'resume') && next.connection === 'verified') ||
@@ -202,12 +212,19 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
       {problem && typeof result === 'object' && <div role="alert" style={errorText}>
         {!view ? 'Could not load your credentials. Choose Refresh to try again.' :
+          view.mailboxGrantRequired ? 'Mailbox access was not confirmed. You can try again.' :
           restart || view.connection === 'none' ? 'Could not start email verification. Check the address and choose Send one code again.' :
           view.connection === 'code' ? 'Could not verify the code. Check the most recent eight digits or resume verification.' :
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
-      {view && <>
+      {view?.mailboxGrantRequired && <div>
+        <strong>Private mailbox access</strong>
+        <p>Your agent needs permission to read and update the email verification record in your personal vault for 75 minutes. You’ll choose an address and request the code separately.</p>
+        {grantMailbox && <button type="button" disabled={busy} style={btnPrimarySty}
+          onClick={() => void run({action:'grant-mailbox'})}>Allow mailbox access</button>}
+      </div>}
+      {view && !view.mailboxGrantRequired && <>
         {onConnect && !engaged && !restart && (view.connection === 'code' || view.email === 'offered') &&
           <p style={mutedText}>This Home already has a federation request. It applies to the mailbox that received the eight-digit code. Adding another sign-in address keeps that request unchanged.</p>}
         {restart && <p role="status">The previous verification has ended. Request a new code to start again.</p>}

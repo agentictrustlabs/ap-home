@@ -18,6 +18,8 @@ export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' |
 export type Display = Standing | 'offered' | 'none' | 'declined';
 export interface JourneyView {
   email: Display; name: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  /** The private mailbox needs its own current, user-approved delegation. */
+  mailboxGrantRequired?: true;
   /** Present only after the person explicitly disconnected this mailbox. */
   emailDisconnected?: true;
   /** The holder confirms the pending request can no longer be completed. */

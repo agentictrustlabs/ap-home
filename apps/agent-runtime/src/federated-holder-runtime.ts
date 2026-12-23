@@ -1,0 +1,77 @@
+// Private service-binding entrypoints. The only bearer hop is to this estate's
+// own Home for exact session revocation. There is no URL fallback.
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { actorOfSession, callInteractionsInternal, type Env } from './index.js';
+import { verifyHomeSession } from './custody-oidc.js';
+import type { HomeScope } from './federated-credentials.js';
+import { HOLDER_MAILBOX, type HolderMailbox, type HolderPrincipal } from './federated-holder.js';
+import type { MailboxRequest } from './federated-mailbox.js';
+import { credentialHomeOrigin } from './origins.js';
+
+function requireHolder(test: unknown): asserts test {
+  if (!test) throw Error('holder_authorization_unavailable');
+}
+
+export function holderScope(env: Env, subject: string): HomeScope {
+  const {ESTATE_ID:estate, FEDERATED_HOME_ORIGIN:origin, FEDERATED_CREDENTIALS_PROFILE:profile} = env;
+  requireHolder(estate && profile && origin && credentialHomeOrigin(origin,origin,env.ALLOWED_ORIGINS) === origin &&
+    /^eip155:[1-9][0-9]*:0x[a-f0-9]{40}$/.test(subject) && subject.split(':')[1] === env.CHAIN_ID);
+  const {audience} = JSON.parse(profile);
+  requireHolder(typeof audience === 'string' && /^0x[a-f0-9]{40}$/.test(audience) && !/^0x0+$/.test(audience));
+  return {estate,origin,subject,audience};
+}
+
+export async function liveBearer(env: Env, token: string, subject: string) {
+  const {origin} = holderScope(env,subject);
+  requireHolder(env.HOLDER_HOME_AUTH && token.length <= 16_384 && !/\s/.test(token));
+  const result = await env.HOLDER_HOME_AUTH.fetch(new Request(origin + '/me/holder-session', {
+    redirect:'manual', headers:{ authorization:'Bearer ' + token, 'cache-control':'no-store' },
+  }));
+  const expiry = Number(result.headers.get('x-ap-session-exp')) * 1000;
+  requireHolder(result.status === 204 && Number.isSafeInteger(expiry) && expiry > Date.now());
+  return Math.min(expiry, Date.now() + 30_000);
+}
+
+export async function mailboxCall(env: Env, subject: string, input: MailboxRequest) {
+  const {subject:owner} = holderScope(env,subject);
+  const op = input.action === 'grant' ? 'internal.holder.grant' : 'internal.holder.mailbox';
+  try {
+    return await callInteractionsInternal(env,owner.split(':')[2]!,op,input);
+  } catch { throw Error('holder_authorization_unavailable'); }
+}
+
+export class HolderSession extends WorkerEntrypoint<Env> {
+  async verifySession(token: string): Promise<HolderPrincipal | null> {
+    try {
+      const who = await verifyHomeSession(token,this.env);
+      if (!who.ok || who.principal.role !== 'custody-grade' || who.principal.madeBy === 'demo-persona') return null;
+      const subject = who.caip.toLowerCase();
+      const validUntil = await liveBearer(this.env, token, subject);
+      const {credential:actor} = await actorOfSession(this.env,who,token);
+      if (!actor) return null;
+      const out = await mailboxCall(this.env,subject,{action:'session',actor,validUntil});
+      return out.owner as HolderPrincipal;
+    } catch { return null; }
+  }
+}
+
+export class HolderCustody extends WorkerEntrypoint<Env> {
+  async hasCustody(owner: HolderPrincipal) {
+    try {
+      return (await mailboxCall(this.env,owner.subject,{action:'custody',owner})).authorized === true;
+    } catch { return false; }
+  }
+}
+
+export class HolderMailboxVault extends WorkerEntrypoint<Env> {
+  async read(scope: HomeScope, key: typeof HOLDER_MAILBOX, owner: HolderPrincipal) {
+    const result = await mailboxCall(this.env,owner.subject,{action:'read',scope,key,owner});
+    requireHolder(result.mailbox !== undefined);
+    return result.mailbox as HolderMailbox | null;
+  }
+  async compareAndSet(scope: HomeScope, key: typeof HOLDER_MAILBOX, revision: number, next: HolderMailbox, owner: HolderPrincipal) {
+    const result = await mailboxCall(this.env,owner.subject,{action:'write',scope,key,owner,revision,next});
+    requireHolder(typeof result.written === 'boolean');
+    return result.written;
+  }
+}

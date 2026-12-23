@@ -18,9 +18,13 @@ async function savedEmails(person: Address) {
 // Only the private status projection is read on entry. The user chooses
 // whether to use a saved address and whether to request a new code.
 export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: boolean }) {
-  const { session, agentAddress, agentDeployed, credentialCheckReady } = useSession();
+  const { session, profile, agentAddress, agentDeployed, credentialCheckReady } = useSession();
   if (!session || !agentAddress || !agentDeployed || (onConnect && !credentialCheckReady)) return null;
   return <FederatedCredentials key={agentAddress} token={session.token} onConnect={onConnect}
+    grantMailbox={async () => {
+      const { mailboxGrant } = await import('../../home/federated-mailbox-grant');
+      return mailboxGrant(agentAddress,session.token,session.via,profile?.credential);
+    }}
     readSavedEmails={() => savedEmails(agentAddress)}
     confirmCustody={<ConfirmSession action="manage federation credentials" />} />;
 }

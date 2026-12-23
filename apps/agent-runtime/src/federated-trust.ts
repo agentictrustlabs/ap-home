@@ -1,0 +1,231 @@
+// Spec 462. A private reader on the relying side. Only deployment bindings
+// select the issuer, finalized registries, publisher and approved evidence.
+import { parseIssuerDidWeb, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
+import { checkTokenStatus, type IssuerKeyFacetV1 } from '@agenticprimitives/privacy-credentials';
+import type { BadgeType } from './federated-credentials.js';
+import type { HomeIssuerProfile, HomeOfferReaders, IssuerProfiles } from './federated-offers.js';
+import type { StatusRevisionInput } from './issuer-status-set.js';
+import { privateCredentialService } from './private-credential-service.js';
+
+interface PublicationPin {
+  keyId: string;
+  publicKeyJwk: Record<string, unknown>;
+  tokenList: string;
+  tokenFacet: IssuerKeyFacetV1;
+}
+interface Head {
+  issuer: string; sequence: number; revisionDigest: string;
+  checkedAt: number; freshUntil: number;
+}
+export interface FederatedTrustOptions {
+  audience: string;
+  holderChainId: number;
+  profiles: IssuerProfiles<HomeIssuerProfile>;
+  now?: () => number;
+  // Match Core resolveProtectedRole, verifyNameRegistration and live facet
+  // resolution to this installation's authoritative readers.
+  readers: Omit<HomeOfferReaders, 'fetchStatusList'>;
+  publication: {
+    pins: IssuerProfiles<PublicationPin>;
+    // Independently authenticate latest finalized publication and both active
+    // publication keys. Pending, conflicting or unavailable evidence = null.
+    current(type: BadgeType, expected: PublicationPin & { issuer: string }): Promise<Head | null>;
+    read(type: BadgeType, sequence: number): Promise<{
+      revision: string; issuedAt: number; expiresAt: number;
+      lists: Record<'revocation' | 'suspension' | 'token', string>;
+    }>;
+    verifyStatusRevision(token: string, expected: StatusRevisionInput & {
+      keyId: string; publicKeyJwk: Record<string,unknown>; nowSeconds: number;
+    }): Promise<boolean>;
+  };
+}
+
+const hash = (s: unknown): s is string => typeof s === 'string' && /^0x[a-f0-9]{64}$/.test(s) && !/^0x0{64}$/.test(s);
+const uint = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+function requireValid(ok: unknown): asserts ok {
+  if (!ok) throw Error('federated_trust_refused');
+}
+function fields(value: unknown, keys: string[]): asserts value is Record<string, unknown> {
+  requireValid(value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k)));
+}
+function coordinates(jwk?: Record<string,unknown>) {
+  const coord = (x: unknown) => typeof x === 'string' && /^[A-Za-z0-9_-]{43}$/.test(x);
+  requireValid(jwk && jwk.kty === 'EC' && jwk.crv === 'P-256' && !('d' in jwk) && !('k' in jwk) &&
+    coord(jwk.x) && coord(jwk.y));
+  return String(jwk.x) + '.' + String(jwk.y);
+}
+
+export function createFederatedTrust(options: FederatedTrustOptions) {
+  const { audience, holderChainId, readers, publication, now = Date.now } = options;
+  const profiles = structuredClone(options.profiles);
+  const pins = structuredClone(publication.pins);
+  const types: BadgeType[] = profiles.NameRegistered === undefined
+    ? ['EmailVerified'] : ['EmailVerified', 'NameRegistered'];
+  fields(profiles, types);
+  fields(pins, types);
+  const urls = new Set<string>(), keys = new Set<string>(), accounts = new Set<string>();
+  requireValid(uint(holderChainId) && holderChainId > 0 && /^0x[a-f0-9]{40}$/.test(audience) && !/^0x0{40}$/.test(audience));
+  for (const type of types) {
+    const p = profiles[type], pin = pins[type];
+    requireValid(p && pin);
+    const token = pin.tokenFacet;
+    const issuer = parseIssuerDidWeb(p.did);
+    requireValid(issuer && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(p.account) &&
+      p.account.endsWith(':' + issuer.address) && !/^0x0{40}$/.test(issuer.address) &&
+      !accounts.has(issuer.address) && p.typeId && token.subjectAgent === issuer.address &&
+      token.type === 'IssuerKeyFacetV1' && token.suite === 'es256-sd-jwt' &&
+      [p.pins.definitionDigest, p.pins.policyDigest, p.rootDigest, p.frameworkDigest].every(hash) &&
+      [p.keyId, pin.keyId, token.keyId].every(k => typeof k === 'string' && /^[A-Za-z0-9._~:-]{1,512}$/.test(k)) &&
+      new Set([p.keyId, pin.keyId, token.keyId]).size === 3);
+    accounts.add(issuer.address);
+    for (const key of [p.publicKeyJwk, pin.publicKeyJwk, token.publicKeyJwk]) {
+      const id = coordinates(key);
+      requireValid(!keys.has(id));
+      keys.add(id);
+    }
+    for (const url of [p.revocationList, p.suspensionList, pin.tokenList]) {
+      const u = new URL(url);
+      requireValid(u.origin === 'https://' + issuer.host && u.href === url &&
+        !u.username && !u.password && !u.port && !u.search && !u.hash && !/[?#]/.test(url) &&
+        !/^(?:localhost|[0-9.]+)$/.test(u.hostname) && u.pathname.startsWith('/status/') &&
+        u.pathname !== '/status/revision' && !urls.has(url) && !/%(?:2f|5c)/i.test(u.pathname));
+      urls.add(url);
+    }
+  }
+  function clock() {
+    const ms = now();
+    requireValid(uint(ms));
+    return Math.floor(ms / 1000);
+  }
+  function recent(at: unknown): asserts at is number {
+    const t = clock();
+    requireValid(uint(at) && at <= t && at >= t - 30);
+  }
+  function context(p: HomeIssuerProfile) {
+    return { issuerDid:p.did, issuerAddress:parseIssuerDidWeb(p.did)!.address, kid:p.did + '#' + p.keyId };
+  }
+  async function liveFacet(p: HomeIssuerProfile) {
+    const c = context(p);
+    const result = await readers.resolveFacet(p.keyId, c);
+    requireValid(result.ok && result.facet.subjectAgent === c.issuerAddress && result.facet.keyId === p.keyId &&
+      result.facet.suite === 'es256-vc-jose' && coordinates(result.facet.publicKeyJwk) === coordinates(p.publicKeyJwk) &&
+      Array.isArray(result.facet.credentialTypes) && result.facet.credentialTypes.includes(p.typeId));
+    const { kty, crv, x, y } = p.publicKeyJwk;
+    return { subjectAgent:c.issuerAddress, keyId:p.keyId, suite:'es256-vc-jose',
+      credentialTypes:[p.typeId], publicKeyJwk:{kty, crv, x, y} };
+  }
+  async function status(type: BadgeType, purpose: 'revocation' | 'suspension') {
+    const p = profiles[type], pin = pins[type];
+    requireValid(p && pin);
+    const current = async () => {
+      const h = await publication.current(type, structuredClone({ ...pin, issuer:p.account }));
+      const t = clock();
+      requireValid(h && h.issuer === p.account && uint(h.sequence) && h.sequence > 0 &&
+        typeof h.revisionDigest === 'string' && /^sha256:[0-9a-f]{64}$/.test(h.revisionDigest) &&
+        uint(h.checkedAt) && h.checkedAt <= t && uint(h.freshUntil) &&
+        h.freshUntil > t && h.freshUntil <= h.checkedAt + 300);
+      return { ...h };
+    };
+    const head = await current();
+    const { revision, lists, issuedAt, expiresAt } = structuredClone(await publication.read(type, head.sequence));
+    requireValid(typeof revision === 'string' && revision.length <= 16384 &&
+      [lists.revocation,lists.suspension,lists.token].every(s => typeof s === 'string' && s.length <= 524000) &&
+      uint(issuedAt) && uint(expiresAt) && issuedAt <= clock() && expiresAt > clock());
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revision));
+    requireValid(head.revisionDigest === 'sha256:' + Array.from(new Uint8Array(digest),
+      b => b.toString(16).padStart(2, '0')).join(''));
+    const facet = await liveFacet(p);
+    const nowSeconds = clock();
+    const { kid, issuerDid } = context(p);
+    const verify = (jwt: string, listUrl: string) =>
+      verifyStatusListJwt(jwt, { facet, kid, issuerDid, listUrl, nowMs:nowSeconds * 1000 });
+    const { keyId, publicKeyJwk, tokenList, tokenFacet } = pin;
+    requireValid(Date.parse(tokenFacet.validFrom) <= nowSeconds * 1000 &&
+      (tokenFacet.validUntil === undefined || Date.parse(tokenFacet.validUntil) > nowSeconds * 1000));
+    requireValid(await publication.verifyStatusRevision(revision, {
+      issuer:p.account, url:new URL(p.revocationList).origin + '/status/revision',
+      keyId, publicKeyJwk, nowSeconds, sequence:head.sequence, issuedAt, expiresAt,
+      lists:{
+        revocation:{ url:p.revocationList, body:lists.revocation },
+        suspension:{ url:p.suspensionList, body:lists.suspension },
+        token:{ url:tokenList, body:lists.token },
+      },
+    }) === true);
+    // Validate the token list itself. Its first slot is not this holder's status.
+    requireValid((await verify(lists.revocation, p.revocationList)).ok &&
+      (await verify(lists.suspension, p.suspensionList)).ok &&
+      (await checkTokenStatus({idx:0, uri:tokenList}, lists.token, {facet:tokenFacet, nowSeconds})).ok);
+    const latest = await current();
+    requireValid(latest.sequence === head.sequence && latest.revisionDigest === head.revisionDigest &&
+      clock() < Math.min(head.freshUntil, expiresAt));
+    return { jwt:lists[purpose] };
+  }
+
+  return privateCredentialService('trust', async (path, body) => {
+    if (path === '/facet') {
+      fields(body, ['keyId', 'context']);
+      const c = body.context;
+      fields(c, ['issuerDid', 'issuerAddress', 'kid']);
+      const type = types.find(t => profiles[t]?.did === c.issuerDid);
+      requireValid(type);
+      const p = profiles[type];
+      requireValid(p);
+      const expected = context(p);
+      requireValid(body.keyId === p.keyId && c.kid === expected.kid && c.issuerAddress === expected.issuerAddress);
+      return { ok:true, facet:await liveFacet(p) };
+    }
+    if (path === '/status') {
+      fields(body, ['url']);
+      for (const type of types) {
+        if (body.url === profiles[type]?.revocationList) return status(type, 'revocation');
+        if (body.url === profiles[type]?.suspensionList) return status(type, 'suspension');
+      }
+      throw Error('unapproved_list');
+    }
+    if (path === '/grant') {
+      fields(body, ['type', 'query']);
+      const { type, query } = body;
+      requireValid(type === 'EmailVerified' || type === 'NameRegistered');
+      const p = profiles[type], email = type === 'EmailVerified';
+      requireValid(p);
+      const expected = {
+        role:'issuer' as const, subject:p.account, rootDigest:p.rootDigest, frameworkDigest:p.frameworkDigest,
+        definitionDigest:p.pins.definitionDigest, policyDigest:p.pins.policyDigest,
+        purpose:email ? 'email.connect' : 'name.register', audience,
+        selectors:email ? ['mailboxVerified'] : ['name', 'epoch'], maxRetentionSeconds:0 as const,
+        onwardSharing:false as const, assurance:email ? 'independent-mailbox-control' : 'finalized-registry-ownership',
+      };
+      fields(query, [...Object.keys(expected), 'now']);
+      recent(query.now);
+      for (const [field, value] of Object.entries(expected))
+        requireValid(JSON.stringify(query[field]) === JSON.stringify(value));
+      const resolve = (now: number) => readers.resolveProtectedRole(type, {...expected, now});
+      const grant = await resolve(query.now);
+      if (grant.decision !== 'match') return {decision:'indeterminate'};
+      requireValid(grant.checkedAt === query.now && uint(grant.freshUntil) && hash(grant.leafDigest) &&
+        grant.path.length >= 2 && grant.path.at(-1)?.subject === p.account && grant.path.at(-1)?.role === 'issuer');
+      // Home starts its check before reading both lists. Recheck if the second
+      // rolled over so a dated query cannot rescue a withdrawn grant.
+      const t = clock();
+      const live = t === query.now ? grant : await resolve(t);
+      requireValid(live.decision === 'match' && live.checkedAt === t && live.leafDigest === grant.leafDigest &&
+        uint(live.freshUntil));
+      const freshUntil = Math.min(grant.freshUntil, live.freshUntil);
+      requireValid(clock() < freshUntil);
+      return { decision:'match', checkedAt:grant.checkedAt, freshUntil, leafDigest:grant.leafDigest,
+        path:grant.path.map(({subject, role}) => ({subject, role})) };
+    }
+    requireValid(path === '/owner' && profiles.NameRegistered);
+    fields(body, ['subject', 'name', 'epoch', 'operationId', 'nowSeconds']);
+    const {subject, name, operationId, epoch, nowSeconds} = body;
+    recent(nowSeconds);
+    requireValid(typeof subject === 'string' && subject.startsWith('eip155:' + holderChainId + ':') &&
+      /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(subject) && !/:0x0{40}$/.test(subject) &&
+      typeof name === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(name) &&
+      hash(operationId) && uint(epoch));
+    const verified = await readers.verifyOwner({subject, name, operationId, epoch, nowSeconds:clock()});
+    recent(nowSeconds);
+    return { verified:verified === true };
+  });
+}

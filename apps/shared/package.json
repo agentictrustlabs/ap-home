@@ -80,7 +80,7 @@
     "viem": "2.52.2",
     "@agenticprimitives/attestations": "0.0.0-alpha.46",
     "@agenticprimitives/agent-account": "1.0.0-alpha.50",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24",
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
     "@agenticprimitives/a2a": "0.0.0-alpha.52"
   },
   "devDependencies": {

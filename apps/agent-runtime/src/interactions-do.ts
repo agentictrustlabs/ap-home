@@ -1,3 +1,9 @@
+import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
+import { HOLDER_MAILBOX, type HolderMailbox } from './federated-holder.js';
+import { holderScope } from './federated-holder-runtime.js';
+import { credentialCustodies } from './stands-for.js';
+import { mayActForDeps } from './index.js';
+import { FEDERATED_HOME } from './federated-credentials';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
 // (idFromName = lowercase org/person SA): every board/directory mutation for that principal flows
@@ -33,7 +39,7 @@ import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/contex
 import { APP_NETWORK_SCOPES, PERSONAL_NETWORK_RECORD, NETWORK_GRANT_SCOPE, oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
-import { estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
+import { actReadsOf, estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
 import { buildMountedGatewayDeps, coldVerdictFor } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
 import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
@@ -1850,7 +1856,7 @@ export class InteractionsDO {
    * app authorization policy and stay where they are: no generic "required enforcers" list can say
    * "allowedMethods must be ABSENT" or "these terms must name the governance registries".
    */
-  private async verifyWire(wire: IncomingDelegation, expectedDelegator: string, sessionSa: Address): Promise<boolean> {
+  private async verifyWire(wire: IncomingDelegation, expectedDelegator: string, sessionSa: Address, reads = this.authorityReads()): Promise<boolean> {
     return verifyDelegationWire({
       wire: wire as unknown as DelegationWireLike,
       expectedDelegator,
@@ -1858,7 +1864,7 @@ export class InteractionsDO {
       enforcers: enforcersFromEnv(this.env as unknown as Record<string, string | undefined>),
       checks: {
         digest: (d) => hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address),
-        ...observedWireChecks(this.authorityReads()),
+        ...observedWireChecks(reads),
       },
     });
   }
@@ -2880,6 +2886,7 @@ export class InteractionsDO {
    *    3. before pinning: a stored grant must be the principal's own — an object holding somebody else's grant is
    *       refused, not pinned, so an inconsistent object shows up as an error instead of being made permanent. */
   private ownPrincipal: string | null = null;
+  private readonly holderMailbox = new MailboxAccess();
   private async isOwnPrincipal(principal: string): Promise<{ ok: true } | { ok: false; why: string }> {
     const named = (this.state.id as { name?: string } | undefined)?.name?.toLowerCase();
     if (named && /^0x[0-9a-f]{40}$/.test(named) && named !== principal) return { ok: false, why: `addressed as ${named}, asked to act as ${principal}` };
@@ -2970,6 +2977,32 @@ export class InteractionsDO {
     const rawBody = await request.text();
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }
+    // No raw credential record in a display, inventory, tool, steward or app
+    // read. The dedicated ceremony also needs the in-Worker check below.
+    const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim());
+    if (op === 'internal.holder.mailbox' || op === 'internal.holder.grant') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST' ||
+          (op === 'internal.holder.grant') !== (body.action === 'grant'))
+        return json({ok:false,error:'Private holder service'},403);
+      return this.serialize(async () => {
+        const scope = holderScope(this.env, 'eip155:' + this.env.CHAIN_ID + ':' + principal);
+        const grantKey = 'holder.mailbox.grant';
+        const out = await this.holderMailbox.run(this.env, scope, body as MailboxRequest, {
+          load: () => this.state.storage.get<IncomingDelegation>(grantKey),
+          store: wire => this.state.storage.put(grantKey,wire),
+          custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
+          verify: wire => this.verifyWire(wire,principal,this.env.INTERACTIONS_SERVICE_SA as Address,
+            this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
+          read: wire => this.readDoc<HolderMailbox | null>(wire,HOLDER_MAILBOX,null),
+          write: (wire,next) => this.writeDoc(wire,HOLDER_MAILBOX,next),
+        });
+        return json({ok:true,...out});
+      }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
+    if ((holderRecord(body.recordType) || (Array.isArray(body.recordTypes) && body.recordTypes.some(holderRecord))) &&
+        (body.federatedHome !== true || body.recordType !== FEDERATED_HOME || body.recordTypes !== undefined ||
+          (op !== 'internal.coordination.vaultRead' && op !== 'internal.coordination.vaultWrite')))
+      return json({ ok: false, error: 'Private holder record' }, 403);
     // The owner can inspect their record with their own Home session. App
     // grants, coordination tools and stewards cannot read raw relationship books.
     const privateNetworkKey = (key: unknown) => String(key ?? '').trim() === PERSONAL_NETWORK_RECORD;
@@ -3561,6 +3594,22 @@ export class InteractionsDO {
 
         if (op === 'internal.coordination.vaultWrite') {
           const recordType = String(body.recordType ?? '').trim();
+          // The holder journey has no general harness effect. Only the scoped A2A
+          // ceremony can update this exact record, in revision order.
+          if (recordType === FEDERATED_HOME && body.federatedHome === true) {
+            if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
+            const next = body.record as { type?: string; subject?: string; revision?: number } | undefined;
+            if (next?.type !== 'ap.home-federated-credentials.v1' ||
+                next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
+                !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
+            return this.serialize(async () => {
+              const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
+              if (next.revision !== (current === null ? 0 : current.revision) + 1)
+                return json({ ok: false, error: 'holder record changed' }, 409);
+              await this.writeDoc(g, recordType, next);
+              return json({ ok: true, recordType });
+            }).catch(() => json({ ok: false, error: 'holder vault unavailable' }, 503));
+          }
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
             return json({ ok: false, error: `internal.coordination.vaultWrite may not write "${recordType}" — declared-effect artifacts only` }, 403);
           }
@@ -4059,7 +4108,7 @@ export class InteractionsDO {
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
           try {
             const records = await this.vaultFor(g).list('');
-            const rows = records.filter(r => !privateNetworkKey(r.resource)).map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
+            const rows = records.filter(r => !privateNetworkKey(r.resource) && !holderRecord(r.resource)).map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
             return json({ ok: true, records: rows, count: rows.length });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
