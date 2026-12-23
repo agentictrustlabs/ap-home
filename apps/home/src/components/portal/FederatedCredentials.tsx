@@ -15,7 +15,7 @@ const unavailable = {
   credential_vault_unavailable: 'Home couldn’t read your vault. Your Email Verified status is unknown.',
   holder_mailbox_unavailable: 'Home couldn’t check the mailbox connection.',
 };
-type Gate = keyof typeof unavailable | 'access-required' | 'disabled' | 'custody' | 'signed-out' | { canonicalHome: string };
+type Gate = keyof typeof unavailable | 'vault-key-required' | 'access-required' | 'disabled' | 'custody' | 'signed-out' | { canonicalHome: string };
 type Props = {
   token: string;
   onConnect?: boolean;
@@ -52,6 +52,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
   }
   if (response.status === 409) {
     const error = await response.json().catch(() => null);
+    if (error?.error === 'credential_vault_key_required') return 'vault-key-required';
     if (error?.error === 'credential_vault_grant_required') return 'access-required';
     if (error?.error === 'canonical_home_required' && typeof error.home === 'string') {
       const home = new URL(error.home);
@@ -217,6 +218,12 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
   if (result && typeof result === 'object' && 'canonicalHome' in result) return (
     <p className="ui-note">To check Email Verified, <a href={result.canonicalHome + '/credentials'} rel="noreferrer" referrerPolicy="no-referrer">
       open Credentials on {new URL(result.canonicalHome).hostname}</a>. Sign in there if asked.</p>
+  );
+  if (!dismissed && result === 'vault-key-required') return (
+    <p className="ui-note" role="status" aria-busy={busy}>
+      Home needs your approval to use your personal vault key. <a href="/vault-key">Review vault key access</a>,
+      then return to Credentials.{' '}{action('Check again', { action: 'status' })}
+    </p>
   );
   if (!dismissed && result === 'access-required') return (
     <div className="ui-note" role="status" aria-busy={busy}>
