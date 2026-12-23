@@ -1,0 +1,91 @@
+// Operator process only. Each role maps to one AKCS caller. The pilot retains
+// its original Ed25519 verifier. An ES256 workload issuer requires an isolated
+// verifier with a different issuer and key from both evidence authorities.
+import { z } from 'zod';
+import { createManagedEs256 } from './managed-es256.js';
+
+export const origin = z.url({protocol:/^https$/}).refine(s=>new URL(s).origin===s);
+export const word = z.string().regex(/^[A-Za-z0-9._:-]{1,160}$/);
+export const time = z.number().int().positive().safe();
+export const point = z.strictObject({kty:z.literal('EC'),crv:z.literal('P-256'),
+  x:z.string().regex(/^[\w-]{43}$/), y:z.string().regex(/^[\w-]{43}$/)});
+export const managedKey = z.strictObject({keyUrl:z.string(),clientId:z.string(),publicKeyJwk:point});
+export const signingAuthority = z.strictObject({issuer:origin,audience:word,managed:managedKey});
+export type Authority = z.infer<typeof signingAuthority>;
+export const workloadConfig = z.discriminatedUnion('mode',[
+  z.strictObject({mode:z.literal('pilot'),issuer:z.literal('https://akcs-pilot.faithnet.internal'),
+    audience:z.literal('akcs-pilot'), kid:word, publicKeyJwk:z.strictObject({
+      kty:z.literal('OKP'),crv:z.literal('Ed25519'),x:z.string().regex(/^[\w-]{43}$/)})}),
+  signingAuthority.extend({mode:z.literal('isolated')}).refine(p=>p.issuer!=='https://akcs-pilot.faithnet.internal'),
+]);
+
+export const roles = ['holder','vc','receipt','bitstring','token','publication','data'] as const;
+export type Role = typeof roles[number];
+export const defaultTenant = (role:Role) => role==='holder' ? 'ap1-email-holder-v1' : role==='data' ? 'commons-email-vault-v1' : 'commons-email-v1';
+export const caller = (role:Role) => defaultTenant(role)+'-'+role;
+export type Workload = (role:Role)=>Promise<{expiresAt:number;token:string}>;
+export type Exchange = (request:{role:Role;subject:string;ttlSeconds:number})=>Promise<string>;
+export function requireBroker(condition:unknown):asserts condition {
+  if (!condition) throw Error('email_authority_refused');
+}
+const encode=(value:object)=>Buffer.from(JSON.stringify(value)).toString('base64url');
+export function managedAuthority(config:Authority, now:()=>number) {
+  const {issuer:iss,audience:aud,managed} = signingAuthority.parse(config);
+  const signer = createManagedEs256(managed);
+  return {kid:signer.kid, async mint(sub:string,expiresAt:number,claims:Record<string,string>={}) {
+    const iat=Math.floor(now()/1000), exp=Math.min(iat+30,Math.floor(expiresAt/1000));
+    requireBroker(exp>iat && Number.isSafeInteger(exp) && sub.length>0);
+    const header=encode({alg:'ES256',kid:signer.kid,typ:'JWT'});
+    const input=header+'.'+encode({...claims,iss,aud,sub,iat,nbf:iat,exp,jti:crypto.randomUUID()});
+    const signature=await signer.sign(new TextEncoder().encode(input));
+    requireBroker(now()<exp*1000);
+    return {token:input+'.'+Buffer.from(signature).toString('base64url'),expiresAt:exp*1000};
+  }};
+}
+
+function payload(encoded:string) {
+  const raw=Buffer.from(encoded,'base64url');
+  requireBroker(raw.toString('base64url')===encoded);
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+}
+
+export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Exchange|undefined, now=Date.now):Workload {
+  const pinned=workloadConfig.parse(config);
+  const managed=pinned.mode==='isolated' ? managedAuthority(pinned,now) : null;
+  requireBroker(pinned.mode==='pilot' ? typeof exchange==='function' : !exchange);
+  return async role=>{
+    requireBroker(roles.includes(role));
+    const subject=caller(role);
+    if (pinned.mode==='isolated') return managed!.mint(subject,now()+30_000);
+    const before=now();
+    const token=await exchange!({role,subject,ttlSeconds:30});
+    requireBroker(typeof token==='string' && token.length<=8192 && /^[\w-]+\.[\w-]+\.[\w-]{86}$/.test(token));
+    const [header,body,sig]=token.split('.');
+    const h=payload(header!), p=payload(body!);
+    requireBroker(h.alg==='EdDSA' && h.kid===pinned.kid && (!h.typ||h.typ==='JWT') &&
+      Object.keys(h).every(k=>['alg','kid','typ'].includes(k)));
+    const key=await crypto.subtle.importKey('jwk',pinned.publicKeyJwk,'Ed25519',false,['verify']);
+    requireBroker(await crypto.subtle.verify('Ed25519',key,Uint8Array.from(Buffer.from(sig!,'base64url')),
+      new TextEncoder().encode(header+'.'+body)));
+    const expiresAt=time.parse(p.exp)*1000;
+    requireBroker(p.iss===pinned.issuer && p.aud===pinned.audience && p.sub===subject &&
+      time.parse(p.iat)*1000>=before-2000 && p.iat*1000<=now() && p.exp-p.iat<=30 &&
+      (p.nbf===undefined||time.parse(p.nbf)*1000<=now()) && expiresAt>now());
+    return {token,expiresAt};
+  };
+}
+
+/** The service unit pins the infrastructure CA in NODE_EXTRA_CA_CERTS. */
+export function pilotExchange(bearer:string, send=fetch):Exchange {
+  requireBroker(/^[\w.-]{32,512}$/.test(bearer));
+  return async body=>{
+    requireBroker(roles.includes(body.role) && body.subject===caller(body.role) && body.ttlSeconds===30);
+    const response=await send('https://10.60.1.5:9447/v1/email-workload',{
+      method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},
+      redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000),body:JSON.stringify(body),
+    });
+    requireBroker(response.status===200 && !response.redirected &&
+      /^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''));
+    return z.strictObject({token:z.string().min(32).max(8192)}).parse(await response.json()).token;
+  };
+}
