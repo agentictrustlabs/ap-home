@@ -1,3 +1,4 @@
+import { privateCredentialJson } from './private-credential-service';
 // Cloudflare private service bindings only. No HTTP fallback, browser-provided
 // roots, bearer passthrough to issuers, or credential sent to the sponsor.
 import {
@@ -27,7 +28,7 @@ function privatePost(service: Service | undefined, host: string) {
     }));
     if (res.status !== 200 || res.redirected || !/^application\/json(?:;|$)/i.test(res.headers.get('content-type') ?? ''))
       throw new Error('credential_service_refused');
-    return await res.json() as T;
+    return await privateCredentialJson(res, 524288) as T;
   };
 }
 

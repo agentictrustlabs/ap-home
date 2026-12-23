@@ -143,8 +143,15 @@ function overridesFor(input: StampInput): Record<string, string> {
 // name another estate's agent as its delegate.
 const LATER = new Set(['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
 
+// A release binds its own issuer pins and private services after provisioning.
+// A shared Cloudflare account does not authorize reusing the sibling's holder.
+const isFederatedCredential = (key: string) =>
+  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key);
+
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);
+  if (Object.keys(overrides).some(isFederatedCredential))
+    throw Error('federated credential settings require the approved release');
   if (Object.keys(overrides).some(evidencePlaintextForbidden))
     throw Error('credential evidence belongs in a scoped secret binding');
   if (input.app === 'runtime' && input.outboundEmail) {
@@ -153,6 +160,7 @@ function stampVars(body: string[], input: StampInput, dropped: string[]): string
   }
   const kept: Array<[string, string]> = [];
   for (const [k, v] of parseVars(body)) {
+    if (isFederatedCredential(k)) { dropped.push(k + ' — another estate’s credential settings'); continue; }
     if (evidencePlaintextForbidden(k)) { dropped.push(k + ' — credential evidence binding'); continue; }
     if (k in overrides || LATER.has(k)) continue;
     // The vault's declared settings (pre-reset key bindings) are each estate's own declaration (spec 448): a new
@@ -271,6 +279,11 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
       lines = lines.map((l) => l.replace(/^(\s*namespace_id\s*=\s*)"\d+"/, `$1"${namespaceIdFor(input.id, name)}"`));
     }
     if (suffix === '.services') {
+      const binding = /^\s*binding\s*=\s*["']([^"']+)["']/m.exec(lines.join('\n'))?.[1];
+      if (binding && isFederatedCredential(binding)) {
+        dropped.push(binding + ' — another estate’s private credential service');
+        continue;
+      }
       const svc = /service\s*=\s*"([^"]+)"/.exec(lines.join('\n'))?.[1] ?? '';
       if (new RegExp(sib.ownWorkerPattern).test(svc) && !new RegExp(sib.townWorkerPattern).test(svc)) {
         dropped.push(`[${s.name}] binding to ${svc} — ${sib.env}'s own Worker`);

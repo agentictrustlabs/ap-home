@@ -127,3 +127,18 @@ These exercises use ephemeral identities, private in-memory stores and
 synthetic custody and settlement. The issuance, signature, status, trust,
 ownership and Home state transitions run through the product code. No live
 message, name reservation or payment is sent.
+
+## Private services for a new estate
+
+Install [the holder](federated-holder.md), [the trust reader](federated-trust.md)
+and, for protected naming, [the sponsor](federated-sponsor.md) with the estate’s
+own grants. The one-click builder drops these settings and service bindings
+when it copies a sibling’s Worker configuration. Each approved release must
+supply its own bindings, even under the same Cloudflare account. For operators
+in different accounts, bind local services that authenticate the remote issuer.
+The browser cannot supply service URLs.
+
+The holder alone gets the scoped mailbox record. Keep that record out of the
+ordinary interactions grant. Issuance and status keys remain with the external
+custodian. Check the resulting profile and live grants before enabling protected
+naming in Home and the runtime.
