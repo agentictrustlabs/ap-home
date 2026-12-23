@@ -29,10 +29,11 @@ async function dashboard() {
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'dashboard-fixtures', setup(builder) {
-      builder.onResolve({ filter: /\/(session|credentials|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui)$/ },
+      builder.onResolve({ filter: /\/(session|credentials|federated-mailbox-grant|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
       builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
         export const useSession = () => window.current;
+        export const mailboxGrant = async () => ({ synthetic: true });
         export const readVerifiedEmails = async () => { window.addressReads++; return []; };
         export const loadImpactProfile = async () => { window.addressReads++; return {}; };
         export const whitelabel = { brand: {}, copy: {}, services: {} }, stewardedThings = () => [];
@@ -56,6 +57,7 @@ test('Today checks only a ready email Home, including on return, without sending
   page.setDefaultTimeout(4000);
   const origin = 'https://home.example.invalid';
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
+  let grantNeeded = true;
   const failures = [], requests = [];
   page.on('pageerror', error => failures.push(error.message));
   await page.route('**/*', route => {
@@ -72,8 +74,12 @@ test('Today checks only a ready email Home, including on return, without sending
       error: 'canonical_home_required', home: token === 'Bearer alias' ? 'https://estate.example.invalid' : 'https://estate.example.invalid/#session=unexpected',
     } });
     if (token === 'Bearer custody') return route.fulfill({ status: 403, json: { error: 'custody_required' } });
+    if (token === 'Bearer grant' && r.postDataJSON().action === 'grant-mailbox') {
+      grantNeeded = false;
+      return route.fulfill({json:{granted:true}});
+    }
     const saved = token === 'Bearer saved';
-    return route.fulfill({ json: { name: 'none', protectedNaming: false, connected: saved,
+    return route.fulfill({ json: { mailboxGrantRequired: token === 'Bearer grant' && grantNeeded, name: 'none', protectedNaming: false, connected: saved,
       email: saved ? 'valid' : 'none', connection: saved ? 'verified' : 'none' } });
   });
   await page.goto(origin);
@@ -112,6 +118,15 @@ test('Today checks only a ready email Home, including on return, without sending
   await expect(target).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Try again in Credentials' })).toHaveAttribute('href', '/credentials');
   assert.deepEqual(requests, ['first', 'saved', 'returning', 'disabled', 'custody', 'alias', 'invalid'].map(token => ['Bearer ' + token, { action: 'status' }]));
+  await show('grant');
+  await expect(card.getByLabel('Email to verify')).toHaveCount(0);
+  assert.equal(grantNeeded, true);
+  await card.getByRole('button', {name:'Allow mailbox access'}).click();
+  await expect(card.getByLabel('Email to verify')).toHaveValue('');
+  assert.deepEqual(requests.slice(-3), [
+    ['Bearer grant', {action:'status'}], ['Bearer grant', {action:'grant-mailbox',wire:{synthetic:true}}],
+    ['Bearer grant', {action:'status'}],
+  ]);
   assert.equal(await page.evaluate(() => window.addressReads), 0);
   assert.deepEqual(failures, []);
 });
