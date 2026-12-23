@@ -76,6 +76,7 @@ test('Today checks only a ready email Home, including on return, without sending
     const token = r.headers().authorization;
     requests.push([token, r.postDataJSON()]);
     const count = requests.filter(([t]) => token === t).length;
+    if (token === 'Bearer key') return route.fulfill({ status: 409, json: { error: 'credential_vault_key_required' } });
     if (token === 'Bearer stale' && count === 1) return route.fulfill({ status: 403, json: { error: 'csrf invalid' } });
     if ((token === 'Bearer renew' && count === 1) || token === 'Bearer refused') {
       return route.fulfill({ status: 409, json: { error: 'credential_vault_grant_required' } });
@@ -155,6 +156,10 @@ test('Today checks only a ready email Home, including on return, without sending
   await refresh.click();
   await expect(page.getByRole('alert')).toContainText('couldn’t confirm vault access');
   await expect(card.getByLabel('Email to verify')).toHaveCount(0);
+  await show('key');
+  await expect(page.getByRole('link', { name: 'Review vault key access' })).toHaveAttribute('href', '/vault-key');
+  await expect(refresh).toHaveCount(0);
+  await expect(card.getByLabel('Email to verify')).toHaveCount(0);
   await show('outage');
   await expect(page.getByText('Home couldn’t read your vault.', { exact: false })).toBeVisible();
   await expect(refresh).toHaveCount(0);
@@ -166,7 +171,7 @@ test('Today checks only a ready email Home, including on return, without sending
   await show('stale');
   await expect(card.getByLabel('Email to verify')).toBeVisible();
   assert.equal(csrfReads, before + 1);
-  assert.deepEqual(requests.slice(offset), ['renew','renew','refused','outage','outage','outage','transient','transient','stale','stale']
+  assert.deepEqual(requests.slice(offset), ['renew','renew','refused','key','outage','outage','outage','transient','transient','stale','stale']
     .map(t => ['Bearer ' + t, { action: 'status' }]));
   assert.equal(await page.evaluate(() => window.refreshes.length), 2);
   assert.equal(await page.evaluate(() => window.addressReads), 0);
