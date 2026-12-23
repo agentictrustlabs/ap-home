@@ -36,6 +36,8 @@ interface SessionCtx {
   /** spec 257 Phase 1.5 — is the SA deployed on-chain? Distinguishes a counterfactual fresh-Google
    *  SA (false → secure-home) from a deployed-but-nameless deferred home (true → portal). */
   agentDeployed: boolean;
+  /** Vault setup and the existing interactions grant refresh have finished for this session. */
+  credentialCheckReady: boolean;
   /** A Google return / link notice to surface in the UI (auto-cleared on dismiss). */
   notice: string | null;
   clearNotice(): void;
@@ -118,6 +120,7 @@ export function hasSessionHandoff(): boolean {
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [preparedSession, setPreparedSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<BasicProfile | null>(null);
   const [personName, setPersonName] = useState<string | null>(null);
   // 'restoring' while we validate a stored session, finish a Google ?code exchange, or consume `#session=`.
@@ -210,6 +213,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { if (phase === 'authed') void readPersonName(profile); }, [phase, profile, readPersonName]);
   // Spec 354 §3 self-heal — a deployed person agent with no playbook gets the estate's default, once per session.
   useEffect(() => {
+    setPreparedSession(null);
     const addr = profile?.agent ? (profile.agent.split(':').pop() ?? '') : '';
     if (phase !== 'authed' || !session?.token || !profile?.deployed || !/^0x[0-9a-fA-F]{40}$/.test(addr)) return;
     void ensurePlaybook(addr, session.token);
@@ -219,7 +223,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const via = resolveVia((profile as { credential?: string } | null)?.credential, session.via);
     // A sign-up's plane wires (approved inside its deploy) are stored with this, its first session, BEFORE the refresh
     // looks — so the refresh finds the grant and asks for nothing.
-    void flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
+    const interactionsReady = flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
       .then(() => activateInteractionsIfNeeded(addr as Address, via, { token: session.token }))
       .then((r) => { if (r && !r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
     // Spec 448 §0 / §D — the organizations this person stewards get the same coverage check, so a grant missing a scope
@@ -262,17 +266,24 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (!bound.ok) console.warn('[vault] key not activated (activate it later from Security):', bound.error);
       return bound.ok;
     })().catch((e) => { console.warn('[vault] key not activated:', e); return false; });
+    // Do not race a new agent's vault key or assume an email login proves
+    // issuer standing. The credential endpoint still enforces custody and consent.
+    let active = true;
+    const cancel = () => { active = false; };
+    void Promise.all([vaultReady, interactionsReady]).then(([ready]) => {
+      if (active && ready) setPreparedSession(session);
+    });
     // ap-town spec 431 D2 — every person has a treasury with 1,000 SHQ. Made here, once per agent per browser, only
     // when the ceremony is PROMPTLESS (KMS / social / demo custody): a passkey or wallet home is asked at its first
     // purchase instead of being surprised by a prompt. Only once names are purchased: on this chain, or — on a town rooted
     // at AP Commons — at the Commons desk, where a person's own APrim is paid from this treasury and an estate's payment
     // for them is made to it. (Rooted towns skipped this, so their people had no treasury at all: found by
     // verify-home-mcp-authority on fr-estate-6, "No treasury is chartered under you".)
-    if (!isPricedTld(NEW_PERSON_TLD) && !namesRoot()) return;
+    if (!isPricedTld(NEW_PERSON_TLD) && !namesRoot()) return cancel;
     const memo = `ap-treasury-birthright:${addr.toLowerCase()}`;
     let done = false;
     try { done = localStorage.getItem(memo) === '1'; } catch { /* storage blocked */ }
-    if (done) return;
+    if (done) return cancel;
     void (async () => {
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
       if (!promptless) return;
@@ -283,7 +294,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (r.ok) { try { localStorage.setItem(memo, '1'); } catch { /* storage blocked */ } }
       else console.warn('[treasury] birthright skipped:', r.error);
     })().catch((e) => console.warn('[treasury] birthright skipped:', e));
-  }, [phase, session?.token, session?.via, profile?.agent, profile?.deployed]);
+    return cancel;
+  }, [phase, session, profile?.agent, profile?.deployed]);
 
   // On mount: handle a Google return (?code / connect_status), else restore a stored session.
   useEffect(() => {
@@ -452,6 +464,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     agentAddress,
     agentName,
     agentDeployed,
+    credentialCheckReady: !!session && preparedSession === session,
     notice,
     clearNotice: () => setNotice(null),
     openSession,

@@ -8,7 +8,7 @@ const home = new URL('../', import.meta.url);
 const require = createRequire(new URL('../../package.json', home));
 const { build } = createRequire(require.resolve('tsx'))('esbuild');
 
-export async function compileEmailDemoPage(session = 'synthetic-credential-session') {
+export async function compileEmailDemoPage(session = 'synthetic-credential-session', { onConnect = false } = {}) {
   if (typeof session !== 'string' || !session || /\s/.test(session)) throw Error('Synthetic session required');
   const { outputFiles } = await build({
     stdin: {
@@ -50,7 +50,7 @@ export async function compileEmailDemoPage(session = 'synthetic-credential-sessi
         }
         function Demo() {
           return <SectionShell title="Credentials" description="This local test uses a simulated inbox. No real email is sent.">
-            <FederatedCredentials token={${JSON.stringify(session)}} fixedMailbox={{
+            <FederatedCredentials onConnect={${onConnect === true}} token={${JSON.stringify(session)}} fixedMailbox={{
               address:'one@example.invalid',
               instructions:'This demo uses the test address below. Choose Send one code to open the test mailbox on this page.',
               inbox:<TestMailbox />,

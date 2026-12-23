@@ -43,15 +43,9 @@ try {
     const code = await inbox.innerText();
     clock += 11_780;
     await page.getByLabel('Eight-digit code').fill(code);
-    await click('Verify email');
-    await expect(card).toContainText('Ready to review');
-    await expect(inbox).toHaveCount(0);
-    clock += 2_741;
-    await click('Connect email');
+    await click('Verify, connect and save');
     await expect(card).toContainText('Email connected to this Home');
-    await expect(card).not.toContainText('Verified now');
-    clock += 8_330;
-    await click('Verify and save in my vault');
+    await expect(inbox).toHaveCount(0);
     await expect(card).toContainText('Verified now');
     await expect(card).toContainText('did:web:');
     await Promise.all(projections);
@@ -62,6 +56,10 @@ try {
     await click('Disconnect');
     await expect(page.getByRole('button',{name:'Connect email',exact:true})).toBeVisible();
     await expect(card).toContainText('Verified now');
+    await click('Connect email');
+    await expect(card).toContainText('Verified now');
+    await expect(card).toContainText('Email connected to this Home');
+    await expect(page.getByRole('button',{name:'Send one code',exact:true})).toHaveCount(0);
     clock += 3_600_000;
     await click('Refresh');
     await expect(mailbox).toHaveValue('one@example.invalid');
