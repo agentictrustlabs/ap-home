@@ -49,3 +49,26 @@ For `ap1-estate`, use `https://ap1.agenticprimitives.net`, chain `3432073`, and 
 binding = "HOLDER_HOME_AUTH"
 service = "ap1-estate-home"
 ```
+
+## Sign and independently verify an email action
+
+The two private Workers in `wrangler.holder-proof.toml` accept only RPC calls.
+Give each the release's public `HOLDER_SITE`. Pin `HOLDER_KEY` independently
+with the federation issuer's CAIP-10 in `issuer`, the federation email service
+origin in `venue`, and the holder delegate's `kid` and `publicKeyJwk`.
+The federation must separately pin the same public verification key. It checks
+the issuer, subject, Connect audience, grant, mailbox revision, exact operation
+and nonce. Each operation uses a new short-lived proof.
+
+Only the signer gets `HOLDER_AKCS` with `baseUrl`, `tenantId` and `keyId`.
+Bind HOLDER_APPROVAL to the estate runtime's one-use HolderSigning RPC,
+HOLDER_AUTHORITY to the external authority broker, and AKCS to the restricted
+custody gateway. The evidence Worker needs no service bindings.
+
+The broker independently validates current delegation and consent, derives
+the signed bytes with `holderSigningInput` from the approved request and
+pinned configuration, and releases a bound evidence token for the computed
+SHA-256 digest and exact venue. Authorization expires with the request within
+30 seconds. Workload credentials may last at most a minute and are obtained
+per call. Neither tokens nor private keys belong in the Worker settings.
+A missing broker, stale approval or mismatched public key must stop the flow.
