@@ -136,6 +136,26 @@ describe('private federated trust reader', () => {
     expect(opts.publication.current).not.toHaveBeenCalled();
     expect(opts.publication.read).not.toHaveBeenCalled();
   });
+  it('returns both signed lists from one projection bounded by the final authenticated head', async () => {
+    const {opts, head, p} = await fixture();
+    const pub = opts.publication;
+    const service = createFederatedTrust(opts);
+    const get = ()=>service.fetch(new Request('https://trust.internal/status',{
+      method:'POST', headers:{'content-type':'application/json','x-ap-status-pair':'1'},
+      body:JSON.stringify({url:p.suspensionList}),
+    }));
+    vi.mocked(pub.current).mockResolvedValueOnce(head).mockResolvedValueOnce({...head,freshUntil:t+7});
+    const res = await get();
+    expect(res.status).toBe(200);
+    const {lists} = await vi.mocked(pub.read).mock.results[0].value;
+    expect(await res.json()).toEqual({revocation:lists.revocation,suspension:lists.suspension,freshUntil:t+7});
+    expect(pub.current).toHaveBeenCalledTimes(2);
+    expect(pub.read).toHaveBeenCalledTimes(1);
+    expect(pub.verifyStatusRevision).toHaveBeenCalledTimes(1);
+    vi.mocked(pub.current).mockResolvedValueOnce(head).mockResolvedValueOnce({...head,sequence:3});
+    expect((await get()).status).toBe(403);
+  });
+
   it('requires a complete signed set under the unchanged authenticated head', async () => {
     const {opts, post, p, head} = await fixture();
     const pub = opts.publication;
