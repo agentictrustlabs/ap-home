@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { hashTypedData, type Address } from 'viem';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 import { paymentDomain, paymentFromWire, PAYMENT_TYPES } from '../../home/src/lib/estate-services';
+import { createEmailHolderWorker } from '../src/federated-holder-worker';
 import { approveEstateBadge } from '../src/federated-home-bindings';
 import {
   createFederatedHolderBinding, HOLDER_MAILBOX, type FederatedHolderConfig, type HolderMailbox,
@@ -33,7 +34,7 @@ const paymentDigest = (payment: HolderBadgeChallenge['payment'], contract: strin
   hashTypedData({ domain: paymentDomain(44, contract as Address), types: PAYMENT_TYPES,
     primaryType: 'Payment', message: paymentFromWire(payment) });
 
-function fixture() {
+function fixture(emailOnly = false) {
   const state = {
     now: Date.now(), stored: null as HolderMailbox | null, settled: false, custody: true, consent: true,
     recognized: true, held: true, verify: true, challengeOk: true, delay: 0, signer: 'signed-by-external-custodian',
@@ -84,6 +85,10 @@ function fixture() {
     async sign(input) { signed.push(input); state.now += state.delay; return state.signer; },
     verify: async (proof, input) => state.verify && proof === state.signer && JSON.stringify(input) === JSON.stringify(signed.at(-1)),
   };
+  if (emailOnly) {
+    config.issuers = {EmailVerified: issuers.EmailVerified};
+    delete config.naming;
+  }
   const service = createFederatedHolderBinding(config);
   const call = async (path: string, body: unknown) => {
     const r = await service.fetch(new Request('https://holder.internal/' + path, { method: 'POST', redirect: 'manual',
@@ -106,6 +111,40 @@ function fixture() {
 }
 
 describe('private holder release', () => {
+  it('pins the session chain and separates verification from the signing service', async () => {
+    const {config, signed, state} = fixture(true);
+    const site = {...target, chainId:44, emailIssuer:issuers.EmailVerified};
+    const authorize = vi.fn(config.authorize);
+    const env = {
+      HOLDER_SITE:JSON.stringify(site),
+      HOLDER_SESSION:{verifySession:async (token:string) => ({...await config.verifySession(token)!, copiedToken:token})},
+      HOLDER_CUSTODY:{hasCustody:config.hasCustody}, HOLDER_POLICY:{authorize},
+      HOLDER_MAILBOX:config.vault, HOLDER_SIGNER:{sign:config.sign}, HOLDER_EVIDENCE:{verify:config.verify},
+    };
+    const call = (path:string,body:unknown) => createEmailHolderWorker(env,()=>state.now).fetch(
+      new Request('https://holder.internal/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}));
+    const open = await call('open',opening);
+    expect(open.status).toBe(200);
+    const connection = await open.json();
+    const proof = {session, scope:{...scope, connection, purpose:'email.connect',operation:'send'}};
+    expect((await call('proof',proof)).status).toBe(200);
+    expect(signed).toHaveLength(1);
+    expect(JSON.stringify(signed)).not.toContain(email);
+    expect(JSON.stringify([signed,authorize.mock.calls])).not.toContain(session);
+    env.HOLDER_SITE = JSON.stringify({...site,chainId:45});
+    expect((await call('proof',proof)).status).toBe(403);
+    expect(signed).toHaveLength(1);
+    const combined = {...env.HOLDER_SIGNER,...env.HOLDER_EVIDENCE};
+    expect(() => createEmailHolderWorker({...env,HOLDER_SIGNER:combined,HOLDER_EVIDENCE:combined})).toThrow();
+  });
+  it('authorizes a mailbox without signing for an unconfigured naming issuer', async () => {
+    const {call, proof, registered, signed, naming, config} = fixture(true);
+    const connection = await call('open', opening);
+    expect(await proof(connection, {operation:'send'})).toHaveProperty('proof');
+    expect(await registered({operation:'registered', reference:operationId})).toBeNull();
+    expect(signed.map(r=>r.action.issuer)).toEqual([issuers.EmailVerified]);
+    expect(() => createFederatedHolderBinding({...config, naming})).toThrow();
+  });
   it('authenticates live custody and an operation-specific grant before touching a mailbox', async () => {
     const { call, state, vault, config } = fixture();
     for (const changed of [{ session: 'app-session' }, { scope: { ...scope, subject: account('e') } },

@@ -56,7 +56,7 @@ export type HolderIntent = { scope: HomeScope } & (
 );
 export interface FederatedHolderConfig {
   scope: Omit<HomeScope, 'subject'>;
-  issuers: { EmailVerified: string; NameRegistered: string };
+  issuers: { EmailVerified: string; NameRegistered?: string };
   /** Unix milliseconds. The estate payment challenge alone uses Unix seconds. */
   now(): number;
   verifySession(session: string): Promise<HolderPrincipal | null>;
@@ -152,7 +152,7 @@ function issuerIntent(scope: HomeScope, cmd: Body, issuers: FederatedHolderConfi
     requireThat(exact(cmd, [...keys, 'connection']) && connection(cmd.connection));
     return { scope, operation: 'proof', action, connection: cmd.connection };
   }
-  requireThat(purpose === 'name.register' && (operation === 'registered' || operation === 'offer') &&
+  requireThat(issuers.NameRegistered && purpose === 'name.register' && (operation === 'registered' || operation === 'offer') &&
     exact(cmd, [...keys, 'operationId', 'reference']) && hash(cmd.operationId) && opaque(cmd.reference) &&
     (operation === 'offer' || cmd.reference === cmd.operationId));
   return { scope, operation: 'proof', operationId: cmd.operationId,
@@ -182,8 +182,10 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
   const { vault, naming, badge } = config;
   requireThat(exact(target, ['estate', 'origin', 'audience']) && word(target.estate) && /^[a-z][a-z0-9-]{1,62}$/.test(target.estate) &&
     word(target.origin) && target.origin.startsWith('https://') && new URL(target.origin).origin === target.origin &&
-    [target.audience, issuers.EmailVerified, issuers.NameRegistered].every(addr => address(addr) && addr === addr.toLowerCase()) &&
-    issuers.EmailVerified !== issuers.NameRegistered);
+    [target.audience, issuers.EmailVerified].every(addr => address(addr) && addr === addr.toLowerCase()) &&
+    (issuers.NameRegistered === undefined ? !naming :
+      address(issuers.NameRegistered) && issuers.NameRegistered === issuers.NameRegistered.toLowerCase() &&
+      issuers.EmailVerified !== issuers.NameRegistered));
   const now = () => {
     const at = config.now();
     requireThat(number(at));

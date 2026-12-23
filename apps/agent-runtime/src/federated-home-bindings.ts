@@ -2,10 +2,10 @@ import { privateCredentialJson } from './private-credential-service';
 // Cloudflare private service bindings only. No HTTP fallback, browser-provided
 // roots, bearer passthrough to issuers, or credential sent to the sponsor.
 import {
-  createHomeCredentialJourney, type BadgeType, type HomeScope, type JourneyOptions,
+  createHomeCredentialJourney, type HomeScope, type JourneyOptions,
   type PrivateIssuers, type ProtectedNaming,
 } from './federated-credentials';
-import { createHomeOfferVerifier, type HomeIssuerProfile, type HomeOfferReaders } from './federated-offers';
+import { createHomeOfferVerifier, type HomeIssuerProfile, type IssuerProfiles, type HomeOfferReaders } from './federated-offers';
 
 interface Service { fetch(request: Request): Promise<Response> }
 export interface FederatedHomeEnv {
@@ -17,7 +17,7 @@ export interface FederatedHomeEnv {
   FEDERATED_PROTECTED_NAMING?: string;
   FEDERATED_SPONSOR?: Service;
 }
-type Profile = { audience: string; profiles: Record<BadgeType, HomeIssuerProfile> };
+type Profile = { audience: string; profiles: IssuerProfiles<HomeIssuerProfile> };
 
 function privatePost(service: Service | undefined, host: string) {
   return async function post<T>(path: string, body: object): Promise<T> {
@@ -52,6 +52,8 @@ export function federatedHome(
       !env.FEDERATED_HOLDER || !env.FEDERATED_TRUST || env.FEDERATED_RECEIPTS === env.FEDERATED_ISSUERS)
     throw new Error('incomplete_credential_bindings');
   const { audience, profiles } = JSON.parse(env.FEDERATED_CREDENTIALS_PROFILE) as Profile;
+  if (!profiles?.EmailVerified || (env.FEDERATED_PROTECTED_NAMING === 'true' && !profiles.NameRegistered))
+    throw new Error('incomplete_issuer_profiles');
   const scope = { ...identity, audience };
   const holder = privatePost(env.FEDERATED_HOLDER, 'holder');
   const receipt = privatePost(env.FEDERATED_RECEIPTS, 'issuers');
@@ -78,7 +80,7 @@ export function federatedHome(
     };
   } else if (env.FEDERATED_PROTECTED_NAMING && env.FEDERATED_PROTECTED_NAMING !== 'false')
     throw new Error('invalid_sponsorship_setting');
-  return createHomeCredentialJourney<string>({
+  const journey = createHomeCredentialJourney<string>({
     ...scope, now, vault, sponsorship, issuers: privateIssuers(env.FEDERATED_ISSUERS),
     checks: {
       open: (email, scope) => holder('open', { session, email, scope }),
@@ -92,6 +94,12 @@ export function federatedHome(
       verify: createHomeOfferVerifier({ ...readers, profiles, now }),
     },
   });
+  return {
+    async act(action: Parameters<typeof journey.act>[0]) {
+      const view = await journey.act(action);
+      return view.email === 'valid' ? { ...view, emailIssuerDid: profiles.EmailVerified.did } : view;
+    },
+  };
 }
 
 // The holder's private service validates and displays the exact payment digest,

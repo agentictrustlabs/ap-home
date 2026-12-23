@@ -86,6 +86,24 @@ async function fixture() {
 }
 
 describe('private federated trust reader', () => {
+  it('keeps the complete email trust chain and refuses an unconfigured name service', async () => {
+    const {opts, query, p, context, name} = await fixture();
+    delete opts.profiles.NameRegistered;
+    expect(() => createFederatedTrust(opts)).toThrow();
+    delete opts.publication.pins.NameRegistered;
+    const reader = createFederatedTrust(opts);
+    const call = (path:string, data:object) => reader.fetch(new Request('https://trust.internal/'+path, {
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),
+    }));
+    expect((await call('facet', {keyId:p.keyId,context})).status).toBe(200);
+    expect((await call('grant', {type:'EmailVerified',query})).status).toBe(200);
+    expect((await call('status', {url:p.revocationList})).status).toBe(200);
+    expect((await call('status', {url:name.profile.revocationList})).status).toBe(403);
+    expect((await call('grant', {type:'NameRegistered',query})).status).toBe(403);
+    expect((await call('owner', owner)).status).toBe(403);
+    expect(opts.readers.verifyOwner).not.toHaveBeenCalled();
+    expect(opts.readers.resolveProtectedRole).toHaveBeenCalledTimes(1);
+  });
   it('accepts only the pinned live facet and strips reader diagnostics', async () => {
     const {post, p, context, opts, email, name} = await fixture();
     const keyId = p.keyId;

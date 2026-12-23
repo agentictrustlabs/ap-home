@@ -6,7 +6,7 @@ import { createFederatedSponsor, sponsorTermsDigest, quoteDigest } from '../src/
 import type { Quote } from '../src/federated-credentials.js';
 import { fixtureTrust } from './federated-trust-fixture.mts';
 
-async function disposableCustodian() {
+export async function disposableCustodian() {
   const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign','verify']);
   const requests = new Map<string,HolderProofRequest>();

@@ -1,0 +1,31 @@
+name = "ap-home-email-holder"
+main = "src/federated-holder-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+# Private deployment template. Resolve each service against the approved
+# estate release. HOLDER_SITE is the public estate, origin and issuer pin.
+[env.split]
+name = "ap-home-email-holder-split"
+workers_dev = false
+preview_urls = false
+[[env.split.services]]
+binding = "HOLDER_SESSION"
+service = "ap-home-holder-session-split"
+[[env.split.services]]
+binding = "HOLDER_CUSTODY"
+service = "ap-home-holder-custody-split"
+[[env.split.services]]
+binding = "HOLDER_POLICY"
+service = "ap-home-holder-policy-split"
+[[env.split.services]]
+binding = "HOLDER_MAILBOX"
+service = "ap-home-holder-mailbox-split"
+[[env.split.services]]
+binding = "HOLDER_SIGNER"
+service = "ap-home-holder-signer-split"
+[[env.split.services]]
+binding = "HOLDER_EVIDENCE"
+service = "ap-home-holder-evidence-split"

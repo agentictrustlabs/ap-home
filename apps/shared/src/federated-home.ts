@@ -17,5 +17,7 @@ export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' |
 export type Display = Standing | 'offered' | 'none' | 'declined';
 export interface JourneyView {
   email: Display; name: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  /** Public issuer from the pinned profile, only for a currently verified VC. */
+  emailIssuerDid?: string;
   protectedNaming: boolean; purchase?: Purchase;
 }

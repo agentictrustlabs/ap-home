@@ -3,7 +3,7 @@
 import { parseIssuerDidWeb, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus, type IssuerKeyFacetV1 } from '@agenticprimitives/privacy-credentials';
 import type { BadgeType } from './federated-credentials.js';
-import type { HomeIssuerProfile, HomeOfferReaders } from './federated-offers.js';
+import type { HomeIssuerProfile, HomeOfferReaders, IssuerProfiles } from './federated-offers.js';
 import type { StatusRevisionInput } from './issuer-status-set.js';
 import { privateCredentialService } from './private-credential-service.js';
 
@@ -20,13 +20,13 @@ interface Head {
 export interface FederatedTrustOptions {
   audience: string;
   holderChainId: number;
-  profiles: Record<BadgeType, HomeIssuerProfile>;
+  profiles: IssuerProfiles<HomeIssuerProfile>;
   now?: () => number;
   // Match Core resolveProtectedRole, verifyNameRegistration and live facet
   // resolution to this installation's authoritative readers.
   readers: Omit<HomeOfferReaders, 'fetchStatusList'>;
   publication: {
-    pins: Record<BadgeType, PublicationPin>;
+    pins: IssuerProfiles<PublicationPin>;
     // Independently authenticate latest finalized publication and both active
     // publication keys. Pending, conflicting or unavailable evidence = null.
     current(type: BadgeType, expected: PublicationPin & { issuer: string }): Promise<Head | null>;
@@ -40,7 +40,6 @@ export interface FederatedTrustOptions {
   };
 }
 
-const types = ['EmailVerified', 'NameRegistered'] as const;
 const hash = (s: unknown): s is string => typeof s === 'string' && /^0x[a-f0-9]{64}$/.test(s) && !/^0x0{64}$/.test(s);
 const uint = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 function requireValid(ok: unknown): asserts ok {
@@ -61,10 +60,16 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
   const { audience, holderChainId, readers, publication, now = Date.now } = options;
   const profiles = structuredClone(options.profiles);
   const pins = structuredClone(publication.pins);
+  const types: BadgeType[] = profiles.NameRegistered === undefined
+    ? ['EmailVerified'] : ['EmailVerified', 'NameRegistered'];
+  fields(profiles, types);
+  fields(pins, types);
   const urls = new Set<string>(), keys = new Set<string>(), accounts = new Set<string>();
   requireValid(uint(holderChainId) && holderChainId > 0 && /^0x[a-f0-9]{40}$/.test(audience) && !/^0x0{40}$/.test(audience));
   for (const type of types) {
-    const p = profiles[type], pin = pins[type], token = pin.tokenFacet;
+    const p = profiles[type], pin = pins[type];
+    requireValid(p && pin);
+    const token = pin.tokenFacet;
     const issuer = parseIssuerDidWeb(p.did);
     requireValid(issuer && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(p.account) &&
       p.account.endsWith(':' + issuer.address) && !/^0x0{40}$/.test(issuer.address) &&
@@ -112,6 +117,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
   }
   async function status(type: BadgeType, purpose: 'revocation' | 'suspension') {
     const p = profiles[type], pin = pins[type];
+    requireValid(p && pin);
     const current = async () => {
       const h = await publication.current(type, structuredClone({ ...pin, issuer:p.account }));
       const t = clock();
@@ -161,17 +167,19 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       fields(body, ['keyId', 'context']);
       const c = body.context;
       fields(c, ['issuerDid', 'issuerAddress', 'kid']);
-      const type = types.find(t => profiles[t].did === c.issuerDid);
+      const type = types.find(t => profiles[t]?.did === c.issuerDid);
       requireValid(type);
-      const p = profiles[type], expected = context(p);
+      const p = profiles[type];
+      requireValid(p);
+      const expected = context(p);
       requireValid(body.keyId === p.keyId && c.kid === expected.kid && c.issuerAddress === expected.issuerAddress);
       return { ok:true, facet:await liveFacet(p) };
     }
     if (path === '/status') {
       fields(body, ['url']);
       for (const type of types) {
-        if (body.url === profiles[type].revocationList) return status(type, 'revocation');
-        if (body.url === profiles[type].suspensionList) return status(type, 'suspension');
+        if (body.url === profiles[type]?.revocationList) return status(type, 'revocation');
+        if (body.url === profiles[type]?.suspensionList) return status(type, 'suspension');
       }
       throw Error('unapproved_list');
     }
@@ -180,6 +188,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       const { type, query } = body;
       requireValid(type === 'EmailVerified' || type === 'NameRegistered');
       const p = profiles[type], email = type === 'EmailVerified';
+      requireValid(p);
       const expected = {
         role:'issuer' as const, subject:p.account, rootDigest:p.rootDigest, frameworkDigest:p.frameworkDigest,
         definitionDigest:p.pins.definitionDigest, policyDigest:p.pins.policyDigest,
@@ -207,7 +216,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       return { decision:'match', checkedAt:grant.checkedAt, freshUntil, leafDigest:grant.leafDigest,
         path:grant.path.map(({subject, role}) => ({subject, role})) };
     }
-    requireValid(path === '/owner');
+    requireValid(path === '/owner' && profiles.NameRegistered);
     fields(body, ['subject', 'name', 'epoch', 'operationId', 'nowSeconds']);
     const {subject, name, operationId, epoch, nowSeconds} = body;
     recent(nowSeconds);
