@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BadgeType, Display, JourneyAction, JourneyView } from '@ap-home/shared/federated-home';
 import { ensureCsrfToken } from '../../csrf';
 import { aprim } from '../../lib/estate-services';
@@ -10,58 +10,99 @@ const labels: Record<Display, string> = {
   none: 'No offer', declined: 'Declined', offered: 'Ready to review',
 };
 
+type Gate = 'disabled' | 'custody' | 'signed-out';
+type Props = {
+  token: string;
+  readSavedEmails?: () => Promise<string[]>;
+  confirmCustody?: ReactNode;
+};
+
 // Only the display projection comes back. No browser or telemetry persistence,
 // query strings, general agent messages, sign-in flow, or automatic purchase.
-async function request(token: string, action: JourneyAction): Promise<JourneyView | null> {
+async function request(token: string, action: JourneyAction): Promise<JourneyView | Gate> {
   const csrf = await ensureCsrfToken();
   const response = await fetch('/a2a/session/federated-credentials', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': csrf },
     body: JSON.stringify(action),
   });
-  if (response.status === 404 && action.action === 'status') return null;
+  if (response.status === 404) return 'disabled';
+  if (response.status === 401) return 'signed-out';
+  if (response.status === 403 && (await response.json().catch(() => null))?.error === 'custody_required') return 'custody';
   if (!response.ok) throw new Error('credential_action_failed');
   return response.json() as Promise<JourneyView>;
 }
 
-export function FederatedCredentials({ token }: { token: string }) {
-  const [view, setView] = useState<JourneyView | null>(null);
+export function FederatedCredentials({ token, readSavedEmails, confirmCustody }: Props) {
+  const [result, setResult] = useState<JourneyView | Gate | null>(null);
+  const view = typeof result === 'object' ? result : null;
+  const generation = useRef(0);
+  const [choices, setChoices] = useState<string[]>([]);
+  const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(false);
   const [email, setEmail] = useState('');
   const [changingEmail, setChangingEmail] = useState(false);
   const [code, setCode] = useState('');
   const [label, setLabel] = useState('');
+  const clearPrivateInputs = () => {
+    setCode('');
+    setEmail('');
+    setChoices([]);
+    setHint('');
+  };
   useEffect(() => {
-    let live = true;
-    void request(token, { action: 'status' }).then(v => { if (live) setView(v); })
-      .catch(() => { if (live) setProblem(true); });
-    return () => { live = false; };
+    const current = ++generation.current;
+    clearPrivateInputs();
+    setResult(null);
+    setProblem(false);
+    setChangingEmail(false);
+    setBusy(true);
+    void request(token, { action: 'status' })
+      .then(v => { if (current === generation.current) setResult(v); })
+      .catch(() => { if (current === generation.current) setProblem(true); })
+      .finally(() => { if (current === generation.current) setBusy(false); });
+    return () => { generation.current++; };
   }, [token]);
+  const loadSaved = async () => {
+    if (busy || !readSavedEmails) return;
+    const current = generation.current;
+    setBusy(true);
+    setHint('');
+    try {
+      const addresses = await readSavedEmails();
+      if (current !== generation.current) return;
+      if (addresses.length === 1) setEmail(addresses[0]!);
+      else if (addresses.length) setChoices(addresses);
+      else setHint('No email is saved. Enter the address you want to verify.');
+    } catch {
+      if (current === generation.current) setHint('Could not read your saved email. Enter it here instead.');
+    } finally { if (current === generation.current) setBusy(false); }
+  };
   const run = async (action: JourneyAction) => {
     if (busy) return;
+    const current = generation.current;
     setBusy(true);
     setProblem(false);
-    setCode('');
-    setEmail('');
+    clearPrivateInputs();
     try {
-      setView(await request(token, action));
+      const next = await request(token, action);
+      if (current !== generation.current) return;
+      setResult(next);
       if (action.action === 'send') setChangingEmail(false);
-    }
-    catch {
+    } catch {
+      // A lost reply can hide a completed write. Reconcile without resending.
+      const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
+      if (current !== generation.current) return;
       setProblem(true);
-      // The request may have completed despite a lost response. Never retry
-      // the mutation. A new read can only offer the next safe step.
-      setView(await request(token, { action: 'status' }).catch(() => null));
-    } finally { setBusy(false); }
+      setResult(next);
+    } finally { if (current === generation.current) setBusy(false); }
   };
   const changeMailbox = (change: boolean) => {
-    setCode('');
-    setEmail('');
+    clearPrivateInputs();
     setProblem(false);
     setChangingEmail(change);
   };
-  if (!view && !problem) return null;
   const purchase = view?.purchase;
   const quote = purchase?.quote;
   const action = (title: string, a: JourneyAction, primary = false) => (
@@ -69,11 +110,17 @@ export function FederatedCredentials({ token }: { token: string }) {
   );
   const badge = (type: BadgeType, title: string, status: Display) => (
     <div>
-      <strong>{title}</strong> · {labels[status]}
+      <div role="status"><strong>{title}</strong> · {labels[status]}</div>
+      {type === 'EmailVerified' && status === 'valid' &&
+        <div style={mutedText}>
+          <p>Saved in your vault. This federation credential proves mailbox access without revealing the address.</p>
+          {view?.emailIssuerDid?.startsWith('did:web:') &&
+            <div>Issued by <code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{view.emailIssuerDid}</code></div>}
+        </div>}
       {type === 'NameRegistered' && status === 'valid' && quote && <div>{quote.name}</div>}
       {status === 'offered' && <p>
         {type === 'EmailVerified'
-          ? 'The federation confirms mailbox access. The credential omits your address.'
+          ? 'The federation offers a credential proving mailbox access. It omits your address. Your agent checks the issuer and status before saving it.'
           : 'AP Commons confirms your agent owns ' + quote?.name + '.'}{' '}
         {action('Verify and save in my vault', { action: 'accept', type }, true)}{' '}
         {action('Decline', { action: 'decline', type })}
@@ -82,40 +129,62 @@ export function FederatedCredentials({ token }: { token: string }) {
   );
   return (
     <section className="manage-card" aria-label="Federation credentials" aria-busy={busy}
-      style={{ display: 'grid', gap: '1rem', marginBottom: '1rem', overflowWrap: 'anywhere' }}>
+      style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1rem', marginBottom: '1rem', overflowWrap: 'anywhere' }}>
       <div className="manage-card-head">
         <span className="manage-card-label">Federation credentials</span>
         {action('Refresh', { action: 'status' })}
       </div>
-      {problem && <div role="alert" style={errorText}>
-        We couldn’t confirm the last step. Refresh your vault or resume the existing request.
+      {result === 'disabled' && <div role="status">Federation email verification is unavailable on this estate. Your sign-in email stays unchanged.</div>}
+      {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
+      {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
+      {busy && !result && <div role="status">Checking your federation credentials…</div>}
+      {problem && typeof result === 'object' && <div role="alert" style={errorText}>
+        {view?.connection === 'code' ? 'Could not confirm this step. Check your eight-digit federation code or resume verification.' :
+          'We couldn’t confirm the last step. Refresh your vault or resume the existing request.'}
       </div>}
       {view && <>
-        {badge('EmailVerified', 'Email Verified', view.email)}
+        {view.email !== 'none' && badge('EmailVerified', 'Email Verified', view.email)}
         {(view.connection === 'none' || (view.connection === 'code' && changingEmail)) && <form onSubmit={e => {
           e.preventDefault();
           void run({ action: 'send', email: email.trim() });
         }}>
-          <label>Email to verify{' '}<input type="email" autoComplete="off" disabled={busy} style={inputSty} required maxLength={254}
+          <strong>Verify an email with the federation</strong>
+          <p style={mutedText}>Even if you use this email to sign in, the federation needs its own code to confirm mailbox access. Then you can connect it to this Home and decide whether to save the credential.</p>
+          {readSavedEmails && <div style={{ marginBottom: '.5rem' }}>
+            {choices.length ? <label>Saved email{' '}
+              <select style={{ ...inputSty, maxWidth: '100%' }} disabled={busy} defaultValue="" onChange={e => {
+                setEmail(e.target.value);
+                setChoices([]);
+              }}>
+                <option value="" disabled>Choose an address</option>
+                {choices.map(address => <option key={address}>{address}</option>)}
+              </select>
+            </label> : <button type="button" style={btnSty} disabled={busy} onClick={() => void loadSaved()}>Use a saved email</button>}
+            {hint && <p role="status" style={mutedText}>{hint}</p>}
+          </div>}
+          <label>Email to verify{' '}<input type="email" autoComplete="off" disabled={busy} style={{ ...inputSty, marginBottom: '.75rem' }} required maxLength={254}
             value={email} onChange={e => setEmail(e.target.value)} /></label>{' '}
           <button type="submit" disabled={busy} style={btnPrimarySty}>Send one code</button>{' '}
           {changingEmail && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(false)}>Back to code</button>}
-          <p style={mutedText}>The federation sends a code to this mailbox. You decide separately whether to connect it to this Home.</p>
+          <p style={mutedText}>Sending the code shares this address with the federation email service only for verification.</p>
         </form>}
         {view.connection === 'code' && !changingEmail && <form onSubmit={e => { e.preventDefault(); void run({ action: 'confirm', code }); }}>
-          <label>Eight-digit code{' '}<input required style={inputSty} autoComplete="one-time-code"
+          <p>Enter the code from the federation email. Your Home sign-in code is separate.</p>
+          <label>Eight-digit code{' '}<input required style={{ ...inputSty, marginBottom: '.75rem', letterSpacing: '.1em' }} autoComplete="one-time-code"
             disabled={busy} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
-          <button type="submit" disabled={busy} style={btnPrimarySty}>Verify email</button>{' '}
-          {action('Send another code', { action: 'resend' })}{' '}
-          {action('Resume verification', { action: 'resume' })}{' '}
-          <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '.5rem' }}>
+            <button type="submit" disabled={busy} style={btnPrimarySty}>Verify email</button>
+            {action('Send another code', { action: 'resend' })}
+            {action('Resume verification', { action: 'resume' })}
+            <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>
+          </div>
         </form>}
         {view.connection === 'verified' && <div>
-          <span>{view.connected ? 'Email connected to this Home.' : 'Your mailbox is separate from this Home.'}</span>{' '}
+          <span>{view.connected ? 'Email connected to this Home.' : 'Mailbox confirmed. Connect it to this Home if you choose.'}</span>{' '}
           {view.connected ? action('Disconnect', { action: 'disconnect' }) : action('Connect email', { action: 'connect' })}
-          <div style={mutedText}>Connecting this mailbox leaves your sign-in methods unchanged.</div>
+          <div style={mutedText}>This connection leaves your sign-in methods and saved credentials unchanged.</div>
         </div>}
-        {badge('NameRegistered', 'Name Registered', view.name)}
+        {view.name && view.name !== 'none' && badge('NameRegistered', 'Name Registered', view.name)}
         {view.protectedNaming && view.email === 'valid' && (!purchase || purchase.state === 'quoted') &&
           <form onSubmit={e => { e.preventDefault(); void run({ action: 'quote', name: label.toLowerCase() + '.me' }); }}>
             <label>Public name{' '}

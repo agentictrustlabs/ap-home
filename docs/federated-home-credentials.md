@@ -1,6 +1,10 @@
 # Home credentials and estate payments
 
-A signed-in person opens **Credentials**. Their Home asks the independent email
+Open **Credentials** in your estate Home. You can also get there from
+**Security → Sign-in** or **Connected → Connect email**. Confirm with a passkey
+or wallet if prompted. Choose **Use a saved email** or enter an address.
+Selecting a saved address fills in the form without sending anything.
+Choose **Send one code**. Their Home asks the independent email
 issuer for a single eight-digit code. They can verify the mailbox, accept or
 decline **Email Verified**, and connect or disconnect that mailbox locally.
 Connecting uses a signed receipt for the exact private mailbox version. It
@@ -22,6 +26,33 @@ to re-enable storage. The existing vault object serializes changes and checks
 the revision. General questions, tools and app reads cannot fetch the raw
 record. Each new read of a held badge rechecks its issuer and current standing.
 
+After **Verify email**, **Connect email** verifies the federation receipt for the
+local link. **Verify and save in my vault** checks the offered credential.
+Home shows the pinned issuer’s `did:web` identifier while the credential is
+valid. The credential asserts mailbox access. It contains no email address.
+
+## Try it with an isolated test inbox
+
+Use adjacent trusted checkouts of Home, Federation, Studio and Core. Install
+the frozen dependencies and build Core’s credential, trust and attestation
+packages as for the Studio journey. With Node 24, run from the Home root.
+
+```sh
+export AP_ISSUER_CORE="$(realpath ../agenticprimitives)"
+export AP_ISSUER_STUDIO="$(realpath ../ap-studio)"
+export AP_ISSUER_FEDERATION="$(realpath ../ap-federation)"
+node --import tsx apps/agent-runtime/test/federated-email-browser.mts
+node --import tsx apps/agent-runtime/test/federated-email-demo.mts
+```
+
+The first command after setup runs Playwright with Chromium. The second prints
+a loopback URL. Choose **Use a saved email** and **Send one code**. In the test
+mailbox choose **View code**. Enter the code in Home and follow the steps above.
+Only `one@example.invalid` is accepted. The server runs one disposable test
+person with simulated session, external custody, vaults, chain and inbox. The
+Worker code issues and verifies a signed VC. Reloading checks the stored
+credential again. Stop the process to discard that person's state.
+
 ## Operator bindings
 
 The runtime requires a custody-grade Home session, the session credential’s
@@ -31,12 +62,12 @@ current custody on chain, an allowed HTTPS origin and CSRF verification. Its
 Keep signing authority with the entitled external custodian.
 
 Set `FEDERATED_CREDENTIALS_PROFILE` in the runtime to JSON containing
-`audience` (the Connect address) and `profiles.EmailVerified` and
-`profiles.NameRegistered` (the operator’s signed catalog pins, as described by
+`audience` (the Connect address) and `profiles.EmailVerified` (the operator’s signed catalog pins, as described by
 `HomeIssuerProfile` in `apps/agent-runtime/src/federated-offers.ts`). The
 profile fixes each issuer, facet, definition, policy, framework, status lists
-and root. An absent profile hides the optional ceremony. Incomplete bindings
-refuse the action.
+and root. Add `profiles.NameRegistered` for naming. Enabling protected naming
+requires both issuer profiles. An absent profile shows that the service is
+unavailable. Incomplete bindings refuse the action.
 
 | Private binding | Responsibility |
 | --- | --- |

@@ -1,0 +1,38 @@
+name = "ap-home-federated-trust"
+main = "src/federated-trust-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+# Private template. Bind the estate's three public release variables and
+# replace each RPC target with its independently approved private service.
+[env.split]
+name = "ap-home-federated-trust-split"
+workers_dev = false
+preview_urls = false
+
+[[env.split.services]]
+binding = "TRUST_FACETS"
+service = "ap-home-trust-facets-split"
+
+[[env.split.services]]
+binding = "TRUST_GRANTS"
+service = "ap-home-trust-grants-split"
+
+[[env.split.services]]
+binding = "TRUST_HEADS"
+service = "ap-home-trust-heads-split"
+
+[[env.split.services]]
+binding = "TRUST_PUBLICATIONS"
+service = "ap-home-trust-publications-split"
+
+[[env.split.services]]
+binding = "TRUST_REVISIONS"
+service = "ap-home-trust-revisions-split"
+
+# For the paired profile, add the independent registrar reader here.
+# [[env.split.services]]
+# binding = "TRUST_OWNERS"
+# service = "ap-home-trust-owners-split"

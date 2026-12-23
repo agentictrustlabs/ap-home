@@ -30,8 +30,11 @@ export interface HomeOfferReaders {
    * using Core verifyNameRegistration. A resolver target or same-address match never suffices. */
   verifyOwner(request: { subject: string; name: string; operationId: string; epoch: number; nowSeconds: number }): Promise<boolean>;
 }
+// Mailbox verification is independently deployable. Adding naming must
+// never be implied by the presence of the federation email issuer.
+export type IssuerProfiles<T> = { EmailVerified: T; NameRegistered?: T };
 export interface HomeVerifierOptions extends HomeOfferReaders {
-  profiles: Record<BadgeType, HomeIssuerProfile>; now?: () => number;
+  profiles: IssuerProfiles<HomeIssuerProfile>; now?: () => number;
 }
 const hash = (s: string) => /^0x[a-f0-9]{64}$/.test(s) && !/^0x0{64}$/.test(s);
 const account = (s: string) => /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(s) && !/:0x0{40}$/.test(s);
@@ -45,6 +48,7 @@ export function createHomeOfferVerifier(opts: HomeVerifierOptions) {
       const { type, subject, offerRef, audience, name, operationId } = structuredClone(expected);
       const { credential } = offer;
       const p = profiles[type];
+      if (!p) return 'unknown';
       const issuer = parseIssuerDidWeb(p.did);
       if (offer.type !== type || offer.format !== 'vc+jwt' || typeof credential !== 'string' || credential.length > 48_000 ||
           !issuer || !account(p.account) || !p.account.endsWith(':' + issuer.address) ||

@@ -15,13 +15,31 @@ The `holder.internal` addresses are service binding destinations. Do not
 publish them in DNS or expose them as model tools.
 
 Use the deployment’s exact estate ID, allowed Home HTTPS origin and lowercase
-Connect account address for `scope`. Set `issuers.EmailVerified` and
-`issuers.NameRegistered` to their distinct approved lowercase issuer addresses.
+Connect account address for `scope`. Set `issuers.EmailVerified` to the approved lowercase issuer address.
+A holder that supports naming also needs a distinct `issuers.NameRegistered`.
 The selected origin must match the authenticated Home session. Route each
 additional approved Home origin to its own exact configuration. Keep the
 custodian, issuer readers, sponsor ledger and verifier policy outside the
 request. All holder deadlines are Unix milliseconds except the EstateCredits
 challenge and payment expiry, which are Unix seconds.
+
+## Email-only Worker
+
+Use `apps/agent-runtime/wrangler.federated-holder.toml` as a private deployment
+template. Supply `HOLDER_SITE` as JSON with exactly `estate`, `origin`,
+`audience` (Connect), `chainId` (the estate chain number) and `emailIssuer`
+(the approved Commons agent address). Replace the split service placeholders
+with the estate's separately authorized private service names. Bind the resulting
+Worker to the runtime as `FEDERATED_HOLDER`.
+
+The RPC contracts are in `src/federated-holder-worker.ts` under the runtime.
+Only `HOLDER_SESSION` receives the bearer. It returns a verified session for
+this exact origin. `HOLDER_CUSTODY` rechecks the principal on the estate chain,
+`HOLDER_POLICY` verifies consent and delegation, and `HOLDER_MAILBOX` owns
+the narrow vault grant. `HOLDER_SIGNER` requests a one-use operation proof
+from external custody. `HOLDER_EVIDENCE` verifies the proof independently.
+Federation consumes it when it resolves the exact connection. Keep each
+binding separate and reject an unavailable or expired dependency.
 
 ## Authority and private state
 
