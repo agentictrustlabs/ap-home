@@ -8,6 +8,7 @@
 // `?token=`. Exact `aud` match (P1-F); fail-closed everywhere.
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
+import { principalIsDemo } from '../_lib/demo-provenance';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address } from '@agenticprimitives/types';
 import { getServer, json, type FnContext } from '../_lib/server-broker';
@@ -31,6 +32,11 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const url = new URL(request.url);
   const iss = url.origin; // the Connect origin that issued the token
   const bearer = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  // The private holder service asks about this bearer only. A query string
+  // must never select a person, present a session or bypass sign-out.
+  const holderSession = url.pathname === '/me/holder-session';
+  if (holderSession && (url.search || !/^Bearer [^\s]+$/.test(request.headers.get('authorization') ?? '')))
+    return json({ error: 'session_required' }, 401);
   const token = bearer || url.searchParams.get('token') || '';
   if (!token) return json({ error: 'AgentSession bearer token required' }, 401);
 
@@ -47,6 +53,17 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   if (!session.principal?.kind) return json({ error: 'invalid AgentSession: not a Home session' }, 401);
   if (session.iss !== iss && !isOwnConnectOrigin(session.iss)) {
     return json({ error: 'invalid AgentSession: issuer not trusted' }, 401);
+  }
+
+  if (holderSession) {
+    if (session.iss !== iss || session.principal.role !== 'custody-grade' || session.assurance !== 'onchain-confirmed' ||
+        principalIsDemo(env,session.principal) || !Number.isSafeInteger(session.iat) || !Number.isSafeInteger(session.exp) ||
+        session.iat > Math.floor(Date.now() / 1000) || session.exp * 1000 <= Date.now() ||
+        !addressFromSub(session.sub) || !session.sub.startsWith('eip155:' + CHAIN_ID + ':'))
+      return json({ error: 'custody_required' }, 403);
+    return new Response(null, { status: 204, headers: {
+      'cache-control': 'private, no-store', 'x-ap-session-exp': String(session.exp),
+    } });
   }
 
   // Best-effort .demo.agent name for the basic profile (on-chain reverse-resolve).

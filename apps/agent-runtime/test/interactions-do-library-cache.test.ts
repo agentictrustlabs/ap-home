@@ -76,3 +76,20 @@ describe("the person's Library records, served from their object", () => {
     expect(w.reads.filter((x) => x === 'conversation.recent')).toHaveLength(2);
   });
 });
+
+it('serializes competing holder revisions and keeps both private records out of general reads', async () => {
+  const w = world();
+  const recordType = 'credential.federated:home';
+  const body = { recordType, federatedHome: true,
+    record: { type: 'ap.home-federated-credentials.v1', subject: 'eip155:84532:' + PERSON, revision: 1 } };
+  const write = () => w.op('internal.coordination.vaultWrite', body);
+  const results = await Promise.all([write(), write()]);
+  expect(results.filter(r => r.ok)).toHaveLength(1);
+  expect(w.records.get(recordType)).toEqual(body.record);
+  expect((await w.op('internal.coordination.vaultRead', {recordType,federatedHome:true})).data).toEqual(body.record);
+  for (const entry of [{recordType}, { recordType: 'credential.federated:mailbox', federatedHome: true }]) {
+    const result = await w.op('internal.coordination.vaultRead', entry);
+    expect(result.ok).toBe(false);
+    expect(result.data).toBeUndefined();
+  }
+});

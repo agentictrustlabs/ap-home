@@ -34,8 +34,8 @@ export function createEmailHolderWorker(env:EmailHolderEnv, now:()=>number = Dat
     hasCustody:principal=>env.HOLDER_CUSTODY.hasCustody(principal),
     authorize:(principal,intent)=>env.HOLDER_POLICY.authorize(principal,intent),
     vault:{
-      read:(scope,key)=>env.HOLDER_MAILBOX.read(scope,key),
-      compareAndSet:(scope,key,revision,next)=>env.HOLDER_MAILBOX.compareAndSet(scope,key,revision,next),
+      read:(scope,key,principal)=>env.HOLDER_MAILBOX.read(scope,key,principal),
+      compareAndSet:(scope,key,revision,next,principal)=>env.HOLDER_MAILBOX.compareAndSet(scope,key,revision,next,principal),
     },
     sign:request=>env.HOLDER_SIGNER.sign(request),
     verify:(proof,request)=>env.HOLDER_EVIDENCE.verify(proof,request),
