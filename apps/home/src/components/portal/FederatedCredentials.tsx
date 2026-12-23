@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BadgeType, Display, JourneyAction, JourneyView } from '@ap-home/shared/federated-home';
-import { ensureCsrfToken } from '../../csrf';
+import { ensureCsrfToken, resetCsrf } from '../../csrf';
 import { aprim } from '../../lib/estate-services';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from './theme';
 
@@ -10,10 +10,16 @@ const labels: Record<Display, string> = {
   none: 'No offer', declined: 'Declined', offered: 'Ready to review',
 };
 
-type Gate = 'disabled' | 'custody' | 'signed-out' | { canonicalHome: string };
+const unavailable = {
+  holder_session_unavailable: 'Home couldn’t confirm your sign-in. If this continues, sign in again.',
+  credential_vault_unavailable: 'Home couldn’t read your vault. Your Email Verified status is unknown.',
+  holder_mailbox_unavailable: 'Home couldn’t check the mailbox connection.',
+};
+type Gate = keyof typeof unavailable | 'vault-key-required' | 'access-required' | 'disabled' | 'custody' | 'signed-out' | { canonicalHome: string };
 type Props = {
   token: string;
   onConnect?: boolean;
+  refreshAccess?: () => Promise<void>;
   grantMailbox?: () => Promise<unknown>;
   readSavedEmails?: () => Promise<string[]>;
   confirmCustody?: ReactNode;
@@ -31,9 +37,23 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
   });
   if (response.status === 404) return 'disabled';
   if (response.status === 401) return 'signed-out';
-  if (response.status === 403 && (await response.json().catch(() => null))?.error === 'custody_required') return 'custody';
+  if (response.status === 403) {
+    const reason = (await response.json().catch(() => null))?.error;
+    if (reason === 'custody_required') return 'custody';
+    if (reason === 'csrf invalid') {
+      resetCsrf();
+      throw new RetryStatus();
+    }
+  }
+  if (response.status === 503) {
+    const reason = (await response.json().catch(() => null))?.error;
+    if (reason === 'holder_session_unavailable' || reason === 'credential_vault_unavailable' ||
+        reason === 'holder_mailbox_unavailable') return reason;
+  }
   if (response.status === 409) {
     const error = await response.json().catch(() => null);
+    if (error?.error === 'credential_vault_key_required') return 'vault-key-required';
+    if (error?.error === 'credential_vault_grant_required') return 'access-required';
     if (error?.error === 'canonical_home_required' && typeof error.home === 'string') {
       const home = new URL(error.home);
       if (home.protocol === 'https:' && home.origin === error.home && !home.port &&
@@ -49,7 +69,22 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
   return response.json() as Promise<JourneyView>;
 }
 
-export function FederatedCredentials({ token, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, onConnect = false }: Props) {
+class RetryStatus extends Error {}
+
+// Only the initial read may retry. Never replay a consent, code, or credential action.
+async function initialStatus(token: string, current: () => boolean) {
+  try {
+    const result = await request(token, { action: 'status' });
+    if (typeof result !== 'string' || !Object.hasOwn(unavailable, result)) return result;
+  } catch (error) {
+    if (!(error instanceof RetryStatus || error instanceof TypeError)) throw error;
+  }
+  await new Promise(resolve => setTimeout(resolve, 500));
+  if (!current()) return null;
+  return request(token, { action: 'status' });
+}
+
+export function FederatedCredentials({ token, refreshAccess, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, onConnect = false }: Props) {
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
   const view = result && typeof result === 'object' && !('canonicalHome' in result) ? result : null;
   const generation = useRef(0);
@@ -92,12 +127,29 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, g
     setProblem(false);
     setChangingEmail(false);
     setBusy(true);
-    void request(token, { action: 'status' })
+    void initialStatus(token, () => current === generation.current)
       .then(v => { if (current === generation.current) setResult(v); })
       .catch(() => { if (current === generation.current) setProblem(true); })
       .finally(() => { if (current === generation.current) setBusy(false); });
     return () => { generation.current++; };
   }, [token]);
+  const restore = async () => {
+    if (!refreshAccess || busy || result !== 'access-required') return;
+    const current = generation.current;
+    setBusy(true);
+    setProblem(false);
+    clearPrivateInputs();
+    try {
+      await refreshAccess();
+      if (current !== generation.current) return;
+      const next = await request(token, { action: 'status' });
+      if (current !== generation.current) return;
+      setResult(next);
+      setProblem(next === 'access-required');
+    } catch {
+      if (current === generation.current) setProblem(true);
+    } finally { if (current === generation.current) setBusy(false); }
+  };
   const loadSaved = async () => {
     if (busy || !readSavedEmails) return;
     const current = generation.current;
@@ -167,8 +219,30 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, g
     <p className="ui-note">To check Email Verified, <a href={result.canonicalHome + '/credentials'} rel="noreferrer" referrerPolicy="no-referrer">
       open Credentials on {new URL(result.canonicalHome).hostname}</a>. Sign in there if asked.</p>
   );
+  if (!dismissed && result === 'vault-key-required') return (
+    <p className="ui-note" role="status" aria-busy={busy}>
+      Home needs your approval to use your personal vault key. <a href="/vault-key">Review vault key access</a>,
+      then return to Credentials.{' '}{action('Check again', { action: 'status' })}
+    </p>
+  );
+  if (!dismissed && result === 'access-required') return (
+    <div className="ui-note" role="status" aria-busy={busy}>
+      <p>Home needs permission to check Email Verified in your vault. Refreshing Home’s access doesn’t share your email or send a code.</p>
+      {problem && <p role="alert">Home couldn’t confirm vault access. Check your sign-in and try again.</p>}
+      {refreshAccess && <button type="button" style={btnPrimarySty} disabled={busy}
+        onClick={() => void restore()}>Refresh vault access</button>}{' '}
+      {action('Check again', { action: 'status' })}
+    </div>
+  );
+  if (!dismissed && (result === 'holder_session_unavailable' || result === 'credential_vault_unavailable' ||
+      result === 'holder_mailbox_unavailable')) return (
+    <p className="ui-note" role="status" aria-busy={busy}>
+      {unavailable[result]}{' '}{action('Check again', { action: 'status' })}
+    </p>
+  );
   if (onConnect && !dismissed && !engaged && !result && problem) return (
-    <p className="ui-note">Home couldn’t check Email Verified. <a href="/credentials">Try again in Credentials</a>.</p>
+    <p className="ui-note">Home couldn’t check Email Verified. {action('Check again', { action: 'status' })}{' '}
+      <a href="/credentials">Try again in Credentials</a>.</p>
   );
   if (onConnect && !dismissed && !engaged && result === 'custody') return (
     <p className="ui-note">To check for an Email Verified credential, <a href="/credentials">confirm your Home sign-in</a>.</p>
