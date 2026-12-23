@@ -1,14 +1,21 @@
 # Home credentials and estate payments
 
-Open **Credentials** in your estate Home. You can also get there from
-**Security → Sign-in** or **Connected → Connect email**. Confirm with a passkey
-or wallet if prompted. Choose **Use a saved email** or enter an address.
-Selecting a saved address fills in the form without sending anything.
-Choose **Send one code**. Their Home asks the independent email
-issuer for a single eight-digit code. They can verify the mailbox, accept or
-decline **Email Verified**, and connect or disconnect that mailbox locally.
-Connecting uses a signed receipt for the exact private mailbox version. It
-changes no sign-in method. Disconnecting preserves the portable credential.
+After your first or next email sign-in, **Today** checks for Email Verified.
+Home also checks when you link an email in **Security → Sign-in**. You can
+always open **Credentials** to check status. If you’re on a named subdomain,
+follow the link to the estate’s credential page and sign in there if asked.
+
+When the credential is missing, choose **Use a saved email** or enter an address.
+Choose **Send one code** to share it with the federation. Enter the eight digits
+from the federation email and choose **Verify, connect and save**. Your agent
+checks the signed receipt, issuer and credential status before it connects
+the mailbox and saves the credential in your vault. The six-digit Home code
+only opens your Home. Your address stays out of the portable credential.
+
+Home keeps one Email Verified credential per agent. Adding a second sign-in
+address leaves a pending request tied to the original mailbox. Opening Home
+doesn’t send mail or replace a saved credential. Disconnecting the mailbox
+keeps your sign-in methods and your credential.
 
 With protected sponsorship enabled, the person can request a quote for a
 `.me` name. The confirmation identifies the payer, beneficiary, verifier,
@@ -26,10 +33,11 @@ to re-enable storage. The existing vault object serializes changes and checks
 the revision. General questions, tools and app reads cannot fetch the raw
 record. Each new read of a held badge rechecks its issuer and current standing.
 
-After **Verify email**, **Connect email** verifies the federation receipt for the
-local link. **Verify and save in my vault** checks the offered credential.
-Home shows the pinned issuer’s `did:web` identifier while the credential is
-valid. The credential asserts mailbox access. It contains no email address.
+Choose **Verify only** to review the offer first. You can decline it, save
+without connecting or choose **Connect and save**. A pending offer can outlast
+the five-minute connection receipt. If the private mailbox binding expires
+before you finish, **Start again and send one code** begins a fresh request.
+Home shows the pinned issuer’s `did:web` identifier while the credential is valid.
 
 ## Try it with an isolated test inbox
 

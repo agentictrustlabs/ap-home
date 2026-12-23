@@ -17,8 +17,9 @@ publish them in DNS or expose them as model tools.
 Use the deployment’s exact estate ID, allowed Home HTTPS origin and lowercase
 Connect account address for `scope`. Set `issuers.EmailVerified` to the approved lowercase issuer address.
 A holder that supports naming also needs a distinct `issuers.NameRegistered`.
-The selected origin must match the authenticated Home session. Route each
-additional approved Home origin to its own exact configuration. Keep the
+The authenticated session origin must match both the holder’s site and the
+runtime’s `FEDERATED_HOME_ORIGIN`. Studio pins the same HTTPS origin in both.
+An alias links to this Home without forwarding tokens or credentials. Keep the
 custodian, issuer readers, sponsor ledger and verifier policy outside the
 request. All holder deadlines are Unix milliseconds except the EstateCredits
 challenge and payment expiry, which are Unix seconds.
@@ -71,7 +72,8 @@ binding separate and reject an unavailable or expired dependency.
 
 | POST path | Required checks and result |
 | --- | --- |
-| `/open` | Return the opaque request, holder and mailbox version only after authorized persistence. |
+| `/mailbox-status` | Check the holder’s authorized `mailbox-status` intent for the exact pending references. Return only whether they have expired, been removed or been superseded. |
+| `/open` | Require an authorized `open` intent. A restart includes the prior references in `previous` and must recheck them before replacing expired state. Return opaque references only after persistence. |
 | `/proof` | Bind email actions to the current private record, naming actions to the finalized order, and every action to its issuer, purpose, challenge or reference, nonce and expiry. |
 | `/authorize` | Confirm the immutable quote, the scoped verifier grant and consent to the mailbox-control predicate with no retention. |
 | `/present` | Repeat those checks, confirm the exact held credential and its current standing, then issue a one-use private presentation reference. |

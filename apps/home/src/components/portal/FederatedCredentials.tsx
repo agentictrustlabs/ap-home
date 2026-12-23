@@ -10,7 +10,7 @@ const labels: Record<Display, string> = {
   none: 'No offer', declined: 'Declined', offered: 'Ready to review',
 };
 
-type Gate = 'disabled' | 'custody' | 'signed-out';
+type Gate = 'disabled' | 'custody' | 'signed-out' | { canonicalHome: string };
 type Props = {
   token: string;
   onConnect?: boolean;
@@ -31,13 +31,22 @@ async function request(token: string, action: JourneyAction): Promise<JourneyVie
   if (response.status === 404) return 'disabled';
   if (response.status === 401) return 'signed-out';
   if (response.status === 403 && (await response.json().catch(() => null))?.error === 'custody_required') return 'custody';
+  if (response.status === 409) {
+    const error = await response.json().catch(() => null);
+    if (error?.error === 'canonical_home_required' && typeof error.home === 'string') {
+      const home = new URL(error.home);
+      if (home.protocol === 'https:' && home.origin === error.home && !home.port &&
+          /^[a-z0-9.-]+\.[a-z]{2,}$/.test(home.hostname) && home.origin !== location.origin)
+        return { canonicalHome: home.origin };
+    }
+  }
   if (!response.ok) throw new Error('credential_action_failed');
   return response.json() as Promise<JourneyView>;
 }
 
 export function FederatedCredentials({ token, readSavedEmails, confirmCustody, fixedMailbox, onConnect = false }: Props) {
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
-  const view = typeof result === 'object' ? result : null;
+  const view = result && typeof result === 'object' && !('canonicalHome' in result) ? result : null;
   const generation = useRef(0);
   const [engaged, setEngaged] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -110,15 +119,16 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
       const next = await request(token, action);
       if (current !== generation.current) return;
       setResult(next);
-      if (action.action === 'send' || action.action === 'status') setChangingEmail(false);
+      if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
       if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
     } catch {
       // A lost reply can hide a completed write. Reconcile without resending.
       const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
       if (current !== generation.current) return;
       // The readback can already show the operation completed.
-      const recovered = next && typeof next === 'object' && (
+      const recovered = next && typeof next === 'object' && !('canonicalHome' in next) && (
         (action.action === 'send' && view?.connection === 'none' && next.connection === 'code') ||
+        (action.action === 'restart' && !next.emailRestartAvailable && next.connection === 'code') ||
         ((action.action === 'confirm' || action.action === 'resume') && next.connection === 'verified') ||
         (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email : next.name) === 'valid') ||
         ((action.action === 'confirm-and-save' || action.action === 'connect-and-save') && next.connected && next.email === 'valid') ||
@@ -134,6 +144,8 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
     setProblem(false);
     setChangingEmail(change);
   };
+  const restart = !!view?.emailRestartAvailable;
+  const receiptExpired = !!view?.emailReceiptExpired && !view.connected;
   const purchase = view?.purchase;
   const quote = purchase?.quote;
   const action = (title: string, a: JourneyAction, primary = false) => (
@@ -141,6 +153,13 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
   );
   // Checking on sign-in is read-only. Never treat an unavailable estate, an
   // unknown standing, an existing credential or an opt-out as a missing VC.
+  if (result && typeof result === 'object' && 'canonicalHome' in result) return (
+    <p className="ui-note">To check Email Verified, <a href={result.canonicalHome + '/credentials'} rel="noreferrer" referrerPolicy="no-referrer">
+      open Credentials on {new URL(result.canonicalHome).hostname}</a>. Sign in there if asked.</p>
+  );
+  if (onConnect && !dismissed && !engaged && !result && problem) return (
+    <p className="ui-note">Home couldn’t check Email Verified. <a href="/credentials">Try again in Credentials</a>.</p>
+  );
   if (onConnect && !dismissed && !engaged && result === 'custody') return (
     <p className="ui-note">To check for an Email Verified credential, <a href="/credentials">confirm your Home sign-in</a>.</p>
   );
@@ -161,8 +180,8 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
           ? 'The federation offers a credential proving mailbox access. It omits your address. Your agent checks the issuer and status before saving it.'
           : 'AP Commons confirms your agent owns ' + quote?.name + '.'}{' '}
         {type === 'EmailVerified' ? <>
-          {action(view?.connected ? 'Save to my vault' : 'Connect and save', { action: 'connect-and-save' }, true)}{' '}
-          {!view?.connected && action('Save without connecting', { action: 'accept', type })}{' '}
+          {!receiptExpired && action(view?.connected ? 'Save to my vault' : 'Connect and save', { action: 'connect-and-save' }, true)}{' '}
+          {!view?.connected && action('Save without connecting', { action: 'accept', type }, receiptExpired)}{' '}
         </> : action('Verify and save in my vault', { action: 'accept', type }, true)}{' '}
         {action('Decline', { action: 'decline', type })}
       </p>}
@@ -183,20 +202,25 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
       {problem && typeof result === 'object' && <div role="alert" style={errorText}>
         {!view ? 'Could not load your credentials. Choose Refresh to try again.' :
-          view.connection === 'none' ? 'Could not start email verification. Check the address and choose Send one code again.' :
+          restart || view.connection === 'none' ? 'Could not start email verification. Check the address and choose Send one code again.' :
           view.connection === 'code' ? 'Could not verify the code. Check the most recent eight digits or resume verification.' :
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
       {view && <>
-        {view.email !== 'none' && badge('EmailVerified', 'Email Verified', view.email)}
-        {view.email === 'none' && (view.connection === 'none' || (view.connection === 'code' && changingEmail)) && <form onSubmit={e => {
+        {onConnect && !engaged && !restart && (view.connection === 'code' || view.email === 'offered') &&
+          <p style={mutedText}>This Home already has a federation request. It applies to the mailbox that received the eight-digit code. Adding another sign-in address keeps that request unchanged.</p>}
+        {restart && <p role="status">The previous verification has ended. Request a new code to start again.</p>}
+        {!restart && receiptExpired && <p role="status">The time to connect this mailbox has passed.
+          {view.email === 'offered' && ' You can still save Email Verified without connecting.'}</p>}
+        {!restart && view.email !== 'none' && badge('EmailVerified', 'Email Verified', view.email)}
+        {(restart || (view.email === 'none' && (view.connection === 'none' || (view.connection === 'code' && changingEmail)))) && <form onSubmit={e => {
           e.preventDefault();
-          void run({ action: 'send', email: fixedMailbox?.address ?? email.trim() });
+          void run({ action: restart ? 'restart' : 'send', email: fixedMailbox?.address ?? email.trim() });
         }}>
           <strong>{onConnect ? 'Get your Email Verified credential' : 'Verify an email with the federation'}</strong>
           <p style={mutedText}>{fixedMailbox ? fixedMailbox.instructions :
-            'The federation checks your mailbox once with its own code. Your agent can then save a signed credential in your vault. The credential keeps your address private.'}</p>
+            'Your agent can hold one Email Verified credential for this Home. Choose a mailbox for the federation to check. The signed credential keeps the address private.'}</p>
           {!fixedMailbox && readSavedEmails && <div style={{ marginBottom: '.5rem' }}>
             {choices.length ? <label>Saved email{' '}
               <select style={{ ...inputSty, maxWidth: '100%' }} disabled={busy} defaultValue="" onChange={e => {
@@ -211,11 +235,11 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
           </div>}
           <label>Email to verify{' '}<input type="email" autoComplete="off" disabled={busy} style={{ ...inputSty, marginBottom: '.75rem' }} required maxLength={254}
             readOnly={!!fixedMailbox} value={fixedMailbox?.address ?? email} onChange={e => setEmail(e.target.value)} /></label>{' '}
-          <button type="submit" disabled={busy} style={btnPrimarySty}>Send one code</button>{' '}
-          {changingEmail && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(false)}>Back to code</button>}
+          <button type="submit" disabled={busy} style={btnPrimarySty}>{restart ? 'Start again and send one code' : 'Send one code'}</button>{' '}
+          {changingEmail && !restart && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(false)}>Back to code</button>}
           {!fixedMailbox && <p style={mutedText}>Sending the code shares this address with the federation email service only for verification.</p>}
         </form>}
-        {view.email === 'none' && view.connection === 'code' && !changingEmail && <form onSubmit={e => {
+        {!restart && view.email === 'none' && view.connection === 'code' && !changingEmail && <form onSubmit={e => {
           e.preventDefault();
           const save = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'connect-and-save';
           void run(save ? { action: 'confirm-and-save', code } : { action: 'confirm', code });
@@ -236,7 +260,7 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
             {!fixedMailbox && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>}
           </div>
         </form>}
-        {view.connection === 'verified' && <div>
+        {!restart && !receiptExpired && view.connection === 'verified' && <div>
           <span>{view.connected ? 'Email connected to this Home.' : 'Mailbox confirmed. Connect it to this Home if you choose.'}</span>{' '}
           {view.connected ? action('Disconnect', { action: 'disconnect' }) :
             view.email !== 'offered' && action('Connect email', { action: 'connect' })}

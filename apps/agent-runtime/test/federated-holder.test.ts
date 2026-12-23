@@ -111,6 +111,44 @@ function fixture(emailOnly = false) {
 }
 
 describe('private holder release', () => {
+  it('reports binding expiry without signing, exposing or changing the private mailbox', async () => {
+    const {call, state, vault, signed, intents} = fixture(true);
+    const previous = await call('open',opening);
+    const probe = {session, scope, connection:previous};
+    const renew = {...opening,previous};
+    state.now += 3_599_999;
+    expect(await call('mailbox-status',probe)).toEqual({restartable:false});
+    expect(intents.at(-1)).toEqual({operation:'mailbox-status',scope,connection:previous});
+    expect(await call('open',renew)).toBeNull();
+    state.now++;
+    expect(await call('mailbox-status',probe)).toEqual({restartable:true});
+    expect(vault.compareAndSet).toHaveBeenCalledOnce();
+    const next = await call('open',renew);
+    expect(next).toBeTruthy();
+    expect(next).not.toEqual(previous);
+    expect(await call('open',renew)).toEqual(next);
+    expect(await call('open',{...renew,email:'other@example.invalid'})).toBeNull();
+    expect(await call('mailbox-status',{...probe,connection:next})).toEqual({restartable:false});
+    expect(vault.compareAndSet).toHaveBeenCalledTimes(2);
+    expect(signed).toHaveLength(0);
+  });
+
+  it('requires private authority and a confirmed mailbox read before allowing recovery', async () => {
+    const {call,state,vault} = fixture(true);
+    const connection = await call('open',opening);
+    const probe = {session,scope,connection};
+    state.consent = false;
+    expect(await call('mailbox-status',probe)).toBeNull();
+    state.consent = true;
+    expect(await call('mailbox-status',{...probe,session:'different'})).toBeNull();
+    expect(await call('mailbox-status',{...probe,email})).toBeNull();
+    vault.read.mockRejectedValueOnce(Error('unavailable'));
+    expect(await call('mailbox-status',probe)).toBeNull();
+    state.stored = null; // the expired private address was already purged
+    expect(await call('mailbox-status',probe)).toEqual({restartable:true});
+    expect(vault.compareAndSet).toHaveBeenCalledOnce();
+  });
+
   it('pins the session chain and separates verification from the signing service', async () => {
     const {config, signed, state} = fixture(true);
     const site = {...target, chainId:44, emailIssuer:issuers.EmailVerified};

@@ -2,7 +2,7 @@
 // handlers on the public router. Every action still authenticates its own scope.
 const paths = {
   trust: ['/facet', '/status', '/grant', '/owner'],
-  holder: ['/open', '/proof', '/authorize', '/present', '/approve-badge'],
+  holder: ['/open', '/mailbox-status', '/proof', '/authorize', '/present', '/approve-badge'],
   sponsor: ['/quote', '/settle', '/reconcile'],
 };
 const noStore = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };

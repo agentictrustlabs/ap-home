@@ -270,8 +270,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // issuer standing. The credential endpoint still enforces custody and consent.
     let active = true;
     const cancel = () => { active = false; };
-    void Promise.all([vaultReady, interactionsReady]).then(([ready]) => {
-      if (active && ready) setPreparedSession(session);
+    // A linked email can grant sign-in only. After activation settles, even
+    // a failed key bind must let the endpoint ask for custody confirmation.
+    void Promise.all([vaultReady, interactionsReady]).then(() => {
+      if (active) setPreparedSession(session);
     });
     // ap-town spec 431 D2 — every person has a treasury with 1,000 SHQ. Made here, once per agent per browser, only
     // when the ceremony is PROMPTLESS (KMS / social / demo custody): a passkey or wallet home is asked at its first

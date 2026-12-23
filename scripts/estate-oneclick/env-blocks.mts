@@ -146,7 +146,7 @@ const LATER = new Set(['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS
 // A release binds its own issuer pins and private services after provisioning.
 // A shared Cloudflare account does not authorize reusing the sibling's holder.
 const isFederatedCredential = (key: string) =>
-  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key);
+  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key);
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);

@@ -133,7 +133,12 @@ test('email sign-in checks once, sends only on request, and resumes without repl
         calls.push(action);
         if (status !== 200) return route.fulfill({status,json:{error:status===403?'custody_required':'not_configured'}});
         if (action === 'send') view.connection = 'code';
-        else if (action === 'connect-and-save' || action === 'confirm-and-save') {
+        else if (action === 'restart') {
+          assert.deepEqual(request.postDataJSON(), { action:'restart', email:'one@example.invalid' });
+          Object.assign(view,{connection:'code',email:'none'});
+          delete view.emailRestartAvailable;
+          delete view.emailReceiptExpired;
+        } else if (action === 'connect-and-save' || action === 'confirm-and-save') {
           Object.assign(view,{connection:'verified',connected:true,email:'valid',emailIssuerDid:'did:web:issuer.invalid'});
           if (action === 'confirm-and-save') return route.abort(); // Lost after committing. Re-read only.
         } else if (action !== 'status') failures.push(action);
@@ -161,6 +166,7 @@ test('email sign-in checks once, sends only on request, and resumes without repl
   await click('Send one code');
   await expect(page.getByLabel('Eight-digit code')).toBeVisible();
   await visit();
+  await expect(card).toContainText('mailbox that received the eight-digit code');
   await page.getByLabel('Eight-digit code').fill('12345678');
   await click('Verify, connect and save');
   await expect(card).toContainText('Verified now');
@@ -182,6 +188,19 @@ test('email sign-in checks once, sends only on request, and resumes without repl
   await click('Save to my vault');
   await expect(card).toContainText('Verified now');
   assert.deepEqual(calls.filter(c=>c!=='status'),['send','confirm-and-save','connect-and-save']);
+  Object.assign(view,{email:'offered',connected:false,emailReceiptExpired:true});
+  await visit();
+  await expect(card).toContainText('time to connect this mailbox has passed');
+  await expect(page.getByRole('button',{name:'Connect and save'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Save without connecting'})).toBeVisible();
+  view.emailRestartAvailable=true;
+  await visit();
+  await expect(card).toContainText('previous verification has ended');
+  await expect(page.getByRole('button',{name:'Save without connecting'})).toHaveCount(0);
+  await expect(page.getByLabel('Eight-digit code')).toHaveCount(0);
+  await click('Start again and send one code');
+  await expect(page.getByLabel('Eight-digit code')).toBeVisible();
+  assert.deepEqual(calls.filter(c=>c!=='status'),['send','confirm-and-save','connect-and-save','restart']);
   status=404;
   await visit();
   await expect(card).toHaveCount(0);
