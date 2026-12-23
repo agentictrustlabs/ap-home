@@ -67,7 +67,9 @@ export const APP_DOMAIN_RECORD_SCOPES = ['vault:cil-commons.*', 'vault:cil-commo
 export const APP_CREDENTIAL_SCOPES = ['vault:credential.issuer-facet:*', 'vault:credential.issued:*', 'vault:credential.anonymous:*', 'vault:federation.projection-submission:live-credential:*', 'vault:credential.request:*', 'vault:credential.device-key:*',
   // A credential delivered to the holder by its issuer's act (`credential.receive`): the holder's own object verifies it
   // and keeps it. ADDITIVE like the rest of this list: an older grant refuses the write until its steward re-enables.
-  'vault:credential.received:*'] as const;
+  'vault:credential.received:*',
+  // Spec 462. A single holder-private record. Older grants must explicitly re-enable this scope.
+  'vault:credential.federated:home'] as const;
 
 /** Spec 442 §4.1 — the pairwise secret her agent derives a per-service pseudonym from. ADDITIVE, like the credential scopes. */
 export const APP_IDENTITY_SCOPES = ['vault:identity.pairwise-secret'] as const;

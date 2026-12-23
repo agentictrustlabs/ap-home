@@ -1,0 +1,21 @@
+// The only public projection of a holder's Spec 462 ceremony. Credentials,
+// proofs, private references and verification receipts remain server-side.
+export type BadgeType = 'EmailVerified' | 'NameRegistered';
+export type Standing = 'valid' | 'suspended' | 'revoked' | 'unknown';
+export interface Quote {
+  operationId: string; subject: string; name: string; price: string; expiresAt: number;
+  payer: string; beneficiary: string; rule: string; audience: string;
+}
+export type JourneyAction =
+  | { action: 'status' | 'connect' | 'disconnect' | 'resend' | 'resume' | 'reconcile' }
+  | { action: 'send'; email: string }
+  | { action: 'confirm'; code: string }
+  | { action: 'accept' | 'decline'; type: BadgeType }
+  | { action: 'quote'; name: string }
+  | { action: 'purchase'; operationId: string; consent: true };
+export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' | 'disputed' };
+export type Display = Standing | 'offered' | 'none' | 'declined';
+export interface JourneyView {
+  email: Display; name: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  protectedNaming: boolean; purchase?: Purchase;
+}

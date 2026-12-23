@@ -1,3 +1,4 @@
+import { FEDERATED_HOME } from './federated-credentials';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
 // (idFromName = lowercase org/person SA): every board/directory mutation for that principal flows
@@ -2970,6 +2971,12 @@ export class InteractionsDO {
     const rawBody = await request.text();
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }
+    // No raw credential record in a display, inventory, tool, steward or app
+    // read. The dedicated ceremony also needs the in-Worker check below.
+    const holderRecord = (key: unknown) => String(key ?? '').trim() === FEDERATED_HOME;
+    if ((holderRecord(body.recordType) || (Array.isArray(body.recordTypes) && body.recordTypes.some(holderRecord))) &&
+        (body.federatedHome !== true || (op !== 'internal.coordination.vaultRead' && op !== 'internal.coordination.vaultWrite')))
+      return json({ ok: false, error: 'Private holder record' }, 403);
     // The owner can inspect their record with their own Home session. App
     // grants, coordination tools and stewards cannot read raw relationship books.
     const privateNetworkKey = (key: unknown) => String(key ?? '').trim() === PERSONAL_NETWORK_RECORD;
@@ -3561,6 +3568,22 @@ export class InteractionsDO {
 
         if (op === 'internal.coordination.vaultWrite') {
           const recordType = String(body.recordType ?? '').trim();
+          // The holder journey has no general harness effect. Only the scoped A2A
+          // ceremony can update this exact record, in revision order.
+          if (recordType === FEDERATED_HOME && body.federatedHome === true) {
+            if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
+            const next = body.record as { type?: string; subject?: string; revision?: number } | undefined;
+            if (next?.type !== 'ap.home-federated-credentials.v1' ||
+                next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
+                !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
+            return this.serialize(async () => {
+              const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
+              if (next.revision !== (current === null ? 0 : current.revision) + 1)
+                return json({ ok: false, error: 'holder record changed' }, 409);
+              await this.writeDoc(g, recordType, next);
+              return json({ ok: true, recordType });
+            }).catch(() => json({ ok: false, error: 'holder vault unavailable' }, 503));
+          }
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
             return json({ ok: false, error: `internal.coordination.vaultWrite may not write "${recordType}" — declared-effect artifacts only` }, 403);
           }
@@ -4059,7 +4082,7 @@ export class InteractionsDO {
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
           try {
             const records = await this.vaultFor(g).list('');
-            const rows = records.filter(r => !privateNetworkKey(r.resource)).map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
+            const rows = records.filter(r => !privateNetworkKey(r.resource) && !holderRecord(r.resource)).map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
             return json({ ok: true, records: rows, count: rows.length });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);

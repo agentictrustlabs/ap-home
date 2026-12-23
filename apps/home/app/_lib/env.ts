@@ -60,6 +60,9 @@ export function makeEnv(): Env {
     NAMING_GATE_PRIVATE_KEY: t(process.env.NAMING_GATE_PRIVATE_KEY),
     // Spec 460 §0b′ — the estate pays federation services (both optional; absent ⇒ no such feature).
     ESTATE_SERVICES_JSON: t(process.env.ESTATE_SERVICES_JSON),
+    FEDERATED_PROTECTED_NAMING: process.env.FEDERATED_PROTECTED_NAMING,
+    ESTATE_BADGE_GATE: process.env.AP_HOME_STORAGE === 'd1'
+      ? (getCloudflareContext().env as unknown as Pick<Env, 'ESTATE_BADGE_GATE'>).ESTATE_BADGE_GATE : undefined,
     // The domain rule (naming-ticket.ts): on unless this says 'off' (off for end-to-end testing, the owner's choice).
     NAMING_DOMAIN_RULE: t(process.env.NAMING_DOMAIN_RULE),
     ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),

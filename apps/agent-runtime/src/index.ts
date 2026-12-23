@@ -1,3 +1,5 @@
+import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
+import type { JourneyAction } from './federated-credentials.js';
 import { appAskAllowed } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
@@ -117,7 +119,7 @@ import {
   timingSafeEqual,
   caip10,
 } from './custody-oidc';
-import { mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
+import { credentialCustodies, mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { originAllowed, hostnameAllowed } from './origins';
 import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
 import { ardHostManifest, ARD_WELL_KNOWN_PATH } from './ard';
@@ -356,7 +358,7 @@ import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIs
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
-export interface Env extends NetworkEnv {
+export interface Env extends NetworkEnv, FederatedHomeEnv {
   /** Private-scripture W3 — holder provisioning caller (device-key creation and public-key reads). */
   AKCS_HOLDER_TOKEN?: string;
   AKCS_CREDENTIAL_ISSUE_TOKEN?: string;
@@ -1358,6 +1360,46 @@ app.get('/ops/heartbeat', async (c) => {
   const hb = await estateHeartbeat(c.env as never);
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
+});
+// Spec 462. Direct person-to-agent ceremony, separate from login, ask,
+// relying-app sessions and model-visible tools. Global CSRF protection applies.
+app.post('/session/federated-credentials', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env;
+  if (!env.FEDERATED_CREDENTIALS_PROFILE) return c.json({ error: 'not_configured' }, 404);
+  const origin = c.req.header('origin');
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin) || !env.ESTATE_ID) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok || who.principal.role !== 'custody-grade' ||
+      who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
+    return c.json({ error: 'custody_required' }, 403);
+  if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
+  const body = await c.req.text();
+  if (!body || body.length > 4096) return c.json({ error: 'invalid_action' }, 400);
+  try {
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
+      return c.json({ error: 'custody_required' }, 403);
+    const identity = { estate: env.ESTATE_ID, origin, subject: who.caip.toLowerCase() };
+    const command = JSON.parse(body);
+    if (command?.action === 'approve-estate-badge') return c.json(await approveEstateBadge(env, identity, session, command));
+    const journey = federatedHome(env, identity, session, {
+      read: async recordType => {
+        const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, federatedHome: true });
+        if (out.ok !== true || out.recordType !== recordType || out.data === undefined) throw Error('vault_read_failed');
+        return out.data;
+      },
+      write: async (recordType, record) => {
+        const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, federatedHome: true });
+        if (out.ok !== true || out.recordType !== recordType) throw Error('vault_write_failed');
+      },
+    });
+    return c.json(await journey.act(command as JourneyAction));
+  } catch {
+    // Never relay service, vault or JSON parser details. Re-read state to resume.
+    return c.json({ error: 'credential_action_unavailable' }, 409);
+  }
 });
 // A signed-in person may check the two estate services. Caller data cannot select
 // the target, question, person, audience, transport or vault record.

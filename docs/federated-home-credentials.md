@@ -1,0 +1,129 @@
+# Home credentials and estate payments
+
+A signed-in person opens **Credentials**. Their Home asks the independent email
+issuer for a single eight-digit code. They can verify the mailbox, accept or
+decline **Email Verified**, and connect or disconnect that mailbox locally.
+Connecting uses a signed receipt for the exact private mailbox version. It
+changes no sign-in method. Disconnecting preserves the portable credential.
+
+With protected sponsorship enabled, the person can request a quote for a
+`.me` name. The confirmation identifies the payer, beneficiary, verifier,
+price and deadline. Consent covers only the mailbox-control predicate for this
+purchase, with no retention. The holder agent records a pending purchase before
+settlement. If the reply is lost, **Resume without paying again** asks for the
+outcome of that operation. A second payment and a substitute label are refused.
+A settled operation lets the holder accept **Name Registered** after the issuer
+and holder have checked the owner, epoch and cross-chain binding. A name that
+points to the agent can still have a different owner.
+
+The person’s vault holds the accepted credentials and recovery state together
+under `vault:credential.federated:home`. Older interactions grants need the holder
+to re-enable storage. The existing vault object serializes changes and checks
+the revision. General questions, tools and app reads cannot fetch the raw
+record. Each new read of a held badge rechecks its issuer and current standing.
+
+## Operator bindings
+
+The runtime requires a custody-grade Home session, the session credential’s
+current custody on chain, an allowed HTTPS origin and CSRF verification. Its
+`POST /session/federated-credentials` action is served through the normal
+`/a2a` proxy. Bind private Workers directly. Give them no public routes.
+Keep signing authority with the entitled external custodian.
+
+Set `FEDERATED_CREDENTIALS_PROFILE` in the runtime to JSON containing
+`audience` (the Connect address) and `profiles.EmailVerified` and
+`profiles.NameRegistered` (the operator’s signed catalog pins, as described by
+`HomeIssuerProfile` in `apps/agent-runtime/src/federated-offers.ts`). The
+profile fixes each issuer, facet, definition, policy, framework, status lists
+and root. An absent profile hides the optional ceremony. Incomplete bindings
+refuse the action.
+
+| Private binding | Responsibility |
+| --- | --- |
+| `FEDERATED_HOLDER` | Authenticate the session and current mandate, store mailbox versions in private storage, create operation-specific proofs via external custody and check the verifier’s grant before presentations. |
+| `FEDERATED_ISSUERS` | Federation `createIssuerBinding` for challenge, confirmation, recovery and issuer offers. |
+| `FEDERATED_RECEIPTS` | Separately deployed estate `createConnectReceiptBinding`, pinned to the email service’s receipt key. |
+| `FEDERATED_TRUST` | Read the anchored facet, current signed status publication, protected role chain and the exact operation’s finalized name registration. |
+| `FEDERATED_SPONSOR` | Store an immutable quote, authorize against current policy and balance, atomically debit once, then reconcile the registrar and refund ledger. |
+
+Both Home and runtime must set `FEDERATED_PROTECTED_NAMING=true` together to
+reserve naming sponsorship for this flow. Home then refuses legacy name
+payments, including payment attempts using its own email index. Leave that
+setting absent for the independent development-member path. The private
+binding methods and JSON shapes live in
+`apps/agent-runtime/src/federated-home-bindings.ts`.
+
+## Accredited Open Badges
+
+An estate can independently require a signed Open Badges 3.0 credential for
+an estate credit rule. Set the rule’s `badge` to `accredited` and its
+`accredited` object to the approved `badgeType`, `definitionDigest`,
+`policyDigest` and `rootDigest`. Give each protected service one exclusive
+rule. For naming, choose this gate or the protected mailbox path above.
+Existing local rules remain separate.
+
+Bind the Cloudflare Home’s `ESTATE_BADGE_GATE` to a private reader using
+`createOpenBadgeGateBinding` in `apps/home/server/_lib/open-badge-gate.ts`.
+The reader supplies Core’s `evaluateOpenBadgeGate`, pinned chain and status
+readers, and an authorized presentation lookup that derives the pairwise
+recipient from the exact authenticated holder presentation. It must check
+subject, audience, request digest, expiry and the approved verifier before
+opening the credential. The reader’s `consume` operation must atomically
+enforce single use, standing and the current budget.
+
+The Home first prepares an unsigned 30-second EIP-712 payment challenge.
+After consent the private holder returns one opaque reference. Home
+reconstructs the transaction from the current chain and signed ticket. The
+reader checks the signed credential, both status lists, achievement, profile
+and scoped accreditation. Only a matching decision covering the transaction’s
+full validity window can release a signature. No raw badge is returned.
+A stale or lost approval requires a new presentation.
+
+## Publish an estate’s credential types
+
+Each approved definition and each associated policy has a public address
+`https://<home>/types/0x<64 lowercase hex digits>.json`. The digest commits
+to the canonical JSON returned by Home. Anyone can read these resources
+without signing in. Publication grants no issuing authority. The reader still
+checks the definition digest in the issuer’s accreditation, its policy digest
+and current standing.
+
+1. Select the estate’s public `{definition, policy}` pairs. Keep holder records,
+   credentials, evidence, proofs and secrets out of these documents. Use
+   `prepareHomeCredentialRelease({estate, origin, kid, nbf, exp, profiles}, credentialProfileDigests)`
+   from `apps/home/server/credential-types.ts` on the operator side. Supply
+   Core’s `credentialProfileDigests` from `@agenticprimitives/verifiable-credentials`.
+   Use the exact Home HTTPS origin, the delegated catalog key ID, and Unix
+   seconds for the start and exclusive end. Check the resulting `pins` and
+   `releaseDigest` against the approved stage manifest.
+2. Have the entitled external custodian sign the returned canonical `payload`
+   with the returned `protectedHeader` as a compact ES256 JWS of type
+   `application/ap-credential-types+json`. The independent deployment pin is
+   `{estate, origin, kid, publicKeyJwk, releaseDigest}`. Its public EC P-256 key
+   comes from the approved catalog authority.
+3. Call `await homeCredentialTypeSettings(pin, compactJws)` to verify the release
+   and install **all** returned settings together on this estate’s Home.
+   `ESTATE_CREDENTIAL_TYPES_PIN` is the JSON pin. `ESTATE_CREDENTIAL_TYPES_JWS`
+   holds the signature envelope or the marker `parts:N` with numbered
+   `ESTATE_CREDENTIAL_TYPES_JWS_1` through `ESTATE_CREDENTIAL_TYPES_JWS_N`.
+   Check Worker binding capacity before installation. Cloudflare’s reserved
+   `AP_HOME_ESTATE` and `AP_HOME_DOMAIN` must match the pin.
+4. Read each resource by its approved digest on that origin and compare
+   `credentialDigestOf` of the JSON to the path. Retain earlier pairs when
+   adding a new version so readers can resolve earlier commitments. Renew
+   the signed catalog before its expiry.
+
+An unconfigured route or unknown digest returns 404. An incomplete, expired
+or invalid release returns 503. No request supplies a key, holder, upstream
+URL or selector. The route checks the complete catalog before serving one
+resource and never returns its envelope.
+
+## Local checks
+
+Run `pnpm test` and `pnpm typecheck` in this repository. Studio can additionally
+load `runHomeJourney` and `runHomeBadgeGate` from
+`apps/agent-runtime/test/federated-journey.mts` with trusted checkout paths.
+These exercises use ephemeral identities, private in-memory stores and
+synthetic custody and settlement. The issuance, signature, status, trust,
+ownership and Home state transitions run through the product code. No live
+message, name reservation or payment is sent.

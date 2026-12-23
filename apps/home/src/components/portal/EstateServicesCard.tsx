@@ -41,6 +41,7 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
   const estate = estateDisplayName(cfg.credits ? { estateName: cfg.credits.estateName } : null, whitelabel.brand.name);
   const rule = cfg.credits?.rules.find((r) => r.kinds.includes(kind)) ?? null;
   const covered = !!rule;
+  const needsEmail = rule?.badge === 'email-verified';
   const amount = (() => { try { return toAprimUnits(amt); } catch { return null; } })();
 
   const reload = useCallback(() => {
@@ -49,17 +50,17 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
   }, [cfg, kind, person]);
   useEffect(() => { reload(); }, [reload]);
   // The badge email: the person's newest verified Security email, when the Home has one; they can change it.
-  useEffect(() => { if (covered) void readVerifiedEmails(person).then((l) => { if (l[0]) setEmail((e) => e || l[0]!); }).catch(() => undefined); }, [covered, person]);
+  useEffect(() => { if (needsEmail) void readVerifiedEmails(person).then((l) => { if (l[0]) setEmail((e) => e || l[0]!); }).catch(() => undefined); }, [needsEmail, person]);
 
   useEffect(() => {
     if (!covered || amount === null || amount === 0n) { setCoverage({ state: 'none' }); return; }
     let live = true;
     const t = setTimeout(async () => {
-      const a = await askEstateGate(token, { kind, preview: true, amount: amt.trim(), ...(email ? { email: email.trim() } : {}) });
+      const a = await askEstateGate(token, { kind, preview: true, amount: amt.trim(), ...(needsEmail && email ? { email: email.trim() } : {}) });
       if (live) setCoverage(coverageFrom(a, amount));
     }, 350);
     return () => { live = false; clearTimeout(t); };
-  }, [covered, token, kind, amt, amount, email]);
+  }, [covered, token, kind, amt, amount, email, needsEmail]);
 
   const go = async (by: 'estate' | 'self') => {
     if (amount === null || amount === 0n) { setErr(`Enter an amount of ${APRIM_SYMBOL}.`); return; }
@@ -83,10 +84,10 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
       <div style={{ display: 'flex', gap: '.4rem', flexWrap: 'wrap', alignItems: 'center', marginTop: '.3rem' }}>
         <input type="text" inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label={`${APRIM_SYMBOL} to prepay for ${SERVICE_LABEL[kind]}`} disabled={busy !== null} style={{ width: 80 }} />
         <span className="manage-card-blurb" style={{ margin: 0 }}>{APRIM_SYMBOL}</span>
-        {rule && <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="your verified email on this Home" aria-label="Your verified email on this Home" disabled={busy !== null} style={{ flex: 1, minWidth: 180 }} />}
+        {needsEmail && <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="your verified email on this Home" aria-label="Your verified email on this Home" disabled={busy !== null} style={{ flex: 1, minWidth: 180 }} />}
         {rule && (
           <BusyButton busy={busy === 'estate'} busyLabel="Prepaying…" className="btn-primary" onClick={() => void go('estate')} disabled={coverage.state !== 'covers' || busy !== null}>
-            {`Prepay — ${estate} pays`}
+            {rule.badge === 'accredited' ? 'Present badge and prepay' : `Prepay — ${estate} pays`}
           </BusyButton>
         )}
         {held !== null && amount !== null && amount > 0n && held >= amount && (

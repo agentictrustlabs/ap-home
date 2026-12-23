@@ -1,0 +1,263 @@
+// Spec 462 §5. The person's A2A door hosts this ceremony. Neither a model nor a
+// tool receives the address, PIN, connection receipt, proof or credential bytes.
+// One CAS record in the person's encrypted vault. An error reading it is never
+// interpreted as a missing record. Keep the record name independent of the user.
+import type { BadgeType, JourneyAction, JourneyView, Purchase, Quote, Standing, Display } from '@ap-home/shared/federated-home';
+export type { BadgeType, JourneyAction, JourneyView, Quote, Standing } from '@ap-home/shared/federated-home';
+
+export const FEDERATED_HOME = 'credential.federated:home';
+export type Offer = { type: BadgeType; format: 'vc+jwt'; credential: string };
+export type HomeScope = { subject: string; estate: string; origin: string; audience: string };
+export type Connection = { request: string; holder: string; mailboxVersion: string };
+export type ReceiptExpected = Connection & Omit<HomeScope, 'subject'> & {
+  challenge: string; receiptRef: string; offerRef: string;
+};
+type Command = {
+  operation: 'send' | 'confirm' | 'resume' | 'receipt' | 'offer' | 'registered';
+  purpose: 'email.connect' | 'name.register';
+  connection?: Connection; challenge?: string; reference?: string; operationId?: string;
+};
+type Confirmed = { state: 'recorded'; receiptRef: string; offerRef: string } | { state: 'pending' | 'refused' };
+export interface PrivateIssuers<Proof> {
+  send(proof: Proof): Promise<{ state: 'accepted'; challenge: string }>;
+  confirm(proof: Proof, challenge: string, code: string): Promise<Confirmed>;
+  resume(proof: Proof, challenge: string): Promise<Confirmed>;
+  registered(proof: Proof, operationId: string): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }>;
+  receipt(proof: Proof, reference: string): Promise<string>;
+  offer(proof: Proof, reference: string): Promise<Offer>;
+}
+export interface Expectation extends HomeScope {
+  type: BadgeType; offerRef: string; operationId?: string; name?: string;
+}
+export interface HolderChecks<Proof> {
+  // Deposit in the approved private mailbox store. No caller-chosen refs.
+  open(email: string, scope: HomeScope): Promise<Connection>;
+  // Current session and holder proof of possession, externally signed. No code in this proof.
+  proof(scope: HomeScope & Command): Promise<Proof>;
+  receipt(jwt: string, expected: ReceiptExpected): Promise<boolean>;
+  // Re-evaluate live accredited grant, issuer key, signed VC, canonical status,
+  // subject and definition. Name requires FINAL owner, epoch and cross-chain evidence.
+  verify(offer: Offer, expected: Expectation): Promise<Standing>;
+}
+type Settlement = { state: 'settled' | 'pending' | 'disputed'; operationId: string };
+export interface ProtectedNaming {
+  // Immutable, authoritative quote. Recheck registry, chain binding, limits and
+  // price on settlement. Validate signed request, consent and scoped verifier
+  // authority *before* reading a credential for a protected presentation.
+  quote(name: string, scope: HomeScope): Promise<Quote>;
+  authorized(quote: Quote, request: Predicate): Promise<boolean>;
+  // The holder-side presenter proves only the predicate. Never send a JWT to a sponsor.
+  present(offer: Offer, quote: Quote, request: Predicate): Promise<string>;
+  // Atomic and idempotent by operationId. Only reconcile may follow uncertainty.
+  settle(quote: Quote, proof: string): Promise<Settlement>;
+  reconcile(quote: Quote): Promise<Settlement>;
+}
+type Predicate = { purpose: 'name.register'; claim: 'mailboxVerified'; audience: string; retention: 'none' };
+export interface JourneyOptions<Proof> extends HomeScope {
+  vault: {
+    read(type: string): Promise<unknown | null>;
+    write(type: string, data: unknown): Promise<void>;
+  };
+  issuers: PrivateIssuers<Proof>; checks: HolderChecks<Proof>;
+  sponsorship?: ProtectedNaming; now?: () => number;
+}
+type Badge = { offerRef: string; held?: Offer; declined?: true };
+type Delivery = Connection & { challenge: string; receiptRef?: string; linked?: boolean };
+type RecordV1 = {
+  type: 'ap.home-federated-credentials.v1'; revision: number; subject: string; estate: string; audience: string;
+  origin: string; connection?: Delivery; purchase?: Purchase; EmailVerified?: Badge; NameRegistered?: Badge;
+};
+const opaque = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]{22,128}$/.test(s);
+const account = (s: unknown): s is string => typeof s === 'string' && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(s);
+const operation = (s: unknown): s is string => typeof s === 'string' && /^0x[a-f0-9]{64}$/.test(s);
+const namePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/;
+function requireThat(condition: unknown): asserts condition {
+  if (!condition) throw new Error('credential_action_refused');
+}
+function mailbox(c: Connection): Connection {
+  requireThat(opaque(c.request) && opaque(c.holder) && opaque(c.mailboxVersion) &&
+    new Set([c.request, c.holder, c.mailboxVersion]).size === 3);
+  return { request: c.request, holder: c.holder, mailboxVersion: c.mailboxVersion };
+}
+function exact(body: object, keys: string[]) {
+  requireThat(Object.keys(body).length === keys.length && keys.every(k => Object.hasOwn(body, k)));
+}
+function safeQuote(q: Quote, name: string, subject: string, now: number): Quote {
+  requireThat(operation(q.operationId) && q.subject === subject && q.name === name && namePattern.test(name) &&
+    /^[1-9]\d{0,77}$/.test(q.price) && account(q.payer) && account(q.beneficiary) && account(q.audience) &&
+    Number.isSafeInteger(q.expiresAt) && q.expiresAt > now && /^[A-Za-z0-9_.:-]{1,128}$/.test(q.rule));
+  const { operationId, price, payer, beneficiary, audience, rule, expiresAt } = q;
+  return { operationId, subject, name, price, payer, beneficiary, audience, rule, expiresAt };
+}
+
+export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
+  const { subject, estate, origin, audience, issuers, checks, vault, sponsorship } = o;
+  const scope = { subject, estate, origin, audience };
+  const now = o.now ?? Date.now;
+  requireThat(account(subject) && /^0x[0-9a-f]{40}$/.test(audience) && /^[a-z][a-z0-9-]{1,62}$/.test(estate) &&
+    new URL(origin).origin === origin && origin.startsWith('https://'));
+  async function act(input: JourneyAction): Promise<JourneyView> {
+    const record = await vault.read(FEDERATED_HOME) as RecordV1 | null;
+    requireThat(record === null || (record.type === 'ap.home-federated-credentials.v1' && record.subject === subject &&
+      record.estate === estate && record.audience === audience && record.origin === origin &&
+      Number.isSafeInteger(record.revision) && record.revision >= 1));
+    const data: RecordV1 = record === null
+      ? { ...scope, type: 'ap.home-federated-credentials.v1', revision: 0 } : structuredClone(record);
+    const save = async () => {
+      data.revision++;
+      await vault.write(FEDERATED_HOME, structuredClone(data));
+    };
+    const proof = async (type: BadgeType, command: Omit<Command, 'purpose' | 'connection' | 'operationId'>) => {
+      const p = await checks.proof({ ...scope, ...command, ...(type === 'EmailVerified'
+        ? { purpose: 'email.connect', connection: mailbox(data.connection!) }
+        : { purpose: 'name.register', operationId: data.purchase!.quote.operationId }) });
+      requireThat(!!p);
+      return p;
+    };
+    const standing = async (type: BadgeType, badge: Badge, offer: Offer): Promise<Standing> => {
+      if (offer.type !== type || offer.format !== 'vc+jwt' || !offer.credential || offer.credential.length > 48_000 ||
+          !opaque(badge.offerRef)) return 'unknown';
+      const result = await checks.verify(offer, { ...scope, type, offerRef: badge.offerRef,
+        ...(type === 'NameRegistered' ? { operationId: data.purchase!.quote.operationId, name: data.purchase!.quote.name } : {})
+      }).catch(() => 'unknown' as const);
+      return result === 'valid' || result === 'suspended' || result === 'revoked' ? result : 'unknown';
+    };
+    const display = async (type: BadgeType): Promise<Display> => {
+      const b = data[type];
+      if (!b || b.declined) return b?.declined ? 'declined' : 'none';
+      return b.held ? standing(type, b, b.held) : 'offered';
+    };
+    const c = data.connection;
+    const purchase = data.purchase;
+    switch (input.action) {
+      case 'status':
+        exact(input, ['action']);
+        break;
+      case 'resend':
+      case 'send': {
+        requireThat(!c?.receiptRef);
+        let refs: Connection;
+        if (input.action === 'send') {
+          exact(input, ['action', 'email']);
+          requireThat(typeof input.email === 'string' && input.email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.email));
+          refs = mailbox(await checks.open(input.email, scope));
+        } else {
+          exact(input, ['action']);
+          requireThat(c);
+          refs = mailbox(c);
+        }
+        data.connection = { ...refs, challenge: '' };
+        const sent = await issuers.send(await proof('EmailVerified', { operation: 'send' }));
+        requireThat(sent.state === 'accepted' && opaque(sent.challenge));
+        data.connection.challenge = sent.challenge;
+        await save();
+        break;
+      }
+      case 'confirm':
+      case 'resume': {
+        exact(input, input.action === 'confirm' ? ['action', 'code'] : ['action']);
+        requireThat(c && opaque(c.challenge));
+        if (c.receiptRef && input.action === 'resume') break;
+        requireThat(!c.receiptRef);
+        if (input.action === 'confirm') requireThat(typeof input.code === 'string' && /^\d{8}$/.test(input.code));
+        const p = await proof('EmailVerified', { operation: input.action, challenge: c.challenge });
+        const confirmed = input.action === 'confirm'
+          ? await issuers.confirm(p, c.challenge, input.code) : await issuers.resume(p, c.challenge);
+        requireThat(confirmed.state === 'recorded' && opaque(confirmed.offerRef) && opaque(confirmed.receiptRef));
+        c.receiptRef = confirmed.receiptRef;
+        data.EmailVerified = { offerRef: confirmed.offerRef };
+        await save();
+        break;
+      }
+      case 'connect':
+      case 'disconnect': {
+        exact(input, ['action']);
+        requireThat(c && opaque(c.receiptRef) && data.EmailVerified);
+        if (input.action === 'connect' && c.linked === undefined) {
+          const jwt = await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef }), c.receiptRef);
+          const expected = { ...mailbox(c), origin, estate, audience, challenge: c.challenge,
+            receiptRef: c.receiptRef, offerRef: data.EmailVerified.offerRef };
+          requireThat(await checks.receipt(jwt, expected) === true);
+        }
+        // Disconnect toggles this local connection only. Reconnecting the exact
+        // previously verified binding does not consume another receipt or issue a VC.
+        requireThat(input.action !== 'disconnect' || c.linked !== undefined);
+        c.linked = input.action === 'connect';
+        await save();
+        break;
+      }
+      case 'accept':
+      case 'decline': {
+        exact(input, ['action', 'type']);
+        const { type } = input;
+        requireThat(type === 'EmailVerified' || type === 'NameRegistered');
+        const badge = data[type];
+        requireThat(badge && opaque(badge.offerRef) && !badge.declined);
+        if (badge.held && input.action === 'accept') break;
+        requireThat(!badge.held);
+        if (input.action === 'decline') badge.declined = true;
+        else {
+          const offer = await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef);
+          requireThat(await standing(type, badge, offer) === 'valid');
+          badge.held = { type, format: 'vc+jwt', credential: offer.credential };
+        }
+        await save();
+        break;
+      }
+      case 'quote': {
+        exact(input, ['action', 'name']);
+        requireThat(sponsorship && (!purchase || purchase.state === 'quoted') && typeof input.name === 'string' &&
+          namePattern.test(input.name));
+        const quote = safeQuote(await sponsorship.quote(input.name, scope), input.name, subject, now());
+        data.purchase = { state: 'quoted', quote };
+        await save();
+        break;
+      }
+      case 'purchase':
+      case 'reconcile': {
+        requireThat(sponsorship && purchase);
+        const q = purchase.quote;
+        let outcome: Settlement;
+        if (input.action === 'purchase') {
+          exact(input, ['action', 'operationId', 'consent']);
+          requireThat(input.consent === true && input.operationId === q.operationId && purchase.state === 'quoted');
+          safeQuote(q, q.name, subject, now());
+          const request = { purpose: 'name.register', audience: q.audience, claim: 'mailboxVerified', retention: 'none' } as const;
+          requireThat(await sponsorship.authorized(q, request) === true);
+          const badge = data.EmailVerified;
+          requireThat(badge?.held && await standing('EmailVerified', badge, badge.held) === 'valid');
+          const evidence = await sponsorship.present(badge.held, q, request);
+          requireThat(typeof evidence === 'string' && evidence.length > 0 && evidence !== badge.held.credential && q.expiresAt > now());
+          purchase.state = 'pending';
+          await save();
+          outcome = await sponsorship.settle(q, evidence);
+        } else {
+          exact(input, ['action']);
+          if (data.NameRegistered) break;
+          requireThat(purchase.state === 'pending' || purchase.state === 'settled');
+          outcome = await sponsorship.reconcile(q);
+        }
+        requireThat(outcome.operationId === q.operationId && ['settled', 'pending', 'disputed'].includes(outcome.state));
+        purchase.state = outcome.state;
+        await save();
+        if (purchase.state === 'settled') {
+          const result = await issuers.registered(await proof('NameRegistered', { operation: 'registered', reference: q.operationId }), q.operationId);
+          if (result.state === 'pending') break;
+          if (result.state === 'refused') purchase.state = 'disputed';
+          else {
+            requireThat(result.state === 'recorded' && opaque(result.offerRef));
+            data.NameRegistered = { offerRef: result.offerRef };
+          }
+          await save();
+        }
+        break;
+      }
+      default: throw new Error('credential_action_refused');
+    }
+    const [email, name] = await Promise.all([display('EmailVerified'), display('NameRegistered')]);
+    return { email, name, connected: data.connection?.linked === true,
+      connection: !data.connection ? 'none' : data.connection.receiptRef ? 'verified' : 'code',
+      protectedNaming: !!sponsorship, ...(data.purchase ? { purchase: data.purchase } : {}) };
+  }
+  return { act };
+}

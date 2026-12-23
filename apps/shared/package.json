@@ -57,6 +57,10 @@
       "types": "./src/paymaster-service.ts",
       "import": "./src/paymaster-service.ts"
     },
+    "./federated-home": {
+      "types": "./src/federated-home.ts",
+      "import": "./src/federated-home.ts"
+    },
     "./pairwise-status": {
       "types": "./src/pairwise-status.ts",
       "import": "./src/pairwise-status.ts"
