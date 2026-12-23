@@ -8,8 +8,11 @@ import { MailboxAccess, type MailboxPorts, type MailboxRequest } from '../src/fe
 import { createEmailHolderWorker } from '../src/federated-holder-worker';
 import { federatedHome } from '../src/federated-home-bindings';
 import { privateLimits } from '../src/holder-email-policy';
-import { SessionPort, CustodyPort, MailboxPort } from '../src/federated-holder-ports';
-import { liveBearer } from '../src/federated-holder-runtime';
+import { SessionPort, CustodyPort, MailboxPort, PolicyPort } from '../src/federated-holder-ports';
+import { fixture as signingFixture } from './email-holder-fixture.js';
+import HolderSigner from '../src/holder-signing-port.js';
+import HolderEvidence from '../src/holder-evidence-port.js';
+import { HolderSession, HolderCustody, HolderPolicy, HolderMailboxVault, HolderRelease, HolderSigning, liveBearer } from '../src/federated-holder-runtime';
 import type { Env, IncomingDelegation } from '../src/index';
 
 const addr = (n:string) => ('0x'+n.repeat(40)) as Address;
@@ -306,4 +309,63 @@ it('keeps the runtime credential route closed without an approved estate profile
     if (prior===undefined) delete process.env.CSRF_SECRET;
     else process.env.CSRF_SECRET=prior;
   }
+});
+
+it('binds the private RPCs to one live send, independent verification and one delivery',async()=>{
+  const time=vi.spyOn(Date,'now').mockReturnValue(now);
+  try {
+    const {run,next}=setup(), f=await signingFixture();
+    await run({action:'grant',...access,wire:grant()});
+    const {estate,origin,audience}=scope;
+    Object.assign(f.site,{estate,origin,audience,chainId:321,emailIssuer:issuer});
+    f.pins.issuer='eip155:123:'+issuer;
+    const HOLDER_SITE=JSON.stringify(f.site), HOLDER_KEY=JSON.stringify(f.pins);
+    const runtime = {
+      ...env,ESTATE_ID:estate,CHAIN_ID:'321',ALLOWED_ORIGINS:origin,FEDERATED_HOME_ORIGIN:origin,
+      A2A_INTERNAL_MARKER:'1'.repeat(64),
+      INTERACTIONS:{idFromName:(id:string)=>id,get:(id:string)=>({
+        async fetch(request:Request) {
+          expect(id).toBe(addr('1'));
+          expect(request.url).toBe('https://do/interactions/'+id+'/internal.holder.mailbox');
+          return Response.json({ok:true,...await run(await request.json() as MailboxRequest)});
+        },
+      })},
+    };
+    const bind=<T extends object>(rpc:T)=>Object.assign(rpc,{env:runtime});
+    const approval=bind(new HolderSigning()), release=bind(new HolderRelease());
+    const signer=Object.assign(new HolderSigner(),{env:{...f.env,HOLDER_SITE,HOLDER_KEY,
+      HOLDER_APPROVAL:{async authorizeSigning(request: HolderProofRequest) {
+        const decision=await approval.authorizeSigning(request);
+        f.state.approved=!!decision;
+        return decision;
+      }},
+    }});
+    const evidence=Object.assign(new HolderEvidence(),{env:{HOLDER_SITE,HOLDER_KEY}});
+    const holder = createEmailHolderWorker({
+      HOLDER_SITE,HOLDER_SIGNER:signer,HOLDER_EVIDENCE:evidence,
+      HOLDER_SESSION:Object.assign(new SessionPort(),{env:{HOLDER_SITE,ESTATE:bind(new HolderSession())}}),
+      HOLDER_CUSTODY:Object.assign(new CustodyPort(),{env:{HOLDER_SITE,ESTATE:bind(new HolderCustody())}}),
+      HOLDER_MAILBOX:Object.assign(new MailboxPort(),{env:{HOLDER_SITE,ESTATE:bind(new HolderMailboxVault())}}),
+      HOLDER_POLICY:Object.assign(new PolicyPort(),{env:{HOLDER_SITE,ESTATE:bind(new HolderPolicy())}}),
+    });
+    const unused=async()=>{throw Error('unexpected service');};
+    const home=federatedHome({
+      FEDERATED_CREDENTIALS_PROFILE:env.FEDERATED_CREDENTIALS_PROFILE,
+      FEDERATED_HOLDER:holder,FEDERATED_TRUST:{fetch:unused},FEDERATED_RECEIPTS:{fetch:unused},
+      FEDERATED_ISSUERS:{async fetch(request){
+        const {proof}=await request.json() as {proof:string};
+        const payload=JSON.parse(Buffer.from(proof.split('.')[1]!,'base64url').toString('utf8'));
+        const signed:HolderProofRequest=payload.request;
+        expect(await evidence.verify(proof,signed)).toBe(true);
+        expect(await approval.authorizeSigning(signed)).toBeNull();
+        expect((await release.inspect(signed))?.proofDigest).toBe(digest(signed));
+        expect((await release.deliver(signed)).address).toBe(next.email);
+        await expect(release.deliver(signed)).rejects.toThrow();
+        return Response.json({state:'accepted',challenge:crypto.randomUUID()});
+      }},
+    },scope,'opaque-home-session',{read:async()=>null,write:async()=>{}},()=>now,
+    async intent=>(await run({action:'consent',...access,intent}) as {reference:string}).reference);
+    expect((await home.act({action:'send',email:next.email})).connection).toBe('code');
+    expect(f.state.count).toBe(1);
+  } finally {time.mockRestore();}
 });
