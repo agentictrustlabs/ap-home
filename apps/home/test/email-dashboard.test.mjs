@@ -1,6 +1,7 @@
 // Exercise the dashboard, personal credential wrapper, status card and CSRF client together.
 // Replace unrelated dashboard widgets and vary the session as Home finishes provisioning.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -19,10 +20,10 @@ async function dashboard() {
       import { PersonalEmailCredentials } from './src/components/portal/PersonalEmailCredentials';
       const root = createRoot(document.getElementById('root'));
       window.addressReads = 0;
-      window.show = ({ via, token, ready, deployed, credentials }) => {
+      window.show = ({ via, token, ready, deployed, credentials, signInEmail, agent }) => {
         window.current = {
           agentAddress: '0x' + 'a'.repeat(40), agentDeployed: deployed, credentialCheckReady: ready,
-          session: { token, via, fresh: false }, profile: { credential: 'oidc', emailSignIn: via === 'email' }
+          signInEmail, session: { token, via, fresh: false }, profile: { agent, credential: 'oidc', emailSignIn: via === 'email' }
         };
         flushSync(() => root.render(credentials ? <PersonalEmailCredentials /> : <Dashboard />));
       };
@@ -40,8 +41,10 @@ async function dashboard() {
           return { ok: auth.token !== 'refused' };
         };
         export const mailboxGrant = async () => ({ synthetic: true });
-        export const readVerifiedEmails = async () => { window.addressReads++; return []; };
-        export const loadImpactProfile = async () => { window.addressReads++; return {}; };
+        export const readVerifiedEmails = async () => { window.addressReads++; return window.channels || []; };
+        export const loadImpactProfile = async () => { window.addressReads++;
+          if (window.holdProfile) await new Promise(resolve => { window.releaseProfile = resolve; });
+          return { contact: { email: window.profileEmail } }; };
         export const whitelabel = { brand: {}, copy: {}, services: {} }, stewardedThings = () => [];
         const empty = () => null;
         export { empty as TodayView, empty as ExplorerLink, empty as AddressChip, empty as LockIcon,
@@ -55,7 +58,7 @@ async function dashboard() {
   return outputFiles[0].text;
 }
 
-test('Today checks only a ready email Home, including on return, without sending or reading addresses', async t => {
+test('Today and Credentials suggest only the signed-in email and never send it on page load', async t => {
   const script = await dashboard();
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -63,7 +66,7 @@ test('Today checks only a ready email Home, including on return, without sending
   page.setDefaultTimeout(4000);
   const origin = 'https://home.example.invalid';
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
-  let grantNeeded = true, csrfReads = 0;
+  let grantNeeded = true, csrfReads = 0, approvalToken;
   const failures = [], requests = [];
   page.on('pageerror', error => failures.push(error.message));
   await page.route('**/*', route => {
@@ -88,12 +91,12 @@ test('Today checks only a ready email Home, including on return, without sending
       error: 'canonical_home_required', home: token === 'Bearer alias' ? 'https://estate.example.invalid' : 'https://estate.example.invalid/#session=unexpected',
     } });
     if (token === 'Bearer custody') return route.fulfill({ status: 403, json: { error: 'custody_required' } });
-    if (token === 'Bearer grant' && r.postDataJSON().action === 'grant-mailbox') {
+    if ((token === 'Bearer grant' || token === approvalToken) && r.postDataJSON().action === 'grant-mailbox') {
       grantNeeded = false;
       return route.fulfill({json:{granted:true}});
     }
     const saved = token === 'Bearer saved';
-    return route.fulfill({ json: { mailboxGrantRequired: token === 'Bearer grant' && grantNeeded, name: 'none', protectedNaming: false, connected: saved,
+    return route.fulfill({ json: { mailboxGrantRequired: (token === 'Bearer grant' || token === approvalToken) && grantNeeded, name: 'none', protectedNaming: false, connected: saved,
       email: saved ? 'valid' : 'none', connection: saved ? 'verified' : 'none' } });
   });
   await page.goto(origin);
@@ -175,5 +178,49 @@ test('Today checks only a ready email Home, including on return, without sending
     .map(t => ['Bearer ' + t, { action: 'status' }]));
   assert.equal(await page.evaluate(() => window.refreshes.length), 2);
   assert.equal(await page.evaluate(() => window.addressReads), 0);
+  const agent = 'eip155:3432073:0x' + 'a'.repeat(40);
+  const email = 'owner@example.invalid';
+  const sessionFor = (address, id) => {
+    const hash = createHash('sha256').update(address).digest('hex');
+    const payload = { sub: agent, jti: id, principal: { kind: 'oidc', role: 'custody-grade', id: 'email#' + hash } };
+    return 'synthetic.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.fixture';
+  };
+  const field = card.getByLabel('Email to verify');
+  const start = requests.length;
+  const fresh = sessionFor(email, 1);
+  approvalToken = 'Bearer ' + fresh;
+  grantNeeded = true;
+  await show(fresh, { agent, signInEmail: ' Owner@Example.invalid ' });
+  await expect(card.getByText(email, {exact:true})).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await card.getByRole('button', { name: 'Allow mailbox access' }).click();
+  await expect(field).toHaveValue(email);
+  assert.equal(await page.evaluate(() => window.addressReads), 0);
+  await page.evaluate(address => {
+    window.channels = ['another@example.invalid'];
+    window.profileEmail = address;
+  }, email);
+  await show(sessionFor(email, 2), { agent, credentials: true });
+  await expect(field).toHaveValue(email);
+  await expect(card).not.toContainText('another@example.invalid');
+  await field.fill('');
+  await expect(field).toHaveValue('');
+  await page.evaluate(() => { window.holdProfile = true; });
+  await show(sessionFor(email, 3), { agent, credentials: true });
+  await page.waitForFunction(() => !!window.releaseProfile);
+  await field.fill('chosen@example.invalid');
+  await page.evaluate(() => window.releaseProfile());
+  await expect(card.getByText(email, {exact:true})).toBeVisible();
+  await expect(field).toHaveValue('chosen@example.invalid');
+  await page.evaluate(() => { window.holdProfile = false; });
+  await show(sessionFor('missing@example.invalid', 4), { agent, credentials: true });
+  await expect(field).toHaveValue('');
+  await expect(card).not.toContainText(email);
+  await show(sessionFor(email, 5), { agent: agent.replace('3432073','321'), signInEmail: email });
+  await expect(field).toHaveValue('');
+  await expect(card).not.toContainText(email);
+  assert.deepEqual(requests.slice(start).map(([, body]) => body.action),
+    ['status','grant-mailbox','status','status','status','status','status']);
+  assert.equal(JSON.stringify(requests).includes('@'), false);
   assert.deepEqual(failures, []);
 });
