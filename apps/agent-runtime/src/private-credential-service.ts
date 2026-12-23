@@ -33,7 +33,7 @@ export async function privateCredentialJson(input: Request | Response, maxBytes 
 
 export function privateCredentialService(
   host: keyof typeof paths,
-  run: (path: string, body: Record<string,unknown>) => Promise<unknown>,
+  run: (path: string, body: Record<string,unknown>, headers: Headers) => Promise<unknown>,
 ) {
   const prefix = 'https://' + host + '.internal';
   return {
@@ -44,7 +44,7 @@ export function privateCredentialService(
             ['authorization','cookie','origin','sec-fetch-site'].some(k => request.headers.has(k))) throw Error();
         const body = await privateCredentialJson(request);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error();
-        const result = await run(path, body as Record<string,unknown>);
+        const result = await run(path, body as Record<string,unknown>, request.headers);
         if (!result || typeof result !== 'object' || Array.isArray(result)) throw Error();
         return Response.json(result, {headers:noStore});
       } catch {

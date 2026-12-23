@@ -7,7 +7,7 @@ import {
   createHomeCredentialJourney, type HomeScope, type JourneyOptions,
   type PrivateIssuers, type ProtectedNaming,
 } from './federated-credentials';
-import { createHomeOfferVerifier, type HomeIssuerProfile, type IssuerProfiles, type HomeOfferReaders } from './federated-offers';
+import { createHomeOfferVerifier, type HomeIssuerProfile, type IssuerProfiles, type HomeOfferReaders, type VerifiedStatusPair } from './federated-offers';
 
 interface Service { fetch(request: Request): Promise<Response> }
 export interface FederatedHomeEnv {
@@ -26,12 +26,15 @@ function privatePost(service: Service | undefined, host: string) {
   return async function post<T>(path: string, body: object): Promise<T> {
     if (!service) throw new Error('missing_private_service');
     const url = 'https://' + host + '.internal/' + path;
+    const pair = host === 'trust' && path === 'status';
+    const headers = new Headers({ 'content-type': 'application/json' });
+    if (pair) headers.set('x-ap-status-pair', '1');
     const res = await service.fetch(new Request(url, {
-      method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', redirect: 'manual', headers, body: JSON.stringify(body),
     }));
     if (res.status !== 200 || res.redirected || !/^application\/json(?:;|$)/i.test(res.headers.get('content-type') ?? ''))
       throw new Error('credential_service_refused');
-    return await privateCredentialJson(res, 524288) as T;
+    return await privateCredentialJson(res, pair ? 1048576 : 524288) as T;
   };
 }
 
@@ -64,7 +67,15 @@ export function federatedHome(
   const trust = privatePost(env.FEDERATED_TRUST, 'trust');
   const readers: HomeOfferReaders = {
     resolveFacet: (keyId, context) => trust('facet', { keyId, context }),
-    fetchStatusList: async url => (await trust<{jwt: string}>('status', { url })).jwt,
+    fetchStatusList: async url => {
+      const result = await trust<{jwt:string} | VerifiedStatusPair>('status', { url });
+      // Older private readers ignore the pair header and return one JWT.
+      if ('jwt' in result) {
+        if (Object.keys(result).length !== 1 || typeof result.jwt !== 'string') throw Error('invalid_status');
+        return result.jwt;
+      }
+      return result;
+    },
     resolveProtectedRole: (type, query) => trust('grant', { type, query }),
     verifyOwner: async request => (await trust<{verified: boolean}>('owner', request)).verified === true,
   };
