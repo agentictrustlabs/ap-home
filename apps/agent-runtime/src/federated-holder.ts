@@ -66,9 +66,9 @@ export interface FederatedHolderConfig {
    * credentialDigestOf(intent) and references to the private evidence. */
   authorize(principal: HolderPrincipal, intent: HolderIntent): Promise<HolderAuthorization | null>;
   vault: {
-    read(scope: HomeScope, key: typeof HOLDER_MAILBOX): Promise<HolderMailbox | null>;
+    read(scope: HomeScope, key: typeof HOLDER_MAILBOX, principal: HolderPrincipal): Promise<HolderMailbox | null>;
     /** Insert only at revision zero. Serialize by holder and key. Errors must throw. */
-    compareAndSet(scope: HomeScope, key: typeof HOLDER_MAILBOX, revision: number, next: HolderMailbox): Promise<boolean>;
+    compareAndSet(scope: HomeScope, key: typeof HOLDER_MAILBOX, revision: number, next: HolderMailbox, principal: HolderPrincipal): Promise<boolean>;
   };
   /** External custodian signs only this operation, never an arbitrary caller digest.
    * Independent local verification is non-consuming. The issuer consumes the proof. */
@@ -119,8 +119,11 @@ function refs({ holder, request, mailboxVersion }: Connection) {
   requireThat(connection(c));
   return c;
 }
-async function mailbox(vault: FederatedHolderConfig['vault'], scope: HomeScope) {
-  const current = await vault.read(structuredClone(scope), HOLDER_MAILBOX);
+async function mailbox(vault: FederatedHolderConfig['vault'], scope: HomeScope, principal: HolderPrincipal) {
+  const current = await vault.read(structuredClone(scope), HOLDER_MAILBOX, structuredClone(principal));
+  return checkedMailbox(current, scope);
+}
+export function checkedMailbox(current: HolderMailbox | null, scope: HomeScope) {
   if (current === null) return null;
   requireThat(exact(current, ['type', 'scope', 'revision', 'email', 'validUntil', 'holder', 'request', 'mailboxVersion']) &&
     current.type === 'ap.federated-mailbox.v1' && same(current.scope, scope) && number(current.revision) &&
@@ -222,7 +225,7 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
     if (path === '/mailbox-status') {
       requireThat(exact(body, ['session', 'scope', 'connection']) && connection(body.connection));
       const { fresh } = await authorize({ scope, operation: 'mailbox-status', connection: body.connection });
-      const current = await mailbox(vault, scope);
+      const current = await mailbox(vault, scope, principal);
       fresh();
       // This is the same binding required to produce any issuer proof. A
       // purged or superseded version can no longer authorize an offer read.
@@ -233,7 +236,7 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       requireThat(exact(body, ['session', 'email', 'scope', ...(previous === undefined ? [] : ['previous'])]) &&
         emailAddress(email) && (previous === undefined || connection(previous)));
       const { fresh } = await authorize({ scope, operation: 'open', email, ...(previous ? { previous } : {}) });
-      const current = await mailbox(vault, scope);
+      const current = await mailbox(vault, scope, principal);
       fresh();
       if (previous && current && current.validUntil > now()) {
         // A concurrent/retried restart can reuse its new binding. It cannot
@@ -246,14 +249,14 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       const next: HolderMailbox = { type: 'ap.federated-mailbox.v1', revision: revision + 1, scope, email,
         request: crypto.randomUUID(), holder: crypto.randomUUID(), mailboxVersion: crypto.randomUUID(), validUntil: now() + 3_600_000 };
       requireThat(number(next.revision));
-      const written = await vault.compareAndSet(structuredClone(scope), HOLDER_MAILBOX, revision, structuredClone(next));
+      const written = await vault.compareAndSet(structuredClone(scope), HOLDER_MAILBOX, revision, structuredClone(next), structuredClone(principal));
       if (written === true) {
         fresh();
         return refs(next);
       }
       requireThat(written === false);
       // A concurrent identical open may have won. Never clobber a different mailbox.
-      const winner = await mailbox(vault, scope);
+      const winner = await mailbox(vault, scope, principal);
       fresh();
       requireThat(winner && winner.revision > revision && winner.email === email && winner.validUntil > now());
       return refs(winner);
@@ -265,7 +268,7 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       const { grant, fresh, expiry } = await authorize(intent);
       let binding: Binding;
       if ('connection' in intent) {
-        const current = await mailbox(vault, scope);
+        const current = await mailbox(vault, scope, principal);
         requireThat(current && same(refs(current), intent.connection));
         binding = { ...scope, ...refs(current), validUntil: current.validUntil };
       } else {
