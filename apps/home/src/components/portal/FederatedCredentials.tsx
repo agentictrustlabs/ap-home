@@ -196,7 +196,7 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody, f
         {onConnect && <button type="button" style={btnSty} disabled={busy}
           onClick={() => { clearPrivateInputs(); setDismissed(true); }}>{view?.email === 'valid' ? 'Done' : 'Not now'}</button>}
       </div>
-      {result === 'disabled' && <div role="status">Federation email verification is unavailable on this estate. Your sign-in email stays unchanged.</div>}
+      {result === 'disabled' && <div role="status"><strong>Email Verified is unavailable on this estate.</strong> The six-digit code signs you in to Home. The federation issues the credential separately. Signing in again won’t issue it.</div>}
       {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
