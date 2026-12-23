@@ -57,7 +57,9 @@ test('verify-only lets a holder review the offer, then connect and save it once'
   const button = name => page.getByRole('button', { name, exact: true });
   const card = page.getByRole('region', { name: 'Federation credentials' });
   await page.goto(origin);
-  await expect(card).toContainText('unavailable on this estate');
+  await expect(card).toContainText('Email Verified is unavailable on this estate');
+  await expect(card).toContainText('Signing in again won’t issue it');
+  await expect(button('Send one code')).toHaveCount(0);
   await expect(button('Send one code')).toHaveCount(0);
   status = 403;
   await button('Refresh').click();
