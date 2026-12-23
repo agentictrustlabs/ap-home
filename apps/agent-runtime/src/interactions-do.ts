@@ -388,6 +388,22 @@ const MESSAGING_DELIVER_SKILL = 'messaging.deliver';
 // content write at demo-mcp. Removing it restores exactly the behaviour the two paragraphs above describe.
 export const REQUIRED_SCOPES = ['vault:conversation.index', 'vault:conversation.topic:*', 'vault:message.body:topic:*', 'vault:inbox.data', 'vault:directory.data', 'vault:relationships.data', 'vault:member.profile:*', 'vault:org.membership:*', 'vault:message.body:dm:*', 'vault:impact-profile', 'vault:skills.data', 'vault:home.manifest', 'vault:control-events.data'] as const;
 
+const HOLDER_RECORD_REQUIREMENT = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + FEDERATED_HOME]);
+const holderGrantRequired = () => json({ok:false, recordType:FEDERATED_HOME, needsEnable:true}, 409);
+class HolderVaultRefusal extends Error {
+  constructor(readonly kind: 'grant' | 'key') { super('holder vault refused'); }
+}
+function checkHolderReply(resource: string, resp: Response, out: {ok?:boolean; error?:string}) {
+  if (resource !== FEDERATED_HOME || (resp.ok && out.ok === true)) return;
+  if (out.error === 'record_scope_denied' || out.error === 'session_leaf_required') throw new HolderVaultRefusal('grant');
+  if (out.error === 'vault_key_unauthorized') throw new HolderVaultRefusal('key');
+}
+function holderVaultFailure(e: unknown) {
+  if (e instanceof HolderVaultRefusal) return e.kind === 'grant' ? holderGrantRequired() :
+    json({ok:false, recordType:FEDERATED_HOME, vaultKeyRequired:true}, 409);
+  return json({ok:false, recordType:FEDERATED_HOME}, 503);
+}
+
 /** What a stored interactions grant must carry: the REQUIRED_SCOPES resources, each with the access the grant the Home
  *  and the genesis planes BUILD gives it (`INTERACTIONS_GRANT_SCOPES` = the fabric core + `@ap-home/shared`'s extension)
  *  — read-only DM bodies included. Never a second hand-written access list (the 2026-12-02 rollout defect). */
@@ -1238,7 +1254,12 @@ export class InteractionsDO {
         // the record was 4.7 MB and sending it exhausted this object's memory on every Library save. Its pages too.
         const resp = await callTool('set_vault_record', { recordType: resource, data: isIndexData(resource) ? compactCatalog(data) : data, ...extra });
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; code?: string; detail?: string };
-        if (resp.ok && out.ok !== false) return;
+        checkHolderReply(resource, resp, out);
+        if (resp.ok && out.ok !== false) {
+          if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX) && out.ok !== true)
+            throw Error('invalid holder vault acknowledgement');
+          return;
+        }
         if (isRetryableVaultToolFailure(resp.status, out)) {
           if (attempt < 3) { await new Promise((r) => setTimeout(r, InteractionsDO.VAULT_THROTTLE_BACKOFF_MS * (attempt + 1))); continue; }
           throw InteractionsDO.vaultThrottledError('write');
@@ -1257,6 +1278,7 @@ export class InteractionsDO {
       for (let attempt = 0; attempt < 4; attempt++) {
         const resp = await callTool('get_vault_record', { recordType: resource });
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; data?: T | null; error?: string; code?: string };
+        checkHolderReply(resource, resp, out);
         if (!resp.ok) {
           // Transient throughput reject (stage-2 limiter) ⇒ back off + retry; never an auth verdict.
           if (isRetryableVaultToolFailure(resp.status, out)) {
@@ -1271,6 +1293,9 @@ export class InteractionsDO {
         // A record-scope denial is a verdict, not a blip: said once, not retried.
         if (out.ok === false && out.error === 'record_scope_denied') throw new Error('record_scope_denied');
         if (out.ok === false) { lastErr = out.error ?? 'vault read unauthorized'; if (attempt < 3) { await new Promise((r) => setTimeout(r, 120)); continue; } throw new Error(lastErr); }
+        // The private holder records can be initialized only on an explicit empty response.
+        if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX) && (out.ok !== true || out.data === undefined))
+          throw Error('invalid holder vault response');
         // Whoever stored it, the caller gets the plain index (a compact record from this side, or the vault service's own expansion).
         return out.data === null || out.data === undefined ? null : { data: (isIndexData(resource) ? expandCatalog(out.data) : out.data) as T };
       }
@@ -3315,6 +3340,11 @@ export class InteractionsDO {
         if (body.consentStatus === true) return json({ok:true, enabled});
         if (!enabled) return json({ok:false, error:'network_storage_approval_required'}, 428);
       }
+      // A grant may lack this additive record while remaining current for all
+      // other interactions. Ask its holder to renew it before reading or writing.
+      if (body.federatedHome === true && body.recordType === FEDERATED_HOME &&
+          (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, HOLDER_RECORD_REQUIREMENT)))
+        return holderGrantRequired();
       if (!g) return json({ error: 'no interactions grant — enable interactions for this agent first' }, 409);
       if (!this.grantIsCurrent(g)) return json({ error: 'interactions grant is stale — re-enable (scope widened this wave)' }, 409);
       // spec 341 §4.3 — WHICH grant this read runs under is decided by WHO the verified caller is, once,
@@ -3611,7 +3641,7 @@ export class InteractionsDO {
                 return json({ ok: false, error: 'holder record changed' }, 409);
               await this.writeDoc(g, recordType, next);
               return json({ ok: true, recordType });
-            }).catch(() => json({ ok: false, error: 'holder vault unavailable' }, 503));
+            }).catch(holderVaultFailure);
           }
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
             return json({ ok: false, error: `internal.coordination.vaultWrite may not write "${recordType}" — declared-effect artifacts only` }, 403);
@@ -4083,11 +4113,13 @@ export class InteractionsDO {
             const held = this.heldLibraryDoc(recordType);
             if (held) return json({ ok: true, recordType, data: held.data });
             const data = await this.readDoc<unknown>(g, recordType, null);
+            if (recordType === FEDERATED_HOME) return json({ok:true, recordType, data});
             console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
             if (LIBRARY_DOC.test(recordType) && libraryDocSize(data) <= LIBRARY_DOC_KEEP_MAX) this.libraryDocs.set(recordType, { data, until: Date.now() + LIBRARY_DOC_MS });
             return json({ ok: true, recordType, data });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
+            if (recordType === FEDERATED_HOME) return holderVaultFailure(e);
             // WHAT "NEEDS ENABLING" LOOKS LIKE FROM HERE. A scope denial is one shape; the other is an
             // agent whose interactions plane was never provisioned at all — its vault has no grant, so
             // the MCP hop fails to AUTHENTICATE rather than to authorize ("auth failed"). Both are the
