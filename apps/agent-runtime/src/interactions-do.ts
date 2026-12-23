@@ -2993,6 +2993,9 @@ export class InteractionsDO {
           custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
           verify: wire => this.verifyWire(wire,principal,this.env.INTERACTIONS_SERVICE_SA as Address,
             this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
+          delegationDigest: wire => hashDelegation({
+            ...wire, salt:BigInt(wire.salt), caveats:wire.caveats.map(c=>({...c,args:c.args??'0x'})),
+          } as Delegation,chainIdOf(this.env),this.env.DELEGATION_MANAGER as Address).toLowerCase(),
           read: wire => this.readDoc<HolderMailbox | null>(wire,HOLDER_MAILBOX,null),
           write: (wire,next) => this.writeDoc(wire,HOLDER_MAILBOX,next),
         });

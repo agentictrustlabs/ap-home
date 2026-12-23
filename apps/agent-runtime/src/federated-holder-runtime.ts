@@ -4,7 +4,8 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { actorOfSession, callInteractionsInternal, type Env } from './index.js';
 import { verifyHomeSession } from './custody-oidc.js';
 import type { HomeScope } from './federated-credentials.js';
-import { HOLDER_MAILBOX, type HolderMailbox, type HolderPrincipal } from './federated-holder.js';
+import { HOLDER_MAILBOX, type HolderMailbox, type MailboxView, type HolderPrincipal, type HolderAuthorization, type HolderIntent, type HolderProofRequest } from './federated-holder.js';
+import type { Limits } from './holder-email-policy.js';
 import type { MailboxRequest } from './federated-mailbox.js';
 import { credentialHomeOrigin } from './origins.js';
 
@@ -43,6 +44,12 @@ export async function mailboxCall(env: Env, subject: string, input: MailboxReque
 export class HolderSession extends WorkerEntrypoint<Env> {
   async verifySession(token: string): Promise<HolderPrincipal | null> {
     try {
+      const handle = /^home\.(0x[a-f0-9]{40})\.([a-f0-9-]{36})$/.exec(token);
+      if (handle) {
+        const subject = 'eip155:'+this.env.CHAIN_ID+':'+handle[1];
+        const out = await mailboxCall(this.env,subject,{action:'redeem',reference:handle[2]!});
+        return out.owner as HolderPrincipal;
+      }
       const who = await verifyHomeSession(token,this.env);
       if (!who.ok || who.principal.role !== 'custody-grade' || who.principal.madeBy === 'demo-persona') return null;
       const subject = who.caip.toLowerCase();
@@ -67,11 +74,50 @@ export class HolderMailboxVault extends WorkerEntrypoint<Env> {
   async read(scope: HomeScope, key: typeof HOLDER_MAILBOX, owner: HolderPrincipal) {
     const result = await mailboxCall(this.env,owner.subject,{action:'read',scope,key,owner});
     requireHolder(result.mailbox !== undefined);
-    return result.mailbox as HolderMailbox | null;
+    return result.mailbox as MailboxView | null;
   }
   async compareAndSet(scope: HomeScope, key: typeof HOLDER_MAILBOX, revision: number, next: HolderMailbox, owner: HolderPrincipal) {
     const result = await mailboxCall(this.env,owner.subject,{action:'write',scope,key,owner,revision,next});
     requireHolder(typeof result.written === 'boolean');
     return result.written;
+  }
+}
+
+// Separate service bindings for policy, the custodian and the issuer authority.
+// A holder policy decision alone can neither sign a proof nor retrieve an address.
+export class HolderPolicy extends WorkerEntrypoint<Env> {
+  async authorize(owner:HolderPrincipal,intent:HolderIntent,nonce?:string):Promise<HolderAuthorization|null> {
+    try {
+      const out = await mailboxCall(this.env,owner.subject,{action:'authorize',owner,intent,nonce});
+      return out.authorization as HolderAuthorization;
+    } catch { return null; }
+  }
+}
+
+type Decision = {proofDigest:string; validUntil:number};
+export class HolderSigning extends WorkerEntrypoint<Env> {
+  async authorizeSigning(proof:HolderProofRequest):Promise<Decision|null> {
+    try {
+      const {proofDigest,validUntil} = await mailboxCall(this.env,proof.binding.subject,{action:'sign',proof});
+      requireHolder(typeof proofDigest==='string' && typeof validUntil==='number' && validUntil>Date.now());
+      return {proofDigest,validUntil};
+    } catch { return null; }
+  }
+}
+
+export class HolderRelease extends WorkerEntrypoint<Env> {
+  async inspect(proof:HolderProofRequest):Promise<(Decision & {limits:Limits})|null> {
+    try {
+      const {proofDigest,validUntil,limits} = await mailboxCall(this.env,proof.binding.subject,{action:'inspect',proof});
+      requireHolder(typeof proofDigest==='string' && typeof validUntil==='number' && validUntil>Date.now());
+      return {proofDigest,validUntil,limits:limits as Limits};
+    } catch { return null; }
+  }
+  async deliver(proof:HolderProofRequest) {
+    const out = await mailboxCall(this.env,proof.binding.subject,{action:'deliver',proof});
+    const {proofDigest,request,mailboxVersion,address} = out;
+    requireHolder(proof.expiresAt>Date.now() && typeof proofDigest==='string' && typeof request==='string' &&
+      typeof mailboxVersion==='string' && typeof address==='string');
+    return {proofDigest,request,mailboxVersion,address};
   }
 }

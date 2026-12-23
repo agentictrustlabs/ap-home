@@ -1,4 +1,4 @@
-# Three independent, private default RPC entrypoints. Each environment needs
+# Four independent, private default RPC entrypoints. Each environment needs
 # HOLDER_SITE from the same approved estate release as the holder Worker.
 name = "replace-holder-ports-template"
 compatibility_date = "2026-09-01"
@@ -35,3 +35,13 @@ preview_urls = false
 binding = "ESTATE"
 service = "replace-estate-runtime"
 entrypoint = "HolderMailboxVault"
+
+[env.policy]
+name = "replace-holder-policy"
+main = "src/holder-policy-port.ts"
+workers_dev = false
+preview_urls = false
+[[env.policy.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "HolderPolicy"
