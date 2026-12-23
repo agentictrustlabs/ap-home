@@ -16,23 +16,29 @@ async function dashboard() {
       import { createRoot } from 'react-dom/client';
       import { flushSync } from 'react-dom';
       import Dashboard from './app/(portal)/page';
+      import { PersonalEmailCredentials } from './src/components/portal/PersonalEmailCredentials';
       const root = createRoot(document.getElementById('root'));
       window.addressReads = 0;
-      window.show = ({ via, token, ready, deployed }) => {
+      window.show = ({ via, token, ready, deployed, credentials }) => {
         window.current = {
           agentAddress: '0x' + 'a'.repeat(40), agentDeployed: deployed, credentialCheckReady: ready,
           session: { token, via, fresh: false }, profile: { credential: 'oidc', emailSignIn: via === 'email' }
         };
-        flushSync(() => root.render(<Dashboard />));
+        flushSync(() => root.render(credentials ? <PersonalEmailCredentials /> : <Dashboard />));
       };
     ` },
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'dashboard-fixtures', setup(builder) {
-      builder.onResolve({ filter: /\/(session|credentials|federated-mailbox-grant|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui)$/ },
+      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
       builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
         export const useSession = () => window.current;
+        export const resolveVia = (credential, via) => via;
+        export const activateInteractionsIfNeeded = async (address, via, auth, force) => {
+          window.refreshes = [...(window.refreshes || []), [address, via, auth.token, force]];
+          return { ok: auth.token !== 'refused' };
+        };
         export const mailboxGrant = async () => ({ synthetic: true });
         export const readVerifiedEmails = async () => { window.addressReads++; return []; };
         export const loadImpactProfile = async () => { window.addressReads++; return {}; };
@@ -57,18 +63,26 @@ test('Today checks only a ready email Home, including on return, without sending
   page.setDefaultTimeout(4000);
   const origin = 'https://home.example.invalid';
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
-  let grantNeeded = true;
+  let grantNeeded = true, csrfReads = 0;
   const failures = [], requests = [];
   page.on('pageerror', error => failures.push(error.message));
   await page.route('**/*', route => {
     const r = route.request();
     if (r.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
-    if (r.url() === origin + '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
+    if (r.url() === origin + '/a2a/auth/csrf') { csrfReads++; return route.fulfill({ json: { token: csrf } }); }
     if (r.url() !== origin + '/a2a/session/federated-credentials' || r.method() !== 'POST' || r.headers()['x-csrf-token'] !== csrf) {
       failures.push('Unexpected request'); return route.abort();
     }
     const token = r.headers().authorization;
     requests.push([token, r.postDataJSON()]);
+    const count = requests.filter(([t]) => token === t).length;
+    if (token === 'Bearer key') return route.fulfill({ status: 409, json: { error: 'credential_vault_key_required' } });
+    if (token === 'Bearer stale' && count === 1) return route.fulfill({ status: 403, json: { error: 'csrf invalid' } });
+    if ((token === 'Bearer renew' && count === 1) || token === 'Bearer refused') {
+      return route.fulfill({ status: 409, json: { error: 'credential_vault_grant_required' } });
+    }
+    if (token === 'Bearer outage' && count <= 2) return route.fulfill({ status: 503, json: { error: 'credential_vault_unavailable' } });
+    if (token === 'Bearer transient' && count === 1) return route.fulfill({ status: 503, json: { error: 'holder_session_unavailable' } });
     if (token === 'Bearer disabled') return route.fulfill({ status: 404, json: { error: 'not_configured' } });
     if (token === 'Bearer alias' || token === 'Bearer invalid') return route.fulfill({ status: 409, json: {
       error: 'canonical_home_required', home: token === 'Bearer alias' ? 'https://estate.example.invalid' : 'https://estate.example.invalid/#session=unexpected',
@@ -90,7 +104,7 @@ test('Today checks only a ready email Home, including on return, without sending
     const pending = input.via === 'email' && input.ready && input.deployed &&
       page.waitForResponse(origin + '/a2a/session/federated-credentials');
     await page.evaluate(state => window.show(state), input);
-    await expect(page.locator('.dashboard')).toBeAttached();
+    if (!input.credentials) await expect(page.locator('.dashboard')).toBeAttached();
     if (pending) await (await pending).finished();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   };
@@ -127,6 +141,39 @@ test('Today checks only a ready email Home, including on return, without sending
     ['Bearer grant', {action:'status'}], ['Bearer grant', {action:'grant-mailbox',wire:{synthetic:true}}],
     ['Bearer grant', {action:'status'}],
   ]);
+  const offset = requests.length;
+  await show('renew', { credentials: true, ready: false });
+  await expect(page.getByText('Preparing access to your vault…')).toBeVisible();
+  assert.equal(requests.length, offset);
+  await show('renew', { credentials: true });
+  const refresh = page.getByRole('button', { name: 'Refresh vault access' });
+  await expect(refresh).toBeVisible();
+  assert.equal(await page.evaluate(() => window.refreshes), undefined);
+  await refresh.click();
+  await expect(card.getByLabel('Email to verify')).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => window.refreshes), [['0x' + 'a'.repeat(40), 'email', 'renew', true]]);
+  await show('refused');
+  await refresh.click();
+  await expect(page.getByRole('alert')).toContainText('couldn’t confirm vault access');
+  await expect(card.getByLabel('Email to verify')).toHaveCount(0);
+  await show('key');
+  await expect(page.getByRole('link', { name: 'Review vault key access' })).toHaveAttribute('href', '/vault-key');
+  await expect(refresh).toHaveCount(0);
+  await expect(card.getByLabel('Email to verify')).toHaveCount(0);
+  await show('outage');
+  await expect(page.getByText('Home couldn’t read your vault.', { exact: false })).toBeVisible();
+  await expect(refresh).toHaveCount(0);
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect(card.getByLabel('Email to verify')).toBeVisible();
+  await show('transient');
+  await expect(card.getByLabel('Email to verify')).toBeVisible();
+  const before = csrfReads;
+  await show('stale');
+  await expect(card.getByLabel('Email to verify')).toBeVisible();
+  assert.equal(csrfReads, before + 1);
+  assert.deepEqual(requests.slice(offset), ['renew','renew','refused','key','outage','outage','outage','transient','transient','stale','stale']
+    .map(t => ['Bearer ' + t, { action: 'status' }]));
+  assert.equal(await page.evaluate(() => window.refreshes.length), 2);
   assert.equal(await page.evaluate(() => window.addressReads), 0);
   assert.deepEqual(failures, []);
 });
