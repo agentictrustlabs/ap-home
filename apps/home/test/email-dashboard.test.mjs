@@ -1,0 +1,117 @@
+// Exercise the dashboard, personal credential wrapper, status card and CSRF client together.
+// Replace unrelated dashboard widgets and vary the session as Home finishes provisioning.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect } from '@playwright/test';
+
+const home = new URL('../', import.meta.url);
+const require = createRequire(new URL('../../package.json', home));
+const { build } = createRequire(require.resolve('tsx'))('esbuild');
+
+async function dashboard() {
+  const { outputFiles } = await build({
+    stdin: { resolveDir: fileURLToPath(home), loader: 'tsx', contents: `
+      import { createRoot } from 'react-dom/client';
+      import { flushSync } from 'react-dom';
+      import Dashboard from './app/(portal)/page';
+      const root = createRoot(document.getElementById('root'));
+      window.addressReads = 0;
+      window.show = ({ via, token, ready, deployed }) => {
+        window.current = {
+          agentAddress: '0x' + 'a'.repeat(40), agentDeployed: deployed, credentialCheckReady: ready,
+          session: { token, via, fresh: false }, profile: { credential: 'oidc', emailSignIn: via === 'email' }
+        };
+        flushSync(() => root.render(<Dashboard />));
+      };
+    ` },
+    platform: 'browser', bundle: true, write: false, jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{ name: 'dashboard-fixtures', setup(builder) {
+      builder.onResolve({ filter: /\/(session|credentials|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui)$/ },
+        () => ({ path: 'fixtures', namespace: 'test' }));
+      builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
+        export const useSession = () => window.current;
+        export const readVerifiedEmails = async () => { window.addressReads++; return []; };
+        export const loadImpactProfile = async () => { window.addressReads++; return {}; };
+        export const whitelabel = { brand: {}, copy: {}, services: {} }, stewardedThings = () => [];
+        const empty = () => null;
+        export { empty as TodayView, empty as ExplorerLink, empty as AddressChip, empty as LockIcon,
+          empty as BuildingIcon, empty as LandmarkIcon, empty as DatabaseIcon, empty as ExternalLinkIcon,
+          empty as ShieldIcon, empty as CheckIcon, empty as Avatar, empty as personAvatarKey,
+          empty as useAvatar, empty as PageHead, empty as Section, empty as Card, empty as KeyValue,
+          empty as ConfirmSession };
+      ` }));
+    } }],
+  });
+  return outputFiles[0].text;
+}
+
+test('Today checks only a ready email Home, including on return, without sending or reading addresses', async t => {
+  const script = await dashboard();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: 'block' });
+  page.setDefaultTimeout(4000);
+  const origin = 'https://home.example.invalid';
+  const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
+  const failures = [], requests = [];
+  page.on('pageerror', error => failures.push(error.message));
+  await page.route('**/*', route => {
+    const r = route.request();
+    if (r.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (r.url() === origin + '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
+    if (r.url() !== origin + '/a2a/session/federated-credentials' || r.method() !== 'POST' || r.headers()['x-csrf-token'] !== csrf) {
+      failures.push('Unexpected request'); return route.abort();
+    }
+    const token = r.headers().authorization;
+    requests.push([token, r.postDataJSON()]);
+    if (token === 'Bearer disabled') return route.fulfill({ status: 404, json: { error: 'not_configured' } });
+    if (token === 'Bearer alias' || token === 'Bearer invalid') return route.fulfill({ status: 409, json: {
+      error: 'canonical_home_required', home: token === 'Bearer alias' ? 'https://estate.example.invalid' : 'https://estate.example.invalid/#session=unexpected',
+    } });
+    if (token === 'Bearer custody') return route.fulfill({ status: 403, json: { error: 'custody_required' } });
+    const saved = token === 'Bearer saved';
+    return route.fulfill({ json: { name: 'none', protectedNaming: false, connected: saved,
+      email: saved ? 'valid' : 'none', connection: saved ? 'verified' : 'none' } });
+  });
+  await page.goto(origin);
+  await page.addScriptTag({ content: script });
+  const card = page.getByRole('region', { name: 'Federation credentials' });
+  const show = async (token, options = {}) => {
+    const input = { token, via: 'email', ready: true, deployed: true, ...options };
+    const pending = input.via === 'email' && input.ready && input.deployed &&
+      page.waitForResponse(origin + '/a2a/session/federated-credentials');
+    await page.evaluate(state => window.show(state), input);
+    await expect(page.locator('.dashboard')).toBeAttached();
+    if (pending) await (await pending).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  for (const [session, options] of [['google', { via: 'Google' }], ['first', { deployed: false }], ['first', { ready: false }]]) {
+    await show(session, options);
+    await expect(card).toHaveCount(0);
+    assert.deepEqual(requests, []);
+  }
+  await show('first');
+  await expect(card.getByLabel('Email to verify')).toHaveValue('');
+  await show('saved');
+  await expect(card).toHaveCount(0);
+  await show('returning');
+  await expect(card.getByRole('button', { name: 'Send one code' })).toBeVisible();
+  await show('disabled');
+  await expect(card).toHaveCount(0);
+  await show('custody');
+  await expect(page.getByRole('link', { name: 'confirm your Home sign-in' })).toHaveAttribute('href', '/credentials');
+  await show('alias');
+  const target = page.getByRole('link', { name: 'open Credentials on estate.example.invalid' });
+  await expect(target).toHaveAttribute('href', 'https://estate.example.invalid/credentials');
+  await expect(target).toHaveAttribute('referrerpolicy', 'no-referrer');
+  await expect(card).toHaveCount(0);
+  await show('invalid');
+  await expect(target).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Try again in Credentials' })).toHaveAttribute('href', '/credentials');
+  assert.deepEqual(requests, ['first', 'saved', 'returning', 'disabled', 'custody', 'alias', 'invalid'].map(token => ['Bearer ' + token, { action: 'status' }]));
+  assert.equal(await page.evaluate(() => window.addressReads), 0);
+  assert.deepEqual(failures, []);
+});
