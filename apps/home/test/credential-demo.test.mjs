@@ -31,7 +31,7 @@ test('federation email in Home requires an explicit challenge and a separate vau
     if (url.pathname === '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
     if (url.pathname === '/test-mailbox') {
       inboxReads++;
-      return route.fulfill({ json: { code: '12345678' } });
+      return route.fulfill({ json: { code: '12345678', expiresInMs: 300000 } });
     }
     if (url.pathname !== '/a2a/session/federated-credentials') return route.abort();
     const h = request.headers();
@@ -43,8 +43,8 @@ test('federation email in Home requires an explicit challenge and a separate vau
     posts.push(body);
     if (status !== 200) return route.fulfill({ status, json: { error: status === 403 ? 'custody_required' : 'not_configured' } });
     switch (body.action) {
-      case 'send': view.connection = 'code'; break;
-      case 'confirm': view.connection = 'verified'; view.email = 'offered'; break;
+      case 'send': view.connection = 'code'; view.retryAfterSeconds = 30; break;
+      case 'confirm': delete view.retryAfterSeconds; view.connection = 'verified'; view.email = 'offered'; break;
       case 'connect': view.connected = true; break;
       case 'disconnect': view.connected = false; break;
       case 'accept': view.email = 'valid'; view.emailIssuerDid = issuer; break;
@@ -64,17 +64,22 @@ test('federation email in Home requires an explicit challenge and a separate vau
   await expect(button('Use a saved email')).toHaveCount(0);
   status = 200;
   await button('Refresh').click();
-  await button('Use a saved email').click();
+  await expect(button('Use a saved email')).toHaveCount(0);
+  await expect(button('View code')).toHaveCount(0);
+  await expect(page.getByLabel('Email to verify')).not.toBeEditable();
   await expect(page.getByLabel('Email to verify')).toHaveValue('one@example.invalid');
   assert.deepEqual(posts.map(p => p.action), ['status', 'status', 'status']);
   await button('Send one code').click();
   await expect(page.getByLabel('Eight-digit code')).toBeVisible();
+  await expect(button('Change email')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/Send another code/})).toBeDisabled();
   assert.equal(inboxReads, 0);
   await button('View code').click();
   await expect(page.getByLabel('Test code')).toHaveText('12345678');
   await page.getByLabel('Eight-digit code').fill('12345678');
   await button('Verify email').click();
   await expect(card).toContainText('Ready to review');
+  await expect(page.getByLabel('Test code')).toHaveCount(0);
   await button('Connect email').click();
   await expect(card).toContainText('Email connected to this Home');
   await expect(card).not.toContainText('Verified now');

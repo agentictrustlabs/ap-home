@@ -15,6 +15,7 @@ import { disposableCustodian } from './federated-journey-services.mts';
 import { fixtureTrustOptions } from './federated-trust-fixture.mts';
 
 const mailbox = 'one@example.invalid';
+type DemoRecord = {revision:number; connection?:{request:string; challenge:string}};
 function checkout(name: string) {
   const value = process.env['AP_ISSUER_' + name];
   if (!value) throw Error('Set AP_ISSUER_CORE, AP_ISSUER_FEDERATION and AP_ISSUER_STUDIO to trusted local checkouts');
@@ -33,7 +34,7 @@ async function estate(session: string) {
     const { now, profiles:{ EmailVerified } } = f.config;
     const keys = await disposableCustodian();
     let address: HolderMailbox | null = null;
-    let record: {revision:number} | null = null;
+    let record: DemoRecord | null = null;
     const holder = createEmailHolderWorker({
       HOLDER_SITE:JSON.stringify({estate,origin,audience,chainId:44,emailIssuer:EmailVerified.account.split(':')[2]}),
       HOLDER_SESSION:{
@@ -92,28 +93,77 @@ async function estate(session: string) {
         TRUST_REVISIONS:{verifyStatusRevision:trust.publication.verifyStatusRevision},
       },now),
     };
+    // Only this isolated inbox can observe the test issuer's ephemeral rows.
+    // Never expose a consumed, exhausted, replaced or expired PIN.
+    const live = f.db.prepare(`SELECT expires FROM mailbox_attempt
+      WHERE request=? AND challenge=? AND verified IS NULL AND remaining>0 AND expires>?`);
+    function inbox(value:DemoRecord|null) {
+      const c = value?.connection;
+      const row = c && live.get(c.request,c.challenge,now());
+      return row ? {code:f.state.code,expiresInMs:Number(row.expires)-now()} : {code:'',expiresInMs:0};
+    }
+    const epoch = now();
     return {
-      code:()=>f.state.code, close:()=>f.db.close(),
+      advance(elapsed:number) {
+        // The signed revision and the three fixture status lists must share
+        // the same whole-second validFrom/validUntil boundaries.
+        f.state.time = Math.max(now(),epoch + Math.floor(elapsed/1000)*1000);
+        return now()<validUntil;
+      },
+      inbox:()=>inbox(record), close:()=>f.db.close(),
       async act(action:JourneyAction) {
         if (action.action==='send' && action.email!==mailbox) throw Error('only_synthetic_mail');
-        return federatedHome(env,identity,session,{
-          async read(type) { assert.equal(type,FEDERATED_HOME); return structuredClone(record); },
+        let staged = record;
+        const home = federatedHome(env,identity,session,{
+          async read(type) { assert.equal(type,FEDERATED_HOME); return structuredClone(staged); },
           async write(type,value) {
             assert.equal(type,FEDERATED_HOME);
-            const next = value as {revision:number};
-            assert.equal(next.revision,(record?.revision??0)+1);
-            record=structuredClone(next);
+            const next = value as DemoRecord;
+            assert.equal(next.revision,(staged?.revision??0)+1);
+            staged=structuredClone(next);
           },
-        },now).act(action);
+        },now);
+        const view = await home.act(action);
+        // The issuer deliberately returns an indistinguishable challenge when
+        // throttled. Don't overwrite a usable inbox challenge in this demo.
+        if ((action.action==='send' || action.action==='resend') && !inbox(staged).code) {
+          staged = record;
+          if (!inbox(record).code) throw Error('no_active_test_code');
+          return home.act({action:'status'});
+        }
+        record=staged;
+        return view;
       },
     };
   } catch (error) { f.db.close(); throw error; }
 }
 
-export async function startEmailDemo(port=0) {
+export async function startEmailDemo(port=0, clock:()=>number=()=>performance.now()) {
   const session = crypto.randomUUID();
   const page = await compileEmailDemoPage(session);
-  const service = await estate(session);
+  let service = await estate(session);
+  let started:number|undefined;
+  let queue = Promise.resolve();
+  // All tabs share one synthetic person. Advance the fixture once per action
+  // and keep the time identical across its holder, issuer and trust checks.
+  function run(action?:JourneyAction) {
+    const result = queue.then(async ()=>{
+      const at = Math.floor(clock());
+      assert.ok(Number.isSafeInteger(at));
+      if (started!==undefined && !service.advance(at-started)) {
+        const previous = service;
+        service = await estate(session);
+        previous.close();
+        started = undefined;
+      }
+      if (!action) return service.inbox();
+      const view = await service.act(action);
+      if (action.action==='send') started ??= at;
+      return view;
+    });
+    queue = result.then(()=>{},()=>{});
+    return result;
+  }
   let host = '', token = '';
   const server = createServer(async (req,res)=>{
     res.setHeader('cache-control','no-store');
@@ -131,7 +181,7 @@ export async function startEmailDemo(port=0) {
           return res.end(page);
         }
         if (req.url==='/a2a/auth/csrf') return res.end(JSON.stringify({token}));
-        if (req.url==='/test-mailbox') return res.end(JSON.stringify({code:service.code()}));
+        if (req.url==='/test-mailbox') return res.end(JSON.stringify(await run()));
       }
       if (req.method!=='POST' || req.url!=='/a2a/session/federated-credentials') return refuse(404);
       if (req.headers.authorization!=='Bearer '+session || req.headers.origin!==origin ||
@@ -141,10 +191,12 @@ export async function startEmailDemo(port=0) {
         body+=chunk;
         if (body.length>4096) return refuse(413);
       }
-      res.end(JSON.stringify(await service.act(JSON.parse(body))));
+      const action = JSON.parse(body);
+      if (!action || typeof action.action!=='string') return refuse(409);
+      res.end(JSON.stringify(await run(action)));
     } catch { refuse(409); }
   });
-  server.on('close',service.close);
+  server.on('close',()=>{ void queue.then(()=>service.close()); });
   server.listen(port,'127.0.0.1');
   await once(server,'listening');
   const a = server.address();
