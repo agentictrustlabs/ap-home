@@ -47,6 +47,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   const sells = !!cfg && !!cfg.coin.commonsSubregistries[tld];
   const bridged = !!cfg && isBridged(cfg.coin);
   const name = `${label}.${tld}`;
+  const accredited = cfg?.credits?.rules.some(r => r.badge === 'accredited' && r.kinds.includes('naming'));
   // AP Commons' own price for this name, read from its registrar by this Home (never the package's table: the claim
   // reverts on any other number).
   const [price, setPrice] = useState<bigint | null>(null);
@@ -61,14 +62,14 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   }, [sells, label, tld]);
   const estate = estateDisplayName(cfg?.credits ?? null, whitelabel.brand.name);
   // The badge email: one of the person's verified Security emails when the Home has them, else typed.
-  const badgeEmail = (picked && picked !== OTHER ? picked : typed).trim();
+  const badgeEmail = accredited ? '' : (picked && picked !== OTHER ? picked : typed).trim();
   const free = bridged ? commons === 'available' : available;
 
   useEffect(() => {
     if (!cfg || !sells) return;
     void readAprimBalance(cfg, owner).then(setHeld).catch(() => setHeld(null));
-    if (cfg.credits) void readVerifiedEmails(owner).then((l) => { setEmails(l); if (l[0]) setPicked((p) => p || l[0]!); }).catch(() => setEmails([]));
-  }, [cfg, sells, owner]);
+    if (cfg.credits && !cfg.protectedNaming && !accredited) void readVerifiedEmails(owner).then((l) => { setEmails(l); if (l[0]) setPicked((p) => p || l[0]!); }).catch(() => setEmails([]));
+  }, [cfg, sells, owner, accredited]);
 
   // Commons' answer for the name, when Commons is another chain (debounced, like the card's own check).
   useEffect(() => {
@@ -81,7 +82,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
 
   // The gate's preview: does a rule cover this, does the person hold the badge now, and what is left for them.
   useEffect(() => {
-    if (!cfg?.credits || !sells || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
+    if (!cfg?.credits || cfg.protectedNaming || !sells || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
     let live = true;
     const t = setTimeout(async () => {
       const a = await askEstateGate(token, { kind: 'naming', preview: true, label, tld, ...(badgeEmail ? { email: badgeEmail } : {}) });
@@ -131,7 +132,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   }
 
   const canSelf = held !== null && price !== null && held >= price && free;
-  const showEstate = !!cfg.credits && coverage.state !== 'none';
+  const showEstate = !cfg.protectedNaming && !!cfg.credits && coverage.state !== 'none';
   // The email controls only when the rule that pays for names asks for a verified email (not for a demo person's badge).
   const askEmail = !!cfg.credits?.rules.some((r) => r.badge === 'email-verified' && r.kinds.includes('naming'));
   const commonsLine = !bridged || commons === null ? null
@@ -142,10 +143,12 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
     : commons === 'taken' ? `${name} is taken on AP Commons.`
     : commons === 'unclaimable' ? `${name} cannot be claimed on AP Commons.`
     : 'AP Commons could not be asked just now; try again in a moment.';
-  if (!showEstate && !canSelf && !commonsLine) return null;
+  const protectedName = cfg.protectedNaming && tld === 'me' && free;
+  if (!protectedName && !showEstate && !canSelf && !commonsLine) return null;
   return (
     <div style={{ ...box, fontSize: '.84rem' }}>
       {commonsLine && <p style={{ margin: '0 0 .4rem', ...mutedText }}>{commonsLine}</p>}
+      {protectedName && <p><a href="/credentials">Review estate sponsorship under Credentials</a></p>}
       {showEstate && (
         <>
           <p style={{ margin: '0 0 .4rem' }}>{coverage.state === 'covers' ? <strong>{coverageLine(estate, coverage, price)}</strong> : coverageLine(estate, coverage, price)}</p>
@@ -160,7 +163,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="your verified email on this Home" inputMode="email" aria-label="Your verified email on this Home" style={{ ...inputSty, flex: 1, minWidth: 200 }} disabled={busy !== null} />
             )}
             <BusyButton busy={busy === 'estate'} busyLabel={step || 'Claiming…'} style={btnPrimarySty} onClick={() => void pay('estate')} disabled={coverage.state !== 'covers' || busy !== null}>
-              {`Claim — ${estate} pays`}
+              {accredited ? 'Present badge and claim' : `Claim — ${estate} pays`}
             </BusyButton>
           </div>
           <p style={{ ...mutedText, fontSize: '.76rem', margin: '.35rem 0 0' }}>

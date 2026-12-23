@@ -1,0 +1,106 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  bitstringStatusEntries, buildStatusListCredential, createStatusBitstring,
+  encodeStatusList, issueVcJwt, setStatusBit, type IssueVcJwtOptions,
+} from '@agenticprimitives/verifiable-credentials';
+import { createHomeOfferVerifier, type HomeVerifierOptions } from '../src/federated-offers';
+import type { BadgeType, Offer } from '../src/federated-credentials';
+
+const now = 1_800_000_000_000;
+const iso = (sec: number) => new Date(now + sec * 1_000).toISOString();
+const hex = (char: string, n = 64) => ('0x' + char.repeat(n)) as `0x${string}`;
+const expected = {
+  subject: 'eip155:22:' + hex('2', 40), estate: 'test-estate', origin: 'https://home.example', audience: hex('8', 40),
+  offerRef: 'ec1b52fd-a4ab-46d3-b205-95fc4ec8a708', name: 'new-name.me', operationId: hex('e'),
+};
+async function fixture(type: BadgeType) {
+  const email = type === 'EmailVerified';
+  // Only tests mint an ephemeral key, and every signature is checked by Core.
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const address = hex(email ? '1' : '3', 40);
+  const profile = {
+    account: 'eip155:1:' + address, did: 'did:web:issuer.example:a:' + address, keyId: 'issue',
+    publicKeyJwk: { ...await crypto.subtle.exportKey('jwk', keys.publicKey) },
+    typeId: 'https://example.org/' + type, context: { holder: 'https://example.org/holder' },
+    pins: { definitionDigest: hex('a'), policyDigest: hex('b') }, rootDigest: hex('c'), frameworkDigest: hex('d'),
+    lifetimeSeconds: 600, revocationList: 'https://issuer.example/revoked', suspensionList: 'https://issuer.example/suspended',
+  };
+  const facet = { subjectAgent: address, keyId: profile.keyId, suite: 'es256-vc-jose',
+    publicKeyJwk: profile.publicKeyJwk, credentialTypes: [profile.typeId] };
+  const signing: IssueVcJwtOptions = { facet, signer: { alg: 'ES256',
+    sign: async bytes => new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes as BufferSource)),
+  } };
+  const entries = bitstringStatusEntries({ ...profile, index: 51 });
+  const subject = email ? { mailboxVerified: true } : { name: expected.name, epoch: 2 };
+  const sign = async (over: object = {}): Promise<Offer> => ({
+    type, format: 'vc+jwt',
+    credential: await issueVcJwt({
+      '@context': ['https://www.w3.org/ns/credentials/v2', profile.context],
+      id: 'urn:uuid:' + expected.offerRef, type: ['VerifiableCredential', profile.typeId], issuer: profile.did,
+      holder: expected.subject, validFrom: iso(-1), validUntil: iso(599),
+      credentialSubject: subject, credentialProfile: profile.pins, credentialStatus: entries, ...over,
+    }, signing),
+  });
+  const status = new Set<string>();
+  const fetchStatusList = vi.fn(async (listId: string) => {
+    const purpose = listId === profile.revocationList ? 'revocation' : 'suspension';
+    const bits = createStatusBitstring();
+    if (status.has(purpose)) setStatusBit(bits, 51, true);
+    return issueVcJwt(buildStatusListCredential({ issuerDid: profile.did, listId, purpose,
+      encodedList: await encodeStatusList(bits), validFrom: iso(-1), validUntil: iso(300) }), signing);
+  });
+  const verifyOwner = vi.fn(async () => true);
+  const readers: HomeVerifierOptions = {
+    now: () => now, profiles: { EmailVerified: profile, NameRegistered: profile },
+    resolveFacet: async () => ({ ok: true, facet }), fetchStatusList, verifyOwner,
+    resolveProtectedRole: async (_type, q) => ({
+      decision: 'match', checkedAt: q.now, freshUntil: q.now + 60,
+      leafDigest: hex('f'), path: [{ role: 'accreditor', subject: 'root' }, { role: 'issuer', subject: q.subject }],
+    }),
+  };
+  const verify = createHomeOfferVerifier(readers);
+  const check = async (over: object = {}) => verify(await sign(over), { ...expected, type });
+  return { sign, verify, check, readers, fetchStatusList, status, verifyOwner, subject, entries };
+}
+
+describe('federated Home offers', () => {
+  it('rechecks signed suspension, reinstatement and final revocation on every read', async () => {
+    const f = await fixture('EmailVerified');
+    const vc = await f.sign();
+    const ask = () => f.verify(vc, { ...expected, type: 'EmailVerified' });
+    expect(await ask()).toBe('valid');
+    f.status.add('suspension');
+    expect(await ask()).toBe('suspended');
+    f.status.clear();
+    expect(await ask()).toBe('valid');
+    f.status.add('revocation');
+    expect(await ask()).toBe('revoked');
+    f.fetchStatusList.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await ask()).toBe('unknown');
+  });
+  it('denies widened, unsigned, wrong-holder and misdirected signed statements', async () => {
+    const f = await fixture('EmailVerified');
+    const vc = await f.sign();
+    expect(await f.verify({ ...vc, credential: 'unsigned' }, { ...expected, type: 'EmailVerified' })).toBe('unknown');
+    expect(await f.check({ credentialSubject: { ...f.subject, email: 'private@example.test' } })).toBe('unknown');
+    expect(await f.check({ holder: expected.subject.replace(':22:', ':33:') })).toBe('unknown');
+    expect(await f.check({ credentialStatus: [f.entries[0]] })).toBe('unknown');
+    expect(await f.check({ credentialProfile: { definitionDigest: hex('e') } })).toBe('unknown');
+    f.fetchStatusList.mockClear();
+    expect(await f.check({ credentialStatus: [{ ...f.entries[0], statusListCredential: 'https://elsewhere.example/r' }] })).toBe('unknown');
+    expect(f.fetchStatusList).not.toHaveBeenCalled();
+    f.readers.resolveProtectedRole = async () => ({ decision: 'indeterminate' });
+    expect(await f.check()).toBe('unknown');
+  });
+  it('denies a target-only name and rechecks epoch against the exact settled operation', async () => {
+    const f = await fixture('NameRegistered');
+    expect(await f.check()).toBe('valid');
+    expect(f.verifyOwner).toHaveBeenCalledWith({ subject: expected.subject, name: expected.name, epoch: 2,
+      operationId: expected.operationId, nowSeconds: now / 1_000 });
+    f.verifyOwner.mockResolvedValue(false);
+    expect(await f.check()).toBe('unknown');
+    f.verifyOwner.mockClear();
+    expect(await f.check({ credentialSubject: { name: 'someone-else.me', epoch: 2 } })).toBe('unknown');
+    expect(f.verifyOwner).not.toHaveBeenCalled();
+  });
+});
