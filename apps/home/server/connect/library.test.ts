@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { generateBrokerKeypair, mintAgentSession } from '@agenticprimitives/connect';
 import { resolveOrigin } from '../_lib/origin';
 import { onRequestGet, onRequestPost } from './library';
@@ -350,6 +350,82 @@ describe('/connect/library — as a demo user (person scope)', () => {
     await post({ action: 'delete', id: folder.id });
     list = (await (await get()).json()).artifacts;
     expect(list.some((a: any) => a.name === 'reports' || a.folder === 'reports')).toBe(false);
+  });
+});
+
+describe('/connect/library — personal catalog read for Credentials', () => {
+  const key = `library:${DEMO_SA}`;
+  const entry = { id: 'item', kind: 'md', name: 'item.md', source: 'blob', folder: 'MyOrgWallet', grants: [] };
+  const absent = () => Response.json({ ok: true, record: null });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  function fixture(reply?: () => Response, cached?: typeof entry[]) {
+    const kv = makeKV();
+    if (cached) kv._map.set(key, JSON.stringify(cached));
+    const put = vi.spyOn(kv, 'put'), remove = vi.spyOn(kv, 'delete');
+    const runtime = 'https://runtime.invalid';
+    const local = { ...env, AUTH_CODES: kv, A2A_CUSTODY_URL: reply ? runtime : undefined };
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      calls.push(request.url);
+      const body = await request.json();
+      if (!reply || request.method !== 'POST' || body.session !== token || body.recordType !== 'content.catalog')
+        throw Error('unexpected runtime request');
+      return reply();
+    });
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    return {
+      async list() {
+        const res = await onRequestGet({ env: local, request: new Request(url + '?folder=MyOrgWallet', { headers }) });
+        expect(res.status).toBe(200);
+        return res.json();
+      },
+      sync: () => onRequestPost({ env: local, request: new Request(url, { method: 'POST', headers, body: JSON.stringify({ action: 'sync' }) }) }),
+      unchanged(reads = 1) {
+        expect(calls).toEqual(reply ? Array(reads).fill(`${runtime}/interactions/${DEMO_SA}/record.get`) : []);
+        expect(put).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        expect(kv._map.get(key)).toBe(JSON.stringify(cached));
+      },
+    };
+  }
+
+  it.each(['absent', 'empty'])('shows a confirmed empty vault without writing when the cache is %s', async state => {
+    const home = fixture(absent, state === 'empty' ? [] : undefined);
+    expect(await home.list()).toMatchObject({ source: 'vault', artifacts: [] });
+    home.unchanged();
+  });
+
+  it('preserves cached entries for explicit sync when the vault confirms no catalog', async () => {
+    const home = fixture(absent, [entry]);
+    expect(await home.list()).toMatchObject({ source: 'cache', canSync: true, artifacts: [entry] });
+    home.unchanged();
+  });
+
+  it.each([{record: []}, {record: [entry]}])('lists an explicit vault catalog, case %#', async ({ record }) => {
+    const home = fixture(() => Response.json({ ok: true, record }));
+    expect(await home.list()).toMatchObject({ source: 'vault', artifacts: record });
+  });
+
+  it.each([
+    { reason: 'no runtime configured', reply: undefined },
+    { reason: 'transport failure', reply: () => { throw Error('offline'); } },
+    { reason: 'HTTP refusal', reply: () => Response.json({ ok: true, record: null }, { status: 403 }) },
+    { reason: 'pending read', reply: () => Response.json({ ok: true, record: null }, { status: 202 }) },
+    { reason: 'explicit denial', reply: () => Response.json({ ok: false, record: null }) },
+    { reason: 'missing success marker', reply: () => Response.json({ record: null }) },
+    { reason: 'conflicting error', reply: () => Response.json({ ok: true, error: 'refused', record: null }) },
+    { reason: 'missing record key', reply: () => Response.json({ ok: true }) },
+    { reason: 'malformed catalog', reply: () => Response.json({ ok: true, record: {} }) },
+    { reason: 'invalid JSON', reply: () => new Response('invalid') },
+  ])('keeps the cache unconfirmed and refuses sync on $reason', async ({ reply }) => {
+    for (const cached of [[], [entry]]) {
+      const home = fixture(reply, cached);
+      expect(await home.list()).toMatchObject({ source: 'cache', canSync: false, artifacts: cached });
+      expect((await home.sync()).status).toBe(503);
+      home.unchanged(2);
+    }
   });
 });
 
