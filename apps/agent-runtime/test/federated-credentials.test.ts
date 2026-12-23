@@ -48,6 +48,25 @@ describe('Home personal credential ceremony', () => {
       expect(JSON.stringify(f.proof.mock.calls)).not.toContain(forbidden);
     }
   });
+  it('switches to a new mailbox challenge without carrying over the previous code or address', async () => {
+    const f = fixture();
+    await f.act(start);
+    const corrected = 'corrected@example.invalid';
+    const challenge = crypto.randomUUID();
+    const refs = { request: crypto.randomUUID(), holder: crypto.randomUUID(), mailboxVersion: crypto.randomUUID() };
+    f.opts.checks.open = async email => { expect(email).toBe(corrected); return refs; };
+    f.send.mockResolvedValueOnce({ state: 'accepted', challenge });
+    await f.act({ action: 'send', email: corrected });
+    f.opts.issuers.confirm = async (_, current, code) => {
+      if (current !== challenge || code !== '87654321') return { state: 'refused' };
+      return { state: 'recorded', receiptRef: crypto.randomUUID(), offerRef: crypto.randomUUID() };
+    };
+    await expect(f.act({ action: 'confirm', code: '12345678' })).rejects.toThrow();
+    expect(await f.act({ action: 'confirm', code: '87654321' })).toMatchObject({ email: 'offered', connected: false });
+    await f.act({ action: 'connect' });
+    expect(f.receipt).toHaveBeenCalledWith('signed.connection.receipt', expect.objectContaining({ ...refs, challenge }));
+    for (const value of [start.email, corrected, '12345678', '87654321']) expect(JSON.stringify(f.view())).not.toContain(value);
+  });
   it('does not upgrade a decline, misuse a challenge, or infer sponsorship', async () => {
     const f = fixture();
     await f.act(start);

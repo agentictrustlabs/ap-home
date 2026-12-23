@@ -29,6 +29,7 @@ export function FederatedCredentials({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(false);
   const [email, setEmail] = useState('');
+  const [changingEmail, setChangingEmail] = useState(false);
   const [code, setCode] = useState('');
   const [label, setLabel] = useState('');
   useEffect(() => {
@@ -43,13 +44,22 @@ export function FederatedCredentials({ token }: { token: string }) {
     setProblem(false);
     setCode('');
     setEmail('');
-    try { setView(await request(token, action)); }
+    try {
+      setView(await request(token, action));
+      if (action.action === 'send') setChangingEmail(false);
+    }
     catch {
       setProblem(true);
       // The request may have completed despite a lost response. Never retry
       // the mutation. A new read can only offer the next safe step.
       setView(await request(token, { action: 'status' }).catch(() => null));
     } finally { setBusy(false); }
+  };
+  const changeMailbox = (change: boolean) => {
+    setCode('');
+    setEmail('');
+    setProblem(false);
+    setChangingEmail(change);
   };
   if (!view && !problem) return null;
   const purchase = view?.purchase;
@@ -60,6 +70,7 @@ export function FederatedCredentials({ token }: { token: string }) {
   const badge = (type: BadgeType, title: string, status: Display) => (
     <div>
       <strong>{title}</strong> · {labels[status]}
+      {type === 'NameRegistered' && status === 'valid' && quote && <div>{quote.name}</div>}
       {status === 'offered' && <p>
         {type === 'EmailVerified'
           ? 'The federation confirms mailbox access. The credential omits your address.'
@@ -81,21 +92,23 @@ export function FederatedCredentials({ token }: { token: string }) {
       </div>}
       {view && <>
         {badge('EmailVerified', 'Email Verified', view.email)}
-        {view.connection === 'none' && <form onSubmit={e => {
+        {(view.connection === 'none' || (view.connection === 'code' && changingEmail)) && <form onSubmit={e => {
           e.preventDefault();
           void run({ action: 'send', email: email.trim() });
         }}>
-          <label>Email to verify{' '}<input type="email" autoComplete="email" style={inputSty} required maxLength={254}
+          <label>Email to verify{' '}<input type="email" autoComplete="off" disabled={busy} style={inputSty} required maxLength={254}
             value={email} onChange={e => setEmail(e.target.value)} /></label>{' '}
-          <button type="submit" disabled={busy} style={btnPrimarySty}>Send one code</button>
+          <button type="submit" disabled={busy} style={btnPrimarySty}>Send one code</button>{' '}
+          {changingEmail && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(false)}>Back to code</button>}
           <p style={mutedText}>The federation sends a code to this mailbox. You decide separately whether to connect it to this Home.</p>
         </form>}
-        {view.connection === 'code' && <form onSubmit={e => { e.preventDefault(); void run({ action: 'confirm', code }); }}>
+        {view.connection === 'code' && !changingEmail && <form onSubmit={e => { e.preventDefault(); void run({ action: 'confirm', code }); }}>
           <label>Eight-digit code{' '}<input required style={inputSty} autoComplete="one-time-code"
-            inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
+            disabled={busy} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
           <button type="submit" disabled={busy} style={btnPrimarySty}>Verify email</button>{' '}
           {action('Send another code', { action: 'resend' })}{' '}
-          {action('Resume verification', { action: 'resume' })}
+          {action('Resume verification', { action: 'resume' })}{' '}
+          <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>
         </form>}
         {view.connection === 'verified' && <div>
           <span>{view.connected ? 'Email connected to this Home.' : 'Your mailbox is separate from this Home.'}</span>{' '}
@@ -105,8 +118,13 @@ export function FederatedCredentials({ token }: { token: string }) {
         {badge('NameRegistered', 'Name Registered', view.name)}
         {view.protectedNaming && view.email === 'valid' && (!purchase || purchase.state === 'quoted') &&
           <form onSubmit={e => { e.preventDefault(); void run({ action: 'quote', name: label.toLowerCase() + '.me' }); }}>
-            <label>Public name{' '}<input required style={inputSty} maxLength={63} pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*"
-              value={label} onChange={e => setLabel(e.target.value)} />.me</label>{' '}
+            <label>Public name{' '}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '.25rem', maxWidth: '100%' }}>
+                <input required style={{ ...inputSty, minWidth: 0, width: '11rem' }} maxLength={63} pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*"
+                  value={label} onChange={e => setLabel(e.target.value)} />
+                <span>.me</span>
+              </span>
+            </label>{' '}
             <button type="submit" disabled={busy} style={btnSty}>Check sponsorship</button>
           </form>}
         {purchase?.state === 'quoted' && quote && view.email === 'valid' && <div>
