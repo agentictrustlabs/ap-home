@@ -25,8 +25,15 @@ export function holderScope(env: Env, subject: string): HomeScope {
 export async function liveBearer(env: Env, token: string, subject: string) {
   const {origin} = holderScope(env,subject);
   requireHolder(env.HOLDER_HOME_AUTH && token.length <= 16_384 && !/\s/.test(token));
+  // A private service binding does not populate the browser's Host and scheme.
+  // OpenNext uses these to reconstruct the issuer origin. Only holderScope's
+  // validated HTTPS pin may supply them, never the incoming request headers.
+  const { host } = new URL(origin);
   const result = await env.HOLDER_HOME_AUTH.fetch(new Request(origin + '/me/holder-session', {
-    redirect:'manual', headers:{ authorization:'Bearer ' + token, 'cache-control':'no-store' },
+    redirect:'manual', headers:{
+      host, 'x-forwarded-host':host, 'x-forwarded-proto':'https',
+      authorization:'Bearer ' + token, 'cache-control':'no-store',
+    },
   }));
   const expiry = Number(result.headers.get('x-ap-session-exp')) * 1000;
   requireHolder(result.status === 204 && Number.isSafeInteger(expiry) && expiry > Date.now());
