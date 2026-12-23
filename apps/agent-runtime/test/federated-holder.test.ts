@@ -167,6 +167,8 @@ describe('private holder release', () => {
     const proof = {session, scope:{...scope, connection, purpose:'email.connect',operation:'send'}};
     expect((await call('proof',proof)).status).toBe(200);
     expect(signed).toHaveLength(1);
+    expect(authorize.mock.calls[1]?.[2]).toBe(signed[0]!.nonce);
+    expect(authorize.mock.calls[1]?.[1].scope).toEqual(scope);
     expect(JSON.stringify(signed)).not.toContain(email);
     expect(JSON.stringify([signed,authorize.mock.calls])).not.toContain(session);
     env.HOLDER_SITE = JSON.stringify({...site,chainId:45});

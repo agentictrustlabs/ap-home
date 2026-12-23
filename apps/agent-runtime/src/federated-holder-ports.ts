@@ -1,11 +1,11 @@
 // Each private role has a separate release, a pinned site and just its own RPC
 // binding to the estate. No HTTP handler and no access to Home's broker store.
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { checkedMailbox, HOLDER_MAILBOX, type HolderMailbox, type HolderPrincipal } from './federated-holder.js';
+import { checkedMailboxView, checkedMailbox, HOLDER_MAILBOX, type HolderMailbox, type HolderPrincipal, type HolderIntent } from './federated-holder.js';
 import type { HomeScope } from './federated-credentials.js';
 import type { EmailHolderEnv } from './federated-holder-worker.js';
 
-type Port<K extends 'HOLDER_SESSION' | 'HOLDER_CUSTODY' | 'HOLDER_MAILBOX'> =
+type Port<K extends 'HOLDER_SESSION' | 'HOLDER_CUSTODY' | 'HOLDER_MAILBOX' | 'HOLDER_POLICY'> =
   { HOLDER_SITE: string; ESTATE: EmailHolderEnv[K] };
 
 function valid(site: string, owner: HolderPrincipal, scope?: HomeScope) {
@@ -43,7 +43,7 @@ export class MailboxPort extends WorkerEntrypoint<Port<'HOLDER_MAILBOX'>> {
     valid(this.env.HOLDER_SITE,owner,scope);
     const mailbox = await this.env.ESTATE.read(scope,key,owner);
     valid(this.env.HOLDER_SITE,owner,scope);
-    return checkedMailbox(mailbox,scope);
+    return checkedMailboxView(mailbox,scope);
   }
   async compareAndSet(scope: HomeScope, key: typeof HOLDER_MAILBOX, revision: number, next: HolderMailbox, owner: HolderPrincipal) {
     if (key !== HOLDER_MAILBOX || !scope || !Number.isSafeInteger(revision) || revision < 0 ||
@@ -52,5 +52,15 @@ export class MailboxPort extends WorkerEntrypoint<Port<'HOLDER_MAILBOX'>> {
     const written = await this.env.ESTATE.compareAndSet(scope,key,revision,next,owner);
     if (typeof written !== 'boolean') throw Error('mailbox_unavailable');
     return written;
+  }
+}
+
+export class PolicyPort extends WorkerEntrypoint<Port<'HOLDER_POLICY'>> {
+  async authorize(owner:HolderPrincipal,intent:HolderIntent,nonce?:string) {
+    valid(this.env.HOLDER_SITE,owner,intent.scope);
+    if (intent.operation==='proof' && intent.action.issuer!==JSON.parse(this.env.HOLDER_SITE).emailIssuer) return null;
+    const decision = await this.env.ESTATE.authorize(owner,intent,nonce);
+    valid(this.env.HOLDER_SITE,owner,intent.scope);
+    return decision;
   }
 }

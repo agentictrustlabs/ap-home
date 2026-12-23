@@ -1,6 +1,6 @@
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { liveBearer, mailboxCall } from './federated-holder-runtime.js';
-export { HolderSession, HolderCustody, HolderMailboxVault } from './federated-holder-runtime.js';
+export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease } from './federated-holder-runtime.js';
 import type { JourneyAction } from './federated-credentials.js';
 import { appAskAllowed } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
@@ -361,6 +361,8 @@ import { brokerGrantVerdict } from './broker-grant-gate.js';
 export interface Env extends NetworkEnv, FederatedHomeEnv {
   /** Bound only to this estate's own Home verifier. No broker database binding. */
   HOLDER_HOME_AUTH?: { fetch(request: Request): Promise<Response> };
+  /** Estate-private quota key. Never used for credential or account signatures. */
+  HOLDER_LIMIT_KEY?: string;
   /** Private-scripture W3 — the key-service token of the HOLDER caller (key-create + ES256_SHA256 only): her device keys. */
   AKCS_HOLDER_TOKEN?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
@@ -1406,6 +1408,13 @@ app.post('/session/federated-credentials', async (c) => {
         const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, federatedHome: true });
         if (out.ok !== true || out.recordType !== recordType) throw Error('vault_write_failed');
       },
+    }, Date.now, async intent => {
+      // The validated journey selects the action, issuer and current vault
+      // references. Only a fresh one-use handle goes to the email holder.
+      const validUntil = await liveBearer(env,session,identity.subject);
+      const permit = await mailboxCall(env,identity.subject,{action:'consent',intent,actor:authority.actor,validUntil});
+      if (typeof permit.reference!=='string') throw Error('holder_consent_unavailable');
+      return permit.reference;
     });
     const view = await journey.act(command as JourneyAction);
     if (view.email === 'none' || view.email === 'offered') {
