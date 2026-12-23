@@ -1,5 +1,5 @@
 // Each private role has a separate release, a pinned site and just its own RPC
-// binding to the estate. No HTTP handler and no access to Home's broker store.
+// binding to the estate. HTTP always refuses. Only a private service binding can call the RPC methods.
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { checkedMailboxView, checkedMailbox, HOLDER_MAILBOX, type HolderMailbox, type HolderPrincipal, type HolderIntent } from './federated-holder.js';
 import type { HomeScope } from './federated-credentials.js';
@@ -21,6 +21,7 @@ function valid(site: string, owner: HolderPrincipal, scope?: HomeScope) {
 }
 
 export class SessionPort extends WorkerEntrypoint<Port<'HOLDER_SESSION'>> {
+  override async fetch() {return new Response(null,{status:404});}
   async verifySession(token: string) {
     const owner = await this.env.ESTATE.verifySession(token);
     if (!owner) return null;
@@ -30,6 +31,7 @@ export class SessionPort extends WorkerEntrypoint<Port<'HOLDER_SESSION'>> {
   }
 }
 export class CustodyPort extends WorkerEntrypoint<Port<'HOLDER_CUSTODY'>> {
+  override async fetch() {return new Response(null,{status:404});}
   async hasCustody(owner: HolderPrincipal) {
     valid(this.env.HOLDER_SITE,owner);
     const ok = await this.env.ESTATE.hasCustody(owner);
@@ -38,6 +40,7 @@ export class CustodyPort extends WorkerEntrypoint<Port<'HOLDER_CUSTODY'>> {
   }
 }
 export class MailboxPort extends WorkerEntrypoint<Port<'HOLDER_MAILBOX'>> {
+  override async fetch() {return new Response(null,{status:404});}
   async read(scope: HomeScope, key: typeof HOLDER_MAILBOX, owner: HolderPrincipal) {
     if (key !== HOLDER_MAILBOX || !scope) throw Error('invalid_mailbox');
     valid(this.env.HOLDER_SITE,owner,scope);
@@ -56,6 +59,7 @@ export class MailboxPort extends WorkerEntrypoint<Port<'HOLDER_MAILBOX'>> {
 }
 
 export class PolicyPort extends WorkerEntrypoint<Port<'HOLDER_POLICY'>> {
+  override async fetch() {return new Response(null,{status:404});}
   async authorize(owner:HolderPrincipal,intent:HolderIntent,nonce?:string) {
     valid(this.env.HOLDER_SITE,owner,intent.scope);
     if (intent.operation==='proof' && intent.action.issuer!==JSON.parse(this.env.HOLDER_SITE).emailIssuer) return null;
