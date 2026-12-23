@@ -38,10 +38,12 @@ interface SessionCtx {
   agentDeployed: boolean;
   /** Vault setup and the existing interactions grant refresh have finished for this session. */
   credentialCheckReady: boolean;
+  /** In-memory only. Never serialize the sign-in address into a session or SSO cookie. */
+  signInEmail?: string;
   /** A Google return / link notice to surface in the UI (auto-cleared on dismiss). */
   notice: string | null;
   clearNotice(): void;
-  openSession(token: string, via: string, fresh: boolean): Promise<BasicProfile | null>;
+  openSession(token: string, via: string, fresh: boolean, email?: string): Promise<BasicProfile | null>;
   signOut(): void;
   /** Re-read `/me/profile`; resolves to what was read (null when it could not be read). */
   refreshProfile(): Promise<BasicProfile | null>;
@@ -120,6 +122,7 @@ export function hasSessionHandoff(): boolean {
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [emailHint, setEmailHint] = useState<{ session: Session; address: string } | null>(null);
   const [preparedSession, setPreparedSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<BasicProfile | null>(null);
   const [personName, setPersonName] = useState<string | null>(null);
@@ -142,11 +145,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     return () => { window.removeEventListener('storage', left); window.removeEventListener('pageshow', restored); };
   }, []);
 
-  const openSession = useCallback(async (token: string, via: string, fresh: boolean): Promise<BasicProfile | null> => {
+  const openSession = useCallback(async (token: string, via: string, fresh: boolean, email?: string): Promise<BasicProfile | null> => {
     // A FRESH connect is a person arriving, and they arrive as themselves: whatever name the previous
     // connection in this browser was acting as is not theirs to return to.
     if (fresh) forgetActingAsReturn();
-    setSession({ token, via, fresh });
+    const next = { token, via, fresh };
+    setEmailHint(via === 'email' && email ? { session: next, address: email } : null);
+    setSession(next);
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify({ token, via, deploymentEpoch: DEPLOYMENT_EPOCH })); // survive refresh (this origin)
     } catch {
@@ -172,6 +177,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(() => {
+    setEmailHint(null);
     // Full SSO teardown is `/logout`: it clears this origin AND front-channel-notifies
     // registered relying apps (Commons keeps its own cookie). In-place clear left those
     // apps signed in.
@@ -467,6 +473,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     agentName,
     agentDeployed,
     credentialCheckReady: !!session && preparedSession === session,
+    signInEmail: emailHint?.session === session ? emailHint.address : undefined,
     notice,
     clearNotice: () => setNotice(null),
     openSession,

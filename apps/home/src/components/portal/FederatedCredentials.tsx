@@ -21,6 +21,7 @@ type Props = {
   onConnect?: boolean;
   refreshAccess?: () => Promise<void>;
   grantMailbox?: () => Promise<unknown>;
+  readSignInEmail?: () => Promise<string | undefined>;
   readSavedEmails?: () => Promise<string[]>;
   confirmCustody?: ReactNode;
   fixedMailbox?: { address: string; instructions: ReactNode; inbox: ReactNode };
@@ -84,7 +85,7 @@ async function initialStatus(token: string, current: () => boolean) {
   return request(token, { action: 'status' });
 }
 
-export function FederatedCredentials({ token, refreshAccess, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, onConnect = false }: Props) {
+export function FederatedCredentials({ token, refreshAccess, readSignInEmail, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, onConnect = false }: Props) {
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
   const view = result && typeof result === 'object' && !('canonicalHome' in result) ? result : null;
   const generation = useRef(0);
@@ -94,7 +95,9 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(false);
-  const [email, setEmail] = useState('');
+  // A deliberate edit (even clearing the field) wins over a late vault read.
+  const [email, setEmail] = useState<string | null>(null);
+  const [signInEmail, setSignInEmail] = useState('');
   const [changingEmail, setChangingEmail] = useState(false);
   const [code, setCode] = useState('');
   const [label, setLabel] = useState('');
@@ -114,13 +117,14 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
   }, [view]);
   const clearPrivateInputs = () => {
     setCode('');
-    setEmail('');
+    setEmail(null);
     setChoices([]);
     setHint('');
   };
   useEffect(() => {
     const current = ++generation.current;
     clearPrivateInputs();
+    setSignInEmail('');
     setEngaged(false);
     setDismissed(false);
     setResult(null);
@@ -207,6 +211,19 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
     setChangingEmail(change);
   };
   const restart = !!view?.emailRestartAvailable;
+  const suggestEmail = !fixedMailbox && !dismissed && !!view &&
+    (!onConnect || engaged || (!view.emailDisconnected && (view.email === 'none' || view.email === 'offered')));
+  useEffect(() => {
+    setSignInEmail('');
+    if (!suggestEmail || !readSignInEmail) return;
+    let current = true;
+    void readSignInEmail().then(address => {
+      if (current && address) setSignInEmail(address);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [readSignInEmail, suggestEmail, token]);
+  // An in-flight challenge may belong to another mailbox. Never infer its recipient.
+  const emailToVerify = fixedMailbox?.address ?? email ?? (suggestEmail && !changingEmail ? signInEmail : '');
   const receiptExpired = !!view?.emailReceiptExpired && !view.connected;
   const purchase = view?.purchase;
   const quote = purchase?.quote;
@@ -292,6 +309,7 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
+      {suggestEmail && signInEmail && <div style={mutedText}>Signed in with <strong>{signInEmail}</strong></div>}
       {view?.mailboxGrantRequired && <div>
         <strong>Private mailbox access</strong>
         <p>Your agent needs permission to read and update the email verification record in your personal vault for 75 minutes. You’ll choose an address and request the code separately.</p>
@@ -307,11 +325,11 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
         {!restart && view.email !== 'none' && badge('EmailVerified', 'Email Verified', view.email)}
         {(restart || (view.email === 'none' && (view.connection === 'none' || (view.connection === 'code' && changingEmail)))) && <form onSubmit={e => {
           e.preventDefault();
-          void run({ action: restart ? 'restart' : 'send', email: fixedMailbox?.address ?? email.trim() });
+          void run({ action: restart ? 'restart' : 'send', email: emailToVerify.trim() });
         }}>
           <strong>{onConnect ? 'Get your Email Verified credential' : 'Verify an email with the federation'}</strong>
           <p style={mutedText}>{fixedMailbox ? fixedMailbox.instructions :
-            'Your agent can hold one Email Verified credential for this Home. Choose a mailbox for the federation to check. The signed credential keeps the address private.'}</p>
+            'You can verify your sign-in email or enter a different address. The credential keeps the address private.'}</p>
           {!fixedMailbox && readSavedEmails && <div style={{ marginBottom: '.5rem' }}>
             {choices.length ? <label>Saved email{' '}
               <select style={{ ...inputSty, maxWidth: '100%' }} disabled={busy} defaultValue="" onChange={e => {
@@ -325,7 +343,7 @@ export function FederatedCredentials({ token, refreshAccess, readSavedEmails, co
             {hint && <p role="status" style={mutedText}>{hint}</p>}
           </div>}
           <label>Email to verify{' '}<input type="email" autoComplete="off" disabled={busy} style={{ ...inputSty, marginBottom: '.75rem' }} required maxLength={254}
-            readOnly={!!fixedMailbox} value={fixedMailbox?.address ?? email} onChange={e => setEmail(e.target.value)} /></label>{' '}
+            readOnly={!!fixedMailbox} value={emailToVerify} onChange={e => setEmail(e.target.value)} /></label>{' '}
           <button type="submit" disabled={busy} style={btnPrimarySty}>{restart ? 'Start again and send one code' : 'Send one code'}</button>{' '}
           {changingEmail && !restart && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(false)}>Back to code</button>}
           {!fixedMailbox && <p style={mutedText}>Sending the code shares this address with the federation email service only for verification.</p>}
