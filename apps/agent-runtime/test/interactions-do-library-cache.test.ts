@@ -109,7 +109,14 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
   const verify = vi.spyOn(custody,'verifyHomeSession').mockResolvedValue({ok:true,sa:PERSON,caip:'eip155:84532:'+PERSON,
     principal:{kind:'siwe-eoa',id:PERSON,role:'custody-grade'}});
   const custodies = vi.spyOn(authority,'credentialCustodies').mockResolvedValue(true);
-  const home = vi.fn(async () => new Response(null,{status:204,headers:{'x-ap-session-exp':String(Math.floor(Date.now()/1000)+60)}}));
+  const home = vi.fn(async (request: Request) => {
+    // Service-bound requests lack the original browser headers. Reconstruct
+    // the issuer from the private hop as OpenNext does on Cloudflare.
+    const h = request.headers;
+    if (h.get('x-forwarded-proto') + '://' + h.get('host') !== origin || h.get('x-forwarded-host') !== h.get('host'))
+      return new Response(null,{status:403});
+    return new Response(null,{status:204,headers:{'x-ap-session-exp':String(Math.floor(Date.now()/1000)+60)}});
+  });
   const mailbox = vi.fn(async () => Response.json({ok:true,ready:false}));
   const status = async (w:ReturnType<typeof world>, code:number) => {
     const site = {
@@ -125,7 +132,8 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     const {token}=await csrf.json() as {token:string};
     const cookie=csrf.headers.get('set-cookie')!.split(';')[0]!;
     const res=await app.fetch(new Request(target+'/session/federated-credentials',{
-      method:'POST', headers:{origin,cookie,'x-csrf-token':token,authorization:'Bearer fixture','content-type':'application/json'},
+      method:'POST', headers:{origin,cookie,'x-csrf-token':token,authorization:'Bearer fixture','content-type':'application/json',
+        'x-forwarded-host':'untrusted.example','x-forwarded-proto':'http'},
       body:JSON.stringify({action:'status'}),
     }),site);
     expect(res.status).toBe(code);
