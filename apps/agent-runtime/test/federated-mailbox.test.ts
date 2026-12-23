@@ -12,7 +12,7 @@ import { SessionPort, CustodyPort, MailboxPort, PolicyPort } from '../src/federa
 import { fixture as signingFixture } from './email-holder-fixture.js';
 import HolderSigner from '../src/holder-signing-port.js';
 import HolderEvidence from '../src/holder-evidence-port.js';
-import { HolderSession, HolderCustody, HolderPolicy, HolderMailboxVault, HolderRelease, HolderSigning, liveBearer } from '../src/federated-holder-runtime';
+import { HolderSession, HolderCustody, HolderPolicy, HolderMailboxVault, HolderRelease, HolderSigning, HolderApprovalReader, liveBearer } from '../src/federated-holder-runtime';
 import type { Env, IncomingDelegation } from '../src/index';
 
 const addr = (n:string) => ('0x'+n.repeat(40)) as Address;
@@ -333,9 +333,14 @@ it('binds the private RPCs to one live send, independent verification and one de
     };
     const bind=<T extends object>(rpc:T)=>Object.assign(rpc,{env:runtime});
     const approval=bind(new HolderSigning()), release=bind(new HolderRelease());
+    const reader=bind(new HolderApprovalReader());
+    expect('deliver' in reader).toBe(false);
     const signer=Object.assign(new HolderSigner(),{env:{...f.env,HOLDER_SITE,HOLDER_KEY,
       HOLDER_APPROVAL:{async authorizeSigning(request: HolderProofRequest) {
+        expect(await reader.inspect(request)).toBeNull();
         const decision=await approval.authorizeSigning(request);
+        expect(await reader.inspect(request)).toEqual({proofDigest:digest(request),validUntil:request.expiresAt});
+        expect(await reader.inspect({...request,nonce:crypto.randomUUID()})).toBeNull();
         f.state.approved=!!decision;
         return decision;
       }},
