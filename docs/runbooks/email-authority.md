@@ -20,13 +20,13 @@ Set `NODE_EXTRA_CA_CERTS` to the operator's pinned infrastructure CA file. Keep 
 {
   "workload": {
     "mode": "pilot",
-    "issuer": "https://akcs-pilot.faithnet.internal",
-    "audience": "akcs-pilot",
+    "issuer": "https://ap1-email-workloads.faithnet.internal",
+    "audience": "ap1-email-workloads",
     "kid": "akcs-pilot-1",
     "publicKeyJwk": {"kty":"OKP","crv":"Ed25519","x":"<public x>"}
   },
   "pins": {
-    "baseUrl": "<AKCS HTTPS origin>",
+    "baseUrl": "https://email-kms.agenticprimitives.net",
     "site": "<object from HOLDER_SITE>",
     "profile": "<object from EMAIL_ISSUER.profile>",
     "holderKeyId": "<AKCS key UUID>",

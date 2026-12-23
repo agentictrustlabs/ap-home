@@ -4,7 +4,7 @@ import {LocalEs256Signer} from '@agenticprimitives/key-custody';
 import {credentialDigestOf as digest,issueVcJwt,bitstringStatusEntries} from '@agenticprimitives/verifiable-credentials';
 import {sha256} from 'viem';
 import {createEmailBroker} from '../src/evidence/email-broker.js';
-import {caller,emailWorkload,pilotExchange,roles} from '../src/evidence/email-workload.js';
+import {caller,emailWorkload,pilotExchange,pinWorkloadOrigin,roles,workloadConfig} from '../src/evidence/email-workload.js';
 import {evidenceLedger} from '../src/evidence/ledger.js';
 import {callBroker} from '../src/evidence/email-transport.js';
 import {fixture} from './email-holder-fixture.js';
@@ -125,8 +125,13 @@ it('reconstructs the exact VC-JWT and receipt and refuses changed observations',
 it('verifies the pilot signature, issuer and lifetime for every workload',async()=>{
   const pair=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
   const {x}=await crypto.subtle.exportKey('jwk',pair.publicKey);
-  const config={mode:'pilot' as const,issuer:'https://akcs-pilot.faithnet.internal' as const,audience:'akcs-pilot' as const,
-    kid:'pilot-1',publicKeyJwk:{kty:'OKP' as const,crv:'Ed25519' as const,x:x!}};
+  const config={mode:'pilot' as const,issuer:'https://ap1-email-workloads.faithnet.internal' as const,audience:'ap1-email-workloads' as const,
+    kid:'akcs-pilot-1' as const,publicKeyJwk:{kty:'OKP' as const,crv:'Ed25519' as const,x:x!}};
+  pinWorkloadOrigin('https://email-kms.agenticprimitives.net',config);
+  for(const base of ['https://kms.faithnet.io','https://other.invalid'])
+    expect(()=>pinWorkloadOrigin(base,config)).toThrow();
+  for(const change of [{issuer:'https://akcs-pilot.faithnet.internal'},{audience:'akcs-pilot'},{kid:'other'}])
+    expect(workloadConfig.safeParse({...config,...change}).success).toBe(false);
   const now=Math.floor(Date.now()/1000);
   const exchange=(patch:object={})=>pilotExchange('a'.repeat(43),async (url,opts)=>{
     expect(url).toBe('https://10.60.1.5:9447/v1/email-workload');

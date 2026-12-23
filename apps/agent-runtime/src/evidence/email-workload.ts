@@ -13,12 +13,18 @@ export const managedKey = z.strictObject({keyUrl:z.string(),clientId:z.string(),
 export const signingAuthority = z.strictObject({issuer:origin,audience:word,managed:managedKey});
 export type Authority = z.infer<typeof signingAuthority>;
 export const workloadConfig = z.discriminatedUnion('mode',[
-  z.strictObject({mode:z.literal('pilot'),issuer:z.literal('https://akcs-pilot.faithnet.internal'),
-    audience:z.literal('akcs-pilot'), kid:word, publicKeyJwk:z.strictObject({
+  z.strictObject({mode:z.literal('pilot'),issuer:z.literal('https://ap1-email-workloads.faithnet.internal'),
+    audience:z.literal('ap1-email-workloads'), kid:z.literal('akcs-pilot-1'), publicKeyJwk:z.strictObject({
       kty:z.literal('OKP'),crv:z.literal('Ed25519'),x:z.string().regex(/^[\w-]{43}$/)})}),
-  signingAuthority.extend({mode:z.literal('isolated')}).refine(p=>p.issuer!=='https://akcs-pilot.faithnet.internal'),
+  signingAuthority.extend({mode:z.literal('isolated')}).refine(p=>
+    !['https://akcs-pilot.faithnet.internal','https://ap1-email-workloads.faithnet.internal'].includes(p.issuer) &&
+    !['akcs-pilot','ap1-email-workloads'].includes(p.audience)),
 ]);
 
+export function pinWorkloadOrigin(baseUrl:string,workload:z.infer<typeof workloadConfig>) {
+  requireBroker(baseUrl!=='https://kms.faithnet.io' &&
+    ((workload.mode==='pilot')===(baseUrl==='https://email-kms.agenticprimitives.net')));
+}
 export const roles = ['holder','vc','receipt','bitstring','token','publication','data'] as const;
 export type Role = typeof roles[number];
 export const defaultTenant = (role:Role) => role==='holder' ? 'ap1-email-holder-v1' : role==='data' ? 'commons-email-vault-v1' : 'commons-email-v1';

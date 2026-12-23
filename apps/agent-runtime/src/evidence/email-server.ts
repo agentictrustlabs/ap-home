@@ -7,7 +7,7 @@ import {join,isAbsolute} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {createEmailBroker,emailPins} from './email-broker.js';
-import {emailWorkload,pilotExchange,requireBroker as check,time,workloadConfig} from './email-workload.js';
+import {emailWorkload,pilotExchange,pinWorkloadOrigin,requireBroker as check,time,workloadConfig} from './email-workload.js';
 import {evidenceLedger} from './ledger.js';
 
 process.umask(0o077);
@@ -36,6 +36,7 @@ function lease(role:'holder'|'issuer'|'vault',raw:string|undefined) {
   return grant.expiresAt;
 }
 const c=config();
+pinWorkloadOrigin(c.pins.baseUrl,c.workload);
 check(c.workload.issuer!==c.pins.evidence.issuer && c.workload.audience!==c.pins.evidence.audience);
 if(c.workload.mode==='isolated') check(c.workload.managed.publicKeyJwk.x!==c.pins.evidence.managed.publicKeyJwk.x);
 const exchange=c.workload.mode==='pilot' ? pilotExchange(read('exchange.token')) : undefined;
