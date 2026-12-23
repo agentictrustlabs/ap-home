@@ -1,7 +1,7 @@
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { liveBearer, mailboxCall } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
-import type { JourneyAction } from './federated-credentials.js';
+import { FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
 import { appAskAllowed } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
@@ -1367,6 +1367,17 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
+// This fixed set of failures is the only diagnostic sent to a signed-in Home.
+// Never classify a refusal by matching a raw provider message.
+type CredentialStageFailure = 'holder_session_unavailable' | 'credential_vault_unavailable' | 'holder_mailbox_unavailable';
+class CredentialFailure extends Error {
+  constructor(readonly code: CredentialStageFailure | 'credential_vault_grant_required') { super(code); }
+}
+async function credentialStep<T>(code: CredentialStageFailure, run: () => Promise<T>): Promise<T> {
+  try { return await run(); }
+  catch (e) { throw e instanceof CredentialFailure ? e : new CredentialFailure(code); }
+}
+
 // Spec 462. Direct person-to-agent ceremony, separate from login, ask,
 // relying-app sessions and model-visible tools. Global CSRF protection applies.
 app.post('/session/federated-credentials', async (c) => {
@@ -1377,6 +1388,7 @@ app.post('/session/federated-credentials', async (c) => {
   const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
   if (!session || !origin || !buildAllowedOriginMatcher(env)(origin) || !env.ESTATE_ID) return c.json({ error: 'session_required' }, 401);
   const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
   if (!who.ok || who.principal.role !== 'custody-grade' ||
       who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
     return c.json({ error: 'custody_required' }, 403);
@@ -1394,39 +1406,46 @@ app.post('/session/federated-credentials', async (c) => {
     // origin. Do not forward its token, replay a write or read its vault here.
     const home = credentialHomeOrigin(env.FEDERATED_HOME_ORIGIN, origin, env.ALLOWED_ORIGINS);
     if (home !== origin) return c.json({ error: 'canonical_home_required', home }, 409);
-    const validUntil = await liveBearer(env, session, identity.subject);
+    const live = () => credentialStep('holder_session_unavailable', () => liveBearer(env, session, identity.subject));
+    const mailbox = (input: Parameters<typeof mailboxCall>[2]) =>
+      credentialStep('holder_mailbox_unavailable', () => mailboxCall(env, identity.subject, input));
+    const validUntil = await live();
     const authority = { actor: actor.credential, validUntil };
     if (command?.action === 'grant-mailbox') {
       if (Object.keys(command).sort().join(',') !== 'action,wire') return c.json({error:'invalid_action'},400);
-      const out = await mailboxCall(env,identity.subject,{action:'grant',wire:command.wire,...authority});
-      if (out.granted !== true) throw Error('mailbox_grant_refused');
+      const out = await mailbox({action:'grant',wire:command.wire,...authority});
+      if (out.granted !== true) throw new CredentialFailure('holder_mailbox_unavailable');
       return c.json({granted:true});
     }
     const journey = federatedHome(env, identity, session, {
-      read: async recordType => {
+      read: recordType => credentialStep('credential_vault_unavailable', async () => {
         const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, federatedHome: true });
         if (out.ok !== true || out.recordType !== recordType || out.data === undefined) throw Error('vault_read_failed');
         return out.data;
-      },
-      write: async (recordType, record) => {
+      }),
+      write: (recordType, record) => credentialStep('credential_vault_unavailable', async () => {
         const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, federatedHome: true });
         if (out.ok !== true || out.recordType !== recordType) throw Error('vault_write_failed');
-      },
+      }),
     }, Date.now, async intent => {
       // The validated journey selects the action, issuer and current vault
       // references. Only a fresh one-use handle goes to the email holder.
-      const validUntil = await liveBearer(env,session,identity.subject);
-      const permit = await mailboxCall(env,identity.subject,{action:'consent',intent,actor:authority.actor,validUntil});
-      if (typeof permit.reference!=='string') throw Error('holder_consent_unavailable');
+      const validUntil = await live();
+      const permit = await mailbox({action:'consent',intent,actor:authority.actor,validUntil});
+      if (typeof permit.reference!=='string') throw new CredentialFailure('holder_mailbox_unavailable');
       return permit.reference;
     });
     const view = await journey.act(command as JourneyAction);
     if (view.email === 'none' || view.email === 'offered') {
-      const grant = await mailboxCall(env,identity.subject,{action:'ready',...authority});
+      const grant = await mailbox({action:'ready',actor:authority.actor,
+        validUntil:authority.validUntil > Date.now() ? authority.validUntil : await live()});
+      if (typeof grant.ready !== 'boolean') throw new CredentialFailure('holder_mailbox_unavailable');
       if (grant.ready !== true) return c.json({...view, mailboxGrantRequired:true});
     }
     return c.json(view);
-  } catch {
+  } catch (e) {
+    if (e instanceof CredentialFailure)
+      return c.json({error:e.code}, e.code === 'credential_vault_grant_required' ? 409 : 503);
     // Never relay service, vault or JSON parser details. Re-read state to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
@@ -7287,6 +7306,10 @@ export async function callInteractionsInternal(env: Env, principal: string, op: 
   }));
   chargeBill(res.headers, op); // spec 396 W3 — the op's cost, onto the run's bill when one is open
   const out = (await res.json().catch(() => ({}))) as Record<string, unknown> & { ok?: boolean; error?: string };
+  if ((op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite') &&
+      out.ok === false && out.needsEnable === true && out.recordType === FEDERATED_HOME &&
+      (payload as {federatedHome?:boolean} | null)?.federatedHome === true)
+    throw new CredentialFailure('credential_vault_grant_required');
   if (!res.ok || out.ok === false) throw new Error(String(out.error ?? `${op} failed (${res.status})`));
   return out;
 }

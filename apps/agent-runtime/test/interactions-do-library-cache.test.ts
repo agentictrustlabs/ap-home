@@ -2,14 +2,18 @@
 // from the vault — ~1 s a round trip, twice a save. Every write of them passes through this object's `writeDoc`, so the
 // runtime's internal read is answered from what was last written or read here, for a minute. A failed write drops the
 // entry; records outside the Library are always read from the vault.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import * as custody from '../src/custody-oidc.js';
+import * as authority from '../src/stands-for.js';
+import { FEDERATED_HOME } from '../src/federated-credentials.js';
+import app, { type Env } from '../src/index.js';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
 
 const PERSON = '0x1111111111111111111111111111111111111111';
 const MARKER = 'test-internal-marker';
 
-function world() {
+function world(grantState = 'legacy', readResult?: unknown) {
   const records = new Map<string, unknown>();
   const reads: string[] = [];
   const fail = { write: false };
@@ -23,13 +27,17 @@ function world() {
         records.set(String(a.recordType), a.data);
         return ok({ ok: true });
       }
-      if (tool === 'get_vault_record') { reads.push(String(a.recordType)); return ok({ ok: true, data: records.get(String(a.recordType)) ?? null }); }
+      if (tool === 'get_vault_record') { reads.push(String(a.recordType)); return ok(readResult ?? { ok: true, data: records.get(String(a.recordType)) ?? null }); }
       return ok({ ok: true, records: [] });
     },
   };
-  const cav = buildVaultRecordScopeCaveat([{ server: 'demo-mcp', resources: [...REQUIRED_SCOPES], ops: ['read', 'write'] }] as never);
+  const resources = grantState === 'stale' ? REQUIRED_SCOPES.slice(1) : [...REQUIRED_SCOPES];
+  const groups = [{server:'demo-mcp', resources, ops:['read','write']}];
+  if (grantState !== 'legacy') groups.push({server:grantState === 'other' ? 'wrong-server' : 'demo-mcp',
+    resources:['vault:' + FEDERATED_HOME], ops:grantState === 'read' ? ['read'] : ['read','write']});
+  const cav = buildVaultRecordScopeCaveat(groups as never);
   const grant = { delegator: PERSON, delegate: '0x4444444444444444444444444444444444444444', authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: cav.enforcer, terms: cav.terms, args: '0x' }], salt: '0', signature: `0x${'ab'.repeat(65)}` };
-  const m = new Map<string, unknown>([['state', { grant }]]);
+  const m = new Map<string, unknown>([['state', grantState === 'absent' ? {} : {grant}]]);
   const obj = new InteractionsDO(
     { storage: { async get(k: string) { return m.get(k); }, async put(k: string, v: unknown) { m.set(k, v); }, async delete(k: string) { m.delete(k); } } } as never,
     { RPC_URL: 'https://rpc.test', CHAIN_ID: '84532', MCP_URL: 'https://mcp.test', A2A_INTERNAL_MARKER: MARKER } as never,
@@ -37,7 +45,7 @@ function world() {
   );
   const op = async (name: string, body: Record<string, unknown>) =>
     (await (await obj.fetch(new Request(`https://do/interactions/${PERSON}/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': MARKER }, body: JSON.stringify(body) }))).json()) as Record<string, unknown>;
-  return { records, reads, fail, op };
+  return { records, reads, fail, op, obj };
 }
 
 describe("the person's Library records, served from their object", () => {
@@ -78,7 +86,7 @@ describe("the person's Library records, served from their object", () => {
 });
 
 it('serializes competing holder revisions and keeps both private records out of general reads', async () => {
-  const w = world();
+  const w = world('current');
   const recordType = 'credential.federated:home';
   const body = { recordType, federatedHome: true,
     record: { type: 'ap.home-federated-credentials.v1', subject: 'eip155:84532:' + PERSON, revision: 1 } };
@@ -91,5 +99,62 @@ it('serializes competing holder revisions and keeps both private records out of 
     const result = await w.op('internal.coordination.vaultRead', entry);
     expect(result.ok).toBe(false);
     expect(result.data).toBeUndefined();
+  }
+});
+
+
+it('reports an actionable grant gap and distinguishes unavailable services on a signed-in status request', async () => {
+  const origin = 'https://home.example', target = 'https://runtime.example';
+  const prior = process.env.CSRF_SECRET;
+  const verify = vi.spyOn(custody,'verifyHomeSession').mockResolvedValue({ok:true,sa:PERSON,caip:'eip155:84532:'+PERSON,
+    principal:{kind:'siwe-eoa',id:PERSON,role:'custody-grade'}});
+  const custodies = vi.spyOn(authority,'credentialCustodies').mockResolvedValue(true);
+  const home = vi.fn(async () => new Response(null,{status:204,headers:{'x-ap-session-exp':String(Math.floor(Date.now()/1000)+60)}}));
+  const mailbox = vi.fn(async () => Response.json({ok:true,ready:false}));
+  const status = async (w:ReturnType<typeof world>, code:number) => {
+    const site = {
+      CHAIN_ID:'84532', ESTATE_ID:'test-estate', ALLOWED_ORIGINS:origin, CSRF_SECRET:'ab'.repeat(32),
+      A2A_INTERNAL_MARKER:MARKER, FEDERATED_HOME_ORIGIN:origin,
+      FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience:'0x'+'8'.repeat(40),profiles:{EmailVerified:{}}}),
+      FEDERATED_HOLDER:{}, FEDERATED_ISSUERS:{}, FEDERATED_TRUST:{}, FEDERATED_RECEIPTS:{},
+      HOLDER_HOME_AUTH:{fetch:home},
+      INTERACTIONS:{idFromName:(id:string)=>id,get:()=>({fetch:(req:Request)=>
+        req.url.endsWith('/internal.holder.mailbox') ? mailbox() : w.obj.fetch(req)})},
+    } as unknown as Env;
+    const csrf = await app.fetch(new Request(target+'/auth/csrf',{headers:{origin}}),site);
+    const {token}=await csrf.json() as {token:string};
+    const cookie=csrf.headers.get('set-cookie')!.split(';')[0]!;
+    const res=await app.fetch(new Request(target+'/session/federated-credentials',{
+      method:'POST', headers:{origin,cookie,'x-csrf-token':token,authorization:'Bearer fixture','content-type':'application/json'},
+      body:JSON.stringify({action:'status'}),
+    }),site);
+    expect(res.status).toBe(code);
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    return res.json();
+  };
+  try {
+    for (const state of ['absent','stale','legacy','other','read']) {
+      const w=world(state);
+      expect(await status(w,409)).toEqual({error:'credential_vault_grant_required'});
+      expect(await w.op('internal.coordination.vaultWrite',{federatedHome:true,recordType:FEDERATED_HOME}))
+        .toMatchObject({ok:false,needsEnable:true});
+      expect(w.reads).toEqual([]);
+    }
+    expect(await status(world('current',{ok:false,error:'record_scope_denied'}),409))
+      .toEqual({error:'credential_vault_grant_required'});
+    for (const broken of [{ok:true},{}, {ok:false,error:'private service auth failed'}])
+      expect(await status(world('current',broken),503)).toEqual({error:'credential_vault_unavailable'});
+    home.mockResolvedValueOnce(new Response('private refusal',{status:401}));
+    expect(await status(world('current'),503)).toEqual({error:'holder_session_unavailable'});
+    expect(mailbox).not.toHaveBeenCalled();
+    mailbox.mockResolvedValueOnce(Response.json({ok:false,error:'private mailbox failure'},{status:403}));
+    expect(await status(world('current'),503)).toEqual({error:'holder_mailbox_unavailable'});
+    expect(await status(world('current'),200)).toMatchObject({email:'none',mailboxGrantRequired:true});
+    custodies.mockResolvedValueOnce(false);
+    expect(await status(world('legacy'),403)).toEqual({error:'custody_required'});
+  } finally {
+    verify.mockRestore(); custodies.mockRestore();
+    if (prior===undefined) delete process.env.CSRF_SECRET;
+    else process.env.CSRF_SECRET=prior;
   }
 });
