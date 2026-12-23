@@ -136,6 +136,10 @@ it('checks this bearer only at the pinned Home and refuses signout, redirect and
   expect(await liveBearer(site,'opaque',scope.subject)).toBeGreaterThan(Date.now());
   const request = fetch.mock.calls[0]![0];
   expect(request.url).toBe(scope.origin+'/me/holder-session');
+  expect(request.headers.get('host')).toBe(new URL(scope.origin).host);
+  expect(request.headers.get('x-forwarded-host')).toBe(new URL(scope.origin).host);
+  expect(request.headers.get('x-forwarded-proto')).toBe('https');
+  expect(request.headers.has('cookie')).toBe(false);
   expect(request.redirect).toBe('manual');
   expect(request.headers.get('authorization')).toBe('Bearer opaque');
   for (const status of [401,302,403,204,503]) {
@@ -143,6 +147,9 @@ it('checks this bearer only at the pinned Home and refuses signout, redirect and
     await expect(liveBearer(site,'opaque',scope.subject)).rejects.toThrow();
   }
   await expect(liveBearer(site,'opaque','eip155:322:'+addr('1'))).rejects.toThrow();
+  for (const pin of ['http://estate.example.invalid','https://elsewhere.example.invalid',scope.origin+'/other']) {
+    await expect(liveBearer({...site,FEDERATED_HOME_ORIGIN:pin},'opaque',scope.subject)).rejects.toThrow();
+  }
   expect(fetch).toHaveBeenCalledTimes(6);
 });
 
