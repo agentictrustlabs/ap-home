@@ -269,7 +269,11 @@ AP_PROVISION`, { secret: true });
     const verify = (s: KmsState) => {
       requireOwner(s, label);
       if (!s.tenant || !['vault','runtime','home'].every(role=>s.callers.includes(id+'-'+role))
-          || runtimeGrant(s,k) !== 'current') throw Error('The vault cannot confirm the three callers and runtime signing purposes');
+          || !['current', ...(process.env.AKCS_STATUS_OMITS_PURPOSES === '1' ? ['unknown'] : [])].includes(runtimeGrant(s,k))) throw Error('The vault cannot confirm the three callers and runtime signing purposes');
+      // akcs 0.1.0 reports signing purposes for no caller of any tenant, so "current" can never be read back from it.
+      // The runtime caller is still bound with --signing-purposes; only the read-back is missing, which ensureKeyVault
+      // already tolerates. An operator whose key service is that version says so with AKCS_STATUS_OMITS_PURPOSES=1;
+      // without it the read-back is required, as before.
     };
     verify(st);
     const missing = purposes.filter(p=>!st.keys[id+'-'+p]);
