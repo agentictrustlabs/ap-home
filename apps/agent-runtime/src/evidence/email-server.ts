@@ -6,6 +6,7 @@ import {openSync,closeSync,readFileSync,statSync} from 'node:fs';
 import {join,isAbsolute} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
+import {privateEmailCustody} from './email-private-custody.js';
 import {createEmailBroker,emailPins} from './email-broker.js';
 import {emailWorkload,pilotExchange,pinWorkloadOrigin,requireBroker as check,time,workloadConfig} from './email-workload.js';
 import {evidenceLedger} from './ledger.js';
@@ -43,7 +44,7 @@ const exchange=c.workload.mode==='pilot' ? pilotExchange(read('exchange.token'))
 const workload=emailWorkload(c.workload,exchange);
 check(statSync(dbPath).isFile());
 const {consume}=evidenceLedger(new DatabaseSync(dbPath));
-const broker=createEmailBroker(c.pins,{consume,workload,now:Date.now});
+const broker=createEmailBroker(c.pins,{consume,workload,now:Date.now,fetch:c.workload.mode==='pilot'?privateEmailCustody():fetch});
 if(process.argv[2]==='--check'){
   callers.parse(JSON.parse(read('callers.json')));
   process.exit(0);

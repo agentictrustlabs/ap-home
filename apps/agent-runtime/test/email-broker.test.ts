@@ -147,3 +147,19 @@ it('verifies the pilot signature, issuer and lifetime for every workload',async(
   for(const patch of [{sub:caller('data')},{iss:'other'},{iat:now+1},{exp:now+31},{aud:'other'}])
     await expect(issue(patch)('vc')).rejects.toThrow();
 });
+
+import {privateEmailCustody} from '../src/evidence/email-private-custody.js';
+it('routes the dedicated custody origin through the exact private endpoint',async()=>{
+  const send=vi.fn(async()=>Response.json({}));
+  const transport=privateEmailCustody(send);
+  const base='https://email-kms.agenticprimitives.net';
+  const path='/v1/keys/'+uuid()+'/sign';
+  const init={method:'POST',redirect:'manual' as const,headers:{authorization:'Bearer fake','x-akcs-tenant-id':'test',
+    'x-akcs-body-sha256':'fake'},body:'{}'};
+  await transport(base+path,init);
+  expect(send).toHaveBeenCalledWith('https://10.60.1.5:9443'+path,init);
+  for(const url of [base+'.evil.invalid'+path,base+path+'?foo',base+'/v1/admin',base+'/../'+path])
+    await expect(transport(url,init)).rejects.toThrow();
+  await expect(transport(base+path,{...init,redirect:'follow'})).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(1);
+});
