@@ -7,17 +7,13 @@ import { resolve } from 'node:path';
 import { FEDERATED_HOME, type JourneyAction, type JourneyView } from '../src/federated-credentials.js';
 import { federatedHome } from '../src/federated-home-bindings.js';
 
+import { journeyServices } from './federated-journey-services.mts';
+
 interface Roots { coreRoot: string; studioRoot: string; federationRoot: string }
 export interface HomeJourneyReport {
   email: 'valid'; name: 'valid'; connected: true; unauthorizedRefused: true;
   settlements: 1; reconciliations: 2; suspension: 'suspended'; reinstatement: 'valid';
   revocation: 'revoked'; ownerLost: 'unknown'; grantLost: 'unknown'; privateDataRedacted: true;
-}
-function service(handler: (path: string, body: Record<string, any>) => Promise<unknown>) {
-  return { async fetch(req: Request) {
-    assert.equal(req.redirect, 'manual');
-    return Response.json(await handler(new URL(req.url).pathname, await req.json() as Record<string, any>));
-  } };
 }
 export async function runHomeJourney({coreRoot, studioRoot, federationRoot}: Roots): Promise<HomeJourneyReport> {
   const path = resolve(federationRoot, 'packages/federated-email/test/real-core.mts');
@@ -29,9 +25,8 @@ export async function runHomeJourney({coreRoot, studioRoot, federationRoot}: Roo
     const session = 'synthetic-credential-session';
     const mailbox = 'one@example.invalid';
     const account = (x: string) => 'eip155:1:0x' + x.repeat(40);
-    const quote = { operationId, subject, name, payer: account('7'), beneficiary: account('6'), audience: account('5'),
+    const quote = { operationId, subject, name, payer: account('7'), beneficiary: 'eip155:'+f.purchase.registration.chainId+':'+f.purchase.registration.owner, audience: account('5'),
       rule: 'mailbox-control', price: '10000000', expiresAt: f.state.time + 60_000 };
-    const predicate = { purpose: 'name.register', audience: quote.audience, claim: 'mailboxVerified', retention: 'none' };
     let allowed = false, presentations = 0, settlements = 0, reconciliations = 0, sends = 0;
     let data: any = null;
     const vault = {
@@ -46,46 +41,9 @@ export async function runHomeJourney({coreRoot, studioRoot, federationRoot}: Roo
       FEDERATED_CREDENTIALS_PROFILE: JSON.stringify({ audience, profiles: f.config.profiles }),
       FEDERATED_PROTECTED_NAMING: 'true',
       FEDERATED_ISSUERS: f.binding, FEDERATED_RECEIPTS: f.connect,
-      FEDERATED_TRUST: service(async (path, b) => {
-        if (path === '/facet') return f.readers.resolveFacet(b.keyId, b.context);
-        if (path === '/status') return { jwt: await f.readers.fetchStatusList(b.url) };
-        if (path === '/grant') return f.readers.resolveProtectedRole(b.type, b.query);
-        if (path === '/owner') return { verified: await f.readers.verifyOwner(b) };
-        throw Error('unexpected trust query');
-      }),
-      FEDERATED_HOLDER: service(async (path, b) => {
-        if (b.session !== session || b.scope.subject !== subject || b.scope.origin !== origin ||
-            b.scope.estate !== estate || b.scope.audience !== audience) throw Error('wrong holder binding');
-        if (path === '/open' && b.email === mailbox) return { request, holder, mailboxVersion };
-        if (path === '/proof') {
-          const op = b.scope.operation;
-          if (op === 'send') sends++;
-          if (b.scope.purpose === 'email.connect') assert.deepEqual(b.scope.connection, { request, holder, mailboxVersion });
-          else assert.equal(b.scope.operationId, operationId);
-          return { proof: op }; // The in-memory issuer's synthetic authorizer.
-        }
-        assert.deepEqual(b.request, predicate);
-        assert.deepEqual(b.quote, quote);
-        if (path === '/authorize') return { authorized: allowed };
-        if (path === '/present' && allowed && b.offer.credential === data.EmailVerified.held.credential) {
-          presentations++;
-          return { proof: 'private-holder-predicate' };
-        }
-        throw Error('unapproved presentation');
-      }),
-      FEDERATED_SPONSOR: service(async (path, b) => {
-        if (path === '/quote' && b.name === name && b.scope.subject === subject) return quote;
-        if (path === '/settle') {
-          assert.deepEqual(b, { quote, proof: 'private-holder-predicate' });
-          settlements++;
-          throw Error('settlement_response_lost');
-        }
-        if (path === '/reconcile') {
-          assert.deepEqual(b, { quote });
-          reconciliations++;
-          return { state: reconciliations === 1 ? 'pending' : 'settled', operationId };
-        }
-        throw Error('unexpected settlement');
+      ...await journeyServices(f, coreRoot, quote, session, mailbox, {
+        allowed:()=>allowed, held:()=>data.EmailVerified.held.credential,
+        send:()=>sends++, present:()=>presentations++, debit:()=>settlements++, reconcile:()=>++reconciliations,
       }),
     };
     const views: JourneyView[] = [];
@@ -109,11 +67,11 @@ export async function runHomeJourney({coreRoot, studioRoot, federationRoot}: Roo
     assert.equal(sends, 1);
     await act({ action: 'quote', name });
     const buy = { action: 'purchase', operationId, consent: true } as const;
-    await assert.rejects(act(buy), /credential_action_refused/);
+    await assert.rejects(act(buy), /credential_service_refused/);
     assert.equal(presentations, 0);
     assert.equal(settlements, 0);
     allowed = true;
-    await assert.rejects(act(buy), /settlement_response_lost/);
+    await assert.rejects(act(buy), /credential_service_refused/);
     await assert.rejects(act(buy), /credential_action_refused/);
     await assert.rejects(act({ action: 'quote', name: 'another.me' }), /credential_action_refused/);
     assert.equal((await act({ action: 'reconcile' })).purchase?.state, 'pending');

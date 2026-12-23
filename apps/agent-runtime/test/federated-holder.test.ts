@@ -1,0 +1,264 @@
+import { describe, expect, it, vi } from 'vitest';
+import { hashTypedData, type Address } from 'viem';
+import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
+import { paymentDomain, paymentFromWire, PAYMENT_TYPES } from '../../home/src/lib/estate-services';
+import { approveEstateBadge } from '../src/federated-home-bindings';
+import {
+  createFederatedHolderBinding, HOLDER_MAILBOX, type FederatedHolderConfig, type HolderMailbox,
+  type HolderProofRequest, type HolderBadgeChallenge, type HolderIntent,
+} from '../src/federated-holder';
+import { quoteDigest } from '../src/federated-sponsor';
+
+const hex = (letter = 'a', length = 64) => '0x' + letter.repeat(length);
+const address = (x: string) => hex(x, 40);
+const account = (x: string) => 'eip155:44:' + address(x);
+const target = { estate: 'first', audience: address('8'), origin: 'https://first.example.invalid' };
+const subject = account('4');
+const identity = { subject, origin: target.origin, estate: target.estate };
+const scope = { ...target, subject };
+const issuers = { EmailVerified: address('9'), NameRegistered: address('a') };
+const session = 'synthetic-custody-grade-session';
+const email = 'synthetic@example.invalid';
+const opening = { session, email, scope };
+const signIn = 'verified-session-credential';
+const operationId = hex('1');
+const policy = { badgeType: 'Course', definitionDigest: hex('1'), policyDigest: hex('2'), rootDigest: hex('3') };
+const badgeAudience = account('9');
+const credits = address('d');
+const offer = { type: 'EmailVerified', format: 'vc+jwt', credential: 'synthetic.private.credential' };
+const reference = 'r'.repeat(32);
+const challenge = 'c'.repeat(32);
+const predicate = { purpose: 'name.register', claim: 'mailboxVerified', audience: account('7'), retention: 'none' };
+const paymentDigest = (payment: HolderBadgeChallenge['payment'], contract: string) =>
+  hashTypedData({ domain: paymentDomain(44, contract as Address), types: PAYMENT_TYPES,
+    primaryType: 'Payment', message: paymentFromWire(payment) });
+
+function fixture() {
+  const state = {
+    now: Date.now(), stored: null as HolderMailbox | null, settled: false, custody: true, consent: true,
+    recognized: true, held: true, verify: true, challengeOk: true, delay: 0, signer: 'signed-by-external-custodian',
+  };
+  const quote = { subject, operationId, name: 'synthetic.me', price: '10', payer: account('5'), beneficiary: account('6'),
+    rule: 'mailbox', audience: predicate.audience, expiresAt: state.now + 60_000 };
+  const nonce = hex('b');
+  const expiry = Math.floor(state.now / 1000) + 27;
+  const payment = { estate: hex('2'), rule: hex('3'), person: address('4'), limit: '12', chainId: '91',
+    service: address('6'), kind: hex('4'), amount: '10', dataHash: hex('7'), bind: hex('0'), expiry: String(expiry), nonce };
+  const badge = { subject, audience: badgeAudience, policy, credits, nonce, expiry, payment, requestDigest: paymentDigest(payment, credits) };
+  const approve = { identity, session, purpose: 'estate.pay', consent: true, challenge: badge };
+  const authorize = { scope, session, quote, request: predicate };
+  const present = { ...authorize, offer };
+  const signed: HolderProofRequest[] = [];
+  const intents: HolderIntent[] = [];
+  const vault = {
+    read: vi.fn(async () => structuredClone(state.stored)),
+    compareAndSet: vi.fn(async (owner, key, revision, next) => {
+      expect(owner).toEqual(scope);
+      expect(key).toBe(HOLDER_MAILBOX);
+      if ((state.stored?.revision ?? 0) !== revision) return false;
+      state.stored = structuredClone(next);
+      return true;
+    }),
+  };
+  const naming = {
+    readQuote: vi.fn(async () => ({ quote, state: state.settled ? 'settled' as const : 'quoted' as const,
+      holder: reference, validUntil: state.now + 3_600_000 })),
+    verifyGrant: vi.fn(async () => state.recognized),
+    verifyHeld: vi.fn(async (_scope, held) => state.held && held.credential === offer.credential),
+    present: vi.fn(async () => reference),
+  };
+  const badgePorts = {
+    audience: badgeAudience, policy, credits, paymentDigest,
+    verifyGrant: vi.fn(async () => state.recognized),
+    approve: vi.fn(async () => ({ requestDigest: state.challengeOk ? badge.requestDigest : hex('f'), presentationRef: reference })),
+  };
+  const config: FederatedHolderConfig = {
+    scope: target, issuers, now: () => state.now, vault, naming, badge: badgePorts,
+    verifySession: async token => token === session ? { ...identity, credential: signIn, role: 'custody-grade', validUntil: state.now + 5000 } : null,
+    hasCustody: async () => state.custody,
+    async authorize(_, intent) {
+      intents.push(intent);
+      return state.consent ? { decision: 'match', consentDigest: hex('1'), delegationDigest: hex('2'),
+        intentDigest: credentialDigestOf(intent), validUntil: state.now + 60_000 } : null;
+    },
+    async sign(input) { signed.push(input); state.now += state.delay; return state.signer; },
+    verify: async (proof, input) => state.verify && proof === state.signer && JSON.stringify(input) === JSON.stringify(signed.at(-1)),
+  };
+  const service = createFederatedHolderBinding(config);
+  const call = async (path: string, body: unknown) => {
+    const r = await service.fetch(new Request('https://holder.internal/' + path, { method: 'POST', redirect: 'manual',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    const out = await r.json();
+    if (r.status !== 200) {
+      expect(r.status).toBe(403);
+      expect(out).toEqual({ state: 'refused' });
+      return null;
+    }
+    return out;
+  };
+  const proof = (connection: unknown, command: object) =>
+    call('proof', { session, scope: { ...scope, purpose: 'email.connect', connection, ...command } });
+  const registered = (command: object) =>
+    call('proof', { session, scope: { ...scope, purpose: 'name.register', operationId, ...command } });
+  return { config, service, call, proof, registered, state, vault, signed, intents, quote, authorize, present,
+    naming, badge, approve, badgePorts };
+}
+
+describe('private holder release', () => {
+  it('authenticates live custody and an operation-specific grant before touching a mailbox', async () => {
+    const { call, state, vault, config } = fixture();
+    for (const changed of [{ session: 'app-session' }, { scope: { ...scope, subject: account('e') } },
+      { scope: { ...scope, estate: 'second' } }, { scope: { ...scope, origin: 'https://other.invalid' } },
+      { scope: { ...scope, audience: address('b') } }, { scope: { ...scope, plan: [] } }, { model: 'ask' },
+      { email: 'bad@example.invalid\r\nBcc:other' }, { request: reference }]) {
+      expect(await call('open', { ...opening, ...changed })).toBeNull();
+    }
+    state.custody = false;
+    expect(await call('open', opening)).toBeNull();
+    state.custody = true;
+    state.consent = false;
+    expect(await call('open', opening)).toBeNull();
+    state.consent = true;
+    const authorize = config.authorize;
+    config.authorize = async (p, intent) => ({ ...(await authorize(p, intent))!, intentDigest: hex('f') });
+    expect(await call('open', opening)).toBeNull();
+    config.authorize = async (p, intent) => ({ ...(await authorize(p, intent))!, validUntil: state.now });
+    expect(await call('open', opening)).toBeNull();
+    expect(vault.read).not.toHaveBeenCalled();
+    expect(vault.compareAndSet).not.toHaveBeenCalled();
+  });
+
+  it('keeps a private mailbox in a CAS vault and recovers identical concurrent retries without reusing a changed version', async () => {
+    const { call, state, vault, proof } = fixture();
+    const [one, two] = await Promise.all([call('open', opening), call('open', opening)]);
+    expect(one).toEqual(two);
+    expect(Object.keys(one).sort()).toEqual(['holder', 'mailboxVersion', 'request']);
+    expect(new Set(Object.values(one)).size).toBe(3);
+    expect(state.stored).toEqual({ ...one, type: 'ap.federated-mailbox.v1', scope, revision: 1, email, validUntil: state.now + 3_600_000 });
+    expect(await call('open', opening)).toEqual(one);
+    expect(JSON.stringify(state.stored)).not.toContain(session);
+    const changed = await call('open', { ...opening, email: 'another@example.invalid' });
+    expect(changed.mailboxVersion).not.toBe(one.mailboxVersion);
+    expect(await proof(one, { operation: 'send' })).toBeNull();
+    state.now += 3_600_000;
+    expect(await proof(changed, { operation: 'send' })).toBeNull();
+    vault.read.mockRejectedValueOnce(Error(email));
+    const calls = vault.compareAndSet.mock.calls.length;
+    expect(await call('open', opening)).toBeNull();
+    expect(vault.compareAndSet).toHaveBeenCalledTimes(calls);
+  });
+
+  it('never overwrites another concurrent address or adopts an incorrectly scoped vault record', async () => {
+    const { call, state } = fixture();
+    const out = await Promise.all([call('open', opening), call('open', { ...opening, email: 'different@example.invalid' })]);
+    expect(out.filter(Boolean)).toHaveLength(1);
+    expect(state.stored!.revision).toBe(1);
+    state.stored!.scope.subject = account('5');
+    expect(await call('open', opening)).toBeNull();
+  });
+
+  it('signs each exact issuer action with a fresh nonce, a stable mailbox and no code, raw address or session', async () => {
+    const { call, proof, signed, state } = fixture();
+    const connection = await call('open', opening);
+    for (const cmd of [{ operation: 'send' }, { operation: 'confirm', challenge }, { operation: 'resume', challenge },
+      { operation: 'receipt', reference }, { operation: 'offer', reference }]) {
+      expect(await proof(connection, cmd)).toEqual({ proof: state.signer });
+      const request = signed.at(-1)!;
+      expect(request.action).toEqual({ ...cmd, purpose: 'email.connect', issuer: issuers.EmailVerified });
+      expect(request.binding).toEqual({ ...scope, ...connection, validUntil: state.stored!.validUntil });
+      expect(request.expiresAt).toBe(state.now + 5000);
+      for (const secret of [email, session, signIn]) expect(JSON.stringify(request)).not.toContain(secret);
+    }
+    expect(new Set(signed.map(x => x.nonce)).size).toBe(5);
+    for (const cmd of [{ operation: 'confirm' }, { operation: 'confirm', challenge, code: '12345678' },
+      { operation: 'offer', reference, issuer: address('2') }, { operation: 'send', purpose: 'name.register' },
+      { operation: 'send', reference }, { operation: 'send', rawDigest: hex() }]) {
+      expect(await proof(connection, cmd)).toBeNull();
+    }
+    expect(signed).toHaveLength(5);
+  });
+
+  it('refuses expired or unverified custody proof, echoed credentials and revoked custody', async () => {
+    const { call, proof, state } = fixture();
+    const connection = await call('open', opening);
+    const send = () => proof(connection, { operation: 'send' });
+    state.custody = false;
+    expect(await send()).toBeNull();
+    state.custody = true;
+    state.verify = false;
+    expect(await send()).toBeNull();
+    state.verify = true;
+    for (const bad of ['', session, signIn]) { state.signer = bad; expect(await send()).toBeNull(); }
+    state.signer = 'valid-proof';
+    state.delay = 5000;
+    expect(await send()).toBeNull();
+  });
+
+  it('binds name proofs to the authoritative settled operation, distinct issuer and quote digest', async () => {
+    const { registered, state, signed, quote } = fixture();
+    const command = { operation: 'registered', reference: operationId };
+    expect(await registered(command)).toBeNull();
+    state.settled = true;
+    expect(await registered({ ...command, reference: hex('2') })).toBeNull();
+    expect(await registered({ ...command, operationId: hex('2') })).toBeNull();
+    expect(await registered(command)).toEqual({ proof: state.signer });
+    expect(await registered({ operation: 'offer', reference })).toEqual({ proof: state.signer });
+    expect(signed[0]!.binding).toMatchObject({ ...scope, operationId, request: operationId, name: quote.name, quoteDigest: quoteDigest(quote) });
+    expect(signed[0]!.action).toEqual({ ...command, purpose: 'name.register', issuer: issuers.NameRegistered });
+    expect(JSON.stringify(signed)).not.toContain('mailboxVersion');
+  });
+
+  it('checks exact cost, authority and consent on every protected presentation before the private credential read', async () => {
+    const { call, state, naming, quote, authorize, present } = fixture();
+    expect(await call('authorize', authorize)).toEqual({ authorized: true });
+    state.recognized = false;
+    expect(await call('present', present)).toBeNull();
+    state.recognized = true;
+    state.consent = false;
+    expect(await call('present', present)).toBeNull();
+    state.consent = true;
+    for (const changed of [{ request: { ...predicate, retention: 'one_day' } }, { request: { ...predicate, claim: 'email' } },
+      { quote: { ...quote, payer: account('f') } }, { quote: { ...quote, price: '11' } }, { plan: {} },
+      { offer: { ...offer, type: 'NameRegistered' } }]) {
+      expect(await call('present', { ...present, ...changed })).toBeNull();
+    }
+    expect(naming.verifyHeld).not.toHaveBeenCalled();
+    state.held = false;
+    expect(await call('present', present)).toBeNull();
+    expect(naming.present).not.toHaveBeenCalled();
+    state.held = true;
+    expect(await call('present', present)).toEqual({ proof: reference });
+    expect(naming.present).toHaveBeenCalledWith(expect.objectContaining({ scope, quote, request: predicate, offer, expiresAt: state.now + 5000 }));
+    naming.present.mockResolvedValueOnce(offer.credential);
+    expect(await call('present', present)).toBeNull();
+    state.now = quote.expiresAt;
+    expect(await call('authorize', authorize)).toBeNull();
+  });
+
+  it('approves a matching estate payment through the real Home call and forwards only its private reference', async () => {
+    const { service, approve, badgePorts, state } = fixture();
+    expect(await approveEstateBadge({ FEDERATED_HOLDER: service }, identity, session, approve)).toEqual({ presentationRef: reference });
+    expect(badgePorts.approve).toHaveBeenCalledWith(expect.objectContaining({ scope, challenge: approve.challenge, expiresAt: state.now + 5000 }));
+  });
+
+  it('refuses tampered EIP-712 terms, mismatched issuer policy, wrong verifier, missing consent, replay windows and swapped receipts', async () => {
+    const { call, state, approve, badge, badgePorts } = fixture();
+    for (const changed of [{ expiry: badge.expiry + 1 }, { expiry: 0 }, { subject: account('e') }, { audience: account('f') },
+      { policy: { ...policy, rootDigest: hex('e') } }, { requestDigest: hex('c') }, { nonce: hex('e') },
+      { credits: address('a') }, { payment: { ...badge.payment, amount: '11' } }, { payment: { ...badge.payment, service: address('e') } },
+      { payment: { ...badge.payment, person: address('1') } }, { memo: 'extra' }]) {
+      expect(await call('approve-badge', { ...approve, challenge: { ...badge, ...changed } })).toBeNull();
+    }
+    expect(await call('approve-badge', { ...approve, consent: false })).toBeNull();
+    state.recognized = false;
+    expect(await call('approve-badge', approve)).toBeNull();
+    expect(badgePorts.approve).not.toHaveBeenCalled();
+    state.recognized = true;
+    state.challengeOk = false;
+    expect(await call('approve-badge', approve)).toBeNull();
+    state.now = badge.expiry * 1000;
+    expect(await call('approve-badge', approve)).toBeNull();
+    expect(badgePorts.approve).toHaveBeenCalledTimes(1);
+  });
+});
