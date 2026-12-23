@@ -42,6 +42,7 @@ import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
+import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
 import { azArgs, hostedVault, ensureHomeGate, ensureIssuerVault, ensureKeyVault, estateTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
@@ -1292,6 +1293,14 @@ const steps: Record<string, Step> = {
       return outcome;
     },
   },
+  accredit: {
+    title: 'Confirm the town accreditation of the registered estate',
+    run: async () => accreditation({
+      part: PART, town: TOWN.town, chainId: TOWN.chain.id, epoch: TOWN.descriptor?.epoch,
+      registry: TOWN.deployment?.attestationRegistry, estate: request.id, requestId: request.requestId,
+      agent: PART === 'finish' ? reportedResult().agents?.estate : decl().agents?.estate,
+    }, { pins: process.env.TOWN_ACCREDITATION_PINS, dry: DRY }),
+  },
   'town-name': {
     title: `Register its .${TOWN.estateNameRoot} name on ${TOWN.chain.name} (the town)`,
     run: async () => {
@@ -1505,7 +1514,8 @@ async function main() {
     // not "done" across a restart unless that file exists.
     // A deploy is done only for the settings it deployed: if this estate's Worker sections changed since (a corrected
     // setting, say), the run deploys again rather than leave the live estate on the old ones.
-    const done = state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
+    // Accreditation can be withdrawn even when a previous build finished.
+    const done = id !== 'accredit' && state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
       && (id !== 'deploy' || state.deployedDigest === deployedDigest());
     if (id === 'deploy' && state.done.includes(id) && !done) console.log('its Worker settings changed since they were deployed — deploying again');
     if (done) { await report({ step: id, state: 'done', detail: 'already done' }); continue; }
@@ -1521,7 +1531,7 @@ async function main() {
       const notes = PART === 'town' || PART === 'finish' ? { operatorNotes: state.operatorNotes } : {};
       const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, cp ? { retries: 4 } : {});
       if (cp && SITE && !delivered && !DRY) throw new Error('the site did not confirm the custody checkpoint — stopping rather than risk losing the only copy');
-      if (outcome === 'done') state.done.push(id);
+      if (outcome === 'done' && id !== 'accredit') state.done.push(id);
       save();
       if (id !== 'save') persist(`estate: ${request.id} — ${id}`);
     } catch (e) {

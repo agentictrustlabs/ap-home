@@ -145,6 +145,8 @@ jobs:
           TOWN_RPC_URL: ${{ secrets.TOWN_RPC_URL }}
           # A town that keeps its estates in its own registry (it publishes a descriptor): {"<town>": "<writer token>"}.
           # The town's parts only; an owner's build never lists an estate.
+          # Public operator pins only. The builder can observe the result, never sign or grant it.
+          TOWN_ACCREDITATION_PINS: ${{ (inputs.part == 'all' || inputs.part == 'finish') && vars.TOWN_ACCREDITATION_PINS || '' }}
           TOWN_REGISTRY_TOKENS: ${{ (inputs.part == 'all' || inputs.part == 'finish') && secrets.TOWN_REGISTRY_TOKENS || '' }}
           # Only the town's hosted/finish jobs approve public gate addresses; never an owner's build.
           NAMING_CLERK_PRIVATE_KEY: ${{ (inputs.part == 'all' || inputs.part == 'finish') && secrets.NAMING_CLERK_PRIVATE_KEY || '' }}

@@ -16,7 +16,9 @@ test('issuer runs right after vault-custody: hosted before town and check, own i
   const own = OWN_STEPS.estate as readonly string[];
   assert.equal(own.indexOf('issuer'), own.indexOf('vault-custody') + 1);
   assert.ok(!(OWN_STEPS.town as readonly string[]).includes('issuer') && !(OWN_STEPS.finish as readonly string[]).includes('issuer'));
-  assert.ok(!h.includes('accredit'), 'accredit is its own change');
+  assert.equal(h.indexOf('accredit'), h.indexOf('town') + 1);
+  assert.equal(OWN_STEPS.finish.indexOf('accredit'), OWN_STEPS.finish.indexOf('town') + 1);
+  assert.ok(!own.includes('accredit'));
 });
 
 test('the issuer is the connect service agent, lowercased; an estate without one cannot issue', () => {
