@@ -28,6 +28,7 @@ import { readCredentialSet, writeCredentialLabel, retireCredentialLabel, type Cr
 import { SectionShell } from '../../../../src/components/portal/SectionShell';
 import { BasisLine } from '../../../../src/components/portal/BasisLine';
 import { ApproveDevice } from '../../../../src/components/device-link';
+import { PersonalEmailCredentials } from '../../../../src/components/portal/PersonalEmailCredentials';
 import { EmailAuthCard } from '../../../../src/components/portal/EmailAuthCard';
 import { PhoneAuthCard } from '../../../../src/components/portal/PhoneAuthCard';
 import { FingerprintIcon, MailIcon, LockIcon } from '../../../../src/components/shared/Icons';
@@ -147,9 +148,11 @@ export default function SignInPage() {
   // ── Channels ─────────────────────────────────────────────────────────────────────────────────────────
   const [channel, setChannel] = useState<{ open?: 'email' | 'phone' }>({});
   const [unlink, setUnlink] = useState<{ row?: CredentialRow; step?: string; error?: string }>({});
+  const [emailLink, setEmailLink] = useState<{ agent: Address; revision: number }>();
   const onLinked = (kind: 'email' | 'phone') => async (value: string) => {
     if (!personAgent || !session) return;
     await recordLinkedChannel({ person: personAgent, session, profile }, { kind, value });
+    if (kind === 'email') setEmailLink(previous => ({ agent: personAgent, revision: (previous?.revision ?? 0) + 1 }));
     setChannel({}); void reload();
   };
   const runUnlink = async () => {
@@ -271,6 +274,10 @@ export default function SignInPage() {
       </Panel>
 
       {/* ── Retired ─────────────────────────────────────────────────────────────────────────────────── */}
+      {session && personAgent && (emailLink?.agent === personAgent || channels.some(r => r.kind === 'email') || via === 'email')
+        ? <PersonalEmailCredentials key={emailLink?.revision ?? 0} onConnect />
+        : session && <Note>To check for Email Verified, <a href="/credentials">open Credentials</a>.</Note>}
+
       {retired.length > 0 && (
         <Panel title="Retired" icon={<LockIcon size={18} />} count={retired.length} state="ready" testId="sec-retired">
           <List>
