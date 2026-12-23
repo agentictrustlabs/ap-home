@@ -14,27 +14,47 @@ export async function compileEmailDemoPage(session = 'synthetic-credential-sessi
     stdin: {
       resolveDir: fileURLToPath(home), loader: 'tsx', contents: `
         import { createRoot } from 'react-dom/client';
-        import { useState } from 'react';
+        import { useEffect, useState } from 'react';
         import { SectionShell } from './src/components/portal/SectionShell';
         import { FederatedCredentials } from './src/components/portal/FederatedCredentials';
 
-        function Demo() {
+        function TestMailbox() {
           const [message, setMessage] = useState('');
+          const [expires, setExpires] = useState(0);
+          useEffect(() => {
+            if (!expires) return;
+            const timer = setTimeout(() => setMessage('Code expired. Request another code.'), expires - Date.now());
+            return () => clearTimeout(timer);
+          }, [expires]);
           async function viewCode() {
             setMessage('');
             try {
               const response = await fetch('/test-mailbox', { method: 'GET', redirect: 'manual', cache: 'no-store' });
-              const code = response.ok && (await response.json()).code;
-              setMessage(typeof code === 'string' && /^[0-9]{8}$/.test(code) ? code : 'No code yet.');
+              if (!response.ok) throw Error();
+              const {code, expiresInMs} = await response.json();
+              if (typeof code === 'string' && /^[0-9]{8}$/.test(code) && expiresInMs > 0) {
+                setExpires(Date.now()+expiresInMs);
+                setMessage(code);
+              } else {
+                setExpires(0);
+                setMessage('No active code. Request another code.');
+              }
             } catch { setMessage('Test inbox unavailable.'); }
           }
-          return <SectionShell title="Credentials" description="Signed in as a synthetic person on a local test estate. No real email is sent.">
-            <FederatedCredentials token={${JSON.stringify(session)}} readSavedEmails={async () => ['one@example.invalid']} />
-            <aside className="manage-card" aria-label="Test mailbox">
-              <strong>Test mailbox</strong> · one@example.invalid{' '}
-              <button type="button" className="btn-ghost" onClick={viewCode}>View code</button>{' '}
-              <output aria-label="Test code">{message}</output>
-            </aside>
+          return <aside className="manage-card" aria-label="Test mailbox" style={{marginBottom:'1rem'}}>
+            <strong>Test mailbox</strong> · one@example.invalid
+            <p>Choose View code and enter the eight digits below.</p>
+            <button type="button" className="btn-ghost" onClick={viewCode}>View code</button>{' '}
+            <output aria-label="Test code" style={{fontVariantNumeric:'tabular-nums'}}>{message}</output>
+          </aside>;
+        }
+        function Demo() {
+          return <SectionShell title="Credentials" description="This local test uses a simulated inbox. No real email is sent.">
+            <FederatedCredentials token={${JSON.stringify(session)}} fixedMailbox={{
+              address:'one@example.invalid',
+              instructions:'This demo uses the test address below. Choose Send one code to open the test mailbox on this page.',
+              inbox:<TestMailbox />,
+            }} />
           </SectionShell>;
         }
         if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {

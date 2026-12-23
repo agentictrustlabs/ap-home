@@ -19,5 +19,7 @@ export interface JourneyView {
   email: Display; name: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
   /** Public issuer from the pinned profile, only for a currently verified VC. */
   emailIssuerDid?: string;
+  /** Delay before another send to this mailbox, calculated by Home. */
+  retryAfterSeconds?: number;
   protectedNaming: boolean; purchase?: Purchase;
 }

@@ -62,7 +62,7 @@ export interface JourneyOptions<Proof> extends HomeScope {
   sponsorship?: ProtectedNaming; now?: () => number;
 }
 type Badge = { offerRef: string; held?: Offer; declined?: true };
-type Delivery = Connection & { challenge: string; receiptRef?: string; linked?: boolean };
+type Delivery = Connection & { challenge: string; retryAt?: number; receiptRef?: string; linked?: boolean };
 type RecordV1 = {
   type: 'ap.home-federated-credentials.v1'; revision: number; subject: string; estate: string; audience: string;
   origin: string; connection?: Delivery; purchase?: Purchase; EmailVerified?: Badge; NameRegistered?: Badge;
@@ -146,10 +146,16 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
           requireThat(c);
           refs = mailbox(c);
         }
+        // The issuer intentionally returns an opaque handle even for a
+        // suppressed send. Keep the working challenge during its cooldown,
+        // including retries from another tab. A corrected mailbox gets new refs.
+        if (c && c.request === refs.request && c.mailboxVersion === refs.mailboxVersion &&
+            c.holder === refs.holder && c.retryAt !== undefined && now() < c.retryAt) break;
         data.connection = { ...refs, challenge: '' };
         const sent = await issuers.send(await proof('EmailVerified', { operation: 'send' }));
         requireThat(sent.state === 'accepted' && opaque(sent.challenge));
         data.connection.challenge = sent.challenge;
+        data.connection.retryAt = now() + 30_000;
         await save();
         break;
       }
@@ -165,6 +171,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
           ? await issuers.confirm(p, c.challenge, input.code) : await issuers.resume(p, c.challenge);
         requireThat(confirmed.state === 'recorded' && opaque(confirmed.offerRef) && opaque(confirmed.receiptRef));
         c.receiptRef = confirmed.receiptRef;
+        delete c.retryAt;
         data.EmailVerified = { offerRef: confirmed.offerRef };
         await save();
         break;
@@ -255,7 +262,8 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       default: throw new Error('credential_action_refused');
     }
     const [email, name] = await Promise.all([display('EmailVerified'), display('NameRegistered')]);
-    return { email, name, connected: data.connection?.linked === true,
+    const retryAfterSeconds = Math.ceil(((data.connection?.retryAt ?? 0) - now()) / 1000);
+    return { email, name, ...(retryAfterSeconds > 0 ? { retryAfterSeconds } : {}), connected: data.connection?.linked === true,
       connection: !data.connection ? 'none' : data.connection.receiptRef ? 'verified' : 'code',
       protectedNaming: !!sponsorship, ...(data.purchase ? { purchase: data.purchase } : {}) };
   }

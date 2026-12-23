@@ -48,6 +48,35 @@ describe('Home personal credential ceremony', () => {
       expect(JSON.stringify(f.proof.mock.calls)).not.toContain(forbidden);
     }
   });
+  it('keeps the current code usable across refresh, duplicate send and an early resend', async () => {
+    const f = fixture();
+    let at = 10_000;
+    f.opts.now = () => at;
+    expect((await f.act(start)).retryAfterSeconds).toBe(30);
+    const original = f.view();
+    at += 29_999;
+    for (const action of [start, {action:'status'}, {action:'resend'}] as const)
+      expect((await f.act(action)).retryAfterSeconds).toBe(1);
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(f.view()).toEqual(original);
+    await expect(f.act({action:'confirm', code:'01234567'})).resolves.toMatchObject({connection:'verified'});
+    expect(await f.act({action:'status'})).not.toHaveProperty('retryAfterSeconds');
+  });
+
+  it('permits a new code once the cooldown has elapsed', async () => {
+    const f = fixture();
+    let at = 0;
+    f.opts.now = () => at;
+    await f.act(start);
+    at += 30_000;
+    expect(await f.act({action:'status'})).not.toHaveProperty('retryAfterSeconds');
+    const challenge = crypto.randomUUID();
+    f.send.mockResolvedValueOnce({state:'accepted',challenge});
+    expect((await f.act({action:'resend'})).retryAfterSeconds).toBe(30);
+    expect(f.view()).toMatchObject({connection:{challenge}});
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
   it('switches to a new mailbox challenge without carrying over the previous code or address', async () => {
     const f = fixture();
     await f.act(start);

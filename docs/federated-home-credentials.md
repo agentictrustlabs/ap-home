@@ -46,7 +46,8 @@ node --import tsx apps/agent-runtime/test/federated-email-demo.mts
 ```
 
 The first command after setup runs Playwright with Chromium. The second prints
-a loopback URL. Choose **Use a saved email** and **Send one code**. In the test
+a loopback URL. Leave the preselected test mailbox in place and choose
+**Send one code**. In the test
 mailbox choose **View code**. Enter the code in Home and follow the steps above.
 Only `one@example.invalid` is accepted. The server runs one disposable test
 person with simulated session, external custody, vaults, chain and inbox. The

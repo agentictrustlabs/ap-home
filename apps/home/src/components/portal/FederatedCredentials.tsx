@@ -15,6 +15,7 @@ type Props = {
   token: string;
   readSavedEmails?: () => Promise<string[]>;
   confirmCustody?: ReactNode;
+  fixedMailbox?: { address: string; instructions: ReactNode; inbox: ReactNode };
 };
 
 // Only the display projection comes back. No browser or telemetry persistence,
@@ -33,7 +34,7 @@ async function request(token: string, action: JourneyAction): Promise<JourneyVie
   return response.json() as Promise<JourneyView>;
 }
 
-export function FederatedCredentials({ token, readSavedEmails, confirmCustody }: Props) {
+export function FederatedCredentials({ token, readSavedEmails, confirmCustody, fixedMailbox }: Props) {
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
   const view = typeof result === 'object' ? result : null;
   const generation = useRef(0);
@@ -45,6 +46,20 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody }:
   const [changingEmail, setChangingEmail] = useState(false);
   const [code, setCode] = useState('');
   const [label, setLabel] = useState('');
+  const [retryIn, setRetryIn] = useState(0);
+  const [inboxVersion, setInboxVersion] = useState(0);
+  useEffect(() => {
+    const wait = view?.retryAfterSeconds ?? 0;
+    setRetryIn(wait);
+    if (wait <= 0) return;
+    const until = Date.now() + wait * 1000;
+    const interval = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+      setRetryIn(remaining);
+      if (remaining === 0) clearInterval(interval);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [view]);
   const clearPrivateInputs = () => {
     setCode('');
     setEmail('');
@@ -89,12 +104,21 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody }:
       const next = await request(token, action);
       if (current !== generation.current) return;
       setResult(next);
-      if (action.action === 'send') setChangingEmail(false);
+      if (action.action === 'send' || action.action === 'status') setChangingEmail(false);
+      if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
     } catch {
       // A lost reply can hide a completed write. Reconcile without resending.
       const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
       if (current !== generation.current) return;
-      setProblem(true);
+      // The readback can already show the operation completed.
+      const recovered = next && typeof next === 'object' && (
+        (action.action === 'send' && view?.connection === 'none' && next.connection === 'code') ||
+        ((action.action === 'confirm' || action.action === 'resume') && next.connection === 'verified') ||
+        (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email : next.name) === 'valid') ||
+        (action.action === 'connect' && next.connected) ||
+        (action.action === 'disconnect' && next.connection === 'verified' && !next.connected)
+      );
+      setProblem(!recovered);
       setResult(next);
     } finally { if (current === generation.current) setBusy(false); }
   };
@@ -139,18 +163,21 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody }:
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
       {problem && typeof result === 'object' && <div role="alert" style={errorText}>
-        {view?.connection === 'code' ? 'Could not confirm this step. Check your eight-digit federation code or resume verification.' :
-          'We couldn’t confirm the last step. Refresh your vault or resume the existing request.'}
+        {!view ? 'Could not load your credentials. Choose Refresh to try again.' :
+          view.connection === 'none' ? 'Could not start email verification. Check the address and choose Send one code again.' :
+          view.connection === 'code' ? 'Could not verify the code. Check the most recent eight digits or resume verification.' :
+          'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
       {view && <>
         {view.email !== 'none' && badge('EmailVerified', 'Email Verified', view.email)}
         {(view.connection === 'none' || (view.connection === 'code' && changingEmail)) && <form onSubmit={e => {
           e.preventDefault();
-          void run({ action: 'send', email: email.trim() });
+          void run({ action: 'send', email: fixedMailbox?.address ?? email.trim() });
         }}>
           <strong>Verify an email with the federation</strong>
-          <p style={mutedText}>Even if you use this email to sign in, the federation needs its own code to confirm mailbox access. Then you can connect it to this Home and decide whether to save the credential.</p>
-          {readSavedEmails && <div style={{ marginBottom: '.5rem' }}>
+          <p style={mutedText}>{fixedMailbox ? fixedMailbox.instructions :
+            'The federation sends a separate code to confirm mailbox access. You can then connect this email to Home and decide whether to save the credential.'}</p>
+          {!fixedMailbox && readSavedEmails && <div style={{ marginBottom: '.5rem' }}>
             {choices.length ? <label>Saved email{' '}
               <select style={{ ...inputSty, maxWidth: '100%' }} disabled={busy} defaultValue="" onChange={e => {
                 setEmail(e.target.value);
@@ -163,20 +190,24 @@ export function FederatedCredentials({ token, readSavedEmails, confirmCustody }:
             {hint && <p role="status" style={mutedText}>{hint}</p>}
           </div>}
           <label>Email to verify{' '}<input type="email" autoComplete="off" disabled={busy} style={{ ...inputSty, marginBottom: '.75rem' }} required maxLength={254}
-            value={email} onChange={e => setEmail(e.target.value)} /></label>{' '}
+            readOnly={!!fixedMailbox} value={fixedMailbox?.address ?? email} onChange={e => setEmail(e.target.value)} /></label>{' '}
           <button type="submit" disabled={busy} style={btnPrimarySty}>Send one code</button>{' '}
           {changingEmail && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(false)}>Back to code</button>}
-          <p style={mutedText}>Sending the code shares this address with the federation email service only for verification.</p>
+          {!fixedMailbox && <p style={mutedText}>Sending the code shares this address with the federation email service only for verification.</p>}
         </form>}
         {view.connection === 'code' && !changingEmail && <form onSubmit={e => { e.preventDefault(); void run({ action: 'confirm', code }); }}>
-          <p>Enter the code from the federation email. Your Home sign-in code is separate.</p>
+          {fixedMailbox ? <div key={inboxVersion}>{fixedMailbox.inbox}</div> :
+            <p>Enter the code from the federation email. Your Home sign-in code is separate.</p>}
           <label>Eight-digit code{' '}<input required style={{ ...inputSty, marginBottom: '.75rem', letterSpacing: '.1em' }} autoComplete="one-time-code"
             disabled={busy} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '.5rem' }}>
             <button type="submit" disabled={busy} style={btnPrimarySty}>Verify email</button>
-            {action('Send another code', { action: 'resend' })}
+            <button type="button" style={btnSty} disabled={busy || retryIn > 0}
+              onClick={() => void run({ action: 'resend' })}>
+              Send another code{retryIn > 0 ? ' in ' + retryIn + 's' : ''}
+            </button>
             {action('Resume verification', { action: 'resume' })}
-            <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>
+            {!fixedMailbox && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>}
           </div>
         </form>}
         {view.connection === 'verified' && <div>
