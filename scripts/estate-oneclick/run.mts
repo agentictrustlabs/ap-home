@@ -29,7 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
-import { prepareCloudflare, deployCloudflare, installSettings, waitForHome } from './cloudflare-home.mts';
+import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome } from './cloudflare-home.mts';
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
@@ -589,6 +589,8 @@ async function deployHome(): Promise<void> {
     if (cloudBuild) {
       deployCloudflare(names.home,cloudBuild);
       cloudBuild = undefined;
+    } else {
+      checkHomeDeployment(names.home,null);
     }
     await waitForHome(decl().homeHost);
     return;
