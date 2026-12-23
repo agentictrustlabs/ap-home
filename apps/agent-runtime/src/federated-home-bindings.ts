@@ -1,3 +1,5 @@
+import { issuerIntent, type HolderIntent } from './federated-holder.js';
+import { emailIssuer } from './holder-email-policy.js';
 import { privateCredentialJson } from './private-credential-service';
 // Cloudflare private service bindings only. No HTTP fallback, browser-provided
 // roots, bearer passthrough to issuers, or credential sent to the sponsor.
@@ -48,6 +50,7 @@ export function privateIssuers<Proof>(service: Service): PrivateIssuers<Proof> {
 /** Called with only the exact custody-grade Home identity verified by the A2A runtime. */
 export function federatedHome(
   env: FederatedHomeEnv, identity: Omit<HomeScope, 'audience'>, session: string, vault: JourneyOptions<string>['vault'], now: () => number = Date.now,
+  consent?: (intent:HolderIntent) => Promise<string>,
 ) {
   if (!env.FEDERATED_CREDENTIALS_PROFILE || !env.FEDERATED_ISSUERS || !env.FEDERATED_RECEIPTS ||
       !env.FEDERATED_HOLDER || !env.FEDERATED_TRUST || env.FEDERATED_RECEIPTS === env.FEDERATED_ISSUERS)
@@ -84,13 +87,21 @@ export function federatedHome(
   const journey = createHomeCredentialJourney<string>({
     ...scope, now, vault, sponsorship, issuers: privateIssuers(env.FEDERATED_ISSUERS),
     checks: {
-      open: (email, scope, previous) => holder('open', { session, email, scope, ...(previous ? { previous } : {}) }),
+      async open(email, scope, previous) {
+        const fields = { email, scope, ...(previous ? { previous } : {}) };
+        const approved = consent ? await consent({operation:'open',...fields}) : session;
+        return holder('open', { session:approved, ...fields });
+      },
       async restartable(scope, connection) {
-        const result = await holder<{ restartable: boolean }>('mailbox-status', { session, scope, connection });
+        const approved = consent ? await consent({operation:'mailbox-status',scope,connection}) : session;
+        const result = await holder<{ restartable: boolean }>('mailbox-status', { session:approved, scope, connection });
         return Object.keys(result).length === 1 && result.restartable === true;
       },
-      proof: async scope => {
-        const { proof } = await holder<{ proof: string }>('proof', { session, scope });
+      proof: async cmd => {
+        const approved = consent && cmd.purpose==='email.connect'
+          ? await consent(issuerIntent(scope,cmd,{EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE)}))
+          : session;
+        const { proof } = await holder<{ proof: string }>('proof', { session:approved, scope:cmd });
         if (typeof proof !== 'string' || !proof || proof === session) throw new Error('holder_proof_required');
         return proof;
       },
