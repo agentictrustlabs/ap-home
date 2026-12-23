@@ -66,6 +66,16 @@
     "limit": "100",
     "rules": [
       {
+        "id": "email-verified",
+        "badge": "email-verified",
+        "limit": "100",
+        "kinds": [
+          "naming",
+          "ai-tokens",
+          "kms"
+        ]
+      },
+      {
         "id": "demo-person",
         "badge": "demo-person",
         "limit": "10",
