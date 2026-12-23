@@ -13,7 +13,7 @@ const expected = {
   subject: 'eip155:22:' + hex('2', 40), estate: 'test-estate', origin: 'https://home.example', audience: hex('8', 40),
   offerRef: 'ec1b52fd-a4ab-46d3-b205-95fc4ec8a708', name: 'new-name.me', operationId: hex('e'),
 };
-async function fixture(type: BadgeType) {
+async function fixture(type: BadgeType, listStart = -1) {
   const email = type === 'EmailVerified';
   // Only tests mint an ephemeral key, and every signature is checked by Core.
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -47,7 +47,7 @@ async function fixture(type: BadgeType) {
     const bits = createStatusBitstring();
     if (status.has(purpose)) setStatusBit(bits, 51, true);
     return issueVcJwt(buildStatusListCredential({ issuerDid: profile.did, listId, purpose,
-      encodedList: await encodeStatusList(bits), validFrom: iso(-1), validUntil: iso(300) }), signing);
+      encodedList: await encodeStatusList(bits), validFrom: iso(listStart), validUntil: iso(300) }), signing);
   });
   const verifyOwner = vi.fn(async () => true);
   const readers: HomeVerifierOptions = {
@@ -78,6 +78,67 @@ describe('federated Home offers', () => {
     f.fetchStatusList.mockRejectedValueOnce(new Error('unavailable'));
     expect(await ask()).toBe('unknown');
   });
+  it('uses one fresh signed pair per check, including a list published during a slow read', async () => {
+    const f = await fixture('EmailVerified', 5);
+    const p = f.readers.profiles.EmailVerified;
+    const offer = await f.sign();
+    let elapsed = 0;
+    const fetchStatusList = vi.fn(async () => {
+      elapsed += 17;
+      return {revocation:await f.fetchStatusList(p.revocationList), suspension:await f.fetchStatusList(p.suspensionList),
+        freshUntil:now / 1000 + 120};
+    });
+    const grant = vi.fn(f.readers.resolveProtectedRole);
+    const verify = createHomeOfferVerifier({...f.readers, now:()=>now + elapsed * 1000,
+      fetchStatusList, resolveProtectedRole:grant});
+    const ask = () => verify(offer, {...expected, type:'EmailVerified'});
+    expect(await ask()).toBe('valid');
+    expect(grant.mock.calls[0][1].now).toBe(now / 1000 + 17);
+    expect(fetchStatusList).toHaveBeenCalledTimes(1);
+    f.status.add('suspension');
+    expect(await ask()).toBe('suspended');
+    f.status.add('revocation');
+    expect(await ask()).toBe('revoked');
+    expect(fetchStatusList).toHaveBeenCalledTimes(3);
+    expect(grant).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a wrong list, stale head, lost grant, expiry during authorization and clock rollback', async () => {
+    const f = await fixture('EmailVerified');
+    const p = f.readers.profiles.EmailVerified;
+    const offer = await f.sign();
+    const revocation = await f.fetchStatusList(p.revocationList);
+    const suspension = await f.fetchStatusList(p.suspensionList);
+    const pair = {revocation, suspension, freshUntil:now / 1000 + 10};
+    const ask = async (advance: number, change = {}, denied = false) => {
+      let at = now;
+      const verify = createHomeOfferVerifier({...f.readers, now:()=>at,
+        fetchStatusList:async () => ({...pair, ...change}),
+        resolveProtectedRole:async (type, q) => {
+          at += advance * 1000;
+          return denied ? {decision:'deny'} : f.readers.resolveProtectedRole(type, q);
+        }});
+      return verify(offer, {...expected, type:'EmailVerified'});
+    };
+    expect(await ask(9)).toBe('valid');
+    expect(await ask(0, {suspension:revocation})).toBe('unknown');
+    expect(await ask(0, {freshUntil:now / 1000})).toBe('unknown');
+    expect(await ask(0, {freshUntil:now / 1000 + 301})).toBe('unknown');
+    expect(await ask(0, {}, true)).toBe('unknown');
+    expect(await ask(10)).toBe('unknown');
+    expect(await ask(-1)).toBe('unknown');
+  });
+
+  it('refreshes the independent ownership timestamp and checks the final grant deadline', async () => {
+    const f = await fixture('NameRegistered');
+    let at = now;
+    const verifyOwner = vi.fn(async () => {at += 20_000; return true;});
+    const verify = createHomeOfferVerifier({...f.readers, now:()=>at, verifyOwner,
+      resolveProtectedRole:async (type, q) => {at += 40_000; return f.readers.resolveProtectedRole(type, q);}});
+    expect(await verify(await f.sign(), {...expected, type:'NameRegistered'})).toBe('unknown');
+    expect(verifyOwner).toHaveBeenCalledWith(expect.objectContaining({nowSeconds:now / 1000 + 40}));
+  });
+
   it('denies widened, unsigned, wrong-holder and misdirected signed statements', async () => {
     const f = await fixture('EmailVerified');
     const vc = await f.sign();
