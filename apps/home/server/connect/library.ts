@@ -279,9 +279,9 @@ interface LibraryScope {
   ok: true;
   owner: string;
   ownerKind: AgentKind;
-  /** Person scope only — where the catalog was READ from: her vault, or this Home's KV cache because the vault answered
-   *  nothing (never enabled, or written only by an app whose token cannot write it). Said on the GET as `source`. */
+  /** Person scope only. A cache may be promoted only when the vault confirmed the catalog is absent. */
   source?: () => 'vault' | 'cache' | undefined;
+  canSync?: () => boolean;
   /** Person scope only — whether the LAST catalog write reached the vault (`true`), or stopped at this Home's KV
    *  cache (`false`). A relying app's token may read records and never write them (`read_grant_read_only`), so
    *  a library driven by an app lands here and nowhere the person's agent reads — said on the response as
@@ -462,18 +462,33 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
   // now that `content.*` is allow-listed — ADR-0055 / PR #489). KV (`library:<person>[:<rec>]`) is a
   // rebuildable cache; the `content.catalog` index + per-artifact `content.artifact.<id>` records are
   // the DATA model.
-  const { readCapabilityRecord, writeCapabilityRecord } = await import('../lib/capability-record');
+  const { readCapabilityRecordResult, writeCapabilityRecord } = await import('../lib/capability-record');
   let landed: boolean | undefined;
   let source: 'vault' | 'cache' | undefined;
+  let canSync = false;
   return {
     ok: true, owner: person, ownerKind: 'person',
     landed: () => landed,
     source: () => source,
+    canSync: () => canSync,
     read: async () => {
-      const auth = await readCapabilityRecord<LibraryArtifact[]>(env, person, bearer, 'content.catalog');
-      if (Array.isArray(auth)) { source = 'vault'; await env.AUTH_CODES.put(`library:${person}`, JSON.stringify(auth)); return auth; }
-      source = 'cache';
-      return JSON.parse((await env.AUTH_CODES.get(`library:${person}`)) ?? '[]') as LibraryArtifact[];
+      const auth = await readCapabilityRecordResult<LibraryArtifact[]>(env, person, bearer, 'content.catalog');
+      canSync = false;
+      if (auth.ok && Array.isArray(auth.record)) {
+        source = 'vault';
+        await env.AUTH_CODES.put(`library:${person}`, JSON.stringify(auth.record));
+        return auth.record;
+      }
+      let cached: unknown;
+      try { cached = JSON.parse((await env.AUTH_CODES.get(`library:${person}`)) ?? '[]'); }
+      catch { throw new LibraryReadError('Cannot read the cached Library catalog', 'content.catalog', 503); }
+      if (!Array.isArray(cached)) throw new LibraryReadError('Invalid cached Library catalog', 'content.catalog', 503);
+      // An authenticated absence and no local documents is a confirmed empty
+      // Library. A read must never create a catalog or discard local documents.
+      const missing = auth.ok && auth.record === null;
+      source = missing && cached.length === 0 ? 'vault' : 'cache';
+      canSync = missing && cached.length > 0;
+      return cached;
     },
     write: async (list) => {
       await env.AUTH_CODES.put(`library:${person}`, JSON.stringify(list));
@@ -541,10 +556,12 @@ export async function libraryListing({ request, env }: FnContext, person: string
   }
   // Pending access requests addressed to this owner (the "someone wants access" inbox).
   const requests = (await readRequests(env, scope.owner)).filter((r) => r.status === 'pending');
-  // Spec 412 — `source` says whether this list is her VAULT's (what her agent serves) or this Home's cache (what an app
-  // wrote under a token that cannot write her vault); the Library offers `sync` in the second case.
+  // Cached entries can be moved only after an authoritative read. Recheck on sync.
   const source = scope.source?.();
-  return jsonCors({ owner: scope.owner, ownerKind: scope.ownerKind, artifacts, requests, ...(source ? { source } : {}) }, request);
+  return jsonCors({
+    owner: scope.owner, ownerKind: scope.ownerKind, artifacts, requests,
+    ...(source ? { source } : {}), ...(source === 'cache' ? { canSync: scope.canSync?.() } : {}),
+  }, request);
 }
 
 // POST — one of: save (upsert artifact), delete (by id), grant (give an agent access to an artifact),
@@ -755,6 +772,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // where her agent — which reads her vault — never saw it. Under her session the writes land: the catalog and
       // every document's record. Idempotent; refused for an org scope (an org's plane refuses or accepts per write).
       if (scope.ownerKind !== 'person' || !scope.source) return jsonCors({ error: 'sync is the person\'s own act on their own vault' }, request, 400);
+      if (scope.source() === 'cache' && !scope.canSync?.())
+        return jsonCors({ error: 'Home could not confirm the vault catalog. Reopen your Library before moving items.' }, request, 503);
       const wrote: string[] = []; const failed: string[] = [];
       await scope.write(list);
       if (scope.landed?.() === false) return jsonCors({ error: 'the vault did not accept the catalog — is the interactions plane enabled for this agent?', vault: 'cache-only' }, request, 503);
