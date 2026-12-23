@@ -79,6 +79,45 @@ and scoped accreditation. Only a matching decision covering the transaction’s
 full validity window can release a signature. No raw badge is returned.
 A stale or lost approval requires a new presentation.
 
+## Publish an estate’s credential types
+
+Each approved definition and each associated policy has a public address
+`https://<home>/types/0x<64 lowercase hex digits>.json`. The digest commits
+to the canonical JSON returned by Home. Anyone can read these resources
+without signing in. Publication grants no issuing authority. The reader still
+checks the definition digest in the issuer’s accreditation, its policy digest
+and current standing.
+
+1. Select the estate’s public `{definition, policy}` pairs. Keep holder records,
+   credentials, evidence, proofs and secrets out of these documents. Use
+   `prepareHomeCredentialRelease({estate, origin, kid, nbf, exp, profiles}, credentialProfileDigests)`
+   from `apps/home/server/credential-types.ts` on the operator side. Supply
+   Core’s `credentialProfileDigests` from `@agenticprimitives/verifiable-credentials`.
+   Use the exact Home HTTPS origin, the delegated catalog key ID, and Unix
+   seconds for the start and exclusive end. Check the resulting `pins` and
+   `releaseDigest` against the approved stage manifest.
+2. Have the entitled external custodian sign the returned canonical `payload`
+   with the returned `protectedHeader` as a compact ES256 JWS of type
+   `application/ap-credential-types+json`. The independent deployment pin is
+   `{estate, origin, kid, publicKeyJwk, releaseDigest}`. Its public EC P-256 key
+   comes from the approved catalog authority.
+3. Call `await homeCredentialTypeSettings(pin, compactJws)` to verify the release
+   and install **all** returned settings together on this estate’s Home.
+   `ESTATE_CREDENTIAL_TYPES_PIN` is the JSON pin. `ESTATE_CREDENTIAL_TYPES_JWS`
+   holds the signature envelope or the marker `parts:N` with numbered
+   `ESTATE_CREDENTIAL_TYPES_JWS_1` through `ESTATE_CREDENTIAL_TYPES_JWS_N`.
+   Check Worker binding capacity before installation. Cloudflare’s reserved
+   `AP_HOME_ESTATE` and `AP_HOME_DOMAIN` must match the pin.
+4. Read each resource by its approved digest on that origin and compare
+   `credentialDigestOf` of the JSON to the path. Retain earlier pairs when
+   adding a new version so readers can resolve earlier commitments. Renew
+   the signed catalog before its expiry.
+
+An unconfigured route or unknown digest returns 404. An incomplete, expired
+or invalid release returns 503. No request supplies a key, holder, upstream
+URL or selector. The route checks the complete catalog before serving one
+resource and never returns its envelope.
+
 ## Local checks
 
 Run `pnpm test` and `pnpm typecheck` in this repository. Studio can additionally
