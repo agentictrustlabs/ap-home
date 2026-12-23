@@ -56,6 +56,9 @@ import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
 import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES } from './lib/chain';
 import { homeStanding, RETIRED_ACCOUNT_NOTICE } from './lib/home-standing';
 import { NAMING_COIN, TREASURY_BIRTHRIGHT_COINS, isPricedTld } from './lib/naming-price';
+/** Names here are registered on another chain (AP Commons): a charter can neither claim a name in its deploy batch
+ *  nor buy one with this chain's coin. The agent is created unnamed and its name bought afterwards, from Naming. */
+const NAMES_ROOTED_ELSEWHERE = Number(process.env.NEXT_PUBLIC_NAMES_ROOT_CHAIN_ID || CHAIN_ID) !== CHAIN_ID;
 import { buildRegisterEntryCall, hashBindingProofBody, type RegistryId, type RegistryEntryId } from '@agenticprimitives/registry-kit';
 import { hashAgentCard, type AgentCard, agentProfileResolverAbi, buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
 import { recordOrgMembership, issueFounderCredential } from './lib/org-membership';
@@ -1781,8 +1784,8 @@ export async function createManagedAgent(
   // is BOUGHT after the deploy (`buyNameForNewAgent`), unless the caller said it buys the name itself (`nameLater`).
   const labelGiven = !!input.label && input.label.trim().length >= 3;
   const pricedKind = (() => { const t = typedTldForKind(input.kind); return !!t && isPricedTld(t.tld) && !!NAMING_COIN; })();
-  const wantName = labelGiven && !pricedKind && !input.nameLater;
-  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater;
+  const wantName = labelGiven && !pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
+  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
   let claimCalls: ContractCall[] = [];
   let claimReveal: ContractCall[] = [];
   let name = '';
@@ -1975,8 +1978,8 @@ async function createManagedAgentSocial(
   // the caller buys it itself (`nameLater`). Until 2026-11-11 this path sent the label anyway, so a social session's
   // `workspace-create` chartered `<label>.org` and then failed at `<label>.workspace` ("priced_root").
   const pricedKind = !!typed && isPricedTld(typed.tld) && !!NAMING_COIN;
-  const wantName = labelGiven && !pricedKind && !input.nameLater;
-  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater;
+  const wantName = labelGiven && !pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
+  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
   let label: string | undefined;
   let node: Hex | undefined;
   if (buyAfterDeploy) {
@@ -2315,7 +2318,8 @@ export async function createOrganizationWithGoogle(
   // Resolve a free org name (label + node), like secureHomeWithGoogle does — unless it is named later (2026-10-28):
   // then no name is looked up or claimed, and the runtime deploys it nameless with its type declared.
   let picked: { label?: string; name?: string; node?: Hex; error?: string } = {};
-  if (!cOpts.nameLater) {
+  const later = !!cOpts.nameLater || NAMES_ROOTED_ELSEWHERE;
+  if (!later) {
     onStep?.('Finding a unique name…');
     picked = (await (await fetch(`/connect/name?base=${encodeURIComponent(base)}${typed?.tld ? `&tld=${encodeURIComponent(typed.tld)}` : ''}`)).json()) as typeof picked;
     if (!picked.label || !picked.name || !picked.node) return { ok: false, error: picked.error ?? 'no free name' };
@@ -2332,7 +2336,7 @@ export async function createOrganizationWithGoogle(
     method: 'POST',
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
-    body: JSON.stringify(bought || cOpts.nameLater
+    body: JSON.stringify(bought || later
       ? { session: sessionToken, delegate, grantOrg: cOpts.grantOrg, tld: typed?.tld, nameLater: true }
       : { session: sessionToken, label: picked.label, node: picked.node, delegate, grantOrg: cOpts.grantOrg, tld: typed?.tld }),
   });
@@ -2350,8 +2354,8 @@ export async function createOrganizationWithGoogle(
   if (!(await awaitAgentDeployed(childAgent))) {
     return { ok: false, error: `the organization was reported created, but ${childAgent} has no account on the chain — nothing was saved. Try again.` };
   }
-  let childName = cOpts.nameLater ? '' : (b.name || picked.name || '');
-  if (!cOpts.nameLater && bought && typed) {
+  let childName = later ? '' : (b.name || picked.name || '');
+  if (!later && bought && typed) {
     onStep?.('Buying its name…');
     const buy = await buyNameWithGoogle({ sessionToken, person: personAgent, owner: childAgent, label: picked.label!, tld: typed.tld, onStep });
     if (!buy.ok) return { ok: false, error: `${childAgent} exists. ${buy.error}` };
