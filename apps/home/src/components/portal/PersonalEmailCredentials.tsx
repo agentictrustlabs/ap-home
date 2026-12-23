@@ -1,4 +1,6 @@
 'use client';
+import { useCallback } from 'react';
+import { matchingSignInEmail } from '../../home/sign-in-email';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../context/session';
 import { readVerifiedEmails } from '../../home/credentials';
@@ -6,19 +8,25 @@ import { loadImpactProfile } from '../../profile-store';
 import { ConfirmSession } from './ConfirmSession';
 import { FederatedCredentials } from './FederatedCredentials';
 
-// Read private addresses only when the person asks. A channel or a profile field
-// is a typing aid. Only the federation can establish mailbox access for this offer.
+// A profile and the linked channels can contain different addresses. Keep
+// either source usable if the other is unavailable.
 async function savedEmails(person: Address) {
-  const channels = await readVerifiedEmails(person);
-  if (channels.length) return channels;
-  const email = (await loadImpactProfile(person)).contact?.email?.trim();
-  return email ? [email] : [];
+  const [channels, profile] = await Promise.allSettled([readVerifiedEmails(person), loadImpactProfile(person)]);
+  const addresses = channels.status === 'fulfilled' ? channels.value : [];
+  const email = profile.status === 'fulfilled' ? profile.value.contact?.email?.trim().toLowerCase() : undefined;
+  if (!email && !addresses.length && (channels.status === 'rejected' || profile.status === 'rejected'))
+    throw Error('saved_email_unavailable');
+  return [...new Set(email ? [...addresses, email] : addresses)];
 }
 
-// Only the private status projection is read on entry. The user chooses
-// whether to use a saved address and whether to request a new code.
 export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: boolean }) {
-  const { session, profile, agentAddress, agentDeployed, credentialCheckReady } = useSession();
+  const { session, profile, agentAddress, agentDeployed, credentialCheckReady, signInEmail } = useSession();
+  const token = session?.token;
+  const agent = profile?.agent;
+  const readSignInEmail = useCallback(async () => {
+    if (agent && token && agentAddress)
+      return matchingSignInEmail(token, agent, signInEmail, () => savedEmails(agentAddress));
+  }, [token, agent, agentAddress, signInEmail]);
   if (!session || !agentAddress || !agentDeployed) return null;
   if (!credentialCheckReady) return onConnect ? null : <p role="status">Preparing access to your vault…</p>;
   return <FederatedCredentials key={agentAddress} token={session.token} onConnect={onConnect}
@@ -34,6 +42,7 @@ export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: bo
       const { mailboxGrant } = await import('../../home/federated-mailbox-grant');
       return mailboxGrant(agentAddress,session.token,session.via,profile?.credential);
     }}
+    readSignInEmail={readSignInEmail}
     readSavedEmails={() => savedEmails(agentAddress)}
     confirmCustody={<ConfirmSession action="manage federation credentials" />} />;
 }

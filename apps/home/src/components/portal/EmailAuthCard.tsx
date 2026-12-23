@@ -106,12 +106,13 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
 
   /** Open the session + seed the verified email (the shared tail of every issued path). */
   const finishSignIn = async (token: string) => {
-    const p = await openSession(token, 'email', false);
-    onLinked?.(email.trim().toLowerCase());
+    const address = email.trim().toLowerCase();
+    const p = await openSession(token, 'email', false, address);
+    onLinked?.(address);
     // Metadata-tiers doctrine: the VERIFIED email is tier-1 PII — seed the private vault profile
     // (fill-only-empty, best-effort; the member edits/removes it on /profile anytime).
     const addr = p?.agent?.split(':').pop();
-    if (addr) void seedImpactProfileFields(addr as `0x${string}`, { email: email.trim().toLowerCase() });
+    if (addr) void seedImpactProfileFields(addr as `0x${string}`, { email: address });
   };
 
   /** Shared tail of every ANONYMOUS issued path: on the member's own subdomain, pause on the
