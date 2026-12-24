@@ -119,6 +119,7 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
   });
   const mailbox = vi.fn(async () => Response.json({ok:true,ready:false}));
   const refs = {request:crypto.randomUUID(),holder:crypto.randomUUID(),mailboxVersion:crypto.randomUUID()};
+  const prepare = vi.fn(async () => new Response(null,{status:204}));
   const issue = vi.fn(async () => Response.json({state:'accepted',challenge:crypto.randomUUID()}));
   const status = async (w:ReturnType<typeof world>, code:number, command:object = {action:'status'}) => {
     const site = {
@@ -127,7 +128,7 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
       FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience:'0x'+'8'.repeat(40),
         profiles:{EmailVerified:{account:'eip155:321:0x'+'7'.repeat(40)}}}),
       FEDERATED_HOLDER:{fetch:async (req:Request) => Response.json(req.url.endsWith('/open') ? refs : {proof:'holder-proof'})},
-      FEDERATED_ISSUERS:{fetch:issue}, FEDERATED_TRUST:{}, FEDERATED_RECEIPTS:{},
+      FEDERATED_ISSUERS:{fetch:(request:Request)=>request.url==='https://issuers.internal/prepare-email'?prepare():issue()}, FEDERATED_TRUST:{}, FEDERATED_RECEIPTS:{},
       HOLDER_HOME_AUTH:{fetch:home},
       INTERACTIONS:{idFromName:(id:string)=>id,get:()=>({fetch:(req:Request)=>
         req.url.endsWith('/internal.holder.mailbox') ? mailbox() : w.obj.fetch(req)})},
@@ -173,6 +174,7 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     const send = {action:'send', email:'synthetic@example.invalid'};
     mailbox.mockImplementation(async () => Response.json({ok:false},{status:403}));
     expect(await status(current,503,send)).toEqual({error:'holder_mailbox_unavailable'});
+    expect(prepare).not.toHaveBeenCalled();
     expect(issue).not.toHaveBeenCalled();
     mailbox.mockClear();
     for (const reference of ['open','proof']) mailbox.mockResolvedValueOnce(Response.json({ok:true,reference}));
@@ -181,6 +183,7 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     expect(current.records.has(FEDERATED_HOME)).toBe(true);
     expect(await status(current,503)).toEqual({error:'holder_mailbox_unavailable'});
     expect(await status(current,503,{action:'resend'})).toEqual({error:'holder_mailbox_unavailable'});
+    expect(prepare).toHaveBeenCalledOnce();
     expect(issue).toHaveBeenCalledOnce();
     custodies.mockResolvedValueOnce(false);
     expect(await status(world('legacy'),403)).toEqual({error:'custody_required'});
