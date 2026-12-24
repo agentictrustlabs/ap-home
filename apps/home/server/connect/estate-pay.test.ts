@@ -41,6 +41,7 @@ const chain: EstateChain = {
 const deps: EstatePayDeps = {
   session: async () => session,
   emailAgent: async (_e, email) => emails.get(email) ?? null,
+  commonsClaim: async () => ({ state: 'unused' }),
   commonsPrice: async ({ label }) => (label.length >= 8 ? 10_000000n : 40_000000n),
   demoPerson: (env, person) => (env as { DEMO_PERSONAS_ENABLED?: string }).DEMO_PERSONAS_ENABLED === 'true' && person === PERSON,
   chain: () => chain,
@@ -219,6 +220,21 @@ describe('one payment, signed by the gate, bound to the exact request', () => {
     return { t, sig, ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() } as unknown as Record<string, string> };
   };
 
+  it('checks the owner again after a preview, before signing an estate payment', async () => {
+    const { ticket, sig } = await ticketFor();
+    const request = { kind: 'naming', email: 'me@example.org', ticket, ticketSignature: sig };
+    const handler = makeEstatePay({ ...deps, commonsClaim: async ({ owner }) => {
+      expect(owner).toBe(PERSON);
+      return { state: 'claimed', name: 'other.me' };
+    } });
+    for (const body of [request, { kind: 'naming', email: request.email, preview: true, label: 'grace', tld: 'me' }]) {
+      const response = await handler({ request: new Request('https://home.test/connect/estate-pay', {
+        method: 'POST', body: JSON.stringify(body) }), env: baseEnv });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'already_claimed', detail: expect.stringContaining('other.me') });
+    }
+  });
+
   it('a signed-in development member can claim one standard .me without a badge or a new spend counter', async () => {
     session = { person: OTHER, custodies: true }; // not on the demo roster
     const dev = { ...baseEnv, DEMO_PERSONAS_ENABLED: 'true', ESTATE_STAGE: 'development',
@@ -365,5 +381,33 @@ describe('spec 461 accredited payment gate', () => {
         [rule, JSON.parse(CONFIG).credits.rules[0]], [{ ...rule, badge: ['accredited'] }]]) {
       expect((await ask(payment, host(rules))).body.error).toBe('config_invalid');
     }
+  });
+});
+
+
+describe('Commons owner lookup and payment status', () => {
+  const config = JSON.parse(CONFIG);
+  config.federation.coin.commonsChainId = CHAIN + 1;
+  const env = { ...baseEnv, ESTATE_SERVICES_JSON: JSON.stringify(config) };
+  const read = (query: string, options: EstatePayDeps = deps) =>
+    makeEstateServicesGet(options, async () => ({ state: 'refunded' }))({
+      request: new Request('https://home.test/connect/estate-services?' + query), env,
+    });
+  const q = 'owner=' + PERSON + '&tld=me';
+  it('checks a configured root and never translates a read error to free', async () => {
+    expect(await (await read(q)).json()).toEqual({ claim: { state: 'unused' } });
+    expect((await read(q.replace('me', 'constructor'))).status).toBe(400);
+    expect((await read(q, { ...deps, commonsClaim: async () => { throw Error('down'); } })).status).toBe(503);
+  });
+  it('scopes receipt lookups to a signed-in custodian', async () => {
+    const query = q + '&label=grace&tx=' + ZERO32;
+    expect((await read(query + 'bad')).status).toBe(400);
+    expect(await (await read(query)).json()).toEqual({ payment: { state: 'refunded' } });
+    session = { person: OTHER, custodies: true };
+    expect((await read(query)).status).toBe(403);
+    session = { person: PERSON, custodies: false };
+    expect((await read(query)).status).toBe(403);
+    session = null;
+    expect((await read(query)).status).toBe(401);
   });
 });
