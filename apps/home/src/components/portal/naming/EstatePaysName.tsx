@@ -1,7 +1,7 @@
 'use client';
 // "Front Range Faith covers this" (spec 460 §0b′) — on the purchase card, when this Home's estate pays for its people's
-// names at the Commons name desk. At the moment the person presses the button, the estate's gate checks the badge
-// (a verified email on this Home) and what the rule may still pay for them, and signs one payment; the person's own
+// names at the Commons name desk. The gate checks the applicable rule and the remaining allowance
+// when the person presses the button. The estate signs one payment and the person's own
 // agent presents it; the estate's treasury pays the desk. A person who holds APrim can pay the desk themselves.
 //
 // WHEN COMMONS IS ANOTHER CHAIN (a Home on Front Range Town; names live on AP Commons): availability is Commons'
@@ -60,15 +60,27 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
     return () => { live = false; clearTimeout(t); };
   }, [sells, label, tld]);
   const estate = estateDisplayName(cfg?.credits ?? null, whitelabel.brand.name);
-  // The badge email: one of the person's verified Security emails when the Home has them, else typed.
-  const badgeEmail = (picked && picked !== OTHER ? picked : typed).trim();
+  // Match the gate's first rule. A domain ownership check belongs to the ticket alone.
+  const rule = cfg?.credits?.rules.find(r => r.kinds.includes('naming'));
+  const askEmail = rule?.badge === 'email-verified';
+  const badgeEmail = askEmail ? (picked && picked !== OTHER ? picked : typed).trim() : '';
   const free = bridged ? commons === 'available' : available;
 
   useEffect(() => {
     if (!cfg || !sells) return;
     void readAprimBalance(cfg, owner).then(setHeld).catch(() => setHeld(null));
-    if (cfg.credits) void readVerifiedEmails(owner).then((l) => { setEmails(l); if (l[0]) setPicked((p) => p || l[0]!); }).catch(() => setEmails([]));
   }, [cfg, sells, owner]);
+
+  useEffect(() => {
+    if (!askEmail || !sells || !token) return;
+    let live = true;
+    void readVerifiedEmails(owner).then(list => {
+      if (!live) return;
+      setEmails(list);
+      if (list[0]) setPicked(p => p || list[0]!);
+    }).catch(() => { if (live) setEmails([]); });
+    return () => { live = false; };
+  }, [askEmail, sells, owner, token]);
 
   // Commons' answer for the name, when Commons is another chain (debounced, like the card's own check).
   useEffect(() => {
@@ -99,7 +111,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
     try {
       const signOwner = await signHashFor(via, owner, { token });
       const common = { cfg, token, person: owner, label, tld, signOwner, onStep: setStep, ...(domainEmail ? { domainEmail } : {}) };
-      const r = by === 'estate' ? await buyNameEstatePays({ ...common, email: badgeEmail }) : await buyNameWithAprim(common);
+      const r = by === 'estate' ? await buyNameEstatePays({ ...common, ...(badgeEmail ? { email: badgeEmail } : {}) }) : await buyNameWithAprim(common);
       if (!r.ok) { setErr(r.error); return; }
       if (!bridged) { setDone({ name, by, here: r.presented }); onDone(name); return; }
       // Paid here; the federation relays the message to Commons, where the desk claims the name. Ask until it is hers.
@@ -132,9 +144,6 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
 
   const canSelf = held !== null && price !== null && held >= price && free;
   const showEstate = !!cfg.credits && coverage.state !== 'none';
-  // The email controls only when the rule that pays for names asks for a verified email (not for a demo person's badge).
-  // The gate uses the first rule that covers a name: an email is asked for only when that rule wants one.
-  const askEmail = cfg.credits?.rules.find((r) => r.kinds.includes('naming'))?.badge === 'email-verified';
   const commonsLine = !bridged || commons === null ? null
     : commons === 'checking' ? 'Checking AP Commons…'
     : commons === 'available' ? `${name} is free on AP Commons, where names live.`
