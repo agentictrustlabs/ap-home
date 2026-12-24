@@ -66,8 +66,8 @@
     "limit": "100",
     "rules": [
       {
-        "id": "email-verified",
-        "badge": "email-verified",
+        "id": "member",
+        "badge": "member",
         "limit": "100",
         "kinds": [
           "naming",

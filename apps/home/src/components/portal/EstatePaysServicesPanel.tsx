@@ -87,7 +87,7 @@ function Panel({ cfg, treasury, via, token }: { cfg: EstateServicesPublic; treas
       </p>
       <ul style={{ margin: '.2rem 0 .6rem 1.1rem', fontSize: '.83rem', padding: 0 }}>
         {credits.rules.map((r) => (
-          <li key={r.id}><strong>{r.badge === 'email-verified' ? 'Verified email' : r.badge}</strong> → up to {aprim(BigInt(r.limit))} {APRIM_SYMBOL} per person, for {r.kinds.map((k) => SERVICE_LABEL[k]).join(', ')}</li>
+          <li key={r.id}><strong>{r.badge === 'email-verified' ? 'Verified email' : r.badge === 'member' ? 'Anyone signed in' : r.badge}</strong> → up to {aprim(BigInt(r.limit))} {APRIM_SYMBOL} per person, for {r.kinds.map((k) => SERVICE_LABEL[k]).join(', ')}</li>
         ))}
       </ul>
       {row(`${APRIM_SYMBOL} in this treasury`, balance === null ? '…' : `${aprim(balance)} ${APRIM_SYMBOL}`)}

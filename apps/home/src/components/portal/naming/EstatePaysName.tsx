@@ -133,7 +133,8 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   const canSelf = held !== null && price !== null && held >= price && free;
   const showEstate = !!cfg.credits && coverage.state !== 'none';
   // The email controls only when the rule that pays for names asks for a verified email (not for a demo person's badge).
-  const askEmail = !!cfg.credits?.rules.some((r) => r.badge === 'email-verified' && r.kinds.includes('naming'));
+  // The gate uses the first rule that covers a name: an email is asked for only when that rule wants one.
+  const askEmail = cfg.credits?.rules.find((r) => r.kinds.includes('naming'))?.badge === 'email-verified';
   const commonsLine = !bridged || commons === null ? null
     : commons === 'checking' ? 'Checking AP Commons…'
     : commons === 'available' ? `${name} is free on AP Commons, where names live.`
