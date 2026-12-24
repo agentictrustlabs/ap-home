@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bitstringStatusEntries, buildStatusListCredential, createStatusBitstring, credentialProfileDigests,
+  bitstringStatusEntries, buildStatusListCredential, checkIssuanceProfile, createStatusBitstring, credentialProfileDigests,
   encodeStatusList, isCredentialTypeDefinitionV1, issueVcJwt, setStatusBit, type IssueVcJwtOptions,
 } from '@agenticprimitives/verifiable-credentials';
 import {
@@ -63,8 +63,19 @@ describe('the estate membership type', () => {
     expect(credentialProfileDigests(a.definition, a.policy)).toEqual(a.pins);
     expect(b.pins).toEqual(a.pins);
     expect(estateMembershipProfile('https://other.example').pins).not.toEqual(a.pins);
-    expect(a.policy.suites).toEqual(['es256-vc-jose']);
+    expect(a.policy.suites).toEqual(['vc+jwt']);
     expect(a.policy.maxLifetimeSeconds).toBe(ESTATE_MEMBERSHIP_LIFETIME_SECONDS);
+  });
+  it('matches the credential format at issuance and rejects the signing facet name as a format', () => {
+    const { definition, policy, pins } = estateMembershipProfile(homeOrigin);
+    const issuedAt = START / 1000;
+    const check = (suite: string) => checkIssuanceProfile(definition, policy, pins, {
+      typeId: ESTATE_MEMBERSHIP_TYPE, issuerKind: 'service', subjectKind: 'person', assurance: 'estate-roster',
+      evidence: [{ kind: 'custody-session', observedAt: issuedAt - 1 }],
+      suite, statusMethod: 'BitstringStatusListEntry', issuedAt, expiresAt: issuedAt + ESTATE_MEMBERSHIP_LIFETIME_SECONDS,
+    });
+    expect(check('vc+jwt')).toEqual({ decision: 'match' });
+    expect(check('es256-vc-jose')).toEqual({ decision: 'deny', reason: 'profile_mismatch' });
   });
   it('refuses an origin that is not the Home’s own https origin', () => {
     for (const bad of ['http://home.example', 'https://home.example/', 'https://home.example:8443', 'https://localhost'])

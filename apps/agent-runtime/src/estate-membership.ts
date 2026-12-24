@@ -16,7 +16,7 @@
 // record is for credentials an INDEPENDENT service issued, and its verifier refuses the estate's own agent as issuer
 // on purpose (462 §4.1). Membership is the estate's own fact, so it is kept and checked by its own rules, here.
 import {
-  buildOpenBadge, credentialDigestOf, credentialProfileDigests, matchesOpenBadge, parseIssuerDidWeb, verifyVcJwt,
+  buildOpenBadge, credentialDigestOf, credentialProfileDigests, matchesOpenBadge, parseIssuerDidWeb, VC_JWT_TYP, verifyVcJwt,
   type CredentialTypeDefinitionV1, type CredentialTypePolicyV1, type VcJwtFacetResolver,
 } from '@agenticprimitives/verifiable-credentials';
 
@@ -64,7 +64,7 @@ export function estateMembershipProfile(homeOrigin: string) {
     subjectKinds: ['person'], issuerKinds: ['service'], assurance: 'estate-roster',
     // What the estate must have seen before it issues: a session whose credential custodies the agent on chain now.
     requiredEvidence: ['custody-session'], maxEvidenceAgeSeconds: 300, maxLifetimeSeconds: ESTATE_MEMBERSHIP_LIFETIME_SECONDS,
-    statusMethods: ['BitstringStatusListEntry'], suites: ['es256-vc-jose'],
+    statusMethods: ['BitstringStatusListEntry'], suites: [VC_JWT_TYP],
     // The holder may show it to the estate's own payment gate, and to anybody else they choose.
     requests: ['estate-sponsorship', 'peer-verification'].map((purpose) => ({
       purpose, selectors: ['achievement'], maxRetentionSeconds: 0, onwardSharing: false,
