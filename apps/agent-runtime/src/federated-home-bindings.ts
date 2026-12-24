@@ -23,15 +23,18 @@ export interface FederatedHomeEnv {
 type Profile = { audience: string; profiles: IssuerProfiles<HomeIssuerProfile> };
 
 function privatePost(service: Service | undefined, host: string) {
-  return async function post<T>(path: string, body: object): Promise<T> {
+  return async function post<T>(path: string, body: object, options?: {signal?: AbortSignal; continuation?: string; onResponse?: () => void}): Promise<T> {
     if (!service) throw new Error('missing_private_service');
     const url = 'https://' + host + '.internal/' + path;
     const pair = host === 'trust' && path === 'status';
     const headers = new Headers({ 'content-type': 'application/json' });
+    if (options?.continuation) headers.set('x-ap-continuation', options.continuation);
     if (pair) headers.set('x-ap-status-pair', '1');
     const res = await service.fetch(new Request(url, {
-      method: 'POST', redirect: 'manual', headers, body: JSON.stringify(body),
+      method: 'POST', redirect: 'manual', headers, body: JSON.stringify(body), signal: options?.signal,
     }));
+    options?.onResponse?.();
+    if (options?.signal?.aborted) throw Error('credential_action_refused');
     if (res.status !== 200 || res.redirected || !/^application\/json(?:;|$)/i.test(res.headers.get('content-type') ?? ''))
       throw new Error('credential_service_refused');
     return await privateCredentialJson(res, pair ? 1048576 : 524288) as T;
@@ -50,10 +53,92 @@ export function privateIssuers<Proof>(service: Service): PrivateIssuers<Proof> {
   };
 }
 
+// One closure per original proof. No challenge, proof or handle is retained
+// on the service, or shared with a concurrent action on this Home.
+type HomeProof = {
+  proof: string;
+  renewal?: {
+    operation: 'confirm' | 'resume'; challenge: string; deadline: number;
+    next(signal: AbortSignal): Promise<string>;
+  };
+};
+
+function pause(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once:true });
+    if (signal.aborted) done();
+  });
+}
+
+function journeyIssuers(service: Service, canceled?: AbortSignal): PrivateIssuers<HomeProof> {
+  const direct = privateIssuers<string>(service);
+  const post = privatePost(service, 'issuers');
+  type Result = Awaited<ReturnType<typeof direct.confirm>>;
+  async function finish(operation: 'confirm' | 'resume', { proof, renewal }: HomeProof, challenge: string, code?: string) {
+    const body = operation === 'confirm' ? { proof, challenge, code } : { proof, challenge };
+    if (!renewal) return post<Result>(operation, body);
+    if (renewal.operation !== operation || renewal.challenge !== challenge || canceled?.aborted ||
+        Date.now() >= renewal.deadline) throw Error('credential_action_refused');
+    const continuation = crypto.randomUUID();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    const timer = setTimeout(stop, renewal.deadline - Date.now());
+    canceled?.addEventListener('abort', stop, { once:true });
+
+    // Renew only the exact pending operation. The issuer may refuse a renewal
+    // while still completing the original request under its first proof.
+    async function refresh(issue: (signal: AbortSignal) => Promise<string>, deadline: number) {
+      const active = () => !signal.aborted && Date.now() < deadline;
+      while (active()) {
+        const start = Date.now();
+        const fresh = await issue(signal);
+        if (!active()) return;
+        const response = await service.fetch(new Request('https://issuers.internal/continue-email', {
+          method:'POST', redirect:'manual', signal,
+          headers:{'content-type':'application/json','x-ap-continuation':continuation},
+          body:JSON.stringify({proof:fresh}),
+        }));
+        if (response.status !== 204 || response.redirected || response.body) {
+          await response.body?.cancel();
+          return;
+        }
+        const wait = start + 7_000 - Date.now();
+        if (active() && wait > 0) await pause(wait, signal);
+      }
+    }
+    try {
+      const pending = post<Result>(operation, body, { continuation, signal:canceled, onResponse:stop });
+      // Do not block a completed confirmation on another proof. Aborting
+      // cancels holder and continuation fetches and clears any interval wait.
+      void refresh(renewal.next, renewal.deadline).catch(stop);
+      return await pending;
+    } finally {
+      stop();
+      clearTimeout(timer);
+      canceled?.removeEventListener('abort', stop);
+    }
+  }
+  return {
+    send: ({proof}) => direct.send(proof),
+    confirm: (p, challenge, code) => finish('confirm', p, challenge, code),
+    resume: (p, challenge) => finish('resume', p, challenge),
+    registered: ({proof}, id) => direct.registered(proof, id),
+    offer: ({proof}, ref) => direct.offer(proof, ref),
+    receipt: ({proof}, ref) => direct.receipt(proof, ref),
+  };
+}
+
 /** Called with only the exact custody-grade Home identity verified by the A2A runtime. */
 export function federatedHome(
   env: FederatedHomeEnv, identity: Omit<HomeScope, 'audience'>, session: string, vault: JourneyOptions<string>['vault'], now: () => number = Date.now,
-  consent?: (intent:HolderIntent) => Promise<string>,
+  consent?: (intent:HolderIntent) => Promise<string>, canceled?: AbortSignal,
 ) {
   if (!env.FEDERATED_CREDENTIALS_PROFILE || !env.FEDERATED_ISSUERS || !env.FEDERATED_RECEIPTS ||
       !env.FEDERATED_HOLDER || !env.FEDERATED_TRUST || env.FEDERATED_RECEIPTS === env.FEDERATED_ISSUERS)
@@ -63,6 +148,17 @@ export function federatedHome(
     throw new Error('incomplete_issuer_profiles');
   const scope = { ...identity, audience };
   const holder = privatePost(env.FEDERATED_HOLDER, 'holder');
+  const issuerService = env.FEDERATED_ISSUERS;
+  async function prepareEmail() {
+    // Only the estate's public audience. No session, mailbox, or proof.
+    // This hint confers no authority. Older issuers can ignore the request.
+    try {
+      const response = await issuerService.fetch(new Request('https://issuers.internal/prepare-email', {
+        method:'POST', redirect:'manual', headers:{'x-ap-audience':audience},
+      }));
+      await response.body?.cancel();
+    } catch { /* Actual issuance always requires an independent live check. */ }
+  }
   const receipt = privatePost(env.FEDERATED_RECEIPTS, 'issuers');
   const trust = privatePost(env.FEDERATED_TRUST, 'trust');
   const readers: HomeOfferReaders = {
@@ -95,8 +191,8 @@ export function federatedHome(
     };
   } else if (env.FEDERATED_PROTECTED_NAMING && env.FEDERATED_PROTECTED_NAMING !== 'false')
     throw new Error('invalid_sponsorship_setting');
-  const journey = createHomeCredentialJourney<string>({
-    ...scope, now, vault, sponsorship, issuers: privateIssuers(env.FEDERATED_ISSUERS),
+  const journey = createHomeCredentialJourney<HomeProof>({
+    ...scope, now, vault, sponsorship, issuers: journeyIssuers(issuerService, canceled),
     checks: {
       async open(email, scope, previous) {
         const fields = { email, scope, ...(previous ? { previous } : {}) };
@@ -109,12 +205,32 @@ export function federatedHome(
         return Object.keys(result).length === 1 && result.restartable === true;
       },
       proof: async cmd => {
-        const approved = consent && cmd.purpose==='email.connect'
-          ? await consent(issuerIntent(scope,cmd,{EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE)}))
-          : session;
-        const { proof } = await holder<{ proof: string }>('proof', { session:approved, scope:cmd });
-        if (typeof proof !== 'string' || !proof || proof === session) throw new Error('holder_proof_required');
-        return proof;
+        const deadline = Date.now() + 110_000;
+        if (cmd.subject !== scope.subject || cmd.estate !== scope.estate || cmd.origin !== scope.origin ||
+            cmd.audience !== scope.audience) throw Error('credential_action_refused');
+        const intent = consent && cmd.purpose === 'email.connect'
+          ? issuerIntent(scope,cmd,{EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE)}) : undefined;
+        const seen = new Set([session]);
+        async function issue(signal?: AbortSignal, warm = false) {
+          if (signal?.aborted) throw Error('credential_action_refused');
+          // Every call gets a live session check and its own one-use handle.
+          // The holder draws the nonce and verifies current vault and custody.
+          const approved = intent ? await consent!(structuredClone(intent)) : session;
+          if (signal?.aborted || (intent && (!approved || seen.has(approved)))) throw Error('holder_proof_required');
+          seen.add(approved);
+          const [{ proof }] = await Promise.all([
+            holder<{ proof: string }>('proof', { session:approved, scope:cmd }, { signal }),
+            intent && warm ? prepareEmail() : undefined,
+          ]);
+          if (signal?.aborted || typeof proof !== 'string' || !proof || seen.has(proof)) throw Error('holder_proof_required');
+          seen.add(proof);
+          return proof;
+        }
+        const proof = await issue(canceled, true);
+        const {operation, challenge} = cmd;
+        if (intent && challenge && (operation === 'confirm' || operation === 'resume'))
+          return { proof, renewal:{operation, challenge, deadline, next:issue} };
+        return { proof };
       },
       receipt: async (jwt, expected) =>
         (await receipt<{verified: boolean}>('verify-receipt', { jwt, expected })).verified === true,

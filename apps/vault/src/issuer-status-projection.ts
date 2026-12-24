@@ -1,6 +1,7 @@
 // Spec 462 §6. Only the vault may open issuance records and replay private
 // histories. The publisher receives an authenticated head and list slots.
-import { MIN_STATUS_LIST_ENTRIES, type CredentialStatusValue, type Hex32 } from '@agenticprimitives/verifiable-credentials';
+import { validIssuerInventory } from '@ap-home/shared/estate-issuer';
+import { credentialStatusHead, MIN_STATUS_LIST_ENTRIES, type CredentialStatusValue, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { issuerStatusResources, issuerStatusStore, STATUS_RECORD_PREFIX } from './credential-status-store.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
@@ -103,7 +104,7 @@ export function createVaultStatusSource(options: VaultStatusSourceOptions) {
     const { type, issuer: subject, sequence, count, inventoryDigest } = evidence.head;
     const at = now();
     if (type !== 'CredentialStatusHeadV1' || subject !== issuer || !Number.isSafeInteger(sequence) || sequence < 1 ||
-        !Number.isSafeInteger(count) || count < 1 || count > MIN_STATUS_LIST_ENTRIES ||
+        !validIssuerInventory(evidence.head,credentialStatusHead) ||
         typeof inventoryDigest !== 'string' || !/^0x[0-9a-f]{64}$/.test(inventoryDigest) ||
         !Number.isSafeInteger(at) || !Number.isSafeInteger(observedAtMs) || observedAtMs < 0 || observedAtMs > at ||
         !Number.isSafeInteger(freshUntilMs) || freshUntilMs <= at || freshUntilMs - observedAtMs > maxHeadAgeMs)

@@ -1,8 +1,8 @@
 // Spec 462 §6. A signed list is a public projection. One cache write replaces all
 // three responses, and only a current independently authenticated head can select it.
-import { credentialDigestOf, createStatusBitstring, setStatusBit } from '@agenticprimitives/verifiable-credentials';
+import { credentialStatusHead, credentialDigestOf, createStatusBitstring, setStatusBit } from '@agenticprimitives/verifiable-credentials';
 import { createTokenStatusList, setTokenStatus, TOKEN_STATUS } from '@agenticprimitives/privacy-credentials';
-import { STATUS_PURPOSES, statusListDue, statusListUrl, type EstateIssuerFacetEntry, type StatusPurpose } from '@ap-home/shared/estate-issuer';
+import { validIssuerInventory, STATUS_PURPOSES, statusListDue, statusListUrl, type EstateIssuerFacetEntry, type StatusPurpose } from '@ap-home/shared/estate-issuer';
 import type { CachedStatusList, IssuerPublishDeps } from './issuer-publish.js';
 
 export interface VerifiedStatusHead {
@@ -70,7 +70,7 @@ async function verifiedContext(deps: Omit<PublisherConfig, 'signerFor'>, source:
     const h = await source.current();
     const now = deps.now();
     if (!Number.isSafeInteger(now) || !h || h.issuer !== account || !Number.isSafeInteger(h.sequence) || h.sequence < 1 ||
-        !Number.isSafeInteger(h.count) || h.count < 1 || h.count > 131072 || !/^0x[0-9a-f]{64}$/.test(h.inventoryDigest) ||
+        !validIssuerInventory(h,credentialStatusHead) || !/^0x[0-9a-f]{64}$/.test(h.inventoryDigest) ||
         !Number.isSafeInteger(h.freshUntilMs) || h.freshUntilMs <= now || h.freshUntilMs > now + 300000) throw Error('status_head_unavailable');
     return { ...h };
   };

@@ -882,14 +882,16 @@ async function upsert(list: LibraryArtifact[], a: Partial<LibraryArtifact> | und
     updatedAt: Date.now(),
     // Append-only version axis: re-saving an existing id advances its version.
     version: idx >= 0 ? (list[idx]!.version ?? 1) + 1 : 1,
-    contentCommitment: bytesB64 ? await sha256Hex(bytesB64) : undefined,
     grants: [],
     // Spec 412 — a declared policy on the save is kept; a re-save that says nothing keeps what the entry had.
     ...(ACCESS_POLICIES.has(String(a.accessPolicy)) ? { accessPolicy: a.accessPolicy as 'public' | 'private' } : idx >= 0 && list[idx]!.accessPolicy ? { accessPolicy: list[idx]!.accessPolicy } : {}),
     // The registry edition this save carries, when the writer named one; otherwise what the entry had.
     ...(registryOf(a.registry) ? { registry: registryOf(a.registry)! } : idx >= 0 && list[idx]!.registry ? { registry: list[idx]!.registry } : {}),
   };
+  // save-batch shares this list. Reserve each position before yielding so the catalog follows input
+  // order even when files finish hashing out of order. The caller awaits every hash before persisting.
   if (idx >= 0) { entry.grants = list[idx]!.grants; entry.releases = list[idx]!.releases; list[idx] = entry; } else list.push(entry);
+  if (bytesB64) entry.contentCommitment = await sha256Hex(bytesB64);
   return entry;
 }
 

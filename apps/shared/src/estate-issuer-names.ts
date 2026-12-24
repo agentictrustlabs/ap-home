@@ -11,7 +11,7 @@ export const ESTATE_ISSUER_ROLE = 'connect' as const;
 /** Connect can attest a local connection. Spec 462 reserves independent verification for an accredited service. vc+jwt binds by VC type (an Open
  *  Badges 3.0 credential); SD-JWT by `vct`, the badge ids (apps/home estate-services `BadgeId`). */
 export const ESTATE_ISSUER_CREDENTIAL_TYPES: Record<EstateIssuerSuite, readonly string[]> = {
-  'es256-vc-jose': ['OpenBadgeCredential'],
+  'es256-vc-jose': ['OpenBadgeCredential', 'urn:ap:EstateMembership'],
   'es256-sd-jwt': ['demo-person', 'email-connected'],
 };
 
@@ -66,4 +66,16 @@ export const STATUS_LIST_RESIGN_MS = 24 * 60 * 60 * 1000;
 export function statusListDue(cached: { validFrom: number; validUntil: number } | null, nowMs: number): boolean {
   if (!cached) return true;
   return nowMs - cached.validFrom >= STATUS_LIST_RESIGN_MS || cached.validUntil - nowMs < STATUS_LIST_RESIGN_MS;
+}
+
+/** The only empty projection permitted is the exact initial Core inventory.
+ * Authentication, finality, inventory enumeration and replay still run. */
+export function validIssuerInventory(
+  head: { issuer:string; sequence:number; count:number; inventoryDigest:string },
+  credentialStatusHead:(issuer:string,sequence:number,histories:[])=>{inventoryDigest:string},
+) {
+  const {issuer,sequence,count,inventoryDigest}=head;
+  if (!Number.isSafeInteger(count) || count<0 || count>131072) return false;
+  const empty=credentialStatusHead(issuer,sequence,[]).inventoryDigest;
+  return count===0 ? sequence===1 && inventoryDigest===empty : inventoryDigest!==empty;
 }

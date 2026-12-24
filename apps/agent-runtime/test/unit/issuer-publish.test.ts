@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LocalEs256Signer } from '@agenticprimitives/key-custody';
 import { verifyIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
-import { checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
+import { issueStatusRevision,credentialStatusHead,credentialDigestOf, checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus } from '@agenticprimitives/privacy-credentials';
 import { computeFacetHash } from '@agenticprimitives/privacy-credentials';
 import {
@@ -267,6 +267,19 @@ describe('vault-backed status set', () => {
       serveIssuerStatus(ctx.deps,new URL(statusListUrl(HOME,purpose === 'token' ? token.keyId : facet.keyId,purpose)).pathname);
     return { ...ctx,head,slots,facet,token,read,custody };
   }
+  it('signs all three lists for a verified Core genesis and refuses a later empty inventory',async()=>{
+    const {head,slots,read,deps}=await configured();
+    slots.length=0;
+    head.count=0;
+    const empty=()=>credentialDigestOf({type:'CredentialStatusInventoryV1',issuer:head.issuer,sequence:head.sequence,entries:[]});
+    expect((await read('token')).status).toBe(503);
+    head.inventoryDigest=empty();
+    for(const p of ['token','revocation','suspension'] as const) expect((await read(p)).status).toBe(200);
+    expect((await serveIssuerStatus(deps,'/status/revision')).status).toBe(200);
+    head.sequence++;
+    head.inventoryDigest=empty();
+    expect((await read('token')).status).toBe(503);
+  });
   it('serves a public revision bound to the committed list set without exposing the private head', async () => {
     const { deps,head,read,m } = await configured();
     const revision = () => serveIssuerStatus(deps,'/status/revision');
@@ -451,9 +464,47 @@ it('binds the private publication service exclusively for vault mode and refuses
   env.ISSUER=JSON.stringify(issuer);
   expect(()=>issuerPublishDeps({...env,AKCS_ISSUER_TOKEN:'bootstrap'})).toThrow('conflicting_publication_bindings');
   expect(()=>issuerPublishDeps({...env,ISSUER_STATUS_VAULT:binding})).toThrow('conflicting_publication_bindings');
-  const installed=issuerPublishDeps(env)!;
-  expect(installed.statusRevision).toBe(binding);
+  expect(()=>issuerPublishDeps(env)).toThrow('publication_pin_required');
+  const {x,y}= (await localKey()).jwk;
+  const revision={keyId:'issuer-publication:test-one-connect-1',akcsKeyId:crypto.randomUUID(),publicKeyJwk:{kty:'EC',crv:'P-256',x,y}};
+  const pins={service:'test-one-issuer-publication',installation:'0x'+'a'.repeat(64),revision};
+  const installed=issuerPublishDeps({...env,ISSUER_PUBLICATION_PINS:JSON.stringify(pins)})!;
+  expect(installed.statusRevision).not.toBe(binding);
+  expect(()=>issuerPublishDeps({...env,ISSUER_PUBLICATION_PINS:JSON.stringify({...pins,service:'another-estate'})})).toThrow('invalid_publication_pin');
   expect(installed.statusSource).toBe(binding);
   expect(await installed.signerFor(issuer.facets[0]!)).toHaveProperty('unavailable');
   expect((await serveIssuerStatus(installed,'/status/revision')).status).toBe(503);
+});
+
+
+it('requires the pinned Core revision and live publisher approval, including a blank genesis projection',async()=>{
+  const {issuer,deps}=await setup();
+  issuer.statusMode='vault';
+  const signer=LocalEs256Signer.generate();
+  const {x,y}=signer.publicJwk();
+  const keyId='issuer-publication:test-one-connect-1';
+  const revision={keyId,akcsKeyId:crypto.randomUUID(),publicKeyJwk:{kty:'EC',crv:'P-256',x,y}};
+  const head=credentialStatusHead('eip155:34348:'+AGENT,1,[]);
+  const source={current:async()=>({...head,freshUntilMs:NOW+30000}),restore:async()=>[]};
+  const verifyRevision=vi.fn(async()=>true);
+  const publication=createStatusPublisher(deps,source,{authorize:async()=>true,
+    issueRevision:input=>issueStatusRevision({...input,keyId,signer:{alg:'ES256',sign:message=>signer.sign(message)}}),
+    verifyRevision});
+  const env={BROKER_ISS:HOME,OPS:{} as D1Database,CHAIN_ID:'34348',RPC_URL:'https://chain.invalid',
+    ISSUER:JSON.stringify(issuer),ISSUER_PUBLICATION:{...publication,current:source.current},
+    ISSUER_PUBLICATION_PINS:JSON.stringify({service:'test-one-issuer-publication',installation:'0x'+'a'.repeat(64),revision})};
+  const clock=vi.spyOn(Date,'now').mockReturnValue(NOW);
+  try {
+    deps.statusSource=source;
+    deps.statusRevision=issuerPublishDeps(env)!.statusRevision;
+    const read=()=>serveIssuerStatus(deps,'/status/revision');
+    expect((await read()).status).toBe(200);
+    verifyRevision.mockResolvedValueOnce(false);
+    expect((await read()).status).toBe(503);
+    const other=LocalEs256Signer.generate().publicJwk();
+    revision.publicKeyJwk={kty:'EC',crv:'P-256',x:other.x,y:other.y};
+    deps.statusRevision=issuerPublishDeps({...env,ISSUER_PUBLICATION_PINS:JSON.stringify({
+      service:'test-one-issuer-publication',installation:'0x'+'a'.repeat(64),revision})})!.statusRevision;
+    expect((await read()).status).toBe(503);
+  } finally {clock.mockRestore();}
 });
