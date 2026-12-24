@@ -64,3 +64,17 @@ it('paginates a literal prefix', async () => {
   expect(last.keys).toHaveLength(1);
   expect(last.list_complete).toBe(true);
 });
+
+it('reports only a live counter’s remaining wait without renewing it', async () => {
+  const { db, auth } = store();
+  expect(await auth.ttl('limit')).toBeNull();
+  await auth.incr('limit', 86400);
+  db.exec('UPDATE broker SET expires=unixepoch()+425');
+  const first = await auth.ttl('limit');
+  expect(first).toBeGreaterThan(420);
+  expect(first).toBeLessThanOrEqual(425);
+  await auth.incr('limit', 86400);
+  expect(await auth.ttl('limit')).toBeLessThanOrEqual(first!);
+  db.exec('UPDATE broker SET expires=unixepoch()');
+  expect(await auth.ttl('limit')).toBeNull();
+});
