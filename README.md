@@ -88,6 +88,7 @@ state vocabulary, cancel, the artifact-first inspector, attention filters, actin
 
 ```
 pnpm install
+./scripts/check-credentials.sh   # local sign-in, holder, mailbox and vault integration tests
 pnpm doctor                     # ap doctor — the doctrine rules over this tree
 pnpm doctor:rules               # drift between the projected rules and the pinned source
 pnpm census                     # spec 398 G0 — the Home census as a gate
