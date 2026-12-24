@@ -1,4 +1,5 @@
 import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
+import { HolderReadReuse } from './holder-read-reuse.js';
 import { HOLDER_MAILBOX, type HolderMailbox } from './federated-holder.js';
 import { holderScope } from './federated-holder-runtime.js';
 import { credentialCustodies } from './stands-for.js';
@@ -2912,6 +2913,7 @@ export class InteractionsDO {
    *       refused, not pinned, so an inconsistent object shows up as an error instead of being made permanent. */
   private ownPrincipal: string | null = null;
   private readonly holderMailbox = new MailboxAccess();
+  private readonly holderReads = new HolderReadReuse();
   private async isOwnPrincipal(principal: string): Promise<{ ok: true } | { ok: false; why: string }> {
     const named = (this.state.id as { name?: string } | undefined)?.name?.toLowerCase();
     if (named && /^0x[0-9a-f]{40}$/.test(named) && named !== principal) return { ok: false, why: `addressed as ${named}, asked to act as ${principal}` };
@@ -3012,18 +3014,21 @@ export class InteractionsDO {
       return this.serialize(async () => {
         const scope = holderScope(this.env, 'eip155:' + this.env.CHAIN_ID + ':' + principal);
         const grantKey = 'holder.mailbox.grant';
-        const out = await this.holderMailbox.run(this.env, scope, body as MailboxRequest, {
+        const delegationDigest = (wire: IncomingDelegation) => hashDelegation({
+          ...wire, salt:BigInt(wire.salt), caveats:wire.caveats.map(c=>({...c,args:c.args??'0x'})),
+        } as Delegation,chainIdOf(this.env),this.env.DELEGATION_MANAGER as Address).toLowerCase();
+        const input = body as MailboxRequest;
+        // One approval is many serialized actions. See holder-read-reuse.ts.
+        const out = await this.holderMailbox.run(this.env, scope, input, this.holderReads.ports(input.action, delegationDigest, {
           load: () => this.state.storage.get<IncomingDelegation>(grantKey),
           store: wire => this.state.storage.put(grantKey,wire),
           custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
           verify: wire => this.verifyWire(wire,principal,this.env.INTERACTIONS_SERVICE_SA as Address,
             this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
-          delegationDigest: wire => hashDelegation({
-            ...wire, salt:BigInt(wire.salt), caveats:wire.caveats.map(c=>({...c,args:c.args??'0x'})),
-          } as Delegation,chainIdOf(this.env),this.env.DELEGATION_MANAGER as Address).toLowerCase(),
+          delegationDigest,
           read: wire => this.readDoc<HolderMailbox | null>(wire,HOLDER_MAILBOX,null),
           write: (wire,next) => this.writeDoc(wire,HOLDER_MAILBOX,next),
-        });
+        }));
         return json({ok:true,...out});
       }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
     }

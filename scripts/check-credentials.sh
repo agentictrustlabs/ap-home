@@ -26,6 +26,7 @@ suite apps/agent-runtime \
   test/audit-cr4-connector-holder.test.ts \
   test/interactions-do-scoped-read.test.ts \
   test/email-holder-proof.test.ts \
+  test/holder-read-reuse.test.ts \
   test/interactions-do-gate.test.ts &
 runtime=$!
 

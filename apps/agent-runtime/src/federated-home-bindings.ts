@@ -213,15 +213,15 @@ export function federatedHome(
         const seen = new Set([session]);
         async function issue(signal?: AbortSignal, warm = false) {
           if (signal?.aborted) throw Error('credential_action_refused');
+          // A hint only, started before consent and never awaited. Waiting for
+          // it spent the approval's short lifetime before the issuer saw it.
+          if (intent && warm) void prepareEmail();
           // Every call gets a live session check and its own one-use handle.
           // The holder draws the nonce and verifies current vault and custody.
           const approved = intent ? await consent!(structuredClone(intent)) : session;
           if (signal?.aborted || (intent && (!approved || seen.has(approved)))) throw Error('holder_proof_required');
           seen.add(approved);
-          const [{ proof }] = await Promise.all([
-            holder<{ proof: string }>('proof', { session:approved, scope:cmd }, { signal }),
-            intent && warm ? prepareEmail() : undefined,
-          ]);
+          const { proof } = await holder<{ proof: string }>('proof', { session:approved, scope:cmd }, { signal });
           if (signal?.aborted || typeof proof !== 'string' || !proof || seen.has(proof)) throw Error('holder_proof_required');
           seen.add(proof);
           return proof;
