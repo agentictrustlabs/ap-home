@@ -101,7 +101,7 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     if(!('action' in request)) {
       check(reservation && hash(reservation));
       const slots=await readReservation({issuer,operation:reservation,policyDigest:request.policyDigest});
-      check(slots && digest(slots)===digest(request.slots));
+      check(slots && digest({slots})===digest({slots:request.slots}));
     }
     const previous=await journal.readFinalizedHead(issuer);
     const rows=await histories();
