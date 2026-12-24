@@ -58,6 +58,21 @@ function db() {
   return {...d,...f,authorize,options,restart:()=>createPublicationJournal(options)};
 }
 describe.skipIf(!sqliteAvailable)('private publication journal',()=>{
+  it('enrolls only the finalized Core empty head and rejects a later reset',async()=>{
+    const {restart,stage,mine}=db();
+    // credentialStatusHead(issuer,1,[]) from released Core
+    const empty={...head,count:0,inventoryDigest:'0x4144f235b609edbd544d468099a8ef4b9752f5cc3e7141e0c4074fea8febc3d2' as Hex32};
+    const j=restart();
+    await j.begin(hash('1'),0);
+    stage(statusCommitmentCall(pin,empty).commitment);
+    expect(await j.readFinalizedHead(issuer)).toBeNull();
+    mine();
+    await j.finalize(hash('1'),empty);
+    expect((await restart().readFinalizedHead(issuer))?.head).toEqual(empty);
+    expect(()=>statusCommitmentCall(pin,{...empty,count:1})).toThrow('invalid_status_head');
+    const second={...empty,sequence:2,inventoryDigest:credentialDigestOf({type:'CredentialStatusInventoryV1',issuer,sequence:2,entries:[]})};
+    expect(()=>statusCommitmentCall(pin,second)).toThrow('invalid_status_head');
+  });
   it('resumes the same pending act, refuses a competing act and requires the exact newer commitment',async()=>{
     const {restart,authorize,stage,mine,options}=db();
     const j=restart();

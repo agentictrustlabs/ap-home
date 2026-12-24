@@ -12,7 +12,8 @@ import {
 } from '@agenticprimitives/delegation';
 import { openAcChallenge } from '@agenticprimitives/privacy-credentials';
 import { prepareApprovedIssue } from './prepare.js';
-import type { OpenAcOrder, WalletOrder } from './client.js';
+import { checkEstateBadge, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
+import type { IssueOrder } from './client.js';
 
 const address = z.templateLiteral(['0x', z.string().regex(/^[a-fA-F0-9]{40}$/)])
   .refine(value => !/^0x0{40}$/i.test(value)).transform(v => v.toLowerCase() as Address);
@@ -51,15 +52,18 @@ const presentation = z.strictObject({
   parent: wire, mandate: wire, challenge: z.string().min(1).max(4096),
 });
 const readerPurchase = z.strictObject({ kind: z.literal('reader-purchase'), actor: address, holder: address, keyId: key });
-const envelope = z.strictObject({ chainId: seconds, tenantId: key, request: z.union([issue, wallet, presentation, readerPurchase]) });
+const envelope = z.strictObject({ chainId: seconds, tenantId: key, request: z.union([issue, wallet, estateBadgeOrder, presentation, readerPurchase]) });
 export const authorityConfig = z.strictObject({
   tenantId: key, chainId: seconds, issuer: z.url({ protocol: /^https$/ }).refine(v => new URL(v).origin === v), audience: z.string().min(1).max(256),
   enforcers: z.strictObject({ delegationManager: address, digestBinding: address, allowedMethods: address,
     allowedTargets: address, timestamp: address, value: address }),
   facets: z.array(z.strictObject({
-    kind: z.enum(['wallet', 'membership', 'reader']), actor: address, subject: address,
+    kind: z.enum(['wallet', 'membership', 'reader', 'estate-membership']), actor: address, subject: address,
     keyId: facet, akcsKeyId: key.optional(), credentialType: z.string().min(1).max(128),
-  })),
+    badge: estateBadgePolicy.optional(),
+  }).refine(f => f.kind === 'estate-membership'
+    ? f.badge && f.akcsKeyId && f.credentialType === 'urn:ap:EstateMembership'
+    : !f.badge && f.credentialType !== 'urn:ap:EstateMembership' && !f.keyId.startsWith('issuer-key:vc-jose:'))),
   callers: z.array(z.strictObject({
     role: z.enum(['issuer', 'holder']), actor: address, tokenHash: digest, expiresAt: seconds, validFrom: seconds,
   })).min(1),
@@ -83,17 +87,19 @@ function need(ok: unknown): asserts ok {
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const same = (a: Hex, b: Hex) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export function issueIntent(config: Pick<AuthorityConfig, 'chainId' | 'tenantId' | 'issuer' | 'audience'>,
-  actor: Address, request: OpenAcOrder | WalletOrder) {
+  actor: Address, request: IssueOrder, credentialDigest?: Hex) {
   const { chainId, tenantId, issuer, audience } = config;
-  return { type: 'CredentialEvidenceOrderV1', chainId, tenantId, issuer, audience, actor, request };
+  return { type: 'CredentialEvidenceOrderV1', chainId, tenantId, issuer, audience, actor, request,
+    ...(credentialDigest ? { credentialDigest } : {}) };
 }
 // An issuer's own approver constructs this from its authorized facts.
 // No signing key or approval API is installed in either workload.
-export function unsignedIssueGrant(policy: AuthorityConfig, delegate: Address, order: OpenAcOrder | WalletOrder, validAfter: number) {
+export function unsignedIssueGrant(policy: AuthorityConfig, delegate: Address, order: IssueOrder, validAfter: number, credentialDigest?: Hex) {
   const config = authorityConfig.parse(policy);
   const actor = address.parse(delegate);
-  const request = z.union([issue, wallet]).parse(order);
-  const intent = issueIntent(config, actor, request);
+  const request = z.union([issue, wallet, estateBadgeOrder]).parse(order);
+  need(request.kind === 'estate-membership' ? digest.safeParse(credentialDigest).success : credentialDigest === undefined);
+  const intent = issueIntent(config, actor, request, credentialDigest);
   const id = intentDigest(intent);
   const { enforcers } = config;
   const requirements = {
@@ -195,13 +201,16 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       return { signature: Buffer.from(signature).toString('base64url') };
     }
 
-    const { subject, kind, operation, credentialType, expiresAt } = request;
+    const { subject, kind, operation, credentialType } = request;
+    const expiresAt = kind === 'estate-membership' ? undefined : request.expiresAt;
     need(subject !== actor && (!expiresAt || expiresAt > start));
     const pins = config.facets.filter(f => f.actor === actor && f.subject === subject && f.keyId === request.keyId &&
       f.credentialType === credentialType && f.kind === kind && f.akcsKeyId === (kind === 'wallet' ? undefined : request.akcsKeyId));
     need(pins.length === 1);
     if (kind === 'wallet') {
       need(chainId === 34348 && expiresAt! <= start + 650 && Number.isFinite(Date.parse(request.draft.validFrom)));
+    } else if (kind === 'estate-membership') {
+      need(request.member !== subject && request.member !== actor && pins[0]?.badge);
     } else {
       need(request.issuer === 'eip155:' + chainId + ':' + subject &&
         !/statuslist|bitstringstatus/i.test(credentialType) &&
@@ -209,13 +218,30 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       if (kind === 'reader') need(digest.safeParse(operation).success && expiresAt);
       else need(address.safeParse(operation).success && !expiresAt);
     }
-    await crypto.subtle.importKey('jwk', request.holderKey, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    const intent = issueIntent(config, actor, request);
-    const orderDigest = intentDigest(intent);
+    if (kind !== 'estate-membership')
+      await crypto.subtle.importKey('jwk', request.holderKey, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const proposal = issueIntent(config, actor, request);
+    const proposalDigest = intentDigest(proposal);
     const holder = crypto.randomUUID();
     let approved: Hex | undefined;
+    let badge: ReturnType<typeof checkEstateBadge> | undefined;
     async function check() {
-      const presented = wire.parse(await ports.grant(orderDigest, intent));
+      const response = await ports.grant(proposalDigest, proposal);
+      // Badge proposals contain references only. The issuer mandate additionally
+      // binds the exact document built from the estate's own current records.
+      let grant = response;
+      if (request.kind === 'estate-membership') {
+        const receipt = z.strictObject({ wire: z.unknown(), approval: z.unknown() }).parse(response);
+        const live = checkEstateBadge(request, chainId, pins[0]!.badge!, receipt.approval, current());
+        // The checked connection and BOTH slot reservations must stay fixed,
+        // even when a change would leave the vc+jwt bytes identical.
+        need(!badge || badge.approvalDigest === live.approvalDigest);
+        badge = live;
+        grant = receipt.wire;
+      }
+      const intent = badge ? issueIntent(config, actor, proposal.request, badge.credentialDigest) : proposal;
+      const orderDigest = intentDigest(intent);
+      const presented = wire.parse(grant);
       need(presented.delegator === subject && presented.authority === ROOT_AUTHORITY);
       const requirement = readMandate(presented, CAPABILITY_RAR_TYPE, enforcers, DEFAULT_SUBSET_HANDLERS);
       need(requirement && requirement.intentDigest === orderDigest && requirement.validUntil > current() &&
@@ -230,7 +256,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       need(result.decision === 'allow' && !result.obligations.length &&
         (!approved || approved === result.evidence.mandateRef));
       approved = result.evidence.mandateRef;
-      const until = Math.min(requirement.validUntil, expiresAt ?? Number.MAX_SAFE_INTEGER);
+      const until = Math.min(requirement.validUntil, badge?.expiresAt ?? expiresAt ?? Number.MAX_SAFE_INTEGER);
       need(current() < until);
       return until;
     }
@@ -239,7 +265,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       const until = await check();
       need(ports.consume('order:' + approved, ...(kind === 'membership' ? [] : [kind + ':' + operation])));
       return mint(principal, claims, until);
-    });
+    }, badge);
     await check();
     return result;
   };

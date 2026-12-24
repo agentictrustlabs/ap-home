@@ -1,6 +1,7 @@
 // Spec 462 §6. This journal is private to the status act. The public cache
 // cannot start, finish or confirm a mutation. Missing rows never mean "valid".
-import { credentialDigestOf, parseEip155Caip10, type Hex32 } from '@agenticprimitives/verifiable-credentials';
+import { credentialStatusHead, credentialDigestOf, parseEip155Caip10, type Hex32 } from '@agenticprimitives/verifiable-credentials';
+import { validIssuerInventory } from '@ap-home/shared/estate-issuer';
 import { encodeFunctionData, parseAbi, type Address } from 'viem';
 import { PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
@@ -32,8 +33,8 @@ function validate(pin: StatusProfile) {
 }
 function validateHead(pin: StatusProfile, value: Head): Head {
   if (!value || value.type !== 'CredentialStatusHeadV1' || value.issuer !== validate(pin) ||
-      !Number.isSafeInteger(value.sequence) || value.sequence < 1 || !Number.isSafeInteger(value.count) ||
-      value.count < 1 || value.count > 131072 || !hash(value.inventoryDigest)) throw Error('invalid_status_head');
+      !Number.isSafeInteger(value.sequence) || value.sequence < 1 ||
+      !hash(value.inventoryDigest) || !validIssuerInventory(value,credentialStatusHead)) throw Error('invalid_status_head');
   const { type, issuer, sequence, count, inventoryDigest } = value;
   return Object.freeze({type,issuer,sequence,count,inventoryDigest});
 }
@@ -84,7 +85,7 @@ export function createStatusFinalityReader(config:StatusProfile, client:ProfileR
 
 type State = {
   type:'IssuerPublicationJournalV1'; issuer:string; operation:Hex32; pending:boolean;
-  sequence:number; head:Head|null; block:string; blockHash:Hex32; confirmation:Hex32|null;
+  sequence:number; head:Head|null; planned?:Hex32; block:string; blockHash:Hex32; confirmation:Hex32|null;
 };
 export interface JournalOptions {
   vault:Pick<DemoVault,'readStored'|'writeGuarded'>;
@@ -117,7 +118,7 @@ export function createPublicationJournal(options:JournalOptions) {
     if (!row) return null;
     const s = row.data as State;
     if (row.deleted || s?.type!=='IssuerPublicationJournalV1' || s.issuer!==issuer || !hash(s.operation) ||
-        typeof s.pending!=='boolean' || !Number.isSafeInteger(s.sequence) || s.sequence<0 ||
+        (s.planned!==undefined && !hash(s.planned)) || typeof s.pending!=='boolean' || !Number.isSafeInteger(s.sequence) || s.sequence<0 ||
         (s.sequence===0 ? !s.pending || s.head!==null : !s.head || validateHead(pin,s.head).sequence!==s.sequence) ||
         !/^\d+$/.test(s.block) || !hash(s.blockHash) ||
         (s.confirmation!==null && (!hash(s.confirmation) || s.pending))) throw Error('journal_invalid');
@@ -174,14 +175,15 @@ export function createPublicationJournal(options:JournalOptions) {
   return {
     /** Persist before running commitCredentialStatus. Interrupted operations
      * remain unavailable across restarts until the SAME act is reconciled. */
-    async begin(operation:Hex32, expectedSequence:number) {
+    async begin(operation:Hex32, expectedSequence:number, planned?:Hex32) {
+      if (planned!==undefined && !hash(planned)) throw Error('journal_input');
       if (!hash(operation) || !Number.isSafeInteger(expectedSequence) || expectedSequence<0) throw Error('journal_input');
       const r=await load();
       if ((r?.s.sequence??0)!==expectedSequence) throw Error('journal_conflict');
       const action=expectedSequence===0?'enroll':'begin';
-      await check({action,operation,sequence:expectedSequence});
+      await check({action,operation,sequence:expectedSequence,...(planned?{commitment:planned}:{})});
       if (r?.s.pending) {
-        if (operation!==r.s.operation) throw Error('journal_busy');
+        if (operation!==r.s.operation || planned!==r.s.planned) throw Error('journal_busy');
         return 'pending' as const;
       }
       if (r?.s.operation===operation) throw Error('journal_duplicate');
@@ -189,9 +191,9 @@ export function createPublicationJournal(options:JournalOptions) {
       live(f);
       if (r) matches(f,r.s);
       else if (f.commitment!==zero) throw Error('journal_missing');
-      const next:State={type:'IssuerPublicationJournalV1',issuer,sequence:expectedSequence,operation,pending:true,
+      const next:State={type:'IssuerPublicationJournalV1',issuer,sequence:expectedSequence,operation,pending:true,...(planned?{planned}:{}),
         head:r?.s.head??null,block:String(f.block),blockHash:f.blockHash,confirmation:null};
-      await check({action,operation,sequence:expectedSequence});
+      await check({action,operation,sequence:expectedSequence,...(planned?{commitment:planned}:{})});
       live(f);
       await vault.writeGuarded(owner,resource,next,{expectRev:r?.rev??-1});
       return 'started' as const;
@@ -199,7 +201,16 @@ export function createPublicationJournal(options:JournalOptions) {
     async finalize(operation:Hex32, proposed:Head) {
       const head=validateHead(pin,proposed);
       const r=await load();
-      if (!r || !r.s.pending || operation!==r.s.operation || head.sequence!==r.s.sequence+1) throw Error('journal_conflict');
+      if (!r || operation!==r.s.operation || (r.s.planned && r.s.planned!==digest(head))) throw Error('journal_conflict');
+      if (!r.s.pending) {
+        if (!r.s.planned || digest(r.s.head)!==digest(head)) throw Error('journal_conflict');
+        const f=await readFinal();
+        matches(f,r.s);
+        await check({action:'finalize',operation,sequence:head.sequence,commitment:f.commitment});
+        live(f);
+        return;
+      }
+      if (head.sequence!==r.s.sequence+1) throw Error('journal_conflict');
       const f=await readFinal();
       matches(f,r.s,head);
       if (f.block<=BigInt(r.s.block)) throw Error('journal_not_advanced');
@@ -209,6 +220,12 @@ export function createPublicationJournal(options:JournalOptions) {
       await vault.writeGuarded(owner,resource,next,{expectRev:r.rev});
     },
     readFinalizedHead:(account:string)=>current(account),
+    // Only the pending operation that bound this exact successor can resume.
+    // This is never a head for verification or release.
+    async pending(operation: Hex32, sequence: number) {
+      const row = await load();
+      return !!row?.s.pending && row.s.sequence === sequence && row.s.operation === operation;
+    },
     /** A separate observer's vault record is required before completion. */
     async confirm(receiptDigest:Hex32) {
       if (!hash(receiptDigest)) throw Error('invalid_confirmation');
