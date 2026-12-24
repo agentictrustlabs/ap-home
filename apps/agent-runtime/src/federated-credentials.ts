@@ -17,7 +17,7 @@ type Command = {
   purpose: 'email.connect' | 'name.register';
   connection?: Connection; challenge?: string; reference?: string; operationId?: string;
 };
-type Confirmed = { state: 'recorded'; receiptRef: string; offerRef: string } | { state: 'pending' | 'refused' };
+type Confirmed = { state: 'recorded'; receiptRef: string; offerRef: string; delivered?: { receipt: string; credential: string } } | { state: 'pending' | 'refused' };
 export interface PrivateIssuers<Proof> {
   send(proof: Proof): Promise<{ state: 'accepted'; challenge: string }>;
   confirm(proof: Proof, challenge: string, code: string): Promise<Confirmed>;
@@ -126,9 +126,16 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
     // Verification is local to this action. Every subsequent read checks live
     // standing again, including a retry after the vault committed the change.
     let verified: BadgeType | undefined;
+    // The receipt and credential the issuer returned with this action's own
+    // confirmation. Held in memory for this action only and checked exactly
+    // like the separately read ones: the receipt against the exact binding,
+    // the credential by the independent verifier. Never stored unverified.
+    let delivered: { receipt: string; credential: string } | undefined;
     const hold = async (type: BadgeType, badge: Badge) => {
       requireThat(opaque(badge.offerRef) && !badge.declined);
-      const offer = badge.held ?? await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef);
+      const offer = badge.held ?? (type === 'EmailVerified' && delivered
+        ? { type, format: 'vc+jwt' as const, credential: delivered.credential }
+        : await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef));
       requireThat(await standing(type, badge, offer) === 'valid');
       badge.held ??= { type, format: 'vc+jwt', credential: offer.credential };
       verified = type;
@@ -160,7 +167,8 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       requireThat(!accept || !badge.declined);
       if (c.linked === link && (!accept || badge.held)) return;
       if (link && c.linked === undefined) {
-        const jwt = await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef }), c.receiptRef);
+        const jwt = delivered?.receipt ??
+          await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef }), c.receiptRef);
         const expected = { ...mailbox(c), origin, estate, audience, challenge: c.challenge,
           receiptRef: c.receiptRef, offerRef: badge.offerRef };
         requireThat(await checks.receipt(jwt, expected) === true);
@@ -229,6 +237,12 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         const confirmed = confirming
           ? await issuers.confirm(p, c.challenge, input.code) : await issuers.resume(p, c.challenge);
         requireThat(confirmed.state === 'recorded' && opaque(confirmed.offerRef) && opaque(confirmed.receiptRef));
+        const made = confirmed.delivered;
+        if (made !== undefined) {
+          requireThat(made && typeof made === 'object' && Object.keys(made).sort().join() === 'credential,receipt' &&
+            [made.receipt, made.credential].every(jwt => typeof jwt === 'string' && jwt.length <= 48_000 && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(jwt)));
+          delivered = { receipt: made.receipt, credential: made.credential };
+        }
         c.receiptRef = confirmed.receiptRef;
         // The issuer clocks the signed receipt from its observation and rounds
         // exp down to seconds. A delayed resume can only shorten this window.

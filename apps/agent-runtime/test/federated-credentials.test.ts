@@ -149,6 +149,47 @@ describe('Home personal credential ceremony', () => {
     expect(verify).toHaveBeenCalledTimes(3);
   });
 
+  it('uses the receipt and credential delivered with the confirmation, one proof, and checks both', async () => {
+    const f = fixture();
+    await f.act(start);
+    const delivered = { receipt: 'delivered.connection.receipt', credential: 'delivered.credential.jwt' };
+    f.confirm.mockResolvedValueOnce({ ...f.confirmed, delivered } as never);
+    const read = vi.spyOn(f.opts.issuers, 'receipt');
+    const verify = vi.spyOn(f.opts.checks, 'verify');
+    const write = vi.spyOn(f.opts.vault, 'write');
+    f.proof.mockClear();
+    const result = await f.act(confirmAndSave);
+    expect(result).toMatchObject({ connection: 'verified', connected: true, email: 'valid' });
+    // One holder proof, for the confirmation. No separate receipt or offer read.
+    expect(f.proof).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(f.offer).not.toHaveBeenCalled();
+    const { offerRef, receiptRef } = f.confirmed;
+    expect(f.receipt).toHaveBeenCalledWith(delivered.receipt, expect.objectContaining({ offerRef, receiptRef }));
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({ credential: delivered.credential }), expect.objectContaining({ offerRef }));
+    // The checkpoint holds references only. The credential is stored after it verified.
+    expect(JSON.stringify(write.mock.calls[0]![1])).not.toContain(delivered.credential);
+    expect(write.mock.calls[1]![1]).toMatchObject({ connection: { linked: true }, EmailVerified: { held: { credential: delivered.credential } } });
+    expect(JSON.stringify(result)).not.toContain(delivered.credential);
+  });
+
+  it('refuses a malformed delivery and saves nothing from a delivery that does not verify', async () => {
+    for (const bad of [{ receipt: 'a.b.c' }, { receipt: 'a.b.c', credential: 'not a jwt' }, { receipt: 'a.b.c', credential: 'a.b.c', extra: 1 }]) {
+      const f = fixture();
+      await f.act(start);
+      f.confirm.mockResolvedValueOnce({ ...f.confirmed, delivered: bad } as never);
+      await expect(f.act(confirmAndSave)).rejects.toThrow();
+      expect(f.view()).not.toHaveProperty('EmailVerified');
+    }
+    const f = fixture();
+    await f.act(start);
+    f.confirm.mockResolvedValueOnce({ ...f.confirmed, delivered: { receipt: 'a.b.c', credential: 'd.e.f' } } as never);
+    f.receipt.mockResolvedValueOnce(false);
+    await expect(f.act(confirmAndSave)).rejects.toThrow();
+    expect(f.view()).not.toHaveProperty('EmailVerified.held');
+    expect(f.view()).not.toHaveProperty('connection.linked');
+  });
+
   it('recovers a saved offer after a failed receipt check without submitting the code again', async () => {
     const f = fixture();
     await f.act(start);
