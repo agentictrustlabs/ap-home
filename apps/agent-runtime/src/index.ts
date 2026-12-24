@@ -1,7 +1,7 @@
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { liveBearer, mailboxCall } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
-import { FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
+import { EmailVerificationRefused, FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
 import { appAskAllowed } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
@@ -1450,6 +1450,7 @@ app.post('/session/federated-credentials', async (c) => {
   } catch (e) {
     if (e instanceof CredentialFailure)
       return c.json({error:e.code}, e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required' ? 409 : 503);
+    if (e instanceof EmailVerificationRefused) return c.json({ error: 'email_verification_refused' }, 409);
     // Never relay service, vault or JSON parser details. Re-read state to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }

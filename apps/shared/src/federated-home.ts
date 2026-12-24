@@ -24,6 +24,9 @@ export interface JourneyView {
   emailDisconnected?: true;
   /** The holder confirms the pending request can no longer be completed. */
   emailRestartAvailable?: true;
+  /** This confirmation accepted the code, but the issuer has no offer yet.
+   * Returned only on that confirmation or resume, never on a status read. */
+  emailIssuancePending?: true;
   /** The first connection receipt expired. A pending offer may still be accepted. */
   emailReceiptExpired?: true;
   /** Public issuer from the pinned profile, only for a currently verified VC. */

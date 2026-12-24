@@ -18,6 +18,7 @@ type Command = {
   connection?: Connection; challenge?: string; reference?: string; operationId?: string;
 };
 type Confirmed = { state: 'recorded'; receiptRef: string; offerRef: string } | { state: 'pending' | 'refused' };
+export class EmailVerificationRefused extends Error {}
 export interface PrivateIssuers<Proof> {
   send(proof: Proof): Promise<{ state: 'accepted'; challenge: string }>;
   confirm(proof: Proof, challenge: string, code: string): Promise<Confirmed>;
@@ -174,6 +175,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
     };
     const purchase = data.purchase;
     let challengeSaved = false;
+    let emailIssuancePending = false;
     switch (input.action) {
       case 'status':
         exact(input, ['action']);
@@ -228,6 +230,14 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         const p = await proof('EmailVerified', { operation, challenge: c.challenge });
         const confirmed = confirming
           ? await issuers.confirm(p, c.challenge, input.code) : await issuers.resume(p, c.challenge);
+        if (confirmed.state === 'pending' || confirmed.state === 'refused') {
+          exact(confirmed, ['state']);
+          if (confirmed.state === 'refused') throw new EmailVerificationRefused('credential_action_refused');
+          // Preserve the challenge for a new, authorized resume. A pending
+          // handoff gives no permission to accept an eventual offer.
+          emailIssuancePending = true;
+          break;
+        }
         requireThat(confirmed.state === 'recorded' && opaque(confirmed.offerRef) && opaque(confirmed.receiptRef));
         c.receiptRef = confirmed.receiptRef;
         // The issuer clocks the signed receipt from its observation and rounds
@@ -320,6 +330,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
     return { email, name, ...(retryAfterSeconds > 0 ? { retryAfterSeconds } : {}), connected: data.connection?.linked === true,
       ...(data.connection?.linked === false ? { emailDisconnected: true } : {}),
       ...(restartAvailable ? { emailRestartAvailable: true } : {}),
+      ...(emailIssuancePending ? { emailIssuancePending: true } : {}),
       ...(data.connection?.linked === undefined && data.connection?.receiptExpiresBy !== undefined &&
         now() >= data.connection.receiptExpiresBy ? { emailReceiptExpired: true } : {}),
       connection: !data.connection ? 'none' : data.connection.receiptRef ? 'verified' : 'code',

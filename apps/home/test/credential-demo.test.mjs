@@ -113,6 +113,71 @@ test('verify-only lets a holder review the offer, then connect and save it once'
   assert.deepEqual(failures, []);
 });
 
+test('a pending code resumes only on request, keeps consent separate and distinguishes an interrupted reply', async t => {
+  const origin = 'http://127.0.0.1:38423';
+  const html = await compileEmailDemoPage();
+  const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.synthetic';
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: {width:375, height:810} });
+  page.setDefaultTimeout(4000);
+  const calls = [];
+  const view = { email:'none', name:'none', connection:'code', connected:false, protectedNaming:false };
+  const waiting = Promise.withResolvers();
+  let resumed = false;
+  await page.route('**/*', async route => {
+    const request=route.request();
+    const url=new URL(request.url());
+    if (url.origin !== origin || url.search) return route.abort();
+    if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:html});
+    if (url.pathname === '/a2a/auth/csrf') return route.fulfill({json:{token:csrf}});
+    if (url.pathname !== '/a2a/session/federated-credentials') return route.abort();
+    const command=request.postDataJSON();
+    calls.push(command);
+    if (command.action === 'confirm-and-save') {
+      await waiting.promise;
+      return route.fulfill({json:{...view,emailIssuancePending:true}});
+    }
+    if (command.action === 'resume') {
+      if (!resumed) {
+        resumed=true;
+        return route.abort();
+      }
+      return route.fulfill({json:{...view,connection:'verified',email:'offered'}});
+    }
+    if (command.action === 'confirm') return route.fulfill({status:409,json:{error:'email_verification_refused'}});
+    return route.fulfill({json:view});
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const code=page.getByLabel('Eight-digit code');
+  const card=page.getByRole('region',{name:'Federation credentials'});
+  await page.goto(origin);
+  await code.fill('00000000');
+  await button('Verify only').click();
+  await expect(card).toContainText('The federation declined this verification request');
+  await code.fill('12345678');
+  await button('Verify, connect and save').click();
+  await expect(card).toContainText('Verifying with the federation');
+  await expect(button('Resume verification')).toBeDisabled();
+  waiting.resolve();
+  await expect(card).toContainText('Code accepted.');
+  await expect(code).toHaveCount(0);
+  await expect(button('Send another code')).toBeVisible();
+  await expect(card).not.toContainText('12345678');
+  await button('Resume verification').click();
+  await expect(card).toContainText('Home couldn’t confirm whether verification finished');
+  await expect(card).not.toContainText('The federation declined');
+  await expect(card).not.toContainText('Check the most recent eight digits');
+  await button('Resume verification').click();
+  await expect(button('Connect and save')).toBeVisible();
+  await expect(card).not.toContainText('Code accepted.');
+  assert.deepEqual(calls, [
+    {action:'status'}, {action:'confirm',code:'00000000'}, {action:'status'},
+    {action:'confirm-and-save',code:'12345678'}, {action:'resume'}, {action:'status'}, {action:'resume'},
+  ]);
+  assert.equal(await page.evaluate(()=>sessionStorage.length+localStorage.length),0);
+});
+
 test('email sign-in checks once, sends only on request, and resumes without replacing an existing credential', async t => {
   const origin = 'http://127.0.0.1:38422';
   const html = await compileEmailDemoPage('synthetic-session', { onConnect: true });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createHomeCredentialJourney, type JourneyOptions } from '../src/federated-credentials';
+import { createHomeCredentialJourney, EmailVerificationRefused, type JourneyOptions } from '../src/federated-credentials';
 import { approveEstateBadge, privateIssuers } from '../src/federated-home-bindings';
 
 function fixture() {
@@ -31,6 +31,43 @@ const connectAndSave = { action: 'connect-and-save' } as const;
 const restart = { action: 'restart', email: start.email } as const;
 
 describe('Home personal credential ceremony', () => {
+  it.each(['confirm','confirm-and-save','resume'] as const)('shows pending only on the matching %s reply and resumes without consent to save', async action => {
+    const f=fixture();
+    await f.act(start);
+    const before=f.view();
+    const write=vi.spyOn(f.opts.vault,'write');
+    const pending=vi.fn(async()=>({state:'pending' as const}));
+    f.opts.issuers.confirm=pending;
+    f.opts.issuers.resume=pending;
+    const view=await f.act(action==='resume'?{action}:{action,code:confirmAndSave.code});
+    expect(view).toMatchObject({emailIssuancePending:true,connection:'code',email:'none',connected:false});
+    expect(pending).toHaveBeenCalledOnce();
+    expect(JSON.stringify(view)).not.toContain(confirmAndSave.code);
+    expect(await f.act({action:'status'})).not.toHaveProperty('emailIssuancePending');
+    expect(f.view()).toEqual(before);
+    expect(write).not.toHaveBeenCalled();
+    f.opts.issuers.resume=async()=>f.confirmed;
+    const resumed=await f.act({action:'resume'});
+    expect(resumed).toMatchObject({connection:'verified',email:'offered',connected:false});
+    expect(resumed).not.toHaveProperty('emailIssuancePending');
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(f.offer).not.toHaveBeenCalled();
+    expect(f.receipt).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a refusal from a lost reply or an invalid pending result',async()=>{
+    const f=fixture();
+    await f.act(start);
+    const before=f.view();
+    f.opts.issuers.confirm=async()=>({state:'refused'});
+    await expect(f.act(confirmAndSave)).rejects.toBeInstanceOf(EmailVerificationRefused);
+    f.opts.issuers.confirm=async()=>({state:'pending',offerRef:crypto.randomUUID()});
+    await expect(f.act(confirmAndSave)).rejects.toThrow('credential_action_refused');
+    f.opts.issuers.resume=async()=>{throw Error('response lost');};
+    await expect(f.act({action:'resume'})).rejects.toThrow('response lost');
+    expect(f.view()).toEqual(before);
+  });
+
   it.each(['code','offer'])('restarts an expired pending %s only at the holder’s confirmed deadline', async pending => {
     const f = fixture();
     let now = 10_999;
