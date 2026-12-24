@@ -1413,6 +1413,7 @@ app.post('/session/federated-credentials', async (c) => {
       if (out.granted !== true) throw new CredentialFailure('holder_mailbox_unavailable');
       return c.json({granted:true});
     }
+    let saved = false;
     const journey = federatedHome(env, identity, session, {
       read: recordType => credentialStep('credential_vault_unavailable', async () => {
         const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, federatedHome: true });
@@ -1422,6 +1423,7 @@ app.post('/session/federated-credentials', async (c) => {
       write: (recordType, record) => credentialStep('credential_vault_unavailable', async () => {
         const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, federatedHome: true });
         if (out.ok !== true || out.recordType !== recordType) throw Error('vault_write_failed');
+        saved = true;
       }),
     }, Date.now, async intent => {
       // The validated journey selects the action, issuer and current vault
@@ -1432,6 +1434,11 @@ app.post('/session/federated-credentials', async (c) => {
       return permit.reference;
     });
     const view = await journey.act(command as JourneyAction);
+    // A fresh challenge followed holder consent, proof and an acknowledged
+    // vault write. A redundant readiness check could mask that success as
+    // a failed send. Status and cooldown replays still check the live grant.
+    if (saved && view.connection === 'code' && ['send','resend','restart'].includes(command.action))
+      return c.json(view);
     if (view.email === 'none' || view.email === 'offered') {
       const grant = await mailbox({action:'ready',actor:authority.actor,
         validUntil:authority.validUntil > Date.now() ? authority.validUntil : await live()});
