@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { federatedHome, firstRenewalAfter } from '../src/federated-home-bindings';
+import { again, federatedHome, firstRenewalAfter } from '../src/federated-home-bindings';
 import type { HolderIntent } from '../src/federated-holder';
 
 const account = (d:string) => '0x' + d.repeat(40);
@@ -138,4 +138,16 @@ it('finishes renewal before the deadline even if the original response is still 
   f.complete();
   await result;
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('repeats a refused read once, in full, and no more',async()=>{
+  const read=vi.fn(async()=>'set');
+  expect(await again(read)).toBe('set');
+  expect(read).toHaveBeenCalledTimes(1);
+  read.mockRejectedValueOnce(Error('moved'));
+  expect(await again(read)).toBe('set');
+  expect(read).toHaveBeenCalledTimes(3);
+  read.mockRejectedValue(Error('moved'));
+  await expect(again(read)).rejects.toThrow('moved');
+  expect(read).toHaveBeenCalledTimes(5);
 });

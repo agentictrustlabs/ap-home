@@ -63,6 +63,11 @@ type HomeProof = {
   };
 };
 
+/** The same complete read, once more, after a refusal. Nothing from the first is kept. */
+export async function again<T>(read: () => Promise<T>): Promise<T> {
+  try { return await read(); } catch { return read(); }
+}
+
 /** A fixed stage word for the operator's timing line. Never request data. */
 type Mark = (stage: string) => void;
 
@@ -177,7 +182,10 @@ export function federatedHome(
   const readers: HomeOfferReaders = {
     resolveFacet: (keyId, context) => trust('facet', { keyId, context }),
     fetchStatusList: async url => {
-      const result = await trust<{jwt:string} | VerifiedStatusPair>('status', { url });
+      // The reader refuses when the published set advances between its two
+      // head reads, which happens once after every issuance. The refusal is
+      // right: it never mixes two sets. Ask for the same complete read once more.
+      const result = await again(() => trust<{jwt:string} | VerifiedStatusPair>('status', { url }));
       // Older private readers ignore the pair header and return one JWT.
       if ('jwt' in result) {
         if (Object.keys(result).length !== 1 || typeof result.jwt !== 'string') throw Error('invalid_status');
