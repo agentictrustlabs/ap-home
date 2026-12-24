@@ -151,6 +151,22 @@ describe('the demo-person badge: a development Home’s demo people only', () =>
   });
 });
 
+describe('the member badge: anyone signed in, however they connected', () => {
+  const MEMBER = JSON.stringify({ ...JSON.parse(CONFIG), credits: { ...JSON.parse(CONFIG).credits, rules: [{ id: 'member', badge: 'member', limit: '20', kinds: ['naming', 'kms'] }] } });
+  it('pays with no email and no demo roster, for a session that custodies the person', async () => {
+    const r = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: MEMBER });
+    expect(r.status).toBe(200);
+    expect(r.body.badge).toBe('member');
+    expect((r.body.badgeCredential as { name: string }).name).toBe('Member');
+  });
+  it('still refuses a session whose credential does not custody the person', async () => {
+    session = { person: OTHER, custodies: false };
+    const r = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: MEMBER });
+    expect(r.status).toBe(403);
+    expect(r.body.error).toBe('not_yours');
+  });
+});
+
 describe('the limit is the chain’s `left`', () => {
   it('asks `left` for this estate, rule, person and the rule’s limit', async () => {
     await ask({ kind: 'ai-tokens', amount: '5', email: 'me@example.org', preview: true });
