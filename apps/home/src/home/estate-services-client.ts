@@ -31,6 +31,12 @@ export async function askEstateGate(token: string, body: Record<string, unknown>
   return { ok: false, error: String(b.error ?? `HTTP ${res.status}`), ...(b.detail ? { detail: String(b.detail) } : {}), ...(b.left != null ? { left: String(b.left) } : {}), ...(b.badge ? { badge: b.badge as BadgeId } : {}), ...(b.need ? { need: b.need as 'email' | 'verify' | 'demo' } : {}) };
 }
 
+// A stale form value must never turn into an extra gate disclosure.
+function badgeEmail(cfg: EstateServicesPublic, kind: ServiceKind, email?: string) {
+  const rule = cfg.credits?.rules.find(r => r.kinds.includes(kind));
+  return rule?.badge === 'email-verified' && email?.trim() ? { email: email.trim() } : {};
+}
+
 const ticketWire = (t: ClaimTicketV1): Record<string, string> => ({ ...t, price: t.price.toString(), expiry: t.expiry.toString() });
 const pc = () => createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
 type Result = { ok: true; txHash?: Hex; presented: boolean } | { ok: false; error: string };
@@ -58,13 +64,13 @@ async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOw
 }
 
 /** The estate pays for the person's own name: ticket → gate → `EstateCredits.pay` from the person's agent. */
-export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
+export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, email, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
   const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.('Asking the estate to pay…');
-  const g = await askEstateGate(token, { kind: 'naming', email, ticket: ticketWire(t.ticket), ticketSignature: t.signature });
+  const g = await askEstateGate(token, { kind: 'naming', ...badgeEmail(cfg, 'naming', email), ticket: ticketWire(t.ticket), ticketSignature: t.signature });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   onStep?.(`Claiming ${label}.${tld} — the estate pays…`);
   const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
@@ -91,7 +97,7 @@ export async function prepayService(input: { cfg: EstateServicesPublic; token: s
     const r = await executeCalls(person, signOwner, buildDirectPrepayCalls(cfg.coin, kind, person, amount));
     return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
   }
-  const g = await askEstateGate(token, { kind, amount: input.amountText, email: input.email });
+  const g = await askEstateGate(token, { kind, amount: input.amountText, ...badgeEmail(cfg, kind, input.email) });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
   return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
