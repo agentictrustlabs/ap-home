@@ -9,22 +9,44 @@
 // or a mailbox write always reads live and forgets everything. A refusal, a
 // missing mailbox and a failed read are never kept. This holds no authority:
 // every action still runs every check in MailboxAccess against these answers.
+//
+// The issuer inspects one approval for up to ten seconds, so the window ended
+// in the middle of its work and one inspection waited one to two seconds for
+// the three reads. An answer that is still inside the window and older than
+// three seconds now starts one new read and answers at once. The new answer
+// replaces the kept one when it arrives. A refusal from the new read forgets
+// the kept answer immediately, so the next action reads live. No answer is
+// used after the window, exactly as before.
 import type { MailboxPorts, MailboxRequest } from './federated-mailbox.js';
 
 export const HOLDER_READ_REUSE_MS = 8_000;
+export const HOLDER_READ_AHEAD_MS = 3_000;
 type Reads = Pick<MailboxPorts, 'custody' | 'verify' | 'read'>;
-type Kept = { at: number; value: Promise<unknown> };
+type Kept = { at: number; value: Promise<unknown>; ahead?: true };
 
 export class HolderReadReuse {
   private readonly kept = new Map<string, Kept>();
-  constructor(private readonly now: () => number = Date.now, private readonly ttl = HOLDER_READ_REUSE_MS) {}
+  constructor(private readonly now: () => number = Date.now, private readonly ttl = HOLDER_READ_REUSE_MS,
+    private readonly ahead = HOLDER_READ_AHEAD_MS) {}
 
   clear() { this.kept.clear(); }
 
   private read<T>(key: string, live: boolean, keep: (value: T) => boolean, load: () => Promise<T>): Promise<T> {
     const at = this.now();
     const hit = this.kept.get(key);
-    if (!live && hit && at >= hit.at && at - hit.at < this.ttl) return hit.value as Promise<T>;
+    if (!live && hit && at >= hit.at && at - hit.at < this.ttl) {
+      if (at - hit.at >= this.ahead && !hit.ahead) {
+        hit.ahead = true;
+        const next: Kept = { at, value: load() };
+        next.value.then(value => {
+          // A grant, a write or a live read since then already replaced or forgot this answer.
+          if (this.kept.get(key) !== hit) return;
+          if (keep(value as T)) this.kept.set(key, next);
+          else this.kept.delete(key);
+        }, () => { hit.ahead = undefined; });
+      }
+      return hit.value as Promise<T>;
+    }
     // Age counts from the start of the read, never from its answer.
     const entry: Kept = { at, value: load() };
     this.kept.set(key, entry);
