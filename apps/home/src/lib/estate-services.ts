@@ -51,8 +51,12 @@ export const SERVICE_LABEL: Record<ServiceKind, string> = { naming: 'a name', km
  *   - `demo-person`: one of this Home's demo people, and ONLY while the Home runs demo people
  *     (DEMO_PERSONAS_ENABLED=true: a development estate, spec 448). A production Home never holds it for anyone, so a
  *     rule naming it pays for nobody there. It exists so a new estate is proved end to end — a demo person claims a
- *     name the estate pays for — with no inbox in the loop. */
-export const BADGES = ['email-verified', 'demo-person', 'accredited'] as const;
+ *     name the estate pays for — with no inbox in the loop.
+ *   - `member`: anyone signed in on this Home whose session's credential custodies their own agent — however they
+ *     connected (passkey, wallet, social, email). The gate requires that of every payment already, so this badge asks
+ *     nothing more. One person can make several accounts: what the estate can lose is bounded by the rule's limit per
+ *     account, its daily cap and its allowance. */
+export const BADGES = ['email-verified', 'demo-person', 'accredited', 'member'] as const;
 export type BadgeId = (typeof BADGES)[number];
 
 export interface FederationCoinConfig {
