@@ -74,25 +74,74 @@ export async function signinCount(kv: KVNamespace, name: SigninLimitName, subjec
   return Number.isFinite(n) ? n : 0;
 }
 
-/**
- * Check every limit FIRST, then count all of them — only when none is passed (Paul Martel, 2026-11-20). Counting first
- * meant a refused request still used up the other counters: a caller already over its IP limit kept spending the
- * victim address's allowance. Returns the first limit that refuses, or null when the event was counted. The read and
- * the increment are not one atomic step; two racing requests can each pass a check at max-1 — the overshoot is the
- * number of concurrent requests, never unbounded.
- */
-export async function checkThenCount(
-  kv: KVNamespace, env: Record<string, unknown>, checks: ReadonlyArray<readonly [SigninLimitName, string]>,
-): Promise<{ name: SigninLimitName; count: number; max: number } | null> {
-  if (!kv.incr) return null;
+// Scope these two overrides to the login email route. SMS, account badges,
+// aggregate budgets and failed guesses continue to use their own limits.
+export function emailSendLimits(env: Record<string, unknown>): Record<string, unknown> {
+  const limits: Record<string, unknown> = {
+    SIGNIN_LIMIT_SEND_PER_IP_HOUR: env.SIGNIN_LIMIT_SEND_PER_IP_HOUR,
+    SIGNIN_LIMIT_SEND_TOTAL_DAY: env.SIGNIN_LIMIT_SEND_TOTAL_DAY,
+  };
+  for (const window of ['HOUR', 'DAY']) {
+    const value = env['SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_' + window];
+    const key = 'SIGNIN_LIMIT_SEND_PER_ADDRESS_' + window;
+    limits[key] = typeof value === 'string' && /^\d+$/.test(value.trim()) &&
+      Number.isSafeInteger(Number(value)) && Number(value) > 0 ? value : env[key];
+  }
+  return limits;
+}
+
+type Checks = ReadonlyArray<readonly [SigninLimitName, string]>;
+type Refusal = { name: SigninLimitName; count: number; max: number; retryAfter?: number };
+
+async function refusal(kv: KVNamespace, name: SigninLimitName, subject: string, count: number, max: number): Promise<Refusal> {
+  const seconds = await kv.ttl?.(`signin-limit:${name}:${subject}`).catch(() => null);
+  return { name, count, max, ...(seconds && Number.isSafeInteger(seconds) && seconds > 0 ? { retryAfter: seconds } : {}) };
+}
+
+// When both the hour and day block a request, report the later reset.
+// The count and expiry are read separately. An unknown expiry cannot
+// justify promising a time when the address will be usable again.
+export async function signinBlock(kv: KVNamespace, env: Record<string, unknown>, checks: Checks): Promise<Refusal | null> {
+  let block: Refusal | null = null;
   for (const [name, subject] of checks) {
     if (!subject) continue;
     const max = limitFor(name, env).max;
     const count = await signinCount(kv, name, subject);
-    if (count >= max) return { name, count, max };
+    if (count < max) continue;
+    const next = await refusal(kv, name, subject, count, max);
+    if (!block || (next.retryAfter ?? Infinity) > (block.retryAfter ?? Infinity)) block = next;
   }
-  for (const [name, subject] of checks) if (subject) await countSignin(kv, env, name, subject);
+  return block;
+}
+
+/** Check every limit before counting so a blocked caller can't spend a recipient's allowance.
+ * Also check each atomic increment in case a concurrent request took the last slot. */
+export async function checkThenCount(
+  kv: KVNamespace, env: Record<string, unknown>, checks: Checks,
+): Promise<Refusal | null> {
+  if (!kv.incr) return null;
+  const block = await signinBlock(kv, env, checks);
+  if (block) return block;
+  for (const [name, subject] of checks) {
+    if (!subject) continue;
+    const result = await countSignin(kv, env, name, subject);
+    if (!result.allowed) return refusal(kv, name, subject, result.count, result.max);
+  }
   return null;
 }
 
-export const TOO_MANY = 'Too many sign-in attempts. Wait an hour and try again, or contact support.';
+export function emailLimitResponse(block: Refusal, cors: Record<string, string>): Response {
+  const window = SIGNIN_LIMITS[block.name].windowSeconds === DAY ? '24-hour' : 'hourly';
+  const activity = block.name.startsWith('send') ? 'sending sign-in codes' : 'checking sign-in codes';
+  const seconds = block.retryAfter;
+  const minutes = Math.ceil((seconds ?? 0) / 60);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const wait = [hours && hours + (hours === 1 ? ' hour' : ' hours'), rest && rest + (rest === 1 ? ' minute' : ' minutes')].filter(Boolean).join(' ');
+  const error = `The ${window} limit for ${activity} has been reached. ` + (wait ? `Try again in ${wait}.` : 'Try again later.');
+  return Response.json({ error, reason: 'rate_limited' }, { status: 429, headers: {
+    ...cors, 'cache-control': 'no-store', ...(seconds ? { 'retry-after': String(seconds) } : {}),
+  } });
+}
+
+export const TOO_MANY = 'Too many sign-in attempts. Try again later, or contact support.';

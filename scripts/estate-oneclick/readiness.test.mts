@@ -154,6 +154,26 @@ test('the step\'s check: the Home publishes naming gate, payment gate, treasury 
   assert.match(publishedFindings({ enabled: true, ...want, treasury: fa(9) }, want).join(), /treasury is/);
 });
 
+test('Cloudflare Home rebuilds retain only explicit email address send limits', async () => {
+  const {emailSendLimits} = await import('./cloudflare-home.mts');
+  const hour = 'SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_HOUR';
+  const day = 'SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_DAY';
+  const plain = (name:string, text:string) => ({name,type:'plain_text',text});
+  assert.deepEqual(emailSendLimits([]), {});
+  assert.deepEqual(emailSendLimits([
+    plain(hour,'7'), plain(day,'19'), plain('SIGNIN_LIMIT_SEND_PER_ADDRESS_HOUR','3'),
+    plain('SIGNIN_LIMIT_EMAIL_VERIFY_PER_ADDRESS_DAY','8'), plain('UNRELATED','1'),
+    {name:'PRIVATE',type:'secret_text',text:'private'},
+  ]), {[hour]:'7',[day]:'19'});
+  assert.deepEqual(emailSendLimits([plain(hour,'8'),{name:day,type:'secret_text',text:'99'}]), {[hour]:'8'});
+  assert.deepEqual(emailSendLimits([{name:hour,type:'json',text:'5'},plain(day,'21')]), {[day]:'21'});
+  for (const text of ['', '0', '-2', '1.5', '1e3', '9007199254740992', 'private']) {
+    assert.throws(() => emailSendLimits([plain(hour,text)]), {message:hour+' must be a positive whole number'});
+  }
+  assert.throws(() => emailSendLimits([{name:day,type:'plain_text'}]), /positive whole number/);
+  assert.throws(() => emailSendLimits([plain(day,'1'),plain(day,'2')]), /positive whole number/);
+});
+
 test('the Cloudflare operator must reserve the exact estate, town, domain and isolated auth store', async () => {
   const {reservation} = await import('./cloudflare-home.mts');
   const bindings = [
