@@ -6,6 +6,7 @@
 //   3. signs a ClaimTicketV1 (EIP-712, under the priced subregistry's domain) with the gate key.
 // The ticket carries the label, the owner, the payer, the price and the DOMAIN (as a hash) — never the email. The
 // chain enforces the ticket; the gate decides nothing about authority, only whether this Home vouches for the claim.
+import { claimRefusal } from '../_lib/commons-claim';
 import { commonsPriceOf } from '../_lib/commons-price';
 import { CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
 import { AgentNamingClient } from '../../src/lib/rooted-naming';
@@ -154,7 +155,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   }
   if (!LABEL_RE.test(label) || label.length < 3) return json({ error: 'bad_label', detail: 'A label is three or more of a–z, 0–9 and hyphens, not at the ends.' }, 400);
   const subregistry = subregistries[tld] as Address | undefined;
-  if (!subregistry) return json({ error: 'not_priced', detail: `.${tld} is not a purchased ending on this chain.` }, 400);
+  if (!Object.hasOwn(subregistries, tld) || !subregistry) return json({ error: 'not_priced', detail: `.${tld} is not a purchased ending on this chain.` }, 400);
   if (!/^0x[0-9a-f]{40}$/.test(owner) || !/^0x[0-9a-f]{40}$/.test(payer)) return json({ error: 'bad_party' }, 400);
   // NAMING IS A CUSTODY ACT, not an authorization (owner, 2026-10-06): a name is claimed by the agent's own
   // custodian, who signs the operation. So the one question here is "does this session's credential custody the
@@ -175,6 +176,11 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // chartered child, meets the type rule in full. Only a preview may say `child`.
   const childPreview = body.preview === true && body.child === true;
   let undeclared = false;
+  if (body.desk === true && !childPreview) {
+    const refused = await claimRefusal({ owner, tld, subregistry, commonsChainId: chainId, chainId: CHAIN_ID,
+      localRpc: (env as { RPC_URL?: string }).RPC_URL });
+    if (refused) return json({ error: refused.error, detail: refused.detail }, refused.status);
+  }
   if (!childPreview) {
     const typed = await readOwnerType(env as { RPC_URL?: string }, owner);
     if (!typed) return json({ error: 'type_unreadable', detail: 'This agent’s type could not be read from the chain just now; try again in a moment.' }, 503);

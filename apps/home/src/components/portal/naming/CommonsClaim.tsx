@@ -1,0 +1,147 @@
+'use client';
+// A name being available and this agent still having a claim under its ending are separate questions.
+// After submission only the receipt of that particular payment can determine its outcome.
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { keccak256, toBytes, type Address } from 'viem';
+import { btnSty } from '../theme';
+
+type Claim = { state: 'checking' | 'unavailable' | 'unused' } | { state: 'claimed'; name?: string };
+type Payment = 'checking' | 'pending' | 'claimed' | 'refunding' | 'refunded' | 'unavailable';
+type Attempt = { label: string; tx: string | null };
+type Submitted = (label: string, tx?: string) => void;
+const labelPattern = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const validTx = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v);
+
+// Tab-local pointers to public transactions only. No authority, session, contact, payer or status is stored.
+// A reload must recheck the pointer with the current session before reporting any outcome.
+function recover(key: string): Attempt | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    if (typeof v?.label === 'string' && labelPattern.test(v.label) && (validTx(v.tx) || v.tx === null)) {
+      return { label: v.label, tx: v.tx };
+    }
+  } catch { /* Storage may be off. Still check the live claim. */ }
+  return null;
+}
+
+async function read(query: Record<string, string>, signal: AbortSignal, token?: string) {
+  const res = await fetch('/connect/estate-services?' + new URLSearchParams(query), {
+    signal, cache: 'no-store', redirect: 'manual', headers: token ? { authorization: 'Bearer ' + token } : {},
+  });
+  if (!res.ok) throw Error('unavailable');
+  return res.json();
+}
+
+async function readClaim(owner: string, tld: string, signal: AbortSignal): Promise<Claim> {
+  const { claim } = await read({ owner, tld }, signal);
+  if (claim?.state === 'unused' && claim.name === undefined) return { state: 'unused' };
+  if (claim?.state !== 'claimed') return { state: 'unavailable' };
+  const name = claim.name;
+  if (typeof name === 'string' && name.endsWith('.' + tld) && labelPattern.test(name.slice(0, -tld.length - 1))) {
+    return { state: 'claimed', name };
+  }
+  return { state: 'claimed' };
+}
+
+export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
+  owner: Address; tld: string; scope: string; token: string | null; onDone: (name: string) => void;
+  children: (submitted: Submitted) => ReactNode;
+}) {
+  const key = 'ap:commons-name:v1:' + keccak256(toBytes(scope));
+  const [attempt, setAttempt] = useState<Attempt | null>(() => recover(key));
+  const [claim, setClaim] = useState<Claim>({ state: 'checking' });
+  const [payment, setPayment] = useState<Payment>('checking');
+  const [check, setCheck] = useState(0);
+  const [saved, setSaved] = useState(true);
+  const submittedHere = useRef(false);
+  const completion = useRef(onDone);
+  useEffect(() => { completion.current = onDone; }, [onDone]);
+
+  const submitted: Submitted = (label, tx) => {
+    const next = { label, tx: validTx(tx) ? tx : null };
+    try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { setSaved(false); }
+    submittedHere.current = true;
+    setPayment('checking');
+    setAttempt(next);
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    void readClaim(owner, tld, signal).then(
+      c => { if (!controller.signal.aborted) setClaim(c); },
+      () => { if (!controller.signal.aborted) setClaim({ state: 'unavailable' }); },
+    );
+    return () => controller.abort();
+  }, [owner, tld, check, payment]);
+
+  useEffect(() => {
+    if (!attempt) return;
+    const { label, tx } = attempt;
+    if (!tx || !token) { setPayment('unavailable'); return; }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let polls = 0;
+    const poll = async () => {
+      let state: Payment = 'unavailable';
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+        const body = await read({ owner, tld, label, tx }, signal, token);
+        const result = body?.payment?.state;
+        if (result === 'pending' || result === 'claimed' || result === 'refunding' || result === 'refunded') state = result;
+      } catch { /* An interrupted read is never a reason to pay again. */ }
+      if (controller.signal.aborted) return;
+      setPayment(state);
+      if ((state === 'pending' || state === 'refunding') && ++polls < 36) timer = setTimeout(poll, 5000);
+    };
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [attempt, owner, tld, token, check]);
+
+  // The purchase event proves what happened then. Only a fresh, matching registrar
+  // read establishes current ownership. Never complete a handoff from tab history.
+  const current = payment === 'claimed' && attempt && claim.state === 'claimed' &&
+    claim.name === attempt.label + '.' + tld ? claim.name : null;
+  useEffect(() => {
+    if (current && submittedHere.current) {
+      submittedHere.current = false;
+      completion.current(current);
+    }
+  }, [current]);
+
+  const recheck = <button type="button" style={btnSty} onClick={() => {
+    setClaim({ state: 'checking' }); setPayment('checking'); setCheck(n => n + 1);
+  }}>Check again</button>;
+  const prior = claim.state === 'claimed' && <p>
+    {claim.name ? <>Your agent already owns <strong>{claim.name}</strong> on AP Commons.</> : <>This agent has already used its .{tld} claim.</>}
+    {' '}Each agent can claim one .{tld} name.
+  </p>;
+
+  if (attempt) {
+    const name = attempt.label + '.' + tld;
+    return <div role="status">
+      {current ? <p>✓ {current} is yours on AP Commons.</p> : <>
+        {prior}
+        {payment === 'claimed' && <p>AP Commons accepted the claim for {name}. Home hasn’t confirmed its current owner.</p>}
+        {payment === 'checking' && <p>Checking the payment for {name}…</p>}
+        {payment === 'pending' && <p>The payment for {name} is pending. Do not pay again.</p>}
+        {payment === 'refunding' && <p>AP Commons declined the claim for {name}. The refund is on its way back to the payer.</p>}
+        {payment === 'refunded' && <p>AP Commons declined the claim for {name}. The payer received a refund.</p>}
+        {payment === 'unavailable' && <p>Home couldn’t confirm the payment for {name}. Do not pay again.
+          {!attempt.tx && ' Home did not receive a transaction reference. Ask your estate to check the payment.'}</p>}
+        {payment !== 'checking' && payment !== 'refunded' && recheck}
+      </>}
+      {attempt.tx && <details><summary>Transaction</summary><code style={{ overflowWrap: 'anywhere' }}>{attempt.tx}</code></details>}
+      {!saved && <p>This tab can’t save the receipt. Keep a copy of the transaction before leaving.</p>}
+      {payment === 'refunded' && <button type="button" style={btnSty} onClick={() => {
+        try { sessionStorage.removeItem(key); } catch { /* Tab storage unavailable. */ }
+        submittedHere.current = false;
+        setClaim({ state: 'checking' }); setAttempt(null); setPayment('checking'); setCheck(n => n + 1);
+      }}>Close receipt</button>}
+    </div>;
+  }
+  if (claim.state === 'checking') return <p role="status">Checking your .{tld} claim on AP Commons…</p>;
+  if (claim.state === 'claimed') return <div role="status">{prior}</div>;
+  if (claim.state !== 'unused') return <div role="status"><p>Home couldn’t check your .{tld} claim on AP Commons. Payment is paused.</p>{recheck}</div>;
+  return <>{children(submitted)}</>;
+}
