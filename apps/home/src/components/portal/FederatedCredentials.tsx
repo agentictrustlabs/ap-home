@@ -53,6 +53,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
   }
   if (response.status === 409) {
     const error = await response.json().catch(() => null);
+    if (error?.error === 'email_verification_refused') throw new VerificationRefused();
     if (error?.error === 'credential_vault_key_required') return 'vault-key-required';
     if (error?.error === 'credential_vault_grant_required') return 'access-required';
     if (error?.error === 'canonical_home_required' && typeof error.home === 'string') {
@@ -71,6 +72,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
 }
 
 class RetryStatus extends Error {}
+class VerificationRefused extends Error {}
 
 // Only the initial read may retry. Never replay a consent, code, or credential action.
 async function initialStatus(token: string, current: () => boolean) {
@@ -94,7 +96,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [choices, setChoices] = useState<string[]>([]);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<boolean | 'code-request'>(false);
+  const [verifying, setVerifying] = useState(false);
+  const [problem, setProblem] = useState<boolean | 'code-request' | 'verification-refused' | 'verification-unknown'>(false);
   // A deliberate edit (even clearing the field) wins over a late vault read.
   const [email, setEmail] = useState<string | null>(null);
   const [signInEmail, setSignInEmail] = useState('');
@@ -133,6 +136,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setProblem(false);
     setChangingEmail(false);
     setRequestedHere(false);
+    setVerifying(false);
     setBusy(true);
     void initialStatus(token, () => current === generation.current)
       .then(v => { if (current === generation.current) setResult(v); })
@@ -178,6 +182,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     const current = generation.current;
     setBusy(true);
     const requestingCode = action.action === 'send' || action.action === 'restart' || action.action === 'resend';
+    const verifyingCode = action.action === 'confirm' || action.action === 'confirm-and-save' || action.action === 'resume';
+    setVerifying(verifyingCode);
     if (action.action !== 'status') setEngaged(true);
     setProblem(false);
     clearPrivateInputs();
@@ -195,7 +201,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       setResult(next);
       if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
       if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
-    } catch {
+    } catch (error) {
       if (current !== generation.current) return;
       // A lost reply can hide a completed write. Reconcile without resending.
       const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
@@ -220,9 +226,17 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         (action.action === 'connect' && next.connected) ||
         (action.action === 'disconnect' && next.connection === 'verified' && !next.connected)
       );
-      setProblem(!recovered);
-      setResult(next);
-    } finally { if (current === generation.current) setBusy(false); }
+      const readback = next ?? (verifyingCode ? view : null);
+      if (verifyingCode && readback && typeof readback === 'object' && 'connection' in readback && readback.connection === 'code')
+        setProblem(error instanceof VerificationRefused ? 'verification-refused' : 'verification-unknown');
+      else setProblem(!recovered);
+      setResult(readback);
+    } finally {
+      if (current === generation.current) {
+        setVerifying(false);
+        setBusy(false);
+      }
+    }
   };
   const changeMailbox = (change: boolean) => {
     clearPrivateInputs();
@@ -230,6 +244,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setChangingEmail(change);
   };
   const restart = !!view?.emailRestartAvailable;
+  const issuancePending = view?.emailIssuancePending === true && view.connection === 'code' && !restart;
   const suggestEmail = !fixedMailbox && !dismissed && !!view && (view.connection !== 'code' || restart) &&
     (!onConnect || engaged || (!view.emailDisconnected && (view.email === 'none' || view.email === 'offered')));
   useEffect(() => {
@@ -322,17 +337,21 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
+      {verifying && <p role="status">Verifying with the federation… This can take a minute. Keep this page open.</p>}
       {problem === 'code-request' && view && !view.mailboxGrantRequired && !restart && view.connection === 'none' &&
         <p role="status">Home found no pending code request. Check the address and choose Send one code to try again.</p>}
       {problem === true && typeof result === 'object' && <div role="alert" style={errorText}>
         {!view ? 'Could not load your credentials. Choose Refresh to try again.' :
           view.mailboxGrantRequired ? 'Mailbox access was not confirmed. You can try again.' :
           restart || view.connection === 'none' ? 'Could not start email verification. Check the address and choose Send one code again.' :
-          view.connection === 'code' ? 'Could not verify the code. Check the most recent eight digits or resume verification.' :
+          view.connection === 'code' ? 'Home couldn’t check the verification request. Refresh to check its status.' :
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
       {suggestEmail && signInEmail && <div style={mutedText}>Signed in with <strong>{signInEmail}</strong></div>}
+      {issuancePending && !verifying && !changingEmail &&
+        <div role="status"><strong>Code accepted.</strong> The federation hasn’t finished issuing Email Verified.
+          {view.mailboxGrantRequired ? ' Allow mailbox access to resume.' : ' Resume without entering another code.'}</div>}
       {view?.mailboxGrantRequired && <div>
         <strong>Private mailbox access</strong>
         <p>Your agent needs permission to read and update the email verification record in your personal vault for 75 minutes. You’ll choose an address and request the code separately.</p>
@@ -373,9 +392,18 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         </form>}
         {!restart && view.email === 'none' && view.connection === 'code' && !changingEmail && <form onSubmit={e => {
           e.preventDefault();
+          if (issuancePending) return;
           const save = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'connect-and-save';
           void run(save ? { action: 'confirm-and-save', code } : { action: 'confirm', code });
         }}>
+          {problem === 'verification-refused' && <p role="alert" style={errorText}>
+            The federation declined this verification request. Use the latest code if it’s still valid or request another.
+          </p>}
+          {problem === 'verification-unknown' && <p role="status">
+            Home couldn’t confirm whether verification finished. Resume verification before requesting another code.
+          </p>}
+          {(issuancePending || problem === 'verification-unknown') && action('Resume verification', { action:'resume' }, true)}
+          {issuancePending ? <p style={mutedText}>If the five-minute verification window has expired, request another code.</p> : <>
           <p role="status">
             {problem === 'code-request' ? 'A verification request is pending. Home can’t confirm delivery.' :
               requestedHere ? 'You requested a federation code. Home can’t confirm delivery.' :
@@ -387,16 +415,20 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           <label>Eight-digit code{' '}<input required style={{ ...inputSty, marginBottom: '.75rem', letterSpacing: '.1em' }} autoComplete="one-time-code"
             disabled={busy} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
           <p style={mutedText}>Connect this mailbox to Home and save Email Verified in your personal vault. Choose Verify only to review the offer first.</p>
+          </>}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '.5rem' }}>
-            <button type="submit" value="connect-and-save" disabled={busy} style={btnPrimarySty}>Verify, connect and save</button>
-            <button type="submit" value="verify-only" disabled={busy} style={btnSty}>Verify only</button>
+            {!issuancePending && <>
+              <button type="submit" value="connect-and-save" disabled={busy} style={btnPrimarySty}>Verify, connect and save</button>
+              <button type="submit" value="verify-only" disabled={busy} style={btnSty}>Verify only</button>
+            </>}
             <button type="button" style={btnSty} disabled={busy || retryIn > 0}
               onClick={() => void run({ action: 'resend' })}>
               Send another code{retryIn > 0 ? ' in ' + retryIn + 's' : ''}
             </button>
             {!fixedMailbox && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>}
           </div>
-          <p style={mutedText}>Already entered your code? {action('Resume verification', { action: 'resume' })}</p>
+          {!issuancePending && problem !== 'verification-unknown' &&
+            <p style={mutedText}>Already entered your code? {action('Resume verification', { action: 'resume' })}</p>}
         </form>}
         {!restart && !receiptExpired && view.connection === 'verified' && <div>
           <span>{view.connected ? 'Email connected to this Home.' : 'Mailbox confirmed. Connect it to this Home if you choose.'}</span>{' '}

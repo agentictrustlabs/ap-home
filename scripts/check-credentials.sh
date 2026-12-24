@@ -17,6 +17,7 @@ suite() {
 suite apps/agent-runtime \
   test/interactions-do-library-cache.test.ts \
   test/federated-credentials.test.ts \
+  test/federated-confirmation.test.ts \
   test/federated-holder.test.ts \
   test/federated-mailbox.test.ts \
   test/federated-offers.test.ts \
