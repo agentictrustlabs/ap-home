@@ -69,7 +69,7 @@
     "vitest": "^4.1.8",
     "wrangler": "4.93.0",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.49"
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50"
   },
   "pnpm": {
     "overrides": {

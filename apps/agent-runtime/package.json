@@ -56,7 +56,7 @@
     "@agenticprimitives/surface-catalog": "0.0.0-alpha.6",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "@agenticprimitives/vault": "0.0.0-alpha.6",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.49",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
     "@ap-home/shared": "workspace:*",
     "@cloudflare/containers": "0.3.7",

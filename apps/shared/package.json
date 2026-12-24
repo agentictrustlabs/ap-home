@@ -72,6 +72,10 @@
     "./estate-issuer-names": {
       "types": "./src/estate-issuer-names.ts",
       "import": "./src/estate-issuer-names.ts"
+    },
+    "./estate-membership": {
+      "types": "./src/estate-membership.ts",
+      "import": "./src/estate-membership.ts"
     }
   },
   "scripts": {
