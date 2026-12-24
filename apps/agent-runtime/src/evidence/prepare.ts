@@ -3,16 +3,43 @@
 import { issueOpenAcCredential } from '@agenticprimitives/privacy-credentials-openac/issuer';
 import { issueSdJwt } from '@agenticprimitives/privacy-credentials';
 import { sha256 } from 'viem';
-import type { OpenAcOrder, WalletOrder, PreparedIssue } from './client.js';
+import { issueVcJwt, VC_JOSE_SUITE, type VcJwtIssuanceEvidenceClaims } from '@agenticprimitives/verifiable-credentials';
+import type { checkEstateBadge } from './estate-badge.js';
+import type { IssueOrder, PreparedIssue } from './client.js';
 
-export type IssueClaims = { digest: string; issuer_key_id: string; credential_type: string };
+export type IssueClaims = {
+  digest: string; issuer_key_id: string; credential_type: string;
+  suite?: typeof VC_JOSE_SUITE; credential_digest?: string;
+};
 export async function prepareApprovedIssue(
-  order: OpenAcOrder | WalletOrder, time: number,
+  order: IssueOrder, time: number,
   mint: (subject: string, claims: IssueClaims) => Promise<string>,
+  badge?: ReturnType<typeof checkEstateBadge>,
 ): Promise<PreparedIssue> {
   let input = '';
   const capture = (bytes: Uint8Array) => { input = new TextDecoder('utf-8', { fatal: true }).decode(bytes); };
   let disclosures: string[];
+  if (order.kind === 'estate-membership') {
+    if (!badge || time >= badge.expiresAt || badge.facet.keyId !== order.keyId ||
+        badge.facet.subjectAgent !== order.subject) throw Error('invalid_issue');
+    // Stop at the Core signer boundary. Only AKCS ever signs this input.
+    const prepared = Error('prepared');
+    let evidence: VcJwtIssuanceEvidenceClaims | undefined;
+    try {
+      await issueVcJwt(badge.credential, {
+        facet: badge.facet,
+        evidence: async claims => { evidence = claims; return { audience: order.keyId, evidenceToken: '' }; },
+        signer: { alg: 'ES256', async sign(bytes) { capture(bytes); throw prepared; } },
+      });
+    } catch (err) {
+      if (err !== prepared) throw err;
+    }
+    if (!input || !evidence || evidence.digest !== sha256(new TextEncoder().encode(input)) ||
+        evidence.credential_digest !== badge.credentialDigest || evidence.issuer_key_id !== order.keyId ||
+        evidence.credential_type !== 'OpenBadgeCredential' || evidence.suite !== VC_JOSE_SUITE)
+      throw Error('invalid_issue');
+    return { input, disclosures: [], evidenceToken: await mint(order.subject, { ...evidence }) };
+  }
   if (order.kind === 'wallet') {
     const issuer = 'eip155:34348:' + order.subject;
     const envelope = await issueSdJwt({
