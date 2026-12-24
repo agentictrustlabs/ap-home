@@ -95,8 +95,14 @@ export class MailboxAccess {
     }
     const live = () => check(ticket.owner.validUntil > now());
     live();
-    check(await deps.custody(ticket.actor));
-    live();
+    // A previously issued ticket pins the actor. Recheck its live custody
+    // and the stored delegation independently before any mailbox access.
+    // For a new grant or ticket, check the actor before processing input.
+    const existing = !('actor' in input);
+    if (!existing) {
+      check(await deps.custody(ticket.actor));
+      live();
+    }
     if (input.action === 'session' || input.action === 'consent') {
       for (const [id, t] of this.tickets) if (t.owner.validUntil <= now()) this.tickets.delete(id);
       check(this.tickets.size < 64);
@@ -125,7 +131,11 @@ export class MailboxAccess {
       live();
       return {ready: ready && expiry > now()};
     }
-    await recheck();
+    if (existing) {
+      const [authorized] = await Promise.all([deps.custody(ticket.actor),recheck()]);
+      check(authorized && expiry > now());
+      live();
+    } else await recheck();
     if (input.action === 'grant') {
       await deps.store(wire);
       this.tickets.clear();
