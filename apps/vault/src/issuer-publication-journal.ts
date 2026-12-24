@@ -209,6 +209,12 @@ export function createPublicationJournal(options:JournalOptions) {
       await vault.writeGuarded(owner,resource,next,{expectRev:r.rev});
     },
     readFinalizedHead:(account:string)=>current(account),
+    // Only the pending operation that bound this exact successor can resume.
+    // This is never a head for verification or release.
+    async pending(operation: Hex32, sequence: number) {
+      const row = await load();
+      return !!row?.s.pending && row.s.sequence === sequence && row.s.operation === operation;
+    },
     /** A separate observer's vault record is required before completion. */
     async confirm(receiptDigest:Hex32) {
       if (!hash(receiptDigest)) throw Error('invalid_confirmation');

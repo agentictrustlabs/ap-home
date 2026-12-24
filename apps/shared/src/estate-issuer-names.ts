@@ -11,7 +11,7 @@ export const ESTATE_ISSUER_ROLE = 'connect' as const;
 /** Connect can attest a local connection. Spec 462 reserves independent verification for an accredited service. vc+jwt binds by VC type (an Open
  *  Badges 3.0 credential); SD-JWT by `vct`, the badge ids (apps/home estate-services `BadgeId`). */
 export const ESTATE_ISSUER_CREDENTIAL_TYPES: Record<EstateIssuerSuite, readonly string[]> = {
-  'es256-vc-jose': ['OpenBadgeCredential'],
+  'es256-vc-jose': ['OpenBadgeCredential', 'urn:ap:EstateMembership'],
   'es256-sd-jwt': ['demo-person', 'email-connected'],
 };
 
