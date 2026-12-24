@@ -66,7 +66,7 @@ test('Today and Credentials suggest only the signed-in email and never send it o
   page.setDefaultTimeout(4000);
   const origin = 'https://home.example.invalid';
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
-  let grantNeeded = true, csrfReads = 0, approvalToken;
+  let grantNeeded = true, csrfReads = 0, approvalToken, pendingToken;
   const failures = [], requests = [];
   page.on('pageerror', error => failures.push(error.message));
   await page.route('**/*', route => {
@@ -91,6 +91,10 @@ test('Today and Credentials suggest only the signed-in email and never send it o
       error: 'canonical_home_required', home: token === 'Bearer alias' ? 'https://estate.example.invalid' : 'https://estate.example.invalid/#session=unexpected',
     } });
     if (token === 'Bearer custody') return route.fulfill({ status: 403, json: { error: 'custody_required' } });
+    if (token === pendingToken) return route.fulfill({ json: {
+      email: 'none', connection: 'code', connected: false, name: 'none', protectedNaming: false,
+      ...(r.postDataJSON().action === 'resend' ? { retryAfterSeconds: 30 } : {}),
+    } });
     if ((token === 'Bearer grant' || token === approvalToken) && r.postDataJSON().action === 'grant-mailbox') {
       grantNeeded = false;
       return route.fulfill({json:{granted:true}});
@@ -222,6 +226,29 @@ test('Today and Credentials suggest only the signed-in email and never send it o
   assert.deepEqual(requests.slice(start).map(([, body]) => body.action),
     ['status','grant-mailbox','status','status','status','status','status']);
   assert.equal(JSON.stringify(requests).includes('@'), false);
+  // A saved challenge may be older than five minutes and for another mailbox.
+  // Even a matching sign-in address is no evidence of the pending recipient.
+  const pending = sessionFor(email, 6);
+  pendingToken = 'Bearer ' + pending;
+  const restored = requests.length;
+  await show(pending, { agent, signInEmail: email, credentials: true });
+  await expect(card).toContainText('Opening or refreshing Home doesn’t send a new code.');
+  await expect(card).toContainText('eight-digit federation code expires after five minutes');
+  await expect(card).not.toContainText(email);
+  await expect(card).not.toContainText('sign-in code');
+  const click = name => card.getByRole('button', {name, exact:true}).click();
+  await click('Change email');
+  await expect(field).toHaveValue('');
+  await click('Back to code');
+  assert.deepEqual(requests.slice(restored), [[pendingToken, {action:'status'}]]);
+  await click('Send another code');
+  await expect(card).toContainText('You requested a federation code. Home can’t confirm delivery.');
+  await expect(card.getByRole('button', {name:/Send another code/})).toBeDisabled();
+  await click('Refresh');
+  await expect(card).toContainText('Opening or refreshing Home doesn’t send a new code.');
+  await expect(card).not.toContainText(email);
+  assert.deepEqual(requests.slice(restored).map(([, body]) => body),
+    [{action:'status'}, {action:'resend'}, {action:'status'}]);
   assert.deepEqual(failures, []);
 });
 
