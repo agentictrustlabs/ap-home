@@ -63,6 +63,17 @@ export function federatedHome(
     throw new Error('incomplete_issuer_profiles');
   const scope = { ...identity, audience };
   const holder = privatePost(env.FEDERATED_HOLDER, 'holder');
+  const issuerService = env.FEDERATED_ISSUERS;
+  async function prepareEmail() {
+    // Only the estate's public audience. No session, mailbox, or proof.
+    // This hint confers no authority. Older issuers can ignore the request.
+    try {
+      const response = await issuerService.fetch(new Request('https://issuers.internal/prepare-email', {
+        method:'POST', redirect:'manual', headers:{'x-ap-audience':audience},
+      }));
+      await response.body?.cancel();
+    } catch { /* Actual issuance always requires an independent live check. */ }
+  }
   const receipt = privatePost(env.FEDERATED_RECEIPTS, 'issuers');
   const trust = privatePost(env.FEDERATED_TRUST, 'trust');
   const readers: HomeOfferReaders = {
@@ -112,7 +123,10 @@ export function federatedHome(
         const approved = consent && cmd.purpose==='email.connect'
           ? await consent(issuerIntent(scope,cmd,{EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE)}))
           : session;
-        const { proof } = await holder<{ proof: string }>('proof', { session:approved, scope:cmd });
+        const [{ proof }] = await Promise.all([
+          holder<{ proof: string }>('proof', { session:approved, scope:cmd }),
+          consent && cmd.purpose==='email.connect' ? prepareEmail() : undefined,
+        ]);
         if (typeof proof !== 'string' || !proof || proof === session) throw new Error('holder_proof_required');
         return proof;
       },
