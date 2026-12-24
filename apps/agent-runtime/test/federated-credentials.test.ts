@@ -262,6 +262,29 @@ describe('Home personal credential ceremony', () => {
       expect(JSON.stringify(f.proof.mock.calls)).not.toContain(forbidden);
     }
   });
+  it('checks expiry on status and cooldown replays, skipping only the post-save probe', async () => {
+    const f = fixture();
+    let now = 100;
+    f.opts.now = () => now;
+    const check = vi.spyOn(f.opts.checks, 'restartable');
+    expect(await f.act(start)).toMatchObject({connection:'code'});
+    expect(check).not.toHaveBeenCalled();
+    await f.act({action:'status'});
+    await f.act({action:'resend'});
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(f.send).toHaveBeenCalledOnce();
+    now += 30_000;
+    await f.act({action:'resend'});
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(check).toHaveBeenCalledTimes(2);
+    check.mockResolvedValue(true);
+    f.opts.checks.open = async () => ({holder:crypto.randomUUID(),request:crypto.randomUUID(),mailboxVersion:crypto.randomUUID()});
+    expect(await f.act(restart)).not.toHaveProperty('emailRestartAvailable');
+    expect(check).toHaveBeenCalledTimes(3); // authorization before restart, no redundant probe after it
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect(await f.act({action:'status'})).toMatchObject({emailRestartAvailable:true});
+  });
+
   it('keeps the current code usable across refresh, duplicate send and an early resend', async () => {
     const f = fixture();
     let at = 10_000;

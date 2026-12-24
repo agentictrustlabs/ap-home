@@ -173,6 +173,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       await save();
     };
     const purchase = data.purchase;
+    let challengeSaved = false;
     switch (input.action) {
       case 'status':
         exact(input, ['action']);
@@ -206,6 +207,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         data.connection.challenge = sent.challenge;
         data.connection.retryAt = now() + 30_000;
         await save();
+        challengeSaved = true;
         break;
       }
       case 'confirm':
@@ -311,7 +313,9 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       default: throw new Error('credential_action_refused');
     }
     const [email, name] = await Promise.all([display('EmailVerified'), display('NameRegistered')]);
-    const restartAvailable = await canRestart();
+    // The send proof just established the active mailbox. Probe for expiry
+    // on subsequent reads, including a cooldown replay, and before a restart.
+    const restartAvailable = !challengeSaved && await canRestart();
     const retryAfterSeconds = Math.ceil(((data.connection?.retryAt ?? 0) - now()) / 1000);
     return { email, name, ...(retryAfterSeconds > 0 ? { retryAfterSeconds } : {}), connected: data.connection?.linked === true,
       ...(data.connection?.linked === false ? { emailDisconnected: true } : {}),

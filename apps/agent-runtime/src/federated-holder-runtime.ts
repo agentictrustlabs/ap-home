@@ -4,7 +4,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { actorOfSession, callInteractionsInternal, type Env } from './index.js';
 import { verifyHomeSession } from './custody-oidc.js';
 import type { HomeScope } from './federated-credentials.js';
-import { HOLDER_MAILBOX, type HolderMailbox, type MailboxView, type HolderPrincipal, type HolderAuthorization, type HolderIntent, type HolderProofRequest } from './federated-holder.js';
+import { HOLDER_CLOCK_MARGIN_MS, HOLDER_MAILBOX, type HolderMailbox, type MailboxView, type HolderPrincipal, type HolderAuthorization, type HolderIntent, type HolderProofRequest } from './federated-holder.js';
 import type { Limits } from './holder-email-policy.js';
 import type { MailboxRequest } from './federated-mailbox.js';
 import { credentialHomeOrigin } from './origins.js';
@@ -37,7 +37,7 @@ export async function liveBearer(env: Env, token: string, subject: string) {
   }));
   const expiry = Number(result.headers.get('x-ap-session-exp')) * 1000;
   requireHolder(result.status === 204 && Number.isSafeInteger(expiry) && expiry > Date.now());
-  return Math.min(expiry, Date.now() + 30_000);
+  return Math.min(expiry, Date.now() + 30_000 - HOLDER_CLOCK_MARGIN_MS);
 }
 
 export async function mailboxCall(env: Env, subject: string, input: MailboxRequest) {

@@ -118,12 +118,16 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     return new Response(null,{status:204,headers:{'x-ap-session-exp':String(Math.floor(Date.now()/1000)+60)}});
   });
   const mailbox = vi.fn(async () => Response.json({ok:true,ready:false}));
-  const status = async (w:ReturnType<typeof world>, code:number) => {
+  const refs = {request:crypto.randomUUID(),holder:crypto.randomUUID(),mailboxVersion:crypto.randomUUID()};
+  const issue = vi.fn(async () => Response.json({state:'accepted',challenge:crypto.randomUUID()}));
+  const status = async (w:ReturnType<typeof world>, code:number, command:object = {action:'status'}) => {
     const site = {
       CHAIN_ID:'84532', ESTATE_ID:'test-estate', ALLOWED_ORIGINS:origin, CSRF_SECRET:'ab'.repeat(32),
       A2A_INTERNAL_MARKER:MARKER, FEDERATED_HOME_ORIGIN:origin,
-      FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience:'0x'+'8'.repeat(40),profiles:{EmailVerified:{}}}),
-      FEDERATED_HOLDER:{}, FEDERATED_ISSUERS:{}, FEDERATED_TRUST:{}, FEDERATED_RECEIPTS:{},
+      FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience:'0x'+'8'.repeat(40),
+        profiles:{EmailVerified:{account:'eip155:321:0x'+'7'.repeat(40)}}}),
+      FEDERATED_HOLDER:{fetch:async (req:Request) => Response.json(req.url.endsWith('/open') ? refs : {proof:'holder-proof'})},
+      FEDERATED_ISSUERS:{fetch:issue}, FEDERATED_TRUST:{}, FEDERATED_RECEIPTS:{},
       HOLDER_HOME_AUTH:{fetch:home},
       INTERACTIONS:{idFromName:(id:string)=>id,get:()=>({fetch:(req:Request)=>
         req.url.endsWith('/internal.holder.mailbox') ? mailbox() : w.obj.fetch(req)})},
@@ -134,7 +138,7 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     const res=await app.fetch(new Request(target+'/session/federated-credentials',{
       method:'POST', headers:{origin,cookie,'x-csrf-token':token,authorization:'Bearer fixture','content-type':'application/json',
         'x-forwarded-host':'untrusted.example','x-forwarded-proto':'http'},
-      body:JSON.stringify({action:'status'}),
+      body:JSON.stringify(command),
     }),site);
     expect(res.status).toBe(code);
     expect(res.headers.get('cache-control')).toContain('no-store');
@@ -163,6 +167,21 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     mailbox.mockResolvedValueOnce(Response.json({ok:false,error:'private mailbox failure'},{status:403}));
     expect(await status(world('current'),503)).toEqual({error:'holder_mailbox_unavailable'});
     expect(await status(world('current'),200)).toMatchObject({email:'none',mailboxGrantRequired:true});
+    // Only the two consent calls are available. A trailing readiness check
+    // would falsely report failure after the challenge is already saved.
+    const current = world('current');
+    const send = {action:'send', email:'synthetic@example.invalid'};
+    mailbox.mockImplementation(async () => Response.json({ok:false},{status:403}));
+    expect(await status(current,503,send)).toEqual({error:'holder_mailbox_unavailable'});
+    expect(issue).not.toHaveBeenCalled();
+    mailbox.mockClear();
+    for (const reference of ['open','proof']) mailbox.mockResolvedValueOnce(Response.json({ok:true,reference}));
+    expect(await status(current,200,send)).toMatchObject({connection:'code'});
+    expect(mailbox).toHaveBeenCalledTimes(2);
+    expect(current.records.has(FEDERATED_HOME)).toBe(true);
+    expect(await status(current,503)).toEqual({error:'holder_mailbox_unavailable'});
+    expect(await status(current,503,{action:'resend'})).toEqual({error:'holder_mailbox_unavailable'});
+    expect(issue).toHaveBeenCalledOnce();
     custodies.mockResolvedValueOnce(false);
     expect(await status(world('legacy'),403)).toEqual({error:'custody_required'});
   } finally {
