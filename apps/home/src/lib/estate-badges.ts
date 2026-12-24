@@ -34,6 +34,11 @@ const ACHIEVEMENT: Record<BadgeId, { name: string; narrative: string; evidence: 
     narrative: 'Holds an email address on this Home whose one-time code was verified, linked to this agent at the moment of the check.',
     evidence: 'The Home’s email sign-in index names this agent for an address the person presented.',
   },
+  member: {
+    name: 'Member',
+    narrative: 'Signed in on this Home with a credential that custodies this agent, checked at the moment of the payment.',
+    evidence: 'The Home’s session for this request is custody-grade for this agent.',
+  },
   'demo-person': {
     name: 'Demo person',
     narrative: 'One of this Home’s demo people, checked while the Home runs demo people (a development estate).',
