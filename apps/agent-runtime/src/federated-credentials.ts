@@ -104,8 +104,12 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       Number.isSafeInteger(record.revision) && record.revision >= 1));
     const data: RecordV1 = record === null
       ? { ...scope, type: 'ap.home-federated-credentials.v1', revision: 0 } : structuredClone(record);
+    // Set once a write of this action was started. A write that may have
+    // reached the vault is never followed by a second, older one.
+    let wrote = false;
     const save = async () => {
       data.revision++;
+      wrote = true;
       await vault.write(FEDERATED_HOME, structuredClone(data));
     };
     const proof = async (type: BadgeType, command: Omit<Command, 'purpose' | 'connection' | 'operationId'>) => {
@@ -158,7 +162,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       try { return await checks.restartable(scope, mailbox(pending)) === true; }
       catch { return false; }
     };
-    const setConnection = async (action: 'connect' | 'connect-and-save' | 'disconnect', checkpoint?: Promise<void>) => {
+    const setConnection = async (action: 'connect' | 'connect-and-save' | 'disconnect') => {
       const badge = data.EmailVerified;
       requireThat(c && opaque(c.receiptRef) && opaque(c.challenge) && badge && opaque(badge.offerRef));
       requireThat(c.linked === undefined || typeof c.linked === 'boolean');
@@ -177,17 +181,12 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       // Only an explicit connection action may link the mailbox. Stage both
       // decisions before the single revision-checked holder vault write.
       requireThat(link || c.linked !== undefined);
-      try {
-        // The receipt and the credential are separate documents with separate
-        // verifiers. Both must pass before anything is staged for the write.
-        if (delivered) await Promise.all([receiptChecked(), accept ? hold('EmailVerified', badge) : undefined]);
-        else {
-          await receiptChecked();
-          if (accept) await hold('EmailVerified', badge);
-        }
-      } finally {
-        // Never leave the checkpoint write behind an early refusal.
-        await checkpoint;
+      // The receipt and the credential are separate documents with separate
+      // verifiers. Both must pass before anything is staged for the write.
+      if (delivered) await Promise.all([receiptChecked(), accept ? hold('EmailVerified', badge) : undefined]);
+      else {
+        await receiptChecked();
+        if (accept) await hold('EmailVerified', badge);
       }
       c.linked = link;
       await save();
@@ -263,19 +262,28 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         data.EmailVerified = { offerRef: confirmed.offerRef };
         // Persist the exact offer first. If the second step fails, it can be
         // retried explicitly without a new code. Both writes check the revision.
-        // The checkpoint is taken now, from exactly this state. When the
-        // issuer delivered both documents with its answer, checking them asks
-        // the issuer for nothing and changes nothing the checkpoint holds, so
-        // they are checked while it is written. The second write waits for
-        // the first. Without delivered documents nothing is read from the
-        // issuer until the checkpoint is acknowledged.
-        const checkpoint = save();
-        checkpoint.catch(() => undefined);
-        if (input.action === 'confirm-and-save' && delivered) await setConnection('connect-and-save', checkpoint);
-        else {
-          await checkpoint;
-          if (input.action === 'confirm-and-save') await setConnection('connect-and-save');
+        // When the issuer delivered both documents with its answer, checking
+        // them asks the issuer for nothing. They are checked first, and the
+        // references, the connection and the verified credential go to the
+        // vault in one write. If a document is refused, only the references
+        // are written, exactly the checkpoint an explicit retry needs. If the
+        // one write is lost, the person resumes without a new code, as after
+        // a lost checkpoint. Without delivered documents nothing is read from
+        // the issuer until the checkpoint is acknowledged.
+        if (input.action === 'confirm-and-save' && delivered) {
+          const checkpoint = structuredClone(data);
+          try { await setConnection('connect-and-save'); }
+          catch (refused) {
+            if (!wrote) {
+              checkpoint.revision++;
+              await vault.write(FEDERATED_HOME, checkpoint);
+            }
+            throw refused;
+          }
+          break;
         }
+        await save();
+        if (input.action === 'confirm-and-save') await setConnection('connect-and-save');
         break;
       }
       case 'connect':
