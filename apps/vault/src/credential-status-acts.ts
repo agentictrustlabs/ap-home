@@ -100,7 +100,9 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     check(request.issuer===issuer && Number.isSafeInteger(sequence) && sequence>=1);
     if(!('action' in request)) {
       check(reservation && hash(reservation));
-      const slots=await readReservation({issuer,operation:reservation,policyDigest:request.policyDigest});
+      const allocation=Object.freeze({issuer,operation:reservation,policyDigest:request.policyDigest});
+      check(await authorizeReservation(allocation)===true);
+      const slots=await readReservation(allocation);
       check(slots && digest({slots})===digest({slots:request.slots}));
     }
     const previous=await journal.readFinalizedHead(issuer);
@@ -129,7 +131,7 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
           if(!previous)check(await journal.pending(prepared.operation,sequence));
           // Block publication before the write. Only this exact request and
           // complete successor can recover from an interrupted submission.
-          await journal.begin(prepared.operation,sequence);
+          await journal.begin(prepared.operation,sequence,prepared.call.commitment);
           return snapshot.commit(next);
         }};
       },
@@ -141,6 +143,7 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
       check(stored);
       prepared=proposal(stored);
       check(await journal.pending(prepared.operation,sequence));
+      await journal.begin(prepared.operation,sequence,prepared.call.commitment);
     }
     check(prepared && digest(credentialStatusHead(issuer,sequence+1,await histories()))===digest(prepared.head));
     return {...result,publication:'pending' as const,...prepared};

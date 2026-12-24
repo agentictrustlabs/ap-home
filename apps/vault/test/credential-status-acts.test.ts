@@ -3,6 +3,7 @@ import { credentialDigestOf as digest, credentialStatusHead, type Hex32, type Cr
 import { createIssuerStatusActs,type IssuerActOptions } from '../src/credential-status-acts.js';
 import { createPublicationJournal,statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { issuerStatusResources } from '../src/credential-status-store.js';
+import { writeVaultRecord } from '../src/catalog-store.js';
 import { sqliteAvailable,sqliteVault } from './support/sqlite-vault.js';
 
 const hash=(n:string)=>('0x'+n.repeat(64)) as Hex32;
@@ -80,7 +81,14 @@ describe.runIf(sqliteAvailable)('Connect status acts with the encrypted issuer v
     await expect(acts.finalize(first.operation,first.head)).rejects.toThrow();
     const retry=await createIssuerStatusActs(options).initialize(operation,origin,1);
     expect(retry).toMatchObject({outcome:'duplicate',call:first.call,head:first.head});
+    const revoked=createIssuerStatusActs({...options,authorize:async action=>action.action!=='begin'});
+    await expect(revoked.initialize(operation,origin,1)).rejects.toThrow('journal_denied');
+    await expect(createIssuerStatusActs({...options,authorizeReservation:async()=>false}).initialize(operation,origin,1)).rejects.toThrow();
+    await expect(journal.finalize(first.operation,{...first.head,inventoryDigest:hash('b')})).rejects.toThrow('journal_conflict');
     await finalize(retry);
+    await acts.finalize(first.operation,first.head);
+    for(const data of [null,{}])expect(await writeVaultRecord(options.vault as ReturnType<typeof sqliteVault>['vault'],
+      owner,'credential.issued:'+origin.credentialDigest,data)).toMatchObject({ok:false,error:'immutable_issuance'});
     expect(await acts.readConfirmedHead(issuer,hash('4'))).toBeNull();
     expect(await acts.initialize(operation,origin,2)).toMatchObject({outcome:'duplicate',publication:'unchanged'});
   });
