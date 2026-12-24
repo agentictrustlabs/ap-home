@@ -52,6 +52,28 @@ async function fixture(history = initial) {
 }
 
 describe.skipIf(!sqliteAvailable)('issuer vault status projection', () => {
+  it('requires an authenticated first head, an empty enumeration and a successful replay even for genesis', async () => {
+    const db=sqliteVault();
+    opened.push(db);
+    const {options,evidence}=await fixture();
+    const head={type:'CredentialStatusHeadV1' as const,issuer,count:0,sequence:1,
+      inventoryDigest:'0x2eb5c4e290c36b902e6a8bfe7a2e7441945d7e1a19a223e4129512b0eb4871c7' as const};
+    evidence.head=head;
+    const restoreSlots=vi.fn(()=>[]);
+    const source=createVaultStatusSource({...options,vault:db.vault,restoreSlots});
+    const current=await source.current();
+    expect(current?.count).toBe(0);
+    expect(await source.restore(current!)).toEqual([]);
+    expect(restoreSlots).toHaveBeenCalledWith(head,[]);
+    expect(await createVaultStatusSource({...options,restoreSlots}).current()).toBeNull();
+    evidence.authenticated=false;
+    expect(await source.current()).toBeNull();
+    evidence.authenticated=true;
+    restoreSlots.mockImplementationOnce(()=>{throw Error('incomplete_inventory');});
+    expect(await source.current()).toBeNull();
+    evidence.head={...head,inventoryDigest:digest};
+    expect(await source.current()).toBeNull();
+  });
   it('replays the complete inventory on a cache hit and exposes slots only to restore', async () => {
     const { source, expected, vault, access, finality, replay, evidence } = await fixture();
     const opened = vi.spyOn(vault, 'readStored');
