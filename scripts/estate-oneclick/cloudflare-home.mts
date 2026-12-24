@@ -31,6 +31,23 @@ export function installSettings(name: string, settings: Settings) {
 }
 
 type Binding = {name:string;type:string;text?:string;id?:string};
+// Only these per-Home send caps survive a rebuild. Never export secret
+// bindings or carry other live settings into the generated Wrangler file.
+export function emailSendLimits(bindings: Binding[]): Settings {
+  const vars: Settings = {};
+  for (const name of ['SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_HOUR', 'SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_DAY']) {
+    const matches = bindings.filter(b => b.type === 'plain_text' && b.name === name);
+    if (!matches.length) continue;
+    const text = matches[0]?.text;
+    if (matches.length !== 1 || typeof text !== 'string' || !/^\d+$/.test(text.trim()) ||
+        !Number.isSafeInteger(Number(text)) || Number(text) <= 0) {
+      throw Error(name + ' must be a positive whole number');
+    }
+    vars[name] = text.trim();
+  }
+  return vars;
+}
+
 export function reservation(id:string,town:string,bindings:Binding[]) {
   const read=(key:string)=>bindings.find(b=>b.type==='plain_text' && b.name===key)?.text;
   const db=bindings.find(b=>b.name==='HOME_AUTH' && b.type==='d1')?.id;
@@ -50,10 +67,11 @@ export async function prepareCloudflare(id:string,town:string,expected?:string) 
   const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
   const response=await fetch(base+'scripts/'+name+'/settings',{headers:{authorization:'Bearer '+token}});
   if(!response.ok) throw Error('Reserve the Home first with ap-studio estate cloudflare ('+response.status+')');
-  const {host,db}=reservation(id,town,((await response.json()) as {result:{bindings:Binding[]}}).result.bindings);
+  const {bindings}=((await response.json()) as {result:{bindings:Binding[]}}).result;
+  const {host,db}=reservation(id,town,bindings);
   if(expected && expected!==host) throw Error('Refusing a change of passkey domain');
   const config=JSON.parse(readFileSync(resolve(home,'wrangler.jsonc'),'utf8'));
-  Object.assign(config,{name,vars:{...config.vars, AP_HOME_DOMAIN:host,AP_HOME_TOWN:town,AP_HOME_ESTATE:id},
+  Object.assign(config,{name,vars:{...config.vars, ...emailSendLimits(bindings), AP_HOME_DOMAIN:host,AP_HOME_TOWN:town,AP_HOME_ESTATE:id},
     d1_databases:[{binding:'HOME_AUTH',database_name:name+'-auth',database_id:db}]});
   writeFileSync(cfg,JSON.stringify(config),{mode:0o600});
   run(['d1','execute','HOME_AUTH','--remote','--config',cfg,'--file','app/_lib/broker.sql','--yes']);

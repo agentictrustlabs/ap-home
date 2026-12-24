@@ -31,6 +31,8 @@ export interface KVNamespace {
   /** Atomic increment with an expiry set on first use (Upstash INCR + EXPIRE NX). Optional: test KVs omit it.
    *  Counts one-time-code tries and sign-in limits without a read-modify-write race (security audit H-05). */
   incr?(key: string, ttlSeconds: number): Promise<number>;
+  /** Seconds remaining on a live counter. Reading it must never renew the window. */
+  ttl?(key: string): Promise<number | null>;
 }
 
 export interface Env {

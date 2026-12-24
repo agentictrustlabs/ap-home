@@ -43,6 +43,11 @@ export function d1Broker(db: BrokerDB): Required<KVNamespace> {
         : sql('UPDATE broker SET v=? '+match, replacement, k, expected);
       return !!await query.first();
     },
+    async ttl(k) {
+      const row = await sql(`SELECT expires-unixepoch() AS remaining FROM broker
+        WHERE k=? AND expires>unixepoch()`, k).first<{ remaining: number }>();
+      return row?.remaining ?? null;
+    },
     async incr(k, seconds) {
       const result = await sql(`INSERT INTO broker VALUES (?, '1', unixepoch()+?)
         ON CONFLICT(k) DO UPDATE SET
