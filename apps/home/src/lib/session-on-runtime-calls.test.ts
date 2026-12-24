@@ -1,7 +1,7 @@
 // (audit H-16 / P3-6) the sponsored userOp relay and the InteractionsDO grant store are called WITH the Home session.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../csrf', () => ({ ensureCsrfToken: async () => undefined, csrfHeaders: () => ({ 'X-CSRF-Token': 't' }) }));
+vi.mock('../csrf', () => ({ ensureCsrfToken: async () => undefined, resetCsrf: () => undefined, csrfHeaders: () => ({ 'X-CSRF-Token': 't' }) }));
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -58,5 +58,24 @@ describe('the Home session rides sponsored and grant-store calls (audit H-16, P3
     expect(put, JSON.stringify({ r, urls: calls.map((c) => c.url) })).toBeTruthy();
     expect(put?.body.session).toBe('home.jwt.token');
     vi.doUnmock('../lib/delegation');
+  });
+});
+
+describe('one submission per bridged name payment', () => {
+  it.each(['gateway', 'disconnect', 'csrf'])('does not resubmit or sign again after %s', async failure => {
+    const { executeCalls } = await import('../connect-client');
+    const sign = vi.fn(async () => ('0x' + '33'.repeat(65)) as `0x${string}`);
+    const send = vi.fn(async (url: string) => {
+      if (url.endsWith('/build-call-userop')) return Response.json({ ok: true, userOpHash: '0x' + '11'.repeat(32), userOp: { nonce: '0x1' } });
+      if (failure === 'disconnect') throw new Error('connection lost');
+      if (failure === 'csrf') return Response.json({ error: 'csrf invalid' }, { status: 403 });
+      return Response.json({ error: 'gateway' }, { status: 502 });
+    });
+    vi.stubGlobal('fetch', send);
+    const r = await executeCalls(SA, sign, [{ to: SA, value: 0n, data: '0x' }], { singleSubmission: true });
+    expect(r.ok).toBe(false);
+    if (failure !== 'csrf') expect(r).toMatchObject({ uncertain: true });
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['/a2a/account/build-call-userop', '/a2a/account/submit-call-userop']);
   });
 });

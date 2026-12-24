@@ -182,8 +182,8 @@ async function executeCall(
   sender: Address,
   signHash: SignHash,
   callData: Hex,
-  opts: { minNonce?: bigint; attempts?: number } = {},
-): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
+  opts: { minNonce?: bigint; attempts?: number; singleSubmission?: boolean } = {},
+): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string; uncertain?: true; txHash?: Hex }> {
   const { minNonce, attempts = 4 } = opts;
   let lastErr = 'execute failed';
 
@@ -213,12 +213,22 @@ async function executeCall(
 
     // Sign ONCE for this (correct-nonce) op, then submit.
     const signature = await signHash(b.userOpHash);
-    const submitRes = await postWithCsrf('/a2a/account/submit-call-userop', { userOp: { ...b.userOp, signature }, ...sessionField() });
-    const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
-    if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
-    lastErr =
-      [submitted.error, submitted.detail].filter(Boolean).join(' — ') || `submit-call failed (HTTP ${submitRes.status})`;
-    if (submitRes.status === 403) break;
+    // A bridged purchase can settle after the response was lost. Retry its build as usual,
+    // but never re-sign or replay a submitted payment. Only receipt reads may follow.
+    try {
+      const submitRes = await postWithCsrf('/a2a/account/submit-call-userop', { userOp: { ...b.userOp, signature }, ...sessionField() }, !opts.singleSubmission);
+      const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
+      if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
+      lastErr = [submitted.error, submitted.detail].filter(Boolean).join(' — ') || `submit-call failed (HTTP ${submitRes.status})`;
+      if (opts.singleSubmission) {
+        if (submitRes.status === 401 || submitRes.status === 403) return { ok: false, error: lastErr };
+        return { ok: false, error: lastErr, uncertain: true, txHash: submitted.transactionHash };
+      }
+      if (submitRes.status === 403) break;
+    } catch (e) {
+      if (opts.singleSubmission) return { ok: false, error: 'The transaction could not be confirmed.', uncertain: true };
+      throw e;
+    }
   }
   return { ok: false, error: lastErr };
 }
@@ -1218,14 +1228,15 @@ export async function bootstrapWithPasskey(
 /** A POST that carries the CSRF token, retried ONCE with a fresh token when the server rejects the one we held
  *  ("csrf invalid"): a tab open for longer than the token's validity, or a token minted before the runtime rotated its
  *  secret, otherwise fails the whole ceremony on a stale cookie the page cannot tell is stale. */
-async function postWithCsrf(path: string, body: unknown): Promise<Response> {
+async function postWithCsrf(path: string, body: unknown, retryCsrf = true): Promise<Response> {
   await ensureCsrfToken();
-  const send = () => fetch(path, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', ...csrfHeaders() }, body: JSON.stringify(body) });
+  const send = () => fetch(path, { method: 'POST', credentials: 'include', redirect: retryCsrf ? 'follow' : 'manual', headers: { 'content-type': 'application/json', ...csrfHeaders() }, body: JSON.stringify(body) });
   const first = await send();
   if (first.status !== 403) return first;
   const err = await first.clone().json().catch(() => ({})) as { error?: string };
   if (err.error !== 'csrf invalid') return first;
   resetCsrf();
+  if (!retryCsrf) return first;
   await ensureCsrfToken();
   return send();
 }
@@ -3240,9 +3251,10 @@ export async function executeCalls(
   sa: Address,
   signHash: SignHash,
   calls: ContractCall[],
-): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
+  opts: { singleSubmission?: boolean } = {},
+): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string; uncertain?: true; txHash?: Hex }> {
   if (calls.length === 0) return { ok: true };
-  return executeCall(sa, signHash, buildExecuteBatchCallData(calls));
+  return executeCall(sa, signHash, buildExecuteBatchCallData(calls), opts);
 }
 
 // ─── Spec 410 §1.2 — the ROTATION ceremony's chain primitives ───────────────────────────────────────────────
