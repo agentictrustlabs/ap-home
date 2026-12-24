@@ -1,0 +1,30 @@
+// Connect uses its own issuer dependencies. The workload submits references
+// only. Core signs exactly the bytes the independent authority reconstructed.
+import { credentialDigestOf, issueVcJwt, VC_JOSE_SUITE, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import type { CredentialIssueDeps } from './credential-issue.js';
+import type { EstateBadgeOrder } from './evidence/client.js';
+
+export async function signApprovedEstateBadge(
+  deps: Pick<CredentialIssueDeps,'prepareIssuance'|'issuingSign'>,
+  order: EstateBadgeOrder,
+  credential: Record<string,unknown>,
+  facet: VcJwtIssuerFacet,
+) {
+  const request=structuredClone(order);
+  const document=structuredClone(credential);
+  const current=structuredClone(facet);
+  if(request.kind!=='estate-membership' || request.credentialType!=='urn:ap:EstateMembership' ||
+    current.subjectAgent!==request.subject || current.keyId!==request.keyId || current.suite!==VC_JOSE_SUITE ||
+    !current.credentialTypes?.includes(request.credentialType) || !current.credentialTypes.includes('OpenBadgeCredential'))
+    throw Error('estate_badge_facet');
+  const {input,evidenceToken,disclosures}=await deps.prepareIssuance(request);
+  if(disclosures.length || !evidenceToken)throw Error('estate_badge_evidence');
+  const jwt=await issueVcJwt(document,{
+    facet:current,
+    signer:{alg:'ES256',async sign(bytes) {
+      if(new TextDecoder('utf-8',{fatal:true}).decode(bytes)!==input)throw Error('estate_badge_changed');
+      return deps.issuingSign(request.akcsKeyId,bytes,{evidenceToken,audience:request.keyId});
+    }},
+  });
+  return {jwt,digest:credentialDigestOf(document)};
+}

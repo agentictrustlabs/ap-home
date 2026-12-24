@@ -61,7 +61,7 @@ const badgeResponse = z.strictObject({
     policy: z.custom<CredentialTypePolicyV1>(v => !!v && typeof v === 'object'),
     facet: z.strictObject({
       subjectAgent: address, keyId: z.string(), suite: z.literal(VC_JOSE_SUITE), publicKeyJwk,
-      credentialTypes: z.tuple([z.literal('OpenBadgeCredential')]),
+      credentialTypes: z.tuple([z.literal('OpenBadgeCredential'),z.literal('urn:ap:EstateMembership')]),
     }),
     reservation: z.strictObject({
       operation: digest, issuer: z.string(), policyDigest: digest, slots: z.tuple([slot, slot]),

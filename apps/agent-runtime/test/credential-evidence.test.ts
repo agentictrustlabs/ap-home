@@ -1,3 +1,4 @@
+import { signApprovedEstateBadge } from '../src/estate-badge-issue.js';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { recoverAddress, toHex, sha256, type Address, type Hex } from 'viem';
@@ -371,7 +372,7 @@ async function estateFixture() {
   const connection = {
     estate, member, chainId, operation: order.operation, accepted: true, custody: true, observedAt: time - 20, expiresAt: time + 45,
   };
-  const facet = { keyId, subjectAgent: subject, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: ['OpenBadgeCredential'] };
+  const facet = { keyId, subjectAgent: subject, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: ['OpenBadgeCredential','urn:ap:EstateMembership'] };
   const credential = buildOpenBadge({
     definition, policyDigest: pins.policyDigest, id: 'urn:uuid:' + crypto.randomUUID(),
     issuerDid: 'did:web:estate.example.invalid:a:' + subject, issuerName: 'Example',
@@ -408,6 +409,24 @@ async function estateFixture() {
 }
 
 describe('estate Open Badges evidence', () => {
+  it('releases only the approved bytes through Connect custody and returns the common digest',async()=>{
+    const f=await estateFixture();
+    const issuingSign=vi.fn(async(key:string,bytes:Uint8Array,e:{audience:string;evidenceToken:string})=>{
+      expect([key,e.audience]).toEqual([f.order.akcsKeyId,f.order.keyId]);
+      expect(bodyOf(e.evidenceToken).credential_digest).toBe(f.credentialDigest);
+      return f.signingKey.sign(bytes);
+    });
+    const approved=await f.client(f.order);
+    const deps={prepareIssuance:async()=>approved,issuingSign};
+    await expect(signApprovedEstateBadge(deps,f.order,{...f.badge.credential,name:'altered'},f.badge.facet))
+      .rejects.toThrow('estate_badge_changed');
+    expect(issuingSign).not.toHaveBeenCalled();
+    const signed=await signApprovedEstateBadge(deps,f.order,f.badge.credential,f.badge.facet);
+    expect(signed.digest).toBe(f.credentialDigest);
+    expect(bodyOf(signed.jwt)).toEqual(f.badge.credential);
+    expect(issuingSign).toHaveBeenCalledTimes(1);
+  });
+
   it('re-reads independent approval and the exact signed mandate, matching Core vc+jwt bytes and envelope claims', async () => {
     const f = await estateFixture();
     const result = await f.client(f.order);
