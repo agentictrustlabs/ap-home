@@ -34,6 +34,8 @@ import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { sessionCustodies } from '../_lib/session-custody';
 import { demoPersonaFor, demoPersonasEnabled } from '../_lib/demo-custody';
+import { claimRefusal, commonsClaim } from '../_lib/commons-claim';
+import { commonsPayment } from '../_lib/commons-payment';
 import { commonsPriceOf } from '../_lib/commons-price';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
@@ -70,6 +72,7 @@ export interface EstatePayDeps {
   /** The agent a verified email's sign-in facet names, or null. */
   emailAgent(env: EstatePayEnv, email: string): Promise<string | null>;
   /** What a name costs on AP Commons — the Commons registrar's own answer (commons-price.ts). */
+  commonsClaim: typeof commonsClaim;
   commonsPrice(o: Parameters<typeof commonsPriceOf>[0]): Promise<bigint>;
   /** Is this agent one of the Home's demo people, with demo people turned on? */
   demoPerson(env: EstatePayEnv, person: Address): boolean;
@@ -106,6 +109,7 @@ export const defaultDeps: EstatePayDeps = {
     const facet = await readEmailFacet(env.AUTH_CODES, email);
     return facet ? String(facet).split(':').pop()!.toLowerCase() : null;
   },
+  commonsClaim,
   commonsPrice: (o) => commonsPriceOf(o),
   demoPerson: (env, person) => demoPersonasEnabled(env as never) && demoPersonaFor(env as never, person)?.sa?.toLowerCase() === person.toLowerCase(),
   chain: (env) => viemEstateChain(env),
@@ -120,7 +124,7 @@ function loadConfig(env: EstatePayEnv): { cfg: EstateServicesConfig | null; erro
 }
 
 // ── GET /connect/estate-services — what a browser needs to show (and hide) the feature ─────────────────────────
-export function makeEstateServicesGet() {
+export function makeEstateServicesGet(deps: Pick<EstatePayDeps, 'commonsClaim' | 'session'> = defaultDeps, payment = commonsPayment) {
   return async ({ request, env }: { request: Request; env: unknown }): Promise<Response> => {
     const e = env as EstatePayEnv;
     const { cfg, error } = loadConfig(e);
@@ -132,7 +136,32 @@ export function makeEstateServicesGet() {
       return json({ enabled: false, gate, namingGate: await gateAddressOf(e as GateEnv, 'naming'), ...(error ? { error: 'config_invalid', detail: error } : {}) });
     }
     // ?name=<label>.<tld>: what that name costs on AP Commons, read from the Commons registrar (the page shows it).
-    const asked = new URL(request.url).searchParams.get('name');
+    const params = new URL(request.url).searchParams;
+    // The public lookup returns only registry data. Limit receipt scans to
+    // the signed-in custodian and to configured Commons destinations.
+    if (params.has('owner') || params.has('tx') || params.has('tld')) {
+      const owner = (params.get('owner') ?? '').toLowerCase() as Address;
+      const tld = params.get('tld') ?? '';
+      const subregistry = cfg.coin.commonsSubregistries[tld];
+      if (!/^0x[0-9a-f]{40}$/.test(owner) || owner === ZERO || !Object.hasOwn(cfg.coin.commonsSubregistries, tld)
+        || !subregistry) return json({ error: 'bad_request' }, 400);
+      const tx = params.get('tx') as Hex | null;
+      if (tx !== null) {
+        const label = params.get('label') ?? '';
+        if (!/^0x[0-9a-fA-F]{64}$/.test(tx) || !LABEL_RE.test(label) ||
+          cfg.coin.commonsChainId === CHAIN_ID) return json({ error: 'bad_request' }, 400);
+        const session = await deps.session(request, e).catch(() => null);
+        if (!session) return json({ error: 'unauthorized' }, 401);
+        if (!session.custodies || session.person.toLowerCase() !== owner) return json({ error: 'not_yours' }, 403);
+        const result = await payment({ coin: cfg.coin, treasury: cfg.credits?.treasury ?? null,
+          owner, tld, label, tx, localRpc: e.RPC_URL }).catch(() => ({ state: 'unavailable' }));
+        return json({ payment: result });
+      }
+      const claim = await deps.commonsClaim({ subregistry, tld, owner, chainId: CHAIN_ID,
+        commonsChainId: cfg.coin.commonsChainId, localRpc: e.RPC_URL }).catch(() => null);
+      return claim ? json({ claim }) : json({ error: 'claim_unavailable' }, 503);
+    }
+    const asked = params.get('name');
     if (asked) {
       const [label, tld] = [asked.slice(0, asked.lastIndexOf('.')), asked.slice(asked.lastIndexOf('.') + 1)];
       const sub = cfg.coin.commonsSubregistries[tld];
@@ -238,7 +267,10 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
       if (body.preview && !body.ticket) {
         const label = (body.label ?? '').trim().toLowerCase();
         const tld = (body.tld ?? '').trim().toLowerCase();
-        if (!LABEL_RE.test(label) || !coin.commonsSubregistries[tld]) return json({ error: 'bad_request', detail: 'Name a label and an ending this estate’s Commons desk sells.' }, 400);
+        if (!LABEL_RE.test(label) || !Object.hasOwn(coin.commonsSubregistries, tld) || !coin.commonsSubregistries[tld]) return json({ error: 'bad_request', detail: 'Name a label and an ending this estate’s Commons desk sells.' }, 400);
+        const refused = await claimRefusal({ owner: person, tld, subregistry: coin.commonsSubregistries[tld] as Address,
+          commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }, deps.commonsClaim);
+        if (refused) return json({ error: refused.error, detail: refused.detail }, refused.status);
         try { amount = await deps.commonsPrice({ subregistry: coin.commonsSubregistries[tld] as Address, label, commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }); } catch (err) { return json({ error: 'bad_request', detail: String((err as Error).message).slice(0, 200) }, 400); }
       } else {
         const t = body.ticket ? ticketFromWire(body.ticket) : null;
@@ -249,12 +281,17 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         const tld = Object.keys(coin.commonsSubregistries).find((x) => namehash(x) === t.parentNode);
         const sub = tld ? coin.commonsSubregistries[tld] : undefined;
         const namingGate = await gateAddressOf(e as GateEnv, 'naming');
-        if (!sub || !namingGate) return json({ error: 'bad_ticket', detail: 'That ticket is not for a name this estate’s Commons desk sells.' }, 400);
+        if (!tld || !sub || !namingGate) return json({ error: 'bad_ticket', detail: 'That ticket is not for a name this estate’s Commons desk sells.' }, 400);
         const signer = await recoverTypedDataAddress({ domain: claimTicketDomain(coin.commonsChainId, sub), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t, signature: sig }).catch(() => null);
         if (!signer || signer.toLowerCase() !== namingGate.toLowerCase()) return json({ error: 'bad_ticket', detail: 'That ticket was not signed by this Home’s naming gate.' }, 400);
         if (t.owner !== person) return json({ error: 'bad_ticket', detail: 'The estate pays for a person’s own name only.' }, 403);
         if (t.payer !== coin.desk.toLowerCase()) return json({ error: 'bad_ticket', detail: 'The ticket must name the Commons desk as its payer.' }, 400);
         if (t.expiry * 1000n <= BigInt(deps.now().getTime())) return json({ error: 'bad_ticket', detail: 'That ticket has expired; ask for a new one.' }, 400);
+        // Recheck after validating the signed ticket. Eligibility may have
+        // changed since the preview or since the ticket was issued.
+        const refused = await claimRefusal({ owner: person, tld, subregistry: sub,
+          commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }, deps.commonsClaim);
+        if (refused) return json({ error: refused.error, detail: refused.detail }, refused.status);
         amount = t.price;
         bind = nameBind(t.parentNode, t.label);
         ticketForName = t; ticketSig = sig;

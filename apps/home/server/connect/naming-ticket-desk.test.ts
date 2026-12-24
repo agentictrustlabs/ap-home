@@ -20,6 +20,8 @@ vi.mock('@agenticprimitives/connect', () => ({
 }));
 vi.mock('../_lib/session-custody', () => ({ sessionCustodies: async () => true }));
 // AP Commons' price is the Commons registrar's answer; here, the federation's flat 10 APrim.
+const check = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+vi.mock('../_lib/commons-claim', () => ({ claimRefusal: check }));
 vi.mock('../_lib/commons-price', () => ({ commonsPriceOf: async () => 10_000000n }));
 vi.mock('@agenticprimitives/agent-naming', async (orig) => ({
   ...(await orig<typeof import('@agenticprimitives/agent-naming')>()),
@@ -35,9 +37,18 @@ const ask = (body: Record<string, unknown>, e = env()) => onRequestPost({
   env: e,
 } as never);
 
-beforeEach(() => { vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ Status: 3 }), { headers: { 'content-type': 'application/dns-json' } })); });
+beforeEach(() => { check.mockResolvedValue(null); vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ Status: 3 }), { headers: { 'content-type': 'application/dns-json' } })); });
 
 describe('the Commons desk mode', () => {
+  it('refuses a new desk ticket when the agent already claimed or the registrar is unavailable', async () => {
+    for (const status of [409, 503]) {
+      check.mockResolvedValueOnce({ status, error: 'claim_refused', detail: 'Refused' });
+      const res = await ask({ desk: true });
+      expect(res.status).toBe(status);
+      expect(await res.json()).not.toHaveProperty('signature');
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({ subregistry: COMMONS_ME, owner: PERSON, tld: 'me' }));
+    }
+  });
   it('signs a ticket naming the desk as payer, under the Commons subregistry’s domain', async () => {
     const r = await ask({ desk: true });
     expect(r.status).toBe(200);

@@ -7,30 +7,47 @@
 // WHEN COMMONS IS ANOTHER CHAIN (a Home on Front Range Town; names live on AP Commons): availability is Commons'
 // answer, read through the federated naming service (`GET <naming>/api/name/<name>`, routed to the root), never this
 // chain's table. The payment is made here (`EstateCredits.pay` with `chainId = Commons`, which bridges the coin and the
-// request to the desk), the federation relays it, and the card asks Commons until the name is the person's.
+// request to the desk). CommonsClaim checks the agent’s eligibility and the submitted transaction’s outcome.
 //
 // Renders nothing on a Home without estate-services config (spec 460 §0d), or for an ending the desk does not sell.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { CommonsClaim } from './CommonsClaim';
 import type { Address } from '@agenticprimitives/types';
 import { BusyButton } from '../../shared/BusyButton';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from '../theme';
 import { signHashFor, type Via } from '../../../home/onboarding';
 import { readVerifiedEmails } from '../../../home/credentials';
-import { askEstateGate, buyNameEstatePays, buyNameWithAprim, commonsNameStateOf, loadEstateServices, readAprimBalance, waitForCommonsName } from '../../../home/estate-services-client';
+import { askEstateGate, buyNameEstatePays, buyNameWithAprim, commonsNameStateOf, loadEstateServices, readAprimBalance } from '../../../home/estate-services-client';
 import { APRIM_SYMBOL, aprim, coverageFrom, coverageLine, estateDisplayName, isBridged, type CommonsNameState, type Coverage, type EstateServicesPublic } from '../../../lib/estate-services';
 import { whitelabel } from '../../../whitelabel/config';
 
 const OTHER = '__other__';
 
-export function EstatePaysName({ owner, via, token, tld, label, domainEmail, available, onDone }: {
+interface NameProps {
+  children?: ReactNode;
   owner: Address; via: Via; token: string | null; tld: string; label: string;
   /** The person's answer to the domain rule, when the label is a domain. */
   domainEmail?: string;
   /** This chain's availability (the card's own check) — used only when Commons IS this chain. */
   available: boolean;
   onDone: (name: string) => void;
-}) {
+}
+
+export function EstatePaysName(props: NameProps) {
   const [cfg, setCfg] = useState<EstateServicesPublic | null>(null);
+  useEffect(() => { void loadEstateServices().then(a => setCfg(a.enabled ? a : null)); }, []);
+  const { owner, tld, token, onDone } = props;
+  if (!cfg || !cfg.coin.commonsSubregistries[tld]) return null;
+  const scope = [cfg.coin.chainId, cfg.coin.commonsChainId, cfg.coin.commonsSubregistries[tld], owner, tld].join(':').toLowerCase();
+  if (!isBridged(cfg.coin)) return <NameOffer key={scope} {...props} cfg={cfg} />;
+  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone}>
+    {submitted => <>{props.children}<NameOffer {...props} cfg={cfg} submitted={submitted} /></>}
+  </CommonsClaim>;
+}
+
+function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDone, cfg, submitted }: NameProps & {
+  cfg: EstateServicesPublic; submitted?: (label: string, tx?: string) => void;
+}) {
   const [emails, setEmails] = useState<string[]>([]);
   const [picked, setPicked] = useState('');
   const [typed, setTyped] = useState('');
@@ -40,25 +57,22 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   const [busy, setBusy] = useState<'estate' | 'self' | null>(null);
   const [step, setStep] = useState('');
   const [err, setErr] = useState('');
-  const [relaying, setRelaying] = useState<{ by: 'estate' | 'self'; late: boolean } | null>(null);
   const [done, setDone] = useState<{ name: string; by: 'estate' | 'self'; here: boolean } | null>(null);
 
-  useEffect(() => { void loadEstateServices().then((a) => setCfg(a.enabled ? a : null)); }, []);
-  const sells = !!cfg && !!cfg.coin.commonsSubregistries[tld];
-  const bridged = !!cfg && isBridged(cfg.coin);
+  const bridged = !!submitted;
   const name = `${label}.${tld}`;
   // AP Commons' own price for this name, read from its registrar by this Home (never the package's table: the claim
   // reverts on any other number).
   const [price, setPrice] = useState<bigint | null>(null);
   useEffect(() => {
-    if (!sells || label.length < 3) { setPrice(null); return; }
+    if (label.length < 3) { setPrice(null); return; }
     let live = true;
     const t = setTimeout(async () => {
       const r = await fetch(`/connect/estate-services?name=${encodeURIComponent(`${label}.${tld}`)}`).then((x) => (x.ok ? x.json() : null)).catch(() => null) as { price?: string } | null;
       if (live) setPrice(r?.price ? BigInt(r.price) : null);
     }, 300);
     return () => { live = false; clearTimeout(t); };
-  }, [sells, label, tld]);
+  }, [label, tld]);
   const estate = estateDisplayName(cfg?.credits ?? null, whitelabel.brand.name);
   // Match the gate's first rule. A domain ownership check belongs to the ticket alone.
   const rule = cfg?.credits?.rules.find(r => r.kinds.includes('naming'));
@@ -68,12 +82,11 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   const free = bridged ? commons === 'available' : available;
 
   useEffect(() => {
-    if (!cfg || !sells) return;
     void readAprimBalance(cfg, owner).then(setHeld).catch(() => setHeld(null));
-  }, [cfg, sells, owner]);
+  }, [cfg, owner]);
 
   useEffect(() => {
-    if (!askEmail || !sells || !token) return;
+    if (!askEmail || !token) return;
     let live = true;
     void readVerifiedEmails(owner).then(list => {
       if (!live) return;
@@ -81,20 +94,20 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
       if (list[0]) setPicked(p => p || list[0]!);
     }).catch(() => { if (live) setEmails([]); });
     return () => { live = false; };
-  }, [askEmail, sells, owner, token]);
+  }, [askEmail, owner, token]);
 
   // Commons' answer for the name, when Commons is another chain (debounced, like the card's own check).
   useEffect(() => {
-    if (!cfg || !sells || !bridged || label.length < 3) { setCommons(null); return; }
+    if (!bridged || label.length < 3) { setCommons(null); return; }
     let live = true;
     setCommons('checking');
     const t = setTimeout(async () => { const s = await commonsNameStateOf(cfg, name, owner); if (live) setCommons(s); }, 350);
     return () => { live = false; clearTimeout(t); };
-  }, [cfg, sells, bridged, name, label, owner]);
+  }, [cfg, bridged, name, label, owner]);
 
   // The gate's preview: does a rule cover this, does the person hold the badge now, and what is left for them.
   useEffect(() => {
-    if (!cfg?.credits || cfg.protectedNaming || !sells || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
+    if (!cfg?.credits || cfg.protectedNaming || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
     let live = true;
     const t = setTimeout(async () => {
       const a = await askEstateGate(token, { kind: 'naming', preview: true, label, tld, ...(badgeEmail ? { email: badgeEmail } : {}) });
@@ -102,26 +115,24 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
       if (live) setCoverage(coverageFrom(a, price));
     }, 350);
     return () => { live = false; clearTimeout(t); };
-  }, [cfg, sells, token, free, label, tld, badgeEmail, price]);
+  }, [cfg, token, free, label, tld, badgeEmail, price]);
 
-  if (!cfg || !sells || label.length < 3) return null;
+  if (label.length < 3) return null;
 
   const pay = async (by: 'estate' | 'self') => {
-    if (!token) return;
+    if (!token || busy || !free) return;
     setBusy(by); setErr('');
     try {
       const signOwner = await signHashFor(via, owner, { token });
       const common = { cfg, token, person: owner, label, tld, signOwner, onStep: setStep, ...(domainEmail ? { domainEmail } : {}) };
       const r = by === 'estate' ? await buyNameEstatePays({ ...common, ...(badgeEmail ? { email: badgeEmail } : {}) }) : await buyNameWithAprim(common);
-      if (!r.ok) { setErr(r.error); return; }
-      if (!bridged) { setDone({ name, by, here: r.presented }); onDone(name); return; }
-      // Paid here; the federation relays the message to Commons, where the desk claims the name. Ask until it is hers.
-      setBusy(null); setStep('');
-      setRelaying({ by, late: false });
-      const arrived = await waitForCommonsName(cfg, name, owner);
-      if (!arrived) { setRelaying({ by, late: true }); return; }
-      setRelaying(null);
-      setDone({ name, by, here: false });
+      if (!r.ok) {
+        if (submitted && r.uncertain) submitted(label, r.txHash);
+        else setErr(r.error);
+        return;
+      }
+      if (submitted) { submitted(label, r.txHash); return; }
+      setDone({ name, by, here: r.presented });
       onDone(name);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(null); setStep(''); }
@@ -133,18 +144,8 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
   if (done) {
     return <div style={box}>✓ {done.name} is yours on AP Commons — {paidBy(done.by)}.</div>;
   }
-  if (relaying) {
-    return (
-      <div style={box}>
-        {relaying.late
-          ? <>Paid — {paidBy(relaying.by)}. {name} has not reached AP Commons yet. The federation relays every payment; it will arrive without anything more from you. Come back in a few minutes.</>
-          : <>Paid — {paidBy(relaying.by)}. The federation is carrying it to AP Commons, where {name} is claimed for you; that takes a minute or so. Checking…</>}
-      </div>
-    );
-  }
-
   const canSelf = held !== null && price !== null && held >= price && free;
-  const showEstate = !cfg.protectedNaming && !!cfg.credits && coverage.state !== 'none';
+  const showEstate = !cfg.protectedNaming && free && !!cfg.credits && coverage.state !== 'none';
   const commonsLine = !bridged || commons === null ? null
     : commons === 'checking' ? 'Checking AP Commons…'
     : commons === 'available' ? `${name} is free on AP Commons, where names live.`
@@ -178,7 +179,7 @@ export function EstatePaysName({ owner, via, token, tld, label, domainEmail, ava
           </div>
           <p style={{ ...mutedText, fontSize: '.76rem', margin: '.35rem 0 0' }}>
             Checked the moment you claim: nobody holds this as a balance, and nothing passes through you.
-            {bridged && ' Names live on AP Commons: the payment is made here and the federation carries it there, which takes a minute or so.'}
+            {bridged && ' AP Commons checks the claim after payment. If it declines, the refund goes back to the payer.'}
           </p>
         </>
       )}
