@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LocalEs256Signer } from '@agenticprimitives/key-custody';
 import { verifyIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
-import { checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
+import { credentialDigestOf, checkBitstringStatus, decodeStatusList, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus } from '@agenticprimitives/privacy-credentials';
 import { computeFacetHash } from '@agenticprimitives/privacy-credentials';
 import {
@@ -267,6 +267,19 @@ describe('vault-backed status set', () => {
       serveIssuerStatus(ctx.deps,new URL(statusListUrl(HOME,purpose === 'token' ? token.keyId : facet.keyId,purpose)).pathname);
     return { ...ctx,head,slots,facet,token,read,custody };
   }
+  it('signs all three lists for a verified Core genesis and refuses a later empty inventory',async()=>{
+    const {head,slots,read,deps}=await configured();
+    slots.length=0;
+    head.count=0;
+    const empty=()=>credentialDigestOf({type:'CredentialStatusInventoryV1',issuer:head.issuer,sequence:head.sequence,entries:[]});
+    expect((await read('token')).status).toBe(503);
+    head.inventoryDigest=empty();
+    for(const p of ['token','revocation','suspension'] as const) expect((await read(p)).status).toBe(200);
+    expect((await serveIssuerStatus(deps,'/status/revision')).status).toBe(200);
+    head.sequence++;
+    head.inventoryDigest=empty();
+    expect((await read('token')).status).toBe(503);
+  });
   it('serves a public revision bound to the committed list set without exposing the private head', async () => {
     const { deps,head,read,m } = await configured();
     const revision = () => serveIssuerStatus(deps,'/status/revision');

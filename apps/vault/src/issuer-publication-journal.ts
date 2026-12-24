@@ -1,6 +1,7 @@
 // Spec 462 §6. This journal is private to the status act. The public cache
 // cannot start, finish or confirm a mutation. Missing rows never mean "valid".
 import { credentialDigestOf, parseEip155Caip10, type Hex32 } from '@agenticprimitives/verifiable-credentials';
+import { validIssuerInventory } from '@ap-home/shared/estate-issuer';
 import { encodeFunctionData, parseAbi, type Address } from 'viem';
 import { PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
@@ -32,8 +33,8 @@ function validate(pin: StatusProfile) {
 }
 function validateHead(pin: StatusProfile, value: Head): Head {
   if (!value || value.type !== 'CredentialStatusHeadV1' || value.issuer !== validate(pin) ||
-      !Number.isSafeInteger(value.sequence) || value.sequence < 1 || !Number.isSafeInteger(value.count) ||
-      value.count < 1 || value.count > 131072 || !hash(value.inventoryDigest)) throw Error('invalid_status_head');
+      !Number.isSafeInteger(value.sequence) || value.sequence < 1 ||
+      !hash(value.inventoryDigest) || !validIssuerInventory(value,credentialDigestOf)) throw Error('invalid_status_head');
   const { type, issuer, sequence, count, inventoryDigest } = value;
   return Object.freeze({type,issuer,sequence,count,inventoryDigest});
 }
