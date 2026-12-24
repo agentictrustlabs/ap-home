@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { federatedHome } from '../src/federated-home-bindings';
+import { federatedHome, firstRenewalAfter } from '../src/federated-home-bindings';
 import type { HolderIntent } from '../src/federated-holder';
 
 const account = (d:string) => '0x' + d.repeat(40);
@@ -52,6 +52,11 @@ it.each(['confirm','resume'] as const)('renews only the original %s proof during
   f.issue.mockResolvedValueOnce('original').mockImplementation(async () => { await pause(11_000); return crypto.randomUUID(); });
   const result = f.service.act(operation === 'confirm' ? {action:'confirm',code} : {action:'resume'});
   await vi.advanceTimersByTimeAsync(1);
+  // No second proof is asked for while the issuance is young.
+  expect(f.issue).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(firstRenewalAfter - 2);
+  expect(f.issue).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
   expect(f.issue).toHaveBeenCalledTimes(2);
   expect(f.requests.map(x=>x.request.url)).toEqual(['https://issuers.internal/prepare-email','https://issuers.internal/'+operation]);
   const first = f.requests[1]!;
@@ -90,7 +95,7 @@ it('limits fast renewals and stops on the first refusal without submitting anoth
   const f=setup();
   f.renew.mockResolvedValueOnce(new Response(null,{status:204})).mockResolvedValueOnce(new Response(null,{status:403}));
   const result=f.service.act({action:'confirm',code});
-  await vi.advanceTimersByTimeAsync(6_999);
+  await vi.advanceTimersByTimeAsync(firstRenewalAfter + 6_999);
   expect(f.renew).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(35_000);
   expect(f.renew).toHaveBeenCalledTimes(2);
@@ -107,7 +112,7 @@ it.each(['expired','replay','cancel'] as const)('stops renewal when the live app
   if(mode==='replay') f.issue.mockResolvedValue('reused');
   if(mode==='cancel') f.consent.mockResolvedValueOnce('one').mockImplementation(async()=>{await pause(2_000);return 'late';});
   const result=f.service.act({action:'resume'});
-  await vi.advanceTimersByTimeAsync(10);
+  await vi.advanceTimersByTimeAsync(mode==='cancel' ? 10 : firstRenewalAfter + 10);
   if(mode==='cancel'){
     f.controller.abort();
     await expect(result).rejects.toThrow('aborted');
