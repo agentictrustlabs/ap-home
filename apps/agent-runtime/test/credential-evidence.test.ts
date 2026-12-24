@@ -2,9 +2,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { recoverAddress, toHex, sha256, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { hashDelegation, intentDigest, type Delegation } from '@agenticprimitives/delegation';
 import { LocalEs256Signer, verifyEs256, p256JwkThumbprint } from '@agenticprimitives/key-custody';
 import { createEvidenceAuthority, deviceBinding, issueIntent, unsignedIssueGrant, type AuthorityConfig } from '../src/evidence/authority.js';
+import {
+  bitstringStatusEntries, buildOpenBadge, credentialDigestOf, credentialProfileDigests, issueVcJwt,
+  type CredentialTypeDefinitionV1, type CredentialTypePolicyV1,
+} from '@agenticprimitives/verifiable-credentials';
+import { estateIssuerKeyId, statusListUrl } from '@ap-home/shared/estate-issuer-names';
+import { createEstateBadgeApprover } from '../src/evidence/estate-approver.js';
+import type { EstateBadgeOrder } from '../src/evidence/client.js';
 import { grantSource, issuerGrant } from '../src/evidence/grants.js';
 import { liveChecks } from '../src/evidence/chain.js';
 import { evidenceLedger } from '../src/evidence/ledger.js';
@@ -327,4 +334,178 @@ it('keeps a public key reference across enrollment and payment retries, renewing
   expect(ports.create).toHaveBeenCalledTimes(1);
   expect(await prepareReaderPurchase({ ...ports, today: 16 })).toMatchObject({ ok: true });
   expect(ports.create).toHaveBeenCalledTimes(2);
+});
+
+// A synthetic estate operator and a separate evidence authority. The workload
+// has neither the grant caller nor the credential until approval succeeds.
+async function estateFixture() {
+  const base = await fixture();
+  const { config, ports } = base;
+  const estate = 'test-one';
+  const homeOrigin = 'https://estate.example.invalid';
+  const origin = 'https://approver.example.invalid';
+  const token = 'A'.repeat(48);
+  const member = a('a');
+  const keyId = estateIssuerKeyId(estate, 'es256-vc-jose');
+  const order: EstateBadgeOrder = {
+    kind: 'estate-membership', subject, member, keyId, akcsKeyId: 'estate-issuer',
+    credentialType: 'urn:ap:EstateMembership', operation: hashes('reserved-membership'),
+  };
+  const definition: CredentialTypeDefinitionV1 = {
+    id: order.credentialType, version: '1', jsonSchema: { uri: homeOrigin + '/type', digest: hashes('subject') },
+    openBadge: { achievementType: 'Membership', criteria: 'Connected and accepted.' },
+    issuerKinds: ['service'], disclosure: { alwaysDisclosed: ['achievement'], selectivelyDisclosable: [] },
+  };
+  const policy: CredentialTypePolicyV1 = {
+    type: 'CredentialTypePolicyV1', version: '1', definitionDigest: credentialDigestOf(definition),
+    subjectKinds: ['person'], issuerKinds: ['service'], assurance: 'estate-roster', requiredEvidence: ['custody-session'],
+    maxEvidenceAgeSeconds: 300, maxLifetimeSeconds: 86400, statusMethods: ['BitstringStatusListEntry'],
+    suites: ['vc+jwt'], requests: [],
+  };
+  const pins = credentialProfileDigests(definition, policy);
+  const signingKey = LocalEs256Signer.generate();
+  const { x, y } = signingKey.publicJwk();
+  const publicKeyJwk = { kty: 'EC' as const, crv: 'P-256' as const, x, y };
+  config.facets = [{ actor, subject, kind: order.kind, akcsKeyId: order.akcsKeyId, keyId, credentialType: order.credentialType,
+    badge: { estate, homeOrigin, publicKeyJwk, ...pins } }];
+  const connection = {
+    estate, member, chainId, operation: order.operation, accepted: true, custody: true, observedAt: time - 20, expiresAt: time + 45,
+  };
+  const facet = { keyId, subjectAgent: subject, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: ['OpenBadgeCredential'] };
+  const credential = buildOpenBadge({
+    definition, policyDigest: pins.policyDigest, id: 'urn:uuid:' + crypto.randomUUID(),
+    issuerDid: 'did:web:estate.example.invalid:a:' + subject, issuerName: 'Example',
+    recipient: 'did:pkh:eip155:' + chainId + ':' + member, name: 'Member', description: 'Estate membership',
+    from: time - 10, until: time + 3600,
+    credentialStatus: bitstringStatusEntries({ index: 34, revocationList: statusListUrl(homeOrigin, keyId, 'revocation'),
+      suspensionList: statusListUrl(homeOrigin, keyId, 'suspension') }),
+  });
+  const reservation = { operation: order.operation, issuer: 'eip155:' + chainId + ':' + subject, policyDigest: pins.policyDigest,
+    slots: [{ list: keyId, index: 34 }, { list: estateIssuerKeyId(estate, 'es256-sd-jwt'), index: 54 }] };
+  const badge = { credential, definition, policy, facet, reservation };
+  const credentialDigest = credentialDigestOf(credential);
+  const grant = unsignedIssueGrant(config, actor, order, time - 1, credentialDigest);
+  const wire = { ...grant.wire, signature: await org.sign({ hash: grant.digest }) };
+  const readConnection = vi.fn(async () => connection);
+  const readApprovedBadge = vi.fn(async () => badge);
+  const accredited = vi.fn(async () => true);
+  const mandate = vi.fn(async (input: { id: Hex }) => input.id === grant.id ? wire : null);
+  const approve = createEstateBadgeApprover({
+    origin, caller: { tokenHash: hashes(token), validFrom: time - 20, expiresAt: time + 60 },
+    config: ports.config, now: ports.now, readConnection, readApprovedBadge, accredited, mandate,
+  });
+  const release = createEvidenceAuthority({ ...ports, grant: (id, intent) => issuerGrant(origin, token, id, intent) });
+  const send = vi.fn(async (url: string, init: RequestInit) => {
+    if (url === config.issuer + '/v1/credential-evidence' && new Headers(init.headers).get('authorization') === 'Bearer ' + issuer)
+      return Response.json(await release(issuer, JSON.parse(String(init.body))));
+    return approve(new Request(url, init));
+  });
+  vi.stubGlobal('fetch', send);
+  const client = externalIssuance({ CHAIN_ID: String(chainId), AKCS_TENANT_ID: tenantId,
+    CREDENTIAL_EVIDENCE: JSON.stringify({ url: config.issuer, issuer, holder }) })!;
+  return { ...base, order, connection, badge, signingKey, grant, wire, credentialDigest, approve, origin, token,
+    release, readConnection, readApprovedBadge, accredited, mandate, send, client };
+}
+
+describe('estate Open Badges evidence', () => {
+  it('re-reads independent approval and the exact signed mandate, matching Core vc+jwt bytes and envelope claims', async () => {
+    const f = await estateFixture();
+    const result = await f.client(f.order);
+    expect(JSON.parse(String(f.send.mock.calls[0]![1].body))).toEqual(envelope(f.order));
+    expect(f.readConnection).toHaveBeenCalledTimes(3);
+    expect(f.readApprovedBadge).toHaveBeenCalledTimes(3);
+    expect(f.accredited).toHaveBeenCalledTimes(3);
+    expect(f.mandate).toHaveBeenCalledTimes(3);
+    expect(f.mandate).toHaveBeenCalledWith({ id: f.grant.id, actor, order: f.order, credentialDigest: f.credentialDigest });
+    const compact = await issueVcJwt(f.badge.credential, { facet: f.badge.facet, signer: f.signingKey });
+    expect(result.input).toBe(compact.split('.').slice(0, 2).join('.'));
+    expect(bodyOf(result.input).credentialSubject.achievement.id).toBe('urn:ap:EstateMembership');
+    expect(bodyOf(result.evidenceToken)).toMatchObject({ issuer_key_id: f.order.keyId, sub: subject,
+      digest: hashes(result.input), credential_type: 'OpenBadgeCredential', suite: 'es256-vc-jose',
+      credential_digest: f.credentialDigest, exp: f.connection.expiresAt });
+    expect(result.disclosures).toEqual([]);
+    await expect(f.client(f.order)).rejects.toThrow('credential_evidence_unavailable');
+    expect(f.sign).toHaveBeenCalledTimes(1);
+    f.send.mockResolvedValueOnce(Response.json({ ...result, disclosures: ['unexpected'] }));
+    await expect(f.client(f.order)).rejects.toThrow('credential_evidence_unavailable');
+  });
+
+  it('never accepts a caller document, status, grant digest, wrong actor, role or issuer key', async () => {
+    const f = await estateFixture();
+    const { order, config } = f;
+    for (const extra of [{ credential: f.badge.credential }, { status: 'valid' }, { credentialDigest: f.credentialDigest },
+      { member: actor }, { subject: actor }, { member: subject }, { keyId: 'issuer-key:sd-jwt:test-one-connect-1' },
+      { akcsKeyId: 'replacement' }, { operation: '0x12' }, { credentialType: 'OpenBadgeCredential' }])
+      await expect(f.release(issuer, envelope({ ...order, ...extra }))).rejects.toThrow();
+    await expect(f.release(holder, envelope(order))).rejects.toThrow();
+    expect(() => unsignedIssueGrant(config, actor, order, time)).toThrow();
+    const intent = issueIntent(config, actor, order);
+    const url = f.origin + '/v1/credential-issue-grants';
+    for (const [target, token, request] of [
+      [url, issuer, intent], [url + '?query', f.token, intent], [url, f.token, { ...intent, actor: subject }],
+      [url, f.token, { ...intent, credentialDigest: f.credentialDigest }],
+      [url, f.token, { ...intent, request: { ...order, credential: f.badge.credential } }],
+    ] as const) {
+      const response = await f.approve(new Request(target, { method: 'POST',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ id: intentDigest(request), intent: request }) }));
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'issuer_grant_denied' });
+    }
+    expect(f.readConnection).not.toHaveBeenCalled();
+    expect(f.sign).not.toHaveBeenCalled();
+  });
+
+  it('requires current roster, custody, accreditation, pinned issuer profile, both reserved slots and the right member', async () => {
+    const f = await estateFixture();
+    const { connection, badge } = f;
+    for (const extra of [{ accepted: false }, { custody: false }, { estate: 'other' }, { member: a('b') }, { chainId: 1 },
+      { expiresAt: time }, { observedAt: time - 300 }, { observedAt: time + 1 }, { operation: hashes('other') }]) {
+      f.readConnection.mockResolvedValueOnce({ ...connection, ...extra });
+      await expect(f.client(f.order)).rejects.toThrow();
+    }
+    const { reservation, facet, credential, policy, definition } = badge;
+    for (const extra of [{ reservation: { ...reservation, issuer: 'eip155:1:' + subject } },
+      { reservation: { ...reservation, slots: reservation.slots.slice(0, 1) } },
+      { reservation: { ...reservation, operation: hashes('other') } },
+      { reservation: { ...reservation, slots: reservation.slots.map(s => ({ ...s, index: 9 })) } },
+      { reservation: { ...reservation, policyDigest: hashes('other') } },
+      { facet: { ...facet, suite: 'vc+jwt' } }, { facet: { ...facet, publicKeyJwk: holderKey } },
+      { credential: { ...credential, sub: 'did:pkh:eip155:34348:' + a('b') } },
+      { credential: { ...credential, iss: 'did:web:other.example.invalid:a:' + subject } },
+      { policy: { ...policy, suites: ['es256-vc-jose'] } }, { definition: { ...definition, version: '2' } }]) {
+      f.readApprovedBadge.mockResolvedValueOnce({ ...badge, ...extra });
+      await expect(f.client(f.order)).rejects.toThrow();
+    }
+    f.accredited.mockResolvedValueOnce(false);
+    await expect(f.client(f.order)).rejects.toThrow();
+    expect(f.mandate).not.toHaveBeenCalled();
+    expect(f.sign).not.toHaveBeenCalled();
+  });
+
+  it('refuses changed reservations before release even if the VC list and credential are unchanged', async () => {
+    const f = await estateFixture();
+    const changed = structuredClone(f.badge);
+    changed.reservation.slots[1]!.index++;
+    f.readApprovedBadge.mockResolvedValueOnce(f.badge).mockResolvedValueOnce(changed);
+    await expect(f.client(f.order)).rejects.toThrow();
+    expect(f.mandate).toHaveBeenCalledTimes(2);
+    expect(f.sign).not.toHaveBeenCalled();
+  });
+
+  it('requires a verifiable live issuer mandate over the actual credential and fails closed on withdrawal during signing', async () => {
+    const f = await estateFixture();
+    f.mandate.mockResolvedValueOnce(null);
+    await expect(f.client(f.order)).rejects.toThrow();
+    f.mandate.mockResolvedValueOnce({ ...f.wire, signature: await runtime.sign({ hash: f.grant.digest }) });
+    await expect(f.client(f.order)).rejects.toThrow();
+    const changed = unsignedIssueGrant(f.config, actor, f.order, time - 1, hashes('different-badge'));
+    f.mandate.mockResolvedValueOnce({ ...changed.wire, signature: await org.sign({ hash: changed.digest }) });
+    await expect(f.client(f.order)).rejects.toThrow();
+    expect(f.sign).not.toHaveBeenCalled();
+    f.sign.mockImplementationOnce(async bytes => { f.connection.accepted = false; return f.managed.sign(bytes); });
+    await expect(f.client(f.order)).rejects.toThrow();
+    expect(f.sign).toHaveBeenCalledTimes(1);
+  });
 });

@@ -36,6 +36,9 @@ const settings = z.strictObject({
 }).parse(read('deployment.json'));
 const config = () => authorityConfig.parse(read('authority.json'));
 const pinned = config();
+// A static grant directory cannot confirm current estate custody or accreditation.
+if (pinned.facets.some(f => f.kind === 'estate-membership') && settings.grants.source !== 'issuer')
+  throw Error('live_estate_approver_required');
 const signer = createManagedEs256(settings);
 const state = evidenceLedger(new DatabaseSync(database));
 const release = createEvidenceAuthority({
