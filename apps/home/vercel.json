@@ -3,5 +3,8 @@
   "framework": "nextjs",
   "installCommand": "cd ../.. && npx -y pnpm@9.15.0 install --frozen-lockfile --ignore-scripts",
   "buildCommand": "cd ../.. && npx -y pnpm@9.15.0 run build:home",
-  "outputDirectory": "dist"
+  "outputDirectory": "dist",
+  "git": {
+    "deploymentEnabled": false
+  }
 }
