@@ -38,6 +38,10 @@ export const kv: KVNamespace = {
   },
   // Atomic: INCR then set the expiry only if none is set yet, so a stream of tries never extends the window
   // (security audit H-05; ported from global-church/gcid).
+  async ttl(key) {
+    const seconds = await redis().ttl(key);
+    return seconds > 0 ? seconds : null;
+  },
   async incr(key: string, ttlSeconds: number): Promise<number> {
     const n = await redis().incr(key);
     await redis().expire(key, ttlSeconds, 'NX');

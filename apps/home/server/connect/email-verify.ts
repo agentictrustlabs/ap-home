@@ -16,7 +16,7 @@ import { isSocialCustodyAud } from '../../src/lib/oidc-clients';
 import { oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import type { CredentialPrincipal, CanonicalAgentId } from '@agenticprimitives/types';
 import { admitOtpTry, clearOtpTries } from '../_lib/otp-attempts';
-import { TOO_MANY, callerIp, countSignin, limitFor, signinCount } from '../_lib/signin-limits';
+import { callerIp, countSignin, emailLimitResponse, signinBlock } from '../_lib/signin-limits';
 
 // The (iss, sub) namespace for email-subject KMS custody. Email has no OIDC provider, so WE are the
 // issuer authority: `iss = 'email'`, `sub = SHA-256(email)`. demo-a2a derives the per-subject custodian
@@ -55,16 +55,16 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // Before anything is compared (signin-limits.ts): this caller's verify rate, and this address's WRONG codes across
   // every code it was sent. A new code no longer buys five fresh guesses once the address has used its allowance.
   const env_ = env as unknown as Record<string, unknown>;
-  const ipTry = await countSignin(env.AUTH_CODES, env_, 'verifyPerIpHour', callerIp(request));
-  if (!ipTry.allowed) {
-    console.warn(`[signin] verify refused: verifyPerIpHour (${ipTry.count}/${ipTry.max})`);
-    return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
-  }
-  for (const name of ['failPerAddressHour', 'failPerAddressDay'] as const) {
-    if ((await signinCount(env.AUTH_CODES, name, hash)) >= limitFor(name, env_).max) {
-      console.warn(`[signin] verify refused: ${name}`);
-      return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
-    }
+  const ip = callerIp(request);
+  const ipTry = await countSignin(env.AUTH_CODES, env_, 'verifyPerIpHour', ip);
+  const block = await signinBlock(env.AUTH_CODES, env_, [
+    ...(!ipTry.allowed ? [['verifyPerIpHour', ip] as const] : []),
+    ['failPerAddressHour', hash], ['failPerAddressDay', hash],
+  ]);
+  if (block || !ipTry.allowed) {
+    const refused = block ?? { name: 'verifyPerIpHour' as const, count: ipTry.count, max: ipTry.max };
+    console.warn(`[signin] verify refused: ${refused.name}`);
+    return emailLimitResponse(refused, cors);
   }
 
   const raw = await env.AUTH_CODES.get(key);

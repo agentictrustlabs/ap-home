@@ -8,7 +8,7 @@ import { sendEmail, otpEmail, emailSendingEnabled } from '../_lib/email-sender';
 import { emailHash } from '../../src/lib/kv-indexer';
 import { whitelabel } from '../../src/whitelabel/config';
 import { clearOtpTries } from '../_lib/otp-attempts';
-import { TOO_MANY, callerIp, checkThenCount } from '../_lib/signin-limits';
+import { callerIp, checkThenCount, emailLimitResponse, emailSendLimits } from '../_lib/signin-limits';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' };
 const json = (b: unknown, s = 200): Response =>
@@ -33,12 +33,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const key = `emailotp:${hash}`;
   // Every code email counts (signin-limits.ts): the caller's IP, the address, and the whole Home. Nothing is counted
   // unless all pass, and past any of them nothing is stored or sent. The address is counted by its hash.
-  const over = await checkThenCount(env.AUTH_CODES, env as unknown as Record<string, unknown>, [
+  const over = await checkThenCount(env.AUTH_CODES, emailSendLimits(env as unknown as Record<string, unknown>), [
     ['sendPerIpHour', callerIp(request)], ['sendPerAddressHour', hash], ['sendPerAddressDay', hash], ['sendTotalDay', 'all'],
   ]);
   if (over) {
     console.warn(`[signin] code email refused: ${over.name} (${over.count}/${over.max})`);
-    return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+    return emailLimitResponse(over, cors);
   }
   const code = newOtp();
   // A new code starts a fresh per-code try count (audit H-05). It does NOT buy fresh guesses for the address: wrong
