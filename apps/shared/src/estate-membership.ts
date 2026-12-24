@@ -13,8 +13,14 @@ export type MembershipStanding = 'valid' | 'suspended' | 'revoked' | 'expired' |
 
 export interface MembershipView {
   held: boolean;
+  /** The estate has been asked and has not answered with a credential yet (its status is being published). */
+  pending?: true;
   standing?: MembershipStanding;
   issuer?: string;
   validFrom?: string;
   validUntil?: string;
 }
+
+/** What the person's Home may ask of the membership ceremony (`POST /session/estate-membership`). */
+export type MembershipAction = { action: 'status' } | { action: 'connect' } | { action: 'export' };
+export interface MembershipExport { format: 'vc+jwt'; mediaType: 'application/vc+jwt'; credential: string; verify: Record<string, string> }
