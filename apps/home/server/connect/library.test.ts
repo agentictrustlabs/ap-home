@@ -534,10 +534,12 @@ describe('/connect/library — org scope, index-only catalog', () => {
       { id: 'pkg', name: 'pkg', folder: 'skills', isFolder: true, source: 'blob', kind: 'md' },
       { id: 'f-skill', name: 'SKILL.md', folder: 'skills/pkg', source: 'blob', bytesB64: btoa('# pkg') },
       { id: 'f-lic', name: 'LICENSE', folder: 'skills/pkg', source: 'blob', bytesB64: btoa('Apache-2.0') },
+      // A folder has no async digest. It must stay behind the files even if both hashes are still pending.
+      { id: 'docs', name: 'docs', folder: 'skills/pkg', isFolder: true, source: 'blob', kind: 'md' },
     ] });
     expect(res.status).toBe(200);
     const catalog = records.get('content.catalog') as any[];
-    expect(catalog.map((a) => a.id)).toEqual(['pkg', 'f-skill', 'f-lic']);
+    expect(catalog.map((a) => a.id)).toEqual(['pkg', 'f-skill', 'f-lic', 'docs']);
     expect(catalog.every((a) => a.bytesB64 === undefined)).toBe(true);
     expect(catalog.find((a) => a.id === 'f-lic').size).toBe(btoa('Apache-2.0').length);
     expect((records.get('content.artifact.f-lic') as any).bytesB64).toBe(btoa('Apache-2.0'));
