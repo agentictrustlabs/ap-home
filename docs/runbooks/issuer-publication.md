@@ -34,3 +34,56 @@ Set the estate issuer's `statusMode` to `vault` for this binding. Withdraw the o
 5. For a protected action require a fresh `journal.readConfirmedHead(issuer, receiptDigest)` for the observed publication. A replacement signature may share the previous sequence. Renew the observation before its signed deadline or five minutes, whichever comes first. Recheck holder consent, current grants and the right to execute the action separately.
 
 Use Studio's `credentials cross-town` rehearsal before an operator trial. For the trial retain deployment IDs, approved public pins, finalized block hashes, status decisions and receipt references. Keep raw credentials, issuer history, witness signatures and caller secrets with their owners.
+
+## Install an estate publisher with the estate builder
+
+Run from the estate's Home checkout after its issuer step has registered the Connect agent and both key facets. The builder uses the selected estate's `ISSUER`, `BROKER_ISS`, `PROFILE_RESOLVER`, chain ID and service agent. The private Worker can request a signed publication. The issuer alone can advance the inventory.
+
+### Prepare the public manifest
+
+Use the exported `Installation` type in `scripts/lib/estate-publication.mts`. The manifest contains only public installation data and the head that the authorized vault act computed.
+
+| Field | Source |
+|---|---|
+| `type`, `estate` | `ap.estate-publication.v1` and the estate ID |
+| `vpcServiceId` | UUID of this publisher's private Cloudflare VPC service |
+| `resolver`, `predicate` | Lowercase town profile resolver and registered bytes32 status predicate |
+| `revision.keyId` | `issuer-publication:<estate>-connect-1` |
+| `revision.akcsKeyId`, `revision.publicKeyJwk` | Dedicated revision key UUID and public P-256 point with only `kty`, `crv`, `x`, `y` |
+| `head` | Exact Core `credentialStatusHead(issuer, sequence, histories)` output from the vault |
+
+At enrollment the vault may prove that it has zero credentials with `credentialStatusHead(issuer, 1, [])`. This still requires the enrollment act, authenticated inventory enumeration and finalized commitment. Any missing history for a committed credential blocks publication. A later empty inventory is refused.
+
+```sh
+publication=(pnpm exec tsx scripts/estate-oneclick/issuer-publication.mts --estate "$ESTATE" --manifest "$MANIFEST")
+"${publication[@]}"
+"${publication[@]}" --install-private
+```
+
+The first preview gives the public installation pins, exact unsigned zero-value resolver call and approval digest. Have the existing authorized issuer act submit that call and finalize the matching journal operation. The second preview compiles the private Worker offline and prints the separate Worker approval digest. A change to either facet, VPC service or revision key changes the installation.
+
+### Connect external custody
+
+Use the first preview's approved plan with `scripts/lib/estate-publication-host.mts`.
+
+1. At the vault give `installIssuerPublication` the output of `vaultPublicationPins(plan)` together with the chain, observer, grant and act checks above. Keep the journal and observer receipts in the vault.
+2. At the operator give `estatePublicationHost(plan, authority, callerSha256)` the scoped source and release authorization ports, live facet reader, distinct AKCS lists and revision callers, managed evidence approval and revision-capable `createAkcsEs256Signer` from the operator release. The AP1 operator uses `@agenticprimitives/key-custody@1.0.0-alpha.53`. The caller hash is SHA-256 in lowercase hex over a dedicated VPC bearer. Bind the returned `server` to `127.0.0.1:8793` in this installation's isolated network namespace. Route its private VPC service to that loopback address. Use a separate namespace or host for each installation.
+3. After authorization, obtain the signed public set with `await publicationSnapshot(plan, service)`, using the returned `service`. Save that result as the snapshot file. Preserve the authority ports, managed identity and service credentials outside the checkout.
+4. Have the operator place only `PUBLICATION_CALLER` in an owner-only JSON file outside the repository. Its value is the same dedicated bearer, 43–128 base64url characters. Use the existing operator Cloudflare environment for the target account. No caller is read during preview.
+
+### Install, stage and verify
+
+```sh
+"${publication[@]}" --install-private --approve "$WORKER_APPROVAL" --caller-file "$CALLER_FILE" --run
+"${publication[@]}" --version "$PUBLISHER_VERSION" --snapshot "$SNAPSHOT" --approve "$PLAN_APPROVAL" --run
+```
+
+The first command creates only the named private Worker. It runs the deployment guard, refuses replacement, disables public and preview URLs and checks the deployed module hash, private bindings and active version. Retain the reported version. If an installation already exists, use its verified version in the second command. Withdraw the old runtime `AKCS_ISSUER_TOKEN` before that command. Set `ESTATE_PUBLICATION_RPC_URL` through approved operator access to the town's HTTPS reader with latest and finalized support.
+
+The second command checks the DID, live facets, three list signatures, revision key and both chain views. It stages vault mode, public revision pins and the private service binding in this estate's declaration and runtime configuration. Release the reviewed runtime through the normal estate deployment. Then run the public check with the current vault head.
+
+```sh
+"${publication[@]}" --version "$PUBLISHER_VERSION" --check
+```
+
+This last check takes every signed list and revision from Home and compares the active private Worker, the runtime installation, the independently configured revision key and the finalized commitment. The observer's separate signed receipt remains necessary for a protected action.

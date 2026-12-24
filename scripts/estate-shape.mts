@@ -52,6 +52,11 @@ export type EstateDeclaration = {
    *  documents and their anchors (`ap.estate-issuer.v1`, apps/shared/src/estate-issuer.ts). Public data only: the keys
    *  stay in the key vault. The runtime serves the issuer's DID document and status lists from the derived `ISSUER`. */
   issuer?: { type: 'ap.estate-issuer.v1'; statusMode: 'bootstrap' | 'vault'; agent: string; chainId: number; attestationRegistry: string; facets: unknown[] };
+  /** Public revision pin and digest of the estate-specific private publisher installation. */
+  issuerPublication?: {
+    service:string; installation:string;
+    revision:{keyId:string; akcsKeyId:string; publicKeyJwk:{kty:'EC';crv:'P-256';x:string;y:string}};
+  };
   /** Spec 450 §2 / §10 — what this estate DECLARES for its AIMS conformance statement. Only absences: an input whose
    *  producer does not exist yet is declared `{ available: false, reason }` here (the generator lets the estate
    *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
@@ -252,16 +257,16 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
   const start = lines.findIndex((l) => l.trim() === `[env.${env}.vars]`);
   if (start < 0) throw new Error(`${tomlPath} has no [env.${env}.vars] — stamp the estate first`);
   let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) if (lines[i].trim().startsWith('[')) { end = i; break; }
+  for (let i = start + 1; i < lines.length; i++) if (lines[i]!.trim().startsWith('[')) { end = i; break; }
   const want = `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
   const before = wranglerVars(tomlPath, env)[key];
   const at = lines.slice(start + 1, end).findIndex((l) => new RegExp(`^${key}\\s*=`).test(l.trim()));
   if (at >= 0) {
-    if (lines[start + 1 + at].trim() === want) return { before, changed: false };
+    if (lines[start + 1 + at]!.trim() === want) return { before, changed: false };
     lines[start + 1 + at] = want;
   } else {
     let last = end - 1;
-    while (last > start && !lines[last].trim()) last--;
+    while (last > start && !lines[last]!.trim()) last--;
     lines.splice(last + 1, 0, want);
   }
   writeFileSync(tomlPath, lines.join('\n'));
@@ -442,6 +447,7 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
   // Spec 461 §8.2 — the issuer the `issuer` step published (compact JSON: a wrangler var is one line).
   if (d.issuer) vars.ISSUER = JSON.stringify(d.issuer);
+  if (d.issuerPublication) vars.ISSUER_PUBLICATION_PINS=JSON.stringify(d.issuerPublication);
   for (const k of RUNTIME_DECLARED_SETTINGS) {
     const v = d.runtimeSettings?.[k];
     if (v === undefined) continue;
@@ -678,8 +684,8 @@ export const wranglerVars = (tomlPath: string, env: string): Record<string, stri
     const m = /^([A-Z_0-9]+)\s*=\s*(.+)$/.exec(t);
     if (!m) continue;
     // strip a trailing comment, then the quotes TOML requires around a string
-    const raw = m[2].replace(/\s+#.*$/, '').trim();
-    out[m[1]] = /^(".*"|'.*')$/.test(raw) ? raw.slice(1, -1) : raw;
+    const raw = m[2]!.replace(/\s+#.*$/, '').trim();
+    out[m[1]!] = /^(".*"|'.*')$/.test(raw) ? raw.slice(1, -1) : raw;
   }
   return out;
 };

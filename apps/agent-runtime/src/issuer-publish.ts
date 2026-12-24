@@ -23,7 +23,7 @@
 // It rejects evidence tokens for this purpose. The publisher needs no local signing key.
 
 import { buildIssuerDidDocument, issuerDidWeb } from '@agenticprimitives/registry-kit';
-import { buildStatusListCredential, createStatusBitstring, encodeStatusList, issueVcJwt, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
+import { verifyStatusRevision, buildStatusListCredential, createStatusBitstring, encodeStatusList, issueVcJwt, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { buildStatusListToken, checkTokenStatus, createTokenStatusList } from '@agenticprimitives/privacy-credentials';
 import { createAkcsEs256Signer } from '@agenticprimitives/key-custody';
 import { createPublicClient, http } from 'viem';
@@ -223,6 +223,7 @@ export interface IssuerPublishEnv extends AkcsEnv {
   AKCS_ISSUER_TOKEN?: string;
   OPS?: D1Database;
   // Private service bindings, never configured by a public request or a list URL.
+  ISSUER_PUBLICATION_PINS?: string;
   ISSUER_PUBLICATION?: PublicationService & Pick<IssuerStatusSource, 'current'>;
   ISSUER_STATUS_VAULT?: Pick<IssuerStatusSource, 'current'>;
   ISSUER_STATUS_REVISION?: PublicationService;
@@ -264,14 +265,34 @@ export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: Pick<Iss
   const publication = env.ISSUER_PUBLICATION;
   if (publication && (issuer.statusMode !== 'vault' || statusSource || env.ISSUER_STATUS_VAULT ||
       env.ISSUER_STATUS_REVISION || env.AKCS_ISSUER_TOKEN)) throw Error('conflicting_publication_bindings');
+  if (!!publication!==!!env.ISSUER_PUBLICATION_PINS) throw Error('publication_pin_required');
   const homeOrigin = (env.BROKER_ISS ?? '').trim();
   if (!/^https?:\/\//.test(homeOrigin)) throw new Error('ISSUER is set but BROKER_ISS (the Home origin) is not');
   if (!env.OPS) throw new Error('ISSUER is set but the OPS database is not bound');
   const client = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR });
+  let authority=env.ISSUER_STATUS_REVISION;
+  if (publication) {
+    const {revision,installation,service}=JSON.parse(env.ISSUER_PUBLICATION_PINS!);
+    const {keyId,publicKeyJwk,akcsKeyId}=revision;
+    const name=issuer.facets.find(f=>f.suite==='es256-vc-jose')?.document.facet.keyId.split(':').at(-1);
+    if (!name?.endsWith('-connect-1') || keyId!=='issuer-publication:'+name ||
+        service!==name.slice(0,-'-connect-1'.length)+'-issuer-publication' ||
+        !/^0x[0-9a-f]{64}$/.test(installation) || !publicKeyJwk ||
+        Object.keys(publicKeyJwk).sort().join(' ')!=='crv kty x y' || publicKeyJwk.kty!=='EC' || publicKeyJwk.crv!=='P-256' ||
+        issuer.facets.some(f=>!f.document.facet.publicKeyJwk || f.akcsKeyId===akcsKeyId ||
+          (f.document.facet.publicKeyJwk.x===publicKeyJwk.x && f.document.facet.publicKeyJwk.y===publicKeyJwk.y)))
+      throw Error('invalid_publication_pin');
+    // The current vault grant and the independently pinned revision must both
+    // verify. A positive RPC response cannot substitute for a signature.
+    authority={publish:()=>publication.publish(),async verifyRevision(token,input) {
+      const valid=()=>verifyStatusRevision(token,{...input,keyId,publicKeyJwk,nowSeconds:Math.floor(Date.now()/1000)});
+      return await valid() && await publication.verifyRevision(token,input)===true && await valid();
+    }};
+  }
   return {
     issuer, homeOrigin, statusSource:publication ?? statusSource ?? env.ISSUER_STATUS_VAULT,
-    statusRevision:publication ?? env.ISSUER_STATUS_REVISION,
+    statusRevision:authority,
     liveness: () => facetLiveness(issuer, { client: client as never, signatures, nowMs: Date.now() }),
     cache: d1StatusCache(env.OPS),
     signerFor: async (facet) => {

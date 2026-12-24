@@ -72,10 +72,10 @@ export function statusListDue(cached: { validFrom: number; validUntil: number } 
  * Authentication, finality, inventory enumeration and replay still run. */
 export function validIssuerInventory(
   head: { issuer:string; sequence:number; count:number; inventoryDigest:string },
-  credentialDigestOf:(value:object)=>string,
+  credentialStatusHead:(issuer:string,sequence:number,histories:[])=>{inventoryDigest:string},
 ) {
   const {issuer,sequence,count,inventoryDigest}=head;
   if (!Number.isSafeInteger(count) || count<0 || count>131072) return false;
-  const empty=credentialDigestOf({type:'CredentialStatusInventoryV1',issuer,sequence,entries:[]});
+  const empty=credentialStatusHead(issuer,sequence,[]).inventoryDigest;
   return count===0 ? sequence===1 && inventoryDigest===empty : inventoryDigest!==empty;
 }

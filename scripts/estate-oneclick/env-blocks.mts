@@ -141,11 +141,12 @@ function overridesFor(input: StampInput): Record<string, string> {
 // Set by the run once this estate's own agents exist — never copied from the sibling. VAULT_KEY_SERVER_DELEGATE (spec 445)
 // is the estate's OWN interactions service agent: a copy of faithnet's would make every person's vault-key authorization
 // name another estate's agent as its delegate.
-const LATER = new Set(['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
+const LATER = new Set(['ISSUER', 'AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
 
 // A release binds its own issuer pins and private services after provisioning.
 // A shared Cloudflare account does not authorize reusing the sibling's holder.
 const isFederatedCredential = (key: string) =>
+  /^(ISSUER_PUBLICATION|ISSUER_PUBLICATION_PINS|ISSUER_STATUS_VAULT|ISSUER_STATUS_REVISION|AKCS_ISSUER_TOKEN)$/.test(key) ||
   /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key);
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
