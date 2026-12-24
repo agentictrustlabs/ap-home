@@ -94,17 +94,11 @@ describe('this deployment’s settings and bindings', () => {
     expect(membershipExpectation({ ...env, CHAIN_ID: '23' }, expected.member)).toBeNull();
     expect(membershipExpectation({ ...env, BROKER_ISS: 'http://home.example' }, expected.member)).toBeNull();
   });
-  it('treats a missing or disagreeing accreditation reader as not accredited, and maps the issuer’s answers', async () => {
+  it('has an issuer only when one is supplied, and never treats a missing accreditation reader as accredited', async () => {
     const deps = { now: () => 1, resolveFacet: async () => ({ ok: false as const, reason: 'issuer_key_unresolved' as const }), statusList: async () => '' };
     const env = { BROKER_ISS: 'https://home.example' };
     expect(membershipServices(env, deps).issuer).toBeUndefined();
-    const reply = (status: number, body: object) => ({ fetch: vi.fn(async () => Response.json(body, { status })) });
-    const order = { member: expected.member, chainId: 22, operation: hex('a', 64) };
-    const ok = reply(200, { credential: 'a.b.c' });
-    expect(await membershipServices({ ...env, ESTATE_MEMBERSHIP_ISSUER: ok }, deps).issuer!.issue(order)).toEqual({ credential: 'a.b.c' });
-    expect(new URL((ok.fetch.mock.calls[0]![0] as Request).url).href).toBe('https://estate-membership-issuer.internal/issue');
-    expect(await membershipServices({ ...env, ESTATE_MEMBERSHIP_ISSUER: reply(202, { pending: true }) }, deps).issuer!.issue(order)).toEqual({ pending: true });
-    for (const bad of [reply(403, { error: 'no' }), reply(200, {}), reply(200, { credential: 'x'.repeat(20_000) })])
-      expect(await membershipServices({ ...env, ESTATE_MEMBERSHIP_ISSUER: bad }, deps).issuer!.issue(order).catch(() => null)).toBeNull();
+    const issuer = { issue: async () => null };
+    expect(membershipServices(env, { ...deps, issuer }).issuer).toBe(issuer);
   });
 });

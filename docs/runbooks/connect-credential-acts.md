@@ -63,5 +63,43 @@ operation digest for retries. Never put a member identifier into a public list.
   and `readConfirmedHead(issuer, receiptDigest)` before treating the
   status as publicly confirmed. A private write alone leaves delivery pending.
 
+## The harness as built
+
+`estateMembershipHost(settings, authority, callerSha256)` in
+`scripts/lib/estate-membership-host.mts` runs the steps above on the managed
+operator host, beside the publication host. The operator supplies the issuer
+vault under its external key, the live authorization and finality readers,
+the observer, and three decisions the code never makes:
+
+| Port | Supplied by the operator |
+|---|---|
+| `acceptMember(connection)` | The estate's roster decision for this member now |
+| `submit({ operation, head, commitment })` | The issuer's delegated transaction ceremony for `statusCommitmentCall(profile, head)`. Answers `final` only for the finalized matching commitment |
+| `observe(head)` | The independent observer's retained receipt digest for this head, or null |
+
+Mount `endpoint` on the private service behind the runtime's
+`ESTATE_MEMBERSHIP_ISSUER` binding. Give the runtime
+`ESTATE_MEMBERSHIP_ISSUER_TOKEN`, a caller token used for nothing else, and
+pin its SHA-256 as `callerSha256`. The runtime asks only when the issuer is in
+vault status mode and the issuing caller and evidence service are bound.
+
+| Path | Body | Answer |
+|---|---|---|
+| `POST /v1/estate-membership/open` | `member`, `operation`, `observedAt`, `expiresAt` | `open` with the kept connection and both slots, or the state of the issuance already in flight |
+| `POST /v1/estate-membership/record` | `operation`, `credential` | `pending`, or `delivered` with the credential |
+| `POST /v1/estate-membership/advance` | `operation` | The same |
+
+One issuance is in flight per member. The first observation of a connection
+is kept; a retry receives the same operation, slots and times. A new one
+replaces it only after its evidence aged out unsigned or its credential
+expired. The credential id is fixed by the operation, so the runtime, the
+harness and the approver derive one document.
+
+For the approver, bind `readApprovedBadge` to `approvedBadge(operation, facet)`
+with the facet the approver resolved itself, and read the fixed observation
+for `readConnection` from `connection(operation)`. Acceptance and custody
+remain the approver's own reads. Both answer null once the credential is
+signed or the evidence has aged out.
+
 The payment gate independently verifies the current credential and the live
 issuer path. Charging the treasury still requires the payment mandate.

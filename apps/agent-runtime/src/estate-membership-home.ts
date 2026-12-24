@@ -68,8 +68,10 @@ export interface MembershipEnv {
   BROKER_ISS?: string;
   ESTATE_ID?: string;
   CHAIN_ID?: string;
-  /** The estate's private membership issuer (a service binding, no public route). */
+  /** The estate's private issuer harness (a service binding, no public route) and this ceremony's own caller token. */
   ESTATE_MEMBERSHIP_ISSUER?: MembershipService;
+  ESTATE_MEMBERSHIP_ISSUER_TOKEN?: string;
+  ESTATE_NAME?: string;
   /** The private reader that answers whether the estate accredits its issuer for this type now. */
   ESTATE_MEMBERSHIP_TRUST?: MembershipService;
 }
@@ -97,9 +99,11 @@ export function membershipServices(env: MembershipEnv, deps: {
   now(): number;
   resolveFacet: VcJwtFacetResolver;
   statusList(path: string): Promise<string>;
+  /** The estate's issuance for a verified connection (estate-membership-issuer.ts); absent when not provisioned. */
+  issuer?: MembershipIssuer;
 }): { verify: ReturnType<typeof createMembershipVerifier>; issuer?: MembershipIssuer } {
   const home = (env.BROKER_ISS ?? '').trim();
-  const trust = env.ESTATE_MEMBERSHIP_TRUST, service = env.ESTATE_MEMBERSHIP_ISSUER;
+  const trust = env.ESTATE_MEMBERSHIP_TRUST;
   const verify = createMembershipVerifier({
     now: deps.now, resolveFacet: deps.resolveFacet,
     fetchStatusList: async (url) => {
@@ -114,12 +118,7 @@ export function membershipServices(env: MembershipEnv, deps: {
       return status === 200 && data.accredited === true && data.issuer === q.issuer && data.definitionDigest === q.definitionDigest;
     },
   });
-  if (!service) return { verify };
-  return { verify, issuer: { async issue(order) {
-    const { status, data } = await post(service, 'https://estate-membership-issuer.internal/issue', order);
-    if (status === 202 && data.pending === true) return { pending: true };
-    return status === 200 && typeof data.credential === 'string' && data.credential.length <= 16_384 ? { credential: data.credential } : null;
-  } } };
+  return deps.issuer ? { verify, issuer: deps.issuer } : { verify };
 }
 
 export { ESTATE_MEMBERSHIP_RECORD };

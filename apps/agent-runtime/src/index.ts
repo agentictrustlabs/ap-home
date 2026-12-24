@@ -12,7 +12,7 @@ import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
-import { credentialIssuerDeps } from './credential-issuer-deps.js';
+import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
 import { estateHeartbeat, heartbeatAuthorized } from './ops-heartbeat.js';
@@ -359,6 +359,8 @@ import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNT
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
 import { ESTATE_MEMBERSHIP_RECORD, membershipAction, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
 import type { MembershipRecordV1 } from './estate-membership.js';
+import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
+import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
@@ -1488,10 +1490,27 @@ app.post('/session/estate-membership', async (c) => {
     if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
       return c.json({ error: 'custody_required' }, 403);
     const recordType = ESTATE_MEMBERSHIP_RECORD;
+    const liveFacet = async (keyId: string) => (await publish.liveness()).find((f) => f.keyId === keyId);
+    // Issuance needs all of: the private harness and its own caller token, the issuing key with independent evidence,
+    // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
+    const menv = env as unknown as MembershipEnv & CredentialIssuerEnv;
+    const jose = publish.issuer.facets.find((f) => f.suite === 'es256-vc-jose');
+    const signing = credentialIssuerDeps(menv);
+    const callerToken = menv.ESTATE_MEMBERSHIP_ISSUER_TOKEN?.trim();
+    const issuer = menv.ESTATE_MEMBERSHIP_ISSUER && callerToken && signing && jose && publish.issuer.statusMode === 'vault' &&
+        ![menv.AKCS_TOKEN, menv.AKCS_ISSUER_TOKEN, menv.AKCS_HOLDER_TOKEN, menv.AKCS_CREDENTIAL_ISSUE_TOKEN].some((t) => t?.trim() === callerToken)
+      ? createMembershipIssuer({
+          settings: { estate: settings.estate, estateName: menv.ESTATE_NAME?.trim() || settings.estate, homeOrigin: settings.expected.homeOrigin,
+            chainId: settings.expected.chainId, issuer: publish.issuer.agent, keyId: jose.document.facet.keyId, akcsKeyId: jose.akcsKeyId },
+          now: Date.now, harness: membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken),
+          facet: async () => { const f = await liveFacet(jose.document.facet.keyId); return f?.live ? f.facet as never : null; },
+          sign: (order, credential, facet) => signApprovedEstateBadge(signing, order, credential, facet),
+        })
+      : undefined;
     const services = membershipServices(env as unknown as MembershipEnv, {
-      now: Date.now,
+      now: Date.now, issuer,
       resolveFacet: async (keyId) => {
-        const live = (await publish.liveness()).find((f) => f.keyId === keyId);
+        const live = await liveFacet(keyId);
         return live?.live ? { ok: true, facet: live.facet } : { ok: false, reason: live ? 'issuer_key_not_valid' : 'issuer_key_unresolved' };
       },
       statusList: async (path) => {
