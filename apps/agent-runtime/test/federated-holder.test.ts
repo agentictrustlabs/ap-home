@@ -116,7 +116,7 @@ describe('private holder release', () => {
     const previous = await call('open',opening);
     const probe = {session, scope, connection:previous};
     const renew = {...opening,previous};
-    state.now += 3_599_999;
+    state.now = state.stored!.validUntil - 1;
     expect(await call('mailbox-status',probe)).toEqual({restartable:false});
     expect(intents.at(-1)).toEqual({operation:'mailbox-status',scope,connection:previous});
     expect(await call('open',renew)).toBeNull();
@@ -208,19 +208,42 @@ describe('private holder release', () => {
     expect(vault.compareAndSet).not.toHaveBeenCalled();
   });
 
+  it('reserves clock margin for the owner object and preserves earlier session expiry', async () => {
+    const { liveBearer } = await import('../src/federated-holder-runtime');
+    const now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let until = now + 60_000;
+    const env = {
+      ESTATE_ID: target.estate, CHAIN_ID: '44', ALLOWED_ORIGINS: target.origin, FEDERATED_HOME_ORIGIN: target.origin,
+      FEDERATED_CREDENTIALS_PROFILE: JSON.stringify({ audience: target.audience }),
+      HOLDER_HOME_AUTH: { fetch: async () => new Response(null, {
+        status: 204, headers: { 'x-ap-session-exp': String(until / 1000) },
+      }) },
+    } as unknown as Parameters<typeof liveBearer>[0];
+    try {
+      expect(await liveBearer(env, session, subject)).toBe(now + 29_000);
+      until = now + 2_000;
+      expect(await liveBearer(env, session, subject)).toBe(until);
+      until = now;
+      await expect(liveBearer(env, session, subject)).rejects.toThrow();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('keeps a private mailbox in a CAS vault and recovers identical concurrent retries without reusing a changed version', async () => {
     const { call, state, vault, proof } = fixture();
     const [one, two] = await Promise.all([call('open', opening), call('open', opening)]);
     expect(one).toEqual(two);
     expect(Object.keys(one).sort()).toEqual(['holder', 'mailboxVersion', 'request']);
     expect(new Set(Object.values(one)).size).toBe(3);
-    expect(state.stored).toEqual({ ...one, type: 'ap.federated-mailbox.v1', scope, revision: 1, email, validUntil: state.now + 3_600_000 });
+    expect(state.stored).toEqual({ ...one, type: 'ap.federated-mailbox.v1', scope, revision: 1, email, validUntil: state.now + 3_599_000 });
     expect(await call('open', opening)).toEqual(one);
     expect(JSON.stringify(state.stored)).not.toContain(session);
     const changed = await call('open', { ...opening, email: 'another@example.invalid' });
     expect(changed.mailboxVersion).not.toBe(one.mailboxVersion);
     expect(await proof(one, { operation: 'send' })).toBeNull();
-    state.now += 3_600_000;
+    state.now = state.stored!.validUntil;
     expect(await proof(changed, { operation: 'send' })).toBeNull();
     vault.read.mockRejectedValueOnce(Error(email));
     const calls = vault.compareAndSet.mock.calls.length;

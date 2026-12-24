@@ -6,6 +6,10 @@ import type { Connection, HomeScope, Offer, Quote } from './federated-credential
 import { quoteDigest } from './federated-sponsor.js';
 import { privateCredentialService } from './private-credential-service.js';
 
+// A different Worker or the owner's Durable Object checks each upper bound
+// against its own clock. Reserve a second at issuance while retaining the
+// original limits and all expiry checks on the receiving side.
+export const HOLDER_CLOCK_MARGIN_MS = 1_000;
 export const HOLDER_MAILBOX = 'credential.federated:mailbox';
 export interface HolderMailbox extends Connection {
   type: 'ap.federated-mailbox.v1';
@@ -261,7 +265,7 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       if (current && matchesAddress(current,email) && current.validUntil > now()) return refs(current);
       const revision = current?.revision ?? 0;
       const next: HolderMailbox = { type: 'ap.federated-mailbox.v1', revision: revision + 1, scope, email,
-        request: crypto.randomUUID(), holder: crypto.randomUUID(), mailboxVersion: crypto.randomUUID(), validUntil: now() + 3_600_000 };
+        request: crypto.randomUUID(), holder: crypto.randomUUID(), mailboxVersion: crypto.randomUUID(), validUntil: now() + 3_600_000 - HOLDER_CLOCK_MARGIN_MS };
       requireThat(number(next.revision));
       const written = await vault.compareAndSet(structuredClone(scope), HOLDER_MAILBOX, revision, structuredClone(next), structuredClone(principal));
       if (written === true) {

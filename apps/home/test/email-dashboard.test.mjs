@@ -224,3 +224,103 @@ test('Today and Credentials suggest only the signed-in email and never send it o
   assert.equal(JSON.stringify(requests).includes('@'), false);
   assert.deepEqual(failures, []);
 });
+
+test('a failed mailbox check after a code request reads status once without repeating the request', async t => {
+  const script = await dashboard();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: 'block' });
+  page.setDefaultTimeout(4000);
+  const origin = 'https://home.example.invalid';
+  const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
+  const failures = [], requests = [];
+  const chosen = 'chosen@example.invalid';
+  const base = { email: 'none', connection: 'none', connected: false, name: 'none', protectedNaming: false };
+  const pending = { ...base, connection: 'code' };
+  const unavailable = { status: 503, json: { error: 'holder_mailbox_unavailable' } };
+  let pauseReadback;
+  const readback = new Promise(resolve => { pauseReadback = resolve; });
+  page.on('pageerror', error => failures.push(error.message));
+  await page.route('**/*', async route => {
+    const r = route.request();
+    if (r.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (r.url() === origin + '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
+    if (r.url() !== origin + '/a2a/session/federated-credentials' || r.method() !== 'POST' || r.headers()['x-csrf-token'] !== csrf) {
+      failures.push('unexpected request');
+      return route.abort();
+    }
+    const token = r.headers().authorization.slice('Bearer '.length);
+    const body = r.postDataJSON();
+    requests.push([token, body]);
+    if (body.action !== 'status') return route.fulfill(unavailable);
+    const count = requests.filter(([name]) => name === token).length;
+    if (count === 1) return route.fulfill({ json: token === 'again' ? pending : base });
+    if (token === 'unknown' && count === 3) return route.fulfill(unavailable);
+    if (token === 'offline') return route.abort();
+    if (token === 'malformed') return route.fulfill({ json: { connection: 'none' } });
+    if (token === 'switch') await readback;
+    return route.fulfill({ json: token === 'none' ? base : { ...pending, retryAfterSeconds: 30 } });
+  });
+  await page.goto(origin);
+  await page.addScriptTag({ content: script });
+  const card = page.getByRole('region', { name: 'Federation credentials' });
+  const field = card.getByLabel('Email to verify');
+  const code = card.getByLabel('Eight-digit code');
+  const actions = token => requests.filter(([name]) => name === token).map(([, body]) => body);
+  const sent = [{action:'status'}, {action:'send', email:chosen}, {action:'status'}];
+  const show = token => page.evaluate(token => window.show({
+    via:'email', token, credentials:token !== 'pending', deployed:true, ready:true,
+  }), token);
+  const send = async token => {
+    await show(token);
+    await expect.poll(() => actions(token).length).toBe(1);
+    await expect(field).toBeEditable();
+    await field.fill(chosen);
+    await card.getByRole('button', { name:'Send one code' }).click();
+  };
+
+  await send('pending');
+  await expect(card).toContainText('A verification request is pending');
+  await expect(code).toHaveValue('');
+  await expect(card.getByRole('button', { name:/Send another code/ })).toBeDisabled();
+  await expect(card).not.toContainText(chosen);
+  assert.deepEqual(actions('pending'), sent);
+
+  await send('none');
+  await expect(card).toContainText('no pending code request');
+  await expect(field).toHaveValue('');
+  await expect(code).toHaveCount(0);
+  assert.deepEqual(actions('none'), sent);
+
+  for (const token of ['offline', 'malformed', 'unknown']) {
+    await send(token);
+    await expect(page.getByRole('status')).toContainText('Check the request status');
+    await expect(code).toHaveCount(0);
+    await expect(field).toHaveCount(0);
+    assert.deepEqual(actions(token), sent);
+  }
+  await page.getByRole('button', { name:'Check again' }).click();
+  await expect(code).toBeVisible();
+  assert.deepEqual(actions('unknown'), [...sent, {action:'status'}]);
+
+  await show('again');
+  await code.fill('12345678');
+  await card.getByRole('button', { name:'Send another code', exact:true }).click();
+  await expect(card).toContainText('Home can’t confirm delivery');
+  await expect(code).toHaveValue('');
+  assert.deepEqual(actions('again'), [{action:'status'},{action:'resend'},{action:'status'}]);
+
+  await send('switch');
+  await expect.poll(() => actions('switch').length).toBe(3);
+  await show('other');
+  await expect(field).toHaveValue('');
+  const late = page.waitForResponse(response => response.request().headers().authorization === 'Bearer switch');
+  pauseReadback();
+  await (await late).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(code).toHaveCount(0);
+  await expect(card).not.toContainText(chosen);
+  assert.deepEqual(actions('switch'), sent);
+  assert.deepEqual(actions('other'), [{action:'status'}]);
+  assert.deepEqual(failures, []);
+});
