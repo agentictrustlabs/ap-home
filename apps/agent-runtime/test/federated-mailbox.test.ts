@@ -281,6 +281,7 @@ it('runs Home through the holder Worker and owner checks, with only the private 
     HOLDER_EVIDENCE:{async verify(proof){return proof==='offline-proof';}},
   },()=>now);
   const send=vi.fn(async(request:Request)=>{
+    if (request.url==='https://issuers.internal/prepare-email') return new Response(null,{status:204});
     expect(await request.json()).toEqual({proof:'offline-proof'});
     return Response.json({state:'accepted',challenge:crypto.randomUUID()});
   });
@@ -293,7 +294,12 @@ it('runs Home through the holder Worker and owner checks, with only the private 
     read:async()=>null,write:async(_key,value)=>{records.push(value);},
   },()=>now,async intent=>(await run({action:'consent',...access,intent}) as {reference:string}).reference);
   expect((await home.act({action:'send',email:next.email})).connection).toBe('code');
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  const hint=send.mock.calls[0]![0];
+  expect(hint.url).toBe('https://issuers.internal/prepare-email');
+  expect(hint.body).toBeNull();
+  expect([...hint.headers]).toEqual([['x-ap-audience',scope.audience]]);
+  expect(send.mock.calls[1]![0].url).toBe('https://issuers.internal/send');
   expect(JSON.stringify(records)).not.toContain(next.email);
 });
 
@@ -365,6 +371,7 @@ it('binds the private RPCs to one live send, independent verification and one de
       FEDERATED_CREDENTIALS_PROFILE:env.FEDERATED_CREDENTIALS_PROFILE,
       FEDERATED_HOLDER:holder,FEDERATED_TRUST:{fetch:unused},FEDERATED_RECEIPTS:{fetch:unused},
       FEDERATED_ISSUERS:{async fetch(request){
+        if (request.url==='https://issuers.internal/prepare-email') throw Error('no hints');
         const {proof}=await request.json() as {proof:string};
         const payload=JSON.parse(Buffer.from(proof.split('.')[1]!,'base64url').toString('utf8'));
         const signed:HolderProofRequest=payload.request;
@@ -380,4 +387,18 @@ it('binds the private RPCs to one live send, independent verification and one de
     expect((await home.act({action:'send',email:next.email})).connection).toBe('code');
     expect(f.state.count).toBe(1);
   } finally {time.mockRestore();}
+});
+
+it('joins both live checks before reading, including late custody expiry',async()=>{
+  const {run,ports,db,open}=setup();
+  const read={action:'read' as const,...await open()};
+  ports.verify.mockClear();
+  ports.custody.mockImplementationOnce(async()=>{
+    await Promise.resolve();
+    expect(ports.verify).toHaveBeenCalledTimes(1);
+    db.time=access.validUntil;
+    return true;
+  });
+  await expect(run(read)).rejects.toThrow('private_mailbox_refused');
+  expect(ports.read).not.toHaveBeenCalled();
 });
