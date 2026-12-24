@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HolderReadReuse, HOLDER_READ_REUSE_MS } from '../src/holder-read-reuse.js';
+import { HolderReadReuse, HOLDER_READ_AHEAD_MS, HOLDER_READ_REUSE_MS } from '../src/holder-read-reuse.js';
 
 const wire = { salt: '1' } as never;
 const actor = { kind: 'eoa', address: '0x' + '7'.repeat(40) } as never;
@@ -25,13 +25,69 @@ describe('holder read reuse', () => {
     const { state, all } = world();
     await all('consent');
     for (const action of ['redeem', 'custody', 'authorize', 'read', 'sign', 'inspect', 'deliver'] as const) {
-      state.now += 500;
+      state.now += 400;
       expect(await all(action)).toEqual([true, true, { email: 'a@example.invalid' }]);
     }
     expect(state.calls).toEqual({ custody: 1, verify: 1, read: 1 });
     state.now += HOLDER_READ_REUSE_MS;
     await all('inspect');
     expect(state.calls).toEqual({ custody: 2, verify: 2, read: 2 });
+  });
+
+  it('starts one new read for an answer older than three seconds and never waits for it', async () => {
+    const { state, all, ports } = world();
+    await all('consent');
+    state.now += HOLDER_READ_AHEAD_MS;
+    // The kept answers are returned. One new read of each has started.
+    state.mailbox = { email: 'b@example.invalid' };
+    expect(await all('inspect')).toEqual([true, true, { email: 'a@example.invalid' }]);
+    expect(await all('inspect')).toEqual([true, true, { email: 'b@example.invalid' }]);
+    expect(state.calls).toEqual({ custody: 2, verify: 2, read: 2 });
+    // The new answers count their age from the start of their own read.
+    state.now += HOLDER_READ_REUSE_MS - 1;
+    await all('inspect');
+    await all('inspect');
+    expect(state.calls).toEqual({ custody: 3, verify: 3, read: 3 });
+    // A refusal from the new read forgets the kept answer. The next action reads live.
+    state.now += HOLDER_READ_AHEAD_MS;
+    state.custody = false;
+    expect(await ports('inspect').custody(actor)).toBe(true);
+    await Promise.resolve();
+    expect(await ports('inspect').custody(actor)).toBe(false);
+    // A failed new read leaves the kept answer until the window ends, then the read is live.
+    state.custody = true;
+    expect(await ports('inspect').custody(actor)).toBe(true);
+    state.now += HOLDER_READ_AHEAD_MS;
+    state.fail = true;
+    expect(await ports('inspect').custody(actor)).toBe(true);
+    await Promise.resolve();
+    expect(await ports('inspect').custody(actor)).toBe(true);
+    state.now += HOLDER_READ_REUSE_MS;
+    await expect(ports('inspect').custody(actor)).rejects.toThrow('rpc');
+  });
+
+  it('drops a new read that a write or a new consent overtook', async () => {
+    const { state, all, ports } = world();
+    await all('consent');
+    state.now += HOLDER_READ_AHEAD_MS;
+    let release!: (v: object) => void;
+    const slow = new Promise<object>(r => { release = r; });
+    const reuse = new HolderReadReuse(() => state.now);
+    const reads = { n: 0 };
+    const p = (action: Parameters<HolderReadReuse['ports']>[0]) => reuse.ports(action, () => 'grant-1', {
+      async custody() { return true; }, async verify() { return true; },
+      async read() { reads.n++; return (reads.n === 2 ? await slow : { email: 'n' + reads.n }) as never; },
+    });
+    expect(await p('consent').read(wire)).toEqual({ email: 'n1' });
+    state.now += HOLDER_READ_AHEAD_MS;
+    expect(await p('inspect').read(wire)).toEqual({ email: 'n1' });
+    // A write forgets everything while the second read is still out.
+    p('write');
+    expect(await p('inspect').read(wire)).toEqual({ email: 'n3' });
+    release({ email: 'before-the-write' });
+    await slow; await Promise.resolve();
+    expect(await p('inspect').read(wire)).toEqual({ email: 'n3' });
+    void all; void ports;
   });
 
   it('reads live for every new consent, session and readiness check', async () => {
