@@ -1433,10 +1433,11 @@ app.post('/session/federated-credentials', async (c) => {
       // The validated journey selects the action, issuer and current vault
       // references. Only a fresh one-use handle goes to the email holder.
       const validUntil = await live();
+      if (c.req.raw.signal.aborted) throw Error('credential_action_refused');
       const permit = await mailbox({action:'consent',intent,actor:authority.actor,validUntil});
       if (typeof permit.reference!=='string') throw new CredentialFailure('holder_mailbox_unavailable');
       return permit.reference;
-    });
+    }, c.req.raw.signal);
     const view = await journey.act(command as JourneyAction);
     // A fresh challenge followed holder consent, proof and an acknowledged
     // vault write. A redundant readiness check could mask that success as
