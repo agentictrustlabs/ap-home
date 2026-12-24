@@ -50,7 +50,14 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
   }, [cfg, kind, person]);
   useEffect(() => { reload(); }, [reload]);
   // The badge email: the person's newest verified Security email, when the Home has one; they can change it.
-  useEffect(() => { if (needsEmail) void readVerifiedEmails(person).then((l) => { if (l[0]) setEmail((e) => e || l[0]!); }).catch(() => undefined); }, [needsEmail, person]);
+  useEffect(() => {
+    if (!needsEmail) return;
+    let live = true;
+    void readVerifiedEmails(person).then(list => {
+      if (live && list[0]) setEmail(e => e || list[0]!);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [needsEmail, person]);
 
   useEffect(() => {
     if (!covered || amount === null || amount === 0n) { setCoverage({ state: 'none' }); return; }
@@ -67,7 +74,7 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
     setBusy(by); setErr('');
     try {
       const signOwner = await signHashFor(via, person, { token });
-      const r = await prepayService({ cfg, token, person, kind, amount, amountText: amt.trim(), estatePays: by === 'estate', email: email.trim(), signOwner });
+      const r = await prepayService({ cfg, token, person, kind, amount, amountText: amt.trim(), estatePays: by === 'estate', ...(by === 'estate' && needsEmail && email ? { email: email.trim() } : {}), signOwner });
       if (!r.ok) { setErr(r.error); return; }
       reload();
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }

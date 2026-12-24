@@ -41,12 +41,17 @@ export async function askEstateGate(token: string, body: Record<string, unknown>
 // browser sees an opaque single-use presentation reference, never a VC.
 export async function authorizedPayment(
   cfg: EstateServicesPublic, token: string, person: Address, kind: ServiceKind,
-  email: string, terms: Record<string, unknown>,
+  email: string | undefined, terms: Record<string, unknown>,
 ): Promise<GateAnswer> {
   const rule = cfg.credits?.rules.find(r => r.kinds.includes(kind));
-  if (rule?.badge !== 'accredited') return askEstateGate(token, { ...terms, kind, email });
+  // Keep the separate domain proof at the ticket endpoint. Gate terms cannot opt into email disclosure.
+  const paymentTerms = { ...terms };
+  delete paymentTerms.email;
+  if (rule?.badge !== 'accredited') return askEstateGate(token, {
+    ...paymentTerms, kind, ...(rule?.badge === 'email-verified' && email?.trim() ? { email: email.trim() } : {}),
+  });
   const refusal = { ok: false, error: 'An approved, current credential is required.' } as const;
-  const body = { ...terms, kind, rule: rule.id };
+  const body = { ...paymentTerms, kind, rule: rule.id };
   const prepared = await askEstateGate(token, { ...body, prepare: true });
   if (!prepared.ok) return prepared;
   const c = prepared.challenge;
@@ -99,7 +104,7 @@ async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOw
 }
 
 /** The estate pays for the person's own name: ticket → gate → `EstateCredits.pay` from the person's agent. */
-export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
+export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, email, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
   const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
