@@ -167,57 +167,52 @@ describe('Home personal credential ceremony', () => {
     const { offerRef, receiptRef } = f.confirmed;
     expect(f.receipt).toHaveBeenCalledWith(delivered.receipt, expect.objectContaining({ offerRef, receiptRef }));
     expect(verify).toHaveBeenCalledWith(expect.objectContaining({ credential: delivered.credential }), expect.objectContaining({ offerRef }));
-    // The checkpoint holds references only. The credential is stored after it verified.
-    expect(JSON.stringify(write.mock.calls[0]![1])).not.toContain(delivered.credential);
-    expect(write.mock.calls[1]![1]).toMatchObject({ connection: { linked: true }, EmailVerified: { held: { credential: delivered.credential } } });
+    // One write, made after both documents verified, holds the references, the connection and the credential.
+    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0]![1]).toMatchObject({ connection: { linked: true, receiptRef }, EmailVerified: { offerRef, held: { credential: delivered.credential } } });
     expect(JSON.stringify(result)).not.toContain(delivered.credential);
   });
 
 
-  it('checks delivered documents while the checkpoint is written, and writes the result only after it', async () => {
+  it('writes delivered documents once after both verified, and only the references when one is refused', async () => {
     const delivered = { receipt: 'delivered.connection.receipt', credential: 'delivered.credential.jwt' };
-    const run = async (mode: 'ok' | 'checkpoint-lost' | 'receipt-refused') => {
+    const run = async (mode: 'ok' | 'write-lost' | 'receipt-refused' | 'credential-refused') => {
       const f = fixture();
       await f.act(start);
       f.confirm.mockResolvedValueOnce({ ...f.confirmed, delivered } as never);
       const order: string[] = [];
-      let release!: () => void;
-      const gate = new Promise<void>(resolve => { release = resolve; });
       const inner = f.opts.vault.write.bind(f.opts.vault);
-      let writes = 0;
+      const written: unknown[] = [];
       vi.spyOn(f.opts.vault, 'write').mockImplementation(async (type, record) => {
-        const n = ++writes;
-        order.push('write' + n);
-        if (n === 1) {
-          await gate;
-          if (mode === 'checkpoint-lost') throw Error('checkpoint lost');
-        }
+        order.push('write');
+        written.push(structuredClone(record));
+        if (mode === 'write-lost') throw Error('write lost');
         await inner(type, record);
-        order.push('written' + n);
       });
       f.receipt.mockImplementationOnce(async () => { order.push('receipt'); return mode !== 'receipt-refused'; });
-      const verify = vi.spyOn(f.opts.checks, 'verify');
-      const acting = f.act(confirmAndSave);
-      const settled = acting.then(() => 'saved', e => String(e.message));
-      await new Promise(resolve => setTimeout(resolve, 5));
-      // Both documents were checked before the first write was acknowledged.
-      expect(order).toEqual(['write1', 'receipt']);
-      expect(verify).toHaveBeenCalledOnce();
-      release();
-      return { outcome: await settled, order, f };
+      vi.spyOn(f.opts.checks, 'verify').mockImplementationOnce(async () => { order.push('verify'); return mode === 'credential-refused' ? 'revoked' : 'valid'; });
+      const outcome = await f.act(confirmAndSave).then(() => 'saved', e => String(e.message));
+      return { outcome, order, written, f };
     };
     const ok = await run('ok');
     expect(ok.outcome).toBe('saved');
-    expect(ok.order).toEqual(['write1', 'receipt', 'written1', 'write2', 'written2']);
-    // A lost checkpoint stops the action. Nothing verified is written after it.
-    const lost = await run('checkpoint-lost');
-    expect(lost.outcome).toBe('checkpoint lost');
-    expect(lost.order).toEqual(['write1', 'receipt']);
-    // A refused receipt leaves the checkpoint, and only the checkpoint.
-    const refused = await run('receipt-refused');
-    expect(refused.outcome).toBe('credential_action_refused');
-    expect(refused.order).toEqual(['write1', 'receipt', 'written1']);
-    expect(await refused.f.act({ action: 'status' })).toMatchObject({ connection: 'verified', connected: false, email: 'offered' });
+    expect(ok.order.slice().sort()).toEqual(['receipt', 'verify', 'write']);
+    expect(ok.order.at(-1)).toBe('write');
+    // A lost write is never followed by a second, older one.
+    const lost = await run('write-lost');
+    expect(lost.outcome).toBe('write lost');
+    expect(lost.order.filter(x => x === 'write')).toHaveLength(1);
+    // A refused document leaves the references, and nothing that was not verified.
+    for (const mode of ['receipt-refused', 'credential-refused'] as const) {
+      const refused = await run(mode);
+      expect(refused.outcome).toBe('credential_action_refused');
+      expect(refused.order.at(-1)).toBe('write');
+      expect(refused.written).toHaveLength(1);
+      expect(refused.written[0]).toMatchObject({ connection: { receiptRef: refused.f.confirmed.receiptRef }, EmailVerified: { offerRef: refused.f.confirmed.offerRef } });
+      expect(JSON.stringify(refused.written[0])).not.toContain(delivered.credential);
+      expect(JSON.stringify(refused.written[0])).not.toContain('linked');
+      expect(await refused.f.act({ action: 'status' })).toMatchObject({ connection: 'verified', connected: false, email: 'offered' });
+    }
   });
   it('refuses a malformed delivery and saves nothing from a delivery that does not verify', async () => {
     for (const bad of [{ receipt: 'a.b.c' }, { receipt: 'a.b.c', credential: 'not a jwt' }, { receipt: 'a.b.c', credential: 'a.b.c', extra: 1 }]) {
