@@ -31,6 +31,8 @@ export const defaultTenant = (role:Role) => role==='holder' ? 'ap1-email-holder-
 export const caller = (role:Role) => defaultTenant(role)+'-'+role;
 export type Workload = (role:Role)=>Promise<{expiresAt:number;token:string}>;
 export type Exchange = (request:{role:Role;subject:string;ttlSeconds:number})=>Promise<string>;
+/** Clock difference accepted between this machine and the token's minter, in milliseconds. */
+export const clockAllowance=2000;
 export function requireBroker(condition:unknown):asserts condition {
   if (!condition) throw Error('email_authority_refused');
 }
@@ -74,8 +76,11 @@ export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Ex
     requireBroker(await crypto.subtle.verify('Ed25519',key,Uint8Array.from(Buffer.from(sig!,'base64url')),
       new TextEncoder().encode(header+'.'+body)));
     const expiresAt=time.parse(p.exp)*1000;
+    // The token is minted on another machine. Its whole-second issue time can be a
+    // little ahead of this clock, so allow the same two seconds on both sides.
+    // The signature, issuer, audience, subject and 30 second life are checked as before.
     requireBroker(p.iss===pinned.issuer && p.aud===pinned.audience && p.sub===subject &&
-      time.parse(p.iat)*1000>=before-2000 && p.iat*1000<=now() && p.exp-p.iat<=30 &&
+      time.parse(p.iat)*1000>=before-2000 && p.iat*1000<=now()+clockAllowance && p.exp-p.iat<=30 &&
       (p.nbf===undefined||time.parse(p.nbf)*1000<=now()) && expiresAt>now());
     return {token,expiresAt};
   };

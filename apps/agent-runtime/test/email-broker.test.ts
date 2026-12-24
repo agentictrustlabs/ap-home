@@ -144,7 +144,9 @@ it('verifies the pilot signature, issuer and lifetime for every workload',async(
   });
   const issue=(patch?:object)=>emailWorkload(config,exchange(patch),()=>now*1000);
   for(const role of roles)expect(parse((await issue()(role)).token).sub).toBe(caller(role));
-  for(const patch of [{sub:caller('data')},{iss:'other'},{iat:now+1},{exp:now+31},{aud:'other'}])
+  // The minter's clock may be up to two seconds ahead of this one or behind it.
+  for(const iat of [now+1,now+2,now-2])expect(parse((await issue({iat,exp:iat+30})('vc')).token).iat).toBe(iat);
+  for(const patch of [{sub:caller('data')},{iss:'other'},{iat:now+3,exp:now+33},{iat:now-3,exp:now+27},{exp:now+31},{aud:'other'}])
     await expect(issue(patch)('vc')).rejects.toThrow();
 });
 
