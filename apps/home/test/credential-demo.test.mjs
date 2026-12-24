@@ -167,8 +167,9 @@ test('email sign-in checks once, sends only on request, and resumes without repl
   await visit();
   await click('Send one code');
   await expect(page.getByLabel('Eight-digit code')).toBeVisible();
+  await expect(card).toContainText('You requested a federation code. Home can’t confirm delivery.');
   await visit();
-  await expect(card).toContainText('mailbox that received the eight-digit code');
+  await expect(card).toContainText('Opening or refreshing Home doesn’t send a new code.');
   await page.getByLabel('Eight-digit code').fill('12345678');
   await click('Verify, connect and save');
   await expect(card).toContainText('Verified now');

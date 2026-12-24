@@ -100,6 +100,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [signInEmail, setSignInEmail] = useState('');
   const [changingEmail, setChangingEmail] = useState(false);
   const [code, setCode] = useState('');
+  // A saved challenge proves neither delivery nor which mailbox was used.
+  const [requestedHere, setRequestedHere] = useState(false);
   const [label, setLabel] = useState('');
   const [retryIn, setRetryIn] = useState(0);
   const [inboxVersion, setInboxVersion] = useState(0);
@@ -130,6 +132,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setResult(null);
     setProblem(false);
     setChangingEmail(false);
+    setRequestedHere(false);
     setBusy(true);
     void initialStatus(token, () => current === generation.current)
       .then(v => { if (current === generation.current) setResult(v); })
@@ -148,6 +151,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       if (current !== generation.current) return;
       const next = await request(token, { action: 'status' });
       if (current !== generation.current) return;
+      setRequestedHere(false);
       setResult(next);
       setProblem(next === 'access-required');
     } catch {
@@ -187,6 +191,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       // Reconcile once through the same path as a lost response.
       if (requestingCode && next === 'holder_mailbox_unavailable') throw Error('check_code_request');
       if (current !== generation.current) return;
+      if (requestingCode || action.action === 'status' || action.action === 'grant-mailbox') setRequestedHere(requestingCode);
       setResult(next);
       if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
       if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
@@ -197,6 +202,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       if (current !== generation.current) return;
       if (requestingCode) {
         // Status can identify an active request, never delivery or its recipient.
+        setRequestedHere(false);
         setChangingEmail(false);
         setInboxVersion(n => n + 1);
         setProblem('code-request');
@@ -224,7 +230,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setChangingEmail(change);
   };
   const restart = !!view?.emailRestartAvailable;
-  const suggestEmail = !fixedMailbox && !dismissed && !!view &&
+  const suggestEmail = !fixedMailbox && !dismissed && !!view && (view.connection !== 'code' || restart) &&
     (!onConnect || engaged || (!view.emailDisconnected && (view.email === 'none' || view.email === 'offered')));
   useEffect(() => {
     setSignInEmail('');
@@ -312,7 +318,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         {onConnect && <button type="button" style={btnSty} disabled={busy}
           onClick={() => { clearPrivateInputs(); setDismissed(true); }}>{view?.email === 'valid' ? 'Done' : 'Not now'}</button>}
       </div>
-      {result === 'disabled' && <div role="status"><strong>Email Verified is unavailable on this estate.</strong> The six-digit code signs you in to Home. The federation issues the credential separately. Signing in again won’t issue it.</div>}
+      {result === 'disabled' && <div role="status"><strong>Email Verified is unavailable on this estate.</strong> The federation issues the credential separately. Signing in again won’t issue it.</div>}
       {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
@@ -334,8 +340,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           onClick={() => void run({action:'grant-mailbox'})}>Allow mailbox access</button>}
       </div>}
       {view && !view.mailboxGrantRequired && <>
-        {onConnect && !engaged && !restart && (view.connection === 'code' || view.email === 'offered') &&
-          <p style={mutedText}>This Home already has a federation request. It applies to the mailbox that received the eight-digit code. Adding another sign-in address keeps that request unchanged.</p>}
+        {onConnect && !engaged && !restart && view.email === 'offered' &&
+          <p style={mutedText}>This offer applies to the mailbox you verified, even if you later added another address.</p>}
         {restart && <p role="status">The previous verification has ended. Request a new code to start again.</p>}
         {!restart && receiptExpired && <p role="status">The time to connect this mailbox has passed.
           {view.email === 'offered' && ' You can still save Email Verified without connecting.'}</p>}
@@ -370,10 +376,14 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           const save = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'connect-and-save';
           void run(save ? { action: 'confirm-and-save', code } : { action: 'confirm', code });
         }}>
-          {problem === 'code-request' && <p role="status">A verification request is pending. Home can’t confirm delivery.</p>}
+          <p role="status">
+            {problem === 'code-request' ? 'A verification request is pending. Home can’t confirm delivery.' :
+              requestedHere ? 'You requested a federation code. Home can’t confirm delivery.' :
+              'You have an earlier verification request. Opening or refreshing Home doesn’t send a new code.'}
+          </p>
           {fixedMailbox ? <div key={inboxVersion}>{fixedMailbox.inbox}</div> :
-            <p>Check your inbox for the latest eight-digit federation code. Your Home sign-in code is separate.
-              If no code arrives, choose Send another code when available.</p>}
+            <p>The latest eight-digit federation code expires after five minutes. Check your inbox and spam.
+              If it’s missing or expired, choose <strong>Send another code</strong>. To switch addresses, choose <strong>Change email</strong>.</p>}
           <label>Eight-digit code{' '}<input required style={{ ...inputSty, marginBottom: '.75rem', letterSpacing: '.1em' }} autoComplete="one-time-code"
             disabled={busy} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
           <p style={mutedText}>Connect this mailbox to Home and save Email Verified in your personal vault. Choose Verify only to review the offer first.</p>
@@ -384,9 +394,9 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
               onClick={() => void run({ action: 'resend' })}>
               Send another code{retryIn > 0 ? ' in ' + retryIn + 's' : ''}
             </button>
-            {action('Resume verification', { action: 'resume' })}
             {!fixedMailbox && <button type="button" style={btnSty} disabled={busy} onClick={() => changeMailbox(true)}>Change email</button>}
           </div>
+          <p style={mutedText}>Already entered your code? {action('Resume verification', { action: 'resume' })}</p>
         </form>}
         {!restart && !receiptExpired && view.connection === 'verified' && <div>
           <span>{view.connected ? 'Email connected to this Home.' : 'Mailbox confirmed. Connect it to this Home if you choose.'}</span>{' '}
