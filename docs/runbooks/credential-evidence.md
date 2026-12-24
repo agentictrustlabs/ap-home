@@ -95,6 +95,10 @@ pnpm exec wrangler secret put CREDENTIAL_EVIDENCE --env "$ESTATE_ID" < "$SECURE_
 On migration schedule a credential pause. Withdraw trust in the previous evidence key and remove the old issuance and presentation ES256 key secrets from every Worker and container revision before enabling callers. Rebuild the prover image, retire previous instances, and run `pnpm check:estate-shape` including the deployed secret-name check. Exercise a signed test order and a presentation on the target chain, then repeat with a withdrawn grant and a reused order. Confirm the authority refuses to release the consumed grant again. The authority also consumes the release in the durable ledger before the signing effect. If a response is lost, reconcile the operation with the issuer and vault before a new approval. Preserve the ledger across upgrades and fail closed on loss or rollback.
 
 
+## Estate Connect membership issuance
+
+Use the [operator release and renewal procedure](estate-issue-caller.md) to provision the dedicated caller for a one-click estate. The single-key procedure replaces the manual issuer token step above for EstateMembership. Grant each organization or reader issuer its own scope.
+
 ## Reader enrollment and settlement recovery
 
 Bind the holder-role evidence caller, the `PROVER` container, `PROVER_SECRET` and a separate `AKCS_HOLDER_TOKEN` for key creation and public-key reads. Home checks these bindings and the issuance dependencies before a payment. The first buy request creates a public device record in the holder vault and keeps a pending thumbprint at `credential.device-key:reader:<issuer-address>`. An independent operator must validate the enrollment and install the approved device binding described above. Home never approves its own key. An unregistered device returns `reader_purchase_unavailable` without submitting payment. Use the thumbprint to locate the device record and enroll the same device. The holder can then retry.

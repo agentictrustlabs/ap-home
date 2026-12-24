@@ -1,0 +1,18 @@
+[Unit]
+Description=Renew estate Connect credential issuance for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ap-operator
+WorkingDirectory=/opt/ap-home
+Environment=AZURE_CONFIG_DIR=/var/lib/ap-operator/azure
+EnvironmentFile=/etc/ap-operator/cloudflare.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node --import tsx scripts/estate-oneclick/issue-operator.mts /etc/ap-operator/estates/%i.json --run
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ap-operator/azure
+UMask=0077
+TimeoutStartSec=15min
