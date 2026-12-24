@@ -29,6 +29,9 @@ export const roles = ['holder','vc','receipt','bitstring','token','publication',
 export type Role = typeof roles[number];
 export const defaultTenant = (role:Role) => role==='holder' ? 'ap1-email-holder-v1' : role==='data' ? 'commons-email-vault-v1' : 'commons-email-v1';
 export const caller = (role:Role) => defaultTenant(role)+'-'+role;
+/** The naming station's callers (ap-federation spec 464). It signs no receipt. */
+export const nameTenant = (role:Role) => role==='holder' ? 'ap1-name-holder-v1' : role==='data' ? 'commons-names-vault-v1' : 'commons-names-v1';
+export const nameCaller = (role:Role) => nameTenant(role)+'-'+role;
 export type Workload = (role:Role)=>Promise<{expiresAt:number;token:string}>;
 export type Exchange = (request:{role:Role;subject:string;ttlSeconds:number})=>Promise<string>;
 export function requireBroker(condition:unknown):asserts condition {
