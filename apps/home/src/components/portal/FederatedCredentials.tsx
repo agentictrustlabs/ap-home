@@ -94,7 +94,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [choices, setChoices] = useState<string[]>([]);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState(false);
+  const [problem, setProblem] = useState<boolean | 'code-request'>(false);
   // A deliberate edit (even clearing the field) wins over a late vault read.
   const [email, setEmail] = useState<string | null>(null);
   const [signInEmail, setSignInEmail] = useState('');
@@ -173,6 +173,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     if (busy) return;
     const current = generation.current;
     setBusy(true);
+    const requestingCode = action.action === 'send' || action.action === 'restart' || action.action === 'resend';
     if (action.action !== 'status') setEngaged(true);
     setProblem(false);
     clearPrivateInputs();
@@ -182,19 +183,31 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         : action;
       if (current !== generation.current) return;
       const next = await request(token, command);
+      // The final mailbox check can fail after a challenge has been saved.
+      // Reconcile once through the same path as a lost response.
+      if (requestingCode && next === 'holder_mailbox_unavailable') throw Error('check_code_request');
       if (current !== generation.current) return;
       setResult(next);
       if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
       if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
     } catch {
+      if (current !== generation.current) return;
       // A lost reply can hide a completed write. Reconcile without resending.
       const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
       if (current !== generation.current) return;
+      if (requestingCode) {
+        // Status can identify an active request, never delivery or its recipient.
+        setChangingEmail(false);
+        setInboxVersion(n => n + 1);
+        setProblem('code-request');
+        const malformed = next && typeof next === 'object' && !('canonicalHome' in next) &&
+          (!['none', 'code', 'verified'].includes(next.connection) || !Object.hasOwn(labels, next.email));
+        setResult(!next || malformed ? 'holder_mailbox_unavailable' : next);
+        return;
+      }
       // The readback can already show the operation completed.
       const recovered = next && typeof next === 'object' && !('canonicalHome' in next) && (
         (action.action === 'grant-mailbox' && !next.mailboxGrantRequired) ||
-        (action.action === 'send' && view?.connection === 'none' && next.connection === 'code') ||
-        (action.action === 'restart' && !next.emailRestartAvailable && next.connection === 'code') ||
         ((action.action === 'confirm' || action.action === 'resume') && next.connection === 'verified') ||
         (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email : next.name) === 'valid') ||
         ((action.action === 'confirm-and-save' || action.action === 'connect-and-save') && next.connected && next.email === 'valid') ||
@@ -254,7 +267,9 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   if (!dismissed && (result === 'holder_session_unavailable' || result === 'credential_vault_unavailable' ||
       result === 'holder_mailbox_unavailable')) return (
     <p className="ui-note" role="status" aria-busy={busy}>
-      {unavailable[result]}{' '}{action('Check again', { action: 'status' })}
+      {unavailable[result]}{' '}
+      {problem === 'code-request' && 'Check the request status before asking for another code. '}
+      {action('Check again', { action: 'status' })}
     </p>
   );
   if (onConnect && !dismissed && !engaged && !result && problem) return (
@@ -301,7 +316,9 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
-      {problem && typeof result === 'object' && <div role="alert" style={errorText}>
+      {problem === 'code-request' && view && !view.mailboxGrantRequired && !restart && view.connection === 'none' &&
+        <p role="status">Home found no pending code request. Check the address and choose Send one code to try again.</p>}
+      {problem === true && typeof result === 'object' && <div role="alert" style={errorText}>
         {!view ? 'Could not load your credentials. Choose Refresh to try again.' :
           view.mailboxGrantRequired ? 'Mailbox access was not confirmed. You can try again.' :
           restart || view.connection === 'none' ? 'Could not start email verification. Check the address and choose Send one code again.' :
@@ -353,8 +370,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           const save = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'connect-and-save';
           void run(save ? { action: 'confirm-and-save', code } : { action: 'confirm', code });
         }}>
+          {problem === 'code-request' && <p role="status">A verification request is pending. Home can’t confirm delivery.</p>}
           {fixedMailbox ? <div key={inboxVersion}>{fixedMailbox.inbox}</div> :
-            <p>Enter the code from the federation email. Your Home sign-in code is separate.</p>}
+            <p>Check your inbox for the latest eight-digit federation code. Your Home sign-in code is separate.
+              If no code arrives, choose Send another code when available.</p>}
           <label>Eight-digit code{' '}<input required style={{ ...inputSty, marginBottom: '.75rem', letterSpacing: '.1em' }} autoComplete="one-time-code"
             disabled={busy} inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={code} onChange={e => setCode(e.target.value)} /></label>{' '}
           <p style={mutedText}>Connect this mailbox to Home and save Email Verified in your personal vault. Choose Verify only to review the offer first.</p>
