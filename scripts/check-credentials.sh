@@ -23,10 +23,10 @@ suite apps/agent-runtime \
   test/federated-sponsor.test.ts \
   test/federated-trust.test.ts \
   test/federated-trust-worker.test.ts \
-  test/holder-custody-gateway.test.ts \
-  test/email-broker.test.ts \
+  test/audit-cr4-connector-holder.test.ts \
+  test/interactions-do-scoped-read.test.ts \
   test/email-holder-proof.test.ts \
-  test/private-email-rpc.test.ts &
+  test/interactions-do-gate.test.ts &
 runtime=$!
 
 result=0
