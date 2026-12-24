@@ -158,7 +158,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       try { return await checks.restartable(scope, mailbox(pending)) === true; }
       catch { return false; }
     };
-    const setConnection = async (action: 'connect' | 'connect-and-save' | 'disconnect') => {
+    const setConnection = async (action: 'connect' | 'connect-and-save' | 'disconnect', checkpoint?: Promise<void>) => {
       const badge = data.EmailVerified;
       requireThat(c && opaque(c.receiptRef) && opaque(c.challenge) && badge && opaque(badge.offerRef));
       requireThat(c.linked === undefined || typeof c.linked === 'boolean');
@@ -166,17 +166,29 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       const accept = action === 'connect-and-save';
       requireThat(!accept || !badge.declined);
       if (c.linked === link && (!accept || badge.held)) return;
-      if (link && c.linked === undefined) {
+      const receiptChecked = async () => {
+        if (!(link && c.linked === undefined)) return;
         const jwt = delivered?.receipt ??
-          await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef }), c.receiptRef);
+          await issuers.receipt(await proof('EmailVerified', { operation: 'receipt', reference: c.receiptRef! }), c.receiptRef!);
         const expected = { ...mailbox(c), origin, estate, audience, challenge: c.challenge,
-          receiptRef: c.receiptRef, offerRef: badge.offerRef };
+          receiptRef: c.receiptRef!, offerRef: badge.offerRef };
         requireThat(await checks.receipt(jwt, expected) === true);
-      }
+      };
       // Only an explicit connection action may link the mailbox. Stage both
       // decisions before the single revision-checked holder vault write.
       requireThat(link || c.linked !== undefined);
-      if (accept) await hold('EmailVerified', badge);
+      try {
+        // The receipt and the credential are separate documents with separate
+        // verifiers. Both must pass before anything is staged for the write.
+        if (delivered) await Promise.all([receiptChecked(), accept ? hold('EmailVerified', badge) : undefined]);
+        else {
+          await receiptChecked();
+          if (accept) await hold('EmailVerified', badge);
+        }
+      } finally {
+        // Never leave the checkpoint write behind an early refusal.
+        await checkpoint;
+      }
       c.linked = link;
       await save();
     };
@@ -251,8 +263,19 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         data.EmailVerified = { offerRef: confirmed.offerRef };
         // Persist the exact offer first. If the second step fails, it can be
         // retried explicitly without a new code. Both writes check the revision.
-        await save();
-        if (input.action === 'confirm-and-save') await setConnection('connect-and-save');
+        // The checkpoint is taken now, from exactly this state. When the
+        // issuer delivered both documents with its answer, checking them asks
+        // the issuer for nothing and changes nothing the checkpoint holds, so
+        // they are checked while it is written. The second write waits for
+        // the first. Without delivered documents nothing is read from the
+        // issuer until the checkpoint is acknowledged.
+        const checkpoint = save();
+        checkpoint.catch(() => undefined);
+        if (input.action === 'confirm-and-save' && delivered) await setConnection('connect-and-save', checkpoint);
+        else {
+          await checkpoint;
+          if (input.action === 'confirm-and-save') await setConnection('connect-and-save');
+        }
         break;
       }
       case 'connect':

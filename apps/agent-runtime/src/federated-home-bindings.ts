@@ -63,6 +63,14 @@ type HomeProof = {
   };
 };
 
+/** The same complete read, once more, after a refusal. Nothing from the first is kept. */
+export async function again<T>(read: () => Promise<T>): Promise<T> {
+  try { return await read(); } catch { return read(); }
+}
+
+/** A fixed stage word for the operator's timing line. Never request data. */
+type Mark = (stage: string) => void;
+
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>(resolve => {
     function done() {
@@ -76,7 +84,14 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 
-function journeyIssuers(service: Service, canceled?: AbortSignal): PrivateIssuers<HomeProof> {
+// A holder proof lives 30 seconds and an issuance now answers in a few. The
+// first renewal used to start with the request itself, so every issuance paid
+// for a second consent, a second holder proof and a continuation that the
+// issuer never needed. Renewal starts only for an issuance that is still
+// pending after this long, well inside the first proof's life.
+export const firstRenewalAfter = 12_000;
+
+function journeyIssuers(service: Service, canceled?: AbortSignal, mark: Mark = () => {}): PrivateIssuers<HomeProof> {
   const direct = privateIssuers<string>(service);
   const post = privatePost(service, 'issuers');
   type Result = Awaited<ReturnType<typeof direct.confirm>>;
@@ -96,6 +111,7 @@ function journeyIssuers(service: Service, canceled?: AbortSignal): PrivateIssuer
     // while still completing the original request under its first proof.
     async function refresh(issue: (signal: AbortSignal) => Promise<string>, deadline: number) {
       const active = () => !signal.aborted && Date.now() < deadline;
+      await pause(firstRenewalAfter, signal);
       while (active()) {
         const start = Date.now();
         const fresh = await issue(signal);
@@ -114,12 +130,14 @@ function journeyIssuers(service: Service, canceled?: AbortSignal): PrivateIssuer
       }
     }
     try {
+      mark('issuer');
       const pending = post<Result>(operation, body, { continuation, signal:canceled, onResponse:stop });
       // Do not block a completed confirmation on another proof. Aborting
       // cancels holder and continuation fetches and clears any interval wait.
       void refresh(renewal.next, renewal.deadline).catch(stop);
       return await pending;
     } finally {
+      mark('issuer_answered');
       stop();
       clearTimeout(timer);
       canceled?.removeEventListener('abort', stop);
@@ -164,7 +182,10 @@ export function federatedHome(
   const readers: HomeOfferReaders = {
     resolveFacet: (keyId, context) => trust('facet', { keyId, context }),
     fetchStatusList: async url => {
-      const result = await trust<{jwt:string} | VerifiedStatusPair>('status', { url });
+      // The reader refuses when the published set advances between its two
+      // head reads, which happens once after every issuance. The refusal is
+      // right: it never mixes two sets. Ask for the same complete read once more.
+      const result = await again(() => trust<{jwt:string} | VerifiedStatusPair>('status', { url }));
       // Older private readers ignore the pair header and return one JWT.
       if ('jwt' in result) {
         if (Object.keys(result).length !== 1 || typeof result.jwt !== 'string') throw Error('invalid_status');
@@ -191,8 +212,18 @@ export function federatedHome(
     };
   } else if (env.FEDERATED_PROTECTED_NAMING && env.FEDERATED_PROTECTED_NAMING !== 'false')
     throw new Error('invalid_sponsorship_setting');
+  // One line per action for the operator: fixed stage words and the
+  // milliseconds since the action began. No address, code, handle or proof.
+  const began = Date.now();
+  const stages: [string, number][] = [];
+  const mark: Mark = stage => { if (stages.length < 64) stages.push([stage, Date.now() - began]); };
+  const timed = <A extends unknown[], R>(stage: string, run: (...args: A) => Promise<R>) => async (...args: A) => {
+    mark(stage);
+    try { return await run(...args); } finally { mark(stage + '_done'); }
+  };
   const journey = createHomeCredentialJourney<HomeProof>({
-    ...scope, now, vault, sponsorship, issuers: journeyIssuers(issuerService, canceled),
+    ...scope, now, sponsorship, issuers: journeyIssuers(issuerService, canceled, mark),
+    vault: { read: timed('vault_read', vault.read), write: timed('vault_write', vault.write) },
     checks: {
       async open(email, scope, previous) {
         const fields = { email, scope, ...(previous ? { previous } : {}) };
@@ -204,7 +235,7 @@ export function federatedHome(
         const result = await holder<{ restartable: boolean }>('mailbox-status', { session:approved, scope, connection });
         return Object.keys(result).length === 1 && result.restartable === true;
       },
-      proof: async cmd => {
+      proof: timed('proof', async cmd => {
         const deadline = Date.now() + 110_000;
         if (cmd.subject !== scope.subject || cmd.estate !== scope.estate || cmd.origin !== scope.origin ||
             cmd.audience !== scope.audience) throw Error('credential_action_refused');
@@ -219,6 +250,7 @@ export function federatedHome(
           // Every call gets a live session check and its own one-use handle.
           // The holder draws the nonce and verifies current vault and custody.
           const approved = intent ? await consent!(structuredClone(intent)) : session;
+          mark('consented');
           if (signal?.aborted || (intent && (!approved || seen.has(approved)))) throw Error('holder_proof_required');
           seen.add(approved);
           const { proof } = await holder<{ proof: string }>('proof', { session:approved, scope:cmd }, { signal });
@@ -231,16 +263,21 @@ export function federatedHome(
         if (intent && challenge && (operation === 'confirm' || operation === 'resume'))
           return { proof, renewal:{operation, challenge, deadline, next:issue} };
         return { proof };
-      },
-      receipt: async (jwt, expected) =>
-        (await receipt<{verified: boolean}>('verify-receipt', { jwt, expected })).verified === true,
-      verify: createHomeOfferVerifier({ ...readers, profiles, now }),
+      }),
+      receipt: timed('receipt', async (jwt, expected) =>
+        (await receipt<{verified: boolean}>('verify-receipt', { jwt, expected })).verified === true),
+      verify: timed('verify', createHomeOfferVerifier({ ...readers, profiles, now })),
     },
   });
   return {
     async act(action: Parameters<typeof journey.act>[0]) {
-      const view = await journey.act(action);
-      return view.email === 'valid' ? { ...view, emailIssuerDid: profiles.EmailVerified.did } : view;
+      try {
+        const view = await journey.act(action);
+        return view.email === 'valid' ? { ...view, emailIssuerDid: profiles.EmailVerified.did } : view;
+      } finally {
+        mark('end');
+        console.log(JSON.stringify({ journey:'email', stages }));
+      }
     },
   };
 }
