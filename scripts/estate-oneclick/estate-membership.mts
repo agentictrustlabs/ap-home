@@ -4,7 +4,9 @@
 // never enters a file in this tree.
 //
 // Ring 0 spec 465 §6.2.3: the issuer's host and its publication clock run INSIDE the estate's vault Worker, as a
-// private entrypoint and a Durable Object. There is no separate issuer Worker and no process on the operator's VM.
+// private entrypoint and a Durable Object. There is no separate issuer Worker. The four status signatures of a
+// publication are made on the operator's host, by the estate station's publication process (loopback 8799), which
+// the vault reaches over a private VPC service. The vault holds no key-service token for a list or a revision.
 //
 //   runtime  ESTATE_MEMBERSHIP_ISSUER → <estate>-vault, entrypoint EstateMembershipHost
 //                                        (apps/vault/src/estate-issuer-worker.ts)
@@ -13,7 +15,7 @@
 //   vault    ISSUER_CLOCK (Durable Object IssuerPublicationClock) · TOWN_FINALITY · MEMBERSHIP_ACCREDITATION ·
 //            ISSUER_SENDER · ESTATE_ISSUER_HOST · COMMONS_FINALITY_URL · ISSUER_OBSERVER_URL   (stageIssuerHost)
 //            and, when the estate publishes its own lists: ESTATE_ISSUER_RECORD · ISSUER_REVISION ·
-//            REVISION_EVIDENCE (a VPC service: the operator's revision evidence broker)
+//            ESTATE_PUBLICATION (a VPC service: the estate station's publication process)
 //   runtime  ISSUER_SENDER (var: the sender's pins) · TOWN_FINALITY · ISSUER_PUBLISHED → <estate>-vault, entrypoint
 //            IssuerPublicStatus                                                         (stageIssuerRuntime)
 //
@@ -35,10 +37,10 @@ export const ISSUER_SENDER_ENTRYPOINT = 'IssuerSender';
 export const ISSUER_SENDER_SECRET = 'ISSUER_SENDER_TOKEN';
 /** The vault's private entrypoint the runtime serves the public status documents from. */
 export const ISSUER_PUBLISHED = { binding: 'ISSUER_PUBLISHED', entrypoint: 'IssuerPublicStatus' } as const;
-/** Worker secrets the operator sets on the VAULT for the list publisher: the two status callers' tokens in the key
- *  service and this estate's caller token for the operator's revision evidence broker. */
-export const LIST_PUBLISHER_SECRETS = ['AKCS_ISSUER_TOKEN', 'AKCS_ISSUER_REVISION_TOKEN', 'REVISION_EVIDENCE_TOKEN'] as const;
-export const REVISION_EVIDENCE_BINDING = 'REVISION_EVIDENCE';
+/** The one Worker secret on the VAULT for the list publisher: this estate's caller token for the estate station's
+ *  publication process. No key-service token: the status keys are reached only from the operator's host. */
+export const LIST_PUBLISHER_SECRETS = ['ESTATE_PUBLICATION_TOKEN'] as const;
+export const ESTATE_PUBLICATION_BINDING = 'ESTATE_PUBLICATION';
 export const membershipServices = (estate: string, vault = estate + '-vault') => {
   requireThat(ID.test(estate) && /^[a-z0-9-]{1,63}$/.test(vault), 'invalid_estate');
   return { ESTATE_MEMBERSHIP_ISSUER: vault, ESTATE_MEMBERSHIP_TRUST: estate + '-membership-trust' } as const;
@@ -89,9 +91,9 @@ export interface IssuerHostInput {
   /**
    * The list publisher (apps/vault/src/issuer-list-publisher.ts). Absent, the vault publishes no lists. All public:
    * the issuer's record (the runtime's `ISSUER` value, status mode `vault`), the revision key's public pins, and the
-   * id of the VPC service that reaches the operator's revision evidence broker.
+   * id of the VPC service that reaches the estate station's publication process on the operator's host.
    */
-  publisher?: { record: Record<string, unknown>; revision: { keyId: string; akcsKeyId: string; publicKeyJwk: Record<string, unknown> }; evidenceVpcServiceId: string };
+  publisher?: { record: Record<string, unknown>; revision: { keyId: string; publicKeyJwk: Record<string, unknown> }; publicationVpcServiceId: string };
 }
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const noSecret = (text: string) => !text.includes("'") && !/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
@@ -120,9 +122,9 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
     const jwk = publisher.revision?.publicKeyJwk;
     requireThat(publisher.record?.['type'] === 'ap.estate-issuer.v1' && publisher.record['statusMode'] === 'vault' &&
       String(publisher.record['agent']).toLowerCase() === input.pins['issuer'] && publisher.record['chainId'] === input.pins['chainId'] &&
-      Object.keys(publisher.revision).sort().join() === 'akcsKeyId,keyId,publicKeyJwk' && UUID.test(publisher.revision.akcsKeyId) &&
+      Object.keys(publisher.revision).sort().join() === 'keyId,publicKeyJwk' &&
       /^issuer-publication:[A-Za-z0-9._:-]{1,190}$/.test(publisher.revision.keyId) && !!jwk && Object.keys(jwk).sort().join() === 'crv,kty,x,y' &&
-      UUID.test(publisher.evidenceVpcServiceId) && noSecret(record) && noSecret(revision), 'invalid_list_publisher');
+      UUID.test(publisher.publicationVpcServiceId) && noSecret(record) && noSecret(revision), 'invalid_list_publisher');
   }
   let sections = own(source, estate);
   let toml = source;
@@ -161,8 +163,8 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
     if (!had.length) append(want);
   }
   if (publisher) {
-    const want = '[[env.' + estate + '.vpc_services]]\nbinding = "' + REVISION_EVIDENCE_BINDING + '"\nservice_id = "' + publisher.evidenceVpcServiceId + '"';
-    const had = bindingOf(sections, estate, 'binding', REVISION_EVIDENCE_BINDING);
+    const want = '[[env.' + estate + '.vpc_services]]\nbinding = "' + ESTATE_PUBLICATION_BINDING + '"\nservice_id = "' + publisher.publicationVpcServiceId + '"';
+    const had = bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING);
     requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
   }
@@ -183,8 +185,8 @@ export interface IssuerRuntimeInput {
 /**
  * Stage the issuer's part of this estate's RUNTIME block: the sender's pins, the town's finality service, and the
  * binding the public status documents are served from. Idempotent; a different value already there stops the build.
- * With `published`, the runtime must hold no status caller of its own: the operator removes its `AKCS_ISSUER_TOKEN`
- * secret (the token moves to the vault), or the runtime answers `conflicting_publication_bindings`.
+ * With `published`, the runtime must hold no status binding of its own, or it answers
+ * `conflicting_publication_bindings`.
  */
 export function stageIssuerRuntime(source: string, input: IssuerRuntimeInput) {
   const { estate } = input;

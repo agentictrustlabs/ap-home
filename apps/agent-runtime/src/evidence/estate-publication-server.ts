@@ -1,10 +1,11 @@
 // THE ESTATE STATION'S PUBLICATION LISTENER (estate-publication-broker.ts says what it decides and why it exists).
 //
 // An operator process on the custody-side host, beside the station's authority (estate-server.ts, port 8791). It
-// shares that process's policy directory, exchange bearer and chain reader, and has its own configuration, callers,
-// ledger and port. It holds no private key: the evidence key stays in the operator's key vault and signs through the
+// runs as its own user with its own policy directory, exchange bearer, chain reader, callers, ledger and port. It
+// holds no private key: the evidence key stays in the operator's key vault and signs through the
 // host's assigned identity (managed-es256.ts); the estate's list keys and revision key stay in the estate's tenant on
-// the isolated key-service listener, asked with a 30-second token from the estate exchange (email-workload.ts), over
+// the isolated key-service listener, asked with a 30-second token from the estate exchange's PUBLICATION path
+// (email-workload.ts `estatePublicationExchange`: the authority's path mints only `vc`), over
 // the same private transport as the email and naming stations (email-private-custody.ts). Loopback only, port 8799;
 // a Worker reaches it through a private VPC service on the operator's tunnel, never a public address.
 //
@@ -16,13 +17,18 @@
 //        →  200 { signature }
 //   either  →  403 { "error": "publication_refused" }   |   503 { "error": "publication_unavailable" }
 //
-// Files in the policy directory ($ESTATE_POLICY_DIR, default /etc/ap-estate; 0600, read at start, the callers at
-// each call):
+// THE KEY SERVICE ALLOWS EACH CALLER 15 REQUESTS A MINUTE, and a public-key read counts. So a key's public key is
+// read once per process and kept (one signer per tenant, role and key), nothing is retried, and publications run one
+// at a time. One publication is four signing requests over three callers.
+//
+// Files in the policy directory ($ESTATE_PUBLICATION_POLICY_DIR, default /etc/ap-estate-publication; 0600, read at
+// start, the callers at each call):
 //   publication.json           { baseUrl, pins, keys, managed, workload, chain: { finalityUrl }, accreditors? }
 //   publication-callers.json   [{ role: "publication" | "accreditor", tokenHash, validFrom, expiresAt }]  (1 to 4)
-//   exchange.token             the station's bearer at the estate exchange (pilot workload mode only; shared with 8791)
-//   rpc.url                    this host's own reader of the estate's chain (shared with 8791)
-// Ledger: $ESTATE_PUBLICATION_LEDGER, default /var/lib/ap-estate/publication.db (`--initialize` creates it).
+//   exchange.token             this process's own bearer at the estate exchange's publication path (pilot mode only)
+//   rpc.url                    this host's own reader of the estate's chain
+// Ledger: $ESTATE_PUBLICATION_LEDGER, default /var/lib/ap-estate-publication/publication.db (`--initialize` creates
+// it, once). systemd runs `--check` before each start.
 //
 // `--check` parses the configuration and exits. Nothing here writes a log line that carries a token or a request body.
 import { createServer } from 'node:http';
@@ -35,7 +41,7 @@ import { createAkcsEs256Signer } from '@agenticprimitives/key-custody';
 import { finalitySource, jsonRpc, pinnedChainPort } from '@ap-home/shared/verified-chain';
 import { estatePublicationPort } from '../issuer-publication-stations.js';
 import { privateEmailCustody } from './email-private-custody.js';
-import { emailWorkload, estateCaller, estateExchange, estateSecondCaller, estateTenant, managedKey, origin, pilotExchange, pinWorkloadOrigin, roles, time, workloadConfig, type Role } from './email-workload.js';
+import { emailWorkload, estatePublicationCaller, estatePublicationExchange, estateSecondCaller, estateTenant, managedKey, origin, pilotExchange, pinWorkloadOrigin, publicationRoles, time, workloadConfig, type Role } from './email-workload.js';
 import { createManagedEs256 } from './managed-es256.js';
 import { ACCREDITOR_LIST_PATH, ESTATE_PUBLICATION_PATH, accreditorListsConfig, createAccreditorLists, createEstatePublication, estatePublicationKeys,
   ledgerAllows, revisionBrokerPins, type AccreditorListsConfig, type EstatePublicationKeys, type RevisionBrokerPins } from './estate-publication-broker.js';
@@ -115,8 +121,8 @@ export function estatePublicationConfig(text: string): EstatePublicationConfig {
   must(c.workload.issuer !== pins.evidence.issuer && c.workload.audience !== pins.evidence.audience);
   if (c.workload.mode === 'isolated') must(c.workload.managed.publicKeyJwk.x !== c.managed.publicKeyJwk.x);
   const accreditors = c.accreditors === undefined ? undefined : accreditorListsConfig(c.accreditors, pins.estate);
-  // A role is one the station's exchange mints for, and the accreditors' tenant is not the issuer's.
-  if (accreditors) must(accreditors.tenant !== pins.tenantId && accreditors.entries.every((e) => (roles as readonly string[]).includes(e.role) &&
+  // The accreditors' tenant is not the issuer's, and no accreditor entry names one of the issuer's keys.
+  if (accreditors) must(accreditors.tenant !== pins.tenantId && accreditors.entries.every((e) =>
     ![pins.keyId, keys.lists[0].akcsKeyId, keys.lists[1].akcsKeyId].includes(e.keyId)));
   return { baseUrl: c.baseUrl, pins, keys, managed: c.managed, workload: c.workload, chain: c.chain, ...(accreditors ? { accreditors } : {}) };
 }
@@ -130,8 +136,8 @@ export function publicationCallers(text: string) {
 
 function main() {
   process.umask(0o077);
-  const dir = process.env.ESTATE_POLICY_DIR ?? '/etc/ap-estate';
-  const dbPath = process.env.ESTATE_PUBLICATION_LEDGER ?? '/var/lib/ap-estate/publication.db';
+  const dir = process.env.ESTATE_PUBLICATION_POLICY_DIR ?? '/etc/ap-estate-publication';
+  const dbPath = process.env.ESTATE_PUBLICATION_LEDGER ?? '/var/lib/ap-estate-publication/publication.db';
   must(isAbsolute(dir) && isAbsolute(dbPath));
   if (process.argv[2] === '--initialize') {
     closeSync(openSync(dbPath, 'wx', 0o600));
@@ -147,34 +153,50 @@ function main() {
   must(/^https:\/\/\S+$/.test(rpc));
   const pilot = c.workload.mode === 'pilot';
   const bearer = pilot ? read('exchange.token') : undefined;
-  // One workload per tenant: each mints only for its own tenant's callers, at the estate's own exchange.
-  const workloadFor = (callerOf: (role: Role) => string) =>
-    emailWorkload(c.workload, pilot ? pilotExchange(bearer!, fetch, callerOf, estateExchange) : undefined, Date.now, callerOf);
-  const access = (tenantId: string, workload: ReturnType<typeof workloadFor>, role: Role) => ({ baseUrl: c.baseUrl, tenantId,
-    tokenProvider: async () => (await workload(role)).token, acceptedProtectionLevels: ['CVM_WRAPPED' as const], maxRetries: 0, timeoutMs: 7000,
-    fetch: pilot ? privateEmailCustody() : fetch });
-  const issuerWorkload = workloadFor(estateCaller(c.pins.estate));
-  const accreditorWorkload = c.accreditors ? workloadFor(estateSecondCaller(c.accreditors.tenant)) : undefined;
+  // One workload per tenant: each mints only for its own tenant's callers and role names, at the publication path.
+  const workloadFor = (callerOf: (role: Role) => string, allowed: readonly string[]) =>
+    emailWorkload(c.workload, pilot ? pilotExchange(bearer!, fetch, callerOf, estatePublicationExchange, allowed) : undefined, Date.now, callerOf, allowed);
+  const issuerWorkload = workloadFor(estatePublicationCaller(c.pins.estate), publicationRoles);
+  const accreditorWorkload = c.accreditors ? workloadFor(estateSecondCaller(c.accreditors.tenant), [...new Set(c.accreditors.entries.map((e) => e.role))]) : undefined;
   if (process.argv[2] === '--check') { publicationCallers(read('publication-callers.json')); return; }
   must(statSync(dbPath).isFile());
   const db = new DatabaseSync(dbPath);
   const ledger = publicationLedger(db, c.pins.estate);
+  // One signer per tenant, role and key, made once: its public key is read from the key service a single time. The
+  // revision's evidence is handed to its signer for the one signature in flight.
+  const signers = new Map<string, ReturnType<typeof createAkcsEs256Signer>>();
+  let evidenceInFlight: { audience: string; evidenceToken: string } | undefined;
+  const signerOf = (tenantId: string, workload: ReturnType<typeof workloadFor>, role: string, keyId: string, signingPurpose: 'ES256_STATUS_SHA256' | 'ES256_STATUS_REVISION_SHA256') => {
+    const name = [tenantId, role, keyId, signingPurpose].join(' ');
+    let made = signers.get(name);
+    if (!made) {
+      made = createAkcsEs256Signer({ baseUrl: c.baseUrl, tenantId, tokenProvider: async () => (await workload(role as Role)).token, acceptedProtectionLevels: ['CVM_WRAPPED' as const],
+        maxRetries: 0, timeoutMs: 7000, fetch: pilot ? privateEmailCustody() : fetch },
+        { keyId, signingPurpose, ...(signingPurpose === 'ES256_STATUS_REVISION_SHA256' ? { evidence: async () => { if (!evidenceInFlight) throw Error('no evidence'); return evidenceInFlight; } } : {}) });
+      signers.set(name, made);
+      made.catch(() => signers.delete(name));
+    }
+    return made;
+  };
   const [, , address] = c.pins.issuer.split(':') as [string, string, `0x${string}`];
   const town = pinnedChainPort({ chainId: c.pins.chainId, epoch: c.pins.townEpoch, rpc: jsonRpc(rpc), finality: finalitySource({ url: c.chain.finalityUrl }) });
-  const publish = createEstatePublication(c.pins, c.keys, {
+  const publishOnce = createEstatePublication(c.pins, c.keys, {
     now: Date.now, signer: evidenceKey, ledger,
     readCommitment: () => town.readAtHead<`0x${string}`>({ address: c.pins.resolver, abi: STATUS_READ, functionName: 'getBytes32Property', args: [address, c.pins.predicate] }),
     // One signature per call, no retry. The key service reads the list itself under the list purpose; the revision
     // goes with the evidence this process just signed for exactly these bytes.
     async sign({ role, keyId, purpose, message, evidence }) {
-      const signer = await createAkcsEs256Signer(access(c.pins.tenantId, issuerWorkload, role), { keyId, signingPurpose: purpose, ...(evidence ? { evidence: async () => evidence } : {}) });
-      return signer.sign(message);
+      const signer = await signerOf(c.pins.tenantId, issuerWorkload, role, keyId, purpose);
+      evidenceInFlight = evidence;
+      try { return await signer.sign(message); } finally { evidenceInFlight = undefined; }
     },
   });
+  // One publication at a time: the evidence slot above and the callers' minute at the key service are both single.
+  let queue: Promise<unknown> = Promise.resolve();
+  const publish = (body: unknown) => { const run = queue.then(() => publishOnce(body)); queue = run.catch(() => undefined); return run; };
   const accreditor = c.accreditors && accreditorWorkload ? createAccreditorLists(c.accreditors, { now: Date.now, ledger,
     async sign({ tenant, role, keyId, message }) {
-      const signer = await createAkcsEs256Signer(access(tenant, accreditorWorkload, role as Role), { keyId, signingPurpose: 'ES256_STATUS_SHA256' });
-      return signer.sign(message);
+      return (await signerOf(tenant, accreditorWorkload, role, keyId, 'ES256_STATUS_SHA256')).sign(message);
     } }) : undefined;
   const routes: Record<string, { role: 'publication' | 'accreditor'; limit: number; answer?: (body: unknown) => Promise<unknown> }> = {
     [ESTATE_PUBLICATION_PATH]: { role: 'publication', limit: 1024 * 1024, answer: publish },

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ACCREDITOR_LIST_PATH, ESTATE_PUBLICATION_PATH, accreditorListsConfig, checkListInputs, checkRevisionRequest, createAccreditorLists, estatePublicationClient,
   estatePublicationKeys, ledgerAllows, revisionBrokerPins, type RevisionBrokerPins } from '../src/evidence/estate-publication-broker.js';
 import { estatePublicationConfig, estatePublicationPort, publicationCallers, publicationLedger } from '../src/evidence/estate-publication-server.js';
-import { estateTenant } from '../src/evidence/email-workload.js';
+import { emailWorkload, estateCaller, estateExchange, estatePublicationCaller, estatePublicationExchange, estateSecondCaller, estateTenant, pilotExchange, publicationRoles } from '../src/evidence/email-workload.js';
 import { estateAuthorityPort, publicationStations } from '../src/issuer-publication-stations.js';
 
 const hex = (c: string, n = 40) => ('0x' + c.repeat(n)) as `0x${string}`;
@@ -89,9 +89,9 @@ describe('the estate station’s publication half', () => {
     const entry = (c: string, role = 'bitstring') => ({ account: 'eip155:41:' + hex(c), keyId: 'accreditor-list-' + c, role });
     // The accreditors' tenant defaults from the estate; a file may name another.
     expect(parse({ accreditors: { maxPerHour: 4, entries: [entry('a'), entry('b'), entry('c')] } }).accreditors).toEqual({ tenant: 'hope-accreditors-v1', maxPerHour: 4, entries: [entry('a'), entry('b'), entry('c')] });
-    expect(parse({ accreditors: { tenant: 'town-accreditors-v2', maxPerHour: 4, entries: [entry('a', 'token')] } }).accreditors).toMatchObject({ tenant: 'town-accreditors-v2', entries: [{ role: 'token' }] });
+    expect(parse({ accreditors: { tenant: 'ap1-accreditors-v1', maxPerHour: 4, entries: [entry('a', 'root-status'), entry('b', 'town-status')] } }).accreditors).toMatchObject({ tenant: 'ap1-accreditors-v1', entries: [{ role: 'root-status' }, { role: 'town-status' }] });
     for (const bad of [{ pins: { ...pins, tenantId: 'hope' } }, { baseUrl: 'https://kms.faithnet.io' }, { chain: { finalityUrl: 'http://finality.example' } }, { keys: { ...keys, lists: [keys.lists[0], keys.lists[0]] } },
-      { extra: 1 }, { accreditors: { maxPerHour: 4, entries: [] } }, { accreditors: { maxPerHour: 4, entries: [entry('a'), entry('a')] } }, { accreditors: { maxPerHour: 4, entries: [entry('a', 'unknown-role')] } },
+      { extra: 1 }, { accreditors: { maxPerHour: 4, entries: [] } }, { accreditors: { maxPerHour: 4, entries: [entry('a'), entry('a')] } }, { accreditors: { maxPerHour: 4, entries: [entry('a', 'Bad Role')] } },
       { accreditors: { tenant: pins.tenantId, maxPerHour: 4, entries: [entry('a')] } }, { accreditors: { maxPerHour: 4, entries: [{ ...entry('a'), keyId: 'list-jose' }] } },
       { accreditors: { maxPerHour: 0, entries: [entry('a')] } }, { accreditors: { maxPerHour: 4, entries: [{ ...entry('a'), tenant: 'x' }] } }])
       expect(() => parse(bad), JSON.stringify(bad).slice(0, 90)).toThrow('revision_broker_not_configured');
@@ -104,6 +104,23 @@ describe('the estate station’s publication half', () => {
     const taken = [estateAuthorityPort, 8794, 8795, ...Object.values(publicationStations).flatMap((s) => [s.authorityPort, s.publicationPort])];
     expect(estatePublicationPort).toBe(8799);
     expect(taken).not.toContain(estatePublicationPort);
+  });
+
+  it('mints at the estate exchange’s publication path only, for the status roles and the configured accreditor roles', async () => {
+    const bearer = 'e'.repeat(40);
+    const issuerCaller = estatePublicationCaller('hope'), accreditors = estateSecondCaller('ap1-accreditors-v1');
+    expect(estatePublicationExchange).toBe('https://10.60.1.5:9451/v1/estate-publication-workload');
+    // The authority's path mints for the authority's caller only, and the publication path for neither of its own.
+    expect(() => pilotExchange(bearer, fetch, issuerCaller, estateExchange)).toThrow('email_authority_refused');
+    expect(() => pilotExchange(bearer, fetch, estateCaller('hope'), estatePublicationExchange)).toThrow('email_authority_refused');
+    const sent: unknown[] = [];
+    const send = (async (url: string, init: RequestInit) => { sent.push([url, JSON.parse(String(init.body))]); return Response.json({ token: 'x'.repeat(40) }); }) as typeof fetch;
+    await pilotExchange(bearer, send, issuerCaller, estatePublicationExchange, publicationRoles)({ role: 'bitstring', subject: 'hope-issuer-v1-bitstring', ttlSeconds: 30 });
+    await pilotExchange(bearer, send, accreditors, estatePublicationExchange, ['root-status'])({ role: 'root-status' as never, subject: 'ap1-accreditors-v1-root-status', ttlSeconds: 30 });
+    expect(sent).toEqual([[estatePublicationExchange, { role: 'bitstring', subject: 'hope-issuer-v1-bitstring', ttlSeconds: 30 }], [estatePublicationExchange, { role: 'root-status', subject: 'ap1-accreditors-v1-root-status', ttlSeconds: 30 }]]);
+    await expect(pilotExchange(bearer, send, issuerCaller, estatePublicationExchange, publicationRoles)({ role: 'vc', subject: 'hope-issuer-v1-vc', ttlSeconds: 30 })).rejects.toThrow('email_authority_refused');
+    await expect(pilotExchange(bearer, send, accreditors, estatePublicationExchange, ['root-status'])({ role: 'town-status' as never, subject: 'ap1-accreditors-v1-town-status', ttlSeconds: 30 })).rejects.toThrow('email_authority_refused');
+    expect(emailWorkload).toBeTypeOf('function');
   });
 
   it('signs an accreditor list only for a configured entry, within its hour, and adds nothing of its own', async () => {

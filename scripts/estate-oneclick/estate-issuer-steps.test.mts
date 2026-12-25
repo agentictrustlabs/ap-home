@@ -6,7 +6,7 @@ import { stageIssuerHost, stageIssuerRuntime, stageMembershipBindings, ISSUER_PU
 import { HOSTED_STEPS, OWN_STEPS } from './plan.mts';
 import { estateIssuerPins } from '../../apps/vault/src/estate-issuer-composition.ts';
 import { issuerSenderPins } from '../../apps/agent-runtime/src/issuer-sender.ts';
-import { revisionBrokerPins } from '../../apps/agent-runtime/src/evidence/revision-broker.ts';
+import { estatePublicationKeys, revisionBrokerPins } from '../../apps/agent-runtime/src/evidence/estate-publication-broker.ts';
 import { estateIssuerFacet, parseEstateIssuer } from '../../apps/shared/src/estate-issuer.ts';
 import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
 
@@ -19,11 +19,12 @@ const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt', key: string, akcsKeyId: 
 const issuer = { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent, chainId: 3434, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose', 'a', 'akcs-jose'), facet('es256-sd-jwt', 'b', 'akcs-sd')] };
 const operator = { observerId: 'eip155:3431798:' + hex('b'), commonsEpoch: 'ep_commons', predicate: hex('5', 64), accreditation: { uid: hex('6', 64), chainId: 3434 }, rootDigest: hex('7', 64),
   commonsFinalityUrl: 'https://finality.commons.example', observerUrl: 'https://observer.example', townFinalityService: 'town-finality', accreditationService: 'town-accreditation',
-  approverSha256: sha('e'), evidence: { issuer: 'https://revision-evidence.example', audience: 'key-service-revision', vpcServiceId: '11111111-2222-4333-8444-555555555555' } };
+  approverSha256: sha('e'), publication: { vpcServiceId: '11111111-2222-4333-8444-555555555555', evidence: { issuer: 'https://revision-evidence.example', audience: 'key-service-revision' },
+    keys: { 'es256-vc-jose': { akcsKeyId: 'akcs-jose', publicKeyJwk: jwk('a') }, 'es256-sd-jwt': { akcsKeyId: 'akcs-sd', publicKeyJwk: jwk('b') }, revision: { akcsKeyId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', publicKeyJwk: jwk('r') } } } };
+const revision = { keyId: 'issuer-publication:hope-connect-1', publicKeyJwk: jwk('r') };
 const facts: IssuerHostFacts = { estate: 'hope', estateName: 'Hope', homeOrigin: 'https://home.hope.example', chainId: 3434, descriptorEpoch: 'ep_0123456789abcdef',
-  resolver: hex('2').toUpperCase().replace('0X', '0x'), entryPoint: hex('E').replace('0X', '0x'), issuer, tenantId: 'hope',
-  revision: { keyId: 'issuer-publication:hope-connect-1', akcsKeyId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', publicKeyJwk: jwk('r') },
-  operator: parseOperatorIssuerPins(JSON.stringify(operator)), tokens: { callerSha256: sha('a'), operatorSha256: sha('b'), senderSha256: sha('c'), evidenceSha256: sha('d') },
+  resolver: hex('2').toUpperCase().replace('0X', '0x'), entryPoint: hex('E').replace('0X', '0x'), issuer,
+  operator: parseOperatorIssuerPins(JSON.stringify(operator)), tokens: { callerSha256: sha('a'), operatorSha256: sha('b'), senderSha256: sha('c'), publicationSha256: sha('d') },
   vault: 'hope-vault', runtime: 'hope-runtime' };
 
 test('the estate issuer’s steps are run by name only, each says what it changes, and each has a step in the builder’s table', () => {
@@ -52,7 +53,9 @@ test('issuer-types: both facets must name exactly the estate’s credential type
 test('the operator’s pins are public, closed and never guessed', () => {
   assert.deepEqual(parseOperatorIssuerPins(JSON.stringify({ ...operator, townEpoch: 'ep_town', tickMs: 120000 })).townEpoch, 'ep_town');
   for (const bad of [{ observerId: 'eip155:1:' + hex('B') }, { predicate: hex('0', 64) }, { observerUrl: 'http://observer.example' }, { observerUrl: operator.commonsFinalityUrl },
-    { accreditationService: 'town-finality' }, { approverSha256: 'x' }, { evidence: { ...operator.evidence, vpcServiceId: 'x' } }, { evidence: { ...operator.evidence, token: 't' } }, { extra: 1 }])
+    { accreditationService: 'town-finality' }, { approverSha256: 'x' }, { publication: { ...operator.publication, vpcServiceId: 'x' } }, { publication: { ...operator.publication, token: 't' } }, { publication: { ...operator.publication, evidence: { ...operator.publication.evidence, vpcServiceId: 'x' } } },
+    { publication: { ...operator.publication, keys: { ...operator.publication.keys, revision: operator.publication.keys['es256-sd-jwt'] } } },
+    { publication: { ...operator.publication, keys: { ...operator.publication.keys, revision: { akcsKeyId: 'r', publicKeyJwk: { ...jwk('r'), d: 'private' } } } } }, { evidence: { issuer: 'https://x.example', audience: 'a' } }, { extra: 1 }])
     assert.throws(() => parseOperatorIssuerPins(JSON.stringify({ ...operator, ...bad })), undefined, JSON.stringify(bad));
   const { rootDigest: _dropped, ...missing } = operator;
   assert.throws(() => parseOperatorIssuerPins(JSON.stringify(missing)), /must name exactly/);
@@ -60,22 +63,31 @@ test('the operator’s pins are public, closed and never guessed', () => {
 
 test('issuer-host: one plan gives pins every installed part accepts, for a descriptor town', () => {
   const plan = issuerHostPlan(facts);
-  // The vault host, the runtime's sender and the operator's broker each parse their own pins from this one plan.
+  // The vault host, the runtime's sender and the estate station's publication process each parse their own pins
+  // from this one plan.
   assert.deepEqual(estateIssuerPins(JSON.stringify(plan.hostPins)), plan.hostPins);
   assert.deepEqual(issuerSenderPins(JSON.stringify(plan.senderPins)), plan.senderPins);
-  assert.deepEqual(revisionBrokerPins(structuredClone(plan.broker.pins)), plan.broker.pins);
+  const station = plan.station.publication;
+  assert.deepEqual(revisionBrokerPins(structuredClone(station.pins)), station.pins);
+  assert.deepEqual(estatePublicationKeys(structuredClone(station.keys), station.pins), station.keys);
+  // The estate's status keys are in its own tenant on the isolated listener: the list keys are the declared facets'.
+  assert.equal(station.pins.tenantId, 'hope-issuer-v1');
+  assert.equal(station.pins.keyId, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+  assert.deepEqual(station.keys.lists.map((k) => k.akcsKeyId), ['akcs-jose', 'akcs-sd']);
   // The town's epoch is the descriptor's; the chain addresses are the estate's own settings, lower-cased.
   assert.equal(plan.hostPins.townEpoch, 'ep_0123456789abcdef');
   assert.equal(plan.hostPins.resolver, hex('2'));
   assert.equal(plan.senderPins.entryPoint, hex('e'));
   assert.equal(plan.senderPins.callerSha256, sha('c'));
-  assert.equal(plan.broker.callerSha256, sha('d'));
-  assert.equal(plan.broker.pins.issuer, 'eip155:3434:' + agent);
+  assert.deepEqual(plan.station.publicationCaller, { role: 'publication', tokenHash: sha('d') });
+  assert.equal(station.pins.issuer, 'eip155:3434:' + agent);
   // The record the vault and the runtime publish is the declared issuer in status mode `vault`.
   assert.equal(parseEstateIssuer(JSON.stringify(plan.record))!.statusMode, 'vault');
   // Only digests and public values: no token, and the plan names secrets without a value.
   assert.doesNotMatch(JSON.stringify(plan), /Bearer |"d":/);
-  assert.deepEqual(plan.secrets.runtimeRemoved, ['AKCS_ISSUER_TOKEN']);
+  // No Worker holds a key-service token for a list or a revision.
+  assert.doesNotMatch(JSON.stringify(plan.secrets), /AKCS_/);
+  assert.deepEqual(plan.secrets.vault, ['ISSUER_SENDER_TOKEN', 'ESTATE_PUBLICATION_TOKEN', 'COMMONS_RPC_URL']);
   for (const secret of LIST_PUBLISHER_SECRETS) assert.ok(plan.secrets.vault.includes(secret), secret);
 
   // A town with a committed profile has no descriptor: its operator pins the epoch, or the step stops.
@@ -84,8 +96,10 @@ test('issuer-host: one plan gives pins every installed part accepts, for a descr
   assert.equal(issuerHostPlan({ ...profileTown, operator: { ...facts.operator, townEpoch: 'ep_town' } }).senderPins.townEpoch, 'ep_town');
   // Each earlier step is required by name.
   assert.throws(() => issuerHostPlan({ ...facts, issuer: {} }), /run the issuer step first/);
-  assert.throws(() => issuerHostPlan({ ...facts, revision: { ...facts.revision, keyId: 'issuer-publication:other-connect-1' } }), /run issuer-revision first/);
-  assert.throws(() => issuerHostPlan({ ...facts, tokens: { ...facts.tokens, senderSha256: sha('a') } }), /five distinct token digests/);
+  // Facets declared over keys that are not the operator's on the isolated listener cannot publish.
+  const elsewhere = { ...facts.operator, publication: { ...facts.operator.publication, keys: { ...facts.operator.publication.keys, 'es256-vc-jose': { akcsKeyId: 'shared-service-key', publicKeyJwk: jwk('a') } } } };
+  assert.throws(() => issuerHostPlan({ ...facts, operator: elsewhere }), /not over the operator's keys on the isolated listener/);
+  assert.throws(() => issuerHostPlan({ ...facts, tokens: { ...facts.tokens, senderSha256: sha('a') } }), /distinct token digests/);
   assert.throws(() => issuerHostPlan({ ...facts, resolver: '' }), /PROFILE_RESOLVER or ENTRY_POINT/);
   const old = structuredClone(issuer);
   old.facets[0]!.document.facet.credentialTypes = ['urn:ap:EstateMembership'];
@@ -99,14 +113,15 @@ test('issuer-host: the plan stages this estate’s vault and runtime blocks once
   const plan = issuerHostPlan(facts);
   const vault = stageIssuerHost(vaultToml, plan.vault);
   assert.ok(vault.includes(`[[env.hope.services]]\nbinding = "ISSUER_SENDER"\nservice = "hope-runtime"\nentrypoint = "${ISSUER_SENDER_ENTRYPOINT}"\n`));
-  assert.ok(vault.includes('[[env.hope.vpc_services]]\nbinding = "REVISION_EVIDENCE"\nservice_id = "11111111-2222-4333-8444-555555555555"\n'));
+  assert.ok(vault.includes('[[env.hope.vpc_services]]\nbinding = "ESTATE_PUBLICATION"\nservice_id = "11111111-2222-4333-8444-555555555555"\n'));
   assert.deepEqual(JSON.parse(/^ESTATE_ISSUER_RECORD = '(.*)'$/m.exec(vault)![1]!), plan.record);
-  assert.deepEqual(JSON.parse(/^ISSUER_REVISION = '(.*)'$/m.exec(vault)![1]!), facts.revision);
+  assert.deepEqual(JSON.parse(/^ISSUER_REVISION = '(.*)'$/m.exec(vault)![1]!), revision);
+  assert.doesNotMatch(vault, /AKCS_ISSUER|akcs-jose.*REVISION/);
   assert.equal(stageIssuerHost(vault, plan.vault), vault);
   for (const secret of [...LIST_PUBLISHER_SECRETS, 'ISSUER_SENDER_TOKEN', 'COMMONS_RPC_URL']) assert.ok(!vault.includes(secret), secret);
-  assert.throws(() => stageIssuerHost(vault, { ...plan.vault, publisher: { ...plan.vault.publisher, evidenceVpcServiceId: '99999999-2222-4333-8444-555555555555' } }), /conflicting_issuer_host_service/);
+  assert.throws(() => stageIssuerHost(vault, { ...plan.vault, publisher: { ...plan.vault.publisher, publicationVpcServiceId: '99999999-2222-4333-8444-555555555555' } }), /conflicting_issuer_host_service/);
   assert.throws(() => stageIssuerHost(vaultToml, { ...plan.vault, publisher: { ...plan.vault.publisher, record: { ...plan.record, statusMode: 'bootstrap' } } }), /invalid_list_publisher/);
-  assert.throws(() => stageIssuerHost(vaultToml, { ...plan.vault, publisher: { ...plan.vault.publisher, revision: { ...facts.revision, publicKeyJwk: { ...facts.revision.publicKeyJwk, d: 'private' } } } }), /invalid_list_publisher/);
+  assert.throws(() => stageIssuerHost(vaultToml, { ...plan.vault, publisher: { ...plan.vault.publisher, revision: { ...revision, publicKeyJwk: { ...revision.publicKeyJwk, d: 'private' } } } }), /invalid_list_publisher/);
 
   const runtime = stageIssuerRuntime(stageMembershipBindings(runtimeToml, 'hope', 'hope-vault'), plan.runtime);
   assert.deepEqual(issuerSenderPins(/^ISSUER_SENDER = '(.*)'$/m.exec(runtime)![1]!), plan.senderPins);
@@ -142,5 +157,5 @@ test('enrolment and the founding credential check report what the host said, and
   assert.equal(foundedOutcome({ issuer: { enrolled: false, founded: false, sequence: null } }).state, 'waiting');
   assert.match(foundedOutcome({ issuer: { enrolled: true, founded: false, sequence: 1 } }).detail, /founding credential/);
   assert.equal(foundedOutcome({ issuer: { enrolled: true, founded: true, sequence: 2 }, lists: { state: 'published', sequence: 2 } }).state, 'done');
-  assert.match(foundedOutcome({ issuer: { enrolled: true, founded: true, sequence: 2 }, lists: { state: 'failed', error: 'revision_evidence_unavailable' } }).detail, /revision_evidence_unavailable/);
+  assert.match(foundedOutcome({ issuer: { enrolled: true, founded: true, sequence: 2 }, lists: { state: 'failed', error: 'estate_publication_unavailable' } }).detail, /estate_publication_unavailable/);
 });

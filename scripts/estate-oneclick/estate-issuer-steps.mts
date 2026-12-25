@@ -9,14 +9,21 @@
 // default town.
 //
 //   issuer-types      the issuer's two facets name every credential type the estate issues (three for the JOSE facet)
-//   issuer-revision   the revision key and its dedicated caller in the key service
-//   issue-caller      the credential-signing caller, bound by the operator's own ceremony (issue-operator.mts)
-//   issuer-host       status mode `vault`, the vault and runtime bindings, the callers' tokens, both Workers deployed
+//   issuer-host       status mode `vault`, the vault and runtime bindings, the callers' tokens, both Workers deployed;
+//                     it prints the estate station's two configuration entries for the operator's host
 //   issuer-enrol      enrolment at sequence 1, through the issuer host's own `enrol()`
 //   issuer-founded    the founding credential check
+//
+// ONE DESIGN (docs/runbooks/connect-credential-acts.md "Where each signature is made"):
+//   issue         runtime → authority Worker → approver Worker → the estate station's authority (operator's host, 8791)
+//   publication   the vault's clock → the estate station's publication process (operator's host, 8799)
+//   sender        the runtime's private entrypoint `IssuerSender`
+// The estate's issuing keys, list keys and revision key are in the estate's tenant `<estate>-issuer-v1` on the
+// ISOLATED key-service listener, made by the operator and reached only from the operator's host. No build step makes
+// a key or a caller for them, and no Worker holds a key-service token for them.
 import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
 
-export const ESTATE_ISSUER_STEPS = ['issuer-types', 'issuer-revision', 'issue-caller', 'issuer-host', 'issuer-enrol', 'issuer-founded'] as const;
+export const ESTATE_ISSUER_STEPS = ['issuer-types', 'issuer-host', 'issuer-enrol', 'issuer-founded'] as const;
 export type EstateIssuerStep = (typeof ESTATE_ISSUER_STEPS)[number];
 
 /** What each step changes outside this checkout. The builder prints this before it does anything (`--dry-run`), and
@@ -24,12 +31,8 @@ export type EstateIssuerStep = (typeof ESTATE_ISSUER_STEPS)[number];
 export const ESTATE_ISSUER_STEP_EFFECTS: Record<EstateIssuerStep, { reads: string; changes: string }> = {
   'issuer-types': { reads: 'the declared issuer and the facets live on the town chain',
     changes: 'when a facet lacks a type name: the issuer agent signs and anchors the corrected facet on the town chain (two operations through the key service), the runtime\'s ISSUER setting and one runtime deploy. Otherwise nothing.' },
-  'issuer-revision': { reads: 'the estate\'s tenant in the shared key service',
-    changes: 'one P-256 key `<estate>-issuer-publication-connect-1` and one caller `<estate>-issuer-revision` in the estate\'s OWN tenant of the shared key service (creating a key unseals: the key service\'s egress opens and closes). No other tenant is touched.' },
-  'issue-caller': { reads: 'the estate\'s tenant in the shared key service',
-    changes: 'nothing from the build. It prints the operator\'s command; the operator\'s ceremony binds `<estate>-issue` and installs a one-hour token on the estate runtime.' },
   'issuer-host': { reads: 'the estate\'s generated Worker settings and the operator\'s public pins',
-    changes: 'this estate\'s blocks in the generated vault and runtime settings; Worker secrets on this estate\'s vault and runtime (tokens minted here, and the two status callers\' tokens from the key service); one deploy of each. It removes the runtime\'s own status caller token. Nothing on the chain, nothing in another estate.' },
+    changes: 'this estate\'s blocks in the generated vault and runtime settings; Worker secrets on this estate\'s vault and runtime (tokens minted here; no key-service token); one deploy of each. It prints the two entries the OPERATOR installs on the operator\'s host for the estate station\'s publication process. Nothing on the chain, nothing in another estate, nothing in a key service.' },
   'issuer-enrol': { reads: 'the issuer host\'s status',
     changes: 'ONE transaction on the town chain from the issuer agent (the status commitment for the empty head, sponsored by the town\'s paymaster) and the journal record in the issuer\'s vault. Repeating it sends nothing once enrolled.' },
   'issuer-founded': { reads: 'the issuer host\'s status', changes: 'nothing.' },
@@ -80,12 +83,22 @@ export interface OperatorIssuerPins {
   accreditationService: string;
   /** SHA-256 of the independent approver's token for the issuer host (its Worker is installed by its own ceremony). */
   approverSha256: string;
-  /** The key service's `[revision_evidence]` verifier and the VPC service that reaches the operator's broker. */
-  evidence: { issuer: string; audience: string; vpcServiceId: string };
+  /**
+   * The estate station's publication process on the operator's host (loopback 8799), all public:
+   *   vpcServiceId   the Workers VPC service that reaches it;
+   *   evidence       the isolated listener's `[revision_evidence]` issuer and audience;
+   *   keys           the estate's three status keys in its tenant `<estate>-issuer-v1` on the isolated listener, as
+   *                  the operator made them: each one's id there and its public key. The two list keys are the
+   *                  issuer's two facet keys, so they must be the ones the declared facets name.
+   */
+  publication: { vpcServiceId: string; evidence: { issuer: string; audience: string }; keys: Record<'es256-vc-jose' | 'es256-sd-jwt' | 'revision', StatusKeyPin> };
   periodMs?: number;
   tickMs?: number;
 }
-const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'approverSha256', 'commonsEpoch', 'commonsFinalityUrl', 'evidence', 'observerId', 'observerUrl', 'predicate', 'rootDigest', 'townFinalityService'];
+export interface StatusKeyPin { akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } }
+const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'approverSha256', 'commonsEpoch', 'commonsFinalityUrl', 'observerId', 'observerUrl', 'predicate', 'publication', 'rootDigest', 'townFinalityService'];
+const statusKey = (k: StatusKeyPin | undefined) => !!k && Object.keys(k).sort().join() === 'akcsKeyId,publicKeyJwk' && /^[\w.:-]{1,200}$/.test(k.akcsKeyId) &&
+  Object.keys(k.publicKeyJwk ?? {}).sort().join() === 'crv,kty,x,y' && k.publicKeyJwk.kty === 'EC' && k.publicKeyJwk.crv === 'P-256' && [k.publicKeyJwk.x, k.publicKeyJwk.y].every((c) => /^[\w-]{43}$/.test(c));
 
 export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
   let p: OperatorIssuerPins;
@@ -99,14 +112,19 @@ export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
   need(httpsOrigin(p.commonsFinalityUrl) && httpsOrigin(p.observerUrl) && p.commonsFinalityUrl !== p.observerUrl, 'the two reader addresses are distinct https origins');
   need(SERVICE.test(p.townFinalityService) && SERVICE.test(p.accreditationService) && p.townFinalityService !== p.accreditationService, 'the two town services are distinct Worker names');
   need(SHA.test(p.approverSha256), 'approverSha256 is a SHA-256 in hex');
-  need(p.evidence && Object.keys(p.evidence).sort().join() === 'audience,issuer,vpcServiceId' && httpsOrigin(p.evidence.issuer) &&
-    /^[A-Za-z0-9._:-]{1,128}$/.test(p.evidence.audience) && UUID.test(p.evidence.vpcServiceId), 'evidence names the key service\'s revision evidence issuer, audience and the broker\'s VPC service id');
+  const pub = p.publication;
+  need(pub && Object.keys(pub).sort().join() === 'evidence,keys,vpcServiceId' && UUID.test(pub.vpcServiceId) &&
+    pub.evidence && Object.keys(pub.evidence).sort().join() === 'audience,issuer' && httpsOrigin(pub.evidence.issuer) && /^[A-Za-z0-9._:-]{1,128}$/.test(pub.evidence.audience),
+    'publication names the VPC service id of the estate station\'s publication process and the isolated listener\'s revision evidence issuer and audience');
+  need(pub.keys && Object.keys(pub.keys).sort().join() === 'es256-sd-jwt,es256-vc-jose,revision' && Object.values(pub.keys).every(statusKey) &&
+    new Set(Object.values(pub.keys).map((k) => k.akcsKeyId)).size === 3 && new Set(Object.values(pub.keys).map((k) => k.publicKeyJwk.x)).size === 3,
+    'publication.keys names three distinct status keys on the isolated listener (es256-vc-jose, es256-sd-jwt, revision), each with akcsKeyId and publicKeyJwk');
   return p;
 }
 
 // ── issuer-host ───────────────────────────────────────────────────────────────────────────────────────────
 
-/** The five tokens the step mints or carries, by where each one's SHA-256 is pinned. Only digests appear in a plan. */
+/** The tokens the step mints, by where each one's SHA-256 is pinned. Only digests appear in a plan. */
 export interface IssuerTokenDigests {
   /** runtime → issuer host (the runtime's `ESTATE_MEMBERSHIP_ISSUER_TOKEN`). */
   callerSha256: string;
@@ -114,8 +132,8 @@ export interface IssuerTokenDigests {
   operatorSha256: string;
   /** issuer host → the runtime's sender (the vault's `ISSUER_SENDER_TOKEN`). */
   senderSha256: string;
-  /** issuer host → the operator's revision broker (the vault's `REVISION_EVIDENCE_TOKEN`). */
-  evidenceSha256: string;
+  /** issuer host → the estate station's publication process (the vault's `ESTATE_PUBLICATION_TOKEN`). */
+  publicationSha256: string;
 }
 
 export interface IssuerHostFacts {
@@ -130,9 +148,6 @@ export interface IssuerHostFacts {
   entryPoint: string;
   /** The declared issuer (`ap.estate-issuer.v1`), as the `issuer` step published it. */
   issuer: DeclaredIssuer;
-  /** The estate's tenant in the key service, and the revision key the `issuer-revision` step made. */
-  tenantId: string;
-  revision: { keyId: string; akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
   operator: OperatorIssuerPins;
   tokens: IssuerTokenDigests;
   vault: string;
@@ -142,8 +157,8 @@ export interface IssuerHostFacts {
 /**
  * Everything the `issuer-host` step stages, from facts. It returns the vault's pins (`ESTATE_ISSUER_HOST`), the
  * runtime sender's pins (`ISSUER_SENDER`), the issuer record in status mode `vault`, the inputs of the two staging
- * functions (estate-membership.mts), and the entry the OPERATOR adds to the revision broker's configuration on the
- * operator's machine. The builder never installs that entry.
+ * functions (estate-membership.mts), and the two entries the OPERATOR installs on the operator's host for the estate
+ * station's publication process (`station`). The builder never installs them and never reaches that host.
  */
 export function issuerHostPlan(f: IssuerHostFacts) {
   need(ID.test(f.estate) && !!f.estateName && httpsOrigin(f.homeOrigin) && Number.isSafeInteger(f.chainId) && f.chainId > 0, 'invalid estate facts');
@@ -156,9 +171,15 @@ export function issuerHostPlan(f: IssuerHostFacts) {
   need(ADDRESS.test(agent) && f.issuer.chainId === f.chainId && f.issuer.facets?.length === 2 && jose?.akcsKeyId && sdJwt?.akcsKeyId &&
     jose.document.facet.keyId && sdJwt.document.facet.keyId && jose.document.facet.publicKeyJwk, 'the issuer is not declared yet: run the issuer step first');
   need(!facetTypesWork(f.issuer).length, 'the issuer\'s facets do not name every credential type: run issuer-types first');
-  need(Object.values(f.tokens).every((d) => SHA.test(d)) && new Set([...Object.values(f.tokens), f.operator.approverSha256]).size === 5, 'five distinct token digests are required');
-  need(UUID.test(f.revision.akcsKeyId) && f.revision.keyId === 'issuer-publication:' + jose!.document.facet.keyId!.split(':').at(-1) &&
-    Object.keys(f.revision.publicKeyJwk).sort().join() === 'crv,kty,x,y', 'the revision key is not made yet: run issuer-revision first');
+  need(Object.values(f.tokens).every((d) => SHA.test(d)) && new Set([...Object.values(f.tokens), f.operator.approverSha256]).size === 5, 'distinct token digests are required');
+  // The declared facets must be over the operator's keys on the isolated listener: the only place a list is signed.
+  const keys = f.operator.publication.keys;
+  const same = (facet: typeof jose, pin: StatusKeyPin) => facet!.akcsKeyId === pin.akcsKeyId &&
+    (facet!.document.facet.publicKeyJwk as { x?: string; y?: string } | undefined)?.x === pin.publicKeyJwk.x && (facet!.document.facet.publicKeyJwk as { y?: string }).y === pin.publicKeyJwk.y;
+  need(same(jose, keys['es256-vc-jose']) && same(sdJwt, keys['es256-sd-jwt']),
+    'the declared facets are not over the operator\'s keys on the isolated listener (publication.keys): the issuer must be declared from those keys before it can publish');
+  const revision = { keyId: 'issuer-publication:' + jose!.document.facet.keyId!.split(':').at(-1), publicKeyJwk: keys.revision.publicKeyJwk };
+  const tenantId = f.estate + '-issuer-v1';
   need(SERVICE.test(f.vault) && SERVICE.test(f.runtime) && new Set([f.vault, f.runtime, f.operator.townFinalityService, f.operator.accreditationService]).size === 4, 'the Worker names must be distinct');
   const { kty, crv, x, y } = jose!.document.facet.publicKeyJwk as { kty: string; crv: string; x: string; y: string };
   const facets = [jose!.document.facet.keyId!, sdJwt!.document.facet.keyId!] as const;
@@ -178,20 +199,30 @@ export function issuerHostPlan(f: IssuerHostFacts) {
     /** `stageIssuerHost` on the vault's generated settings. */
     vault: { estate: f.estate, pins: hostPins, townFinalityService: f.operator.townFinalityService, commonsFinalityUrl: f.operator.commonsFinalityUrl,
       observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, senderEntrypoint: 'IssuerSender',
-      publisher: { record, revision: f.revision, evidenceVpcServiceId: f.operator.evidence.vpcServiceId } },
+      publisher: { record, revision, publicationVpcServiceId: f.operator.publication.vpcServiceId } },
     /** `stageIssuerRuntime` and `stageMembershipBindings` on the runtime's generated settings. */
     runtime: { estate: f.estate, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
-    /** The estate's entry in the operator's revision broker (`/etc/ap-estate-revision/broker.json` `estates[]`), less
-     *  the two reader addresses only the operator holds (`rpcUrl`, `finalityUrl`). */
-    broker: { pins: { estate: f.estate, issuer: 'eip155:' + f.chainId + ':' + agent, homeOrigin: f.homeOrigin, lists: [...facets], tenantId: f.tenantId,
-      keyId: f.revision.akcsKeyId, publicationKeyId: f.revision.keyId, evidence: { issuer: f.operator.evidence.issuer, audience: f.operator.evidence.audience },
-      chainId: f.chainId, townEpoch, resolver, predicate: f.operator.predicate, maxPerHour: 6 }, callerSha256: f.tokens.evidenceSha256 },
+    /**
+     * For the operator's host (`$ESTATE_PUBLICATION_POLICY_DIR`, default /etc/ap-estate-publication), the estate station's publication
+     * process (apps/agent-runtime/src/evidence/estate-publication-server.ts, loopback 8799):
+     *   publication            the `pins` and `keys` of `publication.json`. The operator adds `baseUrl`, `managed`,
+     *                          `workload`, `chain` and, if it signs accreditor lists, `accreditors`.
+     *   publicationCaller      this estate's vault as one entry of `publication-callers.json`, less its validity
+     *                          window, which the operator sets.
+     */
+    station: {
+      publication: {
+        pins: { estate: f.estate, issuer: 'eip155:' + f.chainId + ':' + agent, homeOrigin: f.homeOrigin, lists: [...facets], tenantId,
+          keyId: keys.revision.akcsKeyId, publicationKeyId: revision.keyId, evidence: { issuer: f.operator.publication.evidence.issuer, audience: f.operator.publication.evidence.audience },
+          chainId: f.chainId, townEpoch, resolver, predicate: f.operator.predicate, maxPerHour: 6 },
+        keys: { lists: [keys['es256-vc-jose'], keys['es256-sd-jwt']], revision: { publicKeyJwk: keys.revision.publicKeyJwk } },
+      },
+      publicationCaller: { role: 'publication', tokenHash: f.tokens.publicationSha256 },
+    },
     /** Worker secrets by Worker. Names only. */
     secrets: {
-      vault: ['ISSUER_SENDER_TOKEN', 'AKCS_ISSUER_TOKEN', 'AKCS_ISSUER_REVISION_TOKEN', 'REVISION_EVIDENCE_TOKEN', 'COMMONS_RPC_URL'],
+      vault: ['ISSUER_SENDER_TOKEN', 'ESTATE_PUBLICATION_TOKEN', 'COMMONS_RPC_URL'],
       runtime: ['ESTATE_MEMBERSHIP_ISSUER_TOKEN'],
-      /** Removed from the runtime: with the vault publishing, the runtime holds no status caller. */
-      runtimeRemoved: ['AKCS_ISSUER_TOKEN'],
     },
   };
 }

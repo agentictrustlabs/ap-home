@@ -12,10 +12,16 @@
 // (estate-evidence-broker.ts), then asks the listener for the one issuing
 // signature and returns only that.
 //
+// It runs as its own user. Its paths are the operator's installation and can be set by environment:
+//   $ESTATE_POLICY_DIR      default /etc/ap-estate-authority
+//   $ESTATE_AUTHORITY_FILE  default authority.json (the configuration's file name in that directory)
+//   $ESTATE_LEDGER          default /var/lib/ap-estate-authority/authority.db (`--initialize` creates it, once)
+// systemd runs `--check` before each start.
+//
 // Files in the policy directory (0600, read at start; callers.json at each call):
-//   broker.json     { pins, workload, chain: { finalityUrl, epoch? } }
+//   authority.json  { pins, workload, chain: { finalityUrl, epoch? } }
 //   callers.json    [{ role: "issue", tokenHash, validFrom, expiresAt }]  (1 or 2: rotation)
-//   exchange.token  the station's bearer at the estate exchange (pilot workload mode only)
+//   exchange.token  this process's bearer at the estate exchange's `vc` path (pilot workload mode only)
 //   rpc.url         this host's own reader of the estate's chain
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
@@ -33,8 +39,10 @@ import {issueBindings} from './name-broker.js';
 import {custodyAtVerifiedHead} from './operator-chain.js';
 
 process.umask(0o077);
-const dir=process.env.ESTATE_POLICY_DIR??'/etc/ap-estate';
-const dbPath=process.env.ESTATE_LEDGER??'/var/lib/ap-estate/authority.db';
+const dir=process.env.ESTATE_POLICY_DIR??'/etc/ap-estate-authority';
+const dbPath=process.env.ESTATE_LEDGER??'/var/lib/ap-estate-authority/authority.db';
+const configFile=process.env.ESTATE_AUTHORITY_FILE??'authority.json';
+check(/^[\w.-]{1,64}\.json$/.test(configFile));
 check(isAbsolute(dir)&&isAbsolute(dbPath));
 if(process.argv[2]==='--initialize') {
   closeSync(openSync(dbPath,'wx',0o600));
@@ -45,7 +53,7 @@ if(process.argv[2]==='--initialize') {
 }
 const read=(file:string)=>readFileSync(join(dir,file),'utf8').trim();
 const config=()=>z.strictObject({pins:estateEvidencePins,workload:workloadConfig,
-  chain:z.strictObject({finalityUrl:origin,epoch:z.string().min(1).max(128).optional()})}).parse(JSON.parse(read('broker.json')));
+  chain:z.strictObject({finalityUrl:origin,epoch:z.string().min(1).max(128).optional()})}).parse(JSON.parse(read(configFile)));
 const callers=z.array(z.strictObject({role:z.literal('issue'),tokenHash:z.string().regex(/^[a-f0-9]{64}$/),
   validFrom:time,expiresAt:time})).min(1).max(2);
 function lease(raw:string|undefined) {
