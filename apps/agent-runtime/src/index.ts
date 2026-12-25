@@ -1561,6 +1561,9 @@ app.post('/session/estate-membership', async (c) => {
           sign: (order, credential, facet) => signApprovedEstateBadge(signing, order, credential, facet),
         })
       : undefined;
+    // An estate that is set up to issue and cannot: say which part is missing, by name only.
+    if (!issuer) console.warn(JSON.stringify({ kind: 'estate_issuer_not_bound', harness: !!menv.ESTATE_MEMBERSHIP_ISSUER, callerToken: !!callerToken,
+      signing: !!signing, joseFacet: !!jose, statusMode: publish.issuer.statusMode }));
     const services = membershipServices(env as unknown as MembershipEnv, {
       now: Date.now, issuer,
       resolveFacet: async (keyId) => {
