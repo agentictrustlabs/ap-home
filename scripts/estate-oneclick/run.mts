@@ -657,16 +657,16 @@ const RECORD = issuanceRecordFile(request.id);
 const issuanceRecord = (): EstateIssuanceRecord => parseIssuanceRecord(existsSync(RECORD) ? readFileSync(RECORD, 'utf8') : undefined, request.id);
 const writeIssuanceRecord = (r: EstateIssuanceRecord) => writeOrShow(RECORD, `${JSON.stringify(r, null, 2)}\n`);
 /**
- * The operator's public pins (`ESTATE_ISSUER_PINS_FILE`), or null. `uses` names the paths this step reads: a real run
+ * The operator's public pins (`ESTATE_ISSUER_PINS_FILE`), or null. `paths` names the paths this step reads: a real run
  * refuses a file that marks one of them a stand-in (`placeholders`); a dry run says which are.
  */
-function operatorPins(uses: readonly string[]): OperatorIssuerPins | null {
+function operatorPins(paths: readonly string[]): OperatorIssuerPins | null {
   const file = process.env.ESTATE_ISSUER_PINS_FILE;
   if (!file) return null;
   const p = parseOperatorIssuerPins(readFileSync(file, 'utf8'));
-  const standIns = (p.placeholders ?? []).filter((x) => uses.some((n) => x === n || x.startsWith(`${n}.`) || n.startsWith(`${x}.`)));
+  const standIns = (p.placeholders ?? []).filter((x) => paths.some((n) => x === n || x.startsWith(`${n}.`) || n.startsWith(`${x}.`)));
   if (standIns.length && !DRY) throw new Error(`the operator's pins still mark ${standIns.join(', ')} as stand-ins: this step needs the operator's own values`);
-  if (standIns.length) console.log(`  STAND-INS in the operator's pins that this step uses: ${standIns.join(', ')}`);
+  if (standIns.length) console.log(`  STAND-INS in the operator's pins this step reads: ${standIns.join(', ')}`);
   return p;
 }
 /** The estate's credential type rows with the digests the code checks at issuance (apps/agent-runtime estate-credential-types.ts). */
