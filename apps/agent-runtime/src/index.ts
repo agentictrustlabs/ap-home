@@ -1520,7 +1520,7 @@ app.post('/session/estate-membership', async (c) => {
       },
     });
     const out = await membershipAction({
-      ...settings, ...services, now: Date.now,
+      ...settings, ...services, now: Date.now, custody: actor.credential,
       read: () => credentialStep('credential_vault_unavailable', async () => {
         const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, estateMembership: true });
         if (read.ok !== true || read.recordType !== recordType || read.data === undefined) throw Error('vault_read_failed');

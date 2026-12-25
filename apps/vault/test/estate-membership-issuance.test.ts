@@ -57,7 +57,7 @@ async function setup() {
     observe: async (head) => world.observed ? digest({ observed: head }) as Hex32 : null,
   });
   const at = () => Math.floor(time / 1000);
-  const propose = (m = member, operation = hash('a')) => ({ member: m, operation, observedAt: at(), expiresAt: at() + 300 });
+  const propose = (m = member, operation = hash('a')) => ({ member: m, custody: { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) }, operation, observedAt: at(), expiresAt: at() + 300 });
   return { service, vault, sign, badge, keys, world, submit, journal, propose, at, pass: (ms: number) => { time += ms; } };
 }
 

@@ -9,3 +9,142 @@ test('the membership host refuses settings that do not match the issuer vault’
     facets: [settings.keyId, 'issuer-key:sd-jwt:hope-connect-1'] } as never;
   assert.throws(() => estateMembershipHost(settings, authority, 'a'.repeat(64)), /membership_host_pins/);
 });
+
+// ── the operator's ports ────────────────────────────────────────────────────────────────────────────────────────
+import { credentialStatusHead } from '@agenticprimitives/verifiable-credentials';
+import { decodeFunctionData } from 'viem';
+import { statusCommitmentCall, statusProfileAbi } from '../../apps/vault/src/issuer-publication-journal.ts';
+import { custodyReader, estateMembershipApprover, memberCustodyRule, membershipApproverReads, membershipListener, statusSubmission } from './estate-membership-host.mts';
+
+const hex = (c: string, n = 40) => ('0x' + c.repeat(n)) as `0x${string}`;
+const member = hex('3'), eoa = hex('7'), passkey = hex('8', 64);
+const connection = { estate: 'hope', chainId: 22, member, operation: hex('a', 64), observedAt: 1000, expiresAt: 1300 };
+
+test('the member rule is the custody test, read by the operator: custodian or passkey of the member’s agent, on this estate only', async () => {
+  const asked: unknown[] = [];
+  const chain = { custodians: new Set([eoa]), passkeys: new Set([passkey]), down: false };
+  const reader = custodyReader({ readContract: async (input) => {
+    asked.push([input.address, input.functionName, input.args[0]]);
+    if (chain.down) throw Error('rpc');
+    return input.functionName === 'isCustodian' ? chain.custodians.has(input.args[0]) : chain.passkeys.has(input.args[0]);
+  } });
+  const accept = memberCustodyRule({ estate: 'hope', chainId: 22 }, reader);
+  assert.equal(await accept(connection, { kind: 'eoa', address: eoa }), true);
+  assert.equal(await accept(connection, { kind: 'passkey', digest: passkey }), true);
+  assert.deepEqual(asked, [[member, 'isCustodian', eoa], [member, 'hasPasskey', passkey]]);
+  // A credential that does not custody this agent, another chain, another estate, an unreadable chain: not a member.
+  assert.equal(await accept(connection, { kind: 'eoa', address: hex('9') }), false);
+  assert.equal(await accept(connection, { kind: 'passkey', digest: hex('9', 64) }), false);
+  assert.equal(await accept({ ...connection, chainId: 23 }, { kind: 'eoa', address: eoa }), false);
+  assert.equal(await accept({ ...connection, estate: 'other' }, { kind: 'eoa', address: eoa }), false);
+  chain.down = true;
+  assert.equal(await accept(connection, { kind: 'eoa', address: eoa }), false);
+});
+
+test('submit is composed from the journal’s call, the finality reader and the issuer’s sender, and sends once', async () => {
+  const issuer = hex('1'), resolver = hex('2'), predicate = hex('1', 64);
+  const profile = { issuer, resolver, chainId: 22, predicate } as const;
+  const head = credentialStatusHead('eip155:22:' + issuer, 1, []);
+  const call = statusCommitmentCall(profile, head);
+  const chain = { time: 1_800_000_000_000, tip: 10n, final: 9n, latest: hex('0', 64), finalized: hex('0', 64), nonce: 4n };
+  const rows = new Map<string, { data: unknown; rev: number; deleted: boolean }>();
+  const vault = {
+    readStored: async (_o: string, r: string) => rows.get(r) ?? null,
+    writeGuarded: async (_o: string, r: string, data: unknown, cond: { expectRev?: number }) => {
+      if ((rows.get(r)?.rev ?? -1) !== cond.expectRev) throw Error('unexpected');
+      rows.set(r, { data, rev: (rows.get(r)?.rev ?? -1) + 1, deleted: false });
+    },
+  };
+  const sent: unknown[] = [];
+  const submit = statusSubmission({ profile, vault: vault as never, now: () => chain.time, nonce: async () => chain.nonce,
+    reader: {
+      getChainId: async () => 22,
+      getBlock: async (input) => {
+        const n = 'blockNumber' in input ? input.blockNumber : input.blockTag === 'latest' ? chain.tip : chain.final;
+        return { number: n, hash: hex(n === chain.tip ? 'e' : 'f', 64), timestamp: BigInt(chain.time / 1000) - (n === chain.tip ? 1n : 20n) };
+      },
+      readContract: async (input) => {
+        assert.deepEqual([input.address, input.functionName, input.args], [resolver, 'getBytes32Property', [issuer, predicate]]);
+        return input.blockNumber === chain.tip ? chain.latest : chain.finalized;
+      },
+    },
+    send: async (sender, c, what, pin) => {
+      sent.push([sender, c.to, c.value, pin?.nonce, what]);
+      const { functionName, args } = decodeFunctionData({ abi: statusProfileAbi, data: c.data });
+      assert.equal(functionName, 'setBytes32Property');
+      chain.latest = args[2] as `0x${string}`; chain.nonce++;
+    },
+  });
+  const publication = { operation: hex('a', 64), head, commitment: call.commitment };
+  assert.equal(await submit(publication), 'pending');
+  assert.equal(await submit(publication), 'pending');     // mined, not final: the chain is read, nothing is sent
+  assert.deepEqual(sent, [[issuer, resolver, 0n, 4n, 'publish the status commitment']]);
+  chain.finalized = chain.latest;
+  assert.equal(await submit(publication), 'final');
+  assert.equal(sent.length, 1);
+});
+
+test('the approver’s connection is the kept observation with its own custody read now; no record, no connection', async () => {
+  const custodians = new Set([eoa]);
+  const reader = custodyReader({ readContract: async (input) => custodians.has(input.args[0]) });
+  const kept = { connection, custody: { kind: 'eoa' as const, address: eoa } };
+  const facet = { live: { keyId: 'k' } as never };
+  const host = { kept: async (operation: string) => operation === connection.operation ? kept : null,
+    approvedBadge: async (operation: string, f: unknown) => ({ operation, facet: f }) };
+  const reads = membershipApproverReads(host as never, { custody: reader, facet: async () => facet.live });
+  const order = { kind: 'estate-membership', credentialType: 'urn:ap:EstateMembership', member, subject: hex('1'), operation: connection.operation,
+    keyId: 'issuer-key:vc-jose:hope-connect-1', akcsKeyId: 'k' } as never;
+  assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: true, custody: true });
+  assert.deepEqual(await reads.readApprovedBadge(order), { operation: connection.operation, facet: facet.live });
+  // The credential was retired since the connection was observed: the approver's own read says so.
+  custodians.clear();
+  assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: false, custody: false });
+  // Another member's order, an unknown operation, a facet that is not live: nothing to approve.
+  assert.equal(await reads.readConnection({ ...(order as object), member: hex('4') } as never), null);
+  assert.equal(await reads.readConnection({ ...(order as object), operation: hex('b', 64) } as never), null);
+  facet.live = null as never;
+  assert.equal(await reads.readApprovedBadge(order), null);
+  // The composed approver denies an unauthenticated request before any read.
+  const approver = estateMembershipApprover(host as never, { origin: 'https://approver.example', caller: { tokenHash: hex('c', 64), validFrom: 1, expiresAt: 2 },
+    config: () => { throw Error('unread'); }, now: () => 1, accredited: async () => false, mandate: async () => null, custody: reader, facet: async () => null });
+  assert.equal((await approver(new Request('https://approver.example/v1/credential-issue-grants', { method: 'POST', body: '{}' }))).status, 403);
+});
+
+test('the loopback listener carries the three calls to the endpoint and refuses everything else', async () => {
+  const seen: Array<{ url: string; authorization: string | null; body: string }> = [];
+  const server = membershipListener(async (request) => {
+    seen.push({ url: new URL(request.url).pathname, authorization: request.headers.get('authorization'), body: await request.text() });
+    return Response.json({ state: 'pending' });
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const { port } = server.address() as { port: number };
+    const call = (path: string, headers: Record<string, string>, method = 'POST') => fetch('http://127.0.0.1:' + port + path,
+      { method, headers, ...(method === 'POST' ? { body: '{"operation":"x"}' } : {}) });
+    const ok = await call('/v1/estate-membership/advance', { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer ' + 't'.repeat(43) });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { state: 'pending' });
+    assert.deepEqual(seen, [{ url: '/v1/estate-membership/advance', authorization: 'Bearer ' + 't'.repeat(43), body: '{"operation":"x"}' }]);
+    assert.equal(ok.headers.get('cache-control'), 'private, no-store');
+    for (const [path, headers, method] of [
+      ['/v1/estate-membership/approval', { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer x' }, 'POST'],
+      ['/v1/estate-membership/open', { 'content-type': 'application/json' }, 'POST'],
+      ['/v1/estate-membership/open', { 'content-type': 'text/plain', 'x-ap-authorization': 'Bearer x' }, 'POST'],
+      ['/v1/estate-membership/open', { 'x-ap-authorization': 'Bearer x' }, 'GET'],
+    ] as const) assert.equal((await call(path, headers, method)).status, 403);
+    assert.equal(seen.length, 1);
+  } finally { await new Promise((done) => server.close(done)); }
+});
+
+test('the sender signs nothing when the account has moved past the pinned nonce', async () => {
+  const { userOpSender } = await import('./agent-userop.mts');
+  let signed = 0, submitted = 0;
+  const send = userOpSender({
+    client: { buildCallUserOp: async () => ({ userOp: { nonce: '0x7' }, userOpHash: hex('1', 64) }),
+      submitCallUserOp: async () => { submitted++; return { receipt: { status: 'success', logs: [], transactionHash: hex('2', 64) } }; } } as never,
+    rpcUrl: 'http://127.0.0.1:1', chainId: 22, entryPoint: hex('5'), paymaster: hex('6'),
+    custodian: { signMessage: async () => { signed++; return '0x'; } } as never, relayer: {} as never, log: () => {},
+  });
+  await assert.rejects(send(hex('1'), { to: hex('2'), data: '0x' }, 'publish', { nonce: 6n }), /moved past the recorded nonce/);
+  assert.deepEqual([signed, submitted], [0, 0]);
+});

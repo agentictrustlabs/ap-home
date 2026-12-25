@@ -19,11 +19,16 @@ type Slots = CredentialStatusOrigin['slots'];
 type Publication = { operation: Hex32; head: CredentialStatusHeadV1; commitment: Hex32 };
 
 export interface MembershipConnection { estate: string; chainId: number; member: string; operation: Hex32; observedAt: number; expiresAt: number }
+/** The credential the member's session was proved by, as the chain names it: a custodian address or a passkey digest.
+ *  Public on chain, so naming one proves nothing by itself; the member rule reads whether it custodies the member now. */
+export type MemberCustody = { kind: 'eoa'; address: string } | { kind: 'passkey'; digest: string };
 export interface MembershipDelivery {
   type: 'EstateMembershipDeliveryV1';
   issuer: string;
   policyDigest: Hex32;
   connection: MembershipConnection;
+  /** Kept with the first observation, so the independent approver rechecks the same credential on chain. */
+  custody: MemberCustody;
   slots: Slots;
   signed?: { credential: string; credentialDigest: Hex32; issuedAt: number; until: number };
   /** The publication sequence the status act was started at, kept so an interrupted act resumes as itself. */
@@ -45,8 +50,9 @@ export interface MembershipIssuanceOptions {
   /** Operator pins. `issuer` is the Connect agent's address; the chain is the estate's. */
   pins: { estate: string; chainId: number; issuer: string; policyDigest: Hex32; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
   now(): number; // ms
-  /** The estate's roster decision for this member now. The runtime's word alone is not acceptance. */
-  acceptMember(connection: MembershipConnection): Promise<boolean>;
+  /** The estate's member rule, read by the operator now: this credential custodies the member's agent on the
+   *  estate's chain. The runtime's word alone is not acceptance. */
+  acceptMember(connection: MembershipConnection, custody: MemberCustody): Promise<boolean>;
   /** The unsecured credential these records require: `membershipBadge` over the estate's pinned profile. The
    *  independent approver rebuilds the same one from the same records. */
   badge(connection: MembershipConnection, slots: Slots): Record<string, unknown>;
@@ -59,6 +65,13 @@ export interface MembershipIssuanceOptions {
 
 const refuse = (code: string): never => { throw Error(code); };
 const hash = (v: unknown): v is Hex32 => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
+const custodyOf = (v: unknown): MemberCustody | null => {
+  const c = v as { kind?: unknown; address?: unknown; digest?: unknown } | null;
+  if (!c || typeof c !== 'object' || Object.keys(c).length !== 2) return null;
+  if (c.kind === 'eoa' && typeof c.address === 'string' && /^0x(?!0{40}$)[0-9a-f]{40}$/.test(c.address)) return { kind: 'eoa', address: c.address };
+  if (c.kind === 'passkey' && hash(c.digest)) return { kind: 'passkey', digest: c.digest };
+  return null;
+};
 const b64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 export function createMembershipIssuance(options: MembershipIssuanceOptions) {
@@ -90,9 +103,10 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
    * retry gets the same operation, slots and times. A new operation replaces it only when the old one can no longer
    * produce a credential (its evidence aged out unsigned) or its credential has expired (a renewal).
    */
-  async function open(proposal: { member: string; operation: Hex32; observedAt: number; expiresAt: number }): Promise<MembershipIssuanceReply> {
+  async function open(proposal: { member: string; custody: MemberCustody; operation: Hex32; observedAt: number; expiresAt: number }): Promise<MembershipIssuanceReply> {
     const { member, operation, observedAt, expiresAt } = proposal;
     const at = seconds();
+    const custody = custodyOf(proposal.custody) ?? refuse('membership_connection_invalid');
     if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(String(member)) || member === owner || !hash(operation) ||
         !Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) || observedAt > at || at - observedAt > 30 ||
         expiresAt <= at || expiresAt - observedAt > 300) refuse('membership_connection_invalid');
@@ -104,10 +118,10 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (current && usable(current.d)) return current.d.signed ? advance(current.d.connection.operation) :
       { state: 'open', connection: current.d.connection, slots: current.d.slots };
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
-    if (await options.acceptMember(structuredClone(connection)) !== true) refuse('membership_not_accepted');
+    if (await options.acceptMember(structuredClone(connection), structuredClone(custody)) !== true) refuse('membership_not_accepted');
     if (await load(operation)) refuse('membership_operation_reused');
     const slots = await acts.reserve(operation, pins.policyDigest);
-    const d: MembershipDelivery = { type: 'EstateMembershipDeliveryV1', issuer, policyDigest: pins.policyDigest, connection, slots };
+    const d: MembershipDelivery = { type: 'EstateMembershipDeliveryV1', issuer, policyDigest: pins.policyDigest, connection, custody, slots };
     await save(operation, -1, d);
     // The pointer moves last and only from the state that was read: two connections cannot both become current.
     try { await vault.writeGuarded(owner, pointer, { operation }, { expectRev: row?.rev ?? -1 }); }
@@ -120,8 +134,8 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (!hash(operation)) return null;
     const found = await load(operation);
     if (!found || found.d.signed || !usable(found.d)) return null;
-    const { connection, slots } = found.d;
-    return { connection, reservation: { operation, issuer, policyDigest: pins.policyDigest, slots }, credential: options.badge(connection, slots) };
+    const { connection, custody, slots } = found.d;
+    return { connection, custody, reservation: { operation, issuer, policyDigest: pins.policyDigest, slots }, credential: options.badge(connection, slots) };
   }
 
   /** Keep the credential the runtime signed, if it is exactly the one these records require, then publish its status. */
@@ -212,7 +226,7 @@ export function membershipIssuanceEndpoint(service: ReturnType<typeof createMemb
       if (text.length > 20_000) throw Error();
       const body = JSON.parse(text) as Record<string, never>;
       const keys = Object.keys(body).sort().join();
-      if (path === '/v1/estate-membership/open' && keys === 'expiresAt,member,observedAt,operation') return Response.json(await service.open(body as never), { headers });
+      if (path === '/v1/estate-membership/open' && keys === 'custody,expiresAt,member,observedAt,operation') return Response.json(await service.open(body as never), { headers });
       if (path === '/v1/estate-membership/record' && keys === 'credential,operation') return Response.json(await service.record(body as never), { headers });
       if (path === '/v1/estate-membership/advance' && keys === 'operation') return Response.json(await service.advance(body.operation as never), { headers });
       throw Error();

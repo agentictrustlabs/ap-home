@@ -8,7 +8,7 @@ import { bitstringStatusEntries, credentialDigestOf, VC_JOSE_SUITE, type VcJwtIs
 import { statusListUrl } from '@ap-home/shared/estate-issuer-names';
 import { ESTATE_MEMBERSHIP_TYPE, buildEstateMembership, estateMembershipProfile } from './estate-membership.js';
 import type { ApprovedEstateBadge } from './evidence/estate-badge.js';
-import type { MembershipIssuer } from './estate-membership-home.js';
+import type { MembershipCustody, MembershipIssuer } from './estate-membership-home.js';
 import type { EstateBadgeOrder } from './evidence/client.js';
 
 type Hex32 = `0x${string}`;
@@ -23,7 +23,7 @@ export type HarnessReply =
   | { state: 'pending'; operation: Hex32 }
   | { state: 'delivered'; operation: Hex32; credential: string };
 export interface MembershipHarness {
-  open(proposal: { member: string; operation: Hex32; observedAt: number; expiresAt: number }): Promise<HarnessReply>;
+  open(proposal: { member: string; custody: MembershipCustody; operation: Hex32; observedAt: number; expiresAt: number }): Promise<HarnessReply>;
   record(input: { operation: Hex32; credential: string }): Promise<HarnessReply>;
   advance(operation: Hex32): Promise<HarnessReply>;
 }
@@ -87,7 +87,7 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
     try {
       if (order.chainId !== settings.chainId || order.member === settings.issuer.toLowerCase()) return null;
       const observedAt = Math.floor(ports.now() / 1000);
-      const opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
+      const opened = await harness.open({ member: order.member, custody: order.custody, observedAt, expiresAt: observedAt + 300,
         operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
       if (opened.state !== 'open') return answer(opened);
       const { connection, slots } = opened;

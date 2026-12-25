@@ -26,14 +26,16 @@ export interface UserOpSenderInput {
   log: (line: string) => void;
 }
 
-export type SendAsAgent = (sender: Address, call: { to: Address; value?: bigint; data: Hex }, what: string) => Promise<void>;
+/** `pin.nonce`: sign only an operation that carries exactly this account nonce. A caller that recorded the nonce before
+ *  sending can then send again safely: the EntryPoint executes at most one operation per nonce. */
+export type SendAsAgent = (sender: Address, call: { to: Address; value?: bigint; data: Hex }, what: string, pin?: { nonce: bigint }) => Promise<void>;
 
 export function userOpSender(input: UserOpSenderInput): SendAsAgent {
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
   const { client, custodian, relayer, log } = input;
   const nonceOf = (sender: Address) => pc.readContract({ address: input.entryPoint, abi: NONCE_ABI, functionName: 'getNonce', args: [sender, 0n] });
-  return async (sender, call, what) => {
+  return async (sender, call, what, pin) => {
     // Each send waits until the account's nonce has moved past the one it used, and a stale build is rebuilt once.
     let receipt: Awaited<ReturnType<typeof client.submitCallUserOp>>['receipt'] | undefined;
     for (let attempt = 0; ; attempt++) {
@@ -41,6 +43,7 @@ export function userOpSender(input: UserOpSenderInput): SendAsAgent {
       const used = BigInt(built.userOp.nonce);
       const now = await nonceOf(sender).catch(() => used);
       if (now !== used && attempt < 5) { await new Promise((r) => setTimeout(r, 1500)); continue; }
+      if (pin && used !== pin.nonce) throw new Error(`${what}: the account has moved past the recorded nonce`);
       built.userOp.signature = await custodian.signMessage({ message: { raw: built.userOpHash } });
       try {
         ({ receipt } = await client.submitCallUserOp(built.userOp, relayer));

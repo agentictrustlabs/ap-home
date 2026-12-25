@@ -13,9 +13,11 @@ import {
   type MembershipExpectation, type MembershipRecordV1,
 } from './estate-membership.js';
 
+/** The credential this session was proved by, as the chain names it (stands-for.ts `ActorCredential`). */
+export type MembershipCustody = { kind: 'eoa'; address: `0x${string}` } | { kind: 'passkey'; digest: `0x${string}` };
 export interface MembershipIssuer {
   /** The credential for this connection, or `pending` while the issuer's status is not publicly confirmed. Null = refused. */
-  issue(order: { member: string; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true } | null>;
+  issue(order: { member: string; custody: MembershipCustody; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true } | null>;
 }
 
 export interface MembershipHomePorts {
@@ -27,6 +29,8 @@ export interface MembershipHomePorts {
   write(next: MembershipRecordV1): Promise<void>;
   /** Absent on an estate whose issuer is not provisioned: nothing is asked, and nothing is held. */
   issuer?: MembershipIssuer;
+  /** The credential the route verified custody with. The issuer's operator rechecks it on chain (the member rule). */
+  custody?: MembershipCustody;
 }
 
 /** One operation per connection, the same on every retry; a new one only after a credential was kept (a renewal). */
@@ -46,12 +50,12 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
     return out;
   }
   const view = await membershipView(record, estate, expected, verify);
-  if (action === 'status' || !ports.issuer) return view;
+  if (action === 'status' || !ports.issuer || !ports.custody) return view;
   // Connect: ask only when nothing usable is held. A suspended or revoked membership is the estate's decision, and an
   // unknown standing is not a reason to ask for another credential.
   if (view.held && view.standing !== 'expired') return view;
   if (!view.held && view.standing) return view;
-  const answer = await ports.issuer.issue({ member: expected.member.toLowerCase(), chainId: expected.chainId,
+  const answer = await ports.issuer.issue({ member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId,
     operation: membershipOperation(estate, expected, (record?.revision ?? -1) + 1) });
   if (!answer) return view;
   if ('pending' in answer) return { ...view, pending: true };

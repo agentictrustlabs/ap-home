@@ -19,6 +19,7 @@ function world(start: MembershipRecordV1 | null = null, issue?: MembershipHomePo
   const ports: MembershipHomePorts = {
     estate: 'hope', expected, now: () => 5_000, verify: verify as never,
     read: async () => record, write: async (next) => { writes.push(next); record = next; }, issuer: issue,
+    custody: { kind: 'eoa', address: ('0x' + '7'.repeat(40)) as `0x${string}` },
   };
   return { ports, writes, verify, act: (action: string) => membershipAction(ports, { action }) as Promise<MembershipView> };
 }
@@ -34,7 +35,7 @@ describe('the membership ceremony', () => {
     const issue = vi.fn(async () => ({ credential: token('valid') }));
     const w = world(null, { issue });
     expect(await w.act('connect')).toMatchObject({ held: true, standing: 'valid' });
-    expect(issue).toHaveBeenCalledWith({ member: expected.member, chainId: 22, operation: membershipOperation('hope', expected, 0) });
+    expect(issue).toHaveBeenCalledWith({ member: expected.member, custody: w.ports.custody, chainId: 22, operation: membershipOperation('hope', expected, 0) });
     expect(w.writes).toHaveLength(1);
     expect(w.writes[0]).toMatchObject({ revision: 0, estate: 'hope', subject: 'eip155:22:' + expected.member });
     await w.act('connect');
@@ -67,6 +68,13 @@ describe('the membership ceremony', () => {
     expect(await w.act('connect')).toMatchObject({ held: true, standing: 'valid' });
     expect(issue).toHaveBeenCalledWith(expect.objectContaining({ operation: membershipOperation('hope', expected, 4) }));
     expect(w.writes[0]!.revision).toBe(4);
+  });
+  it('asks nobody when the session names no custody credential', async () => {
+    const issue = vi.fn();
+    const w = world(null, { issue });
+    delete w.ports.custody;
+    expect(await w.act('connect')).toEqual({ held: false });
+    expect(issue).not.toHaveBeenCalled();
   });
   it('without an issuer nothing is asked or held; the view never carries the credential', async () => {
     const w = world(held(token('valid')));

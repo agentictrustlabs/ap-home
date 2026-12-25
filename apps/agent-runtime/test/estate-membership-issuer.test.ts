@@ -7,6 +7,7 @@ import { checkEstateBadge } from '../src/evidence/estate-badge';
 const hex = (c: string, n = 40) => ('0x' + c.repeat(n)) as `0x${string}`;
 const settings: MembershipIssuerSettings = { estate: 'hope', estateName: 'Hope', homeOrigin: 'https://home.example', chainId: 22,
   issuer: hex('1'), keyId: 'issuer-key:vc-jose:hope-connect-1', akcsKeyId: 'key-1' };
+const custody = { kind: 'eoa' as const, address: hex('7') };
 const member = hex('2'), operation = hex('a', 64), attempt = hex('b', 64);
 const slots = [{ list: settings.keyId, index: 7 }, { list: 'issuer-key:sd-jwt:hope-connect-1', index: 9 }];
 const facet = { subjectAgent: settings.issuer, keyId: settings.keyId, suite: 'es256-vc-jose', credentialTypes: ['OpenBadgeCredential', 'urn:ap:EstateMembership'] };
@@ -16,7 +17,7 @@ function world(first: HarnessReply = open()) {
   const harness = { open: vi.fn(async () => first), record: vi.fn(async (): Promise<HarnessReply> => ({ state: 'pending', operation: attempt })), advance: vi.fn() };
   const sign = vi.fn(async (_o: unknown, credential: Record<string, unknown>) => ({ jwt: 'h.p.s', digest: credentialDigestOf(credential) }));
   const issuer = createMembershipIssuer({ settings, now: () => 1_000_500, harness, facet: async () => facet as never, sign });
-  return { harness, sign, issue: () => issuer.issue({ member, chainId: 22, operation }) };
+  return { harness, sign, issue: () => issuer.issue({ member, custody, chainId: 22, operation }) };
 }
 
 describe('the credential a connection allows', () => {
@@ -85,12 +86,12 @@ describe('issuing for a verified connection', () => {
     expect(other.sign).not.toHaveBeenCalled();
     const w = world();
     const issuer = createMembershipIssuer({ settings, now: () => 1_000_500, harness: w.harness, facet: async () => null, sign: w.sign });
-    expect(await issuer.issue({ member, chainId: 22, operation })).toBeNull();
-    expect(await issuer.issue({ member, chainId: 23, operation })).toBeNull();
+    expect(await issuer.issue({ member, custody, chainId: 22, operation })).toBeNull();
+    expect(await issuer.issue({ member, custody, chainId: 23, operation })).toBeNull();
     expect(w.sign).not.toHaveBeenCalled();
     const declined = createMembershipIssuer({ settings, now: () => 1_000_500, harness: w.harness, facet: async () => facet as never,
       sign: async () => { throw Error('estate_badge_evidence'); } });
-    expect(await declined.issue({ member, chainId: 22, operation })).toBeNull();
+    expect(await declined.issue({ member, custody, chainId: 22, operation })).toBeNull();
     expect(w.harness.record).not.toHaveBeenCalled();
   });
   it('reaches the harness only on its private paths with its own token, and treats any other answer as a refusal', async () => {
