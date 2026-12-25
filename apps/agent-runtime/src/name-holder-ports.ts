@@ -65,6 +65,15 @@ export class NameEnrolmentPort extends WorkerEntrypoint<Port<'HOLDER_ENROLMENT'>
     const {name,quoteDigest,holder,validUntil} = held;
     return {name,quoteDigest,holder,validUntil};
   }
+  /** The handle saved for this person's membership (spec 465 §4). */
+  async readMember(scope: HomeScope, operationId: string, owner: HolderPrincipal) {
+    if (typeof operationId !== 'string' || !/^0x(?!0{64}$)[a-f0-9]{64}$/.test(operationId)) throw Error('invalid_membership');
+    valid(this.env.HOLDER_SITE,owner,scope);
+    const held = await this.env.ESTATE.readMember(scope,operationId,owner);
+    valid(this.env.HOLDER_SITE,owner,scope);
+    const {holder,validUntil} = held;
+    return {holder,validUntil};
+  }
 }
 export class NameSigner extends WorkerEntrypoint<SigningEnv> {
   override async fetch() {return new Response(null,{status:404});}
@@ -84,7 +93,7 @@ export class NameReleasePort extends WorkerEntrypoint<{ HOLDER_SITE: string;
     const {estate,chainId,origin,audience,nameIssuer} = JSON.parse(this.env.HOLDER_SITE);
     const b = proof?.binding, a = proof?.action;
     if (!b || !a || b.estate !== estate || b.origin !== origin || b.audience !== audience || a.issuer !== nameIssuer ||
-        a.purpose !== 'name.register' || typeof b.subject !== 'string' || !b.subject.startsWith('eip155:' + chainId + ':')) return null;
+        (a.purpose !== 'name.register' && a.purpose !== 'estate.member') || typeof b.subject !== 'string' || !b.subject.startsWith('eip155:' + chainId + ':')) return null;
     const decision = await this.env.ESTATE.inspect(proof);
     if (!decision || typeof decision.proofDigest !== 'string' || !Number.isSafeInteger(decision.validUntil) ||
         decision.validUntil <= Date.now()) return null;

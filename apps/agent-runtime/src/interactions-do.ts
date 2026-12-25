@@ -1,7 +1,7 @@
 import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
 import { HolderReadReuse } from './holder-read-reuse.js';
 import { NameAccess, type NameAccessRequest } from './federated-name-access.js';
-import { nameIssuer } from './federated-holder-runtime.js';
+import { memberIssuer, nameIssuer } from './federated-holder-runtime.js';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 import { HOLDER_MAILBOX, type HolderMailbox } from './federated-holder.js';
 import { holderScope } from './federated-holder-runtime.js';
@@ -3023,7 +3023,7 @@ export class InteractionsDO {
         const out = await this.holderName.run(nameIssuer(this.env), scope, body as NameAccessRequest, {
           custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
           custodyDigest: actor => credentialDigestOf({type:'ap.name.custody.v1',subject,actor}),
-        });
+        }, Date.now, memberIssuer(this.env));
         return json({ok:true,...out});
       }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
     }

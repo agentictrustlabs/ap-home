@@ -56,6 +56,16 @@ export function nameIssuer(env: Pick<Env,'FEDERATED_CREDENTIALS_PROFILE'>) {
   return account.split(':')[2]!;
 }
 
+/** The member type's issuer, only where this estate's profile offers it. It is
+ * the naming issuer's account or the installation is refused. */
+export function memberIssuer(env: Pick<Env,'FEDERATED_CREDENTIALS_PROFILE'>) {
+  const account = JSON.parse(env.FEDERATED_CREDENTIALS_PROFILE ?? '{}').profiles?.EstateMember?.account;
+  if (account === undefined) return undefined;
+  const issuer = nameIssuer(env);
+  requireHolder(typeof account === 'string' && account.split(':')[2] === issuer && account.split(':').length === 3);
+  return issuer;
+}
+
 export async function nameCall(env: Env, subject: string, input: NameAccessRequest) {
   const {subject:owner} = holderScope(env,subject);
   try {
@@ -94,6 +104,12 @@ export class NameHolderEnrolment extends WorkerEntrypoint<Env> {
     const out = await nameCall(this.env,owner.subject,{action:'enrolment',owner,operationId});
     requireHolder(out.enrolment && typeof out.enrolment === 'object');
     return out.enrolment as {name:string;quoteDigest:string;holder:string;validUntil:number};
+  }
+  async readMember(scope: HomeScope, operationId: string, owner: HolderPrincipal) {
+    requireHolder(scope?.subject === owner?.subject);
+    const out = await nameCall(this.env,owner.subject,{action:'membership',owner,operationId});
+    requireHolder(out.membership && typeof out.membership === 'object');
+    return out.membership as {holder:string;validUntil:number};
   }
 }
 type NameDecision = {proofDigest:string; validUntil:number};

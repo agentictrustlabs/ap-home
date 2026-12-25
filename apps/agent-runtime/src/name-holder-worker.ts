@@ -10,7 +10,8 @@ export interface NameHolderEnv {
   HOLDER_SESSION: Pick<FederatedHolderConfig,'verifySession'>;
   HOLDER_CUSTODY: Pick<FederatedHolderConfig,'hasCustody'>;
   HOLDER_POLICY: Pick<FederatedHolderConfig,'authorize'>;
-  HOLDER_ENROLMENT: {read(scope:HomeScope,operationId:string,owner:HolderPrincipal):Promise<Held>};
+  HOLDER_ENROLMENT: {read(scope:HomeScope,operationId:string,owner:HolderPrincipal):Promise<Held>;
+    readMember(scope:HomeScope,operationId:string,owner:HolderPrincipal):Promise<{holder:string;validUntil:number}>};
   HOLDER_SIGNER: Pick<FederatedHolderConfig,'sign'>;
   HOLDER_EVIDENCE: Pick<FederatedHolderConfig,'verify'>;
 }
@@ -27,8 +28,10 @@ export function createNameHolderWorker(env:NameHolderEnv, now:()=>number = Date.
   const refused = async ():Promise<never> => { throw Error('holder_refused'); };
   return createFederatedHolderBinding({
     // The core names both issuers so that neither can stand in for the other.
-    // This installation serves name proofs only.
-    scope:{estate,origin,audience}, issuers:{EmailVerified:emailIssuer,NameRegistered:nameIssuer}, now,
+    // This installation serves name proofs and, through the same issuer, the
+    // estate's member attestation. The owner's object refuses a member consent
+    // where the estate does not offer that type.
+    scope:{estate,origin,audience}, issuers:{EmailVerified:emailIssuer,NameRegistered:nameIssuer,EstateMember:nameIssuer}, now,
     async verifySession(token) {
       const p = await env.HOLDER_SESSION.verifySession(token);
       if (!p || p.estate!==estate || p.origin!==origin || p.role!=='custody-grade' ||
@@ -43,6 +46,7 @@ export function createNameHolderWorker(env:NameHolderEnv, now:()=>number = Date.
     },
     vault:{read:refused,compareAndSet:refused},
     enrolment:{read:(scope,operationId,principal)=>env.HOLDER_ENROLMENT.read(scope,operationId,principal)},
+    membership:{read:(scope,operationId,principal)=>env.HOLDER_ENROLMENT.readMember(scope,operationId,principal)},
     sign:request=>env.HOLDER_SIGNER.sign(request),
     verify:(proof,request)=>env.HOLDER_EVIDENCE.verify(proof,request),
   });

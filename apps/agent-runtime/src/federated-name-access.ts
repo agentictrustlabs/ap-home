@@ -6,12 +6,16 @@
 import { credentialDigestOf as digest } from '@agenticprimitives/verifiable-credentials';
 import type { Address } from 'viem';
 import type { HomeScope } from './federated-credentials.js';
-import { issuerIntent, type HolderAuthorization, type HolderIntent, type HolderPrincipal, type HolderProofRequest } from './federated-holder.js';
+import { issuerIntent, memberOperation, type HolderAuthorization, type HolderIntent, type HolderPrincipal, type HolderProofRequest } from './federated-holder.js';
 import type { ActorCredential } from './stands-for.js';
 
 /** What the Home recorded when it located the registration on the chain. */
 export interface NameEnrolment { operationId: string; quoteDigest: string; name: string; holder: string }
+/** What the Home saved before the first member proof (spec 465 §4). The id is
+ * a function of the subject, estate and origin, recomputed here. */
+export interface Membership { operationId: string; holder: string }
 type Held = { name: string; quoteDigest: string; holder: string; validUntil: number };
+type HeldMember = { holder: string; validUntil: number };
 type NameIntent = Extract<HolderIntent, { operation: 'proof'; operationId: string }>;
 type Ticket = { owner: HolderPrincipal; actor: ActorCredential; consent?: NameConsent };
 export type NameAccessRequest =
@@ -20,10 +24,12 @@ export type NameAccessRequest =
    * It is public chain coordinates in digest form. The issuer recomputes it
    * from the chain, so a wrong record is refused there and grants nothing. */
   | { action: 'consent'; actor: ActorCredential; validUntil: number; intent: HolderIntent; enrolment: NameEnrolment }
+  /** The estate attests membership. Custody of the account is the whole evidence. */
+  | { action: 'consent'; actor: ActorCredential; validUntil: number; intent: HolderIntent; membership: Membership }
   | { action: 'redeem'; reference: string }
   | { action: 'custody'; owner: HolderPrincipal }
   | { action: 'authorize'; owner: HolderPrincipal; intent: HolderIntent; nonce?: string }
-  | { action: 'enrolment'; owner: HolderPrincipal; operationId: string }
+  | { action: 'enrolment' | 'membership'; owner: HolderPrincipal; operationId: string }
   | { action: 'sign' | 'inspect'; proof: HolderProofRequest };
 export interface NameAccessPorts {
   /** The account's own custody check. It runs on every access. */
@@ -46,18 +52,30 @@ class NameConsent {
   private readonly releaseId = crypto.randomUUID();
   private approved?: HolderAuthorization;
   private held?: Held;
+  private heldMember?: HeldMember;
   private expectedProof?: string;
   private state: 'issued'|'redeemed'|'authorized'|'signed' = 'issued';
   readonly operationId: string;
 
-  private readonly record: NameEnrolment;
-  constructor(intent: HolderIntent, private readonly custodyDigest: string, record: NameEnrolment) {
+  /** Fixed at consent. A consent of one purpose releases no proof of the other. */
+  readonly purpose: 'name.register' | 'estate.member';
+  private readonly record: NameEnrolment | Membership;
+  constructor(intent: HolderIntent, private readonly custodyDigest: string, record: NameEnrolment | Membership, member: boolean) {
     check(!Object.hasOwn(intent,'proof') && intent.operation === 'proof' && 'operationId' in intent &&
-      intent.action.purpose === 'name.register' && hash(intent.operationId) && hash(custodyDigest));
-    check(record && Object.keys(record).sort().join(' ') === 'holder name operationId quoteDigest' &&
-      record.operationId === intent.operationId && hash(record.quoteDigest) && opaque(record.holder) &&
-      record.holder !== record.operationId && typeof record.name === 'string' &&
-      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(record.name));
+      hash(intent.operationId) && hash(custodyDigest) && record && typeof record === 'object');
+    if (member) {
+      check(intent.action.purpose === 'estate.member' && Object.keys(record).sort().join(' ') === 'holder operationId' &&
+        record.operationId === intent.operationId && intent.operationId === memberOperation(intent.scope) &&
+        opaque(record.holder) && record.holder !== record.operationId);
+      this.purpose = 'estate.member';
+    } else {
+      const r = record as NameEnrolment;
+      check(intent.action.purpose === 'name.register' && Object.keys(r).sort().join(' ') === 'holder name operationId quoteDigest' &&
+        r.operationId === intent.operationId && hash(r.quoteDigest) && opaque(r.holder) &&
+        r.holder !== r.operationId && typeof r.name === 'string' &&
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(r.name));
+      this.purpose = 'name.register';
+    }
     this.intentDigest = digest(intent);
     this.operationId = intent.operationId;
     this.record = structuredClone(record);
@@ -69,6 +87,7 @@ class NameConsent {
   checkCustody(current: string) { check(current === this.custodyDigest); }
   get consentDigest() { return this.approved?.consentDigest; }
   get enrolment() { return this.held && structuredClone(this.held); }
+  get membership() { return this.heldMember && structuredClone(this.heldMember); }
 
   authorize(owner: HolderPrincipal, scope: HomeScope, intent: HolderIntent, issuer: string, at: number, nonce?: string) {
     const {record} = this;
@@ -80,8 +99,10 @@ class NameConsent {
     check(target === issuer);
     // The canonical intent for this exact command. `EmailVerified` is only a
     // placeholder the name branch never reads.
+    check(command.purpose === this.purpose);
     const canonical = issuerIntent(scope,{...scope,...command,operationId:this.operationId},
-      {EmailVerified:'0x'+'0'.repeat(39)+'1',NameRegistered:issuer});
+      {EmailVerified:'0x'+'0'.repeat(39)+'1',
+        ...(this.purpose === 'estate.member' ? {EstateMember:issuer} : {NameRegistered:issuer})});
     check(this.intentDigest === digest(canonical));
     const validUntil = owner.validUntil;
     check(validUntil > at && validUntil <= at + 30_000);
@@ -90,9 +111,17 @@ class NameConsent {
       session:owner.credential,request:this.releaseId});
     const authorization: HolderAuthorization = {decision:'match',intentDigest,delegationDigest,consentDigest,validUntil};
     // One hour is the longest binding the issuer accepts. The proof itself lives 30 seconds.
-    this.held = {name:record.name,quoteDigest:record.quoteDigest,holder:record.holder,validUntil:at + 3_000_000};
-    const binding = {...scope,operationId:this.operationId,request:this.operationId,name:record.name,
-      quoteDigest:record.quoteDigest,holder:record.holder,validUntil:this.held.validUntil};
+    let binding: HolderProofRequest['binding'];
+    if ('name' in record) {
+      this.held = {name:record.name,quoteDigest:record.quoteDigest,holder:record.holder,validUntil:at + 3_000_000};
+      binding = {...scope,operationId:this.operationId,request:this.operationId,name:record.name,
+        quoteDigest:record.quoteDigest,holder:record.holder,validUntil:this.held.validUntil};
+    } else {
+      check(this.purpose === 'estate.member' && this.operationId === memberOperation(scope));
+      this.heldMember = {holder:record.holder,validUntil:at + 3_000_000};
+      binding = {...scope,operationId:this.operationId,request:this.operationId,holder:record.holder,
+        validUntil:this.heldMember.validUntil};
+    }
     this.expectedProof = digest({action,binding,authorization,expiresAt:validUntil,nonce});
     this.approved = authorization;
     this.state = 'authorized';
@@ -118,9 +147,11 @@ class NameConsent {
 export class NameAccess {
   private readonly tickets = new Map<string, Ticket>();
 
-  async run(issuer: string, scope: HomeScope, input: NameAccessRequest, deps: NameAccessPorts, now = Date.now) {
+  /** `memberIssuer` is present only where the estate offers `EstateMember`:
+   * the naming issuer's own account, from the installed profile. */
+  async run(issuer: string, scope: HomeScope, input: NameAccessRequest, deps: NameAccessPorts, now = Date.now, memberIssuer?: string) {
     const account = scope.subject.split(':')[2];
-    check(address(account) && address(issuer) && issuer !== account);
+    check(address(account) && address(issuer) && issuer !== account && (memberIssuer === undefined || memberIssuer === issuer));
     let ticket: Ticket;
     if (input.action === 'consent' || input.action === 'session') {
       check(Number.isSafeInteger(input.validUntil) && input.validUntil > now() && input.validUntil <= now() + 30_000);
@@ -148,7 +179,9 @@ export class NameAccess {
       check(this.tickets.size < 64);
       if (input.action === 'consent') {
         check(exact(scope,input.intent.scope));
-        ticket.consent = new NameConsent(input.intent,custodyDigest,input.enrolment);
+        const member = 'membership' in input;
+        check(member !== ('enrolment' in input) && (!member || memberIssuer !== undefined));
+        ticket.consent = new NameConsent(input.intent,custodyDigest,member ? input.membership : input.enrolment,member);
         this.tickets.set(ticket.owner.credential,ticket);
         return {reference:'home.'+account+'.'+ticket.owner.credential};
       }
@@ -174,7 +207,13 @@ export class NameAccess {
       check(held && input.operationId === consent.operationId && held.validUntil > now());
       return {enrolment:held};
     }
-    check(input.proof.action.issuer === issuer && input.proof.action.purpose === 'name.register');
+    if (input.action === 'membership') {
+      const held = consent.membership;
+      check(held && consent.purpose === 'estate.member' && input.operationId === consent.operationId && held.validUntil > now());
+      return {membership:held};
+    }
+    check(input.proof.action.issuer === issuer && input.proof.action.purpose === consent.purpose &&
+      (consent.purpose === 'name.register' || memberIssuer !== undefined));
     return consent.release(input.action,input.proof,now());
   }
 }

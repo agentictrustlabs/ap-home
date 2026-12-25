@@ -33,6 +33,7 @@ it('refuses without a redeemed consent handle and never reaches policy, signer o
   const scope={subject:'eip155:11:'+addr('1'),estate:site.estate,origin:site.origin,audience:site.audience};
   for(const [path,body] of [
     ['proof',{session:'bearer-token',scope:{...scope,purpose:'name.register',operationId:'0x'+'4'.repeat(64),operation:'registered',reference:'0x'+'4'.repeat(64)}}],
+    ['proof',{session:'bearer-token',scope:{...scope,purpose:'estate.member',operationId:'0x'+'4'.repeat(64),operation:'member',reference:'0x'+'4'.repeat(64)}}],
     ['open',{session:'home.'+addr('1')+'.'+crypto.randomUUID(),scope,email:'one@example.invalid'}],
     ['mailbox-status',{session:'home.'+addr('1')+'.'+crypto.randomUUID(),scope,connection:{}}],
   ] as const) expect((await post(worker,path,body)).status).toBe(403);
