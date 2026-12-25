@@ -143,7 +143,7 @@ async function memberCase(offered=true){
   const prepare=async(reservation:Record<string,any>,subjectOf:object,agent=subject)=>{
     const doc={'@context':['https://www.w3.org/ns/credentials/v2',m.context],id:'urn:uuid:'+reservation.offerRef,
       type:['VerifiableCredential',m.typeId],issuer:m.did,holder:agent,validFrom:new Date(start*1000).toISOString(),
-      validUntil:new Date((start+m.lifetimeSeconds)*1000).toISOString(),credentialSubject:subjectOf,
+      validUntil:new Date((start+m.lifetimeSeconds)*1000).toISOString(),credentialSubject:'estate' in subjectOf?{id:agent,...subjectOf}:subjectOf,
       credentialProfile:m.pins,credentialStatus:bitstringStatusEntries({index:reservation.slots.bitstring,
         revocationList:m.revocationList,suspensionList:m.suspensionList})};
     let claims:any;

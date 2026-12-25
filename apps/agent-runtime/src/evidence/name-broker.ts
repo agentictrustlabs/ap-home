@@ -171,7 +171,8 @@ export function createNameBroker(config:NamePins, ports:Ports) {
       check(m && r.type==='EstateMember');
       const {verification,...o}=r.observation;
       profile=m;
-      credentialSubject={estate:site.estate,origin:site.origin};
+      // The subject is named in the claims as well as in `holder` (the issuer builds the same document).
+      credentialSubject={id:a.subject,estate:site.estate,origin:site.origin};
       // The whole observation is rebuilt from this site and the approved
       // subject. The reservation's copy is only compared.
       const subject=a.subject, [,chain]=subject.split(':');
