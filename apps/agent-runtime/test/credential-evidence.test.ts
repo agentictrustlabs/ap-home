@@ -21,6 +21,8 @@ import { evidenceCaller, externalIssuance, type OpenAcOrder, type WalletOrder } 
 import { prepareReaderPurchase, readerPurchaseGate } from '../src/reader-purchase.js';
 import { credentialIssuerDeps } from '../src/credential-issuer-deps.js';
 import { observedChecksFrom } from './helpers/observed-chain.js';
+import { issuanceChain } from './helpers/issuance-chain.js';
+import { ISSUANCE_RAR_TYPE, DEFAULT_SUBSET_HANDLERS, readMandate } from '@agenticprimitives/delegation';
 import { buildReaderStanding, readerChildMandate, readerPredicateDigest, signedStandingWire } from '../src/reader-pass.js';
 
 const a = (value: string) => ('0x' + value.repeat(40)) as Address;
@@ -342,6 +344,9 @@ it('keeps a public key reference across enrollment and payment retries, renewing
 // has neither the grant caller nor the credential until approval succeeds.
 // `kind` picks the row of the estate's credential type table; `mailbox` is the AUTHORITY's own receipt verifier and
 // ledger (absent by default, as on an authority that was never given one).
+// The authority is a chain of two wires (Ring 0 spec 465 §6.2.3): the issuer agent's standing wire S to the approver
+// key, approved on chain, and the approver's child for this one credential. `chain` holds both and the stand-in
+// chain's record of what the issuer agent approved.
 const receiptJws = 'aGVhZGVy.cGF5bG9hZA.c2ln';
 async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { origin: string; audience: string;
   verifyMailboxReceipt?: (jws: string, expected: { estate: string; origin: string; audience: string; agent: string; now: number }) =>
@@ -376,11 +381,16 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
   const signingKey = LocalEs256Signer.generate();
   const { x, y } = signingKey.publicJwk();
   const publicKeyJwk = { kty: 'EC' as const, crv: 'P-256' as const, x, y };
+  const other = ESTATE_CREDENTIAL_TYPES[kind === 'email' ? 'member' : 'email'].profile(homeOrigin).pins;
+  const chain = issuanceChain({ chainId, issuer: subject, homeOrigin, issuerKeyId: keyId, audience: config.audience, enforcers,
+    types: [{ credentialTypeDigest: pins.definitionDigest, policyDigest: pins.policyDigest },
+      { credentialTypeDigest: other.definitionDigest, policyDigest: other.policyDigest }] });
   config.facets = [{ actor, subject, kind: order.kind, akcsKeyId: order.akcsKeyId, keyId, credentialType: order.credentialType,
-    badge: { estate, homeOrigin, publicKeyJwk, ...pins } }];
+    badge: { estate, homeOrigin, publicKeyJwk, ...pins }, standing: chain.built.pins }];
+  const custodyCredential = { kind: 'eoa' as const, address: a('c') };
   const connection: Record<string, unknown> & { accepted: boolean; expiresAt: number } = {
     estate, member, chainId, operation: order.operation, accepted: true, observedAt: time - 20, expiresAt: time + 45,
-    ...(kind === 'email' ? { mailbox: true, receipt: receiptJws } : { custody: true }),
+    ...(kind === 'email' ? { mailbox: true, receipt: receiptJws } : { custody: true, credential: custodyCredential }),
   };
   const facet = { keyId, subjectAgent: subject, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES] };
   const credentialStatus = bitstringStatusEntries({ index: 34, revocationList: statusListUrl(homeOrigin, keyId, 'revocation'),
@@ -396,18 +406,25 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
     slots: [{ list: keyId, index: 34 }, { list: estateIssuerKeyId(estate, 'es256-sd-jwt'), index: 54 }] };
   const badge = { credential, definition, policy, facet, reservation };
   const credentialDigest = credentialDigestOf(credential);
-  const grant = unsignedIssueGrant(config, actor, order, time - 1, credentialDigest);
-  const wire = { ...grant.wire, signature: await org.sign({ hash: grant.digest }) };
+  const step = { credentialDigest, credentialTypeDigest: pins.definitionDigest, policyDigest: pins.policyDigest, issuerKeyId: keyId,
+    audience: config.audience, ruleId: row.ruleId };
+  const grant = { id: intentDigest(issueIntent(config, actor, order)) };
   const readConnection = vi.fn(async (): Promise<any> => connection);
   const readApprovedBadge = vi.fn(async () => badge);
   const accredited = vi.fn(async () => true);
-  const mandate = vi.fn(async (input: { id: Hex }) => input.id === grant.id ? wire : null);
+  // The approver's mandate port: one child per credential, the same wire on a repeated read.
+  let kept: Awaited<ReturnType<typeof chain.child>> | undefined;
+  const mandate = vi.fn(async (input: { actor: Address; step: typeof step; now: number }): Promise<{ wire: unknown; standing: unknown } | null> =>
+    kept ??= await chain.child(input.actor, input.step, input.now));
+  // The authority's own custody read.
+  const custodies = vi.fn(async (_member: Address, _custody: unknown) => true);
   const approve = createEstateBadgeApprover({
     origin, caller: { tokenHash: hashes(token), validFrom: time - 20, expiresAt: time + 60 },
     config: ports.config, now: ports.now, readConnection, readApprovedBadge, accredited, mandate,
   });
-  const release = createEvidenceAuthority({ ...ports, grant: (id, intent) => issuerGrant(origin, token, id, intent),
-    ...(mailbox ? { estateEvidence: { mailbox } } : {}) });
+  const estatePorts = { ...ports, checks: async () => chain.checks(), grant: (id: Hex, intent: unknown) => issuerGrant(origin, token, id, intent as never),
+    estateEvidence: { custodies, ...(mailbox ? { mailbox } : {}) } };
+  const release = createEvidenceAuthority(estatePorts);
   const send = vi.fn(async (url: string, init: RequestInit) => {
     if (url === config.issuer + '/v1/credential-evidence' && new Headers(init.headers).get('authorization') === 'Bearer ' + issuer)
       return Response.json(await release(issuer, JSON.parse(String(init.body))));
@@ -416,7 +433,7 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
   vi.stubGlobal('fetch', send);
   const client = externalIssuance({ CHAIN_ID: String(chainId), AKCS_TENANT_ID: tenantId,
     CREDENTIAL_EVIDENCE: JSON.stringify({ url: config.issuer, issuer, holder }) })!;
-  return { ...base, order, connection, badge, signingKey, grant, wire, credentialDigest, approve, origin, token,
+  return { ...base, order, connection, badge, signingKey, grant, step, chain, custodies, custodyCredential, estatePorts, pins, credentialDigest, approve, origin, token,
     release, readConnection, readApprovedBadge, accredited, mandate, send, client, homeOrigin, estate, member };
 }
 
@@ -447,7 +464,10 @@ describe('estate Open Badges evidence', () => {
     expect(f.readApprovedBadge).toHaveBeenCalledTimes(3);
     expect(f.accredited).toHaveBeenCalledTimes(3);
     expect(f.mandate).toHaveBeenCalledTimes(3);
-    expect(f.mandate).toHaveBeenCalledWith({ id: f.grant.id, actor, order: f.order, credentialDigest: f.credentialDigest });
+    expect(f.mandate).toHaveBeenCalledWith({ actor, order: f.order, step: f.step, now: time });
+    // The authority read custody itself, for the credential the session was opened with, at every check.
+    expect(f.custodies).toHaveBeenCalledTimes(3);
+    expect(f.custodies).toHaveBeenCalledWith(f.member, f.custodyCredential);
     const compact = await issueVcJwt(f.badge.credential, { facet: f.badge.facet, signer: f.signingKey });
     expect(result.input).toBe(compact.split('.').slice(0, 2).join('.'));
     expect(bodyOf(result.input).credentialSubject.achievement.id).toBe('urn:ap:EstateMembership');
@@ -491,7 +511,7 @@ describe('estate Open Badges evidence', () => {
   it('requires current roster, custody, accreditation, pinned issuer profile, both reserved slots and the right member', async () => {
     const f = await estateFixture();
     const { connection, badge } = f;
-    for (const extra of [{ accepted: false }, { custody: false }, { estate: 'other' }, { member: a('b') }, { chainId: 1 },
+    for (const extra of [{ accepted: false }, { custody: false }, { credential: undefined }, { credential: { kind: 'eoa', address: 'nobody' } }, { estate: 'other' }, { member: a('b') }, { chainId: 1 },
       { expiresAt: time }, { observedAt: time - 300 }, { observedAt: time + 1 }, { operation: hashes('other') }]) {
       f.readConnection.mockResolvedValueOnce({ ...connection, ...extra });
       await expect(f.client(f.order)).rejects.toThrow();
@@ -525,19 +545,194 @@ describe('estate Open Badges evidence', () => {
     expect(f.sign).not.toHaveBeenCalled();
   });
 
-  it('requires a verifiable live issuer mandate over the actual credential and fails closed on withdrawal during signing', async () => {
+  it('fails closed on withdrawal during signing', async () => {
     const f = await estateFixture();
-    f.mandate.mockResolvedValueOnce(null);
-    await expect(f.client(f.order)).rejects.toThrow();
-    f.mandate.mockResolvedValueOnce({ ...f.wire, signature: await runtime.sign({ hash: f.grant.digest }) });
-    await expect(f.client(f.order)).rejects.toThrow();
-    const changed = unsignedIssueGrant(f.config, actor, f.order, time - 1, hashes('different-badge'));
-    f.mandate.mockResolvedValueOnce({ ...changed.wire, signature: await org.sign({ hash: changed.digest }) });
-    await expect(f.client(f.order)).rejects.toThrow();
-    expect(f.sign).not.toHaveBeenCalled();
     f.sign.mockImplementationOnce(async bytes => { f.connection.accepted = false; return f.managed.sign(bytes); });
     await expect(f.client(f.order)).rejects.toThrow();
     expect(f.sign).toHaveBeenCalledTimes(1);
+  });
+});
+
+// THE MANDATE FOR EACH ISSUANCE (Ring 0 spec 465 §6.2.3). The authority accepts `[child, S]` for the estate's types
+// and nothing else: S pinned by hash, the approver pinned by address, the child bound to this credential's digest
+// under this type's policy for at most 300 seconds, used once; and custody or the receipt checked again by the
+// authority itself. Each refusal below is at the authority, with an approver that approved.
+describe('the estate issuance chain at the authority', () => {
+  const refused = async (f: Awaited<ReturnType<typeof estateFixture>>) => {
+    await expect(f.client(f.order)).rejects.toThrow('credential_evidence_unavailable');
+    expect(f.sign).not.toHaveBeenCalled();
+  };
+  const email = () => ({ origin: 'https://estate.example.invalid', audience: 'estate-issuance',
+    verifyMailboxReceipt: vi.fn(async () => ({ ok: true as const, addressCommitment: 'c'.repeat(43), jti: 'j'.repeat(22), checkedAt: time - 25 })),
+    receipts: { claim: async () => true } });
+
+  it('accepts the child of the pinned standing wire for both rows, and only while the issuer agent’s approval stands', async () => {
+    for (const kind of ['member', 'email'] as const) {
+      const f = await estateFixture(kind, kind === 'email' ? email() : undefined);
+      const result = await f.client(f.order);
+      expect(bodyOf(result.evidenceToken)).toMatchObject({ issuer_key_id: f.order.keyId, credential_digest: f.credentialDigest, digest: hashes(result.input) });
+      const child = (await f.mandate.mock.results[0]!.value)!.wire as Record<string, unknown>;
+      expect(child).toMatchObject({ authority: f.chain.built.standingHash, delegate: actor });
+      expect(String(child.delegator).toLowerCase()).toBe(f.chain.approver);
+    }
+    // Never approved by the issuer agent: the standing wire's own signature is only the marker.
+    const unapproved = await estateFixture();
+    unapproved.chain.approved.clear();
+    await refused(unapproved);
+    // Revoked by the issuer agent: one transaction ends every child.
+    const revoked = await estateFixture();
+    revoked.chain.revoked.add(revoked.chain.built.standingHash);
+    await refused(revoked);
+  });
+
+  it('refuses a facet with no standing pins, and the old root mandate for an estate type', async () => {
+    const f = await estateFixture();
+    delete (f.config.facets[0] as { standing?: unknown }).standing;
+    await refused(f);
+    // Refused on the missing pins, before the approver is asked for anything.
+    expect(f.mandate).not.toHaveBeenCalled();
+    // A root delegation from the issuer agent straight to the actor, however it is signed, is not the chain.
+    const root = await estateFixture();
+    const direct = await root.chain.child(actor, root.step, time);
+    root.mandate.mockResolvedValue({ wire: direct!.standing, standing: direct!.standing });
+    await refused(root);
+    const alone = await estateFixture();
+    alone.mandate.mockResolvedValue({ wire: (await alone.chain.child(actor, alone.step, time))!.wire } as never);
+    await refused(alone);
+    alone.mandate.mockResolvedValue(null);
+    await refused(alone);
+  });
+
+  it('refuses an unpinned standing wire, even one the issuer agent really approved', async () => {
+    const f = await estateFixture();
+    // Another wire of the same shape to the same approver: approved on chain, valid in every way, not the pinned one.
+    const second = f.chain.ceremony();
+    f.chain.approved.add(second.standingHash);
+    f.mandate.mockImplementation(async input => f.chain.child(input.actor, input.step, input.now, second.standing));
+    await refused(f);
+    expect(f.mandate).toHaveBeenCalledTimes(1);
+    expect(await f.mandate.mock.results[0]!.value).toMatchObject({ standing: second.standing.wire });
+  });
+
+  it('refuses a child from another approver', async () => {
+    // The compromised runtime's own standing wire to its own key, approved or not.
+    const own = privateKeyToAccount(generatePrivateKey());
+    const f = await estateFixture();
+    const substitute = f.chain.ceremony(own.address);
+    f.chain.approved.add(substitute.standingHash);
+    f.mandate.mockImplementation(async input => f.chain.child(input.actor, input.step, input.now, substitute.standing, digest => own.sign({ hash: digest })));
+    await refused(f);
+    expect(await f.mandate.mock.results[0]!.value).not.toBeNull();
+    // The pinned standing wire, with the child signed by a key that is not its delegate.
+    const forged = await estateFixture();
+    forged.mandate.mockImplementation(async input => forged.chain.child(input.actor, input.step, input.now, forged.chain.built.standing, digest => own.sign({ hash: digest })));
+    await refused(forged);
+    expect(await forged.mandate.mock.results[0]!.value).toMatchObject({ standing: forged.chain.built.standing.wire });
+    // The pinned hash with another approver pinned: the wire's delegate is not that approver.
+    const repinned = await estateFixture();
+    repinned.config.facets[0]!.standing = { ...repinned.chain.built.pins, approver: own.address.toLowerCase() as Address };
+    await refused(repinned);
+  });
+
+  it('refuses a child for one type under the other type’s policy', async () => {
+    const f = await estateFixture('member');
+    const other = ESTATE_CREDENTIAL_TYPES.email.profile(f.homeOrigin).pins;
+    // The standing wire names both rows, so each of these children is derivable. None is for this step.
+    for (const edit of [{ policyDigest: other.policyDigest, credentialTypeDigest: other.definitionDigest, ruleId: ESTATE_CREDENTIAL_TYPES.email.ruleId },
+      { ruleId: ESTATE_CREDENTIAL_TYPES.email.ruleId }, { credentialDigest: hashes('another-credential') }]) {
+      const child = await f.chain.child(actor, { ...f.step, ...edit }, time);
+      expect(child).not.toBeNull();
+      f.mandate.mockResolvedValue(child);
+      await refused(f);
+    }
+    // A pair the standing wire does not name is not derivable at all.
+    expect(await f.chain.child(actor, { ...f.step, policyDigest: other.policyDigest }, time)).toBeNull();
+    // And a child to another actor is not this caller's.
+    f.mandate.mockResolvedValue(await f.chain.child(a('d'), f.step, time));
+    await refused(f);
+  });
+
+  it('refuses a child older than 300 seconds and one not yet valid, and accepts one near its end', async () => {
+    // The delegation library derives a child at the system clock, so an old child is derived with the clock set back.
+    const at = async <T>(seconds: number, run: () => Promise<T>) => {
+      vi.useFakeTimers({ toFake: ['Date'], now: seconds * 1000 });
+      try { return await run(); } finally { vi.useRealTimers(); }
+    };
+    // The standing wire was installed 400 seconds ago; the approver signed this child 301 seconds ago.
+    const old = await at(time - 400, () => estateFixture());
+    const stale = await at(time - 301, () => old.chain.child(actor, old.step, time - 301));
+    expect(readMandate(stale!.wire as never, ISSUANCE_RAR_TYPE, enforcers, DEFAULT_SUBSET_HANDLERS)).toMatchObject({ validAfter: time - 306, validUntil: time - 6 });
+    old.mandate.mockResolvedValue(stale);
+    await refused(old);
+    // A child whose window opens in a minute.
+    const early = await estateFixture();
+    const future = await at(time + 60, () => early.chain.child(actor, early.step, time + 60));
+    expect(future).not.toBeNull();
+    early.mandate.mockResolvedValue(future);
+    await refused(early);
+    // The same standing wire, a child signed 290 seconds ago: still inside its 300 seconds.
+    const f = await at(time - 400, () => estateFixture());
+    const child = await at(time - 290, () => f.chain.child(actor, f.step, time - 290));
+    expect(readMandate(child!.wire as never, ISSUANCE_RAR_TYPE, enforcers, DEFAULT_SUBSET_HANDLERS)!.validUntil).toBe(time + 5);
+    f.mandate.mockResolvedValue(child);
+    await expect(f.client(f.order)).resolves.toMatchObject({ disclosures: [] });
+  });
+
+  it('refuses a reused child: one child releases one credential, across a restart', async () => {
+    const f = await estateFixture();
+    await expect(f.client(f.order)).resolves.toMatchObject({ disclosures: [] });
+    await expect(f.client(f.order)).rejects.toThrow('credential_evidence_unavailable');
+    // The same child presented for another operation's order, to an authority restarted over the same ledger.
+    const next = { ...f.order, operation: hashes('another-operation') };
+    f.connection.operation = next.operation;
+    f.badge.reservation.operation = next.operation;
+    const restarted = createEvidenceAuthority({ ...f.estatePorts, ...evidenceLedger(f.db) });
+    await expect(restarted(issuer, envelope(next))).rejects.toThrow();
+    expect(f.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses when the authority’s own custody read says no, whatever the approver read', async () => {
+    const f = await estateFixture();
+    f.custodies.mockResolvedValue(false);
+    await refused(f);
+    // The approver approved: the refusal is the authority's own read.
+    expect(f.mandate).toHaveBeenCalledTimes(1);
+    expect(f.custodies).toHaveBeenCalledWith(f.member, f.custodyCredential);
+    // An authority with no chain reader of its own issues no custody row.
+    const blind = await estateFixture();
+    const release = createEvidenceAuthority({ ...blind.estatePorts, estateEvidence: {} });
+    await expect(release(issuer, envelope(blind.order))).rejects.toThrow();
+    // Custody lost between the checks and the signature.
+    const lost = await estateFixture();
+    lost.custodies.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await refused(lost);
+  });
+
+  it('refuses a receipt another issuance spent, in the authority’s own ledger', async () => {
+    const spent = new Map<string, string>([['j'.repeat(22), hashes('another-issuance')]]);
+    const f = await estateFixture('email', { ...email(), receipts: { claim: async (jti, operation) => (spent.get(jti) ?? operation) === operation } });
+    await refused(f);
+    expect(f.mandate).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the estate station when it has one, with what it judged, and answers with the station’s signature and no token', async () => {
+    const f = await estateFixture();
+    const signature = 'x'.repeat(86);
+    const estateSignature = vi.fn(async (_request: unknown) => signature);
+    const release = createEvidenceAuthority({ ...f.estatePorts, estateSignature });
+    const out = await release(issuer, envelope(f.order));
+    expect(out).toEqual({ input: expect.stringMatching(/^[\w-]+\.[\w-]+$/), signature, disclosures: [] });
+    expect(f.sign).not.toHaveBeenCalled();
+    const asked = estateSignature.mock.calls[0]![0] as { actor: Address; order: unknown; mandate: unknown; standing: unknown; approval: unknown; claims: Record<string, unknown>; until: number };
+    expect(asked).toMatchObject({ actor, order: f.order, claims: { issuer_key_id: f.order.keyId, credential_digest: f.credentialDigest } });
+    expect(asked.until).toBeLessThanOrEqual(time + 45);
+    expect(asked.standing).toEqual(f.chain.built.standing.wire);
+    // A station that refuses, or answers with anything but a signature, releases nothing.
+    for (const bad of [async () => { throw Error('refused'); }, async () => 'a.b.' + 'x'.repeat(86), async () => undefined as never]) {
+      const g = await estateFixture();
+      await expect(createEvidenceAuthority({ ...g.estatePorts, estateSignature: bad })(issuer, envelope(g.order))).rejects.toThrow();
+      expect(g.sign).not.toHaveBeenCalled();
+    }
   });
 });
 

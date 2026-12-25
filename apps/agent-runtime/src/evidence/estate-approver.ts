@@ -1,11 +1,12 @@
 // Private issuer-side endpoint consumed by issuerGrant. Run outside Home and
 // the evidence authority. The approver reads estate data under its own identity.
 import { timingSafeEqual } from 'node:crypto';
-import { intentDigest } from '@agenticprimitives/delegation';
+import { intentDigest, type IssuanceStepV1 } from '@agenticprimitives/delegation';
 import { sha256, type Address, type Hex } from 'viem';
 import { z } from 'zod';
 import { privateCredentialJson } from '../private-credential-service.js';
 import { authorityConfig, issueIntent, type AuthorityConfig } from './authority.js';
+import { estateCredentialTypeById } from '../estate-credential-types.js';
 import type { EstateBadgeOrder } from './client.js';
 import {
   checkEstateBadge, estateBadgeOrder, type ApprovedEstateBadge, type EstateConnection,
@@ -24,10 +25,14 @@ export interface EstateApproverPorts {
    * type profile, then buildEstateMembership from those authoritative records. */
   readApprovedBadge(order: EstateBadgeOrder): Promise<ApprovedEstateBadge | null>;
   accredited(input: { issuer: string; typeId: string; definitionDigest: Hex; now: number }): Promise<boolean>;
-  /** Resolve the same signed credential.issue mandate on each live check.
-   * The issuer's custodian uses unsignedIssueGrant with this credentialDigest.
-   * The evidence authority verifies the signature, scope and current standing. */
-  mandate(input: { id: Hex; actor: Address; order: EstateBadgeOrder; credentialDigest: Hex }): Promise<unknown>;
+  /**
+   * THE MANDATE FOR THIS CREDENTIAL (Ring 0 spec 465 §6.2.3): the child of the estate's standing wire, from the
+   * approver key to the issuer actor, bound to `step.credentialDigest` for at most 300 seconds, with the standing
+   * wire it descends from. The same child on every read of the same issuance (the authority reads three times).
+   * Null when there is no standing wire, it does not cover this step, or the approver key cannot sign.
+   * The evidence authority verifies both wires against its own pins and the chain.
+   */
+  mandate(input: { actor: Address; order: EstateBadgeOrder; step: IssuanceStepV1; now: number }): Promise<{ wire: unknown; standing: unknown } | null>;
 }
 
 const proposal = z.strictObject({
@@ -67,7 +72,8 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       const start = ports.now();
       function current() {
         const at = ports.now();
-        if (!Number.isSafeInteger(at) || at < start || at - start >= 4 || at < caller.validFrom || at >= caller.expiresAt ||
+        // One approval reads the issuer vault, the chain and the accreditation service, and may sign once.
+        if (!Number.isSafeInteger(at) || at < start || at - start >= 8 || at < caller.validFrom || at >= caller.expiresAt ||
             !config.callers.some(c => c.actor === actor && c.role === 'issuer' && c.validFrom <= at && at < c.expiresAt) ||
             snapshot !== intentDigest(authorityConfig.parse(ports.config()))) throw Error();
         return at;
@@ -81,10 +87,17 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
         definitionDigest: pins.definitionDigest, now: current(),
       });
       if (authorized !== true || current() >= expiresAt) throw Error();
-      const bound = intentDigest(issueIntent(config, actor, order, credentialDigest));
-      const wire = await ports.mandate({ id: bound, actor, order, credentialDigest });
-      if (!wire || current() >= expiresAt) throw Error();
-      return Response.json({ id, wire, approval }, { headers });
+      const row = estateCredentialTypeById(order.credentialType);
+      if (!row) throw Error();
+      // What the child is bound to: this credential, under the pinned type and policy, this facet, the evidence
+      // audience and the row's rule. The authority builds the same step from its own pins.
+      const step: IssuanceStepV1 = {
+        credentialDigest, credentialTypeDigest: pins.definitionDigest, policyDigest: pins.policyDigest,
+        issuerKeyId: order.keyId, audience: config.audience, ruleId: row.ruleId,
+      };
+      const chain = await ports.mandate({ actor, order, step, now: current() });
+      if (!chain?.wire || !chain.standing || current() >= expiresAt) throw Error();
+      return Response.json({ id, wire: chain.wire, standing: chain.standing, approval }, { headers });
     } catch {
       return Response.json({ error: 'issuer_grant_denied' }, { status: 403, headers });
     }

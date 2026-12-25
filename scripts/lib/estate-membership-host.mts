@@ -11,7 +11,8 @@ import type { Address } from 'viem';
 import { credentialCustodies, type ActorCredential } from '../../apps/agent-runtime/src/stands-for.ts';
 import { createEstateBadgeApprover, type EstateApproverPorts } from '../../apps/agent-runtime/src/evidence/estate-approver.ts';
 import type { EstateBadgeOrder } from '../../apps/agent-runtime/src/evidence/client.ts';
-import { estateCredentialTypeById, type EstateEvidencePorts, type MembershipCustody } from '../../apps/agent-runtime/src/estate-credential-types.ts';
+import { estateApproverReads } from '../../apps/agent-runtime/src/evidence/estate-approver-reads.ts';
+import type { EstateEvidencePorts, MembershipCustody } from '../../apps/agent-runtime/src/estate-credential-types.ts';
 import { estateMembershipHost, type CustodyReader } from '../../apps/vault/src/estate-membership-host.ts';
 import { MAX_TICK_MS } from '../../apps/vault/src/issuer-publication-clock.ts';
 
@@ -58,30 +59,14 @@ type ApproverReads = {
   /** The issuer's vc+jwt facet as it is live on chain now, resolved by the approver itself; null when it is not. */
   facet(order: EstateBadgeOrder): Promise<VcJwtIssuerFacet | null>;
 };
+/** The one implementation is the runtime's `estateApproverReads` (the approver Worker uses it over the vault host's
+ *  RPC); here it runs over the host in process, with custody read through `reads.custody`. */
 export function membershipApproverReads(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>, reads: ApproverReads):
   Pick<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> {
-  return {
-    async readConnection(order) {
-      const kept = await host.kept(order.operation as `0x${string}`);
-      const row = estateCredentialTypeById(order.credentialType);
-      // The order names a row; the kept issuance must be that row's, for that member.
-      if (!kept || !row || kept.type !== row.key || kept.connection.member !== order.member) return null;
-      const { connection, evidence } = kept;
-      const held = await row.evidence({ estate: connection.estate, chainId: connection.chainId, member: connection.member,
-        operation: connection.operation, observedAt: connection.observedAt, evidence }, {
-        now: reads.now ?? (() => Math.floor(Date.now() / 1000)),
-        custodies: (member, custody: MembershipCustody) => credentialCustodies(reads.custody, member as Address, custody as ActorCredential),
-        ...(reads.mailbox ? { mailbox: reads.mailbox } : {}),
-      }) === true;
-      // Under each rule acceptance IS the evidence, so one check answers both. `false` is denied by checkEstateBadge.
-      return evidence.kind === 'custody-session' ? { ...connection, accepted: held, custody: held }
-        : { ...connection, accepted: held, mailbox: held, receipt: evidence.receipt };
-    },
-    async readApprovedBadge(order) {
-      const live = await reads.facet(order);
-      return live ? host.approvedBadge(order.operation as `0x${string}`, live) : null;
-    },
-  };
+  return estateApproverReads(host, {
+    custodies: (member, custody: MembershipCustody) => credentialCustodies(reads.custody, member as Address, custody as ActorCredential),
+    facet: reads.facet, ...(reads.mailbox ? { mailbox: reads.mailbox } : {}), ...(reads.now ? { now: reads.now } : {}),
+  });
 }
 export function estateMembershipApprover(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>,
   ports: Omit<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> & ApproverReads) {

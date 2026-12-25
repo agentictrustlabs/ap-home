@@ -9,7 +9,7 @@ if(process.versions.node.split('.')[0]!=='24'||!process.argv[2]) throw Error('Us
 const outdir=resolve(process.argv[2]);
 await build({
   absWorkingDir:fileURLToPath(new URL('.',import.meta.url)),outdir,
-  entryPoints:['src/evidence/email-server.ts','src/evidence/broker-lib.ts'],
+  entryPoints:['src/evidence/email-server.ts','src/evidence/estate-server.ts','src/evidence/broker-lib.ts'],
   format:'esm',bundle:true,platform:'node',target:'node24',minify:true,legalComments:'external',
   outExtension:{'.js':'.mjs'},banner:{js:"import{createRequire as __makeRequire}from'node:module';const require=__makeRequire(import.meta.url);"},
 });

@@ -95,11 +95,12 @@ test('the approver’s connection is the kept observation with its own custody r
   const reads = membershipApproverReads(host as never, { custody: reader, facet: async () => facet.live });
   const order = { kind: 'estate-membership', credentialType: 'urn:ap:EstateMembership', member, subject: hex('1'), operation: connection.operation,
     keyId: 'issuer-key:vc-jose:hope-connect-1', akcsKeyId: 'k' } as never;
-  assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: true, custody: true });
+  // The kept credential goes on with the answer, so the authority reads custody of it again itself (spec 465 §6.2.3).
+  assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: true, custody: true, credential: kept.custody });
   assert.deepEqual(await reads.readApprovedBadge(order), { operation: connection.operation, facet: facet.live });
   // The credential was retired since the connection was observed: the approver's own read says so.
   custodians.clear();
-  assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: false, custody: false });
+  assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: false, custody: false, credential: kept.custody });
   // Another member's order, an unknown operation, a facet that is not live: nothing to approve.
   assert.equal(await reads.readConnection({ ...(order as object), member: hex('4') } as never), null);
   assert.equal(await reads.readConnection({ ...(order as object), operation: hex('b', 64) } as never), null);
