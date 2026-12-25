@@ -27,6 +27,7 @@ run of a step that uses it stops.
 | 1 | Build the estate (`estate:new`, the one-click list) | Builder | The estate's Workers, agents, tenant on the shared key service | `pnpm check:estate-shape` |
 | 2 | Make the three P-256 keys in tenant `<id>-issuer-v1` on the isolated listener. Write their ids and public keys to the pins file under `publication.keys` | Operator, on the operator host | Three keys on the listener | The listener returns each public key |
 | 3 | `--only issuer` | Builder | Town chain: the Connect agent declared a service, two facets signed and anchored. Declaration and runtime `ISSUER` with status mode `vault`. Runtime deployed. No key or caller on the shared key service | `https://<home>/a/<agent>/did.json` lists both keys |
+| 3a | `--only issuer-vault-key` | Builder | The issuer agent's storage: one envelope key for it in the estate's tenant (made by the vault) and one binding in the estate vault for `vault:credential.status:*`, `vault:credential.publication:*` and `vault:credential.issued:*`, 90 days. Two signatures by the agent's custodian through the key service. Needs the vault deployed | `GET <vault>/custody/vault-key/is-bound?owner=<agent>` says `bound: true` with those three. A second run changes nothing. Without it every issuer act answers `membership_issue_refused` |
 | 4 | `--only types-export > types.json` | Builder | Nothing | One row per credential type, each with a 32-byte digest |
 | 5 | Accreditation ceremony with `types.json`. Put the UID and root digest in the pins file | Town operator, then estate operator (Studio's `createConnectAccreditor`) | Town chain: the accreditation and its grant | The UID resolves on the town chain |
 | 6 | `--only issuance-approver` | Builder | Shared key service: key `<id>-issuance-approver` and a caller with that purpose and `EIP712` only. Its token in the custody file. `estates/<id>.issuance.json` | A second run creates nothing |
@@ -528,6 +529,7 @@ part of the one-click list. Each prints what it reads and what it changes.
 [A new estate, in order](#a-new-estate-in-order) gives the sequence.
 
 - `issuer`: with the operator's pins, the facets are built over the listener's public keys (`publication.keys`). The shared key service is not asked and the runtime gets no `AKCS_ISSUER_TOKEN`.
+- `issuer-vault-key`: the issuer agent's vault key binding, scoped to its own status, publication and issuance records. The issuer host reads and writes them under the issuer agent, and the vault refuses an owner with no binding. Run it again before the printed date.
 - `issuer-types`: the facets name every credential type (three on the JOSE facet).
 - `issuance-approver`: key A and its caller on the shared key service. Purpose `issuance-approver:<id>`, signing purpose `EIP712` only.
 - `issuance-standing`: the standing wire, its pins and the one `approveDigest`. It keeps a wire with more than 7 days left.

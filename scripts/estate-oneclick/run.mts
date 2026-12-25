@@ -1541,6 +1541,32 @@ const steps: Record<string, Step> = {
   // first, does only what is missing, and says in a dry run what it would change outside this checkout
   // (estate-issuer-steps.mts `ESTATE_ISSUER_STEP_EFFECTS`). They take the town from this build's own resolution, so a
   // town from a signed descriptor works as one with a committed profile.
+  'issuer-vault-key': {
+    title: 'Bind the issuer agent\'s vault key: its own records, and only those',
+    run: async () => {
+      const d = decl();
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      const issuer = String(d.issuer?.agent ?? issuerAgentOf(d).agent).toLowerCase() as `0x${string}`;
+      const vaultUrl = String(d.hosts?.vault ?? '');
+      if (!vaultUrl) return { state: 'waiting', detail: 'the estate\'s vault has no declared host yet: the deploy step reports it' };
+      const lacking = (['DELEGATION_MANAGER', 'TIMESTAMP_ENFORCER'] as const).filter((k) => !/^0x[0-9a-fA-F]{40}$/.test(rv[k] ?? ''));
+      if (lacking.length) throw new Error(`the estate's runtime settings lack ${lacking.join(', ')}`);
+      const { issuerVaultKey, ISSUER_VAULT_RESOURCES, ISSUER_VAULT_KEY_DAYS } = await import('../lib/issuer-vault-key.mts');
+      const base = { vaultUrl, issuer, chainId: TOWN.chain.id, delegationManager: rv.DELEGATION_MANAGER as `0x${string}`, timestampEnforcer: rv.TIMESTAMP_ENFORCER as `0x${string}`, log: (l: string) => console.log(`  ${l}`) };
+      // Read first, the same GET in a dry run and a real one. A vault that is not deployed yet is said, never guessed.
+      const seen = await issuerVaultKey({ ...base, run: false }).catch((e) => { if (!DRY) throw e; console.log(`  the vault was not read (${e instanceof Error ? e.message : String(e)})`); return null; });
+      if (seen?.bound) return { state: 'done', detail: seen.why };
+      if (DRY) {
+        would(`prove control of ${issuer} to ${vaultUrl} and have it provision the agent's envelope key in the estate's tenant of the key service`);
+        would(`bind ${issuer}'s vault key at ${vaultUrl} for ${ISSUER_VAULT_RESOURCES.join(', ')} (read, write; ${ISSUER_VAULT_KEY_DAYS} days), the authorization signed by the agent's custodian through the key vault`);
+        return { state: 'done', detail: 'dry run: nothing was signed or bound' };
+      }
+      const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
+      const { custodian } = await estateVaultAccounts(rv, OWN ? pkg().runtimeToken : mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`));
+      const done = await issuerVaultKey({ ...base, run: true, sign: (digest) => custodian.signMessage({ message: { raw: digest } }) });
+      return { state: 'done', detail: `the issuer agent ${issuer} holds its vault key binding until ${done.expiresAt}: bind again before then (a second run does it once this one has ended)` };
+    },
+  },
   'issuer-types': {
     title: 'Name every credential type on the issuer\'s facets',
     run: async () => {
