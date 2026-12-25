@@ -44,6 +44,12 @@ export const ISSUER_PUBLISHED = { binding: 'ISSUER_PUBLISHED', entrypoint: 'Issu
  *  publication process. No key-service token: the status keys are reached only from the operator's host. */
 export const LIST_PUBLISHER_SECRETS = ['ESTATE_PUBLICATION_TOKEN'] as const;
 export const ESTATE_PUBLICATION_BINDING = 'ESTATE_PUBLICATION';
+/** The vault's setting that says the publisher binding is the estate's signer Worker (apps/vault estate-issuer-worker.ts). */
+export const ESTATE_SIGNING_VAR = 'ESTATE_SIGNING';
+export type PublicationRoute = { station: string; direct?: undefined } | { direct: string; station?: undefined };
+const publicationBinding = (estate: string, to: PublicationRoute) => to.direct === undefined
+  ? '[[env.' + estate + '.vpc_services]]\nbinding = "' + ESTATE_PUBLICATION_BINDING + '"\nservice_id = "' + to.station + '"'
+  : '[[env.' + estate + '.services]]\nbinding = "' + ESTATE_PUBLICATION_BINDING + '"\nservice = "' + to.direct + '"';
 export const membershipServices = (estate: string, vault = estate + '-vault') => {
   requireThat(ID.test(estate) && /^[a-z0-9-]{1,63}$/.test(vault), 'invalid_estate');
   return { ESTATE_MEMBERSHIP_ISSUER: vault, ESTATE_MEMBERSHIP_TRUST: estate + '-membership-trust' } as const;
@@ -96,7 +102,9 @@ export interface IssuerHostInput {
    * the issuer's record (the runtime's `ISSUER` value, status mode `vault`), the revision key's public pins, and the
    * id of the VPC service that reaches the estate station's publication process on the operator's host.
    */
-  publisher?: { record: Record<string, unknown>; revision: { keyId: string; publicKeyJwk: Record<string, unknown> }; publicationVpcServiceId: string };
+  publisher?: { record: Record<string, unknown>; revision: { keyId: string; publicKeyJwk: Record<string, unknown> } } &
+    /** Exactly one: the station's VPC service, or (the direct arrangement) the estate's signer Worker. */
+    ({ publicationVpcServiceId: string; signerService?: undefined } | { signerService: string; publicationVpcServiceId?: undefined });
 }
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const noSecret = (text: string) => !text.includes("'") && !/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
@@ -127,14 +135,18 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
       String(publisher.record['agent']).toLowerCase() === input.pins['issuer'] && publisher.record['chainId'] === input.pins['chainId'] &&
       Object.keys(publisher.revision).sort().join() === 'keyId,publicKeyJwk' &&
       /^issuer-publication:[A-Za-z0-9._:-]{1,190}$/.test(publisher.revision.keyId) && !!jwk && Object.keys(jwk).sort().join() === 'crv,kty,x,y' &&
-      UUID.test(publisher.publicationVpcServiceId) && noSecret(record) && noSecret(revision), 'invalid_list_publisher');
+      (publisher.signerService === undefined ? UUID.test(publisher.publicationVpcServiceId ?? '') : publisher.publicationVpcServiceId === undefined && /^[a-z0-9-]{1,63}$/.test(publisher.signerService)) &&
+      noSecret(record) && noSecret(revision), 'invalid_list_publisher');
   }
   let sections = own(source, estate);
   let toml = source;
   const append = (block: string) => { toml = toml.trimEnd() + '\n\n' + block + '\n'; };
 
   const vars: [string, string][] = [['ESTATE_ISSUER_HOST', "'" + text + "'"], ['COMMONS_FINALITY_URL', '"' + input.commonsFinalityUrl + '"'], ['ISSUER_OBSERVER_URL', '"' + input.observerUrl + '"'],
-    ...(publisher ? [['ESTATE_ISSUER_RECORD', "'" + record + "'"], ['ISSUER_REVISION', "'" + revision + "'"]] as [string, string][] : [])];
+    ...(publisher ? [['ESTATE_ISSUER_RECORD', "'" + record + "'"], ['ISSUER_REVISION', "'" + revision + "'"]] as [string, string][] : []),
+    ...(publisher?.signerService ? [[ESTATE_SIGNING_VAR, '"direct"']] as [string, string][] : [])];
+  // The setting and the binding are one arrangement: a block that says direct while the station is staged stops here.
+  requireThat(!!publisher?.signerService || !new RegExp('^\\s*' + ESTATE_SIGNING_VAR + '\\s*=', 'm').test(own(source, estate).find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!), 'conflicting_issuer_host_setting');
   const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
   let stamped = table.trimEnd();
   for (const [key, value] of vars) {
@@ -166,7 +178,7 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
     if (!had.length) append(want);
   }
   if (publisher) {
-    const want = '[[env.' + estate + '.vpc_services]]\nbinding = "' + ESTATE_PUBLICATION_BINDING + '"\nservice_id = "' + publisher.publicationVpcServiceId + '"';
+    const want = publicationBinding(estate, publisher.signerService === undefined ? { station: publisher.publicationVpcServiceId! } : { direct: publisher.signerService });
     const had = bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING);
     requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
@@ -266,4 +278,23 @@ export function membershipTrustWorkerConfig(input: Parameters<typeof membershipW
     '[vars]', ...Object.entries(trust.vars).map(([k, v]) => line(k, v)), '',
     ...trust.services.flatMap((b) => ['[[services]]', 'binding = "' + b.binding + '"', 'service = "' + b.service + '"', '']),
   ].join('\n');
+}
+
+/**
+ * MOVE the vault's list publisher between the two arrangements, in this estate's block only: the one
+ * `ESTATE_PUBLICATION` binding is replaced (the station's VPC service, or the estate's signer Worker) and
+ * `ESTATE_SIGNING` is set or removed with it. This is the one place a binding is rewritten, and only by the
+ * `signing-route` step. It refuses a block with no publisher binding, or more than one. Idempotent.
+ */
+export function routeIssuerPublication(source: string, estate: string, to: PublicationRoute): string {
+  requireThat(ID.test(estate) && (to.direct === undefined ? UUID.test(to.station ?? '') : to.station === undefined && /^[a-z0-9-]{1,63}$/.test(to.direct)), 'invalid_publication_route');
+  const sections = own(source, estate);
+  const had = bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING);
+  requireThat(had.length === 1 && /^\s*\[\[env\.[a-z0-9-]+\.(vpc_services|services)\]\]/.test(had[0]!), 'no_list_publisher_to_move');
+  const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
+  const setting = new RegExp('^[ \\t]*' + ESTATE_SIGNING_VAR + '[ \\t]*=.*\\n?', 'm');
+  // The table and the binding keep their own trailing space, so a move there and back leaves the file as it was.
+  const vars = to.direct === undefined ? table.replace(setting, '') : setting.test(table) ? table.replace(setting, ESTATE_SIGNING_VAR + ' = "direct"\n') : table.replace(/\s*$/, (end) => '\n' + ESTATE_SIGNING_VAR + ' = "direct"' + (end || '\n'));
+  const want = publicationBinding(estate, to);
+  return sections.map((s) => s === table ? vars : s === had[0] ? want + (/\s*$/.exec(s)![0] || '\n') : s).join('');
 }

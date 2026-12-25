@@ -97,7 +97,22 @@ export interface OperatorIssuerPins {
    *                  the operator made them: each one's id there and its public key. The two list keys are the
    *                  issuer's two facet keys, so they must be the ones the declared facets name.
    */
-  publication: { vpcServiceId: string; evidence: { issuer: string; audience: string }; keys: Record<'es256-vc-jose' | 'es256-sd-jwt' | 'revision', StatusKeyPin> };
+  publication: { vpcServiceId?: string; evidence: { issuer: string; audience: string }; keys: Record<'es256-vc-jose' | 'es256-sd-jwt' | 'revision', StatusKeyPin> };
+  /**
+   * THE DIRECT ARRANGEMENT (estate-direct-signing.mts), all public. With this block the estate's signer Worker asks
+   * the SHARED key service itself, and then:
+   *   tenantId          the tenant THERE that holds the estate's three status keys (`publication.keys` are its keys);
+   *   release           the release signer: ONE process on the operator's host for every estate on this key
+   *                     service. `vpcServiceId` is the shared private network service to it; `evidence` and
+   *                     `revision` are its two managed keys (address, the host identity that may use it, public half);
+   *   `issuance.evidence` and `publication.evidence` name the shared key service's `[authority_evidence]` and
+   *                     `[revision_evidence]` issuer and audience, which are the release signer's two authorities;
+   *   accreditors       when this estate's signer also signs accreditor status lists: their tenant, the hourly
+   *                     ceiling, the entries, the key purposes its caller may use and each status Worker's token digest.
+   * The two VPC service ids are then needed only to move the estate back to the station.
+   */
+  direct?: { tenantId: string; release: { vpcServiceId: string; evidence: ManagedKeyPin; revision: ManagedKeyPin };
+    accreditors?: { tenant: string; maxPerHour: number; entries: { account: string; keyId: string; role: string }[]; purposes: string[]; callerSha256: string[] } };
   periodMs?: number;
   tickMs?: number;
   /** The issue path (estate-issuance-steps.mts `IssuanceOperatorPins`): the VPC service of the estate station's
@@ -112,8 +127,12 @@ export interface OperatorIssuerPins {
   placeholders?: string[];
 }
 export interface StatusKeyPin { akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } }
-const OPERATOR_OPTIONAL = ['approverSha256', 'issuance', 'mailbox', 'periodMs', 'placeholders', 'tickMs', 'townEpoch', 'townFinalityUrl'];
+const OPERATOR_OPTIONAL = ['approverSha256', 'direct', 'issuance', 'mailbox', 'periodMs', 'placeholders', 'tickMs', 'townEpoch', 'townFinalityUrl'];
 const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'commonsEpoch', 'commonsFinalityUrl', 'observerId', 'observerUrl', 'predicate', 'publication', 'rootDigest', 'townFinalityService'];
+export interface ManagedKeyPin { keyUrl: string; clientId: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } }
+const managedKey = (m: ManagedKeyPin | undefined) => !!m && Object.keys(m).sort().join() === 'clientId,keyUrl,publicKeyJwk' &&
+  /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net\/keys\/[A-Za-z0-9-]{1,127}\/[a-f0-9]{32}$/.test(m.keyUrl) && UUID.test(m.clientId) &&
+  statusKey({ akcsKeyId: 'managed', publicKeyJwk: m.publicKeyJwk });
 const statusKey = (k: StatusKeyPin | undefined) => !!k && Object.keys(k).sort().join() === 'akcsKeyId,publicKeyJwk' && /^[\w.:-]{1,200}$/.test(k.akcsKeyId) &&
   Object.keys(k.publicKeyJwk ?? {}).sort().join() === 'crv,kty,x,y' && k.publicKeyJwk.kty === 'EC' && k.publicKeyJwk.crv === 'P-256' && [k.publicKeyJwk.x, k.publicKeyJwk.y].every((c) => /^[\w-]{43}$/.test(c));
 
@@ -130,7 +149,17 @@ export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
   need(SERVICE.test(p.townFinalityService) && SERVICE.test(p.accreditationService) && p.townFinalityService !== p.accreditationService, 'the two town services are distinct Worker names');
   need(p.approverSha256 === undefined || SHA.test(p.approverSha256), 'approverSha256 is a SHA-256 in hex');
   const is = p.issuance;
-  need(is === undefined || (Object.keys(is).every((k) => ['actor', 'baseUrl', 'evidence', 'issuerCallerSha256', 'vpcServiceId'].includes(k)) && UUID.test(is.vpcServiceId) &&
+  const dr = p.direct;
+  need(dr === undefined || (Object.keys(dr).every((k) => ['accreditors', 'release', 'tenantId'].includes(k)) && /^[a-z][a-z0-9-]{1,62}$/.test(dr.tenantId) &&
+    !!dr.release && Object.keys(dr.release).sort().join() === 'evidence,revision,vpcServiceId' && UUID.test(dr.release.vpcServiceId) && managedKey(dr.release.evidence) && managedKey(dr.release.revision) &&
+    dr.release.evidence.keyUrl !== dr.release.revision.keyUrl && dr.release.evidence.publicKeyJwk.x !== dr.release.revision.publicKeyJwk.x &&
+    (dr.accreditors === undefined || (Object.keys(dr.accreditors).sort().join() === 'callerSha256,entries,maxPerHour,purposes,tenant' && /^[a-z][a-z0-9-]{1,62}$/.test(dr.accreditors.tenant) &&
+      dr.accreditors.tenant !== dr.tenantId && Number.isSafeInteger(dr.accreditors.maxPerHour) && dr.accreditors.maxPerHour >= 1 && dr.accreditors.maxPerHour <= 60 &&
+      Array.isArray(dr.accreditors.entries) && dr.accreditors.entries.length >= 1 && dr.accreditors.entries.length <= 8 &&
+      Array.isArray(dr.accreditors.purposes) && dr.accreditors.purposes.length >= 1 && dr.accreditors.purposes.every((x) => /^issuer-key:[A-Za-z0-9_.:-]{1,189}$/.test(x)) &&
+      Array.isArray(dr.accreditors.callerSha256) && dr.accreditors.callerSha256.length >= 1 && dr.accreditors.callerSha256.every((x) => SHA.test(x)) && new Set(dr.accreditors.callerSha256).size === dr.accreditors.callerSha256.length))),
+    'direct names the tenant at the shared key service and the release signer (release: vpcServiceId and two distinct managed keys, evidence and revision), and optionally accreditors: tenant, maxPerHour, entries, purposes, callerSha256');
+  need(is === undefined || (Object.keys(is).every((k) => ['actor', 'baseUrl', 'evidence', 'issuerCallerSha256', 'vpcServiceId'].includes(k)) && (UUID.test(is.vpcServiceId ?? '') || (!!dr && is.vpcServiceId === undefined)) &&
     is.evidence && Object.keys(is.evidence).every((k) => ['audience', 'issuer', 'managed'].includes(k)) && httpsOrigin(is.evidence.issuer) && /^[A-Za-z0-9._:-]{1,160}$/.test(is.evidence.audience) &&
     (is.evidence.managed === undefined || (Object.keys(is.evidence.managed).sort().join() === 'clientId,keyUrl,publicKeyJwk' && typeof is.evidence.managed.keyUrl === 'string' && typeof is.evidence.managed.clientId === 'string' &&
       statusKey({ akcsKeyId: 'managed', publicKeyJwk: is.evidence.managed.publicKeyJwk }))) &&
@@ -140,7 +169,7 @@ export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
   need(p.townFinalityUrl === undefined || httpsOrigin(p.townFinalityUrl), 'townFinalityUrl is an https origin');
   need(p.placeholders === undefined || (Array.isArray(p.placeholders) && p.placeholders.every((x) => typeof x === 'string' && /^[\w.-]{1,80}$/.test(x))), 'placeholders is a list of paths');
   const pub = p.publication;
-  need(pub && Object.keys(pub).sort().join() === 'evidence,keys,vpcServiceId' && UUID.test(pub.vpcServiceId) &&
+  need(pub && (Object.keys(pub).sort().join() === 'evidence,keys,vpcServiceId' ? UUID.test(pub.vpcServiceId ?? '') : !!dr && Object.keys(pub).sort().join() === 'evidence,keys') &&
     pub.evidence && Object.keys(pub.evidence).sort().join() === 'audience,issuer' && httpsOrigin(pub.evidence.issuer) && /^[A-Za-z0-9._:-]{1,128}$/.test(pub.evidence.audience),
     'publication names the VPC service id of the estate station\'s publication process and the isolated listener\'s revision evidence issuer and audience');
   need(pub.keys && Object.keys(pub.keys).sort().join() === 'es256-sd-jwt,es256-vc-jose,revision' && Object.values(pub.keys).every(statusKey) &&
@@ -181,6 +210,9 @@ export interface IssuerHostFacts {
   tokens: IssuerTokenDigests;
   vault: string;
   runtime: string;
+  /** The estate's signer Worker, when the estate is on the direct arrangement (its issuance record says so). The
+   *  vault's publisher binding is then a service binding to it and never the station's VPC service. */
+  signerService?: string;
 }
 
 /**
@@ -211,7 +243,14 @@ export function issuerHostPlan(f: IssuerHostFacts) {
   need(same(jose, keys['es256-vc-jose']) && same(sdJwt, keys['es256-sd-jwt']),
     'the declared facets are not over the operator\'s keys on the isolated listener (publication.keys): the issuer must be declared from those keys before it can publish');
   const revision = { keyId: 'issuer-publication:' + jose!.document.facet.keyId!.split(':').at(-1), publicKeyJwk: keys.revision.publicKeyJwk };
-  const tenantId = f.estate + '-issuer-v1';
+  // One arrangement: the signer Worker when the estate's record says direct, otherwise the station's VPC service.
+  need(f.signerService === undefined ? UUID.test(f.operator.publication.vpcServiceId ?? '') : SERVICE.test(f.signerService) && !!f.operator.direct,
+    f.signerService === undefined ? 'the operator\'s pins lack the VPC service id of the estate station\'s publication process (publication.vpcServiceId), and the estate is not on the direct arrangement'
+      : 'the estate is on the direct arrangement and the operator\'s pins have no direct block');
+  const publisherRoute = f.signerService === undefined ? { publicationVpcServiceId: f.operator.publication.vpcServiceId! } : { signerService: f.signerService };
+  // The tenant that holds the three status keys: on the isolated listener `<estate>-issuer-v1`; on the direct
+  // arrangement the one the operator's pins name at the shared key service.
+  const tenantId = f.signerService === undefined ? f.estate + '-issuer-v1' : f.operator.direct!.tenantId;
   need(SERVICE.test(f.vault) && SERVICE.test(f.runtime) && new Set([f.vault, f.runtime, f.operator.townFinalityService, f.operator.accreditationService]).size === 4, 'the Worker names must be distinct');
   const { kty, crv, x, y } = jose!.document.facet.publicKeyJwk as { kty: string; crv: string; x: string; y: string };
   const facets = [jose!.document.facet.keyId!, sdJwt!.document.facet.keyId!] as const;
@@ -231,7 +270,7 @@ export function issuerHostPlan(f: IssuerHostFacts) {
     /** `stageIssuerHost` on the vault's generated settings. */
     vault: { estate: f.estate, pins: hostPins, townFinalityService: f.operator.townFinalityService, commonsFinalityUrl: f.operator.commonsFinalityUrl,
       observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, senderEntrypoint: 'IssuerSender',
-      publisher: { record, revision, publicationVpcServiceId: f.operator.publication.vpcServiceId } },
+      publisher: { record, revision, ...publisherRoute } },
     /** `stageIssuerRuntime` and `stageMembershipBindings` on the runtime's generated settings. */
     runtime: { estate: f.estate, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
     /**

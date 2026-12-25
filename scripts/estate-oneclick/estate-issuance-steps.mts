@@ -81,17 +81,26 @@ export interface EstateIssuanceRecord {
   standing?: { wire: Record<string, unknown>; standingHash: string; approver: string; validUntil: number };
   /** The mailbox challenge's receipt key (public half) and the audience every consumer pins. */
   mailbox?: { publicKeyJwk: Jwk; audience: string; signer: 'worker-key' };
+  /** The estate's signer Worker (estate-direct-signing.mts), once `issuance-signer` installed it: the tenant at the
+   *  shared key service and its callers there. Installing it moves nothing. */
+  signer?: { worker: string; tenantId: string; callers: Record<string, string>; release: string };
+  /** WHICH ARRANGEMENT signs for this estate. Absent: the estate station on the operator's host. `direct`: the
+   *  signer Worker. Written only by `signing-route`; every step that stages a binding reads it. */
+  signing?: 'direct';
 }
 export const issuanceRecordFile = (estate: string) => { need(ID.test(estate), 'invalid estate id'); return `estates/${estate}.issuance.json`; };
 export function parseIssuanceRecord(text: string | undefined, estate: string): EstateIssuanceRecord {
   if (text === undefined) return { type: 'ap.estate-issuance.v1', estate };
   let r: EstateIssuanceRecord;
   try { r = JSON.parse(text) as EstateIssuanceRecord; } catch { throw Error('the issuance record is not JSON'); }
-  need(r?.type === 'ap.estate-issuance.v1' && r.estate === estate && Object.keys(r).every((k) => ['type', 'estate', 'approver', 'callers', 'standing', 'mailbox'].includes(k)), 'the issuance record is for another estate or of another shape');
+  need(r?.type === 'ap.estate-issuance.v1' && r.estate === estate && Object.keys(r).every((k) => ['type', 'estate', 'approver', 'callers', 'standing', 'mailbox', 'signer', 'signing'].includes(k)), 'the issuance record is for another estate or of another shape');
   need(!r.approver || (UUID.test(r.approver.keyId) && ADDRESS.test(r.approver.address)), 'the issuance record\'s approver is malformed');
   need(!r.callers || (Number.isSafeInteger(r.callers.validFrom) && Number.isSafeInteger(r.callers.expiresAt) && r.callers.validFrom < r.callers.expiresAt), 'the issuance record\'s caller window is malformed');
   need(!r.standing || (HEX32.test(r.standing.standingHash) && ADDRESS.test(r.standing.approver) && Number.isSafeInteger(r.standing.validUntil) && !!r.standing.wire), 'the issuance record\'s standing wire is malformed');
   need(!r.mailbox || (point(r.mailbox.publicKeyJwk) && !!r.mailbox.audience && r.mailbox.signer === 'worker-key'), 'the issuance record\'s mailbox pins are malformed');
+  need(!r.signer || (SERVICE.test(r.signer.worker) && /^[a-z][a-z0-9-]{1,62}$/.test(r.signer.tenantId) && UUID.test(r.signer.release) && !!r.signer.callers &&
+    Object.values(r.signer.callers).every((c) => /^[a-z][a-z0-9-]{1,40}$/.test(c))), 'the issuance record\'s signer is malformed');
+  need(r.signing === undefined || (r.signing === 'direct' && !!r.signer), 'the issuance record names an arrangement this build does not know, or direct with no signer installed');
   need(!/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text), 'the issuance record holds something shaped like a secret');
   return r;
 }
@@ -247,16 +256,16 @@ export function stationAuthorityOf(f: IssuanceFacts, operator: { issuance: Issua
 
 const noSecret = (text: string) => !/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 /** One `[vars]` line. A JSON value goes in a TOML literal string, so it may hold no single quote and no newline. */
-function tomlVar(key: string, value: string): string {
+export function tomlVar(key: string, value: string): string {
   need(/^[A-Z][A-Z0-9_]*$/.test(key) && !/[\n\r]/.test(value) && noSecret(value), `${key}: not a public one-line value`);
   if (!value.includes('"') && !value.includes('\\')) return `${key} = "${value}"`;
   need(!value.includes("'"), `${key}: a value with both quote kinds cannot be one TOML line`);
   return `${key} = '${value}'`;
 }
-const varsBlock = (vars: Record<string, string>) => Object.entries(vars).map(([k, v]) => tomlVar(k, v)).join('\n');
+export const varsBlock = (vars: Record<string, string>) => Object.entries(vars).map(([k, v]) => tomlVar(k, v)).join('\n');
 /** A descriptor town's chain gateway is a workers.dev Worker, often on the estate's own account: a Worker that reads
  *  the chain needs `global_fetch_strictly_public` to reach it (run.mts `publicFetch`). */
-const flags = (publicFetch: boolean) => `compatibility_flags = [${['nodejs_compat', ...(publicFetch ? ['global_fetch_strictly_public'] : [])].map((f) => `"${f}"`).join(', ')}]`;
+export const workerFlags = (publicFetch: boolean) => `compatibility_flags = [${['nodejs_compat', ...(publicFetch ? ['global_fetch_strictly_public'] : [])].map((f) => `"${f}"`).join(', ')}]`;
 const mailboxVars = (estate: string, homeOrigin: string, m: EstateIssuanceRecord['mailbox']): Record<string, string> => m
   ? { MAILBOX_RECEIPT_JWK: JSON.stringify(m.publicKeyJwk), MAILBOX_RECEIPT_ESTATE: estate, MAILBOX_RECEIPT_ORIGIN: homeOrigin, MAILBOX_RECEIPT_AUDIENCE: m.audience } : {};
 /** The four pins of the mailbox receipt key, as the runtime, the vault, the Home, the approver and the authority read them. */
@@ -303,7 +312,10 @@ export interface IssuanceWorkerFacts extends IssuanceFacts {
   akcs: { baseUrl: string; tenantId: string; protectionLevels?: string };
   /** SHA-256 (hex) of the authority Worker's token for the approver Worker. */
   approverCallerSha256: string;
-  vpcServiceId: string;
+  /** The VPC service of the estate station's authority. Required unless the estate is on the direct arrangement. */
+  vpcServiceId?: string;
+  /** The estate's signer Worker, when the estate's record says `signing: direct`. Then no VPC service is bound. */
+  signerService?: string;
   publicFetch: boolean;
 }
 
@@ -321,13 +333,14 @@ export function issuanceWorkerConfigs(f: IssuanceWorkerFacts) {
   need(!!f.townEpoch && f.townEpoch.length <= 128, 'no town epoch');
   need(httpsOrigin(f.akcs?.baseUrl) && !!f.akcs.tenantId, 'the estate\'s runtime settings lack AKCS_BASE_URL or AKCS_TENANT_ID');
   need(SHA.test(f.approverCallerSha256) && f.approverCallerSha256 !== f.issuerCallerSha256, 'the approver token and the issuer token must be two tokens');
-  need(UUID.test(f.vpcServiceId), 'the operator\'s pins lack the VPC service id of the estate station\'s authority (issuance.vpcServiceId)');
+  need((f.record.signing === 'direct') === (f.signerService !== undefined), 'the estate\'s record and the staged signer disagree about the arrangement');
+  need(f.signerService !== undefined ? SERVICE.test(f.signerService) : UUID.test(f.vpcServiceId ?? ''), 'the operator\'s pins lack the VPC service id of the estate station\'s authority (issuance.vpcServiceId)');
   need(f.issuer?.statusMode === 'vault', 'the issuer\'s status mode is not vault: run issuer-host first');
   const authorityConfig = JSON.stringify(config);
   const mailbox = mailboxVars(f.estate, f.homeOrigin, f.record.mailbox);
   const header = (name: string, what: string) => `# GENERATED by scripts/estate-oneclick/run.mts --only issuance-workers for ${f.estate}. Do not edit: run the step again.\n# ${what}\n`;
   const fill = (template: string, replace: Record<string, string>, vars: Record<string, string>) => {
-    let t = template.split('\n').filter((l) => !l.startsWith('#')).join('\n').replace(/^compatibility_flags = .*$/m, flags(f.publicFetch));
+    let t = template.split('\n').filter((l) => !l.startsWith('#')).join('\n').replace(/^compatibility_flags = .*$/m, workerFlags(f.publicFetch));
     for (const [from, to] of Object.entries(replace)) { need(t.includes(from), `the template no longer names ${from}`); t = t.split(from).join(to); }
     need(!/replace-|00000000-0000-0000-0000-000000000000/.test(t), 'the template names something this step does not fill');
     const block = varsBlock(vars);
@@ -344,9 +357,12 @@ export function issuanceWorkerConfigs(f: IssuanceWorkerFacts) {
       UNIVERSAL_SIGNATURE_VALIDATOR: f.universalSignatureValidator, TOWN_EPOCH: f.townEpoch,
       AKCS_BASE_URL: f.akcs.baseUrl, AKCS_TENANT_ID: f.akcs.tenantId, AKCS_APPROVER_KEY_ID: f.record.approver!.keyId,
       ...(f.akcs.protectionLevels ? { AKCS_ACCEPTED_PROTECTION_LEVELS: f.akcs.protectionLevels } : {}), ...mailbox });
-  const authority = header(names.authority, 'The evidence authority for the estate\'s credential types: src/evidence/estate-authority-worker.ts. Private: no route, no workers.dev host.') + fill(f.templates.authority,
-    { 'replace-estate-authority': names.authority, 'replace-estate-approver': names.approver, 'replace-town-finality': f.townFinalityService, 'service_id = "00000000-0000-0000-0000-000000000000"': `service_id = "${f.vpcServiceId}"` },
+  // The template is the station's. On the direct arrangement its one VPC binding becomes the signer's service binding.
+  const stationId = f.vpcServiceId ?? '11111111-1111-4111-8111-111111111111';
+  const viaStation = header(names.authority, 'The evidence authority for the estate\'s credential types: src/evidence/estate-authority-worker.ts. Private: no route, no workers.dev host.') + fill(f.templates.authority,
+    { 'replace-estate-authority': names.authority, 'replace-estate-approver': names.approver, 'replace-town-finality': f.townFinalityService, 'service_id = "00000000-0000-0000-0000-000000000000"': `service_id = "${stationId}"` },
     { AUTHORITY_CONFIG: authorityConfig, UNIVERSAL_SIGNATURE_VALIDATOR: f.universalSignatureValidator, TOWN_EPOCH: f.townEpoch, ...mailbox });
+  const authority = f.signerService === undefined ? viaStation : routeAuthorityConfig(viaStation, { direct: f.signerService });
   return {
     names, config,
     approver, authority,
@@ -372,7 +388,7 @@ export function mailboxWorkerConfig(f: MailboxWorkerFacts): string {
   return [
     `# GENERATED by scripts/estate-oneclick/run.mts --only mailbox-challenge for ${f.estate}. Do not edit: run the step again.`,
     '# The mailbox challenge: src/evidence/mailbox-challenge-worker.ts. Private: no route, no workers.dev host. Only the Home binds it.',
-    `name = "${name}"`, 'main = "src/evidence/mailbox-challenge-worker.ts"', 'compatibility_date = "2026-09-01"', flags(false),
+    `name = "${name}"`, 'main = "src/evidence/mailbox-challenge-worker.ts"', 'compatibility_date = "2026-09-01"', workerFlags(false),
     'workers_dev = false', 'preview_urls = false', 'routes = []', '',
     '[vars]', varsBlock({ EMAIL_FROM: f.emailFrom, MAIL_BRAND: f.brand, MAILBOX_ESTATE: f.estate, MAILBOX_ORIGIN: f.homeOrigin, MAILBOX_AUDIENCE: f.audience,
       MAILBOX_RECEIPT_JWK: JSON.stringify(f.publicKeyJwk), MAILBOX_RECEIPT_SIGNER: 'worker-key' }), '',
@@ -383,6 +399,21 @@ export function mailboxWorkerConfig(f: MailboxWorkerFacts): string {
   ].join('\n');
 }
 /** The audience of a mailbox receipt when the operator names none: the estate's own issuance, by name. */
+/**
+ * MOVE the authority Worker's settings file between the two arrangements: its one binding for the issuing signature
+ * (`BROKER_VPC`, the station; or `ESTATE_SIGNER`, the estate's signer Worker) and `BROKER_STATION` with it. The
+ * Worker refuses to start an order with both, with neither, or with a word that does not match its binding
+ * (email-transport.ts `callBroker`). Its `BROKER_CALLER` token is the same on both: each party pins its digest.
+ */
+export function routeAuthorityConfig(toml: string, to: { station: string; direct?: undefined } | { direct: string; station?: undefined }): string {
+  need(to.direct === undefined ? UUID.test(to.station ?? '') : to.station === undefined && SERVICE.test(to.direct), 'invalid authority route');
+  const binding = /^\[\[(?:vpc_services|services)\]\]\nbinding = "(?:BROKER_VPC|ESTATE_SIGNER)"\n(?:service_id|service) = "[^"\n]+"\n/gm;
+  const station = /^BROKER_STATION = "(?:estate|estate-direct)"$/gm;
+  need((toml.match(binding) ?? []).length === 1 && (toml.match(station) ?? []).length === 1, 'the authority settings do not name exactly one issuing-signature binding and one BROKER_STATION');
+  return toml.replace(binding, to.direct === undefined ? `[[vpc_services]]\nbinding = "BROKER_VPC"\nservice_id = "${to.station}"\n` : `[[services]]\nbinding = "ESTATE_SIGNER"\nservice = "${to.direct}"\n`)
+    .replace(station, `BROKER_STATION = "${to.direct === undefined ? 'estate' : 'estate-direct'}"`);
+}
+
 export const defaultMailboxAudience = (estate: string) => { need(ID.test(estate), 'invalid estate id'); return `urn:ap:estate-issuance:${estate}`; };
 
 /** Add one `[[env.<estate>.services]]` binding to an estate block. Idempotent; one that names another service stops the build. */

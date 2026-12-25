@@ -45,6 +45,9 @@ import { issueIntent, type EstateEvidenceRequest } from '../src/evidence/authori
 import { objectLedger, type LedgerObject } from '../src/evidence/object-ledger';
 import { MAILBOX_RECEIPT_TYPE, MAILBOX_RULE_ID, mailboxReceiptSigningInput } from '@ap-home/shared/mailbox-receipt';
 import { issuanceChain } from './helpers/issuance-chain';
+import { directSigner, releaseFixture, RELEASE_REVISION } from './helpers/direct-signer';
+import { callBroker, type Bridge } from '../src/evidence/email-transport';
+import { estateSignerConfig } from '../src/evidence/estate-signer';
 import { keyServiceFake } from './helpers/key-service-fake';
 import { mapStorage } from './helpers/object-storage';
 import {
@@ -713,5 +716,178 @@ describe.runIf(sqliteAvailable)('the approver Worker and the estate station, eac
       { types: [{ ...base.types[0]!, credentialType: 'urn:ap:Unknown' }] }, { types: [...base.types, ...base.types] }, { types: [] },
       { types: [{ ...base.types[0]!, badge: { ...base.types[0]!.badge, estate: 'other' } }] }, { keyId: 'issuer-key:sd-jwt:pilot-connect-1' }, { extra: true }])
       expect(estateEvidencePins.safeParse({ ...base, ...bad }).success).toBe(false);
+  });
+});
+
+// THE DIRECT ARRANGEMENT (Ring 0 spec 465 §6.2.3; decision register K44, K56): the estate station's issue checker in
+// the estate's signer Worker, asking the shared key service with its own caller and the release signer for the
+// evidence. Everything before the signer is the chain above, unchanged: the runtime, the host, the approver, the
+// authority Worker. The authority Worker reaches the signer by its real transport (`callBroker`).
+describe.runIf(sqliteAvailable)('the estate’s issuance through its signer Worker (the direct arrangement)', () => {
+  const callerToken = 'B'.repeat(48), vaultToken = 'V'.repeat(48);
+  async function direct(options: { mailbox?: boolean } = {}) {
+    const w = await world(options);
+    const { baseUrl: _listener, ...pins } = w.brokerPins;
+    const issue = { ...pins, tenantId: 'pilot-issuer-v1', evidence };
+    const jwk = (c: string) => ({ kty: 'EC' as const, crv: 'P-256' as const, x: c.repeat(43), y: 'y'.repeat(43) });
+    const publication = {
+      pins: { estate: 'pilot', issuer, homeOrigin, lists: [...facets], tenantId: 'pilot-issuer-v1', keyId: '11111111-2222-4333-8444-555555555555', publicationKeyId: 'issuer-publication:pilot-connect-1',
+        evidence: RELEASE_REVISION, chainId, townEpoch: 'ep_town', resolver: a('2'), predicate: hash('5'), maxPerHour: 6 },
+      keys: { lists: [{ akcsKeyId: settings.akcsKeyId, publicKeyJwk: w.publicKeyJwk }, { akcsKeyId: 'key-2', publicKeyJwk: jwk('b') }], revision: { publicKeyJwk: jwk('c') } },
+    };
+    const release = releaseFixture(w.sec, [
+      { estate: 'pilot', issuance: { subject: owner, issuerKeyId: facets[0], credentialTypes: Object.values(ESTATE_CREDENTIAL_TYPES).map((r) => r.signedType) },
+        revision: { tenantId: 'pilot-issuer-v1', keyId: publication.pins.keyId, publicationKeyId: publication.pins.publicationKeyId, issuer } },
+      { estate: 'other', issuance: { subject: a('9'), issuerKeyId: 'issuer-key:vc-jose:other-connect-1', credentialTypes: ['urn:ap:EstateMember'] },
+        revision: { tenantId: 'other-issuer-v1', keyId: '11111111-2222-4333-8444-555555555556', publicationKeyId: 'issuer-publication:other-connect-1', issuer: 'eip155:41:' + a('9') } },
+    ], w.evidenceKey);
+    const parsed = estateSignerConfig(JSON.stringify({ kms: { baseUrl: 'https://keys.example' }, issue, publication,
+      callers: { issue: { tokenHash: 'a'.repeat(64), validFrom: 1, expiresAt: 2 }, publication: { tokenHash: 'b'.repeat(64), validFrom: 1, expiresAt: 2 } } }));
+    // The shared key service: this Worker's `issue` caller, in the estate's tenant, under evidence.
+    const asked: { tenantId: string; caller: string; keyId: string; purpose: string; evidence?: { audience: string; evidenceToken: string } }[] = [];
+    const sign = vi.fn(async (ask: Parameters<Parameters<typeof directSigner>[3]['sign']>[0]) => {
+      asked.push({ tenantId: ask.tenantId, caller: ask.caller, keyId: ask.keyId, purpose: ask.purpose, ...(ask.evidence ? { evidence: ask.evidence } : {}) });
+      if (ask.tenantId !== 'pilot-issuer-v1' || ask.caller !== 'issue' || ask.purpose !== 'ES256_ISSUE_SHA256') throw Error('not this caller');
+      return w.keyService.issue('station', ask.keyId, ask.message, ask.evidence?.evidenceToken);
+    });
+    const signerCustody = vi.fn(async () => w.world.custodies && w.world.stationCustody);
+    const make = (releaseIndex = 0) => directSigner({ issue: parsed.issue, publication: parsed.publication }, { issue: callerToken, publication: vaultToken }, () => w.sec() * 1000,
+      { sign, release: release.client(releaseIndex), custodies: signerCustody, readCommitment: async () => hash('0') });
+    let signer = make();
+    const env = (change: Partial<Bridge> = {}) => ({ BROKER_CALLER: callerToken, BROKER_STATION: 'estate-direct', ESTATE_SIGNER: { fetch: (request: Request) => signer.fetch(request) }, ...change }) as Bridge;
+    const transport = { env: env() };
+    w.brokered.mockImplementation(async (request) => {
+      w.askedOfBroker.push(request);
+      const out = await callBroker(transport.env, 'issue', request);
+      if (typeof out.signature !== 'string' || Object.keys(out).length !== 1) throw Error('evidence_denied');
+      return out.signature;
+    });
+    return { w, release, sign, asked, signerCustody, transport, env, parsed, issue, publication, swap: (releaseIndex: number) => { signer = make(releaseIndex); }, signer: () => signer };
+  }
+
+  it('issues both rows: the signer re-checks the order, the release signer writes the evidence, the shared key service signs once each', async () => {
+    const d = await direct();
+    await d.w.host.publication.tick();
+    const receipt = d.w.confirm('alice', 'eip155:41:' + member);
+    const out = await d.w.results({ action: 'connect', types: ['member', 'email'], receipt });
+    expect(out).toEqual({ member: expect.objectContaining({ held: true, standing: 'valid', issuer: issuerDid }), email: expect.objectContaining({ held: true, standing: 'valid', issuer: issuerDid }) });
+    // The station's process was never asked: an estate is on one arrangement.
+    expect(d.w.stationIssue).not.toHaveBeenCalled();
+    expect(d.sign).toHaveBeenCalledTimes(2);
+    expect(d.asked.map(({ evidence: _e, ...rest }) => rest)).toEqual([0, 1].map(() => ({ tenantId: 'pilot-issuer-v1', caller: 'issue', keyId: settings.akcsKeyId, purpose: 'ES256_ISSUE_SHA256' })));
+    expect(d.asked.every((x) => x.evidence!.audience === facets[0])).toBe(true);
+    // The evidence: the release signer's, for this estate's facet and issuer agent, 30 seconds.
+    expect(d.release.state.asked.map((x) => x.path)).toEqual(['/v1/release/issuance', '/v1/release/issuance']);
+    const claims = JSON.parse(Buffer.from(d.asked[0]!.evidence!.evidenceToken.split('.')[1]!, 'base64url').toString());
+    expect(claims).toMatchObject({ iss: evidence.issuer, aud: evidence.audience, sub: owner, issuer_key_id: facets[0], credential_type: ESTATE_CREDENTIAL_TYPES.member.signedType });
+    expect(claims.exp - claims.iat).toBe(30);
+    // The signer made its own custody read, and spent the mailbox receipt in its own ledger.
+    expect(d.signerCustody).toHaveBeenCalled();
+    expect(d.signer().db.prepare('SELECT COUNT(*) AS n FROM bound').get()).toEqual({ n: 1 });
+    expect(Number((d.signer().db.prepare('SELECT COUNT(*) AS n FROM spent').get() as { n: number }).n)).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a request the signer already answered is not signed again, and one without custody by its own read is not signed at all', async () => {
+    const d = await direct({ mailbox: false });
+    await d.w.host.publication.tick();
+    expect(await d.w.results({ action: 'connect', types: ['member'] })).toMatchObject({ member: { held: true } });
+    const first = d.w.askedOfBroker[0]!;
+    await expect(callBroker(d.transport.env, 'issue', first)).rejects.toThrow('authority_offline');   // spent
+    expect(d.sign).toHaveBeenCalledTimes(1);
+    const other = await direct({ mailbox: false });
+    await other.w.host.publication.tick();
+    other.w.world.stationCustody = false;
+    expect(await other.w.results({ action: 'connect', types: ['member'] })).not.toMatchObject({ member: { held: true } });
+    expect(other.w.brokered).toHaveBeenCalledTimes(1);
+    expect(other.sign).not.toHaveBeenCalled();
+    expect(other.release.state.asked).toEqual([]);
+  });
+
+  it('stops when the release signer will not write for this estate, or is away: nothing is asked of the key service', async () => {
+    const d = await direct({ mailbox: false });
+    await d.w.host.publication.tick();
+    d.swap(1);   // the signer holds ANOTHER estate's release token
+    expect(await d.w.results({ action: 'connect', types: ['member'] })).not.toMatchObject({ member: { held: true } });
+    expect(d.release.state.asked).toHaveLength(1);
+    expect(d.sign).not.toHaveBeenCalled();
+    const away = await direct({ mailbox: false });
+    await away.w.host.publication.tick();
+    away.release.state.down = true;
+    expect(await away.w.results({ action: 'connect', types: ['member'] })).not.toMatchObject({ member: { held: true } });
+    expect(away.sign).not.toHaveBeenCalled();
+  });
+
+  it('answers the issue route to the authority Worker’s token only, at its own origin, and logs no request', async () => {
+    const d = await direct({ mailbox: false });
+    await d.w.host.publication.tick();
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let held: EstateEvidenceRequest | undefined;
+    d.w.brokered.mockImplementationOnce(async (request) => { held = JSON.parse(JSON.stringify(request)); throw Error('held'); });
+    await d.w.results({ action: 'connect', types: ['member'] });
+    const ask = (change: { token?: string; url?: string; headers?: Record<string, string> } = {}) => d.signer().fetch(new Request(change.url ?? 'https://estate-signer.internal/v1/estate-signer/issue',
+      { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer ' + (change.token ?? callerToken), ...change.headers }, body: JSON.stringify(held) }));
+    for (const refused of [ask({ token: vaultToken }), ask({ token: 'x'.repeat(48) }), ask({ url: 'http://127.0.0.1:8791/v1/estate-authority/issue' }),
+      ask({ url: 'https://estate-signer.internal/v1/estate-signer/publish' }), ask({ url: 'https://estate-signer.internal/v1/estate-authority/issue' }), ask({ headers: { authorization: 'Bearer x' } })]) {
+      const answer = await refused;
+      expect(answer.status).toBe(403);
+      expect(Object.keys(await answer.json() as object)).toEqual(['error']);
+    }
+    expect(d.sign).not.toHaveBeenCalled();
+    const ok = await ask();
+    expect(ok.status).toBe(200);
+    expect(Object.keys(await ok.json() as object)).toEqual(['signature']);
+    const said = logged.mock.calls.map((c) => String(c[0])).join('\n');
+    for (const secret of [callerToken, vaultToken, member, held!.document ? JSON.stringify(held!.document).slice(0, 40) : member]) expect(said).not.toContain(secret);
+    logged.mockRestore();
+  });
+
+  it('an estate is on one arrangement: the transport refuses a mixed or unknown setting before anything is sent', async () => {
+    const d = await direct({ mailbox: false });
+    const request = { any: 'thing' };
+    const vpc = { fetch: vi.fn(async () => Response.json({ signature: 'x' })) };
+    const signerBinding = { fetch: vi.fn(async () => Response.json({ signature: 'x' })) };
+    const cases: Partial<Bridge>[] = [
+      { BROKER_STATION: 'estate-direct', ESTATE_SIGNER: undefined },                         // direct, no signer bound
+      { BROKER_STATION: 'estate-direct', ESTATE_SIGNER: signerBinding, BROKER_VPC: vpc },     // direct, the station still bound
+      { BROKER_STATION: 'estate-direct', ESTATE_SIGNER: signerBinding, BROKER_ORIGIN: 'https://x.example' },
+      { BROKER_STATION: 'estate', ESTATE_SIGNER: signerBinding, BROKER_VPC: vpc },            // the station, the signer also bound
+      { BROKER_STATION: 'estate', ESTATE_SIGNER: signerBinding },
+      { BROKER_STATION: 'direct', ESTATE_SIGNER: signerBinding },                             // an unknown word
+    ];
+    for (const change of cases) await expect(callBroker({ BROKER_CALLER: callerToken, ...change } as Bridge, 'issue', request)).rejects.toThrow('authority_offline');
+    expect(vpc.fetch).not.toHaveBeenCalled();
+    expect(signerBinding.fetch).not.toHaveBeenCalled();
+    // The direct transport carries only the issue role.
+    for (const role of ['holder', 'issuer', 'vault'] as const) await expect(callBroker(d.env(), role, request)).rejects.toThrow('authority_offline');
+    // Each arrangement addresses its own party.
+    await callBroker({ BROKER_CALLER: callerToken, BROKER_STATION: 'estate', BROKER_VPC: vpc } as unknown as Bridge, 'issue', request);
+    expect((vpc.fetch.mock.calls[0] as unknown as [Request])[0].url).toBe('http://127.0.0.1:8791/v1/estate-authority/issue');
+    await callBroker({ BROKER_CALLER: callerToken, BROKER_STATION: 'estate-direct', ESTATE_SIGNER: signerBinding } as unknown as Bridge, 'issue', request);
+    expect((signerBinding.fetch.mock.calls[0] as unknown as [Request])[0].url).toBe('https://estate-signer.internal/v1/estate-signer/issue');
+  });
+
+  it('parses its configuration strictly: one estate, one tenant and one issuer in both halves, and no managed key', async () => {
+    const d = await direct();
+    const base = { kms: { baseUrl: 'https://keys.example' }, issue: d.issue, publication: d.publication,
+      callers: { issue: { tokenHash: 'a'.repeat(64), validFrom: 1, expiresAt: 2 }, publication: { tokenHash: 'b'.repeat(64), validFrom: 1, expiresAt: 2 } } };
+    const parse = (change: Record<string, unknown> = {}) => estateSignerConfig(JSON.stringify({ ...base, ...change }));
+    expect(parse().issue.tenantId).toBe('pilot-issuer-v1');
+    const entry = { account: 'eip155:41:' + a('a'), keyId: 'accreditor-list-a', role: 'root-status' };
+    expect(parse({ accreditors: { tenant: 'ap1-accreditors-v1', maxPerHour: 4, entries: [entry] },
+      callers: { ...base.callers, accreditors: [{ tokenHash: 'c'.repeat(64), validFrom: 1, expiresAt: 2 }] } }).accreditors).toMatchObject({ tenant: 'ap1-accreditors-v1' });
+    for (const bad of [
+      { issue: { ...d.issue, tenantId: undefined } }, { issue: { ...d.issue, tenantId: 'other-issuer-v1' } }, { issue: { ...d.issue, estate: 'other' } },
+      { issue: { ...d.issue, evidence: d.w.brokerPins.evidence } },                              // a managed key is the station's
+      { issue: { ...d.issue, evidence: RELEASE_REVISION } },                                    // one authority for both
+      { issue: { ...d.issue, baseUrl: 'https://elsewhere.example' } }, { kms: { baseUrl: 'http://keys.example' } }, { kms: { baseUrl: 'https://keys.example/x' } },
+      { publication: { ...d.publication, pins: { ...d.publication.pins, issuer: 'eip155:41:' + a('9') } } },
+      { publication: { ...d.publication, keys: { ...d.publication.keys, lists: [{ ...d.publication.keys.lists[0], akcsKeyId: 'key-9' }, d.publication.keys.lists[1]] } } },
+      { callers: { issue: base.callers.issue, publication: base.callers.issue } }, { callers: { issue: base.callers.issue } },
+      { accreditors: { tenant: 'ap1-accreditors-v1', maxPerHour: 4, entries: [entry] } },      // accreditors without a caller
+      { callers: { ...base.callers, accreditors: [{ tokenHash: 'c'.repeat(64), validFrom: 1, expiresAt: 2 }] } },
+      { accreditors: { tenant: 'pilot-issuer-v1', maxPerHour: 4, entries: [entry] }, callers: { ...base.callers, accreditors: [{ tokenHash: 'c'.repeat(64), validFrom: 1, expiresAt: 2 }] } },
+      { extra: 1 },
+    ]) expect(() => parse(bad), JSON.stringify(bad).slice(0, 100)).toThrow('estate_signer_not_configured');
+    expect(() => estateSignerConfig(undefined)).toThrow('estate_signer_not_configured');
   });
 });
