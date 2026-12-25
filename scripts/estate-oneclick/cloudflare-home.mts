@@ -62,29 +62,74 @@ export function reservation(id:string,town:string,bindings:Binding[]) {
   return {host,db};
 }
 
-/** `services`: the Home's private service bindings (the mailbox challenge Worker, `MAILBOX_CHALLENGE`). The
- *  generated config is rebuilt from the template on every build, so a binding lives only if the build names it. */
-export async function prepareCloudflare(id:string,town:string,expected?:string,services:{binding:string;service:string}[]=[]) {
+/**
+ * The Home's generated Wrangler config, whole. Pure: the tracked template, what the live Home reserves, and what the
+ * build names. The config is rebuilt from the template on every build and deployed without `--keep-vars`, so a
+ * binding or a plain variable lives only if it is named here:
+ *   `services`  the Home's private service bindings (the mailbox challenge Worker, `MAILBOX_CHALLENGE`)
+ *   `vars`      the declaration's release variables of the Home (estate-shape.mts `ReleaseBindings.home.vars`)
+ * A declared variable may not take the name of a Worker secret: the upload would be refused, or the secret shadowed.
+ */
+export function homeConfig(template:Record<string,unknown>,id:string,town:string,bindings:Binding[],
+    services:{binding:string;service:string}[]=[],vars:Settings={}) {
   const name=id+'-home';
+  const {host,db}=reservation(id,town,bindings);
+  const own=['AP_HOME_DOMAIN','AP_HOME_TOWN','AP_HOME_ESTATE','AP_HOME_STORAGE','SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_HOUR','SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_DAY'];
+  for (const [key,value] of Object.entries(vars)) {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || own.includes(key) || key.startsWith('NEXT_PUBLIC_') || typeof value!=='string' || !value)
+      throw Error('Invalid Home variable '+key);
+    if (bindings.some(b=>b.name===key && b.type!=='plain_text')) throw Error('The Home already holds '+key+' as a secret or a binding');
+  }
+  const config:Record<string,unknown>={...template,name,vars:{...(template.vars as Settings), ...vars, ...emailSendLimits(bindings), AP_HOME_DOMAIN:host,AP_HOME_TOWN:town,AP_HOME_ESTATE:id},
+    d1_databases:[{binding:'HOME_AUTH',database_name:name+'-auth',database_id:db}]};
+  if (services.some(b=>!/^[A-Z][A-Z0-9_]*$/.test(b.binding) || !/^[a-z0-9-]{1,63}$/.test(b.service) || b.service===name || Object.hasOwn(vars,b.binding)))
+    throw Error('Invalid Home service binding');
+  if (services.length) config.services=services.map(({binding,service})=>({binding,service}));
+  checkHomeConfig(config,name);
+  return {config,host};
+}
+
+/** The live Home's bindings, names and public values (Cloudflare returns no secret value). One GET. */
+export async function liveHomeBindings(id:string):Promise<Binding[]> {
   const account=process.env.CLOUDFLARE_ACCOUNT_ID;
   const token=process.env.CLOUDFLARE_API_TOKEN;
   if(!account || !token) throw Error('Missing Cloudflare account or token');
   const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
-  const response=await fetch(base+'scripts/'+name+'/settings',{headers:{authorization:'Bearer '+token},redirect:'error'});
+  const response=await fetch(base+'scripts/'+id+'-home/settings',{headers:{authorization:'Bearer '+token},redirect:'error'});
   if(!response.ok) throw Error('Reserve the Home first with ap-studio estate cloudflare ('+response.status+')');
-  const {bindings}=((await response.json()) as {result:{bindings:Binding[]}}).result;
-  const {host,db}=reservation(id,town,bindings);
+  return ((await response.json()) as {result:{bindings:Binding[]}}).result.bindings;
+}
+
+export async function prepareCloudflare(id:string,town:string,expected?:string,services:{binding:string;service:string}[]=[],vars:Settings={}) {
+  const {config,host}=homeConfig(JSON.parse(readFileSync(resolve(home,'wrangler.jsonc'),'utf8')),id,town,await liveHomeBindings(id),services,vars);
   if(expected && expected!==host) throw Error('Refusing a change of passkey domain');
-  const config=JSON.parse(readFileSync(resolve(home,'wrangler.jsonc'),'utf8'));
-  Object.assign(config,{name,vars:{...config.vars, ...emailSendLimits(bindings), AP_HOME_DOMAIN:host,AP_HOME_TOWN:town,AP_HOME_ESTATE:id},
-    d1_databases:[{binding:'HOME_AUTH',database_name:name+'-auth',database_id:db}]});
-  if (services.some(b=>!/^[A-Z][A-Z0-9_]*$/.test(b.binding) || !/^[a-z0-9-]{1,63}$/.test(b.service) || b.service===name))
-    throw Error('Invalid Home service binding');
-  if (services.length) config.services=services.map(({binding,service})=>({binding,service}));
-  checkHomeConfig(config,name);
   writeFileSync(cfg,JSON.stringify(config),{mode:0o600});
   run(['d1','execute','HOME_AUTH','--remote','--config',cfg,'--file','app/_lib/broker.sql','--yes']);
   return host;
+}
+
+/**
+ * THE HOME'S PUBLIC BUILD INPUTS, held to the estate's record (`estates/<id>.home-build.json`). Next writes every
+ * `NEXT_PUBLIC_*` value into the browser code at build time, and the three `DEMO_*_URL` values into its rewrites, so a
+ * build that lacks one silently ships another estate's default (the Home MCP delegates fall back to the first
+ * estate's). Nothing live can be read back to compare, so the record is the comparison: a build may add an input, and
+ * may not drop or change a recorded one. To change one on purpose, edit the record in the same change.
+ */
+export const HOME_BUILD_URLS = ['DEMO_A2A_URL','DEMO_EDGE_URL','DEMO_MCP_URL'] as const;
+export const homeBuildFile = (id:string) => 'estates/'+id+'.home-build.json';
+export const homeBuildInputs = (params:Settings):Settings => Object.fromEntries(Object.entries(params)
+  .filter(([key,value])=>(key.startsWith('NEXT_PUBLIC_') || (HOME_BUILD_URLS as readonly string[]).includes(key)) && value!=null && value!=='')
+  .sort(([a],[b])=>a<b?-1:a>b?1:0));
+export function checkHomeBuildInputs(recorded:Settings|undefined, params:Settings) {
+  const inputs=homeBuildInputs(params);
+  if (Object.keys(inputs).some(k=>/PRIVATE|SECRET|TOKEN|_KEY$/.test(k))) throw Error('A Home build input is named like a secret');
+  if (!recorded) return {inputs,added:Object.keys(inputs)};
+  const dropped=Object.keys(recorded).filter(k=>!Object.hasOwn(inputs,k));
+  const changed=Object.keys(recorded).filter(k=>Object.hasOwn(inputs,k) && inputs[k]!==recorded[k]);
+  if (dropped.length || changed.length) throw Error('The Home build differs from its recorded public inputs'+
+    (dropped.length ? '; missing: '+dropped.join(', ') : '')+(changed.length ? '; changed: '+changed.join(', ') : '')+
+    '. Fix the build\'s inputs, or change the record on purpose');
+  return {inputs,added:Object.keys(inputs).filter(k=>!Object.hasOwn(recorded,k))};
 }
 
 // Signed sign-in mail uses redirect:'error'. Workers reject the request before
@@ -122,8 +167,10 @@ export function checkHomeDeployment(name:string, output:string|null, inspect:(ar
 }
 
 export function deployCloudflare(name: string, params: Settings) {
-  const allowed = ['PATH','HOME','CI','PNPM_HOME','TMPDIR','DEMO_A2A_URL','DEMO_EDGE_URL','DEMO_MCP_URL'];
-  const env = Object.fromEntries(Object.entries({...process.env,...params}).filter(([key])=>allowed.includes(key)||key.startsWith('NEXT_PUBLIC_') && Object.hasOwn(params,key)));
+  // Every public build input comes from `params` and nothing from this process: a DEMO_*_URL exported in the
+  // operator's shell would otherwise build another estate's addresses into this Home.
+  const allowed = ['PATH','HOME','CI','PNPM_HOME','TMPDIR'];
+  const env = {...Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.includes(key))), ...homeBuildInputs(params)};
   execFileSync(resolve(home,'node_modules/.bin/opennextjs-cloudflare'), ['build'], {
     cwd:home,env:{ ...env, NODE_OPTIONS:'--max-old-space-size=5120', NEXT_TELEMETRY_DISABLED:'1', AP_HOME_STORAGE:'d1' },
     stdio:'inherit',

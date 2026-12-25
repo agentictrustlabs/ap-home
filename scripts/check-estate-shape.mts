@@ -19,7 +19,7 @@ import {
   deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, deriveVaultStage, VAULT_DECLARED_SETTINGS,
   auditArchiveFindings, deriveAuditRetentionVar, wranglerR2Bucket, AUDIT_ARCHIVE_BINDING,
   runtimeAuditArchiveFindings, wranglerEnvHas, RUNTIME_AUDIT_CHAIN_BINDING, RUNTIME_AUDIT_RETENTION_CRON,
-  aimsDeclarationFindings,
+  aimsDeclarationFindings, releaseBindingFindings, wranglerServices,
 } from './estate-shape.mts';
 
 const argv = process.argv.slice(2);
@@ -66,6 +66,7 @@ for (const d of decls) {
   for (const f of runtimeSettingFindings(d)) add(d.id, 'runtime-settings', f.what, f.detail);
   // spec 450 §10 — the AIMS section: the registry agent (required on production) and declared absences only.
   for (const f of aimsDeclarationFindings(d)) add(d.id, 'aims', f.what, f.detail);
+  for (const f of releaseBindingFindings(d)) add(d.id, 'release-bindings', f.what, f.detail);
   if (!d.agents?.registry && d.stage !== 'production') console.warn(`! ${d.id}: declares no agents.registry — no AIMS conformance statement can be generated for it (a development estate may; a production one may not)`);
   // A declaration is not a deployment: with --home, the deployed Home's own report of the two settings is compared too.
   if (HOME_URL) {
@@ -184,7 +185,18 @@ for (const d of decls) {
   }
 
   // extras — real, kept, and declared. An undeclared extra is a setting nobody classified.
-  const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {})]);
+  // release bindings: what an approved credential release bound, declared. The runtime's block carries exactly them.
+  const releaseVars = d.releaseBindings?.runtime?.vars ?? {};
+  for (const [k, want] of Object.entries(releaseVars)) {
+    if (runtime[k] !== want) add(d.id, 'release-bindings', k, `declared (${String(want).length} characters) · the runtime's block has ${runtime[k] === undefined ? '<unset>' : `another value (${runtime[k]!.length} characters)`} — run the builder with --only release-bindings`);
+  }
+  {
+    const bound = wranglerServices(RUNTIME_TOML, d.id);
+    for (const [k, want] of Object.entries(d.releaseBindings?.runtime?.services ?? {})) {
+      if (bound[k] !== want) add(d.id, 'release-bindings', k, `declared → ${want} · the runtime's block binds ${bound[k] ?? '<nothing>'} — run the builder with --only release-bindings`);
+    }
+  }
+  const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {}), ...Object.keys(releaseVars)]);
   for (const k of Object.keys(runtime)) {
     if (known.has(k) || isTownBaseline(k)) continue;
     add(d.id, 'unclassified', k, `= ${String(runtime[k]).slice(0, 60)} — neither derived, posture, nor a declared extra (441 D2)`);
@@ -269,7 +281,7 @@ if (!findings.length) {
   process.exit(0);
 }
 console.log(`\n${findings.length} drift(s) — spec 441 §5 is this list:\n`);
-const order = ['FORBIDDEN-SECRET', 'text-bindings', 'demo-settings', 'vault-settings', 'audit-archive', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
+const order = ['FORBIDDEN-SECRET', 'text-bindings', 'release-bindings', 'demo-settings', 'vault-settings', 'audit-archive', 'chain-record', 'posture', 'vault', 'derived', 'town-baseline', 'secret-missing', 'unclassified', 'extra'];
 for (const f of [...findings].sort((a, b) => (order.indexOf(a.kind) + 99 * +(order.indexOf(a.kind) < 0)) - (order.indexOf(b.kind) + 99 * +(order.indexOf(b.kind) < 0)))) {
   console.log(`✗ [${f.estate}] ${f.kind} ${f.what}\n    ${f.detail}`);
 }

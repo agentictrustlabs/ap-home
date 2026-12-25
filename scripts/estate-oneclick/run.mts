@@ -29,7 +29,8 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
-import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome } from './cloudflare-home.mts';
+import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile } from './cloudflare-home.mts';
+import { declaredReleaseBindings, releaseBindingsMissing, stageReleaseBindings } from './release-bindings.mts';
 import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
@@ -56,7 +57,7 @@ import { NOT_JOINED, type DeclaredEstateServices, estateServicesChoice, estateSe
 import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
-import { stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
+import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
 import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
 
@@ -355,7 +356,19 @@ async function waitForHealth(url: string): Promise<void> {
   }
   throw new Error(`${url} did not answer within 3 minutes of its deploy`);
 }
-const deployWorker = (app: App) => wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
+/** The declaration's release bindings (estate-shape.mts `ReleaseBindings`); empty for an estate that declares none. */
+const releaseBindings = () => declaredReleaseBindings(decl());
+/**
+ * `wrangler deploy` puts the estate's block live as it stands, and removes every binding the block lacks. So the
+ * runtime is never deployed from a block that lacks a declared release binding: the credential path would go with it.
+ */
+const deployWorker = (app: App) => {
+  if (app === 'runtime' && existsSync(DECL)) {
+    const lacking = releaseBindingsMissing(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, releaseBindings());
+    if (lacking.length) throw new Error(`${TOML_PATHS.runtime} [env.${request.id}] lacks the declared release bindings ${lacking.join(', ')}: a deploy would remove them from ${names.runtime}. Run --only release-bindings first`);
+  }
+  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
+};
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
 const az: AzRun = (args) => ctx.sh('az', args);
@@ -595,7 +608,11 @@ async function deployHome(): Promise<void> {
     if (DRY) { ctx.recorded.push('Deploy Cloudflare Home'); return; }
     // Runtime-only changes (including a steward or treasury) are already live after secret bulk.
     if (cloudBuild) {
+      // The public build inputs are held to the estate's record: a build may add one, never drop or change one.
+      const file = homeBuildFile(request.id);
+      const { inputs, added } = checkHomeBuildInputs(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as Record<string, string> : undefined, cloudBuild);
       deployCloudflare(names.home,cloudBuild);
+      if (added.length) { writeFileSync(file, `${JSON.stringify(inputs, null, 1)}\n`); console.log(`  recorded the Home's public build inputs in ${file} (new: ${added.join(', ')})`); }
       cloudBuild = undefined;
     } else {
       checkHomeDeployment(names.home,null);
@@ -618,8 +635,10 @@ async function deployHome(): Promise<void> {
 /** A step's outcome: a state, or a state with a line for the site (a skipped step says why). Nothing = done. */
 type Outcome = StepState | { state: StepState; detail: string };
 /** The estate issuer's steps and the operator command: run only by name, never as part of a build's list. */
-const ISSUER_ONLY: readonly string[] = [...ESTATE_ISSUER_STEPS, ...ESTATE_ISSUANCE_STEPS, 'issuer-operator'];
-const STEP_EFFECTS: Record<string, { reads: string; changes: string }> = { ...ESTATE_ISSUER_STEP_EFFECTS, ...ESTATE_ISSUANCE_STEP_EFFECTS };
+const ISSUER_ONLY: readonly string[] = [...ESTATE_ISSUER_STEPS, ...ESTATE_ISSUANCE_STEPS, 'issuer-operator', 'release-bindings'];
+const STEP_EFFECTS: Record<string, { reads: string; changes: string }> = { ...ESTATE_ISSUER_STEP_EFFECTS, ...ESTATE_ISSUANCE_STEP_EFFECTS,
+  'release-bindings': { reads: 'estates/<id>.estate.json (`releaseBindings`) and the estate\'s generated Worker settings',
+    changes: 'the runtime\'s wrangler.toml [env.<id>]: the declared release variables and service bindings, when one is missing or differs. No deploy, no secret, nothing live: the next runtime deploy carries them, and no runtime deploy runs without them.' } };
 
 // ── the issuance steps' own tools (estate-issuance-steps.mts holds the plans) ───────────────────────────────────
 const sha256Hex = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -1103,8 +1122,11 @@ const steps: Record<string, Step> = {
       // Worker and pins that key. Only a Cloudflare Home can bind a Worker.
       const mailbox = issuanceRecord().mailbox && cloudHome ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
       if (cloudHome) {
-        if (DRY) { if (mailbox) ctx.recorded.push(`Cloudflare Home service binding ${mailbox.binding} -> ${mailbox.service}`); }
-        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,mailbox ? [mailbox] : []);
+        if (DRY) {
+          if (mailbox) ctx.recorded.push(`Cloudflare Home service binding ${mailbox.binding} -> ${mailbox.service}`);
+          for (const [k, v] of Object.entries(releaseBindings().home)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
+        }
+        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,mailbox ? [mailbox] : [],releaseBindings().home);
       } else await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
       // Hosted estates are reachable from the internet. Build no synthetic owners or stewards.
@@ -1493,6 +1515,23 @@ const steps: Record<string, Step> = {
       return outcome;
     },
   },
+  // What an approved credential release bound on the runtime, written from the declaration into this estate's block.
+  // Run by name. It deploys nothing: its job is that the block is what is live before any step deploys the block.
+  'release-bindings': {
+    title: 'Write the declared release bindings into the runtime\'s settings',
+    run: async () => {
+      const want = releaseBindings();
+      const count = Object.keys(want.vars).length + Object.keys(want.services).length;
+      if (!count) return { state: 'done', detail: `${DECL} declares no release bindings for the runtime` };
+      const before = readFileSync(TOML_PATHS.runtime, 'utf8');
+      const lacking = releaseBindingsMissing(before, request.id, want);
+      const staged = stageReleaseBindings(before, request.id, want);
+      if (staged === before) return { state: 'done', detail: `the runtime's settings already carry all ${count} declared release bindings` };
+      if (DRY) { would(`write ${lacking.join(', ')} into ${TOML_PATHS.runtime} [env.${request.id}]`); return { state: 'done', detail: 'dry run: nothing was written' }; }
+      writeFileSync(TOML_PATHS.runtime, staged);
+      return { state: 'done', detail: `wrote ${lacking.join(', ')} into the runtime's settings; nothing was deployed` };
+    },
+  },
   // ── THE ESTATE ISSUER (Ring 0 spec 465 §6.2, docs/runbooks/connect-credential-acts.md "Builder steps") ──────────
   // Four steps and one command, run one at a time with `--only <step>`. None is in the one-click list. Each reads
   // first, does only what is missing, and says in a dry run what it would change outside this checkout
@@ -1551,8 +1590,17 @@ const steps: Record<string, Step> = {
         state.issuerTokenInstalled = false;
         save();
       }
-      // 3. Both Workers. The vault first: the runtime's new bindings name its entrypoints.
+      // 3. The trust reader's settings file: a private Worker of this estate, bound to the town's accreditation
+      //    resolver by the service name the operator pinned. It holds no secret.
+      const trustFile = membershipTrustFile(request.id);
+      const trustConfig = membershipTrustWorkerConfig({ estate: request.id, runtime: names.runtime, accreditationService: operator.accreditationService,
+        vars: { CHAIN_ID: String(TOWN.chain.id), BROKER_ISS: `https://${d.homeHost}`, ISSUER: recordJson },
+        trustPins: { accreditation: { uid: operator.accreditation.uid, chainId: operator.accreditation.chainId }, rootDigest: operator.rootDigest } });
+      writeOrShow(trustFile, trustConfig);
+      // 4. The Workers. The vault first: the runtime's new bindings name its entrypoints. The trust reader before the
+      //    runtime: Cloudflare refuses an upload that binds a Worker that does not exist.
       deployWorker('vault');
+      deployPrivateWorker(trustFile, {});
       deployWorker('runtime');
       if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       state.issuerDeployed = createHash('sha256').update(recordJson).digest('hex');
