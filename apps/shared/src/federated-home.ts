@@ -13,6 +13,8 @@ export type JourneyAction =
   | { action: 'confirm' | 'confirm-and-save'; code: string }
   | { action: 'accept' | 'decline'; type: BadgeType }
   | { action: 'quote'; name: string }
+  /** Ask for a credential about a `.me` name this person already owns. */
+  | { action: 'enrol'; name: string }
   | { action: 'purchase'; operationId: string; consent: true };
 export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' | 'disputed' };
 export type Display = Standing | 'offered' | 'none' | 'declined';
@@ -31,4 +33,8 @@ export interface JourneyView {
   /** Delay before another send to this mailbox, calculated by Home. */
   retryAfterSeconds?: number;
   protectedNaming: boolean; purchase?: Purchase;
+  /** This Home can ask the naming issuer about a name the person already owns. */
+  nameEnrolment?: true;
+  /** The name being enrolled and how far it got. `pending` may be retried. */
+  enrolment?: { name: string; state: 'pending' | 'recorded' | 'refused' };
 }
