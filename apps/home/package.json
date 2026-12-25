@@ -43,7 +43,7 @@
     "@agenticprimitives/treasury-service-agent": "0.0.0-alpha.37",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "@agenticprimitives/vault": "0.0.0-alpha.6",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.51",
     "@ap-home/shared": "workspace:*",
     "@cloudflare/realtimekit-react": "2.0.2",
     "@upstash/redis": "1.38.0",

@@ -60,7 +60,7 @@
     "@agenticprimitives/treasury-service-agent": "0.0.0-alpha.37",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "@agenticprimitives/vault": "0.0.0-alpha.6",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.51",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
     "@agenticprimitives/model-client": "0.0.0-alpha.23",
     "@agenticprimitives/model-gateway": "0.0.0-alpha.23",
