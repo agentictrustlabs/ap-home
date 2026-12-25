@@ -71,11 +71,27 @@ operator host, beside the publication host. The operator supplies the issuer
 vault under its external key, the live authorization and finality readers,
 the observer, and three decisions the code never makes:
 
-| Port | Supplied by the operator |
-|---|---|
-| `acceptMember(connection)` | The estate's roster decision for this member now |
-| `submit({ operation, head, commitment })` | The issuer's delegated transaction ceremony for `statusCommitmentCall(profile, head)`. Answers `final` only for the finalized matching commitment |
-| `observe(head)` | The independent observer's retained receipt digest for this head, or null |
+| Port | Supplied by the operator | Built in |
+|---|---|---|
+| `acceptMember(connection, custody)` | The member rule: the credential the session was proved by custodies the member's agent on this estate's chain now. It is the custody test of the payment gate and the membership route, read through the operator's own chain reader. There is no roster | `memberCustodyRule`, `custodyReader` |
+| `submit({ operation, head, commitment })` | The issuer's transaction for `statusCommitmentCall(profile, head)`. Answers `final` only for the finalized matching commitment | `statusSubmission` over `createStatusSubmitter` |
+| `observe(head)` | The independent observer's retained receipt digest for this head, or null | `retainedObservation`, or `noObserver` |
+
+`submit` reads the chain before anything else. A finalized match is `final`. A match at the latest block waits for
+finality. Otherwise it reads its earlier attempt from the issuer vault
+(`credential.publication:submission:<operation>`), which is written before the send and names the account nonce the
+attempt may use. The sender signs only an operation carrying that nonce, so one attempt cannot execute twice. The same
+attempt is handed to the sender again after two minutes. A new attempt starts only when the recorded nonce was consumed
+without the commitment appearing, and after three of those nothing more is sent until an operator looks.
+
+`observe` never reads the chain on this host. The submitter reading its own write back is not a witness. Bind
+`retainedObservation` to a separately operated observer's `IssuerStatusReadbackV1` for the head and to
+`createIssuerStatusReceiptStore`, whose `verifyObserver` authenticates that observer. Until an observer exists, bind
+`noObserver`: every issuance stays `pending` and no credential is delivered.
+
+Serve `membershipListener(endpoint)` on `127.0.0.1:8794` in the installation's isolated network namespace, beside the
+publication host. The private Worker `apps/agent-runtime/src/estate-membership-worker.ts` carries the runtime's three
+calls to it over the installation's VPC service and holds no token.
 
 Mount `endpoint` on the private service behind the runtime's
 `ESTATE_MEMBERSHIP_ISSUER` binding. Give the runtime
@@ -85,7 +101,7 @@ vault status mode and the issuing caller and evidence service are bound.
 
 | Path | Body | Answer |
 |---|---|---|
-| `POST /v1/estate-membership/open` | `member`, `operation`, `observedAt`, `expiresAt` | `open` with the kept connection and both slots, or the state of the issuance already in flight |
+| `POST /v1/estate-membership/open` | `member`, `custody`, `operation`, `observedAt`, `expiresAt` | `open` with the kept connection and both slots, or the state of the issuance already in flight |
 | `POST /v1/estate-membership/record` | `operation`, `credential` | `pending`, or `delivered` with the credential |
 | `POST /v1/estate-membership/advance` | `operation` | The same |
 
@@ -95,11 +111,31 @@ replaces it only after its evidence aged out unsigned or its credential
 expired. The credential id is fixed by the operation, so the runtime, the
 harness and the approver derive one document.
 
-For the approver, bind `readApprovedBadge` to `approvedBadge(operation, facet)`
-with the facet the approver resolved itself, and read the fixed observation
-for `readConnection` from `connection(operation)`. Acceptance and custody
-remain the approver's own reads. Both answer null once the credential is
-signed or the evidence has aged out.
+`custody` is the credential the session was proved by, as the chain names it: `{ kind: 'eoa', address }` or
+`{ kind: 'passkey', digest }`. It is public on chain and proves nothing by being named. The harness keeps it with the
+first observation so the approver can read the same credential again.
+
+For the approver, `estateMembershipApprover(host, ports)` binds `readApprovedBadge` to `approvedBadge(operation, facet)`
+with the facet the approver resolved itself, and `readConnection` to the kept observation plus the approver's own
+custody read of the kept credential now. Under the member rule acceptance is custody, so one read answers both. The
+caller pin, authority configuration, accreditation read and signed mandate remain the operator's ports. Both reads
+answer null once the credential is signed or the evidence has aged out.
+
+That a session exists for the named credential is checked where the session is: by the runtime's route before it asks.
+The harness and the approver check the chain half themselves.
+
+## The trust reader and the builder
+
+`ESTATE_MEMBERSHIP_TRUST` is the private Worker `apps/agent-runtime/src/estate-membership-trust-worker.ts`. Its pins
+are the estate's own `ISSUER`, `BROKER_ISS` and `CHAIN_ID`, and `ESTATE_MEMBERSHIP_TRUST_PINS` with the issuer's
+accreditation anchor and the trusted root digest. It answers yes only when the bound `MEMBERSHIP_ACCREDITATION` walk
+(Core `resolveAccreditation` over the installation's finalized readers) says `accredited` under that root for
+`urn:ap:EstateMembership` and the pinned definition. Without the binding nothing verifies as accredited.
+
+`scripts/estate-oneclick/estate-membership.mts` names the two private Workers, gives their closed configurations and
+stages the runtime's two service bindings in the estate's own block. The builder never copies an
+`ESTATE_MEMBERSHIP_*` setting from a sibling estate and never takes one from an override.
+`ESTATE_MEMBERSHIP_ISSUER_TOKEN` is a Worker secret the operator sets. Nothing here installs a Worker.
 
 The payment gate independently verifies the current credential and the live
 issuer path. Charging the treasury still requires the payment mandate.

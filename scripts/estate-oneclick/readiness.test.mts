@@ -240,12 +240,12 @@ test('verify the deployed Home version and its live flags without printing Worke
 });
 
 test('private credential services and grants never move between estates on a shared account', () => {
-  const names = ['FEDERATED_HOLDER','FEDERATED_TRUST','FEDERATED_SPONSOR','FEDERATED_RECEIPTS','FEDERATED_ISSUERS','ISSUER_PUBLICATION','ISSUER_STATUS_VAULT','ISSUER_STATUS_REVISION'];
-  const keys = ['ISSUER_PUBLICATION_PINS','FEDERATED_HOME_ORIGIN','FEDERATED_PROTECTED_NAMING','FEDERATED_CREDENTIALS_PROFILE','FEDERATED_CREDENTIALS_PROFILE_1'];
+  const names = ['FEDERATED_HOLDER','FEDERATED_TRUST','FEDERATED_SPONSOR','FEDERATED_RECEIPTS','FEDERATED_ISSUERS','ISSUER_PUBLICATION','ISSUER_STATUS_VAULT','ISSUER_STATUS_REVISION','ESTATE_MEMBERSHIP_ISSUER','ESTATE_MEMBERSHIP_TRUST'];
+  const keys = ['ISSUER_PUBLICATION_PINS','ESTATE_MEMBERSHIP_ISSUER_TOKEN','ESTATE_MEMBERSHIP_TRUST_PINS','FEDERATED_HOME_ORIGIN','FEDERATED_PROTECTED_NAMING','FEDERATED_CREDENTIALS_PROFILE','FEDERATED_CREDENTIALS_PROFILE_1'];
   const config = toml.replace('EMAIL_FROM =',keys.map(k=>k+' = "private-setting"\n').join('')+'EMAIL_FROM =') +
     names.map(k=>"[[env.faithnet.services]]\nbinding = '"+k+"'\nservice = \"private-worker\"\n").join('');
   const { block, dropped } = stampEnvBlock(config, { ...input, commonRuntimeKeys:keys });
-  assert.doesNotMatch(block, /FEDERATED_|private-worker|private-setting/);
+  assert.doesNotMatch(block, /FEDERATED_|ESTATE_MEMBERSHIP_|private-worker|private-setting/);
   for (const key of [...keys,...names]) {
     assert.ok(dropped.some(line=>line.startsWith(key+' ')));
     assert.throws(()=>stampEnvBlock(toml,{...input,extras:{[key]:'unapproved'}}), /approved release/);
