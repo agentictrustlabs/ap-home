@@ -63,6 +63,14 @@ export function makeEnv(): Env {
     FEDERATED_PROTECTED_NAMING: process.env.FEDERATED_PROTECTED_NAMING,
     ESTATE_BADGE_GATE: process.env.AP_HOME_STORAGE === 'd1'
       ? (getCloudflareContext().env as unknown as Pick<Env, 'ESTATE_BADGE_GATE'>).ESTATE_BADGE_GATE : undefined,
+    // Spec 465 §6.3 rule 2: the private mailbox challenge Worker and the pins its receipts are verified against.
+    // A binding exists only on the Worker runtime; where it is absent, sign-in's code stays in this server's store.
+    MAILBOX_CHALLENGE: process.env.AP_HOME_STORAGE === 'd1'
+      ? (getCloudflareContext().env as unknown as Pick<Env, 'MAILBOX_CHALLENGE'>).MAILBOX_CHALLENGE : undefined,
+    MAILBOX_RECEIPT_JWK: t(process.env.MAILBOX_RECEIPT_JWK),
+    MAILBOX_RECEIPT_ESTATE: t(process.env.MAILBOX_RECEIPT_ESTATE),
+    MAILBOX_RECEIPT_ORIGIN: t(process.env.MAILBOX_RECEIPT_ORIGIN),
+    MAILBOX_RECEIPT_AUDIENCE: t(process.env.MAILBOX_RECEIPT_AUDIENCE),
     // The domain rule (naming-ticket.ts): on unless this says 'off' (off for end-to-end testing, the owner's choice).
     NAMING_DOMAIN_RULE: t(process.env.NAMING_DOMAIN_RULE),
     ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),

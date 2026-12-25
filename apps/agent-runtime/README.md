@@ -27,6 +27,55 @@ its own host and its own Durable Objects.
 - **Runtimes of its own.** A member's runtime is woken when a message is admitted, paired by a single-use code, and
   continues its own parked run under a chain derived from a standing grant.
 
+## The mailbox challenge (spec 465 §6.3 rule 2)
+
+A private Worker makes, mails and checks the sign-in code, and signs a receipt
+(`MailboxChallengeReceiptV1`, `apps/shared/src/mailbox-receipt.ts`) for a correct one. The Home binds it as
+`MAILBOX_CHALLENGE` and then never holds the expected code. No estate is configured for it: the block below is an
+example and is in no wrangler file.
+
+```toml
+# name = "<estate>-mailbox-challenge"
+# main = "src/evidence/mailbox-challenge-worker.ts"
+# compatibility_date = "2026-09-01"
+# compatibility_flags = ["nodejs_compat"]
+# workers_dev = false
+# preview_urls = false
+# routes = []                              # service binding only
+#
+# [[send_email]]
+# name = "SEND_EMAIL"                      # the mail credential lives here, not on the Home
+#
+# [[durable_objects.bindings]]
+# name = "MAILBOX_CHALLENGES"
+# class_name = "MailboxChallengeDO"        # one object per address commitment
+# [[durable_objects.bindings]]
+# name = "MAILBOX_RECEIPTS"
+# class_name = "MailboxReceiptLedgerDO"    # one object per receipt jti
+# [[migrations]]
+# tag = "v1"
+# new_classes = ["MailboxChallengeDO", "MailboxReceiptLedgerDO"]
+#
+# [vars]
+# EMAIL_FROM = "<sender on a zone onboarded to Email Sending>"
+# MAIL_BRAND = "<the name the mail is signed with>"
+# MAILBOX_ESTATE = "<estate id>"
+# MAILBOX_ORIGIN = "https://<the Home's origin>"
+# MAILBOX_AUDIENCE = "<the estate's issuance audience>"
+# MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"…","y":"…"}'   # public; every consumer pins the same value
+# MAILBOX_RECEIPT_SIGNER = "worker-key"    # or "key-service"
+#
+# Secrets: MAILBOX_COMMITMENT_KEY (32 random bytes, base64url) and, for worker-key, MAILBOX_RECEIPT_PRIVATE_JWK.
+# For key-service: AKCS_BASE_URL, AKCS_TENANT_ID, AKCS_MAILBOX_TOKEN, AKCS_MAILBOX_KEY_ID and a MAILBOX_EVIDENCE
+# service binding. The key service has no rule for this record yet, so worker-key is the one that works today.
+#
+# On the Home's Worker:
+# [[services]]
+# binding = "MAILBOX_CHALLENGE"
+# service = "<estate>-mailbox-challenge"
+# plus vars MAILBOX_RECEIPT_JWK, MAILBOX_RECEIPT_ESTATE, MAILBOX_RECEIPT_ORIGIN, MAILBOX_RECEIPT_AUDIENCE.
+```
+
 ## Deploy: the vault goes first
 
 This runtime reads every owner's Library index through the vault's catalog door (`get_catalog_records` /

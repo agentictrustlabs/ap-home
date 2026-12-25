@@ -15,6 +15,7 @@ import { HOME_SIGN_IN_TTL } from './session-ttl';
 import { CONNECT_DOMAIN } from '../../src/lib/domain';
 import { DEPLOYMENT_EPOCH } from '../../src/lib/chain';
 import { resolveOrigin, type Env, type KVNamespace } from './server-broker';
+import { bindMailboxConfirmation } from './mailbox-challenge';
 
 const SECURE_NAME = '__Secure-ap_sid';
 const PLAIN_NAME = 'ap_sid';
@@ -57,6 +58,12 @@ function attributes(request: Request, env: Ctx['env'], maxAge: number): { name: 
   // the only reader is a same-origin POST from the Home's own page.
   const attrs = [`Max-Age=${maxAge}`, 'Path=/', 'HttpOnly', 'SameSite=Strict', ...(secure ? ['Secure'] : []), ...(onParent ? [`Domain=.${CONNECT_DOMAIN}`] : [])].join('; ');
   return { name: secure ? SECURE_NAME : PLAIN_NAME, attrs };
+}
+
+/** The same scope and flags for another HttpOnly cookie this Home sets beside a sign-in (the mailbox confirmation). */
+export function cookieAttributes(request: Request, env: Ctx['env'], maxAge: number): { secure: boolean; attrs: string } {
+  const { name, attrs } = attributes(request, env, maxAge);
+  return { secure: name === SECURE_NAME, attrs };
 }
 
 function readSid(request: Request): string | null {
@@ -137,6 +144,9 @@ export async function withRecognition(res: Response, ctx: Ctx, proved: Proved): 
     const origin = request.headers.get('origin');
     if (origin && origin !== resolveOrigin(request, env as Env)) return res;
     if (!res.ok && res.status !== 302) return res;
+    // Spec 465 §6.3: a first-time person confirmed their mailbox before this agent existed. Now it does, so the
+    // confirmation becomes their receipt. It never decides the sign-in: a failure leaves them without a receipt.
+    res = await bindMailboxConfirmation(res, ctx, proved.sub, cookieAttributes(request, env, 0));
     if (proved.assurance !== 'onchain-confirmed') return await clearRecognition(res, ctx);
     const ttl = proved.principal.madeBy !== 'demo-persona' && proved.ttlSeconds === HOME_SIGN_IN_TTL
       ? HOME_SIGN_IN_TTL : Math.min(proved.ttlSeconds, MAX_TTL_SECONDS);
