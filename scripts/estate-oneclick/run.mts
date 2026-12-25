@@ -1653,6 +1653,19 @@ const steps: Record<string, Step> = {
   'issuer-enrol': {
     title: 'Enrol the issuer at sequence 1',
     run: async () => {
+      // The ground first: the commitment is one call to the town's resolver, which refuses an unregistered agent and
+      // a predicate the town has not registered. Without this read the host answers `pending` for ever.
+      const host = (() => { try { return JSON.parse(wranglerVars(TOML_PATHS.vault, request.id).ESTATE_ISSUER_HOST ?? '') as { issuer?: string; resolver?: string; predicate?: string }; } catch { return null; } })();
+      const rpcUrl = custody().RPC_URL;
+      if (!host?.issuer || !host.resolver || !host.predicate) { if (!DRY) return { state: 'waiting', detail: 'the issuer host is not installed in the vault\'s settings: run issuer-host first' }; }
+      else if (rpcUrl) {
+        const { chainGroundReader, commitmentGroundMissing, readCommitmentGround } = await import('../lib/status-commitment-ground.mts');
+        const pins = { issuer: host.issuer as `0x${string}`, resolver: host.resolver as `0x${string}`, predicate: host.predicate as `0x${string}` };
+        const missing = commitmentGroundMissing(await readCommitmentGround(chainGroundReader(rpcUrl), pins), pins);
+        if (missing) return { state: 'waiting', detail: missing };
+        console.log('  the town\'s resolver accepts the status commitment: the issuer agent has its profile and the predicate is an active term');
+      } else if (!DRY) throw new Error('the custody file lacks RPC_URL: re-run from chain-access');
+      else would('read the town chain: the issuer agent\'s profile and the status predicate\'s registration (this checkout has no custody file, so the chain was not read)');
       const reply = await issuerOperator('enrol') as { state?: string; sequence?: number } | null;
       return DRY ? 'done' : enrolOutcome(reply);
     },

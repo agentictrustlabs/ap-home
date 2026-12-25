@@ -38,11 +38,12 @@ run of a step that uses it stops.
 | 11 | `--only issuance-workers` | Builder | Workers `<id>-issuance-approver` then `<id>-issuance-authority`, their secrets, the runtime's `ESTATE_CREDENTIAL_EVIDENCE` binding and `CREDENTIAL_EVIDENCE` secret. Runtime deployed | The step ends `done` |
 | 12 | `--only issuer-pins > host.json` | Builder | Nothing | No value in angle brackets other than the operator's own |
 | 13 | Install the estate station: `authority.json`, `callers.json`, `publication.json`, `publication-callers.json` from `host.json`, then start both processes | Operator, on the operator host | The two processes on the operator host | Each process answers its health route |
-| 14 | `--only issuer-enrol` | Builder | Enrolment at sequence 1 | `enrolled`. `pending` means run it again |
+| 13a | Register the status predicate (the `predicate` in the pins file) as a `bytes32` term in the town's ontology registry (`OntologyTermRegistry.registerTerm`, by its governor). Once per town | Town operator | Town chain: one term | `isActive(predicate)` is true on the registry the profile resolver names (`ONTOLOGY()`). Until then every commitment reverts and `issuer-enrol` says so |
+| 14 | `--only issuer-enrol` | Builder | Enrolment at sequence 1 | `enrolled`. `pending` means run it again. It reads the town chain first and waits, with the reason, when the issuer agent has no profile or the predicate is not registered |
 | 15 | The first resident connects at the Home | A person | The first credential: issued through the authority, approver and station, kept in her vault | She sees the membership credential in her Home |
 | 16 | `--only issuer-founded` | Builder | Nothing | The issuer is founded and its lists are published for the current sequence |
 
-Steps 2, 5, 8, 13 and 15 are outside the builder. Steps 4, 12 and 16 change nothing.
+Steps 2, 5, 8, 13, 13a and 15 are outside the builder. Steps 4, 12 and 16 change nothing.
 
 ### An estate that is already live
 
