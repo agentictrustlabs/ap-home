@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, authorityConfigOf, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles,
-  issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, typesExport,
+  issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport,
   STANDING_RENEW_SECONDS, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts,
 } from './estate-issuance-steps.mts';
 import { issuerHostPlan, parseOperatorIssuerPins } from './estate-issuer-steps.mts';
@@ -272,7 +272,10 @@ test('issuer-pins: the authority block is the station’s own shape, and what th
   assert.deepEqual(parsed.types.map((t) => t.akcsKeyId), [listener['es256-vc-jose'].akcsKeyId, listener['es256-vc-jose'].akcsKeyId]);
   assert.deepEqual(parsed.mailbox, { publicKeyJwk: jwk('m'), audience: defaultMailboxAudience(ESTATE) });
   assert.deepEqual(full.authority.chain, { finalityUrl: 'https://finality.town.example', epoch: 'ep_0123456789abcdef' });
-  assert.deepEqual(full.caller, { role: 'issue', tokenHash: sha('f'), validFrom: record.callers!.validFrom, expiresAt: record.callers!.expiresAt });
+  // The host's processes compare a caller's window with Date.now(): milliseconds there, seconds in the record.
+  assert.deepEqual(full.caller, { role: 'issue', tokenHash: sha('f'), validFrom: record.callers!.validFrom * 1000, expiresAt: record.callers!.expiresAt * 1000 });
+  assert.ok((full.caller as { validFrom: number }).validFrom <= NOW * 1000 && (full.caller as { expiresAt: number }).expiresAt > NOW * 1000);
+  assert.throws(() => stationCallerWindow({ validFrom: NOW * 1000, expiresAt: (NOW + 60) * 1000 }), /Unix seconds/);
   assert.deepEqual(full.placeholders, ['workload']);
   const bare = stationAuthorityOf(facts, { issuance: operatorJson.issuance }, undefined);
   assert.deepEqual(bare.placeholders, ['pins.baseUrl', 'pins.evidence.managed', 'workload', 'chain.finalityUrl', 'callers.json']);

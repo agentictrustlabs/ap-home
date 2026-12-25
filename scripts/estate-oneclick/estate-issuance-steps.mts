@@ -206,6 +206,17 @@ export function authorityConfigOf(f: IssuanceFacts) {
 }
 
 /**
+ * A caller's window as the operator host's two processes read it (`callers.json`, `publication-callers.json`):
+ * MILLISECONDS, compared with `Date.now()` (estate-server.ts `lease`, estate-publication-server.ts). The record and
+ * the Workers' caller entries (`AUTHORITY_CONFIG.callers`, `APPROVER_CALLER`) keep Unix seconds. An entry printed in
+ * seconds parses on the host and is refused on every call as long expired.
+ */
+export const stationCallerWindow = (callers: { validFrom: number; expiresAt: number }) => {
+  need(Number.isSafeInteger(callers.validFrom) && Number.isSafeInteger(callers.expiresAt) && callers.validFrom > 0 && callers.validFrom < callers.expiresAt && callers.expiresAt < 1e11, 'the callers\' window is in Unix seconds');
+  return { validFrom: callers.validFrom * 1000, expiresAt: callers.expiresAt * 1000 };
+};
+
+/**
  * `authority.json` on the operator's host (apps/agent-runtime/src/evidence/estate-server.ts): the whole `pins` block
  * (`estateEvidencePins`), the `chain` block when the town's finality address is pinned, and this estate's entry for
  * `callers.json`. `placeholders` names what the operator's pins did not carry: those values are the operator's.
@@ -227,7 +238,7 @@ export function stationAuthorityOf(f: IssuanceFacts, operator: { issuance: Issua
     file: '/etc/ap-estate-authority/authority.json',
     authority: { pins, workload: hole('workload', 'the host\'s workload configuration'),
       chain: { finalityUrl: operator.townFinalityUrl ?? hole('chain.finalityUrl', 'the town\'s finality reader, an https origin'), ...(operator.townEpoch ? { epoch: operator.townEpoch } : {}) } },
-    caller: stationCallerSha256 ? { role: 'issue' as const, tokenHash: stationCallerSha256, validFrom: c.callers.validFrom, expiresAt: c.callers.expiresAt } : hole('callers.json', 'run issuance-workers: it mints the authority Worker\'s token for the station'),
+    caller: stationCallerSha256 ? { role: 'issue' as const, tokenHash: stationCallerSha256, ...stationCallerWindow(c.callers) } : hole('callers.json', 'run issuance-workers: it mints the authority Worker\'s token for the station'),
     placeholders,
   };
 }

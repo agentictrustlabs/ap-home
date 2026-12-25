@@ -58,7 +58,7 @@ import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
-import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
+import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1876,7 +1876,7 @@ const steps: Record<string, Step> = {
           ...(operator.approverSha256 ? {} : { approverSha256: stand(ISSUANCE_CUSTODY.host) }) },
         vault: names.vault, runtime: names.runtime,
       });
-      const publicationCaller = have.ESTATE_PUBLICATION_TOKEN && facts.record.callers ? { ...plan.station.publicationCaller, validFrom: facts.record.callers.validFrom, expiresAt: facts.record.callers.expiresAt } : '<run issuer-host: it mints the vault\'s token for the publication process>';
+      const publicationCaller = have.ESTATE_PUBLICATION_TOKEN && facts.record.callers ? { ...plan.station.publicationCaller, ...stationCallerWindow(facts.record.callers) } : '<run issuer-host: it mints the vault\'s token for the publication process>';
       const out = {
         estate: request.id,
         'authority.json': { file: authority.file, ...authority.authority },

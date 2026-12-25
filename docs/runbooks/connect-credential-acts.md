@@ -456,7 +456,9 @@ time.
 ```
 
 `mailbox` and `chain.epoch` are optional. `callers.json` is
-`[{ "role": "issue", "tokenHash": "", "validFrom": "", "expiresAt": "" }]`.
+`[{ "role": "issue", "tokenHash": "", "validFrom": 0, "expiresAt": 0 }]`. Both
+times are in milliseconds, here and in `publication-callers.json`: the host's
+processes compare them with their own clock. `issuer-pins` prints them so.
 
 `publication.json`:
 
