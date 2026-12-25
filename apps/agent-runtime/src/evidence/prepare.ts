@@ -5,6 +5,7 @@ import { issueSdJwt } from '@agenticprimitives/privacy-credentials';
 import { sha256 } from 'viem';
 import { issueVcJwt, VC_JOSE_SUITE, type VcJwtIssuanceEvidenceClaims } from '@agenticprimitives/verifiable-credentials';
 import type { checkEstateBadge } from './estate-badge.js';
+import { estateCredentialTypeById } from '../estate-credential-types.js';
 import type { IssueOrder, PreparedIssue } from './client.js';
 
 export type IssueClaims = {
@@ -20,7 +21,9 @@ export async function prepareApprovedIssue(
   const capture = (bytes: Uint8Array) => { input = new TextDecoder('utf-8', { fatal: true }).decode(bytes); };
   let disclosures: string[];
   if (order.kind === 'estate-membership') {
-    if (!badge || time >= badge.expiresAt || badge.facet.keyId !== order.keyId ||
+    // The row of the estate's table this order names: it says which credential type the signature evidence carries.
+    const row = estateCredentialTypeById(order.credentialType);
+    if (!row || !badge || time >= badge.expiresAt || badge.facet.keyId !== order.keyId ||
         badge.facet.subjectAgent !== order.subject) throw Error('invalid_issue');
     // Stop at the Core signer boundary. Only AKCS ever signs this input.
     const prepared = Error('prepared');
@@ -36,7 +39,7 @@ export async function prepareApprovedIssue(
     }
     if (!input || !evidence || evidence.digest !== sha256(new TextEncoder().encode(input)) ||
         evidence.credential_digest !== badge.credentialDigest || evidence.issuer_key_id !== order.keyId ||
-        evidence.credential_type !== 'OpenBadgeCredential' || evidence.suite !== VC_JOSE_SUITE)
+        evidence.credential_type !== row.signedType || evidence.suite !== VC_JOSE_SUITE)
       throw Error('invalid_issue');
     return { input, disclosures: [], evidenceToken: await mint(order.subject, { ...evidence }) };
   }

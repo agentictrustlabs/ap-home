@@ -358,7 +358,8 @@ export { ProviderMeterDO } from './provider-meter-do.js';
 export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
-import { ESTATE_MEMBERSHIP_RECORD, membershipAction, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
+import { estateCredentialActions, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
+import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
 import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
 import { signApprovedEstateBadge } from './estate-badge-issue.js';
@@ -1492,9 +1493,15 @@ app.post('/session/federated-credentials', async (c) => {
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
 });
-// The membership a person holds in this estate (spec 462 §3). Their own agent's ceremony, apart from login, the ask,
-// relying apps and model-visible tools: read what is held, ask the estate's issuer on connect, export on request.
+// The credentials the estate itself issues to a person (spec 462 §3, Ring 0 spec 465 D11/D12): Estate Member, and Email
+// Verified as the estate observed it. Their own agent's ceremony, apart from login, the ask, relying apps and
+// model-visible tools: read what is held, ask the estate's issuer on connect, export on request.
 // Same gate as the federated ceremony: a custody-grade Home session whose credential custodies the agent on chain now.
+//
+//   { action: 'status' | 'connect' | 'export' }             Estate Member. Reply: one view (or one export). Unchanged.
+//   { action, types: ['member', 'email'] }                  Reply: { results: { member: view, email: view } }.
+//   { action: 'connect', types: [...], receipt: '<jws>' }   `receipt` is the mailbox challenge receipt the `email`
+//                                                           type is issued from. Without one, email is not asked for.
 app.post('/session/estate-membership', async (c) => {
   c.header('cache-control', 'private, no-store');
   const env = c.env;
@@ -1508,7 +1515,8 @@ app.post('/session/estate-membership', async (c) => {
     return c.json({ error: 'custody_required' }, 403);
   if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
   const body = await c.req.text();
-  if (!body || body.length > 256) return c.json({ error: 'invalid_action' }, 400);
+  // 256 was the whole command before a second type existed; a mailbox receipt is a compact JWS of up to 2048.
+  if (!body || body.length > 2560) return c.json({ error: 'invalid_action' }, 400);
   try {
     const settings = membershipExpectation(env as unknown as MembershipEnv, who.sa.toLowerCase());
     const publish = issuerDepsOr(env as unknown as IssuerPublishEnv);
@@ -1519,7 +1527,6 @@ app.post('/session/estate-membership', async (c) => {
     const actor = await actorOfSession(env, who, session);
     if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
       return c.json({ error: 'custody_required' }, 403);
-    const recordType = ESTATE_MEMBERSHIP_RECORD;
     const liveFacet = async (keyId: string) => (await publish.liveness()).find((f) => f.keyId === keyId);
     // Issuance needs all of: the private harness and its own caller token, the issuing key with independent evidence,
     // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
@@ -1549,17 +1556,22 @@ app.post('/session/estate-membership', async (c) => {
         return served.body;
       },
     });
-    const out = await membershipAction({
-      ...settings, ...services, now: Date.now, custody: actor.credential,
-      read: () => credentialStep('credential_vault_unavailable', async () => {
-        const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, estateMembership: true });
-        if (read.ok !== true || read.recordType !== recordType || read.data === undefined) throw Error('vault_read_failed');
-        return read.data as MembershipRecordV1 | null;
-      }),
-      write: (record) => credentialStep('credential_vault_unavailable', async () => {
-        const wrote = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, estateMembership: true });
-        if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
-      }),
+    // One ceremony per row of the estate's table, each over its own holder record, its own flag and its own verifier.
+    const custody = actor.credential;
+    const out = await estateCredentialActions((row, receipt) => {
+      const recordType = row.holderRecord;
+      return {
+        ...settings, issuer: services.issuer, verify: services.verifyFor(row), row, receipt, now: Date.now, custody,
+        read: () => credentialStep('credential_vault_unavailable', async () => {
+          const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, [row.holderFlag]: true });
+          if (read.ok !== true || read.recordType !== recordType || read.data === undefined) throw Error('vault_read_failed');
+          return read.data as MembershipRecordV1 | null;
+        }),
+        write: (record) => credentialStep('credential_vault_unavailable', async () => {
+          const wrote = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, [row.holderFlag]: true });
+          if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
+        }),
+      };
     }, JSON.parse(body));
     return c.json(out);
   } catch (e) {
@@ -7418,6 +7430,11 @@ async function runUnderMandateBilled(env: HarnessEnv, deps: HarnessDeps, input: 
   return { ...result, bill };
 }
 
+/** Was this a call of one of the estate's own held credential records by that record's own ceremony (its flag set)? */
+const estateRecordCall = (recordType: unknown, payload: unknown): boolean => {
+  const key = estateCredentialTypeOfRecord(recordType);
+  return !!key && (payload as Record<string, unknown> | null)?.[ESTATE_CREDENTIAL_TYPE_NAMES[key].holderFlag] === true;
+};
 export async function callInteractionsInternal(env: Env, principal: string, op: string, payload: unknown): Promise<Record<string, unknown>> {
   const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(principal.toLowerCase()));
   const res = await stub.fetch(new Request(`https://do/interactions/${principal.toLowerCase()}/${op}`, {
@@ -7427,8 +7444,7 @@ export async function callInteractionsInternal(env: Env, principal: string, op: 
   const out = (await res.json().catch(() => ({}))) as Record<string, unknown> & { ok?: boolean; error?: string };
   if ((op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite') &&
       out.ok === false && ((out.recordType === FEDERATED_HOME &&
-      (payload as {federatedHome?:boolean} | null)?.federatedHome === true) || (out.recordType === ESTATE_MEMBERSHIP_RECORD &&
-      (payload as {estateMembership?:boolean} | null)?.estateMembership === true))) {
+      (payload as {federatedHome?:boolean} | null)?.federatedHome === true) || estateRecordCall(out.recordType, payload))) {
     if (out.needsEnable === true) throw new CredentialFailure('credential_vault_grant_required');
     if (out.vaultKeyRequired === true) throw new CredentialFailure('credential_vault_key_required');
   }

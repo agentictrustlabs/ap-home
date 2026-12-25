@@ -3,6 +3,7 @@
 import { credentialDigestOf, issueVcJwt, VC_JOSE_SUITE, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import type { CredentialIssueDeps } from './credential-issue.js';
 import type { EstateBadgeOrder } from './evidence/client.js';
+import { estateCredentialTypeById } from './estate-credential-types.js';
 
 export async function signApprovedEstateBadge(
   deps: Pick<CredentialIssueDeps,'prepareIssuance'|'issuingSign'>,
@@ -13,9 +14,12 @@ export async function signApprovedEstateBadge(
   const request=structuredClone(order);
   const document=structuredClone(credential);
   const current=structuredClone(facet);
-  if(request.kind!=='estate-membership' || request.credentialType!=='urn:ap:EstateMembership' ||
+  // The order names a row of the estate's table; the live facet must sign every type that row puts in a credential.
+  const row=estateCredentialTypeById(request.credentialType);
+  const signs=current.credentialTypes;
+  if(request.kind!=='estate-membership' || !row ||
     current.subjectAgent!==request.subject || current.keyId!==request.keyId || current.suite!==VC_JOSE_SUITE ||
-    !current.credentialTypes?.includes(request.credentialType) || !current.credentialTypes.includes('OpenBadgeCredential'))
+    !signs || !row.facetCredentialTypes.every(type=>signs.includes(type)))
     throw Error('estate_badge_facet');
   const {input,evidenceToken,disclosures}=await deps.prepareIssuance(request);
   if(disclosures.length || !evidenceToken)throw Error('estate_badge_evidence');

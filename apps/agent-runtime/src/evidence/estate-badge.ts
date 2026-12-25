@@ -1,12 +1,22 @@
 // The operator and the evidence authority check the same closed estate profile.
 // None of these structures are accepted on the workload-facing endpoint.
+//
+// One check for every credential type the estate issues. The order names a row
+// of the estate's table (../estate-credential-types.ts) by its type id, and the
+// row supplies what used to be literals here: the type, the assurance, the
+// evidence kind, how the document is recognised, and the evidence the approval
+// must carry.
 import { z } from 'zod';
 import { intentDigest } from '@agenticprimitives/delegation';
 import {
-  bitstringStatusEntries, checkIssuanceProfile, credentialDigestOf, matchesOpenBadge, VC_JOSE_SUITE, VC_JWT_TYP,
+  bitstringStatusEntries, checkIssuanceProfile, credentialDigestOf, VC_JOSE_SUITE, VC_JWT_TYP,
   type CredentialTypeDefinitionV1, type CredentialTypePolicyV1, type VcJwtIssuerFacet,
 } from '@agenticprimitives/verifiable-credentials';
 import { estateIssuerKeyId, statusListUrl } from '@ap-home/shared/estate-issuer-names';
+import {
+  ESTATE_CREDENTIAL_TYPE_IDS, ESTATE_VC_FACET_CREDENTIAL_TYPES, estateCredentialTypeById, isReceiptJws,
+  type EstateCredentialTypeId, type EstateCredentialTypeRow, type EstateEvidencePorts,
+} from '../estate-credential-types.js';
 import type { EstateBadgeOrder } from './client.js';
 
 const digest = z.string().regex(/^0x(?!0{64}$)[0-9a-f]{64}$/).transform(v => v as `0x${string}`);
@@ -16,7 +26,8 @@ const publicKeyJwk = z.strictObject({
   x: z.string().regex(/^[\w-]{43}$/), y: z.string().regex(/^[\w-]{43}$/),
 });
 export const estateBadgeOrder = z.strictObject({
-  kind: z.literal('estate-membership'), credentialType: z.literal('urn:ap:EstateMembership'),
+  kind: z.literal('estate-membership'),
+  credentialType: z.string().refine((v): v is EstateCredentialTypeId => (ESTATE_CREDENTIAL_TYPE_IDS as readonly string[]).includes(v)),
   member: address, subject: address, operation: digest,
   keyId: z.string().regex(/^issuer-key:vc-jose:[a-z][a-z0-9-]{1,30}-connect-1$/),
   akcsKeyId: z.string().regex(/^[\w.:-]{1,200}$/),
@@ -42,18 +53,32 @@ export interface ApprovedEstateBadge {
     slots: readonly { list: string; index: number }[];
   };
 }
+/** What the approver read for one issuance. The fixed observation, plus the row's evidence as the approver found it:
+ *  for a `custody-session` row its own chain read (`custody`), for a `mailbox-challenge` row its own check of the
+ *  kept receipt (`mailbox`) and the receipt itself, so the next layer checks it again with its own verifier. */
 export type EstateConnection = {
   estate: string; chainId: number; member: string; operation: string;
-  accepted: boolean; custody: boolean; observedAt: number; expiresAt: number;
-};
+  accepted: boolean; observedAt: number; expiresAt: number;
+} & ({ custody: boolean } | { mailbox: boolean; receipt: string });
 
 const slot = z.strictObject({ list: z.string(), index: z.number().int().nonnegative() });
 const seconds = z.number().int().positive();
-const badgeResponse = z.strictObject({
-  connection: z.strictObject({
-    estate: z.string(), chainId: seconds, member: address, operation: digest,
-    accepted: z.literal(true), custody: z.literal(true), observedAt: seconds, expiresAt: seconds,
-  }),
+const observed = { estate: z.string(), chainId: seconds, member: address, operation: digest,
+  accepted: z.literal(true), observedAt: seconds, expiresAt: seconds };
+// The approval's connection, per evidence kind. Closed: a connection that states another kind's evidence, or none,
+// does not parse, so a type is never approved on another type's proof.
+const connections = {
+  'custody-session': z.strictObject({ ...observed, custody: z.literal(true) }),
+  'mailbox-challenge': z.strictObject({ ...observed, mailbox: z.literal(true), receipt: z.string().refine(isReceiptJws) }),
+};
+const connectionOf = (row: EstateCredentialTypeRow) => {
+  if (!Object.hasOwn(connections, row.evidenceKind)) throw Error('estate_badge_denied');
+  return connections[row.evidenceKind as keyof typeof connections];
+};
+const facetTypes = z.array(z.string()).refine(v => v.length === ESTATE_VC_FACET_CREDENTIAL_TYPES.length &&
+  v.every((t, i) => t === ESTATE_VC_FACET_CREDENTIAL_TYPES[i]));
+const badgeResponse = (row: EstateCredentialTypeRow) => z.strictObject({
+  connection: connectionOf(row),
   badge: z.strictObject({
     credential: z.record(z.string(), z.unknown()),
     // Core validates the complete definition and policy before checking the pins.
@@ -61,7 +86,8 @@ const badgeResponse = z.strictObject({
     policy: z.custom<CredentialTypePolicyV1>(v => !!v && typeof v === 'object'),
     facet: z.strictObject({
       subjectAgent: address, keyId: z.string(), suite: z.literal(VC_JOSE_SUITE), publicKeyJwk,
-      credentialTypes: z.tuple([z.literal('OpenBadgeCredential'),z.literal('urn:ap:EstateMembership')]),
+      // Exactly the table's list: a facet anchored once signs every type the estate issues, and nothing else.
+      credentialTypes: facetTypes,
     }),
     reservation: z.strictObject({
       operation: digest, issuer: z.string(), policyDigest: digest, slots: z.tuple([slot, slot]),
@@ -72,9 +98,16 @@ function requireBadge(allowed: unknown): asserts allowed {
   if (!allowed) throw Error('estate_badge_denied');
 }
 
+const rowOf = (order: EstateBadgeOrder) => {
+  const row = estateCredentialTypeById(order.credentialType);
+  requireBadge(row);
+  return row as EstateCredentialTypeRow;
+};
+
 export function checkEstateBadge(order: EstateBadgeOrder, chainId: number, pins: EstateBadgePolicy,
   approval: unknown, now: number) {
-  const { connection, badge } = badgeResponse.parse(approval);
+  const row = rowOf(order);
+  const { connection, badge } = badgeResponse(row).parse(approval);
   const { subject, member, operation, keyId } = order;
   const { credential, definition, policy, facet, reservation } = badge;
   const { estate, homeOrigin } = pins;
@@ -83,20 +116,25 @@ export function checkEstateBadge(order: EstateBadgeOrder, chainId: number, pins:
     facet.subjectAgent === subject && facet.keyId === keyId && intentDigest(facet.publicKeyJwk) === intentDigest(pins.publicKeyJwk) &&
     reservation.operation === operation && reservation.issuer === 'eip155:' + chainId + ':' + subject &&
     reservation.policyDigest === pins.policyDigest && vc.list === keyId && sd.list === estateIssuerKeyId(estate, 'es256-sd-jwt'));
-  const from = seconds.parse(credential.nbf);
-  const until = seconds.parse(credential.exp);
+  const valid = row.interval(credential);
+  requireBadge(valid);
+  const from = seconds.parse(valid.from);
+  const until = seconds.parse(valid.until);
+  // The operator's pins decide the profile: Core checks the supplied definition and policy against them, and the
+  // definition must be the row's (its id, and a badge only where the row is one).
   requireBadge(connection.estate === estate && connection.chainId === chainId && connection.member === member &&
     connection.operation === operation && connection.observedAt <= from && from <= now && now < until &&
-    definition.id === order.credentialType && definition.openBadge?.achievementType === 'Membership' &&
+    definition.id === row.typeId && (definition.openBadge?.achievementType ?? null) === row.achievementType &&
     checkIssuanceProfile(definition, policy, pins, {
-      typeId: order.credentialType, issuerKind: 'service', subjectKind: 'person', assurance: 'estate-roster',
-      evidence: [{ kind: 'custody-session', observedAt: connection.observedAt }],
+      typeId: row.typeId, issuerKind: 'service', subjectKind: 'person', assurance: row.assurance,
+      evidence: [{ kind: row.evidenceKind, observedAt: connection.observedAt }],
       suite: VC_JWT_TYP, statusMethod: 'BitstringStatusListEntry', issuedAt: from, expiresAt: until,
     }).decision === 'match');
   const expiresAt = Math.min(connection.expiresAt, connection.observedAt + Math.min(policy.maxEvidenceAgeSeconds, 300), until);
-  requireBadge(now < expiresAt && credential.iss === 'did:web:' + new URL(homeOrigin).hostname + ':a:' + subject &&
+  requireBadge(now < expiresAt &&
     typeof credential.id === 'string' && credential.id.startsWith('urn:uuid:') && z.uuid().safeParse(credential.id.slice(9)).success &&
-    matchesOpenBadge(credential, definition, pins.policyDigest, 'did:pkh:eip155:' + chainId + ':' + member));
+    row.matches(credential, { homeOrigin, issuerDid: 'did:web:' + new URL(homeOrigin).hostname + ':a:' + subject, chainId, member },
+      { definition, policyDigest: pins.policyDigest }));
   const expectedStatus = bitstringStatusEntries({
     index: vc.index, revocationList: statusListUrl(homeOrigin, keyId, 'revocation'),
     suspensionList: statusListUrl(homeOrigin, keyId, 'suspension'),
@@ -104,4 +142,28 @@ export function checkEstateBadge(order: EstateBadgeOrder, chainId: number, pins:
   requireBadge(intentDigest({ status: credential.credentialStatus }) === intentDigest({ status: expectedStatus }));
   return { credential, facet, expiresAt, credentialDigest: credentialDigestOf(credential),
     approvalDigest: intentDigest({ badge, connection }) };
+}
+
+/**
+ * THE ROW'S EVIDENCE, CHECKED AGAIN BY THE LAYER THAT HOLDS THE APPROVAL: the evidence authority, and the broker
+ * before it signs evidence (Ring 0 spec 465 §6.2.3). Call it beside `checkEstateBadge`, on the same approval.
+ *
+ *   custody-session     The approval states the approver's own chain read (`custody: true`), which `checkEstateBadge`
+ *                       requires. This layer holds no credential to read custody of, so that statement is its check.
+ *   mailbox-challenge   The approval carries the receipt. This layer verifies it with ITS OWN pinned verifier and
+ *                       spends its `jti` in ITS OWN ledger, through the row's evidence check. A layer with no
+ *                       verifier or no ledger refuses: an approver's word that a mailbox was confirmed is not enough.
+ *
+ * Throws `estate_badge_denied`; returns nothing.
+ */
+export async function checkEstateBadgeEvidence(order: EstateBadgeOrder, chainId: number, pins: EstateBadgePolicy,
+  approval: unknown, ports: Pick<EstateEvidencePorts, 'mailbox'> | undefined, now: number): Promise<void> {
+  const row = rowOf(order);
+  const { connection } = badgeResponse(row).parse(approval);
+  if ('custody' in connection) return;
+  requireBadge(ports?.mailbox && ports.mailbox.origin === pins.homeOrigin);
+  const verdict = await row.evidence({ estate: pins.estate, chainId, member: order.member, operation: order.operation,
+    observedAt: connection.observedAt, evidence: { kind: row.evidenceKind, receipt: connection.receipt } },
+  { now: () => now, mailbox: ports.mailbox });
+  requireBadge(verdict === true);
 }

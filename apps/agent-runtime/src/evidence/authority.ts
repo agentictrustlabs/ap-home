@@ -12,7 +12,8 @@ import {
 } from '@agenticprimitives/delegation';
 import { openAcChallenge } from '@agenticprimitives/privacy-credentials';
 import { prepareApprovedIssue } from './prepare.js';
-import { checkEstateBadge, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
+import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
+import { estateCredentialTypeById, type EstateEvidencePorts } from '../estate-credential-types.js';
 import type { IssueOrder } from './client.js';
 
 const address = z.templateLiteral(['0x', z.string().regex(/^[a-fA-F0-9]{40}$/)])
@@ -62,8 +63,8 @@ export const authorityConfig = z.strictObject({
     keyId: facet, akcsKeyId: key.optional(), credentialType: z.string().min(1).max(128),
     badge: estateBadgePolicy.optional(),
   }).refine(f => f.kind === 'estate-membership'
-    ? f.badge && f.akcsKeyId && f.credentialType === 'urn:ap:EstateMembership'
-    : !f.badge && f.credentialType !== 'urn:ap:EstateMembership' && !f.keyId.startsWith('issuer-key:vc-jose:'))),
+    ? f.badge && f.akcsKeyId && !!estateCredentialTypeById(f.credentialType)
+    : !f.badge && !estateCredentialTypeById(f.credentialType) && !f.keyId.startsWith('issuer-key:vc-jose:'))),
   callers: z.array(z.strictObject({
     role: z.enum(['issuer', 'holder']), actor: address, tokenHash: digest, expiresAt: seconds, validFrom: seconds,
   })).min(1),
@@ -79,6 +80,8 @@ interface ReleasePorts {
   consume(...keys: string[]): boolean;
   signer: { kid: string; sign(bytes: Uint8Array): Promise<Uint8Array> };
   device(keyId: string): Promise<{ sign(bytes: Uint8Array, evidence: { evidenceToken: string; audience: string }): Promise<Uint8Array> }>;
+  /** This authority's own mailbox receipt verifier and single-use ledger (estate-credential-types.ts). Absent: a type whose evidence is a mailbox receipt is refused. */
+  estateEvidence?: Pick<EstateEvidencePorts, 'mailbox'>;
 }
 
 function need(ok: unknown): asserts ok {
@@ -233,6 +236,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       if (request.kind === 'estate-membership') {
         const receipt = z.strictObject({ wire: z.unknown(), approval: z.unknown() }).parse(response);
         const live = checkEstateBadge(request, chainId, pins[0]!.badge!, receipt.approval, current());
+        await checkEstateBadgeEvidence(request, chainId, pins[0]!.badge!, receipt.approval, ports.estateEvidence, current());
         // The checked connection and BOTH slot reservations must stay fixed,
         // even when a change would leave the vc+jwt bytes identical.
         need(!badge || badge.approvalDigest === live.approvalDigest);

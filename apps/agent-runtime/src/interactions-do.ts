@@ -8,7 +8,7 @@ import { holderScope } from './federated-holder-runtime.js';
 import { credentialCustodies } from './stands-for.js';
 import { mayActForDeps } from './index.js';
 import { FEDERATED_HOME } from './federated-credentials';
-import { ESTATE_MEMBERSHIP_RECORD } from '@ap-home/shared/estate-membership';
+import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
 // (idFromName = lowercase org/person SA): every board/directory mutation for that principal flows
@@ -394,11 +394,18 @@ const MESSAGING_DELIVER_SKILL = 'messaging.deliver';
 export const REQUIRED_SCOPES = ['vault:conversation.index', 'vault:conversation.topic:*', 'vault:message.body:topic:*', 'vault:inbox.data', 'vault:directory.data', 'vault:relationships.data', 'vault:member.profile:*', 'vault:org.membership:*', 'vault:message.body:dm:*', 'vault:impact-profile', 'vault:skills.data', 'vault:home.manifest', 'vault:control-events.data'] as const;
 
 const HOLDER_RECORD_REQUIREMENT = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + FEDERATED_HOME]);
-const MEMBERSHIP_RECORD_REQUIREMENT = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + ESTATE_MEMBERSHIP_RECORD]);
+// The estate's own credentials a person holds: one holder-private record per row of the estate's credential type
+// table (@ap-home/shared/estate-credential-types), each with its own additive grant scope and its own ceremony flag.
+const ESTATE_CREDENTIAL_RECORDS = ESTATE_CREDENTIAL_TYPE_KEYS.map((key) => ESTATE_CREDENTIAL_TYPE_NAMES[key]);
+/** Is this one of the estate's own held credential records (member, email, …)? */
+const estateCredentialRecord = (key: unknown): boolean => estateCredentialTypeOfRecord(String(key ?? '').trim()) !== null;
+const ESTATE_RECORD_REQUIREMENT: Record<string, readonly ScopeRequirement[]> = Object.fromEntries(
+  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + row.holderRecord])]));
 /** The holder-private records, and the one flag each record's own ceremony sends. A request names exactly one. */
-const PRIVATE_HOLDER_FLAG = { [FEDERATED_HOME]: 'federatedHome', [ESTATE_MEMBERSHIP_RECORD]: 'estateMembership' } as const;
-const privateHolderRecord = (body: Record<string, unknown>): keyof typeof PRIVATE_HOLDER_FLAG | null => {
-  const recordType = String(body.recordType ?? '').trim() as keyof typeof PRIVATE_HOLDER_FLAG;
+const PRIVATE_HOLDER_FLAG: Record<string, string> = { [FEDERATED_HOME]: 'federatedHome',
+  ...Object.fromEntries(ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, row.holderFlag])) };
+const privateHolderRecord = (body: Record<string, unknown>): string | null => {
+  const recordType = String(body.recordType ?? '').trim();
   const flag = Object.hasOwn(PRIVATE_HOLDER_FLAG, recordType) ? PRIVATE_HOLDER_FLAG[recordType] : undefined;
   return flag && body[flag] === true && Object.values(PRIVATE_HOLDER_FLAG).every((f) => f === flag || body[f] === undefined) ? recordType : null;
 };
@@ -407,7 +414,7 @@ class HolderVaultRefusal extends Error {
   constructor(readonly kind: 'grant' | 'key') { super('holder vault refused'); }
 }
 function checkHolderReply(resource: string, resp: Response, out: {ok?:boolean; error?:string}) {
-  if ((resource !== FEDERATED_HOME && resource !== ESTATE_MEMBERSHIP_RECORD) || (resp.ok && out.ok === true)) return;
+  if ((resource !== FEDERATED_HOME && !estateCredentialRecord(resource)) || (resp.ok && out.ok === true)) return;
   if (out.error === 'record_scope_denied' || out.error === 'session_leaf_required') throw new HolderVaultRefusal('grant');
   if (out.error === 'vault_key_unauthorized') throw new HolderVaultRefusal('key');
 }
@@ -1269,7 +1276,7 @@ export class InteractionsDO {
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; code?: string; detail?: string };
         checkHolderReply(resource, resp, out);
         if (resp.ok && out.ok !== false) {
-          if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || resource === ESTATE_MEMBERSHIP_RECORD) && out.ok !== true)
+          if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource)) && out.ok !== true)
             throw Error('invalid holder vault acknowledgement');
           return;
         }
@@ -1307,7 +1314,7 @@ export class InteractionsDO {
         if (out.ok === false && out.error === 'record_scope_denied') throw new Error('record_scope_denied');
         if (out.ok === false) { lastErr = out.error ?? 'vault read unauthorized'; if (attempt < 3) { await new Promise((r) => setTimeout(r, 120)); continue; } throw new Error(lastErr); }
         // The private holder records can be initialized only on an explicit empty response.
-        if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || resource === ESTATE_MEMBERSHIP_RECORD) && (out.ok !== true || out.data === undefined))
+        if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource)) && (out.ok !== true || out.data === undefined))
           throw Error('invalid holder vault response');
         // Whoever stored it, the caller gets the plain index (a compact record from this side, or the vault service's own expansion).
         return out.data === null || out.data === undefined ? null : { data: (isIndexData(resource) ? expandCatalog(out.data) : out.data) as T };
@@ -3019,7 +3026,7 @@ export class InteractionsDO {
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }
     // No raw credential record in a display, inventory, tool, steward or app
     // read. The dedicated ceremony also needs the in-Worker check below.
-    const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX, ESTATE_MEMBERSHIP_RECORD].includes(String(key ?? '').trim());
+    const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim()) || estateCredentialRecord(key);
     // Consent for a proof about a name the person already owns (ap-federation
     // spec 464). No record is read or written: the authority is the actor's
     // live custody of this account, checked on every access.
@@ -3379,9 +3386,10 @@ export class InteractionsDO {
       if (body.federatedHome === true && body.recordType === FEDERATED_HOME &&
           (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, HOLDER_RECORD_REQUIREMENT)))
         return holderGrantRequired();
-      if (privateHolderRecord(body) === ESTATE_MEMBERSHIP_RECORD &&
-          (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, MEMBERSHIP_RECORD_REQUIREMENT)))
-        return holderGrantRequired(ESTATE_MEMBERSHIP_RECORD);
+      const estateRecord = privateHolderRecord(body);
+      if (estateRecord && estateCredentialRecord(estateRecord) &&
+          (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[estateRecord]!)))
+        return holderGrantRequired(estateRecord);
       if (!g) return json({ error: 'no interactions grant — enable interactions for this agent first' }, 409);
       if (!this.grantIsCurrent(g)) return json({ error: 'interactions grant is stale — re-enable (scope widened this wave)' }, 409);
       // spec 341 §4.3 — WHICH grant this read runs under is decided by WHO the verified caller is, once,
@@ -3680,12 +3688,14 @@ export class InteractionsDO {
               return json({ ok: true, recordType });
             }).catch(holderVaultFailure);
           }
-          // The estate membership a person holds: only its own ceremony writes it, one revision at a time, and only a
-          // record of this person on this estate. The credential inside was verified by that ceremony before this.
-          if (recordType === ESTATE_MEMBERSHIP_RECORD && body.estateMembership === true) {
+          // A credential of the estate's own that a person holds (membership, email verified: one record per row of
+          // the estate's table). Only its own ceremony writes it, one revision at a time, and only a record of this
+          // person on this estate, of that row's record type. The credential inside was verified by that ceremony.
+          const estateRow = ESTATE_CREDENTIAL_RECORDS.find((row) => row.holderRecord === recordType);
+          if (estateRow && body[estateRow.holderFlag] === true) {
             if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
             const next = body.record as { type?: string; subject?: string; estate?: string; revision?: number } | undefined;
-            if (next?.type !== 'ap.home-estate-membership.v1' ||
+            if (next?.type !== estateRow.holderRecordType ||
                 next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
                 !this.env.ESTATE_ID || next.estate !== this.env.ESTATE_ID ||
                 !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
@@ -3695,7 +3705,7 @@ export class InteractionsDO {
                 return json({ ok: false, error: 'holder record changed' }, 409);
               await this.writeDoc(g, recordType, next);
               return json({ ok: true, recordType });
-            }).catch((e) => holderVaultFailure(e, ESTATE_MEMBERSHIP_RECORD));
+            }).catch((e) => holderVaultFailure(e, recordType));
           }
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
             return json({ ok: false, error: `internal.coordination.vaultWrite may not write "${recordType}" — declared-effect artifacts only` }, 403);
@@ -4167,13 +4177,13 @@ export class InteractionsDO {
             const held = this.heldLibraryDoc(recordType);
             if (held) return json({ ok: true, recordType, data: held.data });
             const data = await this.readDoc<unknown>(g, recordType, null);
-            if (recordType === FEDERATED_HOME || recordType === ESTATE_MEMBERSHIP_RECORD) return json({ok:true, recordType, data});
+            if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return json({ok:true, recordType, data});
             console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
             if (LIBRARY_DOC.test(recordType) && libraryDocSize(data) <= LIBRARY_DOC_KEEP_MAX) this.libraryDocs.set(recordType, { data, until: Date.now() + LIBRARY_DOC_MS });
             return json({ ok: true, recordType, data });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
-            if (recordType === FEDERATED_HOME || recordType === ESTATE_MEMBERSHIP_RECORD) return holderVaultFailure(e, recordType);
+            if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return holderVaultFailure(e, recordType);
             // WHAT "NEEDS ENABLING" LOOKS LIKE FROM HERE. A scope denial is one shape; the other is an
             // agent whose interactions plane was never provisioned at all — its vault has no grant, so
             // the MCP hop fails to AUTHENTICATE rather than to authorize ("auth failed"). Both are the

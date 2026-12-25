@@ -1,5 +1,7 @@
 // One private endpoint. Distinct, revocable caller credentials for the issuer
 // and holder. Give the prover only the holder credential, never this full object.
+import type { EstateCredentialTypeId } from '@ap-home/shared/estate-credential-types';
+
 export interface EvidenceEnv {
   CREDENTIAL_EVIDENCE?: string;
   AKCS_TENANT_ID?: string;
@@ -31,14 +33,16 @@ export type WalletOrder = {
   expiresAt: number;
 };
 // Only opaque operation and account references cross the workload boundary.
-// The estate approver obtains the connection, slot and document independently.
+// The estate approver obtains the connection, its evidence, the slot and the
+// document independently. `credentialType` names a row of the estate's table
+// (estate-credential-types.ts). One order shape and one path for every row.
 export type EstateBadgeOrder = {
   kind: 'estate-membership';
   subject: string;
   member: string;
   keyId: string;
   akcsKeyId: string;
-  credentialType: 'urn:ap:EstateMembership';
+  credentialType: EstateCredentialTypeId;
   operation: `0x${string}`;
 };
 export type IssueOrder = OpenAcOrder | WalletOrder | EstateBadgeOrder;
