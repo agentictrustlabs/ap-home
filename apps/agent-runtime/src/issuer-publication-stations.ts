@@ -2,8 +2,8 @@
 // (ap-federation spec 464 §4). The loopback ports are those of the custody-side
 // host, where both stations run as separate processes:
 //   8791 estate evidence · 8792 email authority · 8793 email publication ·
-//   8794 custody transport · 8795 grant status · 8796 naming authority ·
-//   8797 naming publication.
+//   8794 custody transport · 8795 email grant standing · 8796 naming authority ·
+//   8797 naming publication · 8798 naming grant standing.
 // A station is chosen by the operator's installation, never by a caller.
 export interface PublicationStation {
   type:'EmailVerified'|'NameRegistered';

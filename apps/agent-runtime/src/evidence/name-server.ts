@@ -9,7 +9,7 @@ import {join,isAbsolute} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {createNameBroker,namePins} from './name-broker.js';
-import {emailWorkload,nameCaller,pilotExchange,pinWorkloadOrigin,requireBroker as check,time,workloadConfig} from './email-workload.js';
+import {emailWorkload,nameCaller,nameExchange,pilotExchange,pinWorkloadOrigin,requireBroker as check,time,workloadConfig} from './email-workload.js';
 import {evidenceLedger} from './ledger.js';
 import {publicationStations} from '../issuer-publication-stations.js';
 
@@ -42,7 +42,7 @@ const c=config();
 pinWorkloadOrigin(c.pins.baseUrl,c.workload);
 check(c.workload.issuer!==c.pins.evidence.issuer && c.workload.audience!==c.pins.evidence.audience);
 if(c.workload.mode==='isolated') check(c.workload.managed.publicKeyJwk.x!==c.pins.evidence.managed.publicKeyJwk.x);
-const exchange=c.workload.mode==='pilot' ? pilotExchange(read('exchange.token'),fetch,nameCaller) : undefined;
+const exchange=c.workload.mode==='pilot' ? pilotExchange(read('exchange.token'),fetch,nameCaller,nameExchange) : undefined;
 const workload=emailWorkload(c.workload,exchange,Date.now,nameCaller);
 check(statSync(dbPath).isFile());
 const {consume}=evidenceLedger(new DatabaseSync(dbPath));

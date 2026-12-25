@@ -14,7 +14,7 @@ import {createCustodiedPublication,type CustodiedPublication,type PublicationCor
 import {currentStatusSet,type IssuerStatusSource,type VerifiedStatusHead} from '../issuer-status-set.js';
 import type {CachedStatusList} from '../issuer-publish.js';
 import {publicationStation,type StationName} from '../issuer-publication-stations.js';
-import {caller,defaultTenant,emailWorkload,nameCaller,nameTenant,pilotExchange,type Role} from './email-workload.js';
+import {caller,defaultTenant,emailWorkload,nameCaller,nameExchange,emailExchange,nameTenant,pilotExchange,type Role} from './email-workload.js';
 import {privateEmailCustody} from './email-private-custody.js';
 import {channel,publicationListener,type Ask} from './publication-channel.js';
 
@@ -35,7 +35,7 @@ const {issuer,approval,keyId,publicationKeyId,publicKeyJwk,workload,callerHash}=
 if(publicationKeyId!==station.publicationKeyId||
    !issuer.facets.every(f=>[station.jose,station.sdJwt].includes(f.document.facet.keyId)))
   throw Error('publication_station_mismatch');
-const lease=emailWorkload(workload,pilotExchange(readFileSync(folder+'exchange.token','utf8').trim(),fetch,callerOf),Date.now,callerOf);
+const lease=emailWorkload(workload,pilotExchange(readFileSync(folder+'exchange.token','utf8').trim(),fetch,callerOf,names?nameExchange:emailExchange),Date.now,callerOf);
 const access=(role:Role)=>({baseUrl:'https://email-kms.agenticprimitives.net',tenantId,
   tokenProvider:async()=>(await lease(role)).token,acceptedProtectionLevels:['CVM_WRAPPED' as const],
   maxRetries:0,timeoutMs:7000,fetch:privateEmailCustody()});

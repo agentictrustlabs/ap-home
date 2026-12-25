@@ -11,10 +11,11 @@ import {publicationStation,type PublicationStation} from './issuer-publication-s
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Env=any;
-// The email issuer of the pilot. The naming issuer's account is created at
-// provisioning (spec 464 N3) and is added here in the same release.
-const accounts:Partial<Record<PublicationStation['type'],string>>={
+// The pilot's two issuers on AP Commons. Each station publishes for its own
+// account only; a station with no row here is an installation error.
+const accounts:Record<PublicationStation['type'],string>={
  EmailVerified:'eip155:3431798:0xbbf267acf0c857ee97d60bc6ba1302d552626e0f',
+ NameRegistered:'eip155:3431798:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20',
 };
 function names(env:Env){
  const station=publicationStation(env.PUBLICATION_STATION);
@@ -33,7 +34,7 @@ function config(env:Env){
  const {station,routes}=names(env);
  const p=JSON.parse(env.APPROVED_PUBLICATION);
  const pinned=accounts[station.type];
- must(/^eip155:[1-9]\d{0,15}:0x[a-f0-9]{40}$/.test(p.issuer)&&(pinned===undefined||p.issuer===pinned)&&
+ must(/^eip155:[1-9]\d{0,15}:0x[a-f0-9]{40}$/.test(p.issuer)&&pinned!==undefined&&p.issuer===pinned&&
  p.keyId===station.publicationKeyId&&p.tokenList===routes.token&&
  p.publicKeyJwk.kty==='EC'&&p.publicKeyJwk.crv==='P-256'&&!('d' in p.publicKeyJwk));
  return p;

@@ -17,6 +17,14 @@ export interface TrustWorkerEnv {
   TRUST_HEADS: Pick<Publication, 'current'>;
   TRUST_PUBLICATIONS: Pick<Publication, 'read'>;
   TRUST_REVISIONS: Pick<Publication, 'verifyStatusRevision'>;
+  // The naming station's own readers (ap-federation spec 464 §4). Each station's
+  // readers answer for that station alone, so a paired installation binds a
+  // second set. All five are required when paired and forbidden otherwise.
+  TRUST_NAME_FACETS?: Pick<Readers, 'resolveFacet'>;
+  TRUST_NAME_GRANTS?: Pick<Readers, 'resolveProtectedRole'>;
+  TRUST_NAME_HEADS?: Pick<Publication, 'current'>;
+  TRUST_NAME_PUBLICATIONS?: Pick<Publication, 'read'>;
+  TRUST_NAME_REVISIONS?: Pick<Publication, 'verifyStatusRevision'>;
 }
 
 function check(ok: unknown): asserts ok {
@@ -80,7 +88,13 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
   const paired = Object.hasOwn(profiles, 'NameRegistered');
   fields(pins, paired ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified']);
   const ports = [env.TRUST_FACETS, env.TRUST_GRANTS, env.TRUST_HEADS, env.TRUST_PUBLICATIONS, env.TRUST_REVISIONS];
-  const roles = paired ? [...ports, env.TRUST_OWNERS] : ports;
+  const named = [env.TRUST_NAME_FACETS, env.TRUST_NAME_GRANTS, env.TRUST_NAME_HEADS, env.TRUST_NAME_PUBLICATIONS, env.TRUST_NAME_REVISIONS];
+  const roles = paired ? [...ports, ...named, env.TRUST_OWNERS] : ports;
+  check(paired
+    ? typeof env.TRUST_NAME_FACETS?.resolveFacet === 'function' && typeof env.TRUST_NAME_GRANTS?.resolveProtectedRole === 'function' &&
+      typeof env.TRUST_NAME_HEADS?.current === 'function' && typeof env.TRUST_NAME_PUBLICATIONS?.read === 'function' &&
+      typeof env.TRUST_NAME_REVISIONS?.verifyStatusRevision === 'function'
+    : named.every(port => port === undefined));
   check(new Set(roles).size === roles.length &&
     typeof env.TRUST_FACETS?.resolveFacet === 'function' && typeof env.TRUST_GRANTS?.resolveProtectedRole === 'function' &&
     typeof env.TRUST_HEADS?.current === 'function' && typeof env.TRUST_PUBLICATIONS?.read === 'function' &&
@@ -100,12 +114,26 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
     expectedDigests.push(name.pins.definitionDigest, name.pins.policyDigest, name.rootDigest);
   }
   check(new Set(expectedDigests).size === expectedDigests.length);
+  // The station is chosen from this installation's approved profiles, never
+  // from a caller's value: a call that names neither approved issuer is refused.
+  const name = paired ? profiles.NameRegistered! : undefined;
+  check(!name || (name.did !== email.did && name.account !== email.account));
+  const naming = (type: BadgeType) => {
+    check(type === 'EmailVerified' || (type === 'NameRegistered' && paired));
+    return type === 'NameRegistered';
+  };
+  const namingIssuer = (value: string, email_: string, name_?: string) => {
+    check(value === email_ || (name_ !== undefined && value === name_));
+    return value !== email_;
+  };
   // Invoke each method on its bound service so Cloudflare RPC retains its receiver.
   return createFederatedTrust({
     audience, profiles, holderChainId: Number(env.CHAIN_ID), now,
     readers: {
-      resolveFacet: (keyId, context) => env.TRUST_FACETS.resolveFacet(keyId, context),
-      resolveProtectedRole: (type, query) => env.TRUST_GRANTS.resolveProtectedRole(type, query),
+      resolveFacet: (keyId, context) => namingIssuer(context.issuerDid, email.did, name?.did)
+        ? env.TRUST_NAME_FACETS!.resolveFacet(keyId, context) : env.TRUST_FACETS.resolveFacet(keyId, context),
+      resolveProtectedRole: (type, query) => naming(type)
+        ? env.TRUST_NAME_GRANTS!.resolveProtectedRole(type, query) : env.TRUST_GRANTS.resolveProtectedRole(type, query),
       verifyOwner: async input => {
         check(paired && env.TRUST_OWNERS);
         return env.TRUST_OWNERS.verifyOwner(input);
@@ -113,9 +141,12 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
     },
     publication: {
       pins,
-      current: (type, expected) => env.TRUST_HEADS.current(type, expected),
-      read: (type, sequence) => env.TRUST_PUBLICATIONS.read(type, sequence),
-      verifyStatusRevision: (token, expected) => env.TRUST_REVISIONS.verifyStatusRevision(token, expected),
+      current: (type, expected) => naming(type)
+        ? env.TRUST_NAME_HEADS!.current(type, expected) : env.TRUST_HEADS.current(type, expected),
+      read: (type, sequence) => naming(type)
+        ? env.TRUST_NAME_PUBLICATIONS!.read(type, sequence) : env.TRUST_PUBLICATIONS.read(type, sequence),
+      verifyStatusRevision: (token, expected) => namingIssuer(expected.issuer, email.account, name?.account)
+        ? env.TRUST_NAME_REVISIONS!.verifyStatusRevision(token, expected) : env.TRUST_REVISIONS.verifyStatusRevision(token, expected),
     },
   });
 }

@@ -54,14 +54,15 @@ describe('issuer stations',()=>{
   });
 });
 
-const AGENT='0x964d26fb9bb5abac4350fdd138a47dcdf2ee657f';
+// Each station publishes for its pinned issuer account only.
+const AGENTS={email:'0xbbf267acf0c857ee97d60bc6ba1302d552626e0f',names:'0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20'} as const;
 const REGISTRY='0xe135d506b9a9b62e0b5d4f682212c7224aa6566f';
 async function localKey(){
   const service=LocalEs256Signer.generate();
   const jwk=service.publicJwk();
   return {jwk,signer:{alg:'ES256' as const,sign:async(m:Uint8Array)=>service.sign(m),publicJwk:()=>({x:jwk.x,y:jwk.y})}};
 }
-async function setup(name:'names'|'email'){
+async function setup(name:'names'|'email',AGENT:string=AGENTS[name]){
   const station=publicationStation(name);
   const keys={'es256-vc-jose':await localKey(),'es256-sd-jwt':await localKey()};
   const facets=[];
@@ -124,8 +125,8 @@ describe('naming station publication',()=>{
     const jose=f.facets.find(x=>x.suite==='es256-vc-jose')!.document.facet;
     const revocation=urls.find(u=>u.endsWith('/revocation/0'))!;
     const checked=await verifyStatusListJwt(set.s.lists[revocation],{facet:jose as never,
-      kid:'did:web:names.agenticprimitives.net:a:'+AGENT+'#'+jose.keyId,
-      issuerDid:'did:web:names.agenticprimitives.net:a:'+AGENT,listUrl:revocation});
+      kid:'did:web:names.agenticprimitives.net:a:'+AGENTS.names+'#'+jose.keyId,
+      issuerDid:'did:web:names.agenticprimitives.net:a:'+AGENTS.names,listUrl:revocation});
     expect(checked.ok,JSON.stringify(checked)).toBe(true);
     // The revision is the one the pinned key signed for exactly these lists.
     expect(await verifyStatusRevision(set.s.revision,{...set.body,nowSeconds:Math.floor(Date.now()/1000)} as never)).toBe(true);
@@ -142,8 +143,10 @@ describe('naming station publication',()=>{
     const f=await setup('names');
     await expect(publishSet({...f.env,PUBLICATION_STATION:'email'})).rejects.toThrow('status_unavailable');
     await expect(publishSet({...f.env,PUBLICATION_STATION:undefined})).rejects.toThrow('publication_station_invalid');
-    const e=await setup('email');
-    await expect(publishSet(e.env)).rejects.toThrow('status_unavailable');
+    // An issuer account that is not the station's pinned one is refused, for both stations.
+    const foreign='0x964d26fb9bb5abac4350fdd138a47dcdf2ee657f';
+    for(const name of ['email','names'] as const)
+      await expect(publishSet((await setup(name,foreign)).env)).rejects.toThrow('status_unavailable');
     for(const C of [Publication,Heads,Publications,Revisions]) expect(typeof C).toBe('function');
   });
 });

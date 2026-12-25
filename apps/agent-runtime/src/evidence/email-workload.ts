@@ -86,11 +86,17 @@ export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Ex
 }
 
 /** The service unit pins the infrastructure CA in NODE_EXTRA_CA_CERTS. */
-export function pilotExchange(bearer:string, send=fetch, callerOf:(role:Role)=>string=caller):Exchange {
+/** Each station has its own token exchange: its own listener, bearer and callers. */
+export const emailExchange='https://10.60.1.5:9447/v1/email-workload';
+export const nameExchange='https://10.60.1.5:9449/v1/names-workload';
+export function pilotExchange(bearer:string, send=fetch, callerOf:(role:Role)=>string=caller,
+  endpoint:typeof emailExchange|typeof nameExchange=emailExchange):Exchange {
   requireBroker(/^[\w.-]{32,512}$/.test(bearer));
+  // A station's callers are minted only by that station's exchange.
+  requireBroker((endpoint===nameExchange)===(callerOf===nameCaller));
   return async body=>{
     requireBroker(roles.includes(body.role) && body.subject===callerOf(body.role) && body.ttlSeconds===30);
-    const response=await send('https://10.60.1.5:9447/v1/email-workload',{
+    const response=await send(endpoint,{
       method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},
       redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000),body:JSON.stringify(body),
     });
