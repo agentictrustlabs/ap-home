@@ -8,6 +8,7 @@ import { estateIssuerWorker, type EstateIssuerEnv } from '../src/estate-issuer-w
 import { estateIssuerPins, type EstateIssuerPins } from '../src/estate-issuer-composition.js';
 import { ESTATE_CREDENTIAL_TYPES } from '../../agent-runtime/src/estate-credential-types.js';
 import { estateCredential } from '../../agent-runtime/src/estate-membership-issuer.js';
+import { mailboxReceiptSigningInput, type MailboxChallengeReceiptV1 } from '@ap-home/shared/mailbox-receipt';
 import { chainSim, rpcResponse, SIM_ABI } from './support/chain-sim.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
@@ -126,9 +127,20 @@ async function world(change: Partial<EstateIssuerEnv> = {}) {
     pass(5_000);
     expect(await (await post('/v1/estate-issuer/enrol', {}, tokens.operator)).json()).toEqual({ state: 'enrolled', sequence: 1 });
   };
+  /** The email row, as the runtime relays it: the challenge service's receipt opens it, the same key signs. */
+  async function issueEmail(receipt: string, to: string = member, operation: Hex32 = hex('c', 64) as Hex32) {
+    const at = Math.floor(Date.now() / 1000);
+    const openedReply = await post('/v1/estate-membership/open', { type: 'email', member: to, receipt, operation, observedAt: at, expiresAt: at + 300 }, tokens.caller);
+    if (openedReply.status !== 200) return { status: openedReply.status, state: 'refused' };
+    const reply = await openedReply.json() as { state: string; connection: { member: string; operation: string; observedAt: number }; slots: { list: string; index: number }[] };
+    if (reply.state !== 'open') return { status: 200, ...reply };
+    const credential = await sign(estateCredential(ESTATE_CREDENTIAL_TYPES.email, settings, reply.connection, reply.slots));
+    const recorded = await post('/v1/estate-membership/record', { operation: reply.connection.operation, credential }, tokens.caller);
+    return { status: recorded.status, ...(await recorded.json() as { state: string; credential?: string }), operation: reply.connection.operation };
+  }
   const outside = () => ({ commitment: town.commitment(), sent: out.sent.length, observer: out.observer.length, commons: commons.s.calls.length,
     schedule: JSON.stringify(store.sqlite.prepare("SELECT rev FROM vault_objects WHERE resource LIKE '%credential.publication:journal:%'").all()) });
-  return { store, town, commons, pins, out, reading, env, made, clock: () => clock, host, post, pass, tick, issue, enrol, outside, waiting, alarmAt: () => alarm };
+  return { store, town, commons, pins, out, reading, env, made, clock: () => clock, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
 }
 
 describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint', () => {
@@ -302,6 +314,61 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     const calls = w.town.s.calls.filter((c) => c.method === 'eth_call');
     expect(calls.length).toBeGreaterThan(0);
     for (const c of calls) expect(c.params[1]).toMatchObject({ requireCanonical: true });
+  });
+
+  it('issues both rows through the entrypoint once the mailbox verifier is pinned: the member row by custody, the email row by one receipt, spent once', async () => {
+    const service = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', service.publicKey) as { kty: string; crv: string; x: string; y: string };
+    const audience = 'urn:ap:estate-issuance:hope';
+    const mailbox = { MAILBOX_RECEIPT_JWK: JSON.stringify({ kty, crv, x, y }), MAILBOX_RECEIPT_ESTATE: 'hope', MAILBOX_RECEIPT_ORIGIN: 'https://home.hope.example', MAILBOX_RECEIPT_AUDIENCE: audience };
+    const receiptFor = async (agent: string, change: Partial<MailboxChallengeReceiptV1> = {}, key = service.privateKey) => {
+      const checkedAt = Math.floor(Date.now() / 1000) - 2;
+      const input = mailboxReceiptSigningInput({ type: 'MailboxChallengeReceiptV1', estate: 'hope', origin: 'https://home.hope.example', audience,
+        addressCommitment: b64u(new Uint8Array(32).fill(9)), agent: 'eip155:41:' + agent, ruleId: 'mailbox-challenge-v1', checkedAt, exp: checkedAt + 300,
+        jti: b64u(crypto.getRandomValues(new Uint8Array(16))), ...change });
+      return input + '.' + b64u(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(input))));
+    };
+    const w = await world(mailbox);
+    await w.enrol();
+    await w.tick();
+    const before = w.outside();
+    // The member row is unchanged by the pin.
+    expect(await w.issue()).toMatchObject({ status: 200, state: 'delivered' });
+    // The email row: a receipt for this agent, checked inside its five minutes, under the pinned key.
+    const receipt = await receiptFor(member);
+    const email = await w.issueEmail(receipt);
+    expect(email).toMatchObject({ status: 200, state: 'delivered' });
+    expect(JSON.parse(Buffer.from(email.credential!.split('.')[1]!, 'base64url').toString())).toMatchObject({
+      type: ['VerifiableCredential', 'urn:ap:EstateEmailVerified'], holder: 'eip155:41:' + member, credentialSubject: { mailboxVerified: true } });
+    // Silent, like the member row: nothing left the estate for either issuance.
+    expect(w.outside()).toEqual(before);
+    // The same receipt opens nothing for another operation or another agent; a receipt under another key opens nothing.
+    w.town.s.custodians.add(hex('8'));
+    expect(await w.issueEmail(receipt, hex('4'), hex('d', 64) as Hex32)).toMatchObject({ status: 403 });
+    expect(await w.issueEmail(await receiptFor(hex('4'), { audience: 'urn:ap:other' }), hex('4'), hex('d', 64) as Hex32)).toMatchObject({ status: 403 });
+    const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    expect(await w.issueEmail(await receiptFor(hex('4'), {}, other.privateKey), hex('4'), hex('d', 64) as Hex32)).toMatchObject({ status: 403 });
+    expect(await w.issueEmail(await receiptFor(hex('4')), hex('4'), hex('d', 64) as Hex32)).toMatchObject({ status: 200, state: 'delivered' });
+    // The receipts were spent in the issuer vault's own ledger, through the vault's gate.
+    expect(w.out.opens.some((o) => /^write vault:credential\./.test(o) && /receipt/.test(o))).toBe(true);
+  });
+
+  it('does not issue the email row without the four pins, and stops when they are half set or name another estate or Home', async () => {
+    const bare = await world();
+    await bare.enrol();
+    await bare.tick();
+    expect(await bare.issueEmail('aGVhZGVy.cGF5bG9hZA.c2ln')).toMatchObject({ status: 403 });
+    expect(await bare.issue()).toMatchObject({ status: 200, state: 'delivered' });
+    const jwk = JSON.stringify(bare.pins.publicKeyJwk);
+    const full = { MAILBOX_RECEIPT_JWK: jwk, MAILBOX_RECEIPT_ESTATE: 'hope', MAILBOX_RECEIPT_ORIGIN: 'https://home.hope.example', MAILBOX_RECEIPT_AUDIENCE: 'urn:ap:estate-issuance:hope' };
+    const { hostMailbox } = await import('../src/estate-issuer-worker.js');
+    expect(hostMailbox({}, bare.pins)).toBeUndefined();
+    expect(hostMailbox(full, bare.pins)).toMatchObject({ audience: 'urn:ap:estate-issuance:hope' });
+    for (const bad of [{ ...full, MAILBOX_RECEIPT_AUDIENCE: undefined }, { ...full, MAILBOX_RECEIPT_ESTATE: 'other' }, { ...full, MAILBOX_RECEIPT_ORIGIN: 'https://other.example' }, { ...full, MAILBOX_RECEIPT_JWK: '{"kty":"EC"}' }])
+      expect(() => hostMailbox(bad, bare.pins)).toThrow('issuer_host_not_configured');
+    // A half-pinned host refuses the member row too: nothing runs on a broken installation.
+    const half = await world({ MAILBOX_RECEIPT_JWK: jwk });
+    expect((await half.post('/v1/estate-issuer/status', {}, tokens.operator)).status).toBe(403);
   });
 
   it('arms the clock from the Worker’s cron and on first use, and only for a configured issuer', async () => {

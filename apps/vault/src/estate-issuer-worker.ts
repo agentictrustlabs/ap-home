@@ -21,13 +21,17 @@ import { composeEstateIssuer, estateIssuerPins, tokenMatches, type Accreditation
 import { issuerObserver } from './issuer-observer-port.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
+import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
 import type { DemoVault } from './vault.js';
 
 type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
 type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
 
 /** What the operator binds on the vault Worker for an estate that issues. All optional: unset, the host is not installed. */
-export interface EstateIssuerEnv {
+export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
+  // `MAILBOX_RECEIPT_JWK` · `MAILBOX_RECEIPT_ESTATE` · `MAILBOX_RECEIPT_ORIGIN` · `MAILBOX_RECEIPT_AUDIENCE`: the mailbox
+  // challenge service's PUBLIC key and the three values a receipt must name (Ring 0 spec 465 §6.3 rule 2). All four
+  // unset: this host does not issue Email Verified. Some set, or naming another estate or Home: the host stops.
   /** The installation's public pins (`EstateIssuerPins`, JSON). */
   ESTATE_ISSUER_HOST?: string;
   /** `open` while the operator enrols this issuer: the clock then runs the enrolment act until head 1 is final. A
@@ -59,6 +63,23 @@ export type OpenIssuerVault<E> = (env: E, owner: string, resource: string, op: '
 const refused = () => Response.json({ error: 'membership_issue_refused' }, { status: 403, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 const json = (value: unknown) => Response.json(value, { headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 
+/**
+ * The mailbox challenge as THIS host pins it, for the email row. Three outcomes and no fourth:
+ *   none of the four vars            undefined: the row is not issued here (`membership_type_not_issued` at `open`);
+ *   all four, for this estate+Home   the verifier bound to the pinned public key, and the pinned audience;
+ *   anything else                    `issuer_host_not_configured`: a half-pinned verifier never switches a type on, and
+ *                                    a receipt key pinned for another estate or origin is an installation error.
+ * The single-use ledger is not bound here: the harness spends a receipt in the issuer vault's own
+ * (`estateMembershipHost` hands the row `service.receipts`).
+ */
+export function hostMailbox(env: MailboxReceiptPinEnv, pins: Pick<EstateIssuerPins, 'estate' | 'homeOrigin'>): EstateIssuerPorts['mailbox'] {
+  const named = [env.MAILBOX_RECEIPT_JWK, env.MAILBOX_RECEIPT_ESTATE, env.MAILBOX_RECEIPT_ORIGIN, env.MAILBOX_RECEIPT_AUDIENCE].filter((v) => v !== undefined && v !== '');
+  if (!named.length) return undefined;
+  const bound = named.length === 4 ? mailboxEvidencePorts(env) : undefined;
+  if (!bound?.verifyMailboxReceipt || env.MAILBOX_RECEIPT_ESTATE!.trim() !== pins.estate || bound.origin !== pins.homeOrigin) throw Error('issuer_host_not_configured');
+  return { audience: bound.audience, verifyMailboxReceipt: bound.verifyMailboxReceipt };
+}
+
 /** The ports an installation's settings give. Throws `issuer_host_not_configured` when a required one is missing. */
 export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenIssuerVault<E>, verdicts: VerdictCache, now: () => number = Date.now): EstateIssuerPorts {
   const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
@@ -71,8 +92,9 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
     async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
   };
   const sender = env.ISSUER_SENDER;
+  const mailbox = hostMailbox(env, pins);
   return {
-    pins, now, vault, verdicts,
+    pins, now, vault, verdicts, ...(mailbox ? { mailbox } : {}),
     town: pinnedChainPort({ chainId: pins.chainId, epoch: pins.townEpoch, rpc: jsonRpc(env.RPC_URL.trim()),
       finality: finalitySource({ binding: env.TOWN_FINALITY, url: env.TOWN_FINALITY_URL }) }),
     commons: pinnedChainPort({ chainId: observerChain, epoch: pins.commonsEpoch, rpc: jsonRpc(env.COMMONS_RPC_URL.trim()),
