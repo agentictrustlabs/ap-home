@@ -87,7 +87,8 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       const [connection, badge] = await Promise.all([
         ports.readConnection(order).catch((e) => { stage = 'read_connection'; throw e; }),
         ports.readApprovedBadge(order).catch((e) => { stage = 'read_badge'; throw e; })]);
-      stage = 'badge';
+      // Named apart, for the log only: `checkEstateBadge` refuses each of these by its shape check.
+      stage = !connection ? 'no_connection' : !badge ? 'no_badge' : (connection as { accepted?: unknown }).accepted !== true ? 'evidence_not_accepted' : 'badge';
       const approval = structuredClone({ connection, badge });
       const { credentialDigest, expiresAt } = checkEstateBadge(order, config.chainId, pins, approval, current());
       stage = 'accreditation';
