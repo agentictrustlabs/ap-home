@@ -1,4 +1,5 @@
 import { privateCredentialJson } from '../private-credential-service.js';
+import { publicationStations } from '../issuer-publication-stations.js';
 
 export interface Bridge {
   BROKER_CALLER:string;
@@ -17,7 +18,7 @@ export async function callBroker(env:Bridge,role:'holder'|'issuer'|'vault',input
     'x-ap-authorization':'Bearer '+env.BROKER_CALLER});
   if (env.BROKER_STATION!==undefined && env.BROKER_STATION!=='names') throw Error('authority_offline');
   const names=env.BROKER_STATION==='names';
-  let origin=names ? 'http://127.0.0.1:8793' : 'http://127.0.0.1:8792';
+  let origin='http://127.0.0.1:'+publicationStations[names ? 'names' : 'email'].authorityPort;
   if (env.BROKER_VPC) {
     if (env.BROKER_ORIGIN || env.BROKER_ACCESS_ID || env.BROKER_ACCESS_SECRET) throw Error('authority_offline');
   } else {

@@ -1,0 +1,39 @@
+# The naming station's status publication Worker (ap-federation spec 464 §4).
+# Private: no route, no workers.dev. It reaches the custody-side publisher
+# (`src/evidence/status-publisher.ts`, PUBLICATION_STATION=names, port 8797)
+# through its own VPC service, the naming issuer's vault through StatusSource,
+# and the chain view through the trust facets Worker.
+# Provisioning (spec 464 N3) sets the service id, APPROVED_PUBLICATION and the
+# RELEASE_SECRET secret, and adds the naming issuer's account to the Worker's
+# table in the same release.
+name = "ap-federation-names-publication-split"
+main = "src/issuer-publication-worker.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[vars]
+PUBLICATION_STATION = "names"
+APPROVED_PUBLICATION = "replace-with-the-approved-naming-publication-pin"
+
+[[vpc_services]]
+binding = "PRIVATE_PUBLISHER"
+service_id = "00000000-0000-0000-0000-000000000000"
+
+[[services]]
+binding = "SOURCE"
+service = "ap-federation-names-vault-split"
+entrypoint = "StatusSource"
+
+[[services]]
+binding = "FACETS"
+service = "ap-federation-names-facets-split"
+
+[[durable_objects.bindings]]
+name = "SET"
+class_name = "PublishedSet"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PublishedSet"]

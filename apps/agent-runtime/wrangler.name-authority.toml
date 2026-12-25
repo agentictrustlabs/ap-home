@@ -1,5 +1,5 @@
 # The naming station's bridges to its own authority process (ap-federation
-# spec 464): `src/evidence/name-server.ts`, port 8793, path /v1/name-authority.
+# spec 464): `src/evidence/name-server.ts`, port 8796, path /v1/name-authority.
 # The same three bridge Workers as the email station, each a separate release
 # with BROKER_STATION = "names", its own BROKER_CALLER secret and its own
 # private network binding. None has a route. The issuer and vault bridges carry

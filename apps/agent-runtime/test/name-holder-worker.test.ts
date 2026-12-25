@@ -47,7 +47,7 @@ it('reaches the naming broker only at its own address, and only by the operator\
   const base={BROKER_CALLER:'b'.repeat(43),BROKER_VPC:vpc};
   expect(await callBroker({...base,BROKER_STATION:'names'},'issuer',{},send)).toEqual({ok:true});
   expect(await callBroker(base,'issuer',{},send)).toEqual({ok:true});
-  expect(seen).toEqual(['http://127.0.0.1:8793/v1/name-authority/issuer','http://127.0.0.1:8792/v1/email-authority/issuer']);
+  expect(seen).toEqual(['http://127.0.0.1:8796/v1/name-authority/issuer','http://127.0.0.1:8792/v1/email-authority/issuer']);
   await expect(callBroker({...base,BROKER_STATION:'other'},'issuer',{},send)).rejects.toThrow();
   await expect(callBroker({...base,BROKER_STATION:''},'issuer',{},send)).rejects.toThrow();
   expect(send).not.toHaveBeenCalled();

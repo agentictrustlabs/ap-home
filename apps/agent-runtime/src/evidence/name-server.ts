@@ -11,6 +11,7 @@ import {z} from 'zod';
 import {createNameBroker,namePins} from './name-broker.js';
 import {emailWorkload,nameCaller,pilotExchange,pinWorkloadOrigin,requireBroker as check,time,workloadConfig} from './email-workload.js';
 import {evidenceLedger} from './ledger.js';
+import {publicationStations} from '../issuer-publication-stations.js';
 
 process.umask(0o077);
 const dir=process.env.NAME_POLICY_DIR??'/etc/ap-names';
@@ -73,4 +74,4 @@ createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
   } catch {
     res.writeHead(403).end('{"error":"approval_unavailable"}');
   }
-}).listen(8793,'127.0.0.1');
+}).listen(publicationStations.names.authorityPort,'127.0.0.1');
