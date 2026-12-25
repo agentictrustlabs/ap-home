@@ -52,8 +52,12 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   /** The town's accreditation walk. */
   MEMBERSHIP_ACCREDITATION?: AccreditationService;
   /** The issuer agent's transaction ceremony: ONE zero-value call from the issuer's agent carrying exactly `nonce`
-   *  (decimal). Resolves once mined; throws otherwise, and when the account has moved past the nonce. */
-  ISSUER_SENDER?: { send(input: { sender: string; to: string; data: string; nonce: string }): Promise<void> };
+   *  (decimal). The runtime Worker's private entrypoint `IssuerSender` (apps/agent-runtime/src/issuer-sender.ts): it
+   *  sends only the status commitment call its own pins allow. It answers `final` or `pending` and throws on a refusal;
+   *  the submitter reads the chain itself before and after, so the answer is never what makes a head final here. */
+  ISSUER_SENDER?: { send(input: { sender: string; to: string; data: string; nonce: string; token?: string }): Promise<unknown> };
+  /** This host's caller token for the sender (a Worker secret). The sender pins its SHA-256. */
+  ISSUER_SENDER_TOKEN?: string;
   ISSUER_CLOCK?: DurableObjectNamespace;
 }
 
@@ -106,7 +110,8 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
     send: typeof sender?.send === 'function'
       ? async (from, call, _what, pin) => {
           if (!pin || (call.value ?? 0n) !== 0n) throw Error('status_submission_invalid');
-          await sender.send({ sender: from, to: call.to, data: call.data, nonce: pin.nonce.toString() });
+          const token = env.ISSUER_SENDER_TOKEN?.trim();
+          await sender.send({ sender: from, to: call.to, data: call.data, nonce: pin.nonce.toString(), ...(token ? { token } : {}) });
         }
       : null,
   };

@@ -186,6 +186,9 @@ import { internalHeaders, markInWorker, isInWorkerRequest } from './internal-mar
 import { parseExperimentRequest, type ExperimentJobV1 } from './experiment-job.js';
 import { validateCaptureWindow } from '@agenticprimitives/evaluation/evidence';
 export { MyOrgWalletIssuance } from "./myorgwallet-issuance.js";
+// The issuer agent's sender (Ring 0 spec 465 §6.2.3): a private entrypoint the estate's vault Worker binds as
+// ISSUER_SENDER. It sends one call shape only, derived from this Worker's own pins (issuer-sender.ts).
+export { IssuerSender } from './issuer-sender-worker.js';
 import { verifyWorkspaceCredential, type WorkspaceCredential } from '@ap-home/shared/myorgwallet-issuer';
 import { personPublication, publicationMessage } from './myorgwallet-publication.js';
 import { personalAssertion, publicationAbi, publicationRegistry, type Publication } from '@ap-home/shared/myorgwallet-publication';
@@ -624,6 +627,11 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
 
   // Contract addresses (.dev.vars locally; wrangler secret put for production)
   ENTRY_POINT: string;
+  /** The issuer agent's sender (issuer-sender-worker.ts): its pins (`IssuerSenderPins`, JSON) and the town chain's
+   *  finality service, as a service binding (`verifiedHead()`) or its HTTP form. Unset: the sender refuses every call. */
+  ISSUER_SENDER?: string;
+  TOWN_FINALITY?: import('@ap-home/shared/verified-chain').Finality;
+  TOWN_FINALITY_URL?: string;
   DELEGATION_MANAGER: string;
   AGENT_ACCOUNT_FACTORY: string;
   TIMESTAMP_ENFORCER: string;

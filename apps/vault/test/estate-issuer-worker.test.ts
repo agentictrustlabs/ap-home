@@ -9,6 +9,8 @@ import { estateIssuerPins, type EstateIssuerPins } from '../src/estate-issuer-co
 import { ESTATE_CREDENTIAL_TYPES } from '../../agent-runtime/src/estate-credential-types.js';
 import { estateCredential } from '../../agent-runtime/src/estate-membership-issuer.js';
 import { mailboxReceiptSigningInput, type MailboxChallengeReceiptV1 } from '@ap-home/shared/mailbox-receipt';
+import { pinnedChainPort } from '@ap-home/shared/verified-chain';
+import { createIssuerSender, senderCaller } from '../../agent-runtime/src/issuer-sender.js';
 import { chainSim, rpcResponse, SIM_ABI } from './support/chain-sim.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
@@ -369,6 +371,39 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     // A half-pinned host refuses the member row too: nothing runs on a broken installation.
     const half = await world({ MAILBOX_RECEIPT_JWK: jwk });
     expect((await half.post('/v1/estate-issuer/status', {}, tokens.operator)).status).toBe(403);
+  });
+
+  it('enrols and publishes through the runtime’s real sender: the host’s call is the one its allow-list admits, under the host’s own token', async () => {
+    const senderToken = 's'.repeat(43);
+    const asked: { token?: string }[] = [];
+    let real: ReturnType<typeof createIssuerSender>;
+    const w = await world({ ISSUER_SENDER_TOKEN: senderToken, ISSUER_SENDER: { send: async (input) => { asked.push(input); return real.send(input); } } });
+    const built: string[] = [];
+    real = createIssuerSender({
+      pins: { issuer, chainId: 41, resolver: w.pins.resolver, predicate: w.pins.predicate, entryPoint: w.pins.entryPoint, townEpoch: 'ep_town', callerSha256: await sha256(senderToken) },
+      chain: pinnedChainPort({ chainId: 41, epoch: 'ep_town', rpc: (m, p) => w.town.rpc(m, p), finality: w.town.finality }),
+      caller: async (t) => senderCaller(t, await sha256(senderToken)),
+      sign: async () => ('0x' + '11'.repeat(65)) as `0x${string}`,
+      build: async (call) => ({ sender: issuer, nonce: w.town.s.nonce, userOpHash: hex('b', 64), async submit() {
+        built.push(call.data);
+        w.town.set(decodeFunctionData({ abi: SIM_ABI, data: call.data }).args[2] as `0x${string}`, Math.floor(Date.now() / 1000));
+        return { blockNumber: BigInt(w.town.s.height), blockHash: w.town.hashOf(w.town.s.height), outcome: 'ran' as const };
+      } }),
+      settle: { tries: 1, waitMs: 1, sleep: async () => {} },
+    });
+    await w.enrol();
+    expect(built).toHaveLength(1);
+    expect(asked[0]!.token).toBe(senderToken);
+    await w.tick();
+    expect(await w.issue()).toMatchObject({ state: 'delivered' });
+    w.pass(3_600_000);
+    await w.tick();
+    expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 }, lastError: null });
+    expect(built).toHaveLength(2);
+    // Without the host's token the sender refuses, and the host's enrolment stays pending with nothing sent.
+    const bare = await world({ ISSUER_SENDER: { send: async (input) => real.send(input) } });
+    expect(await bare.host().enrol(tokens.operator)).toEqual({ state: 'pending' });
+    expect(built).toHaveLength(2);
   });
 
   it('arms the clock from the Worker’s cron and on first use, and only for a configured issuer', async () => {

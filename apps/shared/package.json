@@ -88,6 +88,10 @@
     "./mailbox-receipt": {
       "types": "./src/mailbox-receipt.ts",
       "import": "./src/mailbox-receipt.ts"
+    },
+    "./verified-chain": {
+      "types": "./src/verified-chain.ts",
+      "import": "./src/verified-chain.ts"
     }
   },
   "scripts": {
