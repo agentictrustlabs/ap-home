@@ -9,6 +9,7 @@ import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declare
 import { loadImpactProfile, isProfilePhoto } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
+import { requestEstateCredentials } from '../home/estate-credentials-client';
 import { nameLabel, parseAgentSubdomain } from '../lib/domain';
 import { setSsoCookie, readSsoCookie, clearSsoCookie } from '../lib/sso-cookie';
 import { isAllowedRelyingOrigin } from '../lib/oidc-clients';
@@ -279,7 +280,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // A linked email can grant sign-in only. After activation settles, even
     // a failed key bind must let the endpoint ask for custody confirmation.
     void Promise.all([vaultReady, interactionsReady]).then(() => {
-      if (active) setPreparedSession(session);
+      if (!active) return;
+      setPreparedSession(session);
+      // Ring 0 spec 465 §6.3: one request, right after sign-in, for the credentials this estate issues (Estate Member,
+      // and Email Verified from the sign-in code's receipt, which is good for five minutes). Nothing for the person to
+      // do, safe to repeat, and an estate that issues none answers that it does not. The Credentials page shows it.
+      void requestEstateCredentials(session.token, 'connect').catch(() => undefined);
     });
     // ap-town spec 431 D2 — every person has a treasury with 1,000 SHQ. Made here, once per agent per browser, only
     // when the ceremony is PROMPTLESS (KMS / social / demo custody): a passkey or wallet home is asked at its first

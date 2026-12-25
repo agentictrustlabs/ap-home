@@ -1,12 +1,13 @@
 'use client';
-import { useCallback } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import { matchingSignInEmail } from '../../home/sign-in-email';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../context/session';
 import { readVerifiedEmails } from '../../home/credentials';
 import { loadImpactProfile } from '../../profile-store';
 import { ConfirmSession } from './ConfirmSession';
-import { FederatedCredentials } from './FederatedCredentials';
+import { FederatedCredentials, type FederationParts } from './FederatedCredentials';
+import { useEstateCredentials } from '../../home/estate-credentials-client';
 import { CommonsNameCard, usePersonNameRoute } from './naming/CommonsNameCard';
 import { resolveVia } from '../../home/onboarding';
 import { NEW_PERSON_TLD } from '../../lib/domain';
@@ -22,8 +23,15 @@ async function savedEmails(person: Address) {
   return [...new Set(email ? [...addresses, email] : addresses)];
 }
 
-export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: boolean }) {
+export function PersonalEmailCredentials({ onConnect = false, layout }: {
+  onConnect?: boolean;
+  /** The Credentials page on an estate that issues its own credentials places the ceremony's parts in its cards. */
+  layout?: (parts: FederationParts) => ReactNode;
+}) {
   const { session, profile, agentAddress, agentDeployed, agentName, credentialCheckReady, signInEmail, refreshProfile } = useSession();
+  // The prompt after sign-in (`onConnect`) offers the federation's Email Verified. An estate that issues its own from
+  // the sign-in code has nothing to prompt for: the Home has already asked. Read only for that prompt.
+  const own = useEstateCredentials(onConnect && session && agentAddress && agentDeployed && credentialCheckReady ? session.token : null);
   const route = usePersonNameRoute(NEW_PERSON_TLD);
   const token = session?.token;
   const agent = profile?.agent;
@@ -33,7 +41,11 @@ export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: bo
   }, [token, agent, agentAddress, signInEmail]);
   if (!session || !agentAddress || !agentDeployed) return null;
   if (!credentialCheckReady) return onConnect ? null : <p role="status">Preparing access to your vault…</p>;
-  return <FederatedCredentials key={agentAddress} token={session.token} onConnect={onConnect}
+  if (onConnect) {
+    // Not known yet, or the estate issues its own credentials: no federation prompt.
+    if (!own.read || own.read.kind === 'blocked' || (own.read.kind === 'ready' && own.read.emailOffered)) return null;
+  }
+  return <FederatedCredentials key={agentAddress} token={session.token} onConnect={onConnect} {...(layout ? { layout } : {})}
     refreshAccess={async () => {
       // The normal Home grant and its session leaf are separate from mailbox consent.
       // As in the Library, an old grant may still report current. Refresh only on a click.

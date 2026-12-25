@@ -30,6 +30,33 @@ type Props = {
   ownedName?: string;
   /** Renders this Home's own name form for a person with no name. It calls back with the claimed name. */
   claimName?: (claimed: (name: string) => void) => ReactNode;
+  /**
+   * The Credentials page on an estate that issues its own Estate Member (Ring 0 spec 465 D11): the page lays the
+   * ceremony's parts out in its own cards. With a layout the Commons station is never asked for Estate Member, and the
+   * name step does not wait on the federation's mailbox permission. Without one this component renders as it always has.
+   */
+  layout?: (parts: FederationParts) => ReactNode;
+};
+
+/** The federation ceremony, in parts, for a page that places them itself. */
+export type FederationParts = {
+  /** What the ceremony found; null while it is read or when it could not be. */
+  view: JourneyView | null;
+  busy: boolean;
+  /** A name is being confirmed with the naming issuer right now. */
+  working: boolean;
+  /** False when this Home has no federation ceremony at all. */
+  available: boolean;
+  /** A condition that stops the whole ceremony (sign in again, vault access, another Home), with its own action. */
+  notice: ReactNode;
+  /** Reading, and problems that are not about one credential. */
+  status: ReactNode;
+  /** The federation's independent email check: its permission step, the code and the saved credential. */
+  email: ReactNode;
+  /** Choosing a name and getting Name Registered. */
+  name: ReactNode;
+  /** Reads the ceremony again. Labelled Refresh, as its messages call it. */
+  refresh: ReactNode;
 };
 
 // Only the display projection comes back. No browser or telemetry persistence,
@@ -109,7 +136,9 @@ async function initialStatus(token: string, current: () => boolean) {
   return request(token, { action: 'status' });
 }
 
-export function FederatedCredentials({ token, refreshAccess, readSignInEmail, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, ownedName: presentedName, claimName, onConnect = false }: Props) {
+export function FederatedCredentials({ token, refreshAccess, readSignInEmail, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, ownedName: presentedName, claimName, layout, onConnect = false }: Props) {
+  // The page places the parts and the estate issues its own member credential.
+  const inCard = !!layout;
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
   const view = result && typeof result === 'object' && !('canonicalHome' in result) ? result : null;
   const generation = useRef(0);
@@ -226,10 +255,11 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     }
   };
   useEffect(() => {
-    if (busy || !view?.memberOffered || view.member !== 'none' || joinTried.current === generation.current) return;
+    // An estate that issues its own Estate Member never asks the Commons station for one.
+    if (inCard || busy || !view?.memberOffered || view.member !== 'none' || joinTried.current === generation.current) return;
     joinTried.current = generation.current;
     void join();
-  }, [view, busy]);
+  }, [view, busy, inCard]);
   const shown = (v: JourneyView | Gate | null): v is JourneyView => !!v && typeof v === 'object' && !('canonicalHome' in v);
   const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   // One click: allow the vault record for this verification, then send one
@@ -441,17 +471,22 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   );
   // Checking on sign-in is read-only. Never treat an unavailable estate, an
   // unknown standing, an existing credential or an opt-out as a missing VC.
-  if (result && typeof result === 'object' && 'canonicalHome' in result) return (
+  const refresh = action('Refresh', { action: 'status' });
+  // A condition that replaces the whole ceremony. A page with its own layout shows it as that layout's notice.
+  const instead = (notice: ReactNode) => layout
+    ? layout({ view: null, busy, working: false, available: true, notice, status: null, email: null, name: null, refresh })
+    : notice;
+  if (result && typeof result === 'object' && 'canonicalHome' in result) return instead(
     <p className="ui-note">To check Email Verified, <a href={result.canonicalHome + '/credentials'} rel="noreferrer" referrerPolicy="no-referrer">
       open Credentials on {new URL(result.canonicalHome).hostname}</a>. Sign in there if asked.</p>
   );
-  if (!dismissed && result === 'vault-key-required') return (
+  if (!dismissed && result === 'vault-key-required') return instead(
     <p className="ui-note" role="status" aria-busy={busy}>
       Home needs your approval to use your personal vault key. <a href="/vault-key">Review vault key access</a>,
       then return to Credentials.{' '}{action('Check again', { action: 'status' })}
     </p>
   );
-  if (!dismissed && result === 'access-required') return (
+  if (!dismissed && result === 'access-required') return instead(
     <div className="ui-note" role="status" aria-busy={busy}>
       <p>Home needs permission to check Email Verified in your vault. Refreshing Home’s access doesn’t share your email or send a code.</p>
       {problem && <p role="alert">Home couldn’t confirm vault access. Check your sign-in and try again.</p>}
@@ -461,7 +496,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     </div>
   );
   if (!dismissed && (result === 'holder_session_unavailable' || result === 'credential_vault_unavailable' ||
-      result === 'holder_mailbox_unavailable')) return (
+      result === 'holder_mailbox_unavailable')) return instead(
     <p className="ui-note" role="status" aria-busy={busy}>
       {unavailable[result]}{' '}
       {problem === 'code-request' && 'Check the request status before asking for another code. '}
@@ -504,20 +539,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       </p>}
     </div>
   );
-  return (
-    <section className="manage-card" aria-label="Federation credentials" aria-busy={busy}
-      style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1rem', marginBottom: '1rem', overflowWrap: 'anywhere' }}>
-      <div className="manage-card-head">
-        <span className="manage-card-label">Federation credentials</span>
-        {action('Refresh', { action: 'status' })}
-        {onConnect && <button type="button" style={btnSty} disabled={busy}
-          onClick={() => { clearPrivateInputs(); setDismissed(true); }}>{view?.email === 'valid' ? 'Done' : 'Not now'}</button>}
-      </div>
-      {steps.length > 1 && <ol aria-label="Your federation credentials" style={{ display: 'flex', flexWrap: 'wrap', gap: '.4rem 1.2rem', listStyle: 'none', padding: 0, margin: 0 }}>
-        {steps.map(([title, done], i) => <li key={title} aria-label={title + (done ? ', done' : ', not yet')} style={done ? { fontWeight: 600 } : mutedText}>
-          <span aria-hidden="true">{done ? '✓' : i + 1 + '.'} {title}</span></li>)}
-      </ol>}
-      {result === 'disabled' && <div role="status"><strong>Email Verified is unavailable on this estate.</strong> The federation issues the credential separately. Signing in again won’t issue it.</div>}
+  // The ceremony in parts. Rendered in this order they are the card this component has always been; a page with its
+  // own layout places them in its cards instead.
+  const statusPart = <>
+      {!inCard && result === 'disabled' && <div role="status"><strong>Email Verified is unavailable on this estate.</strong> The federation issues the credential separately. Signing in again won’t issue it.</div>}
       {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
       {busy && !result && <div role="status">Checking your federation credentials…</div>}
@@ -531,6 +556,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
+  </>;
+  const memberPart = <>
       {view && (joining || (view.memberOffered && view.member === 'none')) ? <div role="status" aria-busy={joining}>
         <strong>Estate Member</strong> · {joining ? 'Confirming your membership…' :
           joinFailed ? 'Not confirmed yet. Nothing was lost.' : labels.none}{' '}
@@ -539,6 +566,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         {badge('EstateMember', 'Estate Member', view.member)}
         {joinFailed && view.member === 'offered' && <p role="status" style={mutedText}>Home could not verify the credential yet. You can save it in a moment.</p>}
       </>}
+  </>;
+  const emailPart = <>
       {suggestEmail && signInEmail && <div style={mutedText}>Signed in with <strong>{signInEmail}</strong></div>}
       {view?.mailboxGrantRequired && (grantMailbox && signInEmail && !onConnect ? <div>
         <strong>Email Verified</strong> · A credential that proves you control a mailbox. It keeps the address private.
@@ -618,7 +647,13 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
             view.email !== 'offered' && action('Connect email', { action: 'connect' })}
           <div style={mutedText}>Disconnecting keeps your sign-in methods and saved credentials.</div>
         </div>}
-        {!onConnect && view.name && view.name !== 'none' && badge('NameRegistered', 'Name Registered', view.name)}
+      </>}
+  </>;
+  // Getting a name needs no email credential from the federation. In this component's own card it has always sat
+  // under the mailbox permission step; a page with its own layout shows it without that wait.
+  const namePart = <>
+      {view && (inCard || !view.mailboxGrantRequired) && <>
+        {!onConnect && view.name && view.name !== 'none' && !(inCard && view.name === 'valid') && badge('NameRegistered', 'Name Registered', view.name)}
         {!onConnect && view.protectedNaming && view.email === 'valid' && (!purchase || purchase.state === 'quoted') &&
           <form onSubmit={e => { e.preventDefault(); void run({ action: 'quote', name: label.toLowerCase() + '.me' }); }}>
             <label>Public name{' '}
@@ -677,6 +712,25 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         </div>}
         {!onConnect && purchase?.state === 'disputed' && <div role="alert">Your registration needs review. Keep the operation reference {quote?.operationId}.</div>}
       </>}
+  </>;
+  if (layout) return layout({ view, busy, working: !!naming, available: result !== 'disabled', notice: null, status: statusPart, email: emailPart, name: namePart, refresh });
+  return (
+    <section className="manage-card" aria-label="Federation credentials" aria-busy={busy}
+      style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1rem', marginBottom: '1rem', overflowWrap: 'anywhere' }}>
+      <div className="manage-card-head">
+        <span className="manage-card-label">Federation credentials</span>
+        {refresh}
+        {onConnect && <button type="button" style={btnSty} disabled={busy}
+          onClick={() => { clearPrivateInputs(); setDismissed(true); }}>{view?.email === 'valid' ? 'Done' : 'Not now'}</button>}
+      </div>
+      {steps.length > 1 && <ol aria-label="Your federation credentials" style={{ display: 'flex', flexWrap: 'wrap', gap: '.4rem 1.2rem', listStyle: 'none', padding: 0, margin: 0 }}>
+        {steps.map(([title, done], i) => <li key={title} aria-label={title + (done ? ', done' : ', not yet')} style={done ? { fontWeight: 600 } : mutedText}>
+          <span aria-hidden="true">{done ? '✓' : i + 1 + '.'} {title}</span></li>)}
+      </ol>}
+      {statusPart}
+      {memberPart}
+      {emailPart}
+      {namePart}
     </section>
   );
 }
