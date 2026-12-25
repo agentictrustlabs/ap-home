@@ -359,6 +359,7 @@ export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
 import { estateCredentialActions, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
+import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
 import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
@@ -1558,8 +1559,16 @@ app.post('/session/estate-membership', async (c) => {
     });
     // One ceremony per row of the estate's table, each over its own holder record, its own flag and its own verifier.
     const custody = actor.credential;
-    const out = await estateCredentialActions((row, receipt) => {
+    const command = JSON.parse(body) as { receipt?: unknown } | null;
+    // A mailbox receipt leaves this runtime for the issuer only when this runtime's own pinned verifier reads it as
+    // the estate's receipt for the signed-in agent (estate-mailbox-receipt.ts). No pins here, no Email Verified asked.
+    const relayed = await relayableMailboxReceipt(mailboxEvidencePorts(env as unknown as MailboxReceiptPinEnv),
+      typeof command?.receipt === 'string' ? command.receipt : undefined,
+      { estate: settings.estate, origin: settings.expected.homeOrigin,
+        agent: 'eip155:' + settings.expected.chainId + ':' + who.sa.toLowerCase(), now: Math.floor(Date.now() / 1000) });
+    const out = await estateCredentialActions((row, asked) => {
       const recordType = row.holderRecord;
+      const receipt = asked === undefined ? undefined : relayed;
       return {
         ...settings, issuer: services.issuer, verify: services.verifyFor(row), row, receipt, now: Date.now, custody,
         read: () => credentialStep('credential_vault_unavailable', async () => {
@@ -1572,7 +1581,7 @@ app.post('/session/estate-membership', async (c) => {
           if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
         }),
       };
-    }, JSON.parse(body));
+    }, command);
     return c.json(out);
   } catch (e) {
     if (e instanceof CredentialFailure)
