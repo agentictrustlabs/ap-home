@@ -31,7 +31,7 @@
 
 import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile } from './cloudflare-home.mts';
 import { declaredReleaseBindings, releaseBindingsMissing, stageReleaseBindings } from './release-bindings.mts';
-import { existsSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -60,7 +60,7 @@ import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTyp
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
 import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
-import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_CUSTODY, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parseReleaseRecord, parseSignerKmsState, releaseRowOf, releaseWorkerConfig, releaseWorkerFile, routedRecord, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, type ReleaseSignerRecord } from './estate-direct-signing.mts';
+import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
 import { routeIssuerPublication } from './estate-membership.mts';
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
 import { mintToken } from './kms.mts';
@@ -695,6 +695,22 @@ function operatorPins(paths: readonly string[]): OperatorIssuerPins | null {
   if (standIns.length && !DRY) throw new Error(`the operator's pins still mark ${standIns.join(', ')} as stand-ins: this step needs the operator's own values`);
   if (standIns.length) console.log(`  STAND-INS in the operator's pins this step reads: ${standIns.join(', ')}`);
   return p;
+}
+/** The release signer the operator's pins name: its network service and the two authorities with their managed keys. */
+function releaseNamedBy(operator: OperatorIssuerPins): [string, ReleaseAuthority, ReleaseAuthority] {
+  const rel = operator.direct!.release;
+  return [rel.vpcServiceId, { issuer: operator.issuance!.evidence.issuer, audience: operator.issuance!.evidence.audience, managed: rel.evidence }, { ...operator.publication.evidence, managed: rel.revision }];
+}
+/** What the OPERATOR installs, public values only: shown, and with `--out <dir>` written there as two files. */
+function releaseInstall(record: ReleaseSignerRecord) {
+  const host = `${JSON.stringify(releaseHostConfig(record), null, 2)}\n`, install = keyServiceInstall(record);
+  const out = arg('out');
+  if (out && !DRY) {
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, RELEASE_HOST_FILES.host), host);
+    writeFileSync(join(out, RELEASE_HOST_FILES.keyService), `${JSON.stringify(install, null, 2)}\n`);
+    console.log(`  for the operator, in ${out}: ${RELEASE_HOST_FILES.host} (the release process's configuration: install it, then reload the process) and ${RELEASE_HOST_FILES.keyService} (the key service's evidence entries and the tenants each key is accepted for: a tenant new to that list takes a key service restart)`);
+  } else console.log(`\n--- ${RELEASE_HOST_FILES.host}, for the operator's host (install, then reload the release process) ---\n${host}--- for the key service's operator: the evidence keys and the tenants each is accepted for (read at start) ---\n${install.toml}---${out ? '' : '\n  (--out <dir> writes both as files)'}`);
 }
 /** The estate's credential type rows with the digests the code checks at issuance (apps/agent-runtime estate-credential-types.ts). */
 async function credentialTypeRows(homeOrigin: string): Promise<IssuanceTypeRow[]> {
@@ -1976,42 +1992,70 @@ const steps: Record<string, Step> = {
   },
   // ── the direct arrangement (estate-direct-signing.mts) ─────────────────────────────────────────────────────
   'release-signer': {
-    title: 'Install the key service\'s release signer (once per key service)',
+    title: 'Record the key service\'s release signer and write what its operator installs (once per key service)',
     run: async () => {
       const operator = operatorPins(['issuance.evidence', 'publication.evidence', 'direct']);
-      if (!operator?.direct || !operator.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins with a direct block (the tenant at the shared key service, the release signer\'s Worker name) and an issuance block' };
-      const custodyFile = process.env.RELEASE_SIGNER_CUSTODY_FILE;
-      if (!custodyFile && !DRY) return { state: 'waiting', detail: 'set RELEASE_SIGNER_CUSTODY_FILE to the operator\'s release custody file (mode 0600): it holds the release signer\'s two private keys and nothing else' };
-      const kept = (): Record<string, string> => (custodyFile && existsSync(custodyFile) ? Object.fromEntries(readFileSync(custodyFile, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])) : {});
-      const authorities = { evidence: { issuer: operator.issuance.evidence.issuer, audience: operator.issuance.evidence.audience }, revision: operator.publication.evidence };
+      if (!operator?.direct || !operator.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins with a direct block (the tenant at the shared key service; the release signer\'s network service and two managed keys) and an issuance block' };
+      const named = releaseNamedBy(operator);
       let record: ReleaseSignerRecord;
       if (existsSync(RELEASE_RECORD_FILE)) {
         record = parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8'));
-        const same = (a: { issuer: string; audience: string }, b: { issuer: string; audience: string }) => a.issuer === b.issuer && a.audience === b.audience;
-        if (record.worker !== operator.direct.releaseService || !same(record.evidence, authorities.evidence) || !same(record.revision, authorities.revision))
-          throw new Error(`${RELEASE_RECORD_FILE} is for another release signer or other authorities than the operator's pins name. The record and the key service's configuration are one decision: change neither here`);
+        if (!sameReleaseSigner(record, ...named))
+          throw new Error(`${RELEASE_RECORD_FILE} is for another release signer, other authorities or other keys than the operator's pins name. The record, the process's configuration and the key service's configuration are one decision: change none of them here`);
       } else {
-        // The two keys, made once. The private halves go to the release custody file and from there to the Worker's
-        // secrets; the public halves go to the record and, by the operator's hand, to the key service.
-        if (!DRY && (kept()[RELEASE_CUSTODY.evidence] || kept()[RELEASE_CUSTODY.revision])) throw new Error(`${custodyFile} already holds release keys and ${RELEASE_RECORD_FILE} is absent: restore the record, never make a second pair`);
-        const pair = () => { const p = generateKeyPairSync('ec', { namedCurve: 'P-256' }); const { x, y } = p.publicKey.export({ format: 'jwk' }) as { x: string; y: string };
-          return { publicKeyJwk: { kty: 'EC' as const, crv: 'P-256' as const, x, y }, secret: JSON.stringify(p.privateKey.export({ format: 'jwk' })) }; };
-        const evidence = pair(), revision = pair();
-        if (DRY) { would(`make two P-256 keys and keep their private halves in ${custodyFile ?? '$RELEASE_SIGNER_CUSTODY_FILE'}`); console.log('  STAND-INS: the two public keys below (a dry run keeps no key)'); }
-        else writeFileSync(custodyFile!, `${existsSync(custodyFile!) ? readFileSync(custodyFile!, 'utf8').replace(/\n?$/, '\n') : ''}# the key service's release signer (${operator.direct.releaseService}): issuance evidence, revision approval\n${RELEASE_CUSTODY.evidence}=${evidence.secret}\n${RELEASE_CUSTODY.revision}=${revision.secret}\n`, { mode: 0o600 });
-        if (!DRY) chmodSync(custodyFile!, 0o600);
-        record = newReleaseRecord(operator.direct.releaseService, { ...authorities.evidence, publicKeyJwk: evidence.publicKeyJwk }, { ...authorities.revision, publicKeyJwk: revision.publicKeyJwk });
+        record = newReleaseRecord(...named);
         writeOrShow(RELEASE_RECORD_FILE, `${JSON.stringify(record, null, 2)}\n`);
       }
-      const file = releaseWorkerFile(record.worker);
-      writeOrShow(file, releaseWorkerConfig(readFileSync('apps/agent-runtime/wrangler.release-signer.toml', 'utf8'), record));
-      const secrets = { [RELEASE_CUSTODY.evidence]: kept()[RELEASE_CUSTODY.evidence] ?? (DRY ? 'dry' : ''), [RELEASE_CUSTODY.revision]: kept()[RELEASE_CUSTODY.revision] ?? (DRY ? 'dry' : '') };
-      if (Object.values(secrets).some((v) => !v)) throw new Error(`${custodyFile} does not hold the release signer's two keys`);
-      deployPrivateWorker(file, secrets);
-      // The key service's side is the operator's, and is not made here.
-      console.log(`\n--- for the key service's operator: install once, then restart the key service ---\n${JSON.stringify(keyServiceInstall(record), null, 2)}\n---`);
-      console.log('  authorityEvidence.addToJwks: one more key in the [authority_evidence] JWKS file. revisionEvidence: a [revision_evidence] block (issuer, audience) with its own JWKS file holding exactly that key.');
-      return { state: 'done', detail: `${record.worker} is ${DRY ? 'planned' : 'deployed'} with ${record.estates.length} estate row(s); the key service does not trust it until its operator installs the two public keys printed above` };
+      releaseInstall(record);
+      return { state: 'done', detail: `the release signer's record holds ${record.estates.length} estate row(s). Nothing was installed: its process is the operator's, and the key service accepts its keys only for the tenants its operator lists` };
+    },
+  },
+  'publication-keys': {
+    title: 'Make the estate\'s revision key at the shared key service and write the three status keys into the operator\'s pins',
+    run: async () => {
+      const d = decl();
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      const pinsFile = process.env.ESTATE_ISSUER_PINS_FILE;
+      // `publication.keys` is what this step writes, so a stand-in there is expected; nothing else is read as real.
+      const operator = pinsFile ? parseOperatorIssuerPins(readFileSync(pinsFile, 'utf8')) : null;
+      if (!operator?.direct || !pinsFile) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins with a direct block (the tenant at the shared key service)' };
+      const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
+      const facets = [estateIssuerKeyId(request.id, 'es256-vc-jose'), estateIssuerKeyId(request.id, 'es256-sd-jwt')] as const;
+      const publicationKeyId = `issuer-publication:${facets[0].split(':').at(-1)}`;
+      const shape = { estate: request.id, tenantId: operator.direct.tenantId, facets, publicationKeyId };
+      const commands = publicationKeyCommands(TOWN.kms, shape);
+      const declared = (suite: string) => (d.issuer?.facets as { suite: string; akcsKeyId: string; document: { facet: { publicKeyJwk?: { x: string; y: string } } } }[] | undefined)?.find((x) => x.suite === suite);
+      const jose = declared('es256-vc-jose'), sdJwt = declared('es256-sd-jwt');
+      if (DRY) {
+        would(`read the key service's status for the tenant ${shape.tenantId}: the two issuing keys must be there under ${facets.join(', ')}, and be the keys the declared facets are over`);
+        would(`make the revision key ${publicationKeyName(request.id)} (P-256, purpose ${publicationKeyId}) in ${shape.tenantId}, if absent, with the temporary way out open for the unseal`);
+        would(`bind the caller ${signerNames(request.id).callers.revision} for ES256_STATUS_REVISION_SHA256 over that purpose, if absent, mint its token into the custody file (never printed), and read the key's public half with it`);
+        would(`write publication.keys into ${pinsFile} and take it out of the pins' stand-ins`);
+        return { state: 'done', detail: 'planned: the revision key, its caller, and the three status keys in the operator\'s pins' };
+      }
+      if (!jose?.document.facet.publicKeyJwk || !sdJwt?.document.facet.publicKeyJwk) return { state: 'waiting', detail: 'the issuer is not declared yet: run the issuer step first (it makes and anchors the two issuing keys)' };
+      const read = () => publicationKeyWork(parsePublicationKeyState(cvm(commands.status)), { ...shape, declared: { jose: jose.akcsKeyId, sdJwt: sdJwt.akcsKeyId } });
+      let keys = read();
+      if (!keys.revision) {
+        withEgress(az, cvm, TOWN.kms, request.id, () => cvm(commands.create), ['issuer-publication']);
+        keys = read();
+        if (!keys.revision) throw new Error(`the key service did not create ${publicationKeyName(request.id)}`);
+      }
+      // The revision caller is the one issuance-signer plans (same subject, purpose and signing purpose); it reads the public half.
+      const callerPlan = signerCallerPlan({ estate: request.id, tenantId: shape.tenantId, facets, publicationKeyId });
+      const revisionCaller = callerPlan.find((c) => c.role === 'revision')!;
+      const callerCommands = signerCallerCommands(TOWN.kms, callerPlan, [keys.jose, keys.sdJwt, keys.revision]);
+      const callers = () => signerCallerWork(parseSignerKmsState(cvm(callerCommands.status)), callerPlan, { jose: keys.jose, sdJwt: keys.sdJwt, revision: keys.revision! }, { facets, publicationKeyId });
+      if (callers().absent.includes('revision')) { cvm(callerCommands.bind.revision!); if (callers().absent.includes('revision')) throw new Error('the key service did not bind the revision caller'); }
+      if (!custody()[DIRECT_CUSTODY.revision]) keepInCustody(DIRECT_CUSTODY.revision, mintToken(cvm, TOWN.kms, request.id, revisionCaller.subject), 'the signer Worker\'s caller at the key service: ES256_STATUS_REVISION_SHA256 only');
+      const { issuerPublicJwks } = await import('../lib/vault-accounts.mts');
+      const { revision } = await issuerPublicJwks({ ...rv, AKCS_TENANT_ID: shape.tenantId }, custody()[DIRECT_CUSTODY.revision]!, { revision: keys.revision });
+      const point = (f: NonNullable<typeof jose>) => ({ kty: 'EC' as const, crv: 'P-256' as const, x: f.document.facet.publicKeyJwk!.x, y: f.document.facet.publicKeyJwk!.y });
+      const next = withPublicationKeys(readFileSync(pinsFile, 'utf8'), {
+        'es256-vc-jose': { akcsKeyId: keys.jose, publicKeyJwk: point(jose) }, 'es256-sd-jwt': { akcsKeyId: keys.sdJwt, publicKeyJwk: point(sdJwt) }, revision: { akcsKeyId: keys.revision, publicKeyJwk: revision } });
+      parseOperatorIssuerPins(next);
+      if (next !== readFileSync(pinsFile, 'utf8')) writeFileSync(pinsFile, next);
+      return { state: 'done', detail: `the estate's three status keys are in ${shape.tenantId} and in the operator's pins (publication.keys); the revision key is ${keys.revision}` };
     },
   },
   'issuance-signer': {
@@ -2028,11 +2072,10 @@ const steps: Record<string, Step> = {
       if (existsSync(RELEASE_RECORD_FILE)) release = parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8'));
       else if (!DRY) return { state: 'waiting', detail: `${RELEASE_RECORD_FILE} is not here: run release-signer first` };
       else {
-        const stand = (c: string) => ({ kty: 'EC' as const, crv: 'P-256' as const, x: createHash('sha256').update(`x${c}`).digest('base64url'), y: createHash('sha256').update(`y${c}`).digest('base64url') });
-        release = newReleaseRecord(operator.direct.releaseService, { issuer: operator.issuance.evidence.issuer, audience: operator.issuance.evidence.audience, publicKeyJwk: stand('e') }, { ...operator.publication.evidence, publicKeyJwk: stand('r') });
-        console.log(`  STAND-IN: ${RELEASE_RECORD_FILE} is not here, so the release signer's record below is made up (run release-signer first)`);
+        release = newReleaseRecord(...releaseNamedBy(operator));
+        console.log(`  ${RELEASE_RECORD_FILE} is not here: the record below is what release-signer would write from the operator's pins (run it first)`);
       }
-      if (release.worker !== operator.direct.releaseService) throw new Error(`${RELEASE_RECORD_FILE} names ${release.worker}; the operator's pins name ${operator.direct.releaseService}`);
+      if (!sameReleaseSigner(release, ...releaseNamedBy(operator))) throw new Error(`${RELEASE_RECORD_FILE} is for another release signer than the operator's pins name`);
       let record = issuanceRecord();
       if (!DRY && (!record.approver || !record.standing)) return { state: 'waiting', detail: 'key A or the standing wire is not recorded: run issuance-approver and issuance-standing first' };
       const windowed = callerWindow(record);
@@ -2078,27 +2121,25 @@ const steps: Record<string, Step> = {
         if (work.absent.length && read().absent.length) throw new Error('the key service did not bind the signer\'s callers');
         for (const c of callerPlan) if (!custody()[DIRECT_CUSTODY[c.role]]) keepInCustody(DIRECT_CUSTODY[c.role], mintToken(cvm, TOWN.kms, request.id, c.subject), `the signer Worker's caller at the key service: ${c.signing} only`);
       }
-      // 3. The estate's row at the release signer, and that Worker again with the new row (its secrets stay).
+      // 3. The estate's row for the release signer. The operator installs the file and reloads the process: no deploy here.
       const { ESTATE_CREDENTIAL_ROWS } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
       const row = releaseRowOf(signerFacts, sha256Hex(tokens[DIRECT_CUSTODY.release]!), ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType));
       const nextRelease = withReleaseRow(release, row);
       if (JSON.stringify(nextRelease) !== JSON.stringify(release) || DRY) {
         writeOrShow(RELEASE_RECORD_FILE, `${JSON.stringify(nextRelease, null, 2)}\n`);
-        const releaseFile = releaseWorkerFile(nextRelease.worker);
-        writeOrShow(releaseFile, releaseWorkerConfig(readFileSync('apps/agent-runtime/wrangler.release-signer.toml', 'utf8'), nextRelease));
-        wrangler(['deploy', '-c', basename(releaseFile)], { cwd: dirname(releaseFile) });
       }
+      releaseInstall(nextRelease);
       // 4. The signer Worker, with a chain reader of its own.
-      writeOrShow(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseService: nextRelease.worker, townEpoch, publicFetch: !!TOWN.deployment }));
+      writeOrShow(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseVpcServiceId: nextRelease.vpcServiceId, townEpoch, publicFetch: !!TOWN.deployment }));
       const all = { ...custody(), ...tokens, [DIRECT_CUSTODY.rpc]: readerAddress(n.worker, DIRECT_CUSTODY.rpc) } as Record<string, string | undefined>;
       const list = [...SIGNER_SECRETS, ...(acc ? [['AKCS_ACCREDITOR_TOKEN', DIRECT_CUSTODY.accreditor] as const] : [])];
       const values = Object.fromEntries(list.map(([secret, keptName]) => [secret, all[keptName] ?? (DRY ? 'dry' : '')]));
       const absent = Object.entries(values).filter(([, v]) => !v).map(([name]) => name);
       if (absent.length) throw new Error(`${n.worker}: the custody file has no value for ${absent.join(', ')}`);
       deployPrivateWorker(n.file, values);
-      const signer = { worker: n.worker, tenantId: operator.direct.tenantId, callers: Object.fromEntries(callerPlan.map((c) => [c.role, c.subject])), releaseService: nextRelease.worker };
+      const signer = { worker: n.worker, tenantId: operator.direct.tenantId, callers: Object.fromEntries(callerPlan.map((c) => [c.role, c.subject])), release: nextRelease.vpcServiceId };
       if (JSON.stringify(record.signer) !== JSON.stringify(signer)) writeIssuanceRecord({ ...record, signer });
-      return { state: 'done', detail: `${n.worker} is ${DRY ? 'planned' : 'deployed'}; nothing asks it yet. Move the estate with --only signing-route --to direct` };
+      return { state: 'done', detail: `${n.worker} is ${DRY ? 'planned' : 'deployed'}; nothing asks it yet. The release signer answers it once the operator has installed the row (and, for a tenant new to the release keys, the key service's tenant list). Then move the estate with --only signing-route --to direct` };
     },
   },
   'signing-route': {
@@ -2296,7 +2337,7 @@ function persist(message: string) {
   if (PART !== 'all' && PART !== 'estate') return; // the town's parts change nothing in ap-home
   if (!process.env.ESTATE_BRANCH && !DRY) return; // a local run: the files are simply on disk
   const branch = process.env.ESTATE_BRANCH ?? `estate/${request.id}`;
-  const releaseFile = existsSync(RELEASE_RECORD_FILE) ? [RELEASE_RECORD_FILE, releaseWorkerFile(parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8')).worker)] : [];
+  const releaseFile = [RELEASE_RECORD_FILE];
   const files = [DECL, STATE_FILE, RECORD, ...Object.values(issuanceWorkerFiles(request.id)), signerNames(request.id).file, ...releaseFile, ...Object.values(TOML_PATHS), 'scripts/estate-shape.mts'].filter((f) => existsSync(f));
   ctx.sh('git', ['add', '-f', ...files]);
   ctx.sh('git', ['-c', 'user.name=createestate', '-c', `user.email=createestate@${new URL(TOWN.townOrigin).host}`, 'commit', '--allow-empty', '-m', message]);

@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
-  DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_CUSTODY, SIGNER_SECRETS, jwkThumbprint, keyServiceInstall, newReleaseRecord, parseReleaseRecord, parseSignerKmsState,
-  releaseConfigOf, releaseRowOf, releaseWorkerConfig, routedRecord, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow,
+  DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, SIGNER_SECRETS, jwkThumbprint, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState,
+  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow,
   type SignerFacts, type SignerKmsState,
 } from './estate-direct-signing.mts';
 import { defaultMailboxAudience, issuanceWorkerConfigs, parseIssuanceRecord, routeAuthorityConfig, stationAuthorityOf, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts } from './estate-issuance-steps.mts';
@@ -31,11 +31,14 @@ const evidence = { issuer: 'https://issuance-evidence.example', audience: 'key-s
 const revisionEvidence = { issuer: 'https://revision-evidence.example', audience: 'key-service-revision' };
 const keys = { 'es256-vc-jose': { akcsKeyId: '01a2ae10-eaa3-7821-92d7-cc25420dd26a', publicKeyJwk: jwk('a') }, 'es256-sd-jwt': { akcsKeyId: '01a2ae10-ed9f-7d81-a3f0-66fd32164125', publicKeyJwk: jwk('b') },
   revision: { akcsKeyId: '01a2ae10-f128-7ee1-8728-f17b88974107', publicKeyJwk: jwk('r') } };
+const RELEASE_VPC = '77777777-2222-4333-8444-555555555555';
+const managed = (name: string, c: string) => ({ keyUrl: `https://kv-test-ab.vault.azure.net/keys/${name}/${c.repeat(32)}`, clientId: '9a959fc7-0f3e-4fdf-bccb-facba6c946a0', publicKeyJwk: jwk(c) });
+const releasePins = { vpcServiceId: RELEASE_VPC, evidence: managed('evidence', 'e'), revision: managed('revision', 'f') };
 const operatorJson = { observerId: 'eip155:3431798:' + hex('b'), commonsEpoch: 'ep_commons', predicate: hex('5', 64), accreditation: { uid: hex('6', 64), chainId: CHAIN }, rootDigest: hex('7', 64),
   commonsFinalityUrl: 'https://finality.commons.example', observerUrl: 'https://observer.example', townFinalityService: 'town-finality', accreditationService: 'town-accreditation',
   publication: { vpcServiceId: '11111111-2222-4333-8444-555555555555', evidence: revisionEvidence, keys },
   issuance: { vpcServiceId: '99999999-2222-4333-8444-555555555555', evidence },
-  direct: { tenantId: TENANT, releaseService: 'issuance-release' } };
+  direct: { tenantId: TENANT, release: releasePins } };
 const operator = parseOperatorIssuerPins(JSON.stringify(operatorJson));
 const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt') => ({ suite, akcsKeyId: keys[suite].akcsKeyId, attestation: hex('9', 64),
   document: { facet: estateIssuerFacet({ agent, estate: ESTATE, suite, publicKeyJwk: keys[suite].publicKeyJwk, validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
@@ -54,7 +57,7 @@ const record: EstateIssuanceRecord = { type: 'ap.estate-issuance.v1', estate: ES
 const facts: IssuanceFacts = { estate: ESTATE, homeOrigin: HOME, chainId: CHAIN, tenantId: ESTATE, enforcers, issuer, actor, types, record, evidence, issuerCallerSha256: sha('c') };
 const hostFacts = { estate: ESTATE, estateName: 'Hope', homeOrigin: HOME, chainId: CHAIN, descriptorEpoch: 'ep_0123456789abcdef', resolver: hex('2'), entryPoint: hex('e'), issuer: issuer as never, operator,
   tokens: { callerSha256: sha('a'), operatorSha256: sha('b'), senderSha256: sha('c'), publicationSha256: sha('d'), approverSha256: sha('e') }, vault: 'hope-vault', runtime: 'hope-runtime' };
-const release = newReleaseRecord('issuance-release', { ...evidence, publicKeyJwk: jwk('e') }, { ...revisionEvidence, publicKeyJwk: jwk('v') });
+const release = newReleaseRecord(RELEASE_VPC, { ...evidence, managed: releasePins.evidence }, { ...revisionEvidence, managed: releasePins.revision });
 const signerFacts = (): SignerFacts => ({ estate: ESTATE, kmsBaseUrl: 'https://kms.example', tenantId: TENANT,
   authorityPins: stationAuthorityOf(facts, { issuance: operator.issuance! }, sha('f')).authority.pins as never,
   publication: issuerHostPlan({ ...hostFacts, signerService: signerNames(ESTATE).worker }).station.publication as never,
@@ -62,14 +65,17 @@ const signerFacts = (): SignerFacts => ({ estate: ESTATE, kmsBaseUrl: 'https://k
 const k = { signingKey: '/k', kid: 'kid', issuer: 'https://issuer.example', audience: 'aud', tokenTtlSecs: 60, config: '/etc/akcs/config.toml', envFile: '/etc/akcs/env', resourceGroup: 'rg', vm: 'vm' } as never;
 
 test('the direct steps are run by name only and each says what it changes', () => {
-  assert.deepEqual([...ESTATE_DIRECT_STEPS], ['release-signer', 'issuance-signer', 'signing-route']);
+  assert.deepEqual([...ESTATE_DIRECT_STEPS], ['release-signer', 'publication-keys', 'issuance-signer', 'signing-route']);
   for (const step of ESTATE_DIRECT_STEPS) assert.ok(ESTATE_DIRECT_STEP_EFFECTS[step].reads && ESTATE_DIRECT_STEP_EFFECTS[step].changes);
   const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
   for (const step of ESTATE_DIRECT_STEPS) assert.match(run, new RegExp(`^  '${step}': \\{$`, 'm'), step);
   assert.match(run, /const ISSUER_ONLY: readonly string\[\] = \[.*\.\.\.ESTATE_DIRECT_STEPS/);
   // The signer's secrets are its own five; none is another Worker's custody entry.
   assert.deepEqual(SIGNER_SECRETS.map(([secret]) => secret), ['RPC_URL', 'AKCS_ISSUE_TOKEN', 'AKCS_STATUS_TOKEN', 'AKCS_REVISION_TOKEN', 'RELEASE_TOKEN']);
-  assert.equal(new Set([...Object.values(DIRECT_CUSTODY), ...Object.values(RELEASE_CUSTODY)]).size, 8);
+  assert.equal(new Set(Object.values(DIRECT_CUSTODY)).size, 6);
+  // The release signer is the operator's process: the build deploys no Worker for it and keeps no key of it.
+  assert.doesNotMatch(run, /release-signer-worker|wrangler\.release-signer|RELEASE_EVIDENCE_PRIVATE_JWK|RELEASE_SIGNER_CUSTODY_FILE/);
+  assert.doesNotMatch(readFileSync('scripts/estate-oneclick/estate-direct-signing.mts', 'utf8'), /PRIVATE_JWK|generateKeyPair/);
 });
 
 test('three callers at the shared key service, each for one signing purpose and this estate’s key purposes; the revision caller is dedicated', () => {
@@ -147,20 +153,20 @@ test('the signer’s settings: one configuration its Worker parses, on the share
   assert.throws(() => signerConfigOf({ ...f, tenantId: 'another-tenant' }), /another estate or tenant/);
   assert.throws(() => signerConfigOf({ ...f, callers: { validFrom: NOW * 1000, expiresAt: (NOW + 60) * 1000 } }), /Unix seconds/);
 
-  const toml = signerWorkerConfig({ estate: ESTATE, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: 'town-finality', releaseService: 'issuance-release', townEpoch: 'ep_0123456789abcdef', publicFetch: true });
+  const toml = signerWorkerConfig({ estate: ESTATE, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: 'town-finality', releaseVpcServiceId: RELEASE_VPC, townEpoch: 'ep_0123456789abcdef', publicFetch: true });
   assert.match(toml, /^name = "hope-issuance-signer"$/m);
   assert.match(toml, /^workers_dev = false$/m);
   assert.match(toml, /^routes = \[\]$/m);
-  assert.match(toml, /\[\[services\]\]\nbinding = "RELEASE_SIGNER"\nservice = "issuance-release"\n/);
+  assert.match(toml, /\[\[vpc_services\]\]\nbinding = "RELEASE_SIGNER"\nservice_id = "77777777-2222-4333-8444-555555555555"\n/);
   assert.match(toml, /\[\[services\]\]\nbinding = "TOWN_FINALITY"\nservice = "town-finality"\n/);
   assert.match(toml, /\[\[durable_objects\.bindings\]\]\nname = "SIGNER_STATION"\nclass_name = "EstateSignerStation"\n/);
-  assert.doesNotMatch(toml, /vpc_services|replace-|"d"\s*:|Bearer /);
+  assert.doesNotMatch(toml, /replace-|"d"\s*:|Bearer |127\.0\.0\.1|\[\[vpc_services\]\][\s\S]*\[\[vpc_services\]\]/);
   const vars = Object.fromEntries([...toml.matchAll(/^([A-Z_]+) = (?:'(.*)'|"(.*)")$/gm)].map((m) => [m[1], m[2] ?? m[3]]));
   assert.deepEqual(Object.keys(vars), ['SIGNER_CONFIG', 'TOWN_EPOCH']);
   assert.deepEqual(estateSignerConfig(vars.SIGNER_CONFIG).publication.pins.keyId, keys.revision.akcsKeyId);
 });
 
-test('the release signer’s record: public, one row per estate, and the Worker parses the configuration made from it', async () => {
+test('the release signer’s record: public, one row per estate, and its process parses the configuration made from it', async () => {
   const f = signerFacts();
   const signed = ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType);
   const row = releaseRowOf(f, sha('9'), signed);
@@ -178,23 +184,73 @@ test('the release signer’s record: public, one row per estate, and the Worker 
   assert.equal(releaseSignerConfig(releaseConfigOf(withReleaseRow(one, other))).estates.length, 2);
   for (const clash of [{ tokenHash: row.tokenHash }, { issuance: { ...other.issuance, issuerKeyId: FACETS[0] } }, { revision: { ...other.revision, publicationKeyId: PUBLICATION } }, { revision: { ...other.revision, tenantId: TENANT, keyId: keys.revision.akcsKeyId } }])
     assert.throws(() => withReleaseRow(one, { ...other, ...clash }), /another estate's row/);
-  assert.throws(() => parseReleaseRecord(JSON.stringify({ ...one, evidence: { ...one.evidence, publicKeyJwk: { ...jwk('e'), d: 'private' } } })), /P-256 public key/);
-  assert.throws(() => newReleaseRecord('issuance-release', { ...evidence, publicKeyJwk: jwk('e') }, { ...evidence, publicKeyJwk: jwk('v') }), /distinct/);
-  assert.throws(() => newReleaseRecord('issuance-release', { ...evidence, publicKeyJwk: jwk('e') }, { ...revisionEvidence, publicKeyJwk: jwk('e') }), /distinct/);
+  assert.throws(() => parseReleaseRecord(JSON.stringify({ ...one, evidence: { ...one.evidence, managed: { ...one.evidence.managed, publicKeyJwk: { ...jwk('e'), d: 'private' } } } })), /managed P-256 key/);
+  assert.throws(() => parseReleaseRecord(JSON.stringify({ ...one, evidence: { ...one.evidence, managed: { ...one.evidence.managed, keyUrl: 'https://kv-test-ab.vault.azure.net/keys/evidence' } } })), /managed P-256 key/);   // a version is pinned
+  assert.throws(() => newReleaseRecord(RELEASE_VPC, { ...evidence, managed: releasePins.evidence }, { ...evidence, managed: releasePins.revision }), /distinct/);
+  assert.throws(() => newReleaseRecord(RELEASE_VPC, { ...evidence, managed: releasePins.evidence }, { ...revisionEvidence, managed: releasePins.evidence }), /distinct/);
+  assert.throws(() => newReleaseRecord('issuance-release', { ...evidence, managed: releasePins.evidence }, { ...revisionEvidence, managed: releasePins.revision }), /another shape/);
+  assert.equal(sameReleaseSigner(one, RELEASE_VPC, { ...evidence, managed: releasePins.evidence }, { ...revisionEvidence, managed: releasePins.revision }), true);
+  assert.equal(sameReleaseSigner(one, RELEASE_VPC, { ...evidence, managed: managed('evidence', 'd') }, { ...revisionEvidence, managed: releasePins.revision }), false);
+  assert.equal(sameReleaseSigner(one, '88888888-2222-4333-8444-555555555555', { ...evidence, managed: releasePins.evidence }, { ...revisionEvidence, managed: releasePins.revision }), false);
 
-  const toml = releaseWorkerConfig(readFileSync('apps/agent-runtime/wrangler.release-signer.toml', 'utf8'), one);
-  assert.match(toml, /^name = "issuance-release"$/m);
-  assert.match(toml, /^workers_dev = false$/m);
-  assert.doesNotMatch(toml, /replace-|\[\[services\]\]|vpc_services|"d"\s*:/);
-  const vars = Object.fromEntries([...toml.matchAll(/^([A-Z_]+) = '(.*)'$/gm)].map((m) => [m[1], m[2]]));
-  assert.deepEqual(releaseSignerConfig(JSON.parse(vars.RELEASE_CONFIG!)), config);
-  // What the operator installs on the key service: public, and the key ids the Worker puts in its tokens.
-  const install = keyServiceInstall(one);
+  // The file the operator's host reads: the two authorities with their managed keys, and the rows. No Worker, no key.
+  const host = releaseHostConfig(withReleaseRow(one, other));
+  assert.deepEqual(Object.keys(host), ['evidence', 'revision', 'estates']);
+  assert.deepEqual(host.evidence, { ...evidence, managed: releasePins.evidence });
+  assert.deepEqual(host.estates.map((e) => e.estate), ['hope', 'other']);
+  assert.doesNotMatch(JSON.stringify(host), /"d"|token"|vpcServiceId/);
+  // A second estate is one more row of the same file: the authorities, keys and network service do not change.
+  assert.deepEqual([releaseHostConfig(one).evidence, releaseHostConfig(one).revision], [host.evidence, host.revision]);
+  assert.deepEqual(RELEASE_HOST_FILES, { host: 'release.json', keyService: 'key-service.json' });
+
+  // What the operator installs on the key service: public, the key ids the process puts in its tokens, and for each
+  // key the tenants of the rows and no other (faithkms ADR-0014).
+  const install = keyServiceInstall(withReleaseRow(one, other));
   assert.equal(install.authorityEvidence.addToJwks.kid, await releaseKeyId(jwk('e')));
-  assert.equal(install.revisionEvidence.jwks.keys[0]!.kid, await releaseKeyId(jwk('v')));
+  assert.equal(install.revisionEvidence.jwks.keys[0]!.kid, await releaseKeyId(jwk('f')));
   assert.equal(jwkThumbprint(jwk('e')), install.authorityEvidence.addToJwks.kid);
   assert.deepEqual([install.authorityEvidence.issuer, install.revisionEvidence.audience], [evidence.issuer, revisionEvidence.audience]);
+  assert.deepEqual(install.authorityEvidence.keyTenants, { [jwkThumbprint(jwk('e'))]: ['hope-issuer-v1', 'other-issuer-v1'] });
+  assert.deepEqual(install.revisionEvidence.keyTenants, { [jwkThumbprint(jwk('f'))]: ['hope-issuer-v1', 'other-issuer-v1'] });
+  assert.match(install.toml, new RegExp(`^\\[authority_evidence\\.key_tenants\\]\\n"${jwkThumbprint(jwk('e'))}" = \\["hope-issuer-v1", "other-issuer-v1"\\]$`, 'm'));
+  assert.match(install.toml, new RegExp(`^\\[revision_evidence\\.key_tenants\\]\\n"${jwkThumbprint(jwk('f'))}" = \\["hope-issuer-v1", "other-issuer-v1"\\]$`, 'm'));
+  assert.match(install.toml, /^leeway_secs = 0$/m);
+  // With no row there is no tenant to list, and the text says not to install an unlisted key.
+  assert.doesNotMatch(keyServiceInstall(release).toml, /^\[(authority|revision)_evidence\.key_tenants\]/m);
+  assert.match(keyServiceInstall(release).toml, /an unlisted key is accepted for every tenant/);
   assert.doesNotMatch(JSON.stringify(install), /"d"/);
+});
+
+test('a new estate’s revision key: made only when absent, never an issuing key, and the pins take the three keys', { skip: spawnSync('python3', ['--version']).status !== 0 }, () => {
+  const shape = { estate: ESTATE, tenantId: TENANT, facets: FACETS, publicationKeyId: PUBLICATION };
+  const c = publicationKeyCommands(k, shape);
+  assert.equal(publicationKeyName(ESTATE), 'hope-issuer-publication');
+  assert.match(c.create, / create-key --tenant-id hope-issuer-v1 --name hope-issuer-publication --kind SIGNING --algorithm P256 --purpose issuer-publication:hope-connect-1 /);
+  assert.doesNotMatch(c.create, /issuer-key:|bind-caller|mint/);
+  assert.throws(() => publicationKeyCommands(k, { ...shape, publicationKeyId: 'issuer-key:vc-jose:hope-connect-1' }), /malformed/);
+  // The status program, run over a key service status: this tenant's keys by purpose, no other tenant's.
+  const program = /python3 -c '([\s\S]*)'$/.exec(c.status)![1]!;
+  const status = (revision: string[]) => JSON.stringify({ tenants: [
+    { tenantId: TENANT, status: 'ACTIVE', keys: [{ keyId: keys['es256-vc-jose'].akcsKeyId, purpose: FACETS[0] }, { keyId: keys['es256-sd-jwt'].akcsKeyId, purpose: FACETS[1] }, ...revision.map((keyId) => ({ keyId, purpose: PUBLICATION }))] },
+    { tenantId: 'other-issuer-v1', status: 'ACTIVE', keys: [{ keyId: '01a2ae10-f128-7ee1-8728-f17b88974999', purpose: PUBLICATION }] }] });
+  const state = (revision: string[]) => parsePublicationKeyState(spawnSync('python3', ['-c', program], { input: status(revision), encoding: 'utf8' }).stdout);
+  const want = { ...shape, declared: { jose: keys['es256-vc-jose'].akcsKeyId, sdJwt: keys['es256-sd-jwt'].akcsKeyId } };
+  assert.deepEqual(publicationKeyWork(state([]), want), { jose: keys['es256-vc-jose'].akcsKeyId, sdJwt: keys['es256-sd-jwt'].akcsKeyId });          // to be made
+  assert.deepEqual(publicationKeyWork(state([keys.revision.akcsKeyId]), want).revision, keys.revision.akcsKeyId);                                  // there: nothing is made
+  assert.throws(() => publicationKeyWork(state([keys.revision.akcsKeyId, '01a2ae10-f128-7ee1-8728-f17b88974108']), want), /more than one key/);
+  assert.throws(() => publicationKeyWork(state([]), { ...want, declared: { ...want.declared, jose: '01a2ae10-f128-7ee1-8728-f17b88974108' } }), /run the issuer step first/);
+  assert.throws(() => publicationKeyWork({ tenant: null, keys: {} }, want), /no active tenant/);
+
+  // The pins: a stand-in is replaced and unmarked; an operator's own keys are never replaced by others.
+  const { keys: _k, ...publication } = operatorJson.publication;
+  const standIn = JSON.stringify({ ...operatorJson, publication: { ...publication, keys: { ...keys, revision: { akcsKeyId: 'dry-revision', publicKeyJwk: jwk('z') } } }, placeholders: ['publication.keys', 'observerUrl'] });
+  const written = withPublicationKeys(standIn, keys);
+  assert.deepEqual(parseOperatorIssuerPins(written).publication.keys, keys);
+  assert.deepEqual(parseOperatorIssuerPins(written).placeholders, ['observerUrl']);
+  assert.equal(withPublicationKeys(written, keys), written);                                         // again: the same file
+  assert.equal(JSON.parse(withPublicationKeys(JSON.stringify({ ...operatorJson, placeholders: ['publication.keys'] }), keys)).placeholders, undefined);
+  assert.throws(() => withPublicationKeys(JSON.stringify(operatorJson), { ...keys, revision: { akcsKeyId: '01a2ae10-f128-7ee1-8728-f17b88974108', publicKeyJwk: jwk('q') } }), /already name other status keys/);
+  assert.throws(() => withPublicationKeys(standIn, { ...keys, revision: { akcsKeyId: 'not-a-uuid', publicKeyJwk: jwk('q') } }), /key id and a P-256 public key/);
 });
 
 const vault = '[env.hope]\nname = "hope-vault"\n\n[env.hope.vars]\nESTATE_ID = "hope"\nCHAIN_ID = "3434"\n\n' +
@@ -247,7 +303,7 @@ test('signing-route moves the estate’s record, the vault’s publisher binding
     accreditation: { uid: hex('6', 64), chainId: CHAIN, rootDigest: hex('7', 64) }, universalSignatureValidator: hex('F').replace('0X', '0x'), townEpoch: 'ep_0123456789abcdef',
     akcs: { baseUrl: 'https://kms.example', tenantId: ESTATE }, approverCallerSha256: sha('d'), vpcServiceId: operatorJson.issuance.vpcServiceId, publicFetch: true };
   const viaStation = issuanceWorkerConfigs(workerFacts).authority;
-  const signer = { worker: 'hope-issuance-signer', tenantId: TENANT, callers: signerNames(ESTATE).callers, releaseService: 'issuance-release' };
+  const signer = { worker: 'hope-issuance-signer', tenantId: TENANT, callers: signerNames(ESTATE).callers, release: RELEASE_VPC };
   const directRecord = routedRecord({ ...record, signer }, 'direct');
   const viaSigner = issuanceWorkerConfigs({ ...workerFacts, record: directRecord, signerService: 'hope-issuance-signer' }).authority;
   assert.match(viaStation, /\[\[vpc_services\]\]\nbinding = "BROKER_VPC"\nservice_id = "99999999-2222-4333-8444-555555555555"\n/);
@@ -274,13 +330,14 @@ test('signing-route moves the estate’s record, the vault’s publisher binding
 });
 
 test('the operator’s pins take the direct block, and a direct estate needs no VPC service', () => {
-  assert.deepEqual(operator.direct, { tenantId: TENANT, releaseService: 'issuance-release' });
+  assert.deepEqual(operator.direct, { tenantId: TENANT, release: releasePins });
   const { vpcServiceId: _p, ...publication } = operatorJson.publication, { vpcServiceId: _i, ...issuance } = operatorJson.issuance;
   assert.equal(parseOperatorIssuerPins(JSON.stringify({ ...operatorJson, publication, issuance })).publication.vpcServiceId, undefined);
   // Without the direct block the two ids stay required.
   assert.throws(() => parseOperatorIssuerPins(JSON.stringify({ ...operatorJson, direct: undefined, publication })), /publication names/);
   assert.throws(() => parseOperatorIssuerPins(JSON.stringify({ ...operatorJson, direct: undefined, issuance })), /issuance names/);
-  for (const bad of [{ tenantId: 'Hope' }, { releaseService: 'Bad Name' }, { extra: 1 }, { accreditors: { tenant: TENANT, maxPerHour: 4, entries: [{}], purposes: ['issuer-key:x'], callerSha256: [sha('1')] } },
+  for (const bad of [{ tenantId: 'Hope' }, { release: { ...releasePins, vpcServiceId: 'issuance-release' } }, { release: { ...releasePins, revision: releasePins.evidence } }, { release: { ...releasePins, evidence: { ...releasePins.evidence, keyUrl: 'https://kv-test-ab.vault.azure.net/keys/evidence' } } },
+    { release: undefined }, { releaseService: 'issuance-release' }, { extra: 1 }, { accreditors: { tenant: TENANT, maxPerHour: 4, entries: [{}], purposes: ['issuer-key:x'], callerSha256: [sha('1')] } },
     { accreditors: { tenant: 'ap1-accreditors-v1', maxPerHour: 4, entries: [{}], purposes: ['relay'], callerSha256: [sha('1')] } }, { accreditors: { tenant: 'ap1-accreditors-v1', maxPerHour: 4, entries: [{}], purposes: ['issuer-key:x'], callerSha256: [sha('1'), sha('1')] } }])
     assert.throws(() => parseOperatorIssuerPins(JSON.stringify({ ...operatorJson, direct: { ...operatorJson.direct, ...bad } })), /direct names/, JSON.stringify(bad));
   // A direct estate with no VPC service cannot be staged on the station.

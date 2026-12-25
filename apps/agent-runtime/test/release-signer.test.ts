@@ -1,9 +1,9 @@
-// THE KEY SERVICE'S RELEASE SIGNER (Ring 0 spec 465 §6.2.3, the direct arrangement): the one holder of the two
-// evidence keys, and what one estate's token can and cannot get from it.
+// THE KEY SERVICE'S RELEASE SIGNER (Ring 0 spec 465 §6.2.3, the direct arrangement): the one process on the operator's
+// host that signs evidence for every estate, and what one estate's token can and cannot get from it.
 import { describe, expect, it, vi } from 'vitest';
 import { verifyEs256 } from '@agenticprimitives/key-custody';
-import { RELEASE_ISSUANCE_PATH, RELEASE_REVISION_PATH, RELEASE_SIGNER_ORIGIN, releaseClient, releaseKey, releaseKeyId, releaseSignerConfig, releaseSignerRequest } from '../src/evidence/release-signer.js';
-import { releaseSignerOf } from '../src/evidence/release-signer-worker.js';
+import { RELEASE_ISSUANCE_PATH, RELEASE_PROBE_MESSAGE, RELEASE_REVISION_PATH, RELEASE_SIGNER_ORIGIN, createReleaseSigner, releaseClient, releaseKeyId, releaseProbe, releaseSignerConfig, releaseSignerRequest, reloadedReleaseConfig } from '../src/evidence/release-signer.js';
+import { releaseSignerPort, estateAuthorityPort, estatePublicationPort, publicationStations } from '../src/issuer-publication-stations.js';
 import { releaseFixture, tokenHashOf } from './helpers/direct-signer.js';
 
 const hex = (c: string, n = 40) => '0x' + c.repeat(n);
@@ -82,7 +82,7 @@ describe('the key service’s release signer', () => {
     await expect(ask()).rejects.toThrow('release_refused');
   });
 
-  it('serves two paths at its internal origin with fixed answers, and logs no token or body', async () => {
+  it('serves two paths at its loopback address with fixed answers, and logs no token or body', async () => {
     const w = world();
     const logged = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const request = (path: string, body: unknown, change: { token?: string; headers?: Record<string, string>; method?: string; origin?: string } = {}) =>
@@ -93,8 +93,8 @@ describe('the key service’s release signer', () => {
     expect(ok.status).toBe(200);
     expect(Object.keys(await ok.json() as object)).toEqual(['evidenceToken']);
     expect(ok.headers.get('cache-control')).toBe('no-store');
-    for (const refused of [request('/v1/release/other', good), request(RELEASE_REVISION_PATH, good, { token: 'x'.repeat(48) }), request(RELEASE_REVISION_PATH, good, { headers: { authorization: 'Bearer x' } }),
-      request(RELEASE_REVISION_PATH, good, { headers: { origin: 'https://elsewhere.example' } }), request(RELEASE_REVISION_PATH, good, { method: 'GET' }),
+    for (const refused of [request('/v1/release/other', good), request(RELEASE_REVISION_PATH, good, { token: 'x'.repeat(48) }), request(RELEASE_REVISION_PATH, good, { headers: { 'x-ap-authorization': 'Basic x' } }),
+      request(RELEASE_REVISION_PATH, good, { headers: { 'content-type': 'text/plain' } }), request(RELEASE_REVISION_PATH, good, { method: 'GET' }),
       request(RELEASE_REVISION_PATH, good, { origin: 'https://elsewhere.internal' }), request(RELEASE_ISSUANCE_PATH, good), request(RELEASE_REVISION_PATH, { ...good, pad: 'x'.repeat(5000) })]) {
       const answer = await refused;
       expect([answer.status, await answer.json()]).toEqual([403, { error: 'release_refused' }]);
@@ -123,19 +123,43 @@ describe('the key service’s release signer', () => {
       await expect(releaseClient({ fetch: async () => answer() }, w.tokens[0]).approve({ sequence: 2, digest: hex('c', 64) })).rejects.toThrow('release_unavailable');
   });
 
-  it('the Worker holds each key to the public half its configuration pins', async () => {
+  it('is one loopback address for every estate: plain HTTP on a port no other station has', () => {
+    expect(RELEASE_SIGNER_ORIGIN).toBe('http://127.0.0.1:' + releaseSignerPort);
+    const taken = [estateAuthorityPort, estatePublicationPort, ...Object.values(publicationStations).flatMap((x) => [x.authorityPort, x.publicationPort]), 8794, 8795, 8798];
+    expect(taken).not.toContain(releaseSignerPort);
+  });
+
+  it('a reload takes rows and nothing else: another issuer, audience or key keeps what is running', async () => {
     const w = world();
-    const pair = async () => { const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']); return await crypto.subtle.exportKey('jwk', k.privateKey) as { x: string; y: string; d: string }; };
-    const [e, r] = [await pair(), await pair()];
-    const pub = (k: { x: string; y: string }) => ({ kty: 'EC' as const, crv: 'P-256' as const, x: k.x, y: k.y });
-    const config = { ...w.config, evidence: { ...w.config.evidence, publicKeyJwk: pub(e) }, revision: { ...w.config.revision, publicKeyJwk: pub(r) } };
-    const env = { RELEASE_CONFIG: JSON.stringify(config), RELEASE_EVIDENCE_PRIVATE_JWK: JSON.stringify({ kty: 'EC', crv: 'P-256', ...e }), RELEASE_REVISION_PRIVATE_JWK: JSON.stringify({ kty: 'EC', crv: 'P-256', ...r }) };
-    const signer = await releaseSignerOf(env, () => now);
-    expect(verifies(pub(r), (await signer.revision(w.tokens[0], { sequence: 1, digest: hex('c', 64) })).evidenceToken)).toBe(true);
-    // The two secrets swapped, one missing, or a key that is not the pinned one: not configured.
-    await expect(releaseSignerOf({ ...env, RELEASE_EVIDENCE_PRIVATE_JWK: env.RELEASE_REVISION_PRIVATE_JWK, RELEASE_REVISION_PRIVATE_JWK: env.RELEASE_EVIDENCE_PRIVATE_JWK })).rejects.toThrow('release_not_configured');
-    await expect(releaseSignerOf({ ...env, RELEASE_REVISION_PRIVATE_JWK: '' })).rejects.toThrow('release_not_configured');
-    await expect(releaseSignerOf({ ...env, RELEASE_CONFIG: '{' })).rejects.toThrow('release_not_configured');
-    await expect(releaseKey(JSON.stringify({ kty: 'EC', crv: 'P-256', ...e }), pub(r))).rejects.toThrow('release_not_configured');
+    const more = structuredClone(w.config);
+    more.estates.push({ ...row('third', '3'), tokenHash: tokenHashOf('T'.repeat(48)), validFrom: now - 1, expiresAt: now + 60 });
+    const next = reloadedReleaseConfig(w.config, more);
+    expect(next.estates.map((e) => e.estate)).toEqual(['hope', 'pilot', 'third']);
+    // The new row answers at once, under the same two keys; the first rows are as they were.
+    const reloaded = createReleaseSigner(next, { now: () => now, evidence: { sign: async () => new Uint8Array(64) }, revision: { sign: async () => new Uint8Array(64) } });
+    expect(claimsOf((await reloaded.revision('T'.repeat(48), { sequence: 1, digest: hex('c', 64) })).evidenceToken).tenant_id).toBe('third-issuer-v1');
+    expect(claimsOf((await reloaded.revision(w.tokens[0], { sequence: 1, digest: hex('c', 64) })).evidenceToken).tenant_id).toBe('hope-issuer-v1');
+    await expect(w.signer.revision('T'.repeat(48), { sequence: 1, digest: hex('c', 64) })).rejects.toThrow('release_refused');   // before the reload
+    const fewer = structuredClone(w.config); fewer.estates.pop();
+    expect(reloadedReleaseConfig(w.config, fewer).estates).toHaveLength(1);
+    const change = (f: (c: typeof more) => void) => { const c = structuredClone(more); f(c); return c; };
+    for (const bad of [change((c) => { c.evidence.issuer = 'https://another.example'; }), change((c) => { c.revision.audience = 'another'; }),
+      change((c) => { c.evidence.publicKeyJwk = { ...c.evidence.publicKeyJwk, x: 'z'.repeat(43) }; }), change((c) => { c.estates[2]!.tokenHash = c.estates[0]!.tokenHash; }), null, 'text'])
+      expect(() => reloadedReleaseConfig(w.config, bad)).toThrow('release_not_configured');
+  });
+
+  it('the operator’s probe names no credential: this estate’s facet, a digest of a fixed message, a type nobody issues, five minutes', async () => {
+    const w = world();
+    const ports = { now: () => now, evidence: { sign: async (m: Uint8Array) => w.evidenceKey.sign(m) }, revision: { sign: async () => { throw Error('never'); } } };
+    const token = await releaseProbe(w.config, ports, 'hope');
+    expect(verifies(w.evidenceJwk, token)).toBe(true);
+    expect(headerOf(token)).toEqual({ alg: 'ES256', typ: 'JWT', kid: await releaseKeyId(w.config.evidence.publicKeyJwk) });
+    const digest = '0x' + Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(RELEASE_PROBE_MESSAGE))).toString('hex');
+    expect(claimsOf(token)).toEqual({ digest, issuer_key_id: 'issuer-key:vc-jose:hope-connect-1', credential_type: 'ap-release-scope-probe', iss: w.config.evidence.issuer, aud: w.config.evidence.audience,
+      sub: hex('1'), iat: now, nbf: now, exp: now + 300, jti: expect.any(String) });
+    // The serving path never writes this type for a caller, and an estate without a row has no probe.
+    await expect(w.signer.issuance(w.tokens[0], { claims: { digest, issuer_key_id: 'issuer-key:vc-jose:hope-connect-1', credential_type: 'ap-release-scope-probe' }, until: now + 300 })).rejects.toThrow('release_refused');
+    await expect(releaseProbe(w.config, ports, 'absent')).rejects.toThrow('release_refused');
+    await expect(releaseProbe(w.config, { ...ports, evidence: { sign: async () => { throw Error('away'); } } }, 'hope')).rejects.toThrow('release_unavailable');
   });
 });

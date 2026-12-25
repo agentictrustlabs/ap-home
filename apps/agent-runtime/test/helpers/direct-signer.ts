@@ -1,6 +1,7 @@
 // Test support for the direct arrangement (Ring 0 spec 465 §6.2.3): the estate's signer Worker over a real SQLite
-// ledger, and the key service's release signer with two keys made here. Everything above the key service and the
-// chain reads is the real code. In an installation the two release keys are the release Worker's secrets.
+// ledger, and the operator's release signer with two keys made here. Everything above the key service and the
+// chain reads is the real code. In an installation the two release keys are managed keys only the operator's host
+// can use, and the binding is the shared private network service to that host.
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { LocalEs256Signer } from '@agenticprimitives/key-custody';
@@ -40,7 +41,7 @@ export function releaseFixture(now: () => number, rows: Omit<ReleaseEstateRow, '
     state.asked.push({ path: new URL(request.url).pathname, body: await request.clone().json() });
     return releaseSignerRequest(request, () => signer);
   } };
-  return { config, signer, binding, tokens, state, evidenceJwk: bare(evidenceKey), revisionJwk: bare(revisionKey), client: (i = 0) => releaseClient(binding, tokens[i]) };
+  return { config, signer, binding, tokens, state, evidenceKey, evidenceJwk: bare(evidenceKey), revisionJwk: bare(revisionKey), client: (i = 0) => releaseClient(binding, tokens[i]) };
 }
 
 /** The estate's signer over a fresh ledger. `callers` are the tokens of the authority Worker and the vault. */

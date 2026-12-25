@@ -1,29 +1,35 @@
 // THE DIRECT ARRANGEMENT for an estate's own credentials (Ring 0 spec 465 §6.2.3; decision register K44, K56):
-// the plans of three steps, pure. run.mts executes them.
+// the plans of four steps, pure. run.mts executes them.
 //
-//   release-signer    ONCE per key service, the operator's. The key service's release signer Worker
-//                     (apps/agent-runtime/src/evidence/release-signer-worker.ts) and its public record: the two
-//                     authorities' issuer, audience and public key, and one row per estate. It prints what the
-//                     operator installs on the key service (two JWKS files and the `[revision_evidence]` block).
+//   release-signer    ONCE per key service, the operator's. The release signer is one process on the operator's
+//                     host for every estate (apps/agent-runtime/src/evidence/release-server.ts). This step keeps
+//                     its public record (the two authorities with their managed keys, one row per estate) and
+//                     writes the two things the operator installs: the process's configuration file, and the key
+//                     service's evidence entries with the tenants each key is accepted for.
+//   publication-keys  per estate, only for an estate whose three status keys are not in the operator's pins yet:
+//                     the revision key at the shared key service, and `publication.keys` in the pins.
 //   issuance-signer   per estate. Three callers at the shared key service, each for one signing purpose; the
-//                     estate's row at the release signer; the estate's signer Worker
+//                     estate's row for the release signer; the estate's signer Worker
 //                     (apps/agent-runtime/src/evidence/estate-signer-worker.ts). ADDITIVE: nothing asks it yet.
 //   signing-route     per estate, `--to direct` or `--to station`. The estate's record, the vault's publisher
 //                     binding and the authority Worker's binding move together, and the two Workers are deployed.
 //                     The same step with the other word moves the estate back.
 //
-// No operator host, no VPC service, no exchange and no managed identity is part of this arrangement.
+// Per estate this arrangement adds no process, port, network service or key on the operator's host: one row.
 import { createHash } from 'node:crypto';
 import { varsBlock, workerFlags, type EstateIssuanceRecord } from './estate-issuance-steps.mts';
+import type { ManagedKeyPin } from './estate-issuer-steps.mts';
 import { operatorCmd, type Kms } from './kms.mts';
 
-export const ESTATE_DIRECT_STEPS = ['release-signer', 'issuance-signer', 'signing-route'] as const;
+export const ESTATE_DIRECT_STEPS = ['release-signer', 'publication-keys', 'issuance-signer', 'signing-route'] as const;
 export type EstateDirectStep = (typeof ESTATE_DIRECT_STEPS)[number];
 export const ESTATE_DIRECT_STEP_EFFECTS: Record<EstateDirectStep, { reads: string; changes: string }> = {
-  'release-signer': { reads: 'the operator\'s pins (the two authorities\' issuer and audience), estates/release-signer.json, the operator\'s release custody file',
-    changes: 'two P-256 keys in the release custody file (once); estates/release-signer.json; the release signer Worker and its two secrets. It prints the key service\'s configuration change and never makes it.' },
+  'release-signer': { reads: 'the operator\'s pins (the two authorities\' issuer and audience, the release signer\'s managed keys and network service), estates/release-signer.json',
+    changes: 'estates/release-signer.json. With --out <dir> it writes release.json (the process\'s configuration) and key-service.json (the evidence entries and their tenants) there for the operator. It installs nothing.' },
+  'publication-keys': { reads: 'the estate\'s declaration and runtime settings; the operator\'s pins; the key service\'s status for the estate\'s tenant',
+    changes: 'key service WRITES, only when absent and only in the estate\'s own tenant: the revision key (which opens the temporary way out) and the revision caller, with its token into the custody file; the operator\'s pins file (`publication.keys`, and that entry out of `placeholders`).' },
   'issuance-signer': { reads: 'the estate\'s declaration, issuance record and runtime settings; the operator\'s pins (direct block); the key service\'s status',
-    changes: 'key service WRITES: up to three callers in the estate\'s tenant (four with accreditors), and their tokens into the custody file; one row in estates/release-signer.json and a deploy of the release signer; the estate\'s signer Worker and its secrets; the issuance record (`signer`). Nothing asks the signer after this step.' },
+    changes: 'key service WRITES: up to three callers in the estate\'s tenant (four with accreditors), and their tokens into the custody file; one row in estates/release-signer.json (and, with --out <dir>, the two files the operator installs); the estate\'s signer Worker and its secrets; the issuance record (`signer`). Nothing asks the signer after this step.' },
   'signing-route': { reads: 'the estate\'s issuance record, the vault\'s settings, the authority Worker\'s settings file, the operator\'s pins',
     changes: 'the issuance record (`signing`), the vault\'s ESTATE_PUBLICATION binding and ESTATE_SIGNING, the authority Worker\'s issuing-signature binding and BROKER_STATION; one deploy each of the vault and the authority Worker.' },
 };
@@ -59,10 +65,9 @@ export const DIRECT_CUSTODY = {
 /** The Worker secret each custody entry becomes. */
 export const SIGNER_SECRETS = [['RPC_URL', DIRECT_CUSTODY.rpc], ['AKCS_ISSUE_TOKEN', DIRECT_CUSTODY.issue], ['AKCS_STATUS_TOKEN', DIRECT_CUSTODY.status],
   ['AKCS_REVISION_TOKEN', DIRECT_CUSTODY.revision], ['RELEASE_TOKEN', DIRECT_CUSTODY.release]] as const;
-/** The operator's release custody file's two entries: the release signer's private keys, as JWK text. */
-export const RELEASE_CUSTODY = { evidence: 'RELEASE_EVIDENCE_PRIVATE_JWK', revision: 'RELEASE_REVISION_PRIVATE_JWK' } as const;
 export const RELEASE_RECORD_FILE = 'estates/release-signer.json';
-export const releaseWorkerFile = (worker: string) => { need(SERVICE.test(worker), 'invalid release signer name'); return `apps/agent-runtime/wrangler.${worker}.toml`; };
+/** The two files the operator installs, written under `--out <dir>`: the process's configuration and the key service's entries. */
+export const RELEASE_HOST_FILES = { host: 'release.json', keyService: 'key-service.json' } as const;
 
 // ── the callers at the shared key service ─────────────────────────────────────────────────────────────────
 
@@ -136,23 +141,33 @@ export function signerCallerWork(st: SignerKmsState, plan: readonly SignerCaller
 export interface ReleaseRow { estate: string; tokenHash: string; validFrom: number; expiresAt: number;
   issuance: { subject: string; issuerKeyId: string; credentialTypes: string[] };
   revision: { tenantId: string; keyId: string; publicationKeyId: string; issuer: string } }
-export interface ReleaseAuthority { issuer: string; audience: string; publicKeyJwk: Jwk }
-export interface ReleaseSignerRecord { type: 'ap.release-signer.v1'; worker: string; evidence: ReleaseAuthority; revision: ReleaseAuthority; estates: ReleaseRow[] }
+export interface ReleaseAuthority { issuer: string; audience: string; managed: ManagedKeyPin }
+/** PUBLIC. `vpcServiceId` is the one private network service every estate's signer Worker binds. */
+export interface ReleaseSignerRecord { type: 'ap.release-signer.v1'; vpcServiceId: string; evidence: ReleaseAuthority; revision: ReleaseAuthority; estates: ReleaseRow[] }
+const MANAGED = /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net\/keys\/[A-Za-z0-9-]{1,127}\/[a-f0-9]{32}$/;
 
 export function parseReleaseRecord(text: string): ReleaseSignerRecord {
   let r: ReleaseSignerRecord;
   try { r = JSON.parse(text) as ReleaseSignerRecord; } catch { throw Error('the release signer\'s record is not JSON'); }
-  need(r?.type === 'ap.release-signer.v1' && Object.keys(r).sort().join() === 'estates,evidence,revision,type,worker' && SERVICE.test(r.worker) && Array.isArray(r.estates), 'the release signer\'s record is of another shape');
-  for (const a of [r.evidence, r.revision]) need(a && Object.keys(a).sort().join() === 'audience,issuer,publicKeyJwk' && httpsOrigin(a.issuer) && /^[A-Za-z0-9._:-]{1,160}$/.test(a.audience) && point(a.publicKeyJwk), 'an authority names an https issuer, an audience and a P-256 public key');
-  need(r.evidence.issuer !== r.revision.issuer && r.evidence.audience !== r.revision.audience && r.evidence.publicKeyJwk.x !== r.revision.publicKeyJwk.x, 'the two authorities are distinct: issuer, audience and key');
+  need(r?.type === 'ap.release-signer.v1' && Object.keys(r).sort().join() === 'estates,evidence,revision,type,vpcServiceId' && UUID.test(r.vpcServiceId) && Array.isArray(r.estates), 'the release signer\'s record is of another shape');
+  for (const a of [r.evidence, r.revision]) need(a && Object.keys(a).sort().join() === 'audience,issuer,managed' && httpsOrigin(a.issuer) && /^[A-Za-z0-9._:-]{1,160}$/.test(a.audience) &&
+    a.managed && Object.keys(a.managed).sort().join() === 'clientId,keyUrl,publicKeyJwk' && MANAGED.test(a.managed.keyUrl) && UUID.test(a.managed.clientId) && point(a.managed.publicKeyJwk),
+    'an authority names an https issuer, an audience and a managed P-256 key (its versioned address, the host identity that may use it, its public half)');
+  need(r.evidence.issuer !== r.revision.issuer && r.evidence.audience !== r.revision.audience && r.evidence.managed.publicKeyJwk.x !== r.revision.managed.publicKeyJwk.x && r.evidence.managed.keyUrl !== r.revision.managed.keyUrl,
+    'the two authorities are distinct: issuer, audience and key');
   need(new Set(r.estates.map((e) => e.estate)).size === r.estates.length && r.estates.every((e) => ID.test(e.estate) && SHA.test(e.tokenHash)), 'the release rows are malformed');
   need(noSecret(text), 'the release signer\'s record holds something shaped like a secret');
   return r;
 }
-/** A new record from the operator's pins and the two public keys just made. */
-export function newReleaseRecord(worker: string, evidence: ReleaseAuthority, revision: ReleaseAuthority): ReleaseSignerRecord {
-  return parseReleaseRecord(JSON.stringify({ type: 'ap.release-signer.v1', worker, evidence, revision, estates: [] }));
+/** A new record from the operator's pins. */
+export function newReleaseRecord(vpcServiceId: string, evidence: ReleaseAuthority, revision: ReleaseAuthority): ReleaseSignerRecord {
+  return parseReleaseRecord(JSON.stringify({ type: 'ap.release-signer.v1', vpcServiceId, evidence, revision, estates: [] }));
 }
+/** Whether the record is the release signer the operator's pins name: the same service, authorities and keys. */
+export const sameReleaseSigner = (record: ReleaseSignerRecord, vpcServiceId: string, evidence: ReleaseAuthority, revision: ReleaseAuthority) => {
+  const named = newReleaseRecord(vpcServiceId, evidence, revision);
+  return JSON.stringify([record.vpcServiceId, record.evidence, record.revision]) === JSON.stringify([named.vpcServiceId, named.evidence, named.revision]);
+};
 /** The record with this estate's row added or replaced. Another estate's facet or publication key stops it. */
 export function withReleaseRow(record: ReleaseSignerRecord, row: ReleaseRow): ReleaseSignerRecord {
   const others = record.estates.filter((e) => e.estate !== row.estate);
@@ -160,22 +175,88 @@ export function withReleaseRow(record: ReleaseSignerRecord, row: ReleaseRow): Re
     (e.revision.tenantId === row.revision.tenantId && e.revision.keyId === row.revision.keyId)), 'another estate\'s row already names this facet, publication key, revision key or token');
   return parseReleaseRecord(JSON.stringify({ ...record, estates: [...others, row].sort((a, b) => a.estate.localeCompare(b.estate)) }));
 }
-/** `RELEASE_CONFIG`: the record less its own bookkeeping. */
-export const releaseConfigOf = (record: ReleaseSignerRecord) => ({ evidence: record.evidence, revision: record.revision, estates: record.estates });
+/** The signer's own view (apps/agent-runtime release-signer.ts `releaseSignerConfig`): each authority by its public half. */
+export const releaseConfigOf = (record: ReleaseSignerRecord) => ({
+  evidence: { issuer: record.evidence.issuer, audience: record.evidence.audience, publicKeyJwk: record.evidence.managed.publicKeyJwk },
+  revision: { issuer: record.revision.issuer, audience: record.revision.audience, publicKeyJwk: record.revision.managed.publicKeyJwk }, estates: record.estates });
+/**
+ * `release.json` for the operator's host (apps/agent-runtime release-server.ts, `$RELEASE_POLICY_DIR`): the record
+ * less its bookkeeping. Adding an estate is this file again with one more row, and a reload of the process.
+ */
+export const releaseHostConfig = (record: ReleaseSignerRecord) => ({ evidence: record.evidence, revision: record.revision, estates: record.estates });
 
 /** RFC 7638 thumbprint: the `kid` in each token's header, and in the key service's JWKS file. */
 export const jwkThumbprint = (j: Jwk) => createHash('sha256').update(JSON.stringify({ crv: j.crv, kty: j.kty, x: j.x, y: j.y })).digest('base64url');
 /**
- * What the OPERATOR installs on the key service, once: the evidence key as one more entry of the
- * `[authority_evidence]` JWKS file, and a `[revision_evidence]` block with its own pinned JWKS file. Public values
- * only. The build never reaches the key service's configuration.
+ * What the OPERATOR installs on the key service: the evidence key as one more entry of the `[authority_evidence]`
+ * JWKS file, a `[revision_evidence]` block with its own pinned JWKS file, and for EACH key the tenants it is accepted
+ * for (faithkms ADR-0014 `key_tenants`): exactly the tenants of the rows. A key so listed is refused for every other
+ * tenant on the service. Public values only. The build never reaches the key service's configuration; the service
+ * reads it at start, so a new estate's tenant takes effect at the next restart.
  */
 export function keyServiceInstall(record: ReleaseSignerRecord) {
   const entry = (j: Jwk) => ({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, kid: jwkThumbprint(j), alg: 'ES256', use: 'sig' });
+  const tenants = [...new Set(record.estates.map((e) => e.revision.tenantId))].sort();
+  const evidence = entry(record.evidence.managed.publicKeyJwk), revision = entry(record.revision.managed.publicKeyJwk);
+  const scope = (table: string, kid: string) => tenants.length ? `[${table}.key_tenants]\n"${kid}" = [${tenants.map((t) => `"${t}"`).join(', ')}]\n` : `# [${table}.key_tenants]: no estate yet. Do not install this key before it has a tenant: an unlisted key is accepted for every tenant.\n`;
   return {
-    authorityEvidence: { issuer: record.evidence.issuer, audience: record.evidence.audience, addToJwks: entry(record.evidence.publicKeyJwk) },
-    revisionEvidence: { issuer: record.revision.issuer, audience: record.revision.audience, jwks: { keys: [entry(record.revision.publicKeyJwk)] } },
+    authorityEvidence: { issuer: record.evidence.issuer, audience: record.evidence.audience, addToJwks: evidence, keyTenants: { [evidence.kid]: tenants } },
+    revisionEvidence: { issuer: record.revision.issuer, audience: record.revision.audience, jwks: { keys: [revision] }, keyTenants: { [revision.kid]: tenants } },
+    /** The lines for the key service's configuration file. The JWKS paths are the operator's. */
+    toml: `# [authority_evidence] (existing block): add the key above to its JWKS file, then\n${scope('authority_evidence', evidence.kid)}\n` +
+      `[revision_evidence]\nissuer = "${record.revision.issuer}"\naudience = "${record.revision.audience}"\nalgorithms = ["ES256"]\nleeway_secs = 0\n[revision_evidence.jwks]\nfile = { path = "<the new JWKS file holding exactly the revision key above>" }\n${scope('revision_evidence', revision.kid)}`,
   };
+}
+
+// ── the estate's revision key (a new estate) ──────────────────────────────────────────────────────────────
+
+export const publicationKeyName = (estate: string) => { need(ID.test(estate), 'invalid estate id'); return `${estate}-issuer-publication`; };
+/** The commands for the key service's VM. `status` prints one line, `PUBKEYS {json}`: the tenant's state and, for
+ *  each of the three purposes, the ids of the keys that carry it. */
+export function publicationKeyCommands(k: Kms, f: { estate: string; tenantId: string; facets: readonly [string, string]; publicationKeyId: string }) {
+  need(TENANT.test(f.tenantId) && f.facets.every((x) => FACET.test(x)) && PUBLICATION.test(f.publicationKeyId), 'the estate\'s key purposes are malformed');
+  const op = operatorCmd(k);
+  const withEnv = (body: string) => `set -a; . ${k.envFile} 2>/dev/null; set +a\n${body}`;
+  const purposes = JSON.stringify([...f.facets, f.publicationKeyId]);
+  const select = `import sys,json
+d=json.load(sys.stdin); ts=[t for t in d.get("tenants",[]) if t["tenantId"]=="${f.tenantId}"]
+print("PUBKEYS "+json.dumps(dict(tenant=(ts[0]["status"] if ts else None),keys={p:[k["keyId"] for t in ts for k in t.get("keys",[]) if k["purpose"]==p] for p in ${purposes}})))`;
+  return {
+    status: withEnv(`${op} status 2>/dev/null | python3 -c '${select}'`),
+    create: withEnv(`${op} create-key --tenant-id ${f.tenantId} --name ${publicationKeyName(f.estate)} --kind SIGNING --algorithm P256 --purpose ${f.publicationKeyId} 2>&1 | tail -1`),
+  };
+}
+export interface PublicationKeyState { tenant: string | null; keys: Record<string, string[]> }
+export function parsePublicationKeyState(out: string): PublicationKeyState {
+  const line = out.split('\n').find((l) => l.startsWith('PUBKEYS '));
+  need(line, 'the key service printed no status for the estate\'s status keys');
+  return JSON.parse(line.slice('PUBKEYS '.length)) as PublicationKeyState;
+}
+/**
+ * The three key ids, or that the revision key is to be made. The two facet keys must be there, once each, and be the
+ * keys the declared facets are over: this step never makes an issuing key (the `issuer` step does, and anchors it).
+ */
+export function publicationKeyWork(st: PublicationKeyState, f: { tenantId: string; facets: readonly [string, string]; publicationKeyId: string; declared: { jose: string; sdJwt: string } }): { jose: string; sdJwt: string; revision?: string } {
+  need(st.tenant === 'ACTIVE', `the shared key service has no active tenant ${f.tenantId}`);
+  const one = (purpose: string) => { const ids = st.keys[purpose] ?? []; need(ids.length <= 1 && ids.every((x) => UUID.test(x)), `the tenant holds more than one key under ${purpose}: review it there`); return ids[0]; };
+  const jose = one(f.facets[0]), sdJwt = one(f.facets[1]), revision = one(f.publicationKeyId);
+  need(jose === f.declared.jose && sdJwt === f.declared.sdJwt, 'the estate\'s two issuing keys are not in that tenant under their facet purposes, or are not the keys the declared facets are over: run the issuer step first');
+  return { jose, sdJwt, ...(revision ? { revision } : {}) };
+}
+/**
+ * The operator's pins with `publication.keys` set and no longer marked a stand-in. Keys already there that are not
+ * stand-ins must be these: the step never replaces an operator's own value.
+ */
+export function withPublicationKeys(pinsText: string, keys: Record<'es256-vc-jose' | 'es256-sd-jwt' | 'revision', { akcsKeyId: string; publicKeyJwk: Jwk }>): string {
+  const p = JSON.parse(pinsText) as { publication?: { keys?: unknown }; placeholders?: string[] };
+  need(p.publication && typeof p.publication === 'object', 'the operator\'s pins have no publication block');
+  for (const k of Object.values(keys)) need(UUID.test(k.akcsKeyId) && point(k.publicKeyJwk), 'a status key is a key id and a P-256 public key');
+  const standIn = (p.placeholders ?? []).some((x) => x === 'publication' || x === 'publication.keys' || x.startsWith('publication.keys.'));
+  need(standIn || p.publication.keys === undefined || JSON.stringify(p.publication.keys) === JSON.stringify(keys), 'the operator\'s pins already name other status keys (publication.keys) and do not mark them as stand-ins');
+  p.publication.keys = keys;
+  const rest = (p.placeholders ?? []).filter((x) => x !== 'publication.keys' && !x.startsWith('publication.keys.'));
+  if (p.placeholders) { if (rest.length) p.placeholders = rest; else delete p.placeholders; }
+  return JSON.stringify(p, null, 2) + '\n';
 }
 
 const header = (step: string, what: string) => `# GENERATED by scripts/estate-oneclick/run.mts --only ${step}. Do not edit: run the step again.\n# ${what}\n`;
@@ -189,11 +270,6 @@ function fill(template: string, replace: Record<string, string>, vars: Record<st
   need(noSecret(out), 'a Worker settings file would hold something shaped like a secret');
   return out;
 }
-export function releaseWorkerConfig(template: string, record: ReleaseSignerRecord): string {
-  return header('release-signer', 'The key service\'s release signer: src/evidence/release-signer-worker.ts. Private: no route, no workers.dev host.') +
-    fill(template, { 'replace-release-signer': record.worker }, { RELEASE_CONFIG: JSON.stringify(releaseConfigOf(record)) }, false);
-}
-
 // ── the estate's signer Worker ────────────────────────────────────────────────────────────────────────────
 
 export interface SignerFacts {
@@ -243,11 +319,11 @@ export function releaseRowOf(f: SignerFacts, releaseTokenSha256: string, signedT
     issuance: { subject: a.subject, issuerKeyId: a.keyId, credentialTypes: [...signedTypes] },
     revision: { tenantId: f.tenantId, keyId: p.keyId, publicationKeyId: p.publicationKeyId, issuer: p.issuer } };
 }
-export function signerWorkerConfig(f: { estate: string; template: string; config: ReturnType<typeof signerConfigOf>; townFinalityService: string; releaseService: string; townEpoch: string; publicFetch: boolean }): string {
+export function signerWorkerConfig(f: { estate: string; template: string; config: ReturnType<typeof signerConfigOf>; townFinalityService: string; releaseVpcServiceId: string; townEpoch: string; publicFetch: boolean }): string {
   const n = signerNames(f.estate);
-  need(SERVICE.test(f.townFinalityService) && SERVICE.test(f.releaseService) && new Set([n.worker, f.townFinalityService, f.releaseService]).size === 3 && !!f.townEpoch && f.townEpoch.length <= 128, 'the signer\'s bindings are malformed');
+  need(SERVICE.test(f.townFinalityService) && UUID.test(f.releaseVpcServiceId) && n.worker !== f.townFinalityService && !!f.townEpoch && f.townEpoch.length <= 128, 'the signer\'s bindings are malformed');
   return header(`issuance-signer for ${f.estate}`, 'The estate\'s signer: src/evidence/estate-signer-worker.ts. Private: no route, no workers.dev host.') +
-    fill(f.template, { 'replace-estate-signer': n.worker, 'replace-town-finality': f.townFinalityService, 'replace-release-signer': f.releaseService },
+    fill(f.template, { 'replace-estate-signer': n.worker, 'replace-town-finality': f.townFinalityService, 'replace-release-vpc-service': f.releaseVpcServiceId },
       { SIGNER_CONFIG: JSON.stringify(f.config), TOWN_EPOCH: f.townEpoch }, f.publicFetch);
 }
 

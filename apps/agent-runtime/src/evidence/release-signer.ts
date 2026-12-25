@@ -1,11 +1,13 @@
 // THE KEY SERVICE'S RELEASE SIGNER (Ring 0 spec 465 §6.2.3, the direct arrangement; decision register K44, K56).
 //
 // WHY IT EXISTS. The key service signs an issuing signature only under issuance evidence, and a status revision only
-// under an independent publication approval. It verifies both with ONE pinned verifier each for the whole service
-// (`[authority_evidence]`, `[revision_evidence]`): a token names a digest and a facet, never a tenant. A key the
-// service trusts for evidence is therefore a trust anchor across every tenant, and it cannot be handed to each
-// estate. This is the one place that holds the two keys. It is the operator's, deployed once per key service, and it
-// narrows each key to one estate at a time:
+// under an independent publication approval, and no signing purpose of the key service writes either. Some party
+// other than the estate's signer Worker must write them, and section 6.2.3 keeps that signature off Cloudflare.
+//
+// WHAT IT IS. ONE process on the operator's host for every estate on a key service (release-server.ts): a loopback
+// listener that each estate's signer Worker reaches through one shared private network service. It signs with two
+// managed keys that only the host's assigned identity can use (managed-es256.ts): no key file, no private key in
+// this process. It narrows each key to one estate at a time:
 //
 //   a caller is one estate's signer Worker, known by its own token (`estates[].tokenHash`);
 //   issuance evidence is written only for THAT estate's issuer facet key id, its issuer agent and its credential
@@ -13,12 +15,19 @@
 //     that estate's tenant;
 //   a revision approval is written only for THAT estate's tenant, revision key and publication key id.
 //
+// The key service holds the same bound from its side: each of the two keys is listed there with the tenants of the
+// rows here (faithkms ADR-0014 `key_tenants`), so evidence from these keys is refused for every other tenant.
+//
 // WHAT IT DOES NOT JUDGE. Whether a credential should be issued, or whether a revision is the one the chain carries:
 // the estate's signer Worker decides that from its own pins and its own chain reads (estate-signer.ts), after the
 // approver signed the child and the authority Worker judged the order. This signer adds no approval. It holds no
 // key-service caller, so alone it can sign nothing an issuer key would sign.
 //
-// Pure over its ports; no Node module. The Worker is release-signer-worker.ts.
+// Adding an estate is one more row in the configuration file and a reload. No unit, port, network service or key.
+//
+// Pure over its ports; no Node module. The process is release-server.ts.
+import { releaseSignerPort } from '../issuer-publication-stations.js';
+
 type Jwk = { kty: 'EC'; crv: 'P-256'; x: string; y: string };
 const ID = /^[a-z][a-z0-9-]{1,30}$/;
 const SHA = /^[0-9a-f]{64}$/;
@@ -37,7 +46,8 @@ const BACKDATE_S = 15;
 const REVISION_LIFETIME_S = 60;
 const ISSUANCE_LIFETIME_S = 30;
 
-export const RELEASE_SIGNER_ORIGIN = 'https://issuance-release.internal';
+/** The loopback address the shared private network service fronts. Plain HTTP: the service is the private link. */
+export const RELEASE_SIGNER_ORIGIN = 'http://127.0.0.1:' + releaseSignerPort;
 export const RELEASE_ISSUANCE_PATH = '/v1/release/issuance';
 export const RELEASE_REVISION_PATH = '/v1/release/revision';
 
@@ -63,7 +73,7 @@ export interface ReleaseSignerConfig {
   estates: ReleaseEstateRow[];
 }
 
-/** Parse `RELEASE_CONFIG`. Throws `release_not_configured`. */
+/** Check the configuration (the authorities' public halves and the rows). Throws `release_not_configured`. */
 export function releaseSignerConfig(value: unknown): ReleaseSignerConfig {
   const bad = (): never => { throw Error('release_not_configured'); };
   const c = value as ReleaseSignerConfig;
@@ -105,16 +115,6 @@ const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart
 /** RFC 7638 thumbprint of a P-256 public key: the `kid` the key service's JWKS file names. */
 export async function releaseKeyId(jwk: Jwk): Promise<string> {
   return b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })))));
-}
-
-/** A signer over a private P-256 JWK held as this Worker's secret, held to the public half the configuration pins. */
-export async function releaseKey(privateJwk: string | undefined, pinned: Jwk): Promise<{ sign(message: Uint8Array): Promise<Uint8Array> }> {
-  const bad = (): never => { throw Error('release_not_configured'); };
-  let jwk: Record<string, unknown>;
-  try { jwk = JSON.parse(privateJwk ?? '') as Record<string, unknown>; } catch { return bad(); }
-  if (jwk?.kty !== 'EC' || jwk.crv !== 'P-256' || jwk.x !== pinned.x || jwk.y !== pinned.y || typeof jwk.d !== 'string') return bad();
-  const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: pinned.x, y: pinned.y, d: jwk.d }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']).catch(bad);
-  return { sign: async (message) => new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, message as BufferSource)) };
 }
 
 async function tokenRow(config: ReleaseSignerConfig, token: string | undefined, now: number): Promise<ReleaseEstateRow> {
@@ -182,15 +182,52 @@ export function createReleaseSigner(configured: ReleaseSignerConfig, ports: Rele
 }
 export type ReleaseSigner = ReturnType<typeof createReleaseSigner>;
 
-/** One request to the release signer's Worker. Fixed answers; nothing of the request or a token is logged or echoed. */
+/** The message whose digest a scope probe's evidence names: no credential's signing input. */
+export const RELEASE_PROBE_MESSAGE = 'ap-release-signer-scope-probe';
+const PROBE_TYPE = 'ap-release-scope-probe';
+const PROBE_LIFETIME_S = 300;
+/**
+ * A PROBE token for the operator (release-server.ts `--probe`): issuance evidence of this estate's facet for the
+ * digest of `RELEASE_PROBE_MESSAGE` and a credential type no estate issues, good for five minutes. It exists to show
+ * the key service's tenant scope from outside: presented by a caller of ANOTHER tenant it must be refused as out of
+ * scope. It is evidence for no credential; without the estate's own issuing caller it releases no signature.
+ */
+export async function releaseProbe(configured: ReleaseSignerConfig, ports: ReleaseSignerPorts, estate: string): Promise<string> {
+  const config = releaseSignerConfig(configured);
+  const row = config.estates.find((r) => r.estate === estate);
+  if (!row) throw Error('release_refused');
+  const now = ports.now();
+  const digest = '0x' + hex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(RELEASE_PROBE_MESSAGE))));
+  const input = b64u(utf8(JSON.stringify({ alg: 'ES256', kid: await releaseKeyId(config.evidence.publicKeyJwk), typ: 'JWT' }))) + '.' +
+    b64u(utf8(JSON.stringify({ digest, issuer_key_id: row.issuance.issuerKeyId, credential_type: PROBE_TYPE, iss: config.evidence.issuer, aud: config.evidence.audience,
+      sub: row.issuance.subject, iat: now, nbf: now, exp: now + PROBE_LIFETIME_S, jti: crypto.randomUUID() })));
+  let signature: Uint8Array;
+  try { signature = await ports.evidence.sign(utf8(input)); } catch { throw Error('release_unavailable'); }
+  if (!(signature instanceof Uint8Array) || signature.length !== 64) throw Error('release_unavailable');
+  return input + '.' + b64u(signature);
+}
+
+/**
+ * The configuration after a reload. Rows may change; the two authorities may not (a key or an issuer is a restart
+ * and a key-service change, never a reload). Throws `release_not_configured` and the caller keeps what it runs.
+ */
+export function reloadedReleaseConfig(running: ReleaseSignerConfig, next: unknown): ReleaseSignerConfig {
+  const config = releaseSignerConfig(next);
+  if (JSON.stringify([config.evidence, config.revision]) !== JSON.stringify([running.evidence, running.revision])) throw Error('release_not_configured');
+  return config;
+}
+
+/**
+ * One request to the release signer, as the process hands it over: the method, the path, the caller's
+ * `x-ap-authorization` and the body. Fixed answers; nothing of the request or a token is logged or echoed.
+ */
 export async function releaseSignerRequest(request: Request, signer: () => ReleaseSigner | Promise<ReleaseSigner>): Promise<Response> {
   const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
   try {
     const path = request.url.startsWith(RELEASE_SIGNER_ORIGIN + '/') ? request.url.slice(RELEASE_SIGNER_ORIGIN.length) : '';
     const token = /^Bearer ([\w-]{43,256})$/.exec(request.headers.get('x-ap-authorization') ?? '')?.[1];
     if (request.method !== 'POST' || (path !== RELEASE_ISSUANCE_PATH && path !== RELEASE_REVISION_PATH) || !token ||
-        !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '') ||
-        ['authorization', 'cookie', 'origin', 'sec-fetch-site'].some((name) => request.headers.has(name))) throw Error('release_refused');
+        !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) throw Error('release_refused');
     const text = await request.text();
     if (text.length > 4096) throw Error('release_refused');
     let body: unknown;
@@ -209,7 +246,8 @@ export async function releaseSignerRequest(request: Request, signer: () => Relea
 export interface ReleaseBinding { fetch(request: Request): Promise<Response> }
 const TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/;
 
-/** The estate signer Worker's client: a private service binding and its own token. Throws `release_unavailable`. */
+/** The estate signer Worker's client: the shared private network service to the operator's host, and the Worker's
+ *  own token (in `x-ap-authorization`: the private link owns `authorization`). Throws `release_unavailable`. */
 export function releaseClient(binding: ReleaseBinding | undefined, token: string | undefined) {
   const ask = async (path: string, body: object): Promise<Record<string, unknown>> => {
     if (typeof binding?.fetch !== 'function' || typeof token !== 'string' || !/^[\w-]{43,256}$/.test(token)) throw Error('release_unavailable');

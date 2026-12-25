@@ -7,6 +7,7 @@
 //   estate-server.mjs               the estate station's authority: issuance evidence and the issuing signature (8791)
 //   estate-publication-server.mjs   the estate station's publication half: the three status lists, the revision and
 //                                   the accreditor lists (8799)
+//   release-server.mjs              the release signer: ONE process for every estate on a key service (8800)
 //   broker-lib.mjs                  the operator tools' shared library
 //   node                            the Node binary this build ran on, for the service units
 // It builds files only: it installs nothing and calls nothing.
@@ -20,7 +21,7 @@ if(process.versions.node.split('.')[0]!=='24'||!process.argv[2]) throw Error('Us
 const outdir=resolve(process.argv[2]);
 await build({
   absWorkingDir:fileURLToPath(new URL('.',import.meta.url)),outdir,
-  entryPoints:['src/evidence/email-server.ts','src/evidence/estate-server.ts','src/evidence/estate-publication-server.ts','src/evidence/broker-lib.ts'],
+  entryPoints:['src/evidence/email-server.ts','src/evidence/estate-server.ts','src/evidence/estate-publication-server.ts','src/evidence/release-server.ts','src/evidence/broker-lib.ts'],
   format:'esm',bundle:true,platform:'node',target:'node24',minify:true,legalComments:'external',
   outExtension:{'.js':'.mjs'},banner:{js:"import{createRequire as __makeRequire}from'node:module';const require=__makeRequire(import.meta.url);"},
 });

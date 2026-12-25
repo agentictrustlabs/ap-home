@@ -39,6 +39,10 @@ export const estatePublicationPort=8799;
  * station's routes at this internal origin, over a private service binding, and asks the shared key service itself.
  * An estate is on the station's two processes or on this Worker, by its own setting: a request addressed to one is
  * never answered by the other. */
+/** The release signer: ONE process on the operator's host for every estate on a key service (spec 465 §6.2.3,
+ *  the direct arrangement). Loopback, plain HTTP; each estate's signer Worker reaches it through one shared private
+ *  network service. */
+export const releaseSignerPort=8800;
 export const ESTATE_SIGNER_ORIGIN='https://estate-signer.internal';
 /** The signer Worker's own routes. The station's processes know none of them, and the signer none of the station's:
  * a binding left pointing at the other arrangement gets a refusal, never a signature. */

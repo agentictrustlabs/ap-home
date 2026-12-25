@@ -10,7 +10,8 @@
 // Variables (data): SIGNER_CONFIG (`estateSignerConfig`), TOWN_EPOCH.
 // Secrets: RPC_URL (this Worker's own chain reader), AKCS_ISSUE_TOKEN, AKCS_STATUS_TOKEN, AKCS_REVISION_TOKEN,
 //   AKCS_ACCREDITOR_TOKEN (only with accreditors), RELEASE_TOKEN.
-// Bindings: TOWN_FINALITY (service), RELEASE_SIGNER (service), SIGNER_STATION (this Worker's Durable Object).
+// Bindings: TOWN_FINALITY (service), RELEASE_SIGNER (the private network service to the operator's release signer,
+//   shared by every estate), SIGNER_STATION (this Worker's Durable Object).
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { createEstateSigner, estateSignerConfig, keyServiceSigner, signerLedger, STATUS_READ, type SignerSql } from './estate-signer.js';
 import { custodyAtVerifiedHead, operatorChain, type OperatorChainEnv } from './operator-chain.js';

@@ -102,14 +102,16 @@ export interface OperatorIssuerPins {
    * THE DIRECT ARRANGEMENT (estate-direct-signing.mts), all public. With this block the estate's signer Worker asks
    * the SHARED key service itself, and then:
    *   tenantId          the tenant THERE that holds the estate's three status keys (`publication.keys` are its keys);
-   *   releaseService    the key service's release signer Worker (one per key service);
+   *   release           the release signer: ONE process on the operator's host for every estate on this key
+   *                     service. `vpcServiceId` is the shared private network service to it; `evidence` and
+   *                     `revision` are its two managed keys (address, the host identity that may use it, public half);
    *   `issuance.evidence` and `publication.evidence` name the shared key service's `[authority_evidence]` and
    *                     `[revision_evidence]` issuer and audience, which are the release signer's two authorities;
    *   accreditors       when this estate's signer also signs accreditor status lists: their tenant, the hourly
    *                     ceiling, the entries, the key purposes its caller may use and each status Worker's token digest.
    * The two VPC service ids are then needed only to move the estate back to the station.
    */
-  direct?: { tenantId: string; releaseService: string;
+  direct?: { tenantId: string; release: { vpcServiceId: string; evidence: ManagedKeyPin; revision: ManagedKeyPin };
     accreditors?: { tenant: string; maxPerHour: number; entries: { account: string; keyId: string; role: string }[]; purposes: string[]; callerSha256: string[] } };
   periodMs?: number;
   tickMs?: number;
@@ -127,6 +129,10 @@ export interface OperatorIssuerPins {
 export interface StatusKeyPin { akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } }
 const OPERATOR_OPTIONAL = ['approverSha256', 'direct', 'issuance', 'mailbox', 'periodMs', 'placeholders', 'tickMs', 'townEpoch', 'townFinalityUrl'];
 const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'commonsEpoch', 'commonsFinalityUrl', 'observerId', 'observerUrl', 'predicate', 'publication', 'rootDigest', 'townFinalityService'];
+export interface ManagedKeyPin { keyUrl: string; clientId: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } }
+const managedKey = (m: ManagedKeyPin | undefined) => !!m && Object.keys(m).sort().join() === 'clientId,keyUrl,publicKeyJwk' &&
+  /^https:\/\/[a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net\/keys\/[A-Za-z0-9-]{1,127}\/[a-f0-9]{32}$/.test(m.keyUrl) && UUID.test(m.clientId) &&
+  statusKey({ akcsKeyId: 'managed', publicKeyJwk: m.publicKeyJwk });
 const statusKey = (k: StatusKeyPin | undefined) => !!k && Object.keys(k).sort().join() === 'akcsKeyId,publicKeyJwk' && /^[\w.:-]{1,200}$/.test(k.akcsKeyId) &&
   Object.keys(k.publicKeyJwk ?? {}).sort().join() === 'crv,kty,x,y' && k.publicKeyJwk.kty === 'EC' && k.publicKeyJwk.crv === 'P-256' && [k.publicKeyJwk.x, k.publicKeyJwk.y].every((c) => /^[\w-]{43}$/.test(c));
 
@@ -144,13 +150,15 @@ export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
   need(p.approverSha256 === undefined || SHA.test(p.approverSha256), 'approverSha256 is a SHA-256 in hex');
   const is = p.issuance;
   const dr = p.direct;
-  need(dr === undefined || (Object.keys(dr).every((k) => ['accreditors', 'releaseService', 'tenantId'].includes(k)) && /^[a-z][a-z0-9-]{1,62}$/.test(dr.tenantId) && SERVICE.test(dr.releaseService) &&
+  need(dr === undefined || (Object.keys(dr).every((k) => ['accreditors', 'release', 'tenantId'].includes(k)) && /^[a-z][a-z0-9-]{1,62}$/.test(dr.tenantId) &&
+    !!dr.release && Object.keys(dr.release).sort().join() === 'evidence,revision,vpcServiceId' && UUID.test(dr.release.vpcServiceId) && managedKey(dr.release.evidence) && managedKey(dr.release.revision) &&
+    dr.release.evidence.keyUrl !== dr.release.revision.keyUrl && dr.release.evidence.publicKeyJwk.x !== dr.release.revision.publicKeyJwk.x &&
     (dr.accreditors === undefined || (Object.keys(dr.accreditors).sort().join() === 'callerSha256,entries,maxPerHour,purposes,tenant' && /^[a-z][a-z0-9-]{1,62}$/.test(dr.accreditors.tenant) &&
       dr.accreditors.tenant !== dr.tenantId && Number.isSafeInteger(dr.accreditors.maxPerHour) && dr.accreditors.maxPerHour >= 1 && dr.accreditors.maxPerHour <= 60 &&
       Array.isArray(dr.accreditors.entries) && dr.accreditors.entries.length >= 1 && dr.accreditors.entries.length <= 8 &&
       Array.isArray(dr.accreditors.purposes) && dr.accreditors.purposes.length >= 1 && dr.accreditors.purposes.every((x) => /^issuer-key:[A-Za-z0-9_.:-]{1,189}$/.test(x)) &&
       Array.isArray(dr.accreditors.callerSha256) && dr.accreditors.callerSha256.length >= 1 && dr.accreditors.callerSha256.every((x) => SHA.test(x)) && new Set(dr.accreditors.callerSha256).size === dr.accreditors.callerSha256.length))),
-    'direct names the tenant at the shared key service and the release signer Worker (and optionally accreditors: tenant, maxPerHour, entries, purposes, callerSha256)');
+    'direct names the tenant at the shared key service and the release signer (release: vpcServiceId and two distinct managed keys, evidence and revision), and optionally accreditors: tenant, maxPerHour, entries, purposes, callerSha256');
   need(is === undefined || (Object.keys(is).every((k) => ['actor', 'baseUrl', 'evidence', 'issuerCallerSha256', 'vpcServiceId'].includes(k)) && (UUID.test(is.vpcServiceId ?? '') || (!!dr && is.vpcServiceId === undefined)) &&
     is.evidence && Object.keys(is.evidence).every((k) => ['audience', 'issuer', 'managed'].includes(k)) && httpsOrigin(is.evidence.issuer) && /^[A-Za-z0-9._:-]{1,160}$/.test(is.evidence.audience) &&
     (is.evidence.managed === undefined || (Object.keys(is.evidence.managed).sort().join() === 'clientId,keyUrl,publicKeyJwk' && typeof is.evidence.managed.keyUrl === 'string' && typeof is.evidence.managed.clientId === 'string' &&

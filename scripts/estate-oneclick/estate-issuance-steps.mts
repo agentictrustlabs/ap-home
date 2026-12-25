@@ -83,7 +83,7 @@ export interface EstateIssuanceRecord {
   mailbox?: { publicKeyJwk: Jwk; audience: string; signer: 'worker-key' };
   /** The estate's signer Worker (estate-direct-signing.mts), once `issuance-signer` installed it: the tenant at the
    *  shared key service and its callers there. Installing it moves nothing. */
-  signer?: { worker: string; tenantId: string; callers: Record<string, string>; releaseService: string };
+  signer?: { worker: string; tenantId: string; callers: Record<string, string>; release: string };
   /** WHICH ARRANGEMENT signs for this estate. Absent: the estate station on the operator's host. `direct`: the
    *  signer Worker. Written only by `signing-route`; every step that stages a binding reads it. */
   signing?: 'direct';
@@ -98,7 +98,7 @@ export function parseIssuanceRecord(text: string | undefined, estate: string): E
   need(!r.callers || (Number.isSafeInteger(r.callers.validFrom) && Number.isSafeInteger(r.callers.expiresAt) && r.callers.validFrom < r.callers.expiresAt), 'the issuance record\'s caller window is malformed');
   need(!r.standing || (HEX32.test(r.standing.standingHash) && ADDRESS.test(r.standing.approver) && Number.isSafeInteger(r.standing.validUntil) && !!r.standing.wire), 'the issuance record\'s standing wire is malformed');
   need(!r.mailbox || (point(r.mailbox.publicKeyJwk) && !!r.mailbox.audience && r.mailbox.signer === 'worker-key'), 'the issuance record\'s mailbox pins are malformed');
-  need(!r.signer || (SERVICE.test(r.signer.worker) && /^[a-z][a-z0-9-]{1,62}$/.test(r.signer.tenantId) && SERVICE.test(r.signer.releaseService) && !!r.signer.callers &&
+  need(!r.signer || (SERVICE.test(r.signer.worker) && /^[a-z][a-z0-9-]{1,62}$/.test(r.signer.tenantId) && UUID.test(r.signer.release) && !!r.signer.callers &&
     Object.values(r.signer.callers).every((c) => /^[a-z][a-z0-9-]{1,40}$/.test(c))), 'the issuance record\'s signer is malformed');
   need(r.signing === undefined || (r.signing === 'direct' && !!r.signer), 'the issuance record names an arrangement this build does not know, or direct with no signer installed');
   need(!/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text), 'the issuance record holds something shaped like a secret');

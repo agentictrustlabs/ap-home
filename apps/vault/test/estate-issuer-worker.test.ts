@@ -102,6 +102,8 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   let clock: Clock;
   env.ISSUER_CLOCK = { idFromName: (name: string) => name, get: () => clock } as never;
   clock = new made.IssuerPublicationClock(ctxDo as never, env) as unknown as Clock;
+  /** A deploy with changed settings: a new instance of the clock over the same durable state. */
+  const redeploy = (change: (e: EstateIssuerEnv) => void) => { change(env); clock = new made.IssuerPublicationClock(ctxDo as never, env) as unknown as Clock; };
   const waiting: Promise<unknown>[] = [];
   const host = () => new made.EstateMembershipHost({ waitUntil: (p: Promise<unknown>) => { waiting.push(p); } } as never, env) as unknown as {
     fetch(request: Request): Promise<Response>;
@@ -150,7 +152,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   }
   const outside = () => ({ commitment: town.commitment(), sent: out.sent.length, observer: out.observer.length, commons: commons.s.calls.length,
     schedule: JSON.stringify(store.sqlite.prepare("SELECT rev FROM vault_objects WHERE resource LIKE '%credential.publication:journal:%'").all()) });
-  return { store, town, commons, pins, out, reading, env, made, clock: () => clock, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
+  return { store, town, commons, pins, out, reading, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
 }
 
 describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint', () => {
@@ -468,7 +470,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       ESTATE_ISSUER_RECORD: JSON.stringify(record), ISSUER_REVISION: JSON.stringify({ keyId: PUBLICATION_KEY, publicKeyJwk: bare(keys.revision) }),
       UNIVERSAL_SIGNATURE_VALIDATOR: hex('f'), ESTATE_PUBLICATION_TOKEN: stationToken,
       // The binding is the station's VPC service, or (the direct arrangement) the estate's signer Worker.
-      ESTATE_PUBLICATION: { fetch: async (url, init) => arrangement.direct ? asked(() => signer().service.fetch(url, init)) : station(url, init) },
+      ESTATE_PUBLICATION: { fetch: async (url, init) => arrangement.direct ? (direct.requests.push(String(init?.body)), asked(() => signer().service.fetch(url, init))) : station(url, init) },
       ...(arrangement.setting === undefined ? {} : { ESTATE_SIGNING: arrangement.setting }),
     }, seams);
     const brokerPins: RevisionBrokerPins = { estate: 'hope', issuer: caip, homeOrigin: w.pins.homeOrigin, lists: w.pins.facets, tenantId: TENANT, keyId: REVISION_KEY, publicationKeyId: PUBLICATION_KEY,
@@ -510,7 +512,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       { estate: 'other', issuance: { subject: hex('9'), issuerKeyId: 'issuer-key:vc-jose:other-connect-1', credentialTypes: ['urn:ap:EstateMember'] },
         revision: { tenantId: 'other-issuer-v1', keyId: '11111111-2222-4333-8444-555555555556', publicationKeyId: 'issuer-publication:other-connect-1', issuer: 'eip155:41:' + hex('9') } },
     ], undefined, keys.evidence);
-    const direct = { releaseIndex: 0, callers: [] as string[], made: undefined as ReturnType<typeof directSigner> | undefined };
+    const direct = { releaseIndex: 0, callers: [] as string[], requests: [] as string[], made: undefined as ReturnType<typeof directSigner> | undefined };
     function signer() {
       if (direct.made) return direct.made;
       const parsed = estateSignerConfig(JSON.stringify({ kms: { baseUrl: 'https://keys.example' },
@@ -756,6 +758,60 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(other.calls.revisions).toBe(0);
     expect(other.calls.refusedByKeyService).toEqual(['evidence claims']);
     expect(await other.w.clock().published()).toBeNull();
+  });
+
+  it('moved back to the station after the signer published higher sequences: the station continues at the chain’s head and never signs a lower one', async () => {
+    // One estate, moved twice. What moves is the binding and the setting; the chain, the keys and the tokens stay.
+    const arrangement: { direct?: boolean; setting?: string } = {};
+    const { w, calls, strangerVerifies, ledger, brokerState, direct, signer, publishAtStation } = await publishing(arrangement);
+    const move = (to: 'direct' | 'station') => { arrangement.direct = to === 'direct'; w.redeploy((env) => { if (to === 'direct') env.ESTATE_SIGNING = 'direct'; else delete env.ESTATE_SIGNING; }); };
+    // A period in which one more member is issued to: the inventory changes, so the chain's head moves by one.
+    let n = 0;
+    const turn = async () => { n++; await w.issue(hex(String(3 + n)), hex(String(n), 64) as Hex32); w.pass(3_600_000); await w.tick(); await w.tick(); return (await w.clock().published())!.sequence; };
+    const signerLedger = () => signer().db.prepare('SELECT sequence FROM revisions ORDER BY sequence').all().map((r) => (r as { sequence: number }).sequence);
+    await w.enrol();
+    await w.tick();
+    expect(ledger.map((r) => r.sequence)).toEqual([1]);                       // on the station
+
+    move('direct');
+    expect(await turn()).toBe(2);
+    expect(await turn()).toBe(3);
+    expect(signerLedger()).toEqual([2, 3]);
+    expect(ledger.map((r) => r.sequence)).toEqual([1]);                       // the station's ledger is two revisions behind
+
+    // BACK. The station's ledger says 1; the chain says 3 and then 4. It signs for the chain's head or not at all.
+    move('station');
+    const revisionsBefore = calls.revisions;
+    await w.tick();                                                           // inside the period: the kept set for 3 is current, nothing is asked
+    expect(calls.revisions).toBe(revisionsBefore);
+    expect(await turn()).toBe(4);
+    expect(ledger.map((r) => r.sequence)).toEqual([1, 4]);
+    expect(await strangerVerifies(4)).toBe(true);
+    expect(signerLedger()).toEqual([2, 3]);
+
+    // Every older request, replayed at the station that never saw 2 and 3: the station's own ledger would have let 2
+    // and 3 pass (both are above its 1), and the chain read refuses each. No signature is asked of the key service.
+    const before = { ...calls };
+    for (const old of [brokerState.requests[0]!, ...direct.requests]) {
+      expect((JSON.parse(old) as { head: { sequence: number } }).head.sequence).toBeLessThan(4);
+      await expect(publishAtStation(JSON.parse(old))).rejects.toThrow('publication_refused');
+    }
+    expect(calls).toMatchObject({ lists: before.lists, revisions: before.revisions });
+    expect(ledger.map((r) => r.sequence)).toEqual([1, 4]);
+
+    // And forward again: the signer, whose ledger stopped at 3, continues at the chain's head; the same replays are refused there.
+    move('direct');
+    expect(await turn()).toBe(5);
+    expect(signerLedger()).toEqual([2, 3, 5]);
+    for (const old of [brokerState.requests[0]!, brokerState.requests.at(-1)!]) {
+      const answer = await signer().service.fetch('https://estate-signer.internal/v1/estate-signer/publish', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer ' + 'b'.repeat(43) }, body: old });
+      expect([answer.status, await answer.json()]).toEqual([403, { error: 'publication_refused' }]);
+    }
+    expect(signerLedger()).toEqual([2, 3, 5]);
+    expect(await strangerVerifies(5)).toBe(true);
+    // Across both ledgers no sequence was signed twice and none below one already signed after it.
+    const order = [...ledger.map((r) => r.sequence), ...signerLedger()].sort((a, b) => a - b);
+    expect(order).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('an estate is on one arrangement: a setting that does not match its binding publishes nothing, and an unknown word stops', async () => {
