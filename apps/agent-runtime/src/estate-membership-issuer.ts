@@ -140,9 +140,11 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
 export function membershipHarness(service: { fetch(request: Request): Promise<Response> }, token: string): MembershipHarness {
   const call = async (path: string, body: unknown): Promise<HarnessReply> => {
     let r: Response, text: string;
+    // `redirect: 'manual'`, never `'error'`: workerd refuses to build a request with `'error'` (Node accepts it, so a
+    // Node test does not see this). A redirect is still never followed: any status but 200 is refused below.
     try {
       r = await service.fetch(new Request('https://estate-membership-issuer.internal/v1/estate-membership/' + path, {
-        method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+        method: 'POST', redirect: 'manual', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
       text = await r.text();
     } catch { throw Error('membership_host_unreachable'); }
     if (r.status !== 200 || text.length > 20_000) throw Error(r.status === 403 ? 'membership_issue_refused' : 'membership_host_status_' + r.status);

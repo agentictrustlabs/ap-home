@@ -140,7 +140,7 @@ export interface MembershipEnv {
 }
 
 const post = async (service: MembershipService, url: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> => {
-  const r = await service.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'error' }));
+  const r = await service.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual' }));
   const text = await r.text();
   if (text.length > 20_000) throw new Error('membership_service_reply');
   return { status: r.status, data: text ? JSON.parse(text) as Record<string, unknown> : {} };

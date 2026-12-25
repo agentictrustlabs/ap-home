@@ -14,7 +14,7 @@ export interface BlockClient {
 }
 
 export async function rpcBlockClient(rpc: string): Promise<BlockClient> {
-  const client = createPublicClient({ cacheTime: 0, transport: http(rpc, { retryCount: 0, fetchOptions: { redirect: 'error' } }) });
+  const client = createPublicClient({ cacheTime: 0, transport: http(rpc, { retryCount: 0, fetchOptions: { redirect: 'manual' } }) });
   const [chainId, block] = await Promise.all([client.getChainId(), client.getBlock({ blockTag: 'latest' })]);
   if (!block.hash || !block.number) throw Error('stale_chain');
   return { chainId, block: { number: block.number, hash: block.hash, timestamp: block.timestamp },
