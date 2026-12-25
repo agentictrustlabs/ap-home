@@ -89,21 +89,42 @@ function said(point: Checkpoint | null, word: string, error?: unknown): Checkpoi
  * One finality source from an installation's settings: a service binding with `verifiedHead()`, or the HTTP form
  * (`GET <url>/v1/head`). Exactly one must be set. Whatever the service answers is checked for shape; anything that is
  * not a well-formed checkpoint, a non-200 answer, a redirect or a thrown call is `null`: no verified head now.
+ *
+ * THE SAME QUESTION, ASKED AGAIN. The service answers "no head now" (`null`, HTTP 503) whenever a block arrives while
+ * it is checking seals: it serves no partial catch-up. That happens once per block, so a caller whose work crosses a
+ * block boundary would fail there every time. The service's own "no head now" is therefore asked again, at most
+ * `tries` times in all, `pauseMs` apart. It is the same call to the same service: a malformed answer, another status,
+ * a redirect and a thrown call are not asked again, and nothing else is ever read in its place.
  */
-export function finalitySource(setting: { binding?: Partial<Finality> | null; url?: string | null }, send: Fetch = fetch): Finality {
+export function finalitySource(setting: { binding?: Partial<Finality> | null; url?: string | null }, send: Fetch = fetch,
+  again: { tries: number; pauseMs: number } = { tries: 3, pauseMs: 700 }): Finality {
   const binding = setting.binding && typeof setting.binding.verifiedHead === 'function' ? setting.binding : null;
   const url = typeof setting.url === 'string' && setting.url.trim() ? setting.url.trim().replace(/\/$/, '') : null;
   if ((binding ? 1 : 0) + (url ? 1 : 0) !== 1) throw Error('finality_binding_invalid');
   if (url && (!url.startsWith('https://') || new URL(url).origin !== url)) throw Error('finality_binding_invalid');
+  if (!Number.isSafeInteger(again.tries) || again.tries < 1 || again.tries > 5 || !(again.pauseMs >= 0) || again.pauseMs > 2_000) throw Error('finality_binding_invalid');
+  /** One call. `'later'` is the service's own "no head now"; `null` is every other failed read. */
+  async function once(): Promise<Checkpoint | 'later' | null> {
+    try {
+      if (binding) {
+        // Invoked on the bound service so Cloudflare RPC keeps its receiver.
+        const answer: unknown = await binding.verifiedHead!();
+        return answer === null ? 'later' : said(checkpoint(answer), 'no_well_formed_head');
+      }
+      const r = await send(url + '/v1/head', { method: 'GET', redirect: 'manual', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+      if (r.status === 503 && !r.redirected) return 'later';
+      if (r.status !== 200 || r.redirected) return said(null, 'status_' + r.status);
+      return said(checkpoint((await r.json() as { head?: unknown })?.head), 'no_well_formed_head');
+    } catch (e) { return said(null, 'call_failed', e); }
+  }
   return {
     async verifiedHead() {
-      try {
-        // Invoked on the bound service so Cloudflare RPC keeps its receiver.
-        if (binding) return said(checkpoint(await binding.verifiedHead!()), 'no_well_formed_head');
-        const r = await send(url + '/v1/head', { method: 'GET', redirect: 'manual', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
-        if (r.status !== 200 || r.redirected) return said(null, 'status_' + r.status);
-        return said(checkpoint((await r.json() as { head?: unknown })?.head), 'no_well_formed_head');
-      } catch (e) { return said(null, 'call_failed', e); }
+      for (let attempt = 1; ; attempt++) {
+        const answer = await once();
+        if (answer !== 'later') return answer;
+        if (attempt >= again.tries) return said(null, 'no_head_now');
+        await new Promise((resolve) => setTimeout(resolve, again.pauseMs));
+      }
     },
   };
 }
