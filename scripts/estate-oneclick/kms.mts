@@ -45,7 +45,7 @@ const LABEL_RE = /^[a-z][a-z0-9-]{1,40}(\/[a-z][a-z0-9-]{1,30})?$/;
 /** Every key the build reads from the status line by name, for one estate: the three signing keys and the two issuing
  *  keys. `KmsState.keys` holds these and no other. */
 export function statusKeyNames(id: string): string[] {
-  return [`${id}-relay`, `${id}-interactions-session`, `${id}-home-gate`, ...ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName(id, s))];
+  return [`${id}-relay`, `${id}-interactions-session`, `${id}-home-gate`, ...ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName(id, s)), revisionKeyName(id)];
 }
 
 /**
@@ -57,7 +57,7 @@ export function statusKeyNames(id: string): string[] {
 export function statusProgram(id: string, tenant = id): string {
   if (!ID_RE.test(id) || !ID_RE.test(tenant)) throw new Error(`"${id}" is not an estate id`);
   const wanted = JSON.stringify(statusKeyNames(id));
-  return `import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; w=${wanted}; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[]) if x["name"] in w}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))`;
+  return `import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; v=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer-revision"]; w=${wanted}; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "revisionPurposes": v[0] if len(v)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[]) if x["name"] in w}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))`;
 }
 
 export function commands(k: Kms, id: string, tenant = id, label = id) {
@@ -91,6 +91,13 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     // two facets and one purpose. Credential issuance needs separate accreditation.
     createIssuerKeys: withEnv(k, ESTATE_ISSUER_SUITES.map((s) => `${op} create-key --tenant-id ${tenant} --name ${estateIssuerKeyName(id, s)} --kind SIGNING --algorithm P256 --purpose ${estateIssuerKeyId(id, s)} 2>&1 | tail -1`).join('\n')),
     bindIssuer: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-issuer --name "${id} issuer" --operations status,key-read,key-public-key,key-sign --purposes ${ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyId(id, s)).join(',')} --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${ISSUER_SIGNING_PURPOSES} 2>&1 | tail -2`),
+    // Ring 0 spec 465 §6.2.3. The key that signs the issuer's status REVISION (the one object that names the three
+    // lists of a publication). The key service signs with it only under `ES256_STATUS_REVISION_SHA256`, only for a
+    // caller that has that one signing purpose and whose one key purpose and one audience are the publication key
+    // id, and only with an evidence token for that exact revision. So this is a second caller, beside `<id>-issuer`:
+    // a caller that can sign lists cannot sign the revision, and the other way round.
+    createRevisionKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${revisionKeyName(id)} --kind SIGNING --algorithm P256 --purpose ${revisionKeyId(id)} 2>&1 | tail -1`),
+    bindRevision: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-issuer-revision --name "${id} issuer revision" --operations status,key-read,key-public-key,key-sign --purposes ${revisionKeyId(id)} --audiences ${revisionKeyId(id)} --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${REVISION_SIGNING_PURPOSES} 2>&1 | tail -2`),
     mint: (subject: string) => {
       if (!/^[a-z][a-z0-9-]{1,40}$/.test(subject)) throw new Error(`"${subject}" is not a caller subject`);
       return withEnv(k, `akcs dev mint-token --signing-key ${k.signingKey} --kid ${k.kid} --issuer ${k.issuer} --audience ${k.audience} --ttl-secs ${k.tokenTtlSecs} --subject ${subject} 2>/dev/null | tail -1`);
@@ -100,14 +107,27 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
 
 /** The bootstrap caller can sign only the two facets’ status lists (spec 462 B1). */
 export const ISSUER_SIGNING_PURPOSES = 'ES256_STATUS_SHA256';
+/** The revision caller can sign one thing: the status revision of this estate's publication key. */
+export const REVISION_SIGNING_PURPOSES = 'ES256_STATUS_REVISION_SHA256';
+/** The public name of the estate's revision key: the `kid` of every status revision, and the caller's one audience. */
+export function revisionKeyId(id: string): string {
+  if (!ID_RE.test(id)) throw new Error(`"${id}" is not an estate id`);
+  return `issuer-publication:${id}-connect-1`;
+}
+/** The key's name in the tenant (a key purpose holds a colon; a key name does not). */
+export const revisionKeyName = (id: string): string => `${id}-issuer-publication-connect-1`;
 /** The key names (after `<id>-`) the issuer step may create — what `withEgress` must know to open the unseal path. */
 export const ISSUER_KEY_SUFFIXES = ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName('x0', s).slice('x0-'.length));
+/** The same for the revision step. */
+export const REVISION_KEY_SUFFIXES = [revisionKeyName('x0').slice('x0-'.length)];
 
 export interface KmsState {
   /** `keys`: name → key id, for the names in `statusKeyNames(id)` only. Other keys of the tenant are not reported. */
   tenant: boolean; label?: string; callers: string[]; keys: Record<string, string>;
   /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
   issuerPurposes?: string[] | null;
+  /** The signing purposes of `<id>-issuer-revision`, when exactly one such caller is active. */
+  revisionPurposes?: string[] | null;
   runtime?: { callerId: string; signingPurposes: string[] | null } | null;
 }
 
@@ -231,6 +251,36 @@ export function ensureIssuerVault(run: CvmRun, k: Kms, id: string, label: string
   return { keys, caller: true };
 }
 
+export type RevisionVault = { keyId: string; publicationKeyId: string; caller: true } | { keyId: string; publicationKeyId: string; caller: false; blocked: string };
+/**
+ * The estate's revision key and its dedicated caller (`<id>-issuer-revision`). Idempotent, like `ensureIssuerVault`.
+ * Creating the key unseals (run inside `withEgress(…, REVISION_KEY_SUFFIXES)`); binding the caller does not. A caller
+ * that exists with any other set of signing purposes is reported and left alone: the key service would refuse every
+ * signature from it, and rebinding is the operator's act.
+ */
+export function ensureRevisionVault(run: CvmRun, k: Kms, id: string, label: string): RevisionVault {
+  const c = commands(k, id, id, label);
+  const name = revisionKeyName(id), publicationKeyId = revisionKeyId(id);
+  let st = readStatus(run, k, id);
+  requireOwner(st, label);
+  if (!st.keys[name]) {
+    const out = run(c.createRevisionKey);
+    st = readStatus(run, k, id);
+    requireOwner(st, label);
+    if (!st.keys[name]) throw new Error(`the key custody did not create ${name}: ${out.trim().slice(-300)}`);
+  }
+  const keyId = st.keys[name]!;
+  if (!st.callers.includes(`${id}-issuer-revision`)) {
+    const out = run(c.bindRevision);
+    st = readStatus(run, k, id);
+    requireOwner(st, label);
+    if (!st.callers.includes(`${id}-issuer-revision`)) return { keyId, publicationKeyId, caller: false, blocked: issuerBindRefusal(out) };
+  }
+  if (st.revisionPurposes?.length !== 1 || st.revisionPurposes[0] !== REVISION_SIGNING_PURPOSES)
+    return { keyId, publicationKeyId, caller: false, blocked: `revision caller must have exactly ${REVISION_SIGNING_PURPOSES}. Review the key service binding.` };
+  return { keyId, publicationKeyId, caller: true };
+}
+
 /** The key service's words when it would not bind the issuer caller, said for the build's report. Pure. */
 export function issuerBindRefusal(out: string): string {
   const said = out.trim().split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 200) ?? '';
@@ -244,7 +294,9 @@ export function mintEstateToken(run: CvmRun, k: Kms, id: string, label: string, 
   requireOwner(st, label);
   if (subject === id + '-issuer' && (st.issuerPurposes?.length !== 1 || st.issuerPurposes[0] !== ISSUER_SIGNING_PURPOSES))
     throw Error('Issuer caller must have only the status signing purpose');
-  if (!['vault', 'runtime', 'home', 'issuer'].some(role => subject === `${id}-${role}`) || !st.callers.includes(subject))
+  if (subject === id + '-issuer-revision' && (st.revisionPurposes?.length !== 1 || st.revisionPurposes[0] !== REVISION_SIGNING_PURPOSES))
+    throw Error('Revision caller must have only the revision signing purpose');
+  if (!['vault', 'runtime', 'home', 'issuer', 'issuer-revision'].some(role => subject === `${id}-${role}`) || !st.callers.includes(subject))
     throw Error('Unbound estate caller');
   return mintToken(run, k, id, subject);
 }
