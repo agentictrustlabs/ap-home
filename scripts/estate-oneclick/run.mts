@@ -58,7 +58,7 @@ import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
-import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
+import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1831,8 +1831,14 @@ const steps: Record<string, Step> = {
       if (!DRY && state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       // 3. The Home: the binding in its generated config, the four pins among its settings, and a build. The `home`
       //    step does all three from the record.
+      //    The switch is declared first, so the `home` step and the staged change both carry it.
+      const emailSwitch = emailCredentialDeclared(decl().releaseBindings?.home?.vars as Record<string, string> | undefined);
+      if (emailSwitch.changed) {
+        if (DRY) would(`declare the Home release variable ESTATE_EMAIL_CREDENTIAL = true in ${DECL}`);
+        else { const now = decl(); writeDecl({ ...now, releaseBindings: { ...(now.releaseBindings ?? {}), home: { ...(now.releaseBindings?.home ?? {}), vars: emailSwitch.vars } } }); }
+      }
       if (homeStaged) {
-        console.log(`\n--- the Home's change, for the operator to upload onto ${names.home}'s live settings ---\n${JSON.stringify(mailboxHomeDelta(request.id, homeOrigin, record), null, 2)}\n---`);
+        console.log(`\n--- the Home's change, for the operator to upload onto ${names.home}'s live settings ---\n${JSON.stringify(mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars), null, 2)}\n---`);
         if (DRY) return { state: 'done', detail: 'dry run: nothing was written, made or deployed; the Home is the operator\'s to change' };
         return { state: 'done', detail: `${name} is deployed; the vault and the runtime pin its receipt key for audience ${audience}. The Home was NOT changed: it has no MAILBOX_CHALLENGE binding until the operator uploads the printed change` };
       }

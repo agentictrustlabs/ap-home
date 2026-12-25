@@ -27,7 +27,7 @@ export const ESTATE_ISSUANCE_STEP_EFFECTS: Record<EstateIssuanceStep, { reads: s
   'issuance-standing': { reads: 'the issuer agent\'s custody epoch and the approved-digest registry on the town chain',
     changes: 'when there is no standing wire, or the one kept has 7 days or less left: estates/<id>.issuance.json gets the new wire, and ONE operation from the issuer agent on the town chain (`approveDigest`, sponsored by the town\'s paymaster, signed through the key service). Otherwise nothing.' },
   'mailbox-challenge': { reads: 'the estate\'s generated Worker settings',
-    changes: 'when the receipt key is not recorded: a P-256 key made here and kept only as the Worker\'s secret, with a commitment key; its public half goes to estates/<id>.issuance.json. Then the Worker `<id>-mailbox-challenge` (settings file, secrets, deploy); `MAILBOX_RECEIPT_*` on this estate\'s vault and runtime and one deploy of each; the Home\'s `MAILBOX_CHALLENGE` binding and `MAILBOX_RECEIPT_*` settings and one Home deploy. Nothing on the chain, nothing in a key service.' },
+    changes: 'when the receipt key is not recorded: a P-256 key made here and kept only as the Worker\'s secret, with a commitment key; its public half goes to estates/<id>.issuance.json. Then the Worker `<id>-mailbox-challenge` (settings file, secrets, deploy); `MAILBOX_RECEIPT_*` on this estate\'s vault and runtime and one deploy of each; the declaration\'s Home release variable `ESTATE_EMAIL_CREDENTIAL = true` unless it is already declared; the Home\'s `MAILBOX_CHALLENGE` binding, `MAILBOX_RECEIPT_*` and `ESTATE_EMAIL_CREDENTIAL` settings and one Home deploy. Nothing on the chain, nothing in a key service.' },
   'issuance-workers': { reads: 'estates/<id>.issuance.json, the estate\'s generated Worker settings, the operator\'s public pins',
     changes: 'two settings files and two Workers, `<id>-issuance-approver` then `<id>-issuance-authority` (secrets from the custody file, one deploy each); two read tokens in the town\'s chain gateway, one per Worker; the runtime\'s `ESTATE_CREDENTIAL_EVIDENCE` binding, its `CREDENTIAL_EVIDENCE` secret when it holds none, and one runtime deploy. Tokens are minted here into the custody file. Nothing on the chain, nothing in a key service.' },
   'types-export': { reads: 'the estate\'s declared Home origin', changes: 'nothing. It prints types.json.' },
@@ -270,10 +270,25 @@ export const mailboxReceiptVars = (estate: string, homeOrigin: string, record: E
  * settings were changed after its build): `ESTATE_MAILBOX_HOME=staged` makes `mailbox-challenge` print this and leave
  * the Home alone, and the operator uploads the Home from its LIVE settings plus exactly this.
  */
-export const mailboxHomeDelta = (estate: string, homeOrigin: string, record: EstateIssuanceRecord) => ({
-  addVars: mailboxReceiptVars(estate, homeOrigin, record),
+export const mailboxHomeDelta = (estate: string, homeOrigin: string, record: EstateIssuanceRecord, declared: Record<string, string> = {}) => ({
+  // The switch travels with the binding (`emailCredentialDeclared`): a Home that makes its code at the challenge
+  // Worker and does not ask for the estate's Email Verified still offers the federation's, and joins its member too.
+  addVars: { ...mailboxReceiptVars(estate, homeOrigin, record), ...(declared.ESTATE_EMAIL_CREDENTIAL === 'true' ? { ESTATE_EMAIL_CREDENTIAL: 'true' } : {}) },
   addBindings: [{ name: 'MAILBOX_CHALLENGE', type: 'service' as const, service: issuanceWorkerNames(estate).mailbox }],
 });
+
+/**
+ * The Home's release variables once the mailbox challenge is installed: `ESTATE_EMAIL_CREDENTIAL` is `true` unless the
+ * declaration already says (an operator's explicit `false` is kept: the estate then issues the member type only).
+ * The Home reads the switch at `/connect/estate-credentials`; without it the receipt the sign-in code leaves is never
+ * used, the dashboard offers the federation's email credential, and that prompt joins the federation's member
+ * credential beside the estate's own. Pure.
+ */
+export function emailCredentialDeclared(homeVars: Record<string, string> | undefined): { vars: Record<string, string>; changed: boolean } {
+  const vars = { ...(homeVars ?? {}) };
+  if (vars.ESTATE_EMAIL_CREDENTIAL === 'true' || vars.ESTATE_EMAIL_CREDENTIAL === 'false') return { vars, changed: false };
+  return { vars: { ...vars, ESTATE_EMAIL_CREDENTIAL: 'true' }, changed: true };
+}
 
 export interface IssuanceWorkerFacts extends IssuanceFacts {
   /** The two templates' text (apps/agent-runtime/wrangler.estate-approver.toml and wrangler.estate-authority.toml). */
