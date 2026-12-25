@@ -1,5 +1,7 @@
 # Estate Connect issuance caller
 
+> This caller is for an estate that issues through the shared key service. An estate on the estate station (Ring 0 spec 465) issues through the station's authority on the operator's host and has no `<estate>-issue` caller. See [Where each signature is made](connect-credential-acts.md#where-each-signature-is-made).
+
 Run this post-build step on the town operator host for each approved estate. The operator binds `<estate>-issue` for the existing Connect key `issuer-key:vc-jose:<estate>-connect-1`. Its only operations are public key reads and signing under `ES256_ISSUE_SHA256`. Every signature needs independent evidence for the exact issuance input. The bootstrap caller `<estate>-issuer` keeps `ES256_STATUS_SHA256`. No request, owner package or sibling deployment carries the issuance token.
 
 ## Before enabling renewal

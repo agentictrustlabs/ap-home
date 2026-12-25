@@ -37,6 +37,8 @@ Use Studio's `credentials cross-town` rehearsal before an operator trial. For th
 
 ## Install an estate publisher with the estate builder
 
+> An estate on the estate station (Ring 0 spec 465) does not use this section. Its vault clock asks the station's publication process for the four signatures. See [Where each signature is made](connect-credential-acts.md#where-each-signature-is-made).
+
 Run from the estate's Home checkout after its issuer step has registered the Connect agent and both key facets. The builder uses the selected estate's `ISSUER`, `BROKER_ISS`, `PROFILE_RESOLVER`, chain ID and service agent. The private Worker can request a signed publication. The issuer alone can advance the inventory.
 
 ### Prepare the public manifest

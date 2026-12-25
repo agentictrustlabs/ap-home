@@ -90,6 +90,7 @@ estate runtime.
 | Approver | private Worker, bound only by the authority | `src/evidence/estate-approver-worker.ts`, `wrangler.estate-approver.toml` |
 | Authority (policy) | private Worker, bound only by the runtime as `ESTATE_CREDENTIAL_EVIDENCE` | `src/evidence/estate-authority-worker.ts`, `wrangler.estate-authority.toml` |
 | Estate station | a process on the operator's host, loopback port 8791 | `src/evidence/estate-server.ts` over `estate-evidence-broker.ts` |
+| Estate station, publication | a second process on the operator's host, loopback port 8799 | `src/evidence/estate-publication-server.ts` over `estate-publication-broker.ts` |
 
 The station signs the issuance evidence with the host's managed key and asks the
 key service for the issuing signature itself, with a 30-second token from the
@@ -97,6 +98,12 @@ estate's own exchange. The runtime gets back a signature over one credential
 and holds no caller for the estate's keys. Both wrangler files are templates:
 an estate's release replaces each `replace-` name. Without the
 `ESTATE_CREDENTIAL_EVIDENCE` binding the runtime behaves as before.
+
+The publication process signs the estate's three status lists and its status
+revision for the vault's clock, and an accreditor's status list for a
+configured entry. The approver's key is on the shared key service. Every
+binding, variable, secret and host file is listed in
+[Where each signature is made](../../docs/runbooks/connect-credential-acts.md#where-each-signature-is-made).
 
 ## Deploy: the vault goes first
 

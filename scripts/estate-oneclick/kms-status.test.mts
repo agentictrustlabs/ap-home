@@ -54,7 +54,7 @@ test('the size of the line does not depend on how many vaults the tenant holds',
 });
 
 test('an absent tenant and a tenant with none of the keys read as before', { skip: !python }, () => {
-  assert.deepEqual(JSON.parse(emit({ tenants: [] }).slice(4)), { tenant: false, label: null, issuerPurposes: null, revisionPurposes: null, callers: [], keys: {}, runtime: null });
+  assert.deepEqual(JSON.parse(emit({ tenants: [] }).slice(4)), { tenant: false, label: null, issuerPurposes: null, callers: [], keys: {}, runtime: null });
   const bare = fixture(3);
   bare.tenants[1]!.keys = bare.tenants[1]!.keys.filter((x) => x.name.startsWith('vault-kek-'));
   assert.deepEqual(readStatus(() => emit(bare), k, ID).keys, {});

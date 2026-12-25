@@ -57,7 +57,7 @@ export function statusKeyNames(id: string): string[] {
 export function statusProgram(id: string, tenant = id): string {
   if (!ID_RE.test(id) || !ID_RE.test(tenant)) throw new Error(`"${id}" is not an estate id`);
   const wanted = JSON.stringify(statusKeyNames(id));
-  return `import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; v=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer-revision"]; w=${wanted}; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "revisionPurposes": v[0] if len(v)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[]) if x["name"] in w}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))`;
+  return `import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; w=${wanted}; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[]) if x["name"] in w}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))`;
 }
 
 export function commands(k: Kms, id: string, tenant = id, label = id) {
@@ -111,8 +111,6 @@ export interface KmsState {
   tenant: boolean; label?: string; callers: string[]; keys: Record<string, string>;
   /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
   issuerPurposes?: string[] | null;
-  /** The signing purposes of `<id>-issuer-revision`, when exactly one such caller is active. */
-  revisionPurposes?: string[] | null;
   runtime?: { callerId: string; signingPurposes: string[] | null } | null;
 }
 
