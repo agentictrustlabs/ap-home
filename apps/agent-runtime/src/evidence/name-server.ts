@@ -8,7 +8,7 @@ import {openSync,closeSync,readFileSync,statSync} from 'node:fs';
 import {join,isAbsolute} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
-import {createNameBroker,namePins} from './name-broker.js';
+import {createNameBroker,issueBindings,namePins} from './name-broker.js';
 import {emailWorkload,nameCaller,nameExchange,pilotExchange,pinWorkloadOrigin,requireBroker as check,time,workloadConfig} from './email-workload.js';
 import {evidenceLedger} from './ledger.js';
 import {publicationStations} from '../issuer-publication-stations.js';
@@ -45,8 +45,9 @@ if(c.workload.mode==='isolated') check(c.workload.managed.publicKeyJwk.x!==c.pin
 const exchange=c.workload.mode==='pilot' ? pilotExchange(read('exchange.token'),fetch,nameCaller,nameExchange) : undefined;
 const workload=emailWorkload(c.workload,exchange,Date.now,nameCaller);
 check(statSync(dbPath).isFile());
-const {consume}=evidenceLedger(new DatabaseSync(dbPath));
-const broker=createNameBroker(c.pins,{consume,workload,now:Date.now});
+const db=new DatabaseSync(dbPath);
+const {consume}=evidenceLedger(db);
+const broker=createNameBroker(c.pins,{consume,bind:issueBindings(db),workload,now:Date.now});
 if(process.argv[2]==='--check'){
   callers.parse(JSON.parse(read('callers.json')));
   process.exit(0);
