@@ -32,7 +32,7 @@ run of a step that uses it stops.
 | 6 | `--only issuance-approver` | Builder | Shared key service: key `<id>-issuance-approver` and a caller with that purpose and `EIP712` only. Its token in the custody file. `estates/<id>.issuance.json` | A second run creates nothing |
 | 7 | `--only issuance-standing` | Builder | `estates/<id>.issuance.json` gains the wire. Town chain: one `approveDigest` from the issuer agent | The step reads the digest as approved and prints the expiry. A second run sends nothing until 7 days remain |
 | 8 | Create the two private network services to the operator host (issue 8791, publication 8799). Put their ids in the pins file | Operator | Cloudflare private network services | Each id is a UUID in the account |
-| 9 | `--only issuer-host` | Builder | Vault and runtime settings, tokens as secrets, both deployed | The step ends `done` |
+| 9 | `--only issuer-host` | Builder | Vault and runtime settings, tokens as secrets, the private Worker `<id>-membership-trust` (bound to the town's accreditation resolver), then the vault and the runtime deployed | The step ends `done` |
 | 10 | `--only mailbox-challenge` | Builder | Worker `<id>-mailbox-challenge` with its receipt key as a secret. Receipt pins on vault, runtime and Home. All three deployed | A second run changes nothing |
 | 11 | `--only issuance-workers` | Builder | Workers `<id>-issuance-approver` then `<id>-issuance-authority`, their secrets, the runtime's `ESTATE_CREDENTIAL_EVIDENCE` binding and `CREDENTIAL_EVIDENCE` secret. Runtime deployed | The step ends `done` |
 | 12 | `--only issuer-pins > host.json` | Builder | Nothing | No value in angle brackets other than the operator's own |
@@ -42,6 +42,20 @@ run of a step that uses it stops.
 | 16 | `--only issuer-founded` | Builder | Nothing | The issuer is founded and its lists are published for the current sequence |
 
 Steps 2, 5, 8, 13 and 15 are outside the builder. Steps 4, 12 and 16 change nothing.
+
+### An estate that is already live
+
+A builder deploy replaces a Worker's settings with the estate's block. Anything bound on the live Worker and absent
+from the block is removed. Before the first step that deploys:
+
+- Declare what earlier credential releases bound, under `releaseBindings` in `estates/<id>.estate.json`: the
+  runtime's variables and service bindings, and the Home's variables. Run `--only release-bindings`. It writes them
+  into the runtime's block and deploys nothing. No runtime deploy runs while the block lacks one, and
+  `pnpm check:estate-shape` holds the block to the declaration.
+- The Home's public build inputs are recorded in `estates/<id>.home-build.json`. A Home build that would drop or
+  change a recorded input stops. Run the Home step without `ESTATE_FUNDER_PRIVATE_KEY` in the environment unless the
+  record says the demo roster is on.
+- Run one step at a time with `--only`. A run without it redeploys all four Workers when the blocks changed.
 
 ## What provisioning sets up
 
@@ -276,7 +290,9 @@ accreditation anchor and the trusted root digest. It answers yes only when the b
 `scripts/estate-oneclick/estate-membership.mts` gives the trust reader's closed configuration, stages the runtime's two
 service bindings in the estate's own block and stages the issuer host in the estate's vault block. The builder never copies an
 `ESTATE_MEMBERSHIP_*` setting from a sibling estate and never takes one from an override.
-`ESTATE_MEMBERSHIP_ISSUER_TOKEN` is a Worker secret the operator sets. Nothing here installs a Worker.
+The `issuer-host` step writes the trust reader's settings file (`apps/agent-runtime/wrangler.<id>-membership-trust.toml`) and deploys it
+before the runtime, which binds it. Its one binding is the town's accreditation resolver, by the service name in the
+operator's pins (`accreditationService`). It holds no secret, has no route and no workers.dev host.
 
 The payment gate independently verifies the current credential and the live
 issuer path. Charging the treasury still requires the payment mandate.
@@ -513,7 +529,7 @@ part of the one-click list. Each prints what it reads and what it changes.
 - `issuer-types`: the facets name every credential type (three on the JOSE facet).
 - `issuance-approver`: key A and its caller on the shared key service. Purpose `issuance-approver:<id>`, signing purpose `EIP712` only.
 - `issuance-standing`: the standing wire, its pins and the one `approveDigest`. It keeps a wire with more than 7 days left.
-- `issuer-host`: status mode `vault`, the vault and runtime settings, the tokens as secrets, both Workers deployed. It refuses facets that are not over the pinned keys.
+- `issuer-host`: status mode `vault`, the vault and runtime settings, the tokens as secrets, the trust reader `<id>-membership-trust` from its generated `wrangler.<id>-membership-trust.toml`, then the vault and the runtime deployed. It refuses facets that are not over the pinned keys.
 - `mailbox-challenge`: the mailbox Worker and its P-256 receipt key. The public key is pinned on the vault, runtime, Home and both issuance Workers.
 - `issuance-workers`: the approver and authority Workers from `apps/agent-runtime/wrangler.estate-approver.toml` and `wrangler.estate-authority.toml`, written as `wrangler.<id>-issuance-*.toml`, deployed approver first.
 - `types-export`: the accreditation `types.json`.

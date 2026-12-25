@@ -92,6 +92,75 @@ export type EstateDeclaration = {
    *  of 1000 APrim on first configuration, the allowance left at 0, no rules. Amounts are whole APrim; `rules` are the
    *  Home's estate-services rules ({ id, badge, limit, kinds }). Absent amounts are left as they are on chain. */
   estateServices?: { dailyCap?: string; limit?: string; rules?: unknown[] };
+  /** What an approved credential release bound on this estate's Workers, declared so every builder deploy carries it
+   *  (`releaseBindingFindings`). The builder writes it into the estate's own settings (`--only release-bindings`, and the
+   *  Home's generated config); `check:estate-shape` holds the settings to it. Public values and Worker names only. */
+  releaseBindings?: ReleaseBindings;
+};
+
+/**
+ * RELEASE BINDINGS. A credential release (Email Verified, Name Registered, Estate Member) binds private Workers and
+ * public pins on an estate's runtime and Home. `env-blocks.mts` never copies them from a sibling estate, so before this
+ * declaration they existed only on the live Workers, and a plain `wrangler deploy` of the estate's block removed them
+ * (ap1-estate, 2026-12-25: ten runtime bindings and one Home variable). Declared here, they are the estate's own:
+ *   runtime.vars       plain variables of `[env.<id>.vars]`
+ *   runtime.services   `[[env.<id>.services]]` bindings, binding name to Worker name (no entrypoint)
+ *   home.vars          plain variables of the Cloudflare Home's generated config
+ * The names are a closed list: this is not a second `extras`.
+ */
+export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string> } };
+export const RELEASE_RUNTIME_VAR = /^FEDERATED_(HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/;
+export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|NAME_HOLDER|NAME_ISSUERS)|HOLDER_HOME_AUTH)$/;
+export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL)$/;
+const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
+/** What is wrong with a declaration's release bindings. Empty when it declares none. */
+export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
+  const out: { what: string; detail: string }[] = [];
+  const r = d.releaseBindings;
+  if (r === undefined) return out;
+  const bad = (what: string, detail: string) => out.push({ what: `releaseBindings.${what}`, detail });
+  if (!r || typeof r !== 'object' || Object.keys(r).some((k) => k !== 'runtime' && k !== 'home')) { bad('', 'takes runtime and home, nothing else'); return out; }
+  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars')) bad('', 'runtime takes vars and services; home takes vars');
+  const text = (where: string, k: string, v: unknown) => {
+    if (typeof v !== 'string' || !v || /[\n\r]/.test(v) || (v.includes("'") && v.includes('"')) || /\s#/.test(v)) bad(`${where}.${k}`, 'must be one line of text that a TOML string can hold (no line break, not both quote kinds, no " #")');
+    else if (secretShaped(v)) bad(`${where}.${k}`, 'holds something shaped like a secret: a declaration is public');
+  };
+  for (const [k, v] of Object.entries(r.runtime?.vars ?? {})) {
+    if (!RELEASE_RUNTIME_VAR.test(k)) bad(`runtime.vars.${k}`, 'is not a release variable of the runtime (an estate\'s own product choice is an extra)');
+    else if (k in (d.extras ?? {})) bad(`runtime.vars.${k}`, 'is also declared as an extra: declare it once');
+    else text('runtime.vars', k, v);
+  }
+  for (const [k, v] of Object.entries(r.runtime?.services ?? {})) {
+    if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
+    else if (typeof v !== 'string' || !/^[a-z0-9-]{1,63}$/.test(v) || v === `${d.id}-runtime`) bad(`runtime.services.${k}`, 'must name a Worker other than this estate\'s runtime');
+  }
+  for (const [k, v] of Object.entries(r.home?.vars ?? {})) {
+    if (!RELEASE_HOME_VAR.test(k)) bad(`home.vars.${k}`, 'is not a release variable of the Home');
+    else if (d.homeProvider !== 'cloudflare') bad(`home.vars.${k}`, 'only a Cloudflare Home has a generated config to carry it');
+    else text('home.vars', k, v);
+  }
+  for (const [where, vars] of [['runtime', r.runtime?.vars], ['home', r.home?.vars]] as const) {
+    const v = vars?.FEDERATED_PROTECTED_NAMING;
+    if (v !== undefined && v !== 'true' && v !== 'false') bad(`${where}.vars.FEDERATED_PROTECTED_NAMING`, 'is true or false');
+  }
+  const [rn, hn] = [r.runtime?.vars?.FEDERATED_PROTECTED_NAMING, r.home?.vars?.FEDERATED_PROTECTED_NAMING];
+  if (rn !== undefined && hn !== undefined && rn !== hn) bad('home.vars.FEDERATED_PROTECTED_NAMING', `the Home says ${hn} and the runtime says ${rn}: one switch, one value`);
+  const origin = r.runtime?.vars?.FEDERATED_HOME_ORIGIN;
+  if (origin !== undefined && origin !== `https://${d.homeHost}`) bad('runtime.vars.FEDERATED_HOME_ORIGIN', `must be this estate's Home, https://${d.homeHost}`);
+  const email = r.home?.vars?.ESTATE_EMAIL_CREDENTIAL;
+  if (email !== undefined && email !== 'true' && email !== 'false') bad('home.vars.ESTATE_EMAIL_CREDENTIAL', 'is true or false');
+  return out;
+};
+/** One env's `[[env.<name>.services]]` bindings out of a wrangler.toml: binding name to `service` or `service#entrypoint`. */
+export const wranglerServices = (tomlPath: string, env: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const section of readFileSync(tomlPath, 'utf8').split(/(?=^\s*\[)/m)) {
+    if (!section.trimStart().startsWith(`[[env.${env}.services]]`)) continue;
+    const field = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*["']([^"']+)["']`, 'm').exec(section)?.[1];
+    const binding = field('binding'), service = field('service'), entrypoint = field('entrypoint');
+    if (binding && service) out[binding] = service + (entrypoint ? `#${entrypoint}` : '');
+  }
+  return out;
 };
 
 /** The binding name the vault reads (`env.AUDIT_ARCHIVE`) and the floor its code enforces (src/audit-retention.ts). */
