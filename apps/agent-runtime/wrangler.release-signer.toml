@@ -1,0 +1,15 @@
+# The key service's release signer (Ring 0 spec 465 §6.2.3, the direct arrangement):
+# `src/evidence/release-signer-worker.ts`. ONE per key service, in the operator's account. A private Worker: no route,
+# no workers.dev host. Each estate's signer Worker binds it (`RELEASE_SIGNER`) and is known here by its own token.
+# A template. The operator's release replaces the name and sets the variable and the two secrets. Nothing here is a
+# secret.
+name = "replace-release-signer"
+main = "src/evidence/release-signer-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# Variables (data): RELEASE_CONFIG.
+# Secrets: RELEASE_EVIDENCE_PRIVATE_JWK, RELEASE_REVISION_PRIVATE_JWK.

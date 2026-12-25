@@ -79,6 +79,12 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
    *  token for a list or a revision: the estate's status keys are in a tenant only the operator's host reaches. */
   ESTATE_PUBLICATION?: { fetch(input: string, init?: RequestInit): Promise<Response> };
   ESTATE_PUBLICATION_TOKEN?: string;
+  /** WHICH ARRANGEMENT makes the status signatures. Unset: the estate station's publication process, over the VPC
+   *  service above. `direct`: the estate's signer Worker (apps/agent-runtime/src/evidence/estate-signer-worker.ts),
+   *  and then `ESTATE_PUBLICATION` is a private SERVICE binding to that Worker. The request goes to the route of the
+   *  arrangement the setting names. Each party knows only its own route, so a binding left pointing at the other
+   *  arrangement publishes nothing. Any other value is `list_publisher_not_configured`. There is no second path. */
+  ESTATE_SIGNING?: string;
   /** For the facets' liveness check (the issuer's ERC-1271 signature over each facet document). */
   UNIVERSAL_SIGNATURE_VALIDATOR?: string;
 }
@@ -100,6 +106,7 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
   if (!present.length) return null;
   const bad = (): never => { throw Error('list_publisher_not_configured'); };
   if (present.length !== PUBLISHER_SETTINGS.length || !env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim()) bad();
+  if (env.ESTATE_SIGNING !== undefined && env.ESTATE_SIGNING !== 'direct') bad();
   let record: NonNullable<ReturnType<typeof parseEstateIssuer>>;
   let revision: { keyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
   try { record = parseEstateIssuer(env.ESTATE_ISSUER_RECORD)!; revision = JSON.parse(env.ISSUER_REVISION!); } catch { return bad(); }
@@ -122,7 +129,7 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
       publicationKeyId: revision.keyId, publicKeyJwk: revision.publicKeyJwk,
       // One request per publication, to the operator's host. Every returned signature is verified here against its
       // pinned public key before a byte is kept.
-      sign: estatePublicationClient(env.ESTATE_PUBLICATION, env.ESTATE_PUBLICATION_TOKEN?.trim(), pins.estate),
+      sign: estatePublicationClient(env.ESTATE_PUBLICATION, env.ESTATE_PUBLICATION_TOKEN?.trim(), pins.estate, env.ESTATE_SIGNING === 'direct' ? 'direct' : 'station'),
     });
   } catch { return bad(); }
   const publisher = createListPublisher({ now, issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, urls: statusSetUrls(pins.homeOrigin, pins.facets), store,

@@ -1,0 +1,35 @@
+# The estate's signer (Ring 0 spec 465 §6.2.3, the direct arrangement): `src/evidence/estate-signer-worker.ts`.
+# The estate station as a private Worker: no route, no workers.dev host. It asks the shared key service itself, with
+# three callers of its own, and the key service's release signer for the evidence. Bound only by this estate's
+# authority Worker (`ESTATE_SIGNER`), its vault (`ESTATE_PUBLICATION`) and, with accreditors, their status Workers.
+# A template. An estate's release replaces every `replace-` name and sets the variables and secrets named in the
+# entrypoint's `EstateSignerEnv`. Nothing here is a secret.
+name = "replace-estate-signer"
+main = "src/evidence/estate-signer-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[[services]]
+binding = "TOWN_FINALITY"
+service = "replace-town-finality"
+
+# The key service's release signer (src/evidence/release-signer-worker.ts): one per key service, the operator's.
+[[services]]
+binding = "RELEASE_SIGNER"
+service = "replace-release-signer"
+
+# Every decision and the ledger: spent children and operations, spent receipt ids, the last revision's sequence.
+# Serving plane only.
+[[durable_objects.bindings]]
+name = "SIGNER_STATION"
+class_name = "EstateSignerStation"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EstateSignerStation"]
+
+# Variables (data): SIGNER_CONFIG, TOWN_EPOCH.
+# Secrets: RPC_URL, AKCS_ISSUE_TOKEN, AKCS_STATUS_TOKEN, AKCS_REVISION_TOKEN, AKCS_ACCREDITOR_TOKEN (with
+#   accreditors only), RELEASE_TOKEN.

@@ -35,6 +35,15 @@ export const estateAuthorityPort=8791;
  * vault Worker, on its clock. It builds no list, so it is not one of the publication stations above. */
 export const estatePublicationPort=8799;
 
+/** THE DIRECT ARRANGEMENT (evidence/estate-signer.ts): the estate's signer Worker answers both of the estate
+ * station's routes at this internal origin, over a private service binding, and asks the shared key service itself.
+ * An estate is on the station's two processes or on this Worker, by its own setting: a request addressed to one is
+ * never answered by the other. */
+export const ESTATE_SIGNER_ORIGIN='https://estate-signer.internal';
+/** The signer Worker's own routes. The station's processes know none of them, and the signer none of the station's:
+ * a binding left pointing at the other arrangement gets a refusal, never a signature. */
+export const ESTATE_SIGNER_PATHS={issue:'/v1/estate-signer/issue',publish:'/v1/estate-signer/publish',accreditorList:'/v1/estate-signer/accreditor-list'} as const;
+
 /** An unknown or absent station is an installation error. There is no default. */
 export function publicationStation(name:unknown):PublicationStation {
   if(name!=='email'&&name!=='names')throw Error('publication_station_invalid');

@@ -46,7 +46,7 @@ import { createMailboxReceiptVerifier } from '../estate-mailbox-receipt.js';
 import { standingPins, wire } from './authority.js';
 import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
 import { prepareApprovedIssue, type IssueClaims } from './prepare.js';
-import { estateTenant, managedAuthority, origin, point, requireBroker as check, signingAuthority, time, type Workload } from './email-workload.js';
+import { estateTenant, managedAuthority, origin, point, requireBroker as check, signingAuthority, time, word, type Authority, type Workload } from './email-workload.js';
 
 const address = z.string().regex(/^0x(?!0{40}$)[a-f0-9]{40}$/).transform(v => v as Address);
 
@@ -56,6 +56,9 @@ export const estateEvidencePins = z.strictObject({
   baseUrl: origin,
   /** The estate. Its tenant on the listener is `estateTenant(estate)`. */
   estate: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/),
+  /** The tenant that holds the issuing key, when it is not the listener's `<estate>-issuer-v1`: the direct
+   *  arrangement names it (estate-signer.ts). Absent, `estateTenant(estate)`. */
+  tenantId: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/).optional(),
   chainId: time,
   /** The issuer (Connect) agent and the issuer actor the child is delegated to. */
   subject: address, actor: address,
@@ -70,7 +73,8 @@ export const estateEvidencePins = z.strictObject({
   mailbox: z.strictObject({ publicKeyJwk: point, audience: z.string().min(1).max(256) }).optional(),
   /** The evidence issuer, audience and managed key the listener verifies. Its audience is also the one the standing
    *  wire names. */
-  evidence: signingAuthority,
+  /** Without `managed` (the direct arrangement) the evidence comes from the `authority` port and from nowhere else. */
+  evidence: z.union([signingAuthority, z.strictObject({ issuer: origin, audience: word })]),
 }).refine(p => new Set(p.types.map(t => t.credentialType)).size === p.types.length &&
   p.types.every(t => !!estateCredentialTypeById(t.credentialType) && t.badge.estate === p.estate) &&
   new Set([p.subject, p.actor, p.standing.approver]).size === 3);
@@ -91,14 +95,15 @@ export interface EstateEvidenceBrokerPorts {
   /** This host's own read: does this credential custody the member's agent on the estate's chain now? Absent, no
    *  custody row is signed. */
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
-  /** The station's 30-second key-service tokens (`emailWorkload` over the estate exchange, or the managed mint). */
-  workload: Workload;
+  /** The station's 30-second key-service tokens (`emailWorkload` over the estate exchange, or the managed mint).
+   *  Absent only with an `issue` port of the caller's own (the direct arrangement: a caller token, no exchange). */
+  workload?: Workload;
   /** The transport to the listener. Default `fetch`; the pilot listener is reached through `privateEmailCustody()`. */
   fetch?: typeof fetch;
   /** The evidence signer. Default: the managed key named in the pins. Injected by the tests. */
   authority?: { kid: string; mint(sub: string, expiresAt: number, claims: Record<string, string>): Promise<{ token: string; expiresAt: number }> };
   /** The issuing signature. Default: the key service, under the evidence. Injected by the tests. */
-  issue?(input: { tenantId: string; keyId: string; bytes: Uint8Array; evidenceToken: string; audience: string; workload: Workload }): Promise<Uint8Array>;
+  issue?(input: { tenantId: string; keyId: string; bytes: Uint8Array; evidenceToken: string; audience: string; workload?: Workload }): Promise<Uint8Array>;
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -109,10 +114,13 @@ const bytes = (text: string) => new TextEncoder().encode(text);
  */
 export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: EstateEvidenceBrokerPorts) {
   const pins = estateEvidencePins.parse(config);
-  const authority = ports.authority ?? managedAuthority(pins.evidence, ports.now);
+  // One evidence signer: the port, or the managed key the pins name. Neither is a refusal at start, never a default.
+  check(ports.authority || 'managed' in pins.evidence);
+  check(ports.issue || ports.workload);
+  const authority = ports.authority ?? managedAuthority(pins.evidence as Authority, ports.now);
   const { chainId, enforcers } = pins;
   const audience = pins.evidence.audience;
-  const tenantId = estateTenant(pins.estate)('vc');
+  const tenantId = pins.tenantId ?? estateTenant(pins.estate)('vc');
   const digestOf = (d: Delegation) => hashDelegation(d, chainId, enforcers.delegationManager);
   const receipts: MailboxReceiptLedger = { claim: async (jti, operation) => ports.bind('estate-receipt:' + jti, operation) };
   const mailboxKey = pins.mailbox ? parseMailboxReceiptKey(JSON.stringify(pins.mailbox.publicKeyJwk)) : null;
@@ -120,7 +128,7 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
   const issuing = ports.issue ?? (async ({ keyId, bytes: message, evidenceToken, audience: venue, workload }) => {
     // One signature per call: no retry, the token is the station's own, the key is this estate's in its own tenant.
     const signer = await createAkcsEs256Signer({ baseUrl: pins.baseUrl, tenantId, acceptedProtectionLevels: ['CVM_WRAPPED'], maxRetries: 0,
-      tokenProvider: async () => (await workload('vc')).token, fetch: ports.fetch ?? fetch }, { keyId, signingPurpose: 'ES256_ISSUE_SHA256' });
+      tokenProvider: async () => (await workload!('vc')).token, fetch: ports.fetch ?? fetch }, { keyId, signingPurpose: 'ES256_ISSUE_SHA256' });
     return signer.sign(message, { audience: venue, evidenceToken });
   });
   return async function issue(input: unknown, lease: number): Promise<{ signature: string }> {

@@ -70,7 +70,11 @@ const c=config();
 pinWorkloadOrigin(c.pins.baseUrl,c.workload);
 // The key-service token and the evidence token are two authorities with two keys.
 check(c.workload.issuer!==c.pins.evidence.issuer && c.workload.audience!==c.pins.evidence.audience);
-if(c.workload.mode==='isolated') check(c.workload.managed.publicKeyJwk.x!==c.pins.evidence.managed.publicKeyJwk.x);
+// This process is the station: it signs evidence with the host's managed key and its keys are on the isolated
+// listener. Pins shaped for the direct arrangement (a named tenant, no managed key) are not this process's.
+const managed='managed' in c.pins.evidence ? c.pins.evidence.managed : undefined;
+check(managed && !c.pins.tenantId);
+if(c.workload.mode==='isolated') check(c.workload.managed.publicKeyJwk.x!==managed.publicKeyJwk.x);
 const callerOf=estateCaller(c.pins.estate);
 const exchange=c.workload.mode==='pilot' ? pilotExchange(read('exchange.token'),fetch,callerOf,estateExchange) : undefined;
 const workload=emailWorkload(c.workload,exchange,Date.now,callerOf);

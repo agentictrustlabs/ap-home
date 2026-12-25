@@ -40,7 +40,7 @@
 //
 // THE ACCREDITOR LISTS (`createAccreditorLists`) are a second, narrower route of the same process: one
 // `ES256_STATUS_SHA256` signature over a status list of a configured accreditor account. No revision, no chain read.
-import { estatePublicationPort } from '../issuer-publication-stations.js';
+import { ESTATE_SIGNER_ORIGIN, ESTATE_SIGNER_PATHS, estatePublicationPort } from '../issuer-publication-stations.js';
 import { credentialDigestOf, issueStatusRevision, jcsCanonicalize } from '@agenticprimitives/verifiable-credentials';
 import { statusListUrl } from '@ap-home/shared/estate-issuer-names';
 
@@ -165,8 +165,12 @@ export interface RevisionBrokerPorts {
   /** Durable, local. `advance` records the revision in one transaction and answers false when the sequence would go
    *  down, the issue time would go back at one sequence, or `maxPerHour` is spent. */
   ledger: { advance(entry: { sequence: number; issuedAt: number; digest: string; at: number; maxPerHour: number }): boolean };
-  /** The operator's managed evidence key. It never leaves its key vault. */
-  signer: { alg: 'ES256'; kid: string; sign(message: Uint8Array): Promise<Uint8Array> };
+  /** The operator's managed evidence key. It never leaves its key vault. Exactly one of `signer` and `approve`. */
+  signer?: { alg: 'ES256'; kid: string; sign(message: Uint8Array): Promise<Uint8Array> };
+  /** The direct arrangement (estate-signer.ts): the approval is written by the key service's release signer, which
+   *  names the tenant, the key and the issuer from its own row for this estate. This process still checks the
+   *  request, reads the chain and advances its ledger first. Returns the approval token. */
+  approve?(input: { sequence: number; digest: string }): Promise<string>;
 }
 
 const b64u = (bytes: Uint8Array) => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -174,7 +178,9 @@ const utf8 = (s: string) => new TextEncoder().encode(s);
 
 export function createRevisionBroker(pinned: RevisionBrokerPins, ports: RevisionBrokerPorts) {
   const pins = revisionBrokerPins(pinned);
-  if (ports.signer.alg !== 'ES256' || !/^[\w-]{43}$/.test(ports.signer.kid)) throw Error('revision_broker_not_configured');
+  const signer = ports.signer;
+  // One source of approval, fixed at start. There is no second one to turn to.
+  if (!!signer === !!ports.approve || (signer && (signer.alg !== 'ES256' || !/^[\w-]{43}$/.test(signer.kid)))) throw Error('revision_broker_not_configured');
   /** Evidence for exactly this revision, or one fixed refusal. */
   return async function evidence(request: unknown): Promise<{ evidenceToken: string }> {
     const now = Math.floor(ports.now() / 1000);
@@ -186,12 +192,18 @@ export function createRevisionBroker(pinned: RevisionBrokerPins, ports: Revision
     const digest = '0x' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', utf8((request as RevisionEvidenceRequest).signingInput)))].map((b) => b.toString(16).padStart(2, '0')).join('');
     // Recorded before the signature: a crash after this line costs one retry, never an unrecorded token.
     if (!ports.ledger.advance({ sequence: checked.sequence, issuedAt: checked.issuedAt, digest, at: now, maxPerHour: pins.maxPerHour })) throw Error('revision_refused');
+    if (!signer) {
+      let token: string;
+      try { token = await ports.approve!({ sequence: checked.sequence, digest }); } catch { throw Error('revision_unavailable'); }
+      if (typeof token !== 'string' || token.length > 4096 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(token)) throw Error('revision_unavailable');
+      return { evidenceToken: token };
+    }
     const iat = now - BACKDATE_S;
     const body = { iss: pins.evidence.issuer, aud: pins.evidence.audience, sub: pins.issuer, iat, exp: iat + LIFETIME_S, tenant_id: pins.tenantId, key_id: pins.keyId,
       publication_key_id: pins.publicationKeyId, status_sequence: String(checked.sequence), signing_purpose: PURPOSE, digest };
-    const input = b64u(utf8(JSON.stringify({ alg: 'ES256', kid: ports.signer.kid, typ: 'JWT' }))) + '.' + b64u(utf8(JSON.stringify(body)));
+    const input = b64u(utf8(JSON.stringify({ alg: 'ES256', kid: signer.kid, typ: 'JWT' }))) + '.' + b64u(utf8(JSON.stringify(body)));
     let signature: Uint8Array;
-    try { signature = await ports.signer.sign(utf8(input)); } catch { throw Error('revision_unavailable'); }
+    try { signature = await signer.sign(utf8(input)); } catch { throw Error('revision_unavailable'); }
     if (!(signature instanceof Uint8Array) || signature.length !== 64) throw Error('revision_unavailable');
     return { evidenceToken: input + '.' + b64u(signature) };
   };
@@ -426,12 +438,16 @@ const SIGNATURE = /^[\w-]{86}$/;
  */
 /** The private link ends at the publication process's loopback listener, which speaks plain HTTP: an `https` address is refused by the link. */
 export const ESTATE_PUBLICATION_ORIGIN = 'http://127.0.0.1:' + estatePublicationPort;
-export function estatePublicationClient(service: { fetch(input: string, init?: RequestInit): Promise<Response> } | undefined, token: string | undefined, estate: string) {
+export function estatePublicationClient(service: { fetch(input: string, init?: RequestInit): Promise<Response> } | undefined, token: string | undefined, estate: string,
+  /** Which arrangement is asked: the station's publication process, or the estate's signer Worker at its own
+   *  origin and route. Each knows only its own route. */
+  arrangement: 'station' | 'direct' = 'station') {
+  const address = arrangement === 'direct' ? ESTATE_SIGNER_ORIGIN + ESTATE_SIGNER_PATHS.publish : ESTATE_PUBLICATION_ORIGIN + ESTATE_PUBLICATION_PATH;
   return async function sign(input: { head: RevisionHead; lists: Record<ListPurpose, string> }): Promise<Record<ListPurpose | 'revision', Uint8Array>> {
     if (!service || typeof token !== 'string' || !/^[\w-]{43,128}$/.test(token)) throw Error('estate_publication_not_bound');
     let answer: Response;
     try {
-      answer = await service.fetch(ESTATE_PUBLICATION_ORIGIN + ESTATE_PUBLICATION_PATH, { method: 'POST', redirect: 'manual',
+      answer = await service.fetch(address, { method: 'POST', redirect: 'manual',
         headers: { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer ' + token },
         body: JSON.stringify({ estate, head: input.head, lists: input.lists }), signal: AbortSignal.timeout(25_000) });
     } catch { throw Error('estate_publication_unavailable'); }
