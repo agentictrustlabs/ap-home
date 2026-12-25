@@ -1392,12 +1392,15 @@ app.post('/session/federated-credentials', async (c) => {
   if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
   const body = await c.req.text();
   if (!body || body.length > 4096) return c.json({ error: 'invalid_action' }, 400);
+  // Declared here because the refusal line below names the action.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed JSON, validated by the journey
+  let command: any;
   try {
     const actor = await actorOfSession(env, who, session);
     if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
       return c.json({ error: 'custody_required' }, 403);
     const identity = { estate: env.ESTATE_ID, origin, subject: who.caip.toLowerCase() };
-    const command = JSON.parse(body);
+    command = JSON.parse(body);
     if (command?.action === 'approve-estate-badge') return c.json(await approveEstateBadge(env, identity, session, command));
     // A named Home may open this session but cannot use the pinned holder
     // origin. Do not forward its token, replay a write or read its vault here.
@@ -1434,8 +1437,11 @@ app.post('/session/federated-credentials', async (c) => {
       if (enrolled) {
         // A proof about a name she owns. The enrolment is what this session
         // just read from her vault. The handle works once, at the naming holder.
+        // A member attestation carries her saved membership handle instead.
         const permit = await credentialStep('holder_name_unavailable', () =>
-          nameCall(env, identity.subject, {action:'consent',intent,actor:authority.actor,validUntil,enrolment:enrolled}));
+          nameCall(env, identity.subject, 'name' in enrolled
+            ? {action:'consent',intent,actor:authority.actor,validUntil,enrolment:enrolled}
+            : {action:'consent',intent,actor:authority.actor,validUntil,membership:enrolled}));
         if (typeof permit.reference!=='string') throw new CredentialFailure('holder_name_unavailable');
         return permit.reference;
       }

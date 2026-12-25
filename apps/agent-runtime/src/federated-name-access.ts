@@ -29,7 +29,8 @@ export type NameAccessRequest =
   | { action: 'redeem'; reference: string }
   | { action: 'custody'; owner: HolderPrincipal }
   | { action: 'authorize'; owner: HolderPrincipal; intent: HolderIntent; nonce?: string }
-  | { action: 'enrolment' | 'membership'; owner: HolderPrincipal; operationId: string }
+  | { action: 'enrolment'; owner: HolderPrincipal; operationId: string }
+  | { action: 'membership'; owner: HolderPrincipal; operationId: string }
   | { action: 'sign' | 'inspect'; proof: HolderProofRequest };
 export interface NameAccessPorts {
   /** The account's own custody check. It runs on every access. */
