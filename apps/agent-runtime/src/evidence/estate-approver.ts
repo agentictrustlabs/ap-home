@@ -111,7 +111,10 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       return Response.json({ id, wire: chain.wire, standing: chain.standing, approval }, { headers });
     } catch (e) {
       console.warn(JSON.stringify({ kind: 'estate_approver_refused', stage,
-        ...(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? { error: e.message } : {}) }));
+        ...(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? { error: e.message } : {}),
+        // A shape refusal: the field names and the kind of mismatch, never a value.
+        ...(Array.isArray((e as { issues?: unknown })?.issues) ? { shape: ((e as { issues: Array<{ path?: unknown[]; code?: unknown }> }).issues)
+          .slice(0, 8).map((i) => (Array.isArray(i.path) ? i.path.filter((k) => typeof k === 'string' || typeof k === 'number').join('.') : '') + ':' + String(i.code).slice(0, 32)) } : {}) }));
       return Response.json({ error: 'issuer_grant_denied' }, { status: 403, headers });
     }
   };
