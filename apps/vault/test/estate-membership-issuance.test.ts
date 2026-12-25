@@ -104,12 +104,22 @@ async function setup() {
     const input = b64u(JSON.stringify({ alg: 'ES256', typ: 'vc+jwt' })) + '.' + b64u(JSON.stringify(document));
     return input + '.' + b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(input)));
   };
-  const service = createMembershipIssuance({
-    acts, vault,
-    pins: { estate: 'pilot', chainId: 41, issuer: owner, policyDigest: hash('3'), publicKeyJwk: { kty, crv, x, y } },
-    now: () => time, acceptMember: async () => world.accept, badge,
-  });
+  // The email row's document states its validity as timestamps, not as `nbf`/`exp`: the row's `interval` reads it.
+  const emailBadge = (c: MembershipConnection, slots: readonly { list: string; index: number }[]) =>
+    ({ id: 'urn:test:email:' + c.operation, issuer: 'did:web:home.example:a:' + owner, holder: c.member, from: c.observedAt, until: c.observedAt + 86_400, index: slots[0]!.index });
+  const accepted = vi.fn(async (_c: MembershipConnection, _e: unknown) => world.accept);
+  // Two rows of the estate's table: each its own pinned policy, acceptance rule and credential.
+  const types = {
+    member: { policyDigest: hash('3'), accept: accepted, badge, interval: (c: Record<string, unknown>) => ({ from: Number(c.nbf), until: Number(c.exp) }) },
+    email: { policyDigest: hash('5'), accept: accepted, badge: emailBadge, interval: (c: Record<string, unknown>) => ({ from: Number(c.from), until: Number(c.until) }) },
+  };
+  const pins = { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: { kty, crv, x, y } };
+  const service = createMembershipIssuance({ acts, vault, pins, now: () => time, types });
+  /** The same issuer with the member row only, as on a host that has no mailbox verifier. */
+  const memberOnly = () => createMembershipIssuance({ acts, vault, pins, now: () => time, types: { member: types.member } });
   const propose = (m = member, operation = hash('a')) => ({ member: m, custody: { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) }, operation, observedAt: at(), expiresAt: at() + 300 });
+  const receipt = 'aGVhZGVy.cGF5bG9hZA.c2ln';
+  const proposeEmail = (m = member, operation = hash('d')) => ({ type: 'email' as const, member: m, receipt, operation, observedAt: at(), expiresAt: at() + 300 });
   /** Open, sign and record one member's credential; the reply is whatever `record` answered. */
   async function issue(m = member, operation = hash('a')) {
     const o = await service.open(propose(m, operation));
@@ -121,7 +131,7 @@ async function setup() {
   const revoke = (credentialDigest: Hex32): CredentialStatusCommand => ({ issuer, credentialDigest, policyDigest: hash('3'), actor: issuer,
     action: 'revoke', at: at(), expectedRevision: 0, operationId: digest({ revoke: credentialDigest }) as Hex32,
     mandateDigest: hash('6'), evidenceDigest: hash('7'), reasonRef: hash('8') });
-  return { service, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
+  return { service, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
     publicOutputs, calls, pass: (ms: number) => { time += ms; } };
 }
 
@@ -224,6 +234,114 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ state: 'open' });
     expect(await (await call('advance', { operation: hash('a') })).json()).toEqual({ error: 'membership_issue_refused' });
+  });
+});
+
+// Ring 0 spec 465 D1 / §6.3 rule 7: Email Verified is a second row of the same issuer, through the same harness.
+describe.runIf(sqliteAvailable)('a second credential type through the same harness', () => {
+  const delivery = 'vault:credential.publication:delivery:';
+  it('keeps the member row’s records exactly as they were stored before there was a second type', async () => {
+    const { service, propose, vault } = await setup();
+    await service.open(propose());
+    const pointer = await vault.readStored(owner, delivery + 'member:' + member);
+    expect(pointer?.data).toEqual({ operation: hash('a') });
+    const kept = await vault.readStored(owner, delivery + hash('a'));
+    expect(Object.keys(kept!.data as object)).toEqual(['type', 'issuer', 'policyDigest', 'connection', 'custody', 'slots']);
+    expect(kept!.data).toMatchObject({ type: 'EstateMembershipDeliveryV1', policyDigest: hash('3'), custody: { kind: 'eoa' } });
+    expect(await service.approval(hash('a'))).toMatchObject({ type: 'member', custody: { kind: 'eoa' }, evidence: { kind: 'custody-session' } });
+  });
+  it('opens the email row on its receipt, under its own policy, pointer and slots', async () => {
+    const { service, proposeEmail, receipt, accepted, vault, emailBadge } = await setup();
+    const o = await service.open(proposeEmail());
+    if (o.state !== 'open') throw Error();
+    expect(accepted).toHaveBeenCalledWith(o.connection, { kind: 'mailbox-challenge', receipt });
+    expect((await vault.readStored(owner, delivery + 'email:' + member))?.data).toEqual({ operation: hash('d') });
+    expect(await vault.readStored(owner, delivery + 'member:' + member)).toBeNull();
+    const kept = (await vault.readStored(owner, delivery + hash('d')))!.data as Record<string, unknown>;
+    expect(kept).toMatchObject({ credentialType: 'email', policyDigest: hash('5'), receipt });
+    expect(kept.custody).toBeUndefined();
+    const approval = await service.approval(hash('d'));
+    expect(approval).toMatchObject({ type: 'email', evidence: { kind: 'mailbox-challenge', receipt },
+      reservation: { operation: hash('d'), issuer, policyDigest: hash('5'), slots: o.slots } });
+    expect(approval!.credential).toEqual(emailBadge(o.connection, o.slots));
+    expect('custody' in approval!).toBe(false);
+  });
+  it('has one issuance in flight per (type, member): the two types of one member do not share or replace each other', async () => {
+    const { service, propose, proposeEmail, pass } = await setup();
+    const m = await service.open(propose());
+    const e = await service.open(proposeEmail());
+    if (m.state !== 'open' || e.state !== 'open') throw Error();
+    expect(e.connection.operation).not.toBe(m.connection.operation);
+    expect(e.slots[0]!.index).not.toBe(m.slots[0]!.index);
+    pass(20_000);
+    // A retry of either type rejoins that type's own issuance, whatever operation it proposes.
+    expect(await service.open(proposeEmail(member, hash('e')))).toEqual(e);
+    expect(await service.open(propose(member, hash('b')))).toEqual(m);
+    // Another member's email issuance is separate again.
+    const o = await service.open(proposeEmail(other, hash('c')));
+    if (o.state !== 'open') throw Error();
+    expect(o.slots[0]!.index).not.toBe(e.slots[0]!.index);
+    // An operation belongs to one issuance of one type.
+    await expect(service.open(proposeEmail('0x' + '5'.repeat(40), hash('a')))).rejects.toThrow('membership_operation_reused');
+  });
+  it('refuses the email row with no receipt, with the member row’s evidence, or when its rule says no; nothing is kept', async () => {
+    const { service, proposeEmail, propose, world, vault, receipt } = await setup();
+    const { receipt: _none, ...bare } = proposeEmail();
+    await expect(service.open(bare as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...bare, custody: propose().custody } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), custody: propose().custody } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), receipt: 'not a jws' })).rejects.toThrow('membership_connection_invalid');
+    // The member row is never opened on a receipt, and a proposal cannot name the member row or an unknown one.
+    await expect(service.open({ ...propose(), receipt } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), type: 'member' } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), type: 'phone' } as never)).rejects.toThrow('membership_connection_invalid');
+    world.accept = false;
+    await expect(service.open(proposeEmail())).rejects.toThrow('membership_not_accepted');
+    expect(await vault.readStored(owner, delivery + 'email:' + member)).toBeNull();
+    expect(await service.approval(hash('d'))).toBeNull();
+  });
+  it('refuses a type this issuer has no row for', async () => {
+    const { memberOnly, proposeEmail, propose } = await setup();
+    const service = memberOnly();
+    await expect(service.open(proposeEmail())).rejects.toThrow('membership_type_not_issued');
+    expect((await service.open(propose())).state).toBe('open');
+    expect(() => createMembershipIssuance({ acts: {} as never, vault: {} as never, now: () => 0, types: {},
+      pins: { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: {} as never } })).toThrow('invalid_membership_issuer');
+  });
+  it('records and delivers the email credential, and its issuance record names the email type', async () => {
+    const { service, proposeEmail, emailBadge, sign, publication, vault } = await setup();
+    await publication.tick();
+    const o = await service.open(proposeEmail());
+    if (o.state !== 'open') throw Error();
+    const document = emailBadge(o.connection, o.slots);
+    const credential = await sign(document);
+    await expect(service.record({ operation: hash('d'), credential: await sign({ ...document, holder: other }) })).rejects.toThrow('membership_credential_mismatch');
+    expect(await service.record({ operation: hash('d'), credential })).toEqual({ state: 'delivered', operation: hash('d'), credential });
+    const issued = await vault.readStored(owner, 'vault:credential.issued:' + digest(document));
+    expect(issued?.data).toMatchObject({ type: 'ap.issuance.v1', credentialType: 'urn:ap:EstateEmailVerified', policyDigest: hash('5') });
+    // Delivered and still valid: a new connection of the same type is answered with the same credential.
+    expect(await service.open(proposeEmail(member, hash('e')))).toEqual({ state: 'delivered', operation: hash('d'), credential });
+  });
+  it('spends a mailbox receipt for one issuance only, in the issuer vault', async () => {
+    const { service } = await setup();
+    const jti = 'j'.repeat(22);
+    expect(await service.receipts.claim(jti, hash('d'), 2_000_000_000)).toBe(true);
+    expect(await service.receipts.claim(jti, hash('d'), 2_000_000_000)).toBe(true);     // the same issuance, checked again
+    expect(await service.receipts.claim(jti, hash('e'), 2_000_000_000)).toBe(false);    // another issuance
+    expect(await service.receipts.claim('k'.repeat(22), hash('e'), 2_000_000_000)).toBe(true);
+    expect(await service.receipts.claim('', hash('e'), 2_000_000_000)).toBe(false);
+  });
+  it('takes the email proposal on the same private path, in its one closed shape', async () => {
+    const { service, proposeEmail, propose } = await setup();
+    const token = 't'.repeat(43);
+    const endpoint = membershipIssuanceEndpoint(service, Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString('hex'));
+    const call = (body: object) => endpoint(new Request('https://issuer.internal/v1/estate-membership/open',
+      { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    expect((await call({ ...proposeEmail(), custody: propose().custody })).status).toBe(403);
+    expect((await call({ ...propose(), type: 'email' })).status).toBe(403);
+    const ok = await call(proposeEmail());
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ state: 'open', connection: { operation: hash('d') } });
   });
 });
 

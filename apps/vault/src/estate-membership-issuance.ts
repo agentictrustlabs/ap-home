@@ -12,6 +12,13 @@
 // `ap.issuance.v1` record and the origin kept for the next scheduled act) and is delivered against the publication
 // that is confirmed NOW, or stays pending. The head moves only on the operator's clock
 // (issuer-scheduled-publication.ts). No member identifier leaves the vault.
+//
+// ONE PATH, SEVERAL TYPES (Ring 0 spec 465 D1, §6.3 rule 7). The estate issues every row of its credential type table
+// (@ap-home/shared/estate-credential-types) through this one harness. A row is an entry of `options.types`: its
+// pinned policy digest, its acceptance rule and its credential builder. What is kept per issuance is the same for
+// every row, except the evidence: the custody credential for the member row, the mailbox receipt for the email row.
+// One issuance is in flight per (type, member). Records of the member row are stored exactly as before the table.
+import { ESTATE_CREDENTIAL_TYPE_NAMES, isEstateCredentialTypeKey, type EstateCredentialTypeKey } from '@ap-home/shared/estate-credential-types';
 import { credentialDigestOf as digest, type CredentialStatusOrigin, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { VaultRevConflictError } from './db.js';
 import { issuerStatusResources, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
@@ -25,13 +32,21 @@ export interface MembershipConnection { estate: string; chainId: number; member:
 /** The credential the member's session was proved by, as the chain names it: a custodian address or a passkey digest.
  *  Public on chain, so naming one proves nothing by itself; the member rule reads whether it custodies the member now. */
 export type MemberCustody = { kind: 'eoa'; address: string } | { kind: 'passkey'; digest: string };
+/** What the issuer was shown for one issuance, by the row's evidence kind. Kept with the first observation, so the
+ *  independent approver rechecks the same thing: the custody credential on chain, or the mailbox receipt. */
+export type IssuanceEvidence = { kind: 'custody-session'; custody: MemberCustody } | { kind: 'mailbox-challenge'; receipt: string };
+type OtherType = Exclude<EstateCredentialTypeKey, 'member'>;
 export interface MembershipDelivery {
   type: 'EstateMembershipDeliveryV1';
   issuer: string;
   policyDigest: Hex32;
   connection: MembershipConnection;
-  /** Kept with the first observation, so the independent approver rechecks the same credential on chain. */
-  custody: MemberCustody;
+  /** The row of the estate's table. Absent for the member row, whose record is stored as it always was. */
+  credentialType?: OtherType;
+  /** The member row's evidence: the credential the session was proved by. */
+  custody?: MemberCustody;
+  /** The email row's evidence: the mailbox challenge receipt (a compact JWS), exactly as the runtime relayed it. */
+  receipt?: string;
   slots: Slots;
   signed?: { credential: string; credentialDigest: Hex32; issuedAt: number; until: number };
   /** Delivered: the observer's receipt and the head sequence of the confirmed publication it was delivered against. */
@@ -42,19 +57,29 @@ export type MembershipIssuanceReply =
   | { state: 'pending'; operation: Hex32 }
   | { state: 'delivered'; operation: Hex32; credential: string };
 
+/** One row of the estate's credential type table, as this harness needs it. */
+export interface IssuanceType {
+  /** The operator's pin: the digest of the row's policy for this Home. */
+  policyDigest: Hex32;
+  /** The row's rule, checked by the operator now, with its own readers: for the member row this credential
+   *  custodies the member's agent on the estate's chain; for the email row the receipt is the estate's own, for this
+   *  agent, fresh, and spent for no other issuance. The runtime's word alone is not acceptance. */
+  accept(connection: MembershipConnection, evidence: IssuanceEvidence): Promise<boolean>;
+  /** The unsecured credential these records require: the row's builder over the estate's pinned profile. The
+   *  independent approver rebuilds the same one from the same records. */
+  badge(connection: MembershipConnection, slots: Slots): Record<string, unknown>;
+  /** The validity that credential states, in Unix seconds (the row's `interval`). */
+  interval(credential: Record<string, unknown>): { from: number; until: number } | null;
+}
 export interface MembershipIssuanceOptions {
   /** `enqueue` is the private inventory write; `covers` reads the confirmed publication. Neither changes the head. */
   acts: Pick<Acts, 'reserve' | 'enqueue' | 'covers'>;
   vault: Pick<DemoVault, 'readStored' | 'writeGuarded'>;
   /** Operator pins. `issuer` is the Connect agent's address; the chain is the estate's. */
-  pins: { estate: string; chainId: number; issuer: string; policyDigest: Hex32; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
+  pins: { estate: string; chainId: number; issuer: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
   now(): number; // ms
-  /** The estate's member rule, read by the operator now: this credential custodies the member's agent on the
-   *  estate's chain. The runtime's word alone is not acceptance. */
-  acceptMember(connection: MembershipConnection, custody: MemberCustody): Promise<boolean>;
-  /** The unsecured credential these records require: `membershipBadge` over the estate's pinned profile. The
-   *  independent approver rebuilds the same one from the same records. */
-  badge(connection: MembershipConnection, slots: Slots): Record<string, unknown>;
+  /** The rows this issuer issues. A type with no entry here is refused: nothing is opened, kept or reserved for it. */
+  types: Partial<Record<EstateCredentialTypeKey, IssuanceType>>;
 }
 
 const refuse = (code: string): never => { throw Error(code); };
@@ -66,24 +91,40 @@ const custodyOf = (v: unknown): MemberCustody | null => {
   if (c.kind === 'passkey' && hash(c.digest)) return { kind: 'passkey', digest: c.digest };
   return null;
 };
+const receiptOf = (v: unknown): string | null =>
+  typeof v === 'string' && v.length <= 2048 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(v) ? v : null;
 const b64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 export function createMembershipIssuance(options: MembershipIssuanceOptions) {
   const { acts, vault, now } = options;
   const pins = Object.freeze({ ...options.pins });
+  const types = Object.freeze({ ...options.types });
+  const keys = Object.keys(types);
   if (!/^[a-z][a-z0-9-]{1,30}$/.test(pins.estate) || !Number.isSafeInteger(pins.chainId) || pins.chainId < 1 ||
-      !/^0x[0-9a-f]{40}$/.test(pins.issuer) || !hash(pins.policyDigest)) throw Error('invalid_membership_issuer');
+      !/^0x[0-9a-f]{40}$/.test(pins.issuer) || !keys.length || !keys.every((k) => isEstateCredentialTypeKey(k) && hash(types[k]?.policyDigest)) ||
+      // Two rows never share a policy: a reservation made under one could otherwise be read as the other's.
+      new Set(keys.map((k) => types[k as EstateCredentialTypeKey]!.policyDigest)).size !== keys.length) throw Error('invalid_membership_issuer');
   const owner = pins.issuer, issuer = 'eip155:' + pins.chainId + ':' + owner;
   const base = VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'delivery:';
   const seconds = () => Math.floor(now() / 1000);
+  /** The row a kept record belongs to. The member row's records carry no `credentialType`. */
+  const keyOf = (d: MembershipDelivery): EstateCredentialTypeKey => d.credentialType ?? 'member';
+  const evidenceOf = (d: MembershipDelivery): IssuanceEvidence | null => {
+    if (keyOf(d) === 'member') { const custody = custodyOf(d.custody); return custody && d.receipt === undefined ? { kind: 'custody-session', custody } : null; }
+    const receipt = receiptOf(d.receipt);
+    return receipt && d.custody === undefined ? { kind: 'mailbox-challenge', receipt } : null;
+  };
 
   async function load(operation: Hex32) {
     const row = await vault.readStored(owner, base + operation);
     if (!row) return null;
     const d = row.data as MembershipDelivery;
-    if (row.deleted || d?.type !== 'EstateMembershipDeliveryV1' || d.issuer !== issuer || d.policyDigest !== pins.policyDigest ||
-        d.connection?.operation !== operation) refuse('membership_delivery_invalid');
-    return { d, rev: row.rev };
+    const key = d?.type === 'EstateMembershipDeliveryV1' && (d.credentialType === undefined || (isEstateCredentialTypeKey(d.credentialType) && (d.credentialType as string) !== 'member'))
+      ? keyOf(d) : null;
+    const t = key ? types[key] : undefined;
+    if (row.deleted || !key || !t || d.issuer !== issuer || d.policyDigest !== t.policyDigest ||
+        d.connection?.operation !== operation || !evidenceOf(d)) refuse('membership_delivery_invalid');
+    return { d, rev: row.rev, key: key!, t: t! };
   }
   /** One step forward under compare-and-set. A lost race reads the winner; nothing is overwritten blindly. */
   async function save(operation: Hex32, rev: number, next: MembershipDelivery) {
@@ -93,29 +134,41 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
   const usable = (d: MembershipDelivery) => d.signed ? seconds() < d.signed.until : seconds() < d.connection.expiresAt;
 
   /**
-   * Open (or rejoin) the member's one issuance in flight. The first observation of a connection is the one kept; a
-   * retry gets the same operation, slots and times. A new operation replaces it only when the old one can no longer
-   * produce a credential (its evidence aged out unsigned) or its credential has expired (a renewal).
+   * Open (or rejoin) the one issuance in flight for this (type, member). The first observation of a connection is the
+   * one kept; a retry gets the same operation, slots and times. A new operation replaces it only when the old one can
+   * no longer produce a credential (its evidence aged out unsigned) or its credential has expired (a renewal).
+   *
+   * A proposal with no `type` is the member row's and carries `custody`. Any other row names its `type` and carries
+   * that row's evidence (`receipt` for email). A proposal that carries another row's evidence, or none, is refused
+   * before anything is read.
    */
-  async function open(proposal: { member: string; custody: MemberCustody; operation: Hex32; observedAt: number; expiresAt: number }): Promise<MembershipIssuanceReply> {
+  async function open(proposal: { type?: OtherType; member: string; custody?: MemberCustody; receipt?: string; operation: Hex32; observedAt: number; expiresAt: number }): Promise<MembershipIssuanceReply> {
     const { member, operation, observedAt, expiresAt } = proposal;
     const at = seconds();
-    const custody = custodyOf(proposal.custody) ?? refuse('membership_connection_invalid');
+    const key: EstateCredentialTypeKey = proposal.type === undefined ? 'member'
+      : isEstateCredentialTypeKey(proposal.type) && (proposal.type as string) !== 'member' ? proposal.type : refuse('membership_connection_invalid');
+    const t = types[key] ?? refuse('membership_type_not_issued');
+    const custody = key === 'member' && proposal.receipt === undefined ? custodyOf(proposal.custody) : null;
+    const receipt = key !== 'member' && proposal.custody === undefined ? receiptOf(proposal.receipt) : null;
+    const evidence: IssuanceEvidence = custody ? { kind: 'custody-session', custody }
+      : receipt ? { kind: 'mailbox-challenge', receipt } : refuse('membership_connection_invalid');
     if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(String(member)) || member === owner || !hash(operation) ||
         !Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) || observedAt > at || at - observedAt > 30 ||
         expiresAt <= at || expiresAt - observedAt > 300) refuse('membership_connection_invalid');
-    const pointer = base + 'member:' + member;
+    // Keyed by (type, member). The member row's pointer is the key it always had: `delivery:member:<member>`.
+    const pointer = base + key + ':' + member;
     const row = await vault.readStored(owner, pointer);
     if (row?.deleted) refuse('membership_delivery_invalid');
     const current = row ? await load((row.data as { operation: Hex32 }).operation) : null;
-    if (row && !current) refuse('membership_delivery_invalid');
+    if (row && (!current || current.key !== key)) refuse('membership_delivery_invalid');
     if (current && usable(current.d)) return current.d.signed ? advance(current.d.connection.operation) :
       { state: 'open', connection: current.d.connection, slots: current.d.slots };
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
-    if (await options.acceptMember(structuredClone(connection), structuredClone(custody)) !== true) refuse('membership_not_accepted');
+    if (await t.accept(structuredClone(connection), structuredClone(evidence)) !== true) refuse('membership_not_accepted');
     if (await load(operation)) refuse('membership_operation_reused');
-    const slots = await acts.reserve(operation, pins.policyDigest);
-    const d: MembershipDelivery = { type: 'EstateMembershipDeliveryV1', issuer, policyDigest: pins.policyDigest, connection, custody, slots };
+    const slots = await acts.reserve(operation, t.policyDigest);
+    const d: MembershipDelivery = { type: 'EstateMembershipDeliveryV1', issuer, policyDigest: t.policyDigest, connection,
+      ...(custody ? { custody } : { credentialType: key as OtherType, receipt: receipt! }), slots };
     await save(operation, -1, d);
     // The pointer moves last and only from the state that was read: two connections cannot both become current.
     try { await vault.writeGuarded(owner, pointer, { operation }, { expectRev: row?.rev ?? -1 }); }
@@ -129,7 +182,9 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const found = await load(operation);
     if (!found || found.d.signed || !usable(found.d)) return null;
     const { connection, custody, slots } = found.d;
-    return { connection, custody, reservation: { operation, issuer, policyDigest: pins.policyDigest, slots }, credential: options.badge(connection, slots) };
+    // `custody` is the member row's evidence, as this read always returned it; `evidence` is any row's.
+    return { type: found.key, connection, ...(custody ? { custody } : {}), evidence: evidenceOf(found.d)!,
+      reservation: { operation, issuer, policyDigest: found.t.policyDigest, slots }, credential: found.t.badge(connection, slots) };
   }
 
   /** Keep the credential the runtime signed, if it is exactly the one these records require, then deliver it if it can be. */
@@ -138,13 +193,14 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (!hash(operation) || typeof credential !== 'string' || credential.length > 16_384) refuse('membership_record_invalid');
     const found = (await load(operation)) ?? refuse('membership_delivery_missing');
     const parts = credential.split('.');
-    const expected = options.badge(found.d.connection, found.d.slots);
+    const expected = found.t.badge(found.d.connection, found.d.slots);
     if (parts.length !== 3 || digest(JSON.parse(new TextDecoder().decode(b64u(parts[1]!)))) !== digest(expected)) refuse('membership_credential_mismatch');
     if (!found.d.signed) {
       const key = await crypto.subtle.importKey('jwk', pins.publicKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
       if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b64u(parts[2]!), new TextEncoder().encode(parts[0] + '.' + parts[1])))
         refuse('membership_credential_mismatch');
-      const issuedAt = Number(expected.nbf), until = Number(expected.exp);
+      const valid = found.t.interval(expected);
+      const issuedAt = Number(valid?.from), until = Number(valid?.until);
       if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(until) || issuedAt !== found.d.connection.observedAt) refuse('membership_credential_mismatch');
       // The first signed copy is the one kept and delivered; a later signature over the same document changes nothing.
       await save(operation, found.rev, { ...found.d, signed: { credential, credentialDigest: digest(expected) as Hex32, issuedAt, until } });
@@ -162,17 +218,17 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
    */
   async function advance(operation: Hex32): Promise<MembershipIssuanceReply> {
     if (!hash(operation)) refuse('membership_record_invalid');
-    const { d, rev } = (await load(operation)) ?? refuse('membership_delivery_missing');
+    const { d, rev, key } = (await load(operation)) ?? refuse('membership_delivery_missing');
     const signed = d.signed ?? refuse('membership_not_signed');
     const pending: MembershipIssuanceReply = { state: 'pending', operation };
     if (d.confirmed) return { state: 'delivered', operation, credential: signed.credential };
     try {
       const { issued } = issuerStatusResources(signed.credentialDigest);
       const receipt = { type: 'ap.issuance.v1', digest: signed.credentialDigest, issuedAt: new Date(signed.issuedAt * 1000).toISOString(),
-        policyDigest: pins.policyDigest, credentialType: 'urn:ap:EstateMembership', issuerKeyId: d.slots[0]!.list };
+        policyDigest: d.policyDigest, credentialType: ESTATE_CREDENTIAL_TYPE_NAMES[key].typeId, issuerKeyId: d.slots[0]!.list };
       try { await vault.writeGuarded(owner, issued, receipt, { expectRev: -1 }); }
       catch (e) { if (!(e instanceof VaultRevConflictError)) throw e; }
-      const origin: CredentialStatusOrigin = { issuer, credentialDigest: signed.credentialDigest, policyDigest: pins.policyDigest,
+      const origin: CredentialStatusOrigin = { issuer, credentialDigest: signed.credentialDigest, policyDigest: d.policyDigest,
         issuanceDigest: digest(receipt) as Hex32, issuedAt: signed.issuedAt, slots: d.slots };
       // The private inventory write. It throws unless the origin is kept (or already published) exactly as given.
       await acts.enqueue(operation, origin);
@@ -186,7 +242,24 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     }
   }
 
-  return { open, approval, record, advance };
+  /**
+   * The issuer vault's single-use ledger for mailbox receipts (`MailboxReceiptLedger`, estate-credential-types.ts).
+   * One private record per receipt id, written once under compare-and-set and naming the one operation that spent
+   * it. The same operation may ask again; any other is told no. It names no member and no address.
+   */
+  const receipts = {
+    async claim(jti: string, operation: string, expiresAt: number): Promise<boolean> {
+      if (typeof jti !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(jti) || !hash(operation) || !Number.isSafeInteger(expiresAt)) return false;
+      const key = base + 'receipt:' + digest({ type: 'MailboxReceiptUseV1', jti });
+      const held = async () => { const row = await vault.readStored(owner, key); return row && !row.deleted ? (row.data as { operation?: string }).operation === operation : row ? false : null; };
+      const seen = await held();
+      if (seen !== null) return seen;
+      try { await vault.writeGuarded(owner, key, { type: 'MailboxReceiptUseV1', operation, expiresAt }, { expectRev: -1 }); return true; }
+      catch (e) { if (e instanceof VaultRevConflictError) return await held() === true; throw e; }
+    },
+  };
+
+  return { open, approval, record, advance, receipts };
 }
 
 /** The private endpoint the estate runtime's caller reaches. One caller, three calls, references and one credential. */
@@ -207,7 +280,9 @@ export function membershipIssuanceEndpoint(service: ReturnType<typeof createMemb
       if (text.length > 20_000) throw Error();
       const body = JSON.parse(text) as Record<string, never>;
       const keys = Object.keys(body).sort().join();
-      if (path === '/v1/estate-membership/open' && keys === 'custody,expiresAt,member,observedAt,operation') return Response.json(await service.open(body as never), { headers });
+      // Two closed shapes: the member row's proposal as it always was, or a named row with its receipt.
+      if (path === '/v1/estate-membership/open' && (keys === 'custody,expiresAt,member,observedAt,operation' ||
+          keys === 'expiresAt,member,observedAt,operation,receipt,type')) return Response.json(await service.open(body as never), { headers });
       if (path === '/v1/estate-membership/record' && keys === 'credential,operation') return Response.json(await service.record(body as never), { headers });
       if (path === '/v1/estate-membership/advance' && keys === 'operation') return Response.json(await service.advance(body.operation as never), { headers });
       throw Error();

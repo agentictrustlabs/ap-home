@@ -158,13 +158,15 @@ describe.runIf(sqliteAvailable)('the three ports under the real journal, status 
       const input = b64u(JSON.stringify({ alg: 'ES256', typ: 'vc+jwt' })) + '.' + b64u(JSON.stringify(document));
       return input + '.' + b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(input)));
     };
-    const accept = vi.fn(async () => true);
+    const accept = vi.fn(async (_connection: MembershipConnection, _custody: unknown) => true);
     const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: 41, observerId, now: () => chain.time, authorize: async () => true, verifyObserver });
     const acts = createIssuerStatusActs(options);
     const service = createMembershipIssuance({
       acts, vault, now: () => chain.time,
-      pins: { estate: 'pilot', chainId: 41, issuer: owner, policyDigest: hash('3'), publicKeyJwk: { kty, crv, x, y } },
-      acceptMember: accept, badge,
+      pins: { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: { kty, crv, x, y } },
+      // The member row of the estate's table: its acceptance rule is asked about the credential the session was proved by.
+      types: { member: { policyDigest: hash('3'), badge, interval: (c) => ({ from: Number(c.nbf), until: Number(c.exp) }),
+        accept: async (connection, evidence) => evidence.kind === 'custody-session' && accept(connection, evidence.custody) } },
     });
     // The operator's clock: the only caller of the transaction ceremony and of the observer.
     const publication = createScheduledPublication({ acts, finalizedHead: () => journal.readFinalizedHead(issuer), vault, issuer: owner, chainId: 41,
