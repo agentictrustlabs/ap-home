@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commands, ensureHomeGate, ensureKeyVault, estateTenantLabel, mintEstateToken } from './kms.mts';
+import { commands, ensureHomeGate, ensureKeyVault, estateTenantLabel, mintEstateToken, reviewedLegacyTenantLabel } from './kms.mts';
 import { loadTown } from './town.mts';
 import { RESERVED_IDS } from './declaration.mts';
 
@@ -57,4 +57,25 @@ test('new estate binds after confirmation and retries keep the same keys', () =>
     assert.equal(ensureHomeGate(run, kms, id, label), 'h');
   }
   assert.equal(callers.length, 3);
+});
+test('a legacy tenant is used only under the operator’s exact review, and never created', () => {
+  const legacy = 'ridge/' + id;
+  assert.equal(reviewedLegacyTenantLabel('ridge', id, legacy), legacy);
+  for (const wrong of [id, 'other/' + id, 'ridge/other', label, legacy + ' ', 'Ridge/' + id, ''])
+    assert.throws(() => reviewedLegacyTenantLabel('ridge', id, wrong), /ESTATE_REVIEWED_LEGACY_TENANT/);
+  assert.throws(() => reviewedLegacyTenantLabel(id, id, id + '/' + id), /ESTATE_REVIEWED_LEGACY_TENANT/);
+  const lc = commands(kms, id, id, legacy);
+  // The key service reports that very name: the existing tenant's callers mint.
+  const reads = (name: string | undefined) => (cmd: string) => { assert.equal(cmd, lc.status); return status({ ...state, label: name }); };
+  assert.equal(ensureHomeGate(reads(legacy), kms, id, legacy), 'h');
+  assert.deepEqual(ensureKeyVault(reads(legacy), kms, id, legacy), { relay: 'r', interactions: 'i' });
+  // Any other name there still refuses, the request's own label included; so does a request run against the legacy tenant.
+  for (const name of [undefined, id, 'other/' + id, label]) {
+    assert.throws(() => ensureHomeGate(reads(name), kms, id, legacy), /operator review/);
+    assert.throws(() => mintEstateToken(reads(name), kms, id, legacy, 'river-runtime'), /operator review/);
+  }
+  assert.throws(() => mintEstateToken(reads(legacy), kms, id, label, 'river-runtime'), /operator review/);
+  // No tenant there: nothing is created under a legacy label.
+  const absent = (cmd: string) => { assert.equal(cmd, lc.status); return status({ tenant: false }); };
+  assert.throws(() => ensureKeyVault(absent, kms, id, legacy), /never creates one/);
 });

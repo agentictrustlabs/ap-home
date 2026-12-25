@@ -45,7 +45,7 @@ import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
+import { azArgs, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -136,7 +136,11 @@ const OWN = request.hosting === 'own';
  *  an own-accounts estate, or a town whose names live on its own chain (the names step registers the gate there
  *  BEFORE the Home exists) — the legacy naming/payment gate keys remain, until those paths take the vault key too. */
 function useVaultGate(): boolean { return !OWN && namesAtCommons(); }
-const tenantLabel = estateTenantLabel(TOWN.town, TOWN.chain.id, request);
+// An estate built before the label was bound to its request holds a tenant named `<town>/<id>`. The operator who
+// reviewed it says so on the command; anything but that exact name is refused (kms.mts `reviewedLegacyTenantLabel`).
+const reviewedTenant = process.env.ESTATE_REVIEWED_LEGACY_TENANT;
+const tenantLabel = reviewedTenant ? reviewedLegacyTenantLabel(TOWN.town, request.id, reviewedTenant) : estateTenantLabel(TOWN.town, TOWN.chain.id, request);
+if (reviewedTenant) console.log(`key service tenant: the operator-reviewed legacy label ${tenantLabel}; no tenant is created under it`);
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
 if (!OWN && PART !== 'all') die('this estate is hosted by the town: run --part all');
