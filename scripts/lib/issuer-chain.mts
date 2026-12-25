@@ -31,6 +31,9 @@ export interface IssuerChainInput {
   facets: Array<{ suite: EstateIssuerSuite; akcsKeyId: string; facet: IssuerKeyFacetV1 }>;
   /** What the declaration already publishes: a document signed before is reused, never signed twice. */
   declared?: EstateIssuerV1 | null;
+  /** The status mode the issuer is declared in. Absent: the declared one, or `bootstrap` for a first declaration.
+   *  An estate whose issuing keys are on the isolated listener is `vault` from its first declaration. */
+  statusMode?: EstateIssuerV1['statusMode'];
   /** The agent's custodian (the vault interactions key) and the gas payer (the vault relay key). Needed with `run`. */
   custodian?: LocalAccount;
   relayer?: LocalAccount;
@@ -85,7 +88,7 @@ export async function issuerOnChain(input: IssuerChainInput): Promise<IssuerChai
       entries.push({ suite: f.suite, akcsKeyId: f.akcsKeyId, document: doc, attestation: anchor.uid });
       facets[f.suite] = 'signed';
     }
-    const issuer: EstateIssuerV1 = { type: 'ap.estate-issuer.v1', statusMode: input.declared?.statusMode ?? 'bootstrap', agent, chainId: input.chainId, attestationRegistry: REGISTRY.toLowerCase() as Address, facets: entries };
+    const issuer: EstateIssuerV1 = { type: 'ap.estate-issuer.v1', statusMode: input.statusMode ?? input.declared?.statusMode ?? 'bootstrap', agent, chainId: input.chainId, attestationRegistry: REGISTRY.toLowerCase() as Address, facets: entries };
     for (const l of await facetLiveness(issuer, { client: pc as never, signatures, nowMs: Date.now() })) {
       const suite = input.facets.find((f) => f.facet.keyId === l.keyId)?.suite;
       if (suite && l.live) facets[suite] = 'anchored';

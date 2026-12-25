@@ -81,8 +81,10 @@ export interface OperatorIssuerPins {
   observerUrl: string;
   townFinalityService: string;
   accreditationService: string;
-  /** SHA-256 of the independent approver's token for the issuer host (its Worker is installed by its own ceremony). */
-  approverSha256: string;
+  /** SHA-256 of the independent approver's token for the issuer host, when the approver Worker is installed by a
+   *  ceremony of its own. Absent, the build mints that token into the estate's custody file (`issuer-host`) and
+   *  `issuance-workers` installs it on the approver Worker. */
+  approverSha256?: string;
   /**
    * The estate station's publication process on the operator's host (loopback 8799), all public:
    *   vpcServiceId   the Workers VPC service that reaches it;
@@ -94,24 +96,45 @@ export interface OperatorIssuerPins {
   publication: { vpcServiceId: string; evidence: { issuer: string; audience: string }; keys: Record<'es256-vc-jose' | 'es256-sd-jwt' | 'revision', StatusKeyPin> };
   periodMs?: number;
   tickMs?: number;
+  /** The issue path (estate-issuance-steps.mts `IssuanceOperatorPins`): the VPC service of the estate station's
+   *  authority, the isolated listener's issuance evidence issuer and audience, and what `issuer-pins` prints. */
+  issuance?: import('./estate-issuance-steps.mts').IssuanceOperatorPins;
+  /** The mailbox challenge: the sender address on a zone this account sends from, and optionally a brand and an audience. */
+  mailbox?: { emailFrom: string; brand?: string; audience?: string };
+  /** The town's finality reader over HTTPS, for the operator host's `chain.finalityUrl`. Printed, never used by a Worker. */
+  townFinalityUrl?: string;
+  /** The paths in this file whose values are stand-ins the operator has not supplied yet. A real run refuses a file
+   *  that names any; a dry run prints them. */
+  placeholders?: string[];
 }
 export interface StatusKeyPin { akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } }
-const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'approverSha256', 'commonsEpoch', 'commonsFinalityUrl', 'observerId', 'observerUrl', 'predicate', 'publication', 'rootDigest', 'townFinalityService'];
+const OPERATOR_OPTIONAL = ['approverSha256', 'issuance', 'mailbox', 'periodMs', 'placeholders', 'tickMs', 'townEpoch', 'townFinalityUrl'];
+const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'commonsEpoch', 'commonsFinalityUrl', 'observerId', 'observerUrl', 'predicate', 'publication', 'rootDigest', 'townFinalityService'];
 const statusKey = (k: StatusKeyPin | undefined) => !!k && Object.keys(k).sort().join() === 'akcsKeyId,publicKeyJwk' && /^[\w.:-]{1,200}$/.test(k.akcsKeyId) &&
   Object.keys(k.publicKeyJwk ?? {}).sort().join() === 'crv,kty,x,y' && k.publicKeyJwk.kty === 'EC' && k.publicKeyJwk.crv === 'P-256' && [k.publicKeyJwk.x, k.publicKeyJwk.y].every((c) => /^[\w-]{43}$/.test(c));
 
 export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
   let p: OperatorIssuerPins;
   try { p = JSON.parse(text) as OperatorIssuerPins; } catch { throw Error('the operator\'s issuer pins are not JSON'); }
-  const keys = Object.keys(p ?? {}).filter((k) => !['townEpoch', 'periodMs', 'tickMs'].includes(k)).sort();
-  need(keys.join() === OPERATOR_KEYS.join(), 'the operator\'s issuer pins must name exactly: ' + OPERATOR_KEYS.join(', ') + ' (and optionally townEpoch, periodMs, tickMs)');
+  const keys = Object.keys(p ?? {}).filter((k) => !OPERATOR_OPTIONAL.includes(k)).sort();
+  need(keys.join() === OPERATOR_KEYS.join(), 'the operator\'s issuer pins must name exactly: ' + OPERATOR_KEYS.join(', ') + ' (and optionally ' + OPERATOR_OPTIONAL.join(', ') + ')');
   need(/^eip155:[1-9][0-9]*:0x(?!0{40}$)[0-9a-f]{40}$/.test(p.observerId), 'observerId is an eip155 account in lower case');
   need([p.commonsEpoch, ...(p.townEpoch === undefined ? [] : [p.townEpoch])].every((e) => typeof e === 'string' && !!e && e.length <= 128), 'an epoch is a short string');
   need(HEX32.test(p.predicate) && HEX32.test(p.rootDigest) && HEX32.test(p.accreditation?.uid) && Number.isSafeInteger(p.accreditation.chainId) && p.accreditation.chainId > 0 &&
     Object.keys(p.accreditation).sort().join() === 'chainId,uid', 'predicate, rootDigest and accreditation.uid are 32-byte hex');
   need(httpsOrigin(p.commonsFinalityUrl) && httpsOrigin(p.observerUrl) && p.commonsFinalityUrl !== p.observerUrl, 'the two reader addresses are distinct https origins');
   need(SERVICE.test(p.townFinalityService) && SERVICE.test(p.accreditationService) && p.townFinalityService !== p.accreditationService, 'the two town services are distinct Worker names');
-  need(SHA.test(p.approverSha256), 'approverSha256 is a SHA-256 in hex');
+  need(p.approverSha256 === undefined || SHA.test(p.approverSha256), 'approverSha256 is a SHA-256 in hex');
+  const is = p.issuance;
+  need(is === undefined || (Object.keys(is).every((k) => ['actor', 'baseUrl', 'evidence', 'issuerCallerSha256', 'vpcServiceId'].includes(k)) && UUID.test(is.vpcServiceId) &&
+    is.evidence && Object.keys(is.evidence).every((k) => ['audience', 'issuer', 'managed'].includes(k)) && httpsOrigin(is.evidence.issuer) && /^[A-Za-z0-9._:-]{1,160}$/.test(is.evidence.audience) &&
+    (is.evidence.managed === undefined || (Object.keys(is.evidence.managed).sort().join() === 'clientId,keyUrl,publicKeyJwk' && typeof is.evidence.managed.keyUrl === 'string' && typeof is.evidence.managed.clientId === 'string' &&
+      statusKey({ akcsKeyId: 'managed', publicKeyJwk: is.evidence.managed.publicKeyJwk }))) &&
+    (is.baseUrl === undefined || httpsOrigin(is.baseUrl)) && (is.actor === undefined || ADDRESS.test(is.actor)) && (is.issuerCallerSha256 === undefined || SHA.test(is.issuerCallerSha256))),
+    'issuance names the VPC service id of the estate station\'s authority and the isolated listener\'s issuance evidence issuer and audience (and optionally baseUrl, evidence.managed, actor in lower case, issuerCallerSha256)');
+  need(p.mailbox === undefined || (Object.keys(p.mailbox).every((k) => ['audience', 'brand', 'emailFrom'].includes(k)) && /^[^\s@"']+@[a-z0-9.-]+\.[a-z]{2,}$/.test(p.mailbox.emailFrom)), 'mailbox names emailFrom (and optionally brand, audience)');
+  need(p.townFinalityUrl === undefined || httpsOrigin(p.townFinalityUrl), 'townFinalityUrl is an https origin');
+  need(p.placeholders === undefined || (Array.isArray(p.placeholders) && p.placeholders.every((x) => typeof x === 'string' && /^[\w.-]{1,80}$/.test(x))), 'placeholders is a list of paths');
   const pub = p.publication;
   need(pub && Object.keys(pub).sort().join() === 'evidence,keys,vpcServiceId' && UUID.test(pub.vpcServiceId) &&
     pub.evidence && Object.keys(pub.evidence).sort().join() === 'audience,issuer' && httpsOrigin(pub.evidence.issuer) && /^[A-Za-z0-9._:-]{1,128}$/.test(pub.evidence.audience),
@@ -134,6 +157,8 @@ export interface IssuerTokenDigests {
   senderSha256: string;
   /** issuer host → the estate station's publication process (the vault's `ESTATE_PUBLICATION_TOKEN`). */
   publicationSha256: string;
+  /** approver Worker → issuer host, when the build mints that token (the operator's pins name no `approverSha256`). */
+  approverSha256?: string;
 }
 
 export interface IssuerHostFacts {
@@ -171,7 +196,10 @@ export function issuerHostPlan(f: IssuerHostFacts) {
   need(ADDRESS.test(agent) && f.issuer.chainId === f.chainId && f.issuer.facets?.length === 2 && jose?.akcsKeyId && sdJwt?.akcsKeyId &&
     jose.document.facet.keyId && sdJwt.document.facet.keyId && jose.document.facet.publicKeyJwk, 'the issuer is not declared yet: run the issuer step first');
   need(!facetTypesWork(f.issuer).length, 'the issuer\'s facets do not name every credential type: run issuer-types first');
-  need(Object.values(f.tokens).every((d) => SHA.test(d)) && new Set([...Object.values(f.tokens), f.operator.approverSha256]).size === 5, 'distinct token digests are required');
+  const approverSha256 = f.operator.approverSha256 ?? f.tokens.approverSha256;
+  need(approverSha256 !== undefined, 'no approver token digest: the operator pins name none and the build minted none');
+  const digests = [f.tokens.callerSha256, f.tokens.operatorSha256, f.tokens.senderSha256, f.tokens.publicationSha256, approverSha256];
+  need(digests.every((d) => SHA.test(d)) && new Set(digests).size === 5, 'distinct token digests are required');
   // The declared facets must be over the operator's keys on the isolated listener: the only place a list is signed.
   const keys = f.operator.publication.keys;
   const same = (facet: typeof jose, pin: StatusKeyPin) => facet!.akcsKeyId === pin.akcsKeyId &&
@@ -188,7 +216,7 @@ export function issuerHostPlan(f: IssuerHostFacts) {
     estate: f.estate, estateName: f.estateName, homeOrigin: f.homeOrigin, chainId: f.chainId, issuer: agent,
     keyId: facets[0], akcsKeyId: jose!.akcsKeyId!, facets: [...facets], publicKeyJwk: { kty, crv, x, y },
     resolver, predicate: f.operator.predicate, entryPoint, observerId: f.operator.observerId, townEpoch, commonsEpoch: f.operator.commonsEpoch,
-    callerSha256: f.tokens.callerSha256, approverSha256: f.operator.approverSha256, operatorSha256: f.tokens.operatorSha256,
+    callerSha256: f.tokens.callerSha256, approverSha256, operatorSha256: f.tokens.operatorSha256,
     accreditation: { uid: f.operator.accreditation.uid, chainId: f.operator.accreditation.chainId }, rootDigest: f.operator.rootDigest,
     ...(f.operator.periodMs === undefined ? {} : { periodMs: f.operator.periodMs }), ...(f.operator.tickMs === undefined ? {} : { tickMs: f.operator.tickMs }),
   };

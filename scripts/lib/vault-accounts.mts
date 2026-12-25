@@ -64,3 +64,21 @@ export async function issuerPublicJwks<S extends string>(v: VaultSettings, issue
   }
   return out;
 }
+
+/**
+ * The ADDRESS of one secp256k1 key in the estate's tenant, read through a caller allowed that key's purpose (the
+ * issuance approver's key A through the approver's own caller: kms.mts `bindApprover`). Nothing is signed here; the
+ * token lives only in this process.
+ */
+export async function vaultKeyAddress(v: VaultSettings, token: string, keyId: string, signingPurpose: string): Promise<`0x${string}`> {
+  const missing = (['AKCS_BASE_URL', 'AKCS_TENANT_ID'] as const).filter((k) => !(v[k] ?? '').trim());
+  if (missing.length) throw new Error(`the estate runtime's settings lack ${missing.join(', ')}`);
+  const levels = (v.AKCS_ACCEPTED_PROTECTION_LEVELS ?? 'CVM_DERIVED,CVM_WRAPPED').split(',').map((s) => s.trim()).filter(Boolean);
+  const account = await createKmsViemAccount(buildSignerBackend({
+    backend: 'agentic-kms',
+    agenticKms: { baseUrl: v.AKCS_BASE_URL!, tenantId: v.AKCS_TENANT_ID!, tokenProvider: staticTokenProvider(loadSecret<'akcs-token'>(token)), acceptedProtectionLevels: levels as never, signingPurpose: signingPurpose as never },
+    config: { agenticKeyId: keyId },
+  } as never)) as LocalAccount;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(account.address)) throw new Error('the key service returned no address for that key');
+  return account.address.toLowerCase() as `0x${string}`;
+}

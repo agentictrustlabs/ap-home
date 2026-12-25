@@ -62,7 +62,9 @@ export function reservation(id:string,town:string,bindings:Binding[]) {
   return {host,db};
 }
 
-export async function prepareCloudflare(id:string,town:string,expected?:string) {
+/** `services`: the Home's private service bindings (the mailbox challenge Worker, `MAILBOX_CHALLENGE`). The
+ *  generated config is rebuilt from the template on every build, so a binding lives only if the build names it. */
+export async function prepareCloudflare(id:string,town:string,expected?:string,services:{binding:string;service:string}[]=[]) {
   const name=id+'-home';
   const account=process.env.CLOUDFLARE_ACCOUNT_ID;
   const token=process.env.CLOUDFLARE_API_TOKEN;
@@ -76,6 +78,9 @@ export async function prepareCloudflare(id:string,town:string,expected?:string) 
   const config=JSON.parse(readFileSync(resolve(home,'wrangler.jsonc'),'utf8'));
   Object.assign(config,{name,vars:{...config.vars, ...emailSendLimits(bindings), AP_HOME_DOMAIN:host,AP_HOME_TOWN:town,AP_HOME_ESTATE:id},
     d1_databases:[{binding:'HOME_AUTH',database_name:name+'-auth',database_id:db}]});
+  if (services.some(b=>!/^[A-Z][A-Z0-9_]*$/.test(b.binding) || !/^[a-z0-9-]{1,63}$/.test(b.service) || b.service===name))
+    throw Error('Invalid Home service binding');
+  if (services.length) config.services=services.map(({binding,service})=>({binding,service}));
   checkHomeConfig(config,name);
   writeFileSync(cfg,JSON.stringify(config),{mode:0o600});
   run(['d1','execute','HOME_AUTH','--remote','--config',cfg,'--file','app/_lib/broker.sql','--yes']);
