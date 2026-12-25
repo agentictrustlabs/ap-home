@@ -27,6 +27,9 @@ export const publicationStations={
     authorityPort:8796,publicationPort:8797},
 } as const satisfies Record<string,PublicationStation>;
 export type StationName=keyof typeof publicationStations;
+/** The estate station's authority (Ring 0 spec 465 §6.2.3, apps/agent-runtime/src/evidence/estate-server.ts): the
+ * loopback port reserved above for estate evidence. It publishes nothing, so it is not a publication station. */
+export const estateAuthorityPort=8791;
 
 /** An unknown or absent station is an installation error. There is no default. */
 export function publicationStation(name:unknown):PublicationStation {

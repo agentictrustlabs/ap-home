@@ -14,9 +14,13 @@
 //   the runtime's route   `POST /session/estate-membership` (index.ts): a receipt is relayed to the estate's issuer
 //                         only when this verifier accepts it for the signed-in agent (`relayableMailboxReceipt`).
 //   the membership host   scripts/lib/estate-membership-host.mts `authority.mailbox.verifyMailboxReceipt`
-//   the approver          `membershipApproverReads(host, { mailbox })` in the same file
-//   the evidence authority  evidence/authority.ts `estateEvidence.mailbox`
-// The last three are each operator's own wiring: `mailboxEvidencePorts(env, ledger)` below returns exactly the
+//   the approver          evidence/estate-approver-worker.ts (`estateApproverReads(host, { mailbox })`), with the receipt
+//                         spent in the approver's own ledger object
+//   the evidence authority  evidence/estate-authority-worker.ts `estateEvidence.mailbox`, spent in the authority's own
+//                         ledger object (evidence/authority.ts checks it at every judgement)
+//   the estate station    evidence/estate-evidence-broker.ts, from the public key in its own policy file, spent in its
+//                         own ledger, before it asks the key service for the signature
+// The last four are each operator's own wiring: `mailboxEvidencePorts(env, ledger)` below returns exactly the
 // `EstateEvidencePorts['mailbox']` value they take, from that layer's own variables and its own ledger.
 import {
   parseMailboxReceiptKey, receiptAgent, verifyMailboxReceipt, type MailboxReceiptKey,

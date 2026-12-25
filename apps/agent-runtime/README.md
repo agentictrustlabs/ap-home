@@ -76,6 +76,28 @@ example and is in no wrangler file.
 # plus vars MAILBOX_RECEIPT_JWK, MAILBOX_RECEIPT_ESTATE, MAILBOX_RECEIPT_ORIGIN, MAILBOX_RECEIPT_AUDIENCE.
 ```
 
+## The estate's issuance chain (Ring 0 spec 465 §6.2.3)
+
+An estate credential is signed only under a chain of two delegations: the issuer
+agent's standing wire to an approver key, approved on chain once, and the
+approver's child for one credential, valid 300 seconds and used once. Four
+parties check it, each with its own pins and its own reads. None of them is the
+estate runtime.
+
+| Party | Where | Entry |
+| --- | --- | --- |
+| Standing wire ceremony | operator's console, once | `src/evidence/issuance-standing.ts` `buildIssuanceStanding` |
+| Approver | private Worker, bound only by the authority | `src/evidence/estate-approver-worker.ts`, `wrangler.estate-approver.toml` |
+| Authority (policy) | private Worker, bound only by the runtime as `ESTATE_CREDENTIAL_EVIDENCE` | `src/evidence/estate-authority-worker.ts`, `wrangler.estate-authority.toml` |
+| Estate station | a process on the operator's host, loopback port 8791 | `src/evidence/estate-server.ts` over `estate-evidence-broker.ts` |
+
+The station signs the issuance evidence with the host's managed key and asks the
+key service for the issuing signature itself, with a 30-second token from the
+estate's own exchange. The runtime gets back a signature over one credential
+and holds no caller for the estate's keys. Both wrangler files are templates:
+an estate's release replaces each `replace-` name. Without the
+`ESTATE_CREDENTIAL_EVIDENCE` binding the runtime behaves as before.
+
 ## Deploy: the vault goes first
 
 This runtime reads every owner's Library index through the vault's catalog door (`get_catalog_records` /
