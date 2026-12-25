@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ISSUER_HOST_SECRETS, MEMBERSHIP_CALLER_SECRET, membershipServices, membershipWorkerConfigs, stageIssuerHost, stageMembershipBindings } from './estate-membership.mts';
+import { ISSUER_HOST_SECRETS, MEMBERSHIP_CALLER_SECRET, membershipServices, membershipTrustFile, membershipTrustWorkerConfig, membershipWorkerConfigs, stageIssuerHost, stageMembershipBindings } from './estate-membership.mts';
+import { createMembershipTrustWorker } from '../../apps/agent-runtime/src/estate-membership-trust-worker.ts';
 import { estateIssuerPins } from '../../apps/vault/src/estate-issuer-composition.ts';
 
 const toml = '[env.hope]\nname = "hope-runtime"\n[env.hope.vars]\nESTATE_ID = "hope"\n' +
@@ -36,6 +37,37 @@ test('the trust reader is private: no route, no public host, and only the pinned
   assert.throws(() => membershipWorkerConfigs({ ...input, accreditationService: 'hope-runtime' }), /invalid_membership_installation/);
   assert.throws(() => membershipWorkerConfigs({ ...input, accreditationService: 'hope-vault' }), /invalid_membership_installation/);
   assert.throws(() => membershipWorkerConfigs({ ...input, trustPins: { ...input.trustPins, rootDigest: '0x' + '0'.repeat(64) } }), /invalid_membership_installation/);
+});
+
+test('the trust reader’s settings file is one private Worker bound to the town’s resolver, and the Worker accepts it', () => {
+  const agent = '0x' + '1'.repeat(40);
+  const issuer = JSON.stringify({ type: 'ap.estate-issuer.v1', statusMode: 'vault', agent, chainId: 22, attestationRegistry: '0x' + '3'.repeat(40), facets: [] });
+  const input = { estate: 'hope', runtime: 'hope-runtime', accreditationService: 'town-accreditation',
+    vars: { CHAIN_ID: '22', BROKER_ISS: 'https://home.hope.example', ISSUER: issuer },
+    trustPins: { accreditation: { uid: '0x' + 'a'.repeat(64), chainId: 22 }, rootDigest: '0x' + 'b'.repeat(64) } };
+  const text = membershipTrustWorkerConfig(input);
+  assert.equal(membershipTrustFile('hope'), 'apps/agent-runtime/wrangler.hope-membership-trust.toml');
+  // The name the runtime's ESTATE_MEMBERSHIP_TRUST binding is staged with, and the source beside the settings file.
+  assert.match(text, /^name = "hope-membership-trust"$/m);
+  assert.equal(membershipServices('hope').ESTATE_MEMBERSHIP_TRUST, 'hope-membership-trust');
+  assert.match(text, /^main = "src\/estate-membership-trust-worker\.ts"$/m);
+  // Private: no public host of any kind.
+  assert.match(text, /^workers_dev = false\npreview_urls = false\nroutes = \[\]$/m);
+  // One binding, to the pinned service name, and nothing else bound: no secret, no store, no other Worker.
+  assert.equal(text.match(/^\[\[?[a-z_.]+\]?\]$/gm)?.join(), '[vars],[[services]]');
+  assert.match(text, /\[\[services\]\]\nbinding = "MEMBERSHIP_ACCREDITATION"\nservice = "town-accreditation"\n/);
+  // The Worker's own check accepts exactly these values, read back the way wrangler reads a TOML string.
+  const vars = Object.fromEntries([...text.matchAll(/^([A-Z_]+) = (?:'(.*)'|"(.*)")$/gm)].map((m) => [m[1], m[2] ?? m[3]])) as Record<string, string>;
+  assert.deepEqual(Object.keys(vars), ['CHAIN_ID', 'BROKER_ISS', 'ISSUER', 'ESTATE_MEMBERSHIP_TRUST_PINS']);
+  assert.equal(vars.ISSUER, issuer);
+  assert.deepEqual(JSON.parse(vars.ESTATE_MEMBERSHIP_TRUST_PINS!), input.trustPins);
+  assert.ok(createMembershipTrustWorker({ ...vars, MEMBERSHIP_ACCREDITATION: { resolve: async () => ({ decision: 'not_accredited' }) } } as never));
+  // Another chain's issuer, a missing issuer, the estate's own Workers as the resolver, a token in a value: all refused here.
+  assert.throws(() => membershipTrustWorkerConfig({ ...input, vars: { ...input.vars, CHAIN_ID: '23' } }), /invalid_membership_installation/);
+  assert.throws(() => membershipTrustWorkerConfig({ ...input, vars: { ...input.vars, ISSUER: '{}' } }), /invalid_membership_installation/);
+  assert.throws(() => membershipTrustWorkerConfig({ ...input, accreditationService: 'hope-membership-trust' }), /invalid_membership_installation/);
+  assert.throws(() => membershipTrustWorkerConfig({ ...input, vars: { ...input.vars, BROKER_ISS: 'https://home.hope.example/path' } }), /invalid_membership_installation/);
+  assert.throws(() => membershipTrustWorkerConfig({ ...input, vars: { ...input.vars, ISSUER: issuer.replace('"facets":[]', '"facets":[],"d":"private"') } }), /invalid_membership_installation/);
 });
 
 const vault = '[env.hope]\nname = "hope-vault"\n\n[env.hope.vars]\nESTATE_ID = "hope"\nCHAIN_ID = "22"\n\n' +
