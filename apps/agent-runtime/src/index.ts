@@ -1462,6 +1462,10 @@ app.post('/session/federated-credentials', async (c) => {
     // A fact about public chain state: this account does not own that name now.
     if (e instanceof Error && e.message === 'name_not_owned') return c.json({ error: 'name_not_owned' }, 409);
     // Never relay service, vault or JSON parser details. Re-read state to resume.
+    // The operator's log gets one fixed word when the failure is one: nothing
+    // with a digit run, an address or free text is written.
+    const word = e instanceof Error && /^[a-z][a-z_]{2,48}$/.test(e.message) ? e.message : 'other';
+    console.log(JSON.stringify({ journey: 'refused', action: typeof command?.action === 'string' && /^[a-z-]{2,24}$/.test(command.action) ? command.action : 'other', word }));
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
 });
