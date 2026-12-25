@@ -254,7 +254,7 @@ async function world(options: { mailbox?: boolean } = {}) {
   const listFacet = { ...facet, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES, 'BitstringStatusListCredential'] } as VcJwtIssuerFacet;
   const iso = (s: number) => new Date(time + s * 1000).toISOString();
   const accreditedFor: string[] = [];
-  const verifier = (row: EstateCredentialTypeRow) => createEstateCredentialVerifier(row, {
+  const credentialCheck = (row: EstateCredentialTypeRow) => createEstateCredentialVerifier(row, {
     now: () => time, resolveFacet: async () => ({ ok: true, facet: listFacet }),
     fetchStatusList: async (url) => issueVcJwt(buildStatusListCredential({ issuerDid, listId: url, purpose: url.includes('/revocation/') ? 'revocation' : 'suspension',
       encodedList: await encodeStatusList(createStatusBitstring()), validFrom: iso(-1), validUntil: iso(300) }), { facet: listFacet, signer }),
@@ -263,7 +263,7 @@ async function world(options: { mailbox?: boolean } = {}) {
   const records = new Map<string, MembershipRecordV1>();
   const expected = (who: `0x${string}`): MembershipExpectation => ({ homeOrigin, issuerDid, chainId, member: who });
   const portsFor = (who: `0x${string}`) => (row: EstateCredentialTypeRow, receipt: string | undefined): MembershipHomePorts => ({
-    estate: 'pilot', expected: expected(who), now: () => time, verify: verifier(row),
+    estate: 'pilot', expected: expected(who), now: () => time, verify: credentialCheck(row),
     read: async () => records.get(who + ' ' + row.holderRecord) ?? null,
     write: async (next) => { records.set(who + ' ' + row.holderRecord, next); },
     issuer: runtime, custody, row, ...(receipt ? { receipt } : {}),
@@ -274,7 +274,7 @@ async function world(options: { mailbox?: boolean } = {}) {
   return { host, vault, act, results, records, confirm, verifyMailboxReceipt, acceptMember, sign, signed, calls, world, approverStore, authorityStore,
     chain, config, approve, approverEnv, authority, broker, brokered, askedOfBroker, brokerPins, brokerPorts, brokerBound, keyService, issuingSign, signedByA, prepareIssuance,
     approverCustody, authorityCustody, stationCustody, stationIssue, resolve, publicFetch, facet, publicKeyJwk, evidenceKey,
-    accreditedFor, verifier, expected, body, submit, pass: (ms: number) => { time += ms; vi.setSystemTime(time); }, sec,
+    accreditedFor, credentialCheck, expected, body, submit, pass: (ms: number) => { time += ms; vi.setSystemTime(time); }, sec,
     close: () => { sqlite.close(); vi.unstubAllGlobals(); } };
 }
 
@@ -304,9 +304,9 @@ describe.runIf(sqliteAvailable)('the estate’s two credential types through one
     expect(JSON.stringify(vc)).not.toContain(receipt);
     expect(w.body(w.records.get(member + ' credential.membership:home')!.held!.credential).type).toEqual(['VerifiableCredential', 'OpenBadgeCredential']);
     // The holder's own verifier accepts each under its own row only.
-    expect(await w.verifier(ESTATE_CREDENTIAL_TYPES.email)(kept.held!.credential, w.expected(member))).toBe('valid');
-    expect(await w.verifier(ESTATE_CREDENTIAL_TYPES.member)(kept.held!.credential, w.expected(member))).toBe('unknown');
-    expect(await w.verifier(ESTATE_CREDENTIAL_TYPES.email)(kept.held!.credential, w.expected(stranger))).toBe('unknown');
+    expect(await w.credentialCheck(ESTATE_CREDENTIAL_TYPES.email)(kept.held!.credential, w.expected(member))).toBe('valid');
+    expect(await w.credentialCheck(ESTATE_CREDENTIAL_TYPES.member)(kept.held!.credential, w.expected(member))).toBe('unknown');
+    expect(await w.credentialCheck(ESTATE_CREDENTIAL_TYPES.email)(kept.held!.credential, w.expected(stranger))).toBe('unknown');
     expect(new Set(w.accreditedFor)).toEqual(new Set(['urn:ap:EstateMembership', 'urn:ap:EstateEmailVerified']));
 
     // The receipt was verified by the host, the approver, the authority and the broker, and spent once in each one's
@@ -577,7 +577,7 @@ describe.runIf(sqliteAvailable)('the issuance chain’s threat table', () => {
     for (const bad of [{ ...prepared, evidenceToken: asked.evidenceToken }, { ...prepared, signature: undefined }])
       await expect(signApprovedEstateBadge({ prepareIssuance: async () => bad, issuingSign: w.issuingSign }, order, credential, facet)).rejects.toThrow('estate_badge_evidence');
     const signed = await signApprovedEstateBadge({ prepareIssuance: async () => prepared, issuingSign: w.issuingSign }, order, credential, facet);
-    expect(await w.verifier(ESTATE_CREDENTIAL_TYPES.member)(signed.jwt, w.expected(member))).not.toBe('unknown');
+    expect(await w.credentialCheck(ESTATE_CREDENTIAL_TYPES.member)(signed.jwt, w.expected(member))).not.toBe('unknown');
     expect(w.issuingSign).not.toHaveBeenCalled();
     w.pass(61_000);
     await expect(w.keyService.issue('station', settings.akcsKeyId, asked.bytes, asked.evidenceToken)).rejects.toThrow('key_service_refused:evidence_claims');
