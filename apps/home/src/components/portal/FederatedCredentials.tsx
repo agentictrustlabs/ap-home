@@ -326,7 +326,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       void request(token, { action: 'status' }).then(next => {
         if (current === generation.current && shown(next)) setResult(next);
       }).catch(() => { if (current === generation.current) setRechecking(false); });
-    }, 15000);
+    }, 8000);
     return () => clearTimeout(timer);
   }, [view, busy]);
   const loadSaved = async () => {
