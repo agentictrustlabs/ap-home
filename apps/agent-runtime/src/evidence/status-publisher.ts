@@ -55,7 +55,17 @@ const cache={
   },
 };
 const core={createAkcsEs256Signer,issueStatusRevision,verifyStatusRevision} as unknown as PublicationCore;
-const serve=channel(async(ask:Ask)=>{
+// One line for the operator when a round fails: the last question asked and a
+// fixed word or status code. Never a head, a token, a list or a key reference.
+const reason=(e:unknown)=>{
+  const {message,status,code,name:kind}=(e??{}) as {message?:unknown;status?:unknown;code?:unknown;name?:unknown};
+  const word=(v:unknown)=>typeof v==='string'&&/^[A-Za-z][A-Za-z0-9_ .:-]{0,59}$/.test(v)&&!/[A-Za-z0-9_-]{24,}/.test(v)?v:undefined;
+  return {kind:word(kind),message:word(message),code:word(code)??(Number.isSafeInteger(code)?code:undefined),status:Number.isSafeInteger(status)?status:undefined};
+};
+const serve=channel(async(asked:Ask)=>{
+  let last='begin';
+  const ask:Ask=(method,head)=>{last=method;return asked(method,head);};
+  try{
   const publisher={homeOrigin:station.origin,issuer,liveness:()=>ask('liveness') as Promise<FacetLiveness[]>,now:Date.now};
   const source:IssuerStatusSource={current:()=>ask('current') as Promise<VerifiedStatusHead|null>,
     restore:head=>ask('restore',head) as ReturnType<IssuerStatusSource['restore']>};
@@ -67,5 +77,9 @@ const serve=channel(async(ask:Ask)=>{
   const {sequence,inventoryDigest,revision,lists,validFrom,validUntil}=set;
   return {sequence,inventoryDigest,revision,lists,validFrom,validUntil,
     revisionDigest:'sha256:'+createHash('sha256').update(revision).digest('hex')};
+  }catch(e){
+    console.error(JSON.stringify({publication:name,stage:'round_failed',after:last,...reason(e)}));
+    throw e;
+  }
 });
 if(!process.argv.includes('--check'))publicationListener(serve,callerHash).listen(station.publicationPort,'127.0.0.1');
