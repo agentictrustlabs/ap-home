@@ -55,6 +55,9 @@ import { parseEstateServicesConfig } from '../../apps/home/src/lib/estate-servic
 import { NOT_JOINED, type DeclaredEstateServices, estateServicesChoice, estateServicesDocument, parseFederationBlock, publishedFindings } from './federation.mts';
 import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
+import { ensureRevisionVault, REVISION_KEY_SUFFIXES, readStatus } from './kms.mts';
+import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
+import { stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -250,7 +253,7 @@ function makeCtx(): Ctx {
 }
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
-type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
+type State = { done: string[]; issuerRevision?: { keyId: string; akcsKeyId: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } }; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
 const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 
@@ -609,6 +612,25 @@ async function deployHome(): Promise<void> {
 // ── the steps (ids: plan.mts — the site shows them) ─────────────────────────────────────────────────────────
 /** A step's outcome: a state, or a state with a line for the site (a skipped step says why). Nothing = done. */
 type Outcome = StepState | { state: StepState; detail: string };
+/** The estate issuer's steps and the operator command: run only by name, never as part of a build's list. */
+const ISSUER_ONLY: readonly string[] = [...ESTATE_ISSUER_STEPS, 'issuer-operator'];
+/** One operator call to the issuer host, through the estate runtime's relay (`POST /ops/estate-issuer/<act>`). The
+ *  operator token is read from the estate's custody file; it is never printed and never an argument. */
+async function issuerOperator(act: OperatorAct): Promise<unknown> {
+  const origin = String(decl().hosts?.runtime ?? '').replace(/\/$/, '');
+  const { url, init } = operatorRequest(origin, act, DRY ? 'd'.repeat(43) : localVars().ESTATE_ISSUER_OPERATOR_TOKEN ?? '');
+  if (DRY) { ctx.recorded.push(`POST ${url}   (the operator's token, from the custody file)`); return null; }
+  const r = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(60_000) });
+  if (r.status !== 200) return null;
+  return r.json();
+}
+/** Public stand-ins for a dry run with no operator pins file: shapes only, and no real service is named. */
+function dryOperatorPins() {
+  return { observerId: `eip155:1:${fakeAddr('observer')}`, commonsEpoch: 'ep_dry_commons', townEpoch: 'ep_dry_town', predicate: `0x${createHash('sha256').update('predicate').digest('hex')}`,
+    accreditation: { uid: `0x${createHash('sha256').update('accreditation').digest('hex')}`, chainId: TOWN.chain.id }, rootDigest: `0x${createHash('sha256').update('root').digest('hex')}`,
+    commonsFinalityUrl: 'https://commons-finality.invalid', observerUrl: 'https://observer.invalid', townFinalityService: 'town-finality', accreditationService: 'town-accreditation',
+    approverSha256: createHash('sha256').update('approver').digest('hex'), evidence: { issuer: 'https://revision-evidence.invalid', audience: 'dry', vpcServiceId: fakeUuid('vpc') } };
+}
 type Step = { title: string; run: () => Promise<Outcome | void> };
 
 /** The chain token lives only in this variable until bootstrap seals it into the custody file. Never in process.env. */
@@ -1295,6 +1317,130 @@ const steps: Record<string, Step> = {
       return outcome;
     },
   },
+  // ── THE ESTATE ISSUER (Ring 0 spec 465 §6.2, docs/runbooks/connect-credential-acts.md "Builder steps") ──────────
+  // Six steps and one command, run one at a time with `--only <step>`. None is in the one-click list. Each reads
+  // first, does only what is missing, and says in a dry run what it would change outside this checkout
+  // (estate-issuer-steps.mts `ESTATE_ISSUER_STEP_EFFECTS`). They take the town from this build's own resolution, so a
+  // town from a signed descriptor works as one with a committed profile.
+  'issuer-types': {
+    title: 'Name every credential type on the issuer\'s facets',
+    run: async () => {
+      const missing = facetTypesWork(decl().issuer);
+      if (!missing.length) return { state: 'done', detail: 'both facets already name every credential type the estate issues' };
+      // The `issuer` step builds each facet from the estate's type table and signs and anchors what the chain lacks.
+      console.log(`  facets to sign and anchor again: ${missing.join(', ')}`);
+      const outcome = await steps.issuer!.run();
+      const left = facetTypesWork(decl().issuer);
+      if (left.length && !DRY) return { state: 'waiting', detail: `the issuer step did not publish ${left.join(', ')} yet: ${typeof outcome === 'object' ? outcome.detail : outcome ?? ''}` };
+      return 'done';
+    },
+  },
+  'issuer-revision': {
+    title: 'Make the revision key and its caller in the key service',
+    run: async () => {
+      const vault = withEgress(az, cvm, TOWN.kms, request.id, () => ensureRevisionVault(cvm, TOWN.kms, request.id, tenantLabel), REVISION_KEY_SUFFIXES);
+      if (!vault.caller) return { state: 'waiting', detail: `revision key ${vault.publicationKeyId} is in the key service; its caller is not usable: ${vault.blocked}` };
+      let publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string };
+      if (DRY) publicKeyJwk = { kty: 'EC', crv: 'P-256', x: createHash('sha256').update('xrev').digest('base64url'), y: createHash('sha256').update('yrev').digest('base64url') };
+      else {
+        const token = mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-issuer-revision`);
+        publicKeyJwk = (await (await import('../lib/vault-accounts.mts')).issuerPublicJwks(wranglerVars(TOML_PATHS.runtime, request.id), token, { revision: vault.keyId })).revision;
+      }
+      state.issuerRevision = { keyId: vault.publicationKeyId, akcsKeyId: vault.keyId, publicKeyJwk };
+      save();
+      return { state: 'done', detail: `revision key ${vault.publicationKeyId} and caller ${request.id}-issuer-revision. The key service signs with it only under its [revision_evidence] verifier: the operator's revision broker must be installed and pinned there.` };
+    },
+  },
+  'issue-caller': {
+    title: 'Check the credential-signing caller (the operator binds it)',
+    run: async () => {
+      // Binding `<estate>-issue` is the operator's own ceremony, from a pinned operator checkout, never a build job
+      // (issue-operator.mts says why). This step only reads whether it is there.
+      const bound = DRY ? false : readStatus(cvm, TOWN.kms, request.id).callers.includes(`${request.id}-issue`);
+      if (bound) return { state: 'done', detail: `${request.id}-issue is bound; its one-hour token is renewed by the operator's ceremony` };
+      return { state: 'waiting', detail: `${request.id}-issue is not bound. From the operator's pinned checkout: pnpm exec tsx scripts/estate-oneclick/issue-operator.mts /absolute/operator-profile.json (a preview), then the same with --run` };
+    },
+  },
+  'issuer-host': {
+    title: 'Install the issuer host: status mode vault, bindings, callers, both Workers',
+    run: async () => {
+      const d = decl();
+      const pinsFile = process.env.ESTATE_ISSUER_PINS_FILE;
+      if (!pinsFile && !DRY) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s public pins for this estate (estate-issuer-steps.mts `OperatorIssuerPins`)' };
+      const operator = parseOperatorIssuerPins(pinsFile ? readFileSync(pinsFile, 'utf8') : JSON.stringify(dryOperatorPins()));
+      if (!state.issuerRevision) return { state: 'waiting', detail: 'run issuer-revision first' };
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      // The five tokens. Minted once, kept in the estate's custody file (0600, sealed with the build's checkpoint),
+      // installed as Worker secrets. Only their digests go into settings.
+      const TOKENS = { caller: 'ESTATE_MEMBERSHIP_ISSUER_TOKEN', operator: 'ESTATE_ISSUER_OPERATOR_TOKEN', sender: 'ISSUER_SENDER_TOKEN', evidence: 'REVISION_EVIDENCE_TOKEN' } as const;
+      let local = localVars();
+      const fresh: string[] = [];
+      for (const name of Object.values(TOKENS)) if (!local[name]) fresh.push(`${name}=${randomBytes(32).toString('base64url')}`);
+      if (fresh.length) {
+        writeFileSync(LOCAL, `${readFileSync(LOCAL, 'utf8').replace(/\n?$/, '\n')}# the estate issuer's callers (docs/runbooks/connect-credential-acts.md)\n${fresh.join('\n')}\n`, { mode: 0o600 });
+        local = localVars();
+      }
+      const sha = (v: string) => createHash('sha256').update(v).digest('hex');
+      const plan = issuerHostPlan({
+        estate: request.id, estateName: d.name ?? request.name ?? request.id, homeOrigin: `https://${d.homeHost}`, chainId: TOWN.chain.id,
+        ...(TOWN.descriptor ? { descriptorEpoch: TOWN.descriptor.epoch } : {}),
+        resolver: rv.PROFILE_RESOLVER ?? '', entryPoint: rv.ENTRY_POINT ?? '', issuer: d.issuer, tenantId: rv.AKCS_TENANT_ID ?? request.id,
+        revision: state.issuerRevision, operator,
+        tokens: { callerSha256: sha(local[TOKENS.caller]!), operatorSha256: sha(local[TOKENS.operator]!), senderSha256: sha(local[TOKENS.sender]!), evidenceSha256: sha(local[TOKENS.evidence]!) },
+        vault: names.vault, runtime: names.runtime,
+      });
+      // 1. Settings, this estate's blocks only. A value already there under another setting stops the step.
+      writeFileSync(TOML_PATHS.vault, stageIssuerHost(readFileSync(TOML_PATHS.vault, 'utf8'), plan.vault));
+      writeFileSync(TOML_PATHS.runtime, stageIssuerRuntime(stageMembershipBindings(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, names.vault), plan.runtime));
+      const recordJson = JSON.stringify(plan.record);
+      if (JSON.stringify(d.issuer) !== recordJson) writeDecl({ ...d, issuer: plan.record });
+      if (rv.ISSUER !== recordJson) setVar('runtime', 'ISSUER', recordJson);
+      // 2. Secrets. The two status callers' tokens come from the key service and go to the VAULT; the runtime's own
+      //    status caller is removed, because a runtime that serves the vault's lists must hold none.
+      const listToken = DRY ? 'dry' : mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-issuer`);
+      const revisionToken = DRY ? 'dry' : mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-issuer-revision`);
+      putSecret('vault', 'ISSUER_SENDER_TOKEN', local[TOKENS.sender]!);
+      putSecret('vault', 'REVISION_EVIDENCE_TOKEN', local[TOKENS.evidence]!);
+      putSecret('vault', 'AKCS_ISSUER_TOKEN', listToken);
+      putSecret('vault', 'AKCS_ISSUER_REVISION_TOKEN', revisionToken);
+      putSecret('runtime', 'ESTATE_MEMBERSHIP_ISSUER_TOKEN', local[TOKENS.caller]!);
+      if (state.issuerTokenInstalled) {
+        wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
+        state.issuerTokenInstalled = false;
+        save();
+      }
+      // 3. Both Workers. The vault first: the runtime's new bindings name its entrypoints.
+      deployWorker('vault');
+      deployWorker('runtime');
+      if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
+      state.issuerDeployed = createHash('sha256').update(recordJson).digest('hex');
+      state.operatorNotes = [...state.operatorNotes.filter((n) => !n.startsWith('Estate issuer:')),
+        `Estate issuer: the vault secret COMMONS_RPC_URL is the operator's to set (it carries a reader token). Add this estate to the revision broker on the operator's machine (broker.json estates[], with the operator's own rpcUrl and finalityUrl) and restart it: ${JSON.stringify(plan.broker)}. Open the enrolment with issuer-enrol.`];
+      save();
+      return { state: 'done', detail: 'the issuer host is installed in the vault Worker; the runtime sends its commitments and serves its lists' };
+    },
+  },
+  'issuer-enrol': {
+    title: 'Enrol the issuer at sequence 1',
+    run: async () => {
+      const reply = await issuerOperator('enrol') as { state?: string; sequence?: number } | null;
+      return DRY ? 'done' : enrolOutcome(reply);
+    },
+  },
+  'issuer-founded': {
+    title: 'Check the founding credential',
+    run: async () => (DRY ? (await issuerOperator('read'), 'done') : foundedOutcome(await issuerOperator('read') as never)),
+  },
+  // The operator command: `--only issuer-operator --act read|enrol`. It prints the host's own answer.
+  'issuer-operator': {
+    title: 'Call the issuer host as the operator',
+    run: async () => {
+      const act = (arg('act') ?? 'read') as OperatorAct;
+      const reply = await issuerOperator(act);
+      console.log(JSON.stringify(reply, null, 2));
+      return { state: 'done', detail: `issuer host ${act} answered` };
+    },
+  },
   accredit: {
     title: 'Confirm the town accreditation of the registered estate',
     run: async () => accreditation({
@@ -1508,7 +1654,12 @@ async function main() {
   // A resumed build of a descriptor town's estate gets the public-fetch flag even when its Worker settings were written
   // before the flag was (the first Front Range Town estate): the changed sections then redeploy below.
   if (TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
-  for (const id of stepsFor(PART).filter((s) => s !== 'handover')) {
+  const named = !!ONLY && ISSUER_ONLY.includes(ONLY);
+  if (named && ONLY !== 'issuer-operator') {
+    const effect = ESTATE_ISSUER_STEP_EFFECTS[ONLY as EstateIssuerStep];
+    console.log(`${ONLY}\n  reads:   ${effect.reads}\n  changes: ${effect.changes}`);
+  }
+  for (const id of named ? [ONLY!] : stepsFor(PART).filter((s) => s !== 'handover')) {
     const st = steps[id];
     if (!st) throw new Error(`no step ${id}`);
     if (ONLY && id !== ONLY) continue;
@@ -1517,7 +1668,8 @@ async function main() {
     // A deploy is done only for the settings it deployed: if this estate's Worker sections changed since (a corrected
     // setting, say), the run deploys again rather than leave the live estate on the old ones.
     // Accreditation can be withdrawn even when a previous build finished.
-    const done = id !== 'accredit' && state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
+    // The issuer's steps read the live state every time: none is ever skipped as "already done".
+    const done = id !== 'accredit' && !named && state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
       && (id !== 'deploy' || state.deployedDigest === deployedDigest());
     if (id === 'deploy' && state.done.includes(id) && !done) console.log('its Worker settings changed since they were deployed — deploying again');
     if (done) { await report({ step: id, state: 'done', detail: 'already done' }); continue; }
@@ -1533,7 +1685,7 @@ async function main() {
       const notes = PART === 'town' || PART === 'finish' ? { operatorNotes: state.operatorNotes } : {};
       const delivered = await report({ step: id, state: outcome, ...(detail ? { detail } : {}), checkpoint: cp, ...notes }, cp ? { retries: 4 } : {});
       if (cp && SITE && !delivered && !DRY) throw new Error('the site did not confirm the custody checkpoint — stopping rather than risk losing the only copy');
-      if (outcome === 'done' && id !== 'accredit') state.done.push(id);
+      if (outcome === 'done' && id !== 'accredit' && !named) state.done.push(id);
       save();
       if (id !== 'save') persist(`estate: ${request.id} — ${id}`);
     } catch (e) {

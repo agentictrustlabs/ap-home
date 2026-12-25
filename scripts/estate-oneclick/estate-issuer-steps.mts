@@ -1,0 +1,234 @@
+// THE ESTATE ISSUER'S BUILD STEPS, the plans (docs/runbooks/connect-credential-acts.md "Builder steps"). Pure: every
+// function here takes values and returns what a step would stage, bind or ask. Nothing in this file reads a file,
+// opens a socket, runs a command or holds a secret. run.mts binds each plan to the build's own tools.
+//
+// The steps are separately runnable (`run.mts --only <step>`); none is part of the one-click list (plan.mts), so an
+// estate that does not issue is built exactly as before. Each is idempotent and reads before it writes. They work for
+// a town from a signed descriptor as for one with a committed profile: every chain value comes from the build's own
+// resolved town (`resolveTown()`), the estate's generated settings and the operator's public pins file, never from a
+// default town.
+//
+//   issuer-types      the issuer's two facets name every credential type the estate issues (three for the JOSE facet)
+//   issuer-revision   the revision key and its dedicated caller in the key service
+//   issue-caller      the credential-signing caller, bound by the operator's own ceremony (issue-operator.mts)
+//   issuer-host       status mode `vault`, the vault and runtime bindings, the callers' tokens, both Workers deployed
+//   issuer-enrol      enrolment at sequence 1, through the issuer host's own `enrol()`
+//   issuer-founded    the founding credential check
+import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
+
+export const ESTATE_ISSUER_STEPS = ['issuer-types', 'issuer-revision', 'issue-caller', 'issuer-host', 'issuer-enrol', 'issuer-founded'] as const;
+export type EstateIssuerStep = (typeof ESTATE_ISSUER_STEPS)[number];
+
+/** What each step changes outside this checkout. The builder prints this before it does anything (`--dry-run`), and
+ *  the operator reads it to know what a step touches on ground shared with other estates. */
+export const ESTATE_ISSUER_STEP_EFFECTS: Record<EstateIssuerStep, { reads: string; changes: string }> = {
+  'issuer-types': { reads: 'the declared issuer and the facets live on the town chain',
+    changes: 'when a facet lacks a type name: the issuer agent signs and anchors the corrected facet on the town chain (two operations through the key service), the runtime\'s ISSUER setting and one runtime deploy. Otherwise nothing.' },
+  'issuer-revision': { reads: 'the estate\'s tenant in the shared key service',
+    changes: 'one P-256 key `<estate>-issuer-publication-connect-1` and one caller `<estate>-issuer-revision` in the estate\'s OWN tenant of the shared key service (creating a key unseals: the key service\'s egress opens and closes). No other tenant is touched.' },
+  'issue-caller': { reads: 'the estate\'s tenant in the shared key service',
+    changes: 'nothing from the build. It prints the operator\'s command; the operator\'s ceremony binds `<estate>-issue` and installs a one-hour token on the estate runtime.' },
+  'issuer-host': { reads: 'the estate\'s generated Worker settings and the operator\'s public pins',
+    changes: 'this estate\'s blocks in the generated vault and runtime settings; Worker secrets on this estate\'s vault and runtime (tokens minted here, and the two status callers\' tokens from the key service); one deploy of each. It removes the runtime\'s own status caller token. Nothing on the chain, nothing in another estate.' },
+  'issuer-enrol': { reads: 'the issuer host\'s status',
+    changes: 'ONE transaction on the town chain from the issuer agent (the status commitment for the empty head, sponsored by the town\'s paymaster) and the journal record in the issuer\'s vault. Repeating it sends nothing once enrolled.' },
+  'issuer-founded': { reads: 'the issuer host\'s status', changes: 'nothing.' },
+};
+
+const ADDRESS = /^0x(?!0{40}$)[0-9a-f]{40}$/;
+const HEX32 = /^0x(?!0{64}$)[0-9a-f]{64}$/;
+const SHA = /^[0-9a-f]{64}$/;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const ID = /^[a-z][a-z0-9-]{1,30}$/;
+const SERVICE = /^[a-z0-9-]{1,63}$/;
+function need(ok: unknown, why: string): asserts ok { if (!ok) throw Error(why); }
+const httpsOrigin = (u: unknown): u is string => { try { return typeof u === 'string' && u.startsWith('https://') && new URL(u).origin === u; } catch { return false; } };
+
+// ── issuer-types ──────────────────────────────────────────────────────────────────────────────────────────
+
+interface DeclaredIssuer { statusMode?: string; agent?: string; chainId?: number; facets?: { suite: string; akcsKeyId?: string; document: { facet: { keyId?: string; credentialTypes?: readonly string[]; publicKeyJwk?: Record<string, unknown> } } }[] }
+
+/** The suites whose declared facet does not name exactly the estate's credential types. Empty: nothing to do. */
+export function facetTypesWork(issuer: DeclaredIssuer | null | undefined): string[] {
+  const suites = Object.keys(ESTATE_ISSUER_CREDENTIAL_TYPES) as (keyof typeof ESTATE_ISSUER_CREDENTIAL_TYPES)[];
+  if (!issuer?.facets) return [...suites];
+  return suites.filter((suite) => {
+    const have = issuer.facets!.find((f) => f.suite === suite)?.document.facet.credentialTypes;
+    const want = ESTATE_ISSUER_CREDENTIAL_TYPES[suite];
+    return !have || have.length !== want.length || want.some((t, i) => have[i] !== t);
+  });
+}
+
+// ── the operator's public pins ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What only the operator knows, all public: who observes, where the other operator's readers are, which predicate
+ * the town registered for status, the town's accreditation of this estate, and the names of the town's private
+ * Workers. A file the operator writes (`ESTATE_ISSUER_PINS_FILE`); the builder never guesses one of these.
+ */
+export interface OperatorIssuerPins {
+  observerId: string;
+  commonsEpoch: string;
+  /** Needed only for a town with no signed descriptor; a descriptor town's epoch is in its descriptor. */
+  townEpoch?: string;
+  predicate: string;
+  accreditation: { uid: string; chainId: number };
+  rootDigest: string;
+  commonsFinalityUrl: string;
+  observerUrl: string;
+  townFinalityService: string;
+  accreditationService: string;
+  /** SHA-256 of the independent approver's token for the issuer host (its Worker is installed by its own ceremony). */
+  approverSha256: string;
+  /** The key service's `[revision_evidence]` verifier and the VPC service that reaches the operator's broker. */
+  evidence: { issuer: string; audience: string; vpcServiceId: string };
+  periodMs?: number;
+  tickMs?: number;
+}
+const OPERATOR_KEYS = ['accreditation', 'accreditationService', 'approverSha256', 'commonsEpoch', 'commonsFinalityUrl', 'evidence', 'observerId', 'observerUrl', 'predicate', 'rootDigest', 'townFinalityService'];
+
+export function parseOperatorIssuerPins(text: string): OperatorIssuerPins {
+  let p: OperatorIssuerPins;
+  try { p = JSON.parse(text) as OperatorIssuerPins; } catch { throw Error('the operator\'s issuer pins are not JSON'); }
+  const keys = Object.keys(p ?? {}).filter((k) => !['townEpoch', 'periodMs', 'tickMs'].includes(k)).sort();
+  need(keys.join() === OPERATOR_KEYS.join(), 'the operator\'s issuer pins must name exactly: ' + OPERATOR_KEYS.join(', ') + ' (and optionally townEpoch, periodMs, tickMs)');
+  need(/^eip155:[1-9][0-9]*:0x(?!0{40}$)[0-9a-f]{40}$/.test(p.observerId), 'observerId is an eip155 account in lower case');
+  need([p.commonsEpoch, ...(p.townEpoch === undefined ? [] : [p.townEpoch])].every((e) => typeof e === 'string' && !!e && e.length <= 128), 'an epoch is a short string');
+  need(HEX32.test(p.predicate) && HEX32.test(p.rootDigest) && HEX32.test(p.accreditation?.uid) && Number.isSafeInteger(p.accreditation.chainId) && p.accreditation.chainId > 0 &&
+    Object.keys(p.accreditation).sort().join() === 'chainId,uid', 'predicate, rootDigest and accreditation.uid are 32-byte hex');
+  need(httpsOrigin(p.commonsFinalityUrl) && httpsOrigin(p.observerUrl) && p.commonsFinalityUrl !== p.observerUrl, 'the two reader addresses are distinct https origins');
+  need(SERVICE.test(p.townFinalityService) && SERVICE.test(p.accreditationService) && p.townFinalityService !== p.accreditationService, 'the two town services are distinct Worker names');
+  need(SHA.test(p.approverSha256), 'approverSha256 is a SHA-256 in hex');
+  need(p.evidence && Object.keys(p.evidence).sort().join() === 'audience,issuer,vpcServiceId' && httpsOrigin(p.evidence.issuer) &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(p.evidence.audience) && UUID.test(p.evidence.vpcServiceId), 'evidence names the key service\'s revision evidence issuer, audience and the broker\'s VPC service id');
+  return p;
+}
+
+// ── issuer-host ───────────────────────────────────────────────────────────────────────────────────────────
+
+/** The five tokens the step mints or carries, by where each one's SHA-256 is pinned. Only digests appear in a plan. */
+export interface IssuerTokenDigests {
+  /** runtime → issuer host (the runtime's `ESTATE_MEMBERSHIP_ISSUER_TOKEN`). */
+  callerSha256: string;
+  /** operator → issuer host (kept in the estate's custody file). */
+  operatorSha256: string;
+  /** issuer host → the runtime's sender (the vault's `ISSUER_SENDER_TOKEN`). */
+  senderSha256: string;
+  /** issuer host → the operator's revision broker (the vault's `REVISION_EVIDENCE_TOKEN`). */
+  evidenceSha256: string;
+}
+
+export interface IssuerHostFacts {
+  estate: string;
+  estateName: string;
+  homeOrigin: string;
+  chainId: number;
+  /** A descriptor town's deployment epoch; undefined for a town with a committed profile. */
+  descriptorEpoch?: string;
+  /** From the estate's generated runtime settings: the town's profile resolver and EntryPoint. */
+  resolver: string;
+  entryPoint: string;
+  /** The declared issuer (`ap.estate-issuer.v1`), as the `issuer` step published it. */
+  issuer: DeclaredIssuer;
+  /** The estate's tenant in the key service, and the revision key the `issuer-revision` step made. */
+  tenantId: string;
+  revision: { keyId: string; akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
+  operator: OperatorIssuerPins;
+  tokens: IssuerTokenDigests;
+  vault: string;
+  runtime: string;
+}
+
+/**
+ * Everything the `issuer-host` step stages, from facts. It returns the vault's pins (`ESTATE_ISSUER_HOST`), the
+ * runtime sender's pins (`ISSUER_SENDER`), the issuer record in status mode `vault`, the inputs of the two staging
+ * functions (estate-membership.mts), and the entry the OPERATOR adds to the revision broker's configuration on the
+ * operator's machine. The builder never installs that entry.
+ */
+export function issuerHostPlan(f: IssuerHostFacts) {
+  need(ID.test(f.estate) && !!f.estateName && httpsOrigin(f.homeOrigin) && Number.isSafeInteger(f.chainId) && f.chainId > 0, 'invalid estate facts');
+  const resolver = String(f.resolver).toLowerCase(), entryPoint = String(f.entryPoint).toLowerCase();
+  need(ADDRESS.test(resolver) && ADDRESS.test(entryPoint), 'the estate\'s runtime settings lack PROFILE_RESOLVER or ENTRY_POINT');
+  const townEpoch = f.descriptorEpoch ?? f.operator.townEpoch;
+  need(typeof townEpoch === 'string' && !!townEpoch, 'no town epoch: a descriptor town carries it, any other town\'s operator pins it (townEpoch)');
+  const agent = String(f.issuer?.agent).toLowerCase();
+  const jose = f.issuer?.facets?.find((x) => x.suite === 'es256-vc-jose'), sdJwt = f.issuer?.facets?.find((x) => x.suite === 'es256-sd-jwt');
+  need(ADDRESS.test(agent) && f.issuer.chainId === f.chainId && f.issuer.facets?.length === 2 && jose?.akcsKeyId && sdJwt?.akcsKeyId &&
+    jose.document.facet.keyId && sdJwt.document.facet.keyId && jose.document.facet.publicKeyJwk, 'the issuer is not declared yet: run the issuer step first');
+  need(!facetTypesWork(f.issuer).length, 'the issuer\'s facets do not name every credential type: run issuer-types first');
+  need(Object.values(f.tokens).every((d) => SHA.test(d)) && new Set([...Object.values(f.tokens), f.operator.approverSha256]).size === 5, 'five distinct token digests are required');
+  need(UUID.test(f.revision.akcsKeyId) && f.revision.keyId === 'issuer-publication:' + jose!.document.facet.keyId!.split(':').at(-1) &&
+    Object.keys(f.revision.publicKeyJwk).sort().join() === 'crv,kty,x,y', 'the revision key is not made yet: run issuer-revision first');
+  need(SERVICE.test(f.vault) && SERVICE.test(f.runtime) && new Set([f.vault, f.runtime, f.operator.townFinalityService, f.operator.accreditationService]).size === 4, 'the Worker names must be distinct');
+  const { kty, crv, x, y } = jose!.document.facet.publicKeyJwk as { kty: string; crv: string; x: string; y: string };
+  const facets = [jose!.document.facet.keyId!, sdJwt!.document.facet.keyId!] as const;
+
+  const hostPins = {
+    estate: f.estate, estateName: f.estateName, homeOrigin: f.homeOrigin, chainId: f.chainId, issuer: agent,
+    keyId: facets[0], akcsKeyId: jose!.akcsKeyId!, facets: [...facets], publicKeyJwk: { kty, crv, x, y },
+    resolver, predicate: f.operator.predicate, entryPoint, observerId: f.operator.observerId, townEpoch, commonsEpoch: f.operator.commonsEpoch,
+    callerSha256: f.tokens.callerSha256, approverSha256: f.operator.approverSha256, operatorSha256: f.tokens.operatorSha256,
+    accreditation: { uid: f.operator.accreditation.uid, chainId: f.operator.accreditation.chainId }, rootDigest: f.operator.rootDigest,
+    ...(f.operator.periodMs === undefined ? {} : { periodMs: f.operator.periodMs }), ...(f.operator.tickMs === undefined ? {} : { tickMs: f.operator.tickMs }),
+  };
+  const senderPins = { issuer: agent, chainId: f.chainId, resolver, predicate: f.operator.predicate, entryPoint, townEpoch, callerSha256: f.tokens.senderSha256 };
+  const record = { ...f.issuer, statusMode: 'vault' };
+  return {
+    hostPins, senderPins, record,
+    /** `stageIssuerHost` on the vault's generated settings. */
+    vault: { estate: f.estate, pins: hostPins, townFinalityService: f.operator.townFinalityService, commonsFinalityUrl: f.operator.commonsFinalityUrl,
+      observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, senderEntrypoint: 'IssuerSender',
+      publisher: { record, revision: f.revision, evidenceVpcServiceId: f.operator.evidence.vpcServiceId } },
+    /** `stageIssuerRuntime` and `stageMembershipBindings` on the runtime's generated settings. */
+    runtime: { estate: f.estate, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
+    /** The estate's entry in the operator's revision broker (`/etc/ap-estate-revision/broker.json` `estates[]`), less
+     *  the two reader addresses only the operator holds (`rpcUrl`, `finalityUrl`). */
+    broker: { pins: { estate: f.estate, issuer: 'eip155:' + f.chainId + ':' + agent, homeOrigin: f.homeOrigin, lists: [...facets], tenantId: f.tenantId,
+      keyId: f.revision.akcsKeyId, publicationKeyId: f.revision.keyId, evidence: { issuer: f.operator.evidence.issuer, audience: f.operator.evidence.audience },
+      chainId: f.chainId, townEpoch, resolver, predicate: f.operator.predicate, maxPerHour: 6 }, callerSha256: f.tokens.evidenceSha256 },
+    /** Worker secrets by Worker. Names only. */
+    secrets: {
+      vault: ['ISSUER_SENDER_TOKEN', 'AKCS_ISSUER_TOKEN', 'AKCS_ISSUER_REVISION_TOKEN', 'REVISION_EVIDENCE_TOKEN', 'COMMONS_RPC_URL'],
+      runtime: ['ESTATE_MEMBERSHIP_ISSUER_TOKEN'],
+      /** Removed from the runtime: with the vault publishing, the runtime holds no status caller. */
+      runtimeRemoved: ['AKCS_ISSUER_TOKEN'],
+    },
+  };
+}
+export type IssuerHostPlan = ReturnType<typeof issuerHostPlan>;
+
+// ── issuer-enrol · issuer-founded · the operator command ──────────────────────────────────────────────────
+
+export type OperatorAct = 'read' | 'enrol';
+/** The operator's call: the estate runtime's relay to the issuer host (apps/agent-runtime/src/estate-issuer-operator.ts). */
+export function operatorRequest(runtimeOrigin: string, act: OperatorAct, token: string): { url: string; init: { method: 'POST'; headers: Record<string, string>; body: string } } {
+  need(httpsOrigin(runtimeOrigin), 'the runtime\'s address is an https origin');
+  need(act === 'read' || act === 'enrol', 'the operator command is read or enrol');
+  need(/^[\w-]{43,128}$/.test(token), 'no operator token: the issuer-host step keeps it in the estate\'s custody file');
+  return { url: runtimeOrigin + '/ops/estate-issuer/' + (act === 'read' ? 'status' : 'enrol'), init: { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: '{}' } };
+}
+
+type Outcome = { state: 'done' | 'waiting' | 'failed'; detail: string };
+interface IssuerStatus { issuer?: { enrolled?: boolean; founded?: boolean; sequence?: number | null }; clock?: { lastError?: string | null; lastTick?: { state?: string } | null } | null; lists?: { state?: string; error?: string; sequence?: number } | null }
+
+/** What `issuer-enrol` reports from the host's answer to `enrol()`. `pending` is "run the step again", never a failure. */
+export function enrolOutcome(reply: { state?: string; sequence?: number } | null): Outcome {
+  if (reply?.state === 'enrolled' && Number.isSafeInteger(reply.sequence)) return { state: 'done', detail: 'the issuer is enrolled; its head is sequence ' + reply.sequence };
+  if (reply?.state === 'pending') return { state: 'waiting', detail: 'the enrolment commitment is not final on the town chain yet: run this step again in a minute. Nothing is sent twice.' };
+  return { state: 'failed', detail: 'the issuer host refused the enrolment (is the operator token the one its pins name, and is the host deployed?)' };
+}
+
+/**
+ * The founding credential check. An issuer with no credential publishes nothing, so the first publication of an
+ * issuer with one member would mark that member. The estate's first resident receives the founding credential before
+ * the estate is opened to others; this step only reads whether that has happened.
+ */
+export function foundedOutcome(status: IssuerStatus | null): Outcome {
+  const issuer = status?.issuer;
+  if (!issuer) return { state: 'failed', detail: 'the issuer host did not answer its status read' };
+  if (!issuer.enrolled) return { state: 'waiting', detail: 'the issuer is not enrolled yet: run issuer-enrol' };
+  if (!issuer.founded) return { state: 'waiting', detail: 'the issuer holds no credential yet: issue its founding credential (the estate\'s first resident connects once), then run this step again' };
+  const lists = status!.lists;
+  const said = lists?.state === 'failed' ? '; its lists were not published on the last tick (' + (lists.error ?? 'no reason kept') + ')' : lists ? '; lists ' + lists.state + ' for sequence ' + lists.sequence : '; this host publishes no lists';
+  return { state: 'done', detail: 'enrolled at sequence ' + issuer.sequence + ' with a founding credential' + said };
+}
