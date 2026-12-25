@@ -1,6 +1,6 @@
 // The only public projection of a holder's Spec 462 ceremony. Credentials,
 // proofs, private references and verification receipts remain server-side.
-export type BadgeType = 'EmailVerified' | 'NameRegistered';
+export type BadgeType = 'EmailVerified' | 'NameRegistered' | 'EstateMember';
 export type Standing = 'valid' | 'suspended' | 'revoked' | 'unknown';
 export interface Quote {
   operationId: string; subject: string; name: string; price: string; expiresAt: number;
@@ -8,6 +8,9 @@ export interface Quote {
 }
 export type JourneyAction =
   | { action: 'status' | 'connect' | 'connect-and-save' | 'disconnect' | 'resend' | 'resume' | 'reconcile' }
+  /** Ask the estate to attest this person's membership and keep the credential.
+   * It does nothing when one is held or the estate does not offer the type. */
+  | { action: 'join' }
   | { action: 'send'; email: string }
   | { action: 'restart'; email: string }
   | { action: 'confirm' | 'confirm-and-save'; code: string }
@@ -19,7 +22,9 @@ export type JourneyAction =
 export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' | 'disputed' };
 export type Display = Standing | 'offered' | 'none' | 'declined';
 export interface JourneyView {
-  email: Display; name: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  email: Display; name: Display; member: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  /** This estate offers the member credential, so `join` can obtain one. */
+  memberOffered?: true;
   /** The private mailbox needs its own current, user-approved delegation. */
   mailboxGrantRequired?: true;
   /** Present only after the person explicitly disconnected this mailbox. */

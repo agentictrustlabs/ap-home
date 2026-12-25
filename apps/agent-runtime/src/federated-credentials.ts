@@ -13,8 +13,8 @@ export type ReceiptExpected = Connection & Omit<HomeScope, 'subject'> & {
   challenge: string; receiptRef: string; offerRef: string;
 };
 type Command = {
-  operation: 'send' | 'confirm' | 'resume' | 'receipt' | 'offer' | 'registered' | 'enrol';
-  purpose: 'email.connect' | 'name.register';
+  operation: 'send' | 'confirm' | 'resume' | 'receipt' | 'offer' | 'registered' | 'enrol' | 'member';
+  purpose: 'email.connect' | 'name.register' | 'estate.member';
   connection?: Connection; challenge?: string; reference?: string; operationId?: string;
 };
 type Confirmed = { state: 'recorded'; receiptRef: string; offerRef: string; delivered?: { receipt: string; credential: string } } | { state: 'pending' | 'refused' };
@@ -23,6 +23,9 @@ export interface PrivateIssuers<Proof> {
   confirm(proof: Proof, challenge: string, code: string): Promise<Confirmed>;
   resume(proof: Proof, challenge: string): Promise<Confirmed>;
   registered(proof: Proof, operationId: string): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }>;
+  /** Reserve, sign and enrol this person's member credential (spec 465 §4).
+   * The proof is the whole request: the issuer recomputes everything from it. */
+  member(proof: Proof): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }>;
   receipt(proof: Proof, reference: string): Promise<string>;
   offer(proof: Proof, reference: string): Promise<Offer>;
 }
@@ -34,11 +37,13 @@ export interface HolderChecks<Proof> {
   open(email: string, scope: HomeScope, previous?: Connection): Promise<Connection>;
   restartable(scope: HomeScope, connection: Connection): Promise<boolean>;
   // Current session and holder proof of possession, externally signed. No code in this proof.
-  // `enrolled` accompanies a proof about a name the person already owns.
-  proof(scope: HomeScope & Command, enrolled?: Enrolled): Promise<Proof>;
+  // `enrolled` accompanies a proof about a name the person already owns, and a
+  // membership accompanies the estate's member attestation.
+  proof(scope: HomeScope & Command, enrolled?: Enrolled | Membership): Promise<Proof>;
   receipt(jwt: string, expected: ReceiptExpected): Promise<boolean>;
   // Re-evaluate live accredited grant, issuer key, signed VC, canonical status,
   // subject and definition. Name requires FINAL owner, epoch and cross-chain evidence.
+  // Member requires this estate and origin as its claims. It has no chain owner.
   verify(offer: Offer, expected: Expectation): Promise<Standing>;
 }
 /** Public chain coordinates of one registration, as the naming issuer's
@@ -52,6 +57,10 @@ export interface RegistrationWire {
 /** What the holder signs over for a name it already owns. Both ids are
  * functions of the coordinates. The issuer recomputes them from the chain. */
 export type Enrolled = { operationId: string; quoteDigest: string; name: string; holder: string };
+/** What the holder signs over for the estate's member attestation. The id is
+ * `digest({type:'estate.member.v1',subject,estate,origin})`, recomputed at every
+ * layer. The handle is saved before the first proof and never changes. */
+export type Membership = { operationId: string; holder: string };
 export interface NameEnrolments<Proof> {
   /** Null when this subject does not own that name now. */
   locate(name: string, scope: HomeScope): Promise<unknown | null>;
@@ -106,6 +115,8 @@ export interface JourneyOptions<Proof> extends HomeScope {
   sponsorship?: ProtectedNaming; now?: () => number;
   /** Present when this Home may enrol an owned name. Exclusive with `sponsorship` per record. */
   enrolments?: NameEnrolments<Proof>;
+  /** Present when this estate offers `EstateMember`. The digest is the one used for name ids. */
+  members?: { digest(value: object): string };
   /** A fresh opaque reference. The default draws 32 random bytes. */
   reference?: () => string;
 }
@@ -115,7 +126,7 @@ type Enrolment = Enrolled & { state: 'located' | 'enrolled' | 'refused'; registr
 type RecordV1 = {
   type: 'ap.home-federated-credentials.v1'; revision: number; subject: string; estate: string; audience: string;
   origin: string; connection?: Delivery; purchase?: Purchase; EmailVerified?: Badge; NameRegistered?: Badge;
-  enrolment?: Enrolment;
+  enrolment?: Enrolment; EstateMember?: Badge; membership?: Membership;
 };
 const opaque = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]{22,128}$/.test(s);
 const account = (s: unknown): s is string => typeof s === 'string' && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(s);
@@ -141,7 +152,7 @@ function safeQuote(q: Quote, name: string, subject: string, now: number): Quote 
 }
 
 export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
-  const { subject, estate, origin, audience, issuers, checks, vault, sponsorship, enrolments } = o;
+  const { subject, estate, origin, audience, issuers, checks, vault, sponsorship, enrolments, members } = o;
   const reference = o.reference ?? (() => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
   const scope = { subject, estate, origin, audience };
@@ -173,7 +184,22 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       const { operationId, name } = enrolled(data.enrolment);
       return { operationId, name };
     };
+    // The member operation is a function of this scope. A stored value is only compared.
+    const membership = (): Membership => {
+      const m = data.membership;
+      requireThat(members && m && Object.keys(m).sort().join(' ') === 'holder operationId' && operation(m.operationId) &&
+        m.operationId === members.digest({ type: 'estate.member.v1', subject, estate, origin }) &&
+        opaque(m.holder) && m.holder !== m.operationId);
+      return { operationId: m.operationId, holder: m.holder };
+    };
     const proof = async (type: BadgeType, command: Omit<Command, 'purpose' | 'connection' | 'operationId'>) => {
+      requireThat(type === 'EmailVerified' || type === 'NameRegistered' || type === 'EstateMember');
+      if (type === 'EstateMember') {
+        const member = membership();
+        const p = await checks.proof({ ...scope, ...command, purpose: 'estate.member', operationId: member.operationId }, member);
+        requireThat(!!p);
+        return p;
+      }
       // A name is either bought through the sponsor or enrolled as already owned.
       const owned = type === 'NameRegistered' && !data.purchase ? enrolled(data.enrolment) : undefined;
       const p = await checks.proof({ ...scope, ...command, ...(type === 'EmailVerified'
@@ -200,6 +226,8 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
     let delivered: { receipt: string; credential: string } | undefined;
     const hold = async (type: BadgeType, badge: Badge) => {
       requireThat(opaque(badge.offerRef) && !badge.declined);
+      // The issuer's member references begin with `b`. No other type's does.
+      requireThat(type !== 'EstateMember' || (!!members && badge.offerRef.startsWith('b')));
       const offer = badge.held ?? (type === 'EmailVerified' && delivered
         ? { type, format: 'vc+jwt' as const, credential: delivered.credential }
         : await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef));
@@ -360,7 +388,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       case 'decline': {
         exact(input, ['action', 'type']);
         const { type } = input;
-        requireThat(type === 'EmailVerified' || type === 'NameRegistered');
+        requireThat(type === 'EmailVerified' || type === 'NameRegistered' || (type === 'EstateMember' && !!members));
         const badge = data[type];
         requireThat(badge && opaque(badge.offerRef) && !badge.declined);
         if (badge.held && input.action === 'accept') break;
@@ -456,14 +484,47 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         await save();
         break;
       }
+      case 'join': {
+        // The estate attests that this person's sign-in controls her agent here
+        // (spec 465 §4). Each step is saved before the next, so a retry resumes
+        // the same reservation. Where the type is not offered this is a read.
+        exact(input, ['action']);
+        if (!members) break;
+        let badge = data.EstateMember;
+        if (badge?.held || badge?.declined) break;
+        if (!badge) {
+          const operationId = members.digest({ type: 'estate.member.v1', subject, estate, origin });
+          requireThat(operation(operationId));
+          if (!data.membership) {
+            // Saved before the first proof: the issuer's reservation names this handle.
+            data.membership = { operationId, holder: reference() };
+            membership();
+            await save();
+          }
+          const member = membership();
+          const result = await issuers.member(await proof('EstateMember', { operation: 'member', reference: member.operationId }));
+          if (result.state === 'pending') break;
+          requireThat(result.state === 'recorded' && opaque(result.offerRef) && result.offerRef.startsWith('b') &&
+            result.offerRef !== member.operationId && result.offerRef !== member.holder);
+          badge = data.EstateMember = { offerRef: result.offerRef };
+          await save();
+        }
+        // Keep it now when it verifies. Otherwise it stays offered and `accept`
+        // finishes it: the issuer's published status may not include it yet.
+        let kept = false;
+        try { await hold('EstateMember', badge); kept = true; } catch { /* still offered */ }
+        if (kept) await save();
+        break;
+      }
       default: throw new Error('credential_action_refused');
     }
-    const [email, name] = await Promise.all([display('EmailVerified'), display('NameRegistered')]);
+    const [email, name, member] = await Promise.all([display('EmailVerified'), display('NameRegistered'),
+      members ? display('EstateMember') : 'none' as const]);
     // The send proof just established the active mailbox. Probe for expiry
     // on subsequent reads, including a cooldown replay, and before a restart.
     const restartAvailable = !challengeSaved && await canRestart();
     const retryAfterSeconds = Math.ceil(((data.connection?.retryAt ?? 0) - now()) / 1000);
-    return { email, name, ...(retryAfterSeconds > 0 ? { retryAfterSeconds } : {}), connected: data.connection?.linked === true,
+    return { email, name, member, ...(members ? { memberOffered: true as const } : {}), ...(retryAfterSeconds > 0 ? { retryAfterSeconds } : {}), connected: data.connection?.linked === true,
       ...(data.connection?.linked === false ? { emailDisconnected: true } : {}),
       ...(restartAvailable ? { emailRestartAvailable: true } : {}),
       ...(data.connection?.linked === undefined && data.connection?.receiptExpiresBy !== undefined &&

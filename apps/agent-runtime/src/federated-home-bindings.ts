@@ -6,7 +6,7 @@ import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 // roots, bearer passthrough to issuers, or credential sent to the sponsor.
 import {
   createHomeCredentialJourney, type HomeScope, type JourneyOptions,
-  type PrivateIssuers, type ProtectedNaming, type Enrolled, type NameEnrolments,
+  type PrivateIssuers, type ProtectedNaming, type Enrolled, type Membership, type NameEnrolments,
 } from './federated-credentials';
 import { createHomeOfferVerifier, type HomeIssuerProfile, type IssuerProfiles, type HomeOfferReaders, type VerifiedStatusPair } from './federated-offers';
 
@@ -53,6 +53,7 @@ export function privateIssuers<Proof>(service: Service): PrivateIssuers<Proof> {
     confirm: (proof, challenge, code) => post('confirm', { proof, challenge, code }),
     resume: (proof, challenge) => post('resume', { proof, challenge }),
     registered: (proof, operationId) => post('registered', { proof, operationId }),
+    member: proof => post('member', { proof }),
     offer: (proof, offerRef) => post('offer', { proof, offerRef }),
     receipt: async (proof, receiptRef) => (await post<{receipt: string}>('receipt', { proof, receiptRef })).receipt,
   };
@@ -162,6 +163,8 @@ function journeyIssuers(service: Service, canceled?: AbortSignal, mark: Mark = (
     confirm: (p, challenge, code) => finish('confirm', email(p), challenge, code),
     resume: (p, challenge) => finish('resume', email(p), challenge),
     registered: (p, id) => forProof(p).registered(p.proof, id),
+    // Only the naming station issues the member type. There is no other route.
+    member: p => { if (p.station !== 'names') throw Error('credential_action_refused'); return forProof(p).member(p.proof); },
     offer: (p, ref) => forProof(p).offer(p.proof, ref),
     receipt: (p, ref) => direct.receipt(email(p).proof, ref),
   };
@@ -170,7 +173,7 @@ function journeyIssuers(service: Service, canceled?: AbortSignal, mark: Mark = (
 /** Called with only the exact custody-grade Home identity verified by the A2A runtime. */
 export function federatedHome(
   env: FederatedHomeEnv, identity: Omit<HomeScope, 'audience'>, session: string, vault: JourneyOptions<string>['vault'], now: () => number = Date.now,
-  consent?: (intent:HolderIntent, enrolled?:Enrolled) => Promise<string>, canceled?: AbortSignal,
+  consent?: (intent:HolderIntent, enrolled?:Enrolled | Membership) => Promise<string>, canceled?: AbortSignal,
 ) {
   if (!env.FEDERATED_CREDENTIALS_PROFILE || !env.FEDERATED_ISSUERS || !env.FEDERATED_RECEIPTS ||
       !env.FEDERATED_HOLDER || !env.FEDERATED_TRUST || env.FEDERATED_RECEIPTS === env.FEDERATED_ISSUERS)
@@ -216,6 +219,17 @@ export function federatedHome(
       },
     };
   }
+  // The member type is the naming issuer's second type (spec 465 §4): the same
+  // account, DID, key and status lists under its own definition. Absent from
+  // the profile, it is simply not offered and nothing else changes.
+  const memberProfile = profiles.EstateMember, nameProfile = profiles.NameRegistered;
+  if (memberProfile && (!nameHolderService || !nameIssuerService || !consent || !nameProfile ||
+      (['account', 'did', 'keyId', 'revocationList', 'suspensionList'] as const).some(k =>
+        typeof memberProfile[k] !== 'string' || memberProfile[k] !== nameProfile[k]) ||
+      memberProfile.publicKeyJwk?.x !== nameProfile.publicKeyJwk?.x || memberProfile.publicKeyJwk?.y !== nameProfile.publicKeyJwk?.y ||
+      memberProfile.typeId === nameProfile.typeId || memberProfile.typeId === profiles.EmailVerified.typeId))
+    throw new Error('incomplete_member_bindings');
+  const members = memberProfile ? { digest: credentialDigestOf } : undefined;
   const nameHolder = privatePost(nameHolderService, 'holder');
   const holder = privatePost(env.FEDERATED_HOLDER, 'holder');
   const issuerService = env.FEDERATED_ISSUERS;
@@ -274,7 +288,7 @@ export function federatedHome(
     try { return await run(...args); } finally { mark(stage + '_done'); }
   };
   const journey = createHomeCredentialJourney<HomeProof>({
-    ...scope, now, sponsorship, enrolments, issuers: journeyIssuers(issuerService, canceled, mark, nameIssuerService),
+    ...scope, now, sponsorship, enrolments, members, issuers: journeyIssuers(issuerService, canceled, mark, nameIssuerService),
     vault: { read: timed('vault_read', vault.read), write: timed('vault_write', vault.write) },
     checks: {
       async open(email, scope, previous) {
@@ -291,12 +305,17 @@ export function federatedHome(
         const deadline = Date.now() + 110_000;
         if (cmd.subject !== scope.subject || cmd.estate !== scope.estate || cmd.origin !== scope.origin ||
             cmd.audience !== scope.audience) throw Error('credential_action_refused');
+        if (cmd.purpose === 'estate.member' && !(enrolled && members && !('name' in enrolled))) throw Error('credential_action_refused');
         if (enrolled) {
           // One consent, one handle, one proof. Nothing here is reused.
-          const issuer = profiles.NameRegistered?.account.split(':')[2];
-          if (!consent || !enrolments || !issuer || cmd.purpose !== 'name.register' || cmd.operationId !== enrolled.operationId)
+          const member = !('name' in enrolled);
+          const issuer = (member ? memberProfile : profiles.NameRegistered)?.account.split(':')[2];
+          if (!consent || !issuer || cmd.operationId !== enrolled.operationId ||
+              (member ? !members || cmd.purpose !== 'estate.member' : !enrolments || cmd.purpose !== 'name.register'))
             throw Error('credential_action_refused');
-          const intent = issuerIntent(scope, cmd, {EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE), NameRegistered:issuer});
+          // Each purpose names only its own issuer entry, so neither command can be read as the other.
+          const intent = issuerIntent(scope, cmd, {EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE),
+            ...(member ? {EstateMember:issuer} : {NameRegistered:issuer})});
           const approved = await consent(structuredClone(intent), structuredClone(enrolled));
           if (canceled?.aborted || typeof approved !== 'string' || !approved || approved === session) throw Error('holder_proof_required');
           const { proof } = await nameHolder<{ proof: string }>('proof', { session:approved, scope:cmd }, { signal:canceled });

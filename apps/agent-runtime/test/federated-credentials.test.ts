@@ -451,3 +451,127 @@ describe('Home personal credential ceremony', () => {
     await expect(approveEstateBadge(env, opts, 'session', body)).rejects.toThrow('approval_refused');
   });
 });
+
+// The estate's member credential (spec 465 §4).
+describe('Home member credential', () => {
+  const digest = (value: object) => '0x' + Buffer.from(JSON.stringify(value)).toString('hex').padEnd(64, '0').slice(-64);
+  function joining() {
+    const f = fixture();
+    const { subject, estate, origin } = f.opts;
+    const operationId = digest({ type: 'estate.member.v1', subject, estate, origin });
+    const offerRef = 'b' + crypto.randomUUID().slice(1);
+    const writes: any[] = [];
+    const write = f.opts.vault.write;
+    f.opts.vault.write = async (type, record) => { writes.push(structuredClone(record)); await write(type, record); };
+    const member = vi.fn(async (_proof: string): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }> =>
+      ({ state: 'recorded', offerRef }));
+    const verify = vi.fn(async (): Promise<'valid' | 'unknown' | 'revoked'> => 'valid');
+    f.opts.members = { digest };
+    f.opts.issuers.member = member;
+    f.opts.checks.verify = verify;
+    f.offer.mockImplementation(async () => ({ type: 'EstateMember' as never, format: 'vc+jwt' as const, credential: 'private.member.jwt' }));
+    return { ...f, operationId, offerRef, writes, member, verify };
+  }
+
+  it('issues, verifies and keeps the credential in one action, and does nothing once it is held', async () => {
+    const f = joining();
+    expect(await f.act({ action: 'status' })).toMatchObject({ member: 'none', memberOffered: true });
+    expect(await f.act({ action: 'join' })).toMatchObject({ member: 'valid', memberOffered: true, email: 'none', name: 'none' });
+    // The handle is saved before the first proof, then the offer, then the verified credential.
+    expect(f.writes.map(w => [!!w.membership, w.EstateMember?.offerRef, !!w.EstateMember?.held])).toEqual([
+      [true, undefined, false], [true, f.offerRef, false], [true, f.offerRef, true]]);
+    const membership = f.writes[0].membership;
+    expect(membership).toEqual({ operationId: f.operationId, holder: expect.stringMatching(/^[A-Za-z0-9_-]{22,128}$/) });
+    expect(f.writes.every(w => JSON.stringify(w.membership) === JSON.stringify(membership))).toBe(true);
+    const scope = { subject: f.opts.subject, estate: f.opts.estate, origin: f.opts.origin, audience: f.opts.audience };
+    expect(f.proof.mock.calls).toEqual([
+      [{ ...scope, purpose: 'estate.member', operation: 'member', reference: f.operationId, operationId: f.operationId }, membership],
+      [{ ...scope, purpose: 'estate.member', operation: 'offer', reference: f.offerRef, operationId: f.operationId }, membership],
+    ]);
+    expect(f.member).toHaveBeenCalledExactlyOnceWith('presentation');
+    // This estate, this origin and this agent are what the verifier is asked about. No name.
+    expect(f.verify).toHaveBeenCalledWith({ type: 'EstateMember', format: 'vc+jwt', credential: 'private.member.jwt' },
+      { ...scope, type: 'EstateMember', offerRef: f.offerRef });
+    expect(f.view().EstateMember.held).toEqual({ type: 'EstateMember', format: 'vc+jwt', credential: 'private.member.jwt' });
+    // Held: a later join writes nothing and asks no one. Standing is still rechecked for the view.
+    f.proof.mockClear();
+    const revision = f.view().revision;
+    expect(await f.act({ action: 'join' })).toMatchObject({ member: 'valid' });
+    f.verify.mockResolvedValueOnce('revoked');
+    expect(await f.act({ action: 'join' })).toMatchObject({ member: 'revoked' });
+    expect(f.view().revision).toBe(revision);
+    expect(f.proof).not.toHaveBeenCalled();
+    expect(f.member).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the offer for accept when it cannot be verified yet, and resumes the same reservation', async () => {
+    const f = joining();
+    f.verify.mockResolvedValue('unknown');
+    expect(await f.act({ action: 'join' })).toMatchObject({ member: 'offered' });
+    expect(f.view().EstateMember).toEqual({ offerRef: f.offerRef });
+    await expect(f.act({ action: 'accept', type: 'EstateMember' })).rejects.toThrow('credential_action_refused');
+    expect(f.view().EstateMember).toEqual({ offerRef: f.offerRef });
+    f.verify.mockResolvedValue('valid');
+    expect(await f.act({ action: 'accept', type: 'EstateMember' })).toMatchObject({ member: 'valid' });
+    expect(f.member).toHaveBeenCalledOnce();
+    // A pending or failed issue keeps the handle, so the next proof meets the same reservation.
+    const g = joining();
+    g.member.mockResolvedValueOnce({ state: 'pending' }).mockRejectedValueOnce(Error('offline'));
+    expect(await g.act({ action: 'join' })).toMatchObject({ member: 'none' });
+    await expect(g.act({ action: 'join' })).rejects.toThrow();
+    expect(await g.act({ action: 'join' })).toMatchObject({ member: 'valid' });
+    expect(new Set(g.proof.mock.calls.map(([, m]) => JSON.stringify(m))).size).toBe(1);
+    expect(g.writes.filter(w => w.membership && !w.EstateMember)).toHaveLength(1);
+    // A decline is kept. Join does not undo it.
+    const h = joining();
+    h.verify.mockResolvedValue('unknown');
+    await h.act({ action: 'join' });
+    expect(await h.act({ action: 'decline', type: 'EstateMember' })).toMatchObject({ member: 'declined' });
+    expect(await h.act({ action: 'join' })).toMatchObject({ member: 'declined' });
+    expect(h.member).toHaveBeenCalledOnce();
+  });
+
+  it('recomputes the operation, and refuses a stored one, a refusal and a reference of another type', async () => {
+    let f = joining();
+    await f.act({ action: 'status' });
+    // A stored membership whose operation is not this scope's digest is never signed over.
+    const tampered = { type: 'ap.home-federated-credentials.v1', revision: 1, subject: f.opts.subject, estate: f.opts.estate,
+      audience: f.opts.audience, origin: f.opts.origin };
+    for (const membership of [{ operationId: '0x' + '4'.repeat(64), holder: crypto.randomUUID() },
+      { operationId: f.operationId, holder: f.operationId }, { operationId: f.operationId, holder: crypto.randomUUID(), name: 'sample.me' }]) {
+      f = joining();
+      await f.opts.vault.write('credential.federated:home', { ...tampered, membership });
+      await expect(f.act({ action: 'join' })).rejects.toThrow('credential_action_refused');
+      expect(f.proof).not.toHaveBeenCalled();
+      expect(f.member).not.toHaveBeenCalled();
+    }
+    for (const result of [{ state: 'refused' as const }, { state: 'recorded' as const, offerRef: 'a' + crypto.randomUUID().slice(1) },
+      { state: 'recorded' as const, offerRef: f.operationId }]) {
+      f = joining();
+      f.member.mockResolvedValue(result);
+      await expect(f.act({ action: 'join' })).rejects.toThrow('credential_action_refused');
+      expect(f.view().EstateMember).toBeUndefined();
+    }
+    // A credential of another type is not kept as a member credential.
+    f = joining();
+    f.offer.mockImplementation(async () => ({ type: 'NameRegistered' as never, format: 'vc+jwt' as const, credential: 'private.name.jwt' }));
+    expect(await f.act({ action: 'join' })).toMatchObject({ member: 'offered' });
+    expect(f.verify).not.toHaveBeenCalled();
+    await expect(f.act({ action: 'join', extra: 1 } as never)).rejects.toThrow();
+  });
+
+  it('answers unchanged where the estate does not offer the type', async () => {
+    const f = fixture();
+    const member = vi.fn();
+    f.opts.issuers.member = member;
+    const before = await f.act({ action: 'status' });
+    expect(before).toMatchObject({ member: 'none' });
+    expect(before).not.toHaveProperty('memberOffered');
+    expect(await f.act({ action: 'join' })).toEqual(before);
+    expect(f.view()).toBeNull();
+    await expect(f.act({ action: 'accept', type: 'EstateMember' })).rejects.toThrow();
+    await expect(f.act({ action: 'decline', type: 'EstateMember' })).rejects.toThrow();
+    expect(member).not.toHaveBeenCalled();
+    expect(f.proof).not.toHaveBeenCalled();
+  });
+});
