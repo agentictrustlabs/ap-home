@@ -55,7 +55,13 @@ export function estateApproverReads(host: ApproverHost, reads: ApproverReads): P
     },
     async readApprovedBadge(order) {
       const live = await reads.facet(order);
-      return live ? host.approvedBadge(order.operation as `0x${string}`, live) : null;
+      if (!live) return null;
+      // The facet's public fields and no other (`ApprovedEstateBadge.facet`). The facet read from the chain is the
+      // whole signed document (`type`, `validFrom`, ...); `checkEstateBadge` accepts exactly these five, here and at
+      // the authority, so an unprojected facet was refused by its shape on every approval.
+      const { subjectAgent, keyId, suite, publicKeyJwk, credentialTypes } = live;
+      return host.approvedBadge(order.operation as `0x${string}`, { subjectAgent, keyId, suite,
+        ...(publicKeyJwk ? { publicKeyJwk: { ...publicKeyJwk } } : {}), ...(credentialTypes ? { credentialTypes: [...credentialTypes] } : {}) });
     },
   };
 }
