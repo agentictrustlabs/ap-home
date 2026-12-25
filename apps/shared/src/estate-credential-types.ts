@@ -63,9 +63,10 @@ export const ESTATE_CREDENTIAL_TYPE_NAMES = Object.freeze({
     // published yet. The literal stands here until that release is pinned; then import the constant.
     assurance: 'estate-observed-mailbox',
     holderRecord: 'credential.estate-email:home', holderRecordType: 'ap.home-estate-email.v1', holderFlag: 'estateEmail',
-    // The federation station's Email Verified lives 24 hours (its policy's `maxLifetimeSeconds: 86400` and its
-    // profile's `lifetimeSeconds`). The estate's is the same, so a verifier reads one lifetime for both.
-    lifetimeSeconds: 24 * 60 * 60,
+    // 30 days. The federation station's Email Verified lives 24 hours, and a copy of that here would ask a person
+    // for a new code every day: this credential is issued only from a fresh mailbox challenge (spec 465 §6.3 rule 3),
+    // never from a later passkey sign-in. The lifetime is part of the type's policy, so it changes the policy digest.
+    lifetimeSeconds: 30 * 24 * 60 * 60,
     facetCredentialTypes: Object.freeze(['urn:ap:EstateEmailVerified']),
     resource: 'EmailVerified/1',
   }),

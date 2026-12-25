@@ -166,7 +166,7 @@ describe.runIf(sqliteAvailable)('the estate’s two credential types through one
     expect(vc).toMatchObject({ type: ['VerifiableCredential', 'urn:ap:EstateEmailVerified'], issuer: issuerDid, holder: 'eip155:41:' + member,
       credentialSubject: { mailboxVerified: true } });
     expect(Object.keys(vc.credentialSubject)).toEqual(['mailboxVerified']);
-    expect(Date.parse(vc.validUntil) - Date.parse(vc.validFrom)).toBe(86_400_000);
+    expect(Date.parse(vc.validUntil) - Date.parse(vc.validFrom)).toBe(2_592_000_000);
     expect(JSON.stringify(vc)).not.toContain(receipt);
     expect(w.body(w.records.get(member + ' credential.membership:home')!.held!.credential).type).toEqual(['VerifiableCredential', 'OpenBadgeCredential']);
     // The holder's own verifier accepts each under its own row only.

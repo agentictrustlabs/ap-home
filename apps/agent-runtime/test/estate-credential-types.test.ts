@@ -94,11 +94,11 @@ describe('the email row', () => {
   const input = { homeOrigin, issuerDid: 'did:web:home.example:a:' + hex('1'), estateName: 'Hope', chainId: 22, member: hex('2'),
     id: 'ec1b52fd-a4ab-46d3-b205-95fc4ec8a708', from: 1_800_000_000,
     credentialStatus: bitstringStatusEntries({ index: 7, revocationList: homeOrigin + '/status/k/revocation/0', suspensionList: homeOrigin + '/status/k/suspension/0' }) };
-  it('is Email Verified as the estate observed it: its own type, label, rule, record and a 24 hour lifetime', () => {
+  it('is Email Verified as the estate observed it: its own type, label, rule, record and a 30 day lifetime', () => {
     expect(email).toMatchObject({ key: 'email', typeId: 'urn:ap:EstateEmailVerified', vcTypes: ['urn:ap:EstateEmailVerified'],
       signedType: 'urn:ap:EstateEmailVerified', achievementType: null, ruleId: 'mailbox-challenge-v1', evidenceKind: 'mailbox-challenge',
       assurance: 'estate-observed-mailbox', holderRecord: 'credential.estate-email:home', holderRecordType: 'ap.home-estate-email.v1',
-      holderFlag: 'estateEmail', lifetimeSeconds: 86_400, facetCredentialTypes: ['urn:ap:EstateEmailVerified'] });
+      holderFlag: 'estateEmail', lifetimeSeconds: 2_592_000, facetCredentialTypes: ['urn:ap:EstateEmailVerified'] });
   });
   it('has a valid definition and policy under the estate’s own label, never the independent station’s', () => {
     const { definition, policy, pins, schema } = email.profile(homeOrigin);
@@ -106,7 +106,7 @@ describe('the email row', () => {
     expect(credentialProfileDigests(definition, policy)).toEqual(pins);
     expect(definition.id).toBe('urn:ap:EstateEmailVerified');
     expect(definition.openBadge).toBeUndefined();
-    expect(policy).toMatchObject({ assurance: 'estate-observed-mailbox', requiredEvidence: ['mailbox-challenge'], maxEvidenceAgeSeconds: 300, maxLifetimeSeconds: 86_400 });
+    expect(policy).toMatchObject({ assurance: 'estate-observed-mailbox', requiredEvidence: ['mailbox-challenge'], maxEvidenceAgeSeconds: 300, maxLifetimeSeconds: 2_592_000 });
     expect(policy.assurance).not.toBe('independent-mailbox-control');
     expect(schema).toMatchObject({ properties: { mailboxVerified: { const: true } }, required: ['mailboxVerified'], additionalProperties: false });
     expect(email.profile('https://other.example').pins).not.toEqual(pins);
@@ -128,8 +128,8 @@ describe('the email row', () => {
     const { '@context': _terms, ...claims } = vc;
     expect(JSON.stringify(claims)).not.toMatch(/@|addressCommitment|commitment|mailto/i);
     expect(vc.credentialProfile).toEqual(email.profile(homeOrigin).pins);
-    expect(Date.parse(vc.validUntil as string) - Date.parse(vc.validFrom as string)).toBe(86_400_000);
-    expect(email.interval(vc)).toEqual({ from: input.from, until: input.from + 86_400 });
+    expect(Date.parse(vc.validUntil as string) - Date.parse(vc.validFrom as string)).toBe(2_592_000_000);
+    expect(email.interval(vc)).toEqual({ from: input.from, until: input.from + 2_592_000 });
     expect(() => email.build({ ...input, issuerDid: 'did:web:elsewhere.example:a:' + hex('1') })).toThrow();
     expect(() => email.build({ ...input, id: 'nope' })).toThrow();
   });
