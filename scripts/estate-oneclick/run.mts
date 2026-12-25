@@ -1568,17 +1568,27 @@ const steps: Record<string, Step> = {
       const plan = issuerHostPlan({
         estate: request.id, estateName: d.name ?? request.name ?? request.id, homeOrigin: `https://${d.homeHost}`, chainId: TOWN.chain.id,
         ...(TOWN.descriptor ? { descriptorEpoch: TOWN.descriptor.epoch } : {}),
-        resolver: rv.PROFILE_RESOLVER ?? '', entryPoint: rv.ENTRY_POINT ?? '', issuer: d.issuer, operator,
+        resolver: rv.PROFILE_RESOLVER ?? '', entryPoint: rv.ENTRY_POINT ?? '', issuer: DRY ? (await declaredOrPlannedIssuer(d, operator)).issuer : d.issuer, operator,
         tokens: { callerSha256: sha(local[TOKENS.caller]!), operatorSha256: sha(local[TOKENS.operator]!), senderSha256: sha(local[TOKENS.sender]!), publicationSha256: sha(local[TOKENS.publication]!),
           ...(operator.approverSha256 ? {} : { approverSha256: sha(local[ISSUANCE_CUSTODY.host]!) }) },
         vault: names.vault, runtime: names.runtime,
       });
       // 1. Settings, this estate's blocks only. A value already there under another setting stops the step.
-      writeFileSync(TOML_PATHS.vault, stageIssuerHost(readFileSync(TOML_PATHS.vault, 'utf8'), plan.vault));
-      writeFileSync(TOML_PATHS.runtime, stageIssuerRuntime(stageMembershipBindings(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, names.vault), plan.runtime));
+      //    A dry run stages both in memory, so a refusal is the real one, and leaves the checkout as it is.
+      const stagedVault = stageIssuerHost(readFileSync(TOML_PATHS.vault, 'utf8'), plan.vault);
+      const stagedRuntime = stageIssuerRuntime(stageMembershipBindings(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, names.vault), plan.runtime);
       const recordJson = JSON.stringify(plan.record);
-      if (JSON.stringify(d.issuer) !== recordJson) writeDecl({ ...d, issuer: plan.record });
-      if (rv.ISSUER !== recordJson) setVar('runtime', 'ISSUER', recordJson);
+      if (DRY) {
+        for (const [app, staged] of [['vault', stagedVault], ['runtime', stagedRuntime]] as const)
+          would(`write this estate's issuer host settings into ${TOML_PATHS[app]} (${staged === readFileSync(TOML_PATHS[app], 'utf8') ? 'unchanged' : `${staged.length} bytes`})`);
+        if (JSON.stringify(d.issuer) !== recordJson) would(`declare the issuer with its status mode and host pins in ${DECL}`);
+        if (rv.ISSUER !== recordJson) would(`set ISSUER in ${TOML_PATHS.runtime} [env.${request.id}.vars]`);
+      } else {
+        writeFileSync(TOML_PATHS.vault, stagedVault);
+        writeFileSync(TOML_PATHS.runtime, stagedRuntime);
+        if (JSON.stringify(d.issuer) !== recordJson) writeDecl({ ...d, issuer: plan.record });
+        if (rv.ISSUER !== recordJson) setVar('runtime', 'ISSUER', recordJson);
+      }
       // 2. Secrets: tokens minted here and nothing from a key service. The status signatures are made on the
       //    operator's host, so the vault gets one caller token for the estate station's publication process. A
       //    runtime that serves the vault's lists holds no status caller, so a bootstrap one is removed.
@@ -1587,8 +1597,7 @@ const steps: Record<string, Step> = {
       putSecret('runtime', 'ESTATE_MEMBERSHIP_ISSUER_TOKEN', local[TOKENS.caller]!);
       if (state.issuerTokenInstalled) {
         wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
-        state.issuerTokenInstalled = false;
-        save();
+        if (!DRY) { state.issuerTokenInstalled = false; save(); }
       }
       // 3. The trust reader's settings file: a private Worker of this estate, bound to the town's accreditation
       //    resolver by the service name the operator pinned. It holds no secret.
@@ -1602,6 +1611,7 @@ const steps: Record<string, Step> = {
       deployWorker('vault');
       deployPrivateWorker(trustFile, {});
       deployWorker('runtime');
+      if (DRY) return { state: 'done', detail: 'dry run: nothing was written, set or deployed; `issuer-pins` prints the operator host\'s entries' };
       if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       state.issuerDeployed = createHash('sha256').update(recordJson).digest('hex');
       state.operatorNotes = [...state.operatorNotes.filter((n) => !n.startsWith('Estate issuer:')),
