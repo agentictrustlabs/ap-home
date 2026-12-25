@@ -13,6 +13,7 @@ import { createEstateBadgeApprover, type EstateApproverPorts } from '../../apps/
 import type { EstateBadgeOrder } from '../../apps/agent-runtime/src/evidence/client.ts';
 import { estateCredentialTypeById, type EstateEvidencePorts, type MembershipCustody } from '../../apps/agent-runtime/src/estate-credential-types.ts';
 import { estateMembershipHost, type CustodyReader } from '../../apps/vault/src/estate-membership-host.ts';
+import { MAX_TICK_MS } from '../../apps/vault/src/issuer-publication-clock.ts';
 
 export { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, statusSubmission,
   type CustodyReader, type MembershipHostAuthority } from '../../apps/vault/src/estate-membership-host.ts';
@@ -20,11 +21,12 @@ export { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule
 /**
  * The host's timer for `publication.tick()`. It fires on the wall clock at every multiple of `everyMs` (so the times
  * are fixed and do not drift with how long a tick took), never in response to a request, and one tick at a time.
- * `everyMs` must be shorter than the five minutes a retained observation lives, or nothing can be delivered between
- * ticks. Publications themselves happen once per `periodMs` of the host authority. Returns the stop function.
+ * `everyMs` must be under 180 seconds: the observer keeps one reading that long and its witness lives 300 seconds, so
+ * a slower clock leaves stretches in which nothing can be delivered. The deployed clock is the vault Worker's Durable
+ * Object (apps/vault/src/issuer-publication-clock.ts); this timer is for a local host. Publications themselves happen once per `periodMs` of the host authority. Returns the stop function.
  */
 export function publicationClock(publication: { tick(): Promise<unknown> }, everyMs: number, now: () => number = Date.now) {
-  if (!Number.isSafeInteger(everyMs) || everyMs < 1000 || everyMs >= 300_000) throw Error('publication_clock_invalid');
+  if (!Number.isSafeInteger(everyMs) || everyMs < 1000 || everyMs >= MAX_TICK_MS) throw Error('publication_clock_invalid');
   let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, running = false;
   const arm = () => { if (!stopped) timer = setTimeout(fire, everyMs - (now() % everyMs)); };
   const fire = async () => {
