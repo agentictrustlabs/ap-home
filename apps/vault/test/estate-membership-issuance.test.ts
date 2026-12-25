@@ -1,64 +1,138 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { credentialDigestOf as digest, credentialStatusHead, type Hex32 } from '@agenticprimitives/verifiable-credentials';
+import { createStatusBitstring, credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, setStatusBit,
+  type CredentialStatusCommand, type CredentialStatusHeadV1, type CredentialStatusHistoryV1, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { createIssuerStatusActs, type IssuerActOptions } from '../src/credential-status-acts.js';
+import { issuerStatusStore } from '../src/credential-status-store.js';
 import { createPublicationJournal, statusCommitmentCall } from '../src/issuer-publication-journal.js';
+import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
+import { createScheduledPublication } from '../src/issuer-scheduled-publication.js';
+import { retainedObservation } from '../src/estate-membership-ports.js';
 import { createMembershipIssuance, membershipIssuanceEndpoint, type MembershipConnection } from '../src/estate-membership-issuance.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const hash = (n: string) => ('0x' + n.repeat(64)) as Hex32;
+const sha = (n: string) => 'sha256:' + n.repeat(64);
 const owner = '0x1111111111111111111111111111111111111111';
 const issuer = 'eip155:41:' + owner;
+const observerId = 'eip155:42:0x' + 'b'.repeat(40);
 const pin = { issuer: owner, resolver: '0x2222222222222222222222222222222222222222', chainId: 41, predicate: hash('1') } as const;
+const facets = ['issuer-key:vc-jose:pilot-connect-1', 'issuer-key:sd-jwt:pilot-connect-1'] as const;
 const member = '0x' + '3'.repeat(40), other = '0x' + '4'.repeat(40);
 const opened: ReturnType<typeof sqliteVault>[] = [];
 afterEach(() => { for (const d of opened.splice(0)) d.sqlite.close(); });
 const b64u = (b: ArrayBuffer | Uint8Array | string) => Buffer.from(b as never).toString('base64url');
+const PERIOD = 3_600_000;
 
+/**
+ * The issuer vault with the real journal, status acts, receipt store and scheduled publication, and fakes for
+ * everything PUBLIC: the chain (every commitment call that was made), the published lists and the revision document.
+ * `publicOutputs()` is all of it, so a test can require an act to leave the public world byte for byte as it was.
+ */
 async function setup() {
   const db = sqliteVault();
   opened.push(db);
   const { vault } = db;
   let time = 1_800_000_000_000, block = 1n, commitment = hash('0');
-  const chain = (value: Hex32) => { commitment = value; block++; };
+  const calls: { to: string; data: string }[] = [];
+  const mine = (value: Hex32) => { commitment = value; block++; };
+  const world = { accept: true, mined: true, observed: true, inventoryWrites: true };
+  const observations = vi.fn();
+  const verifyObserver: IssuerActOptions['verifyObserver'] = async (b) => ({ ...b, observerRef: sha('c'), authenticated: true,
+    independent: true, finalized: true, pending: false, observedAtMs: time, freshUntilMs: time + 60000 });
+  // The acts' vault, with one switch: the private inventory write (the intake) can be made to fail.
+  const guarded: IssuerActOptions['vault'] = { readStored: vault.readStored, livePrefix: vault.livePrefix,
+    async writeGuarded(o, resource, data, cond) {
+      if (!world.inventoryWrites && resource.includes(':intake:')) throw Error('vault_unavailable');
+      return vault.writeGuarded(o, resource, data, cond);
+    } };
   const options: IssuerActOptions = {
-    profile: pin, vault, now: () => time, observerId: 'eip155:42:0x' + 'b'.repeat(40),
+    profile: pin, vault: guarded, now: () => time, observerId,
     readFinal: async () => ({ block, blockHash: hash('f'), observedAtMs: time, freshUntilMs: time + 60000, commitment }),
-    authorize: async () => true, verifyObserver: async () => null,
-    facets: ['issuer-key:vc-jose:pilot-connect-1', 'issuer-key:sd-jwt:pilot-connect-1'],
+    authorize: async () => true, verifyObserver, facets,
     authorizeInventory: async () => true, authorizeReservation: async () => true, authorizeStatus: async () => 'authorized',
   };
   const journal = createPublicationJournal(options);
   const genesis = credentialStatusHead(issuer, 1, []);
   await journal.begin(hash('e'), 0);
-  chain(statusCommitmentCall(pin, genesis).commitment);
+  mine(statusCommitmentCall(pin, genesis).commitment);
   await journal.finalize(hash('e'), genesis);
   const acts = createIssuerStatusActs(options);
+
+  // The public status documents, as a publisher derives them from the finalized head and the vault's inventory:
+  // one bit per entry, set only for a revoked (or suspended) credential, and a revision naming the head's sequence.
+  // Deterministic on purpose: equal bytes mean an equal public state.
+  const store = issuerStatusStore(vault, owner, 41);
+  const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+  let served = { lists: {} as Record<string, string>, revision: '' };
+  async function republish() {
+    const current = await journal.readFinalizedHead(issuer);
+    if (!current) return served;                      // an act is pending: the held set is what a reader gets
+    const slots = restoreCredentialStatusSlots(current.head, await store.histories() as unknown as CredentialStatusHistoryV1[]);
+    const bits = { revocation: createStatusBitstring(), suspension: createStatusBitstring(), token: createStatusBitstring() };
+    for (const s of slots) {
+      if (s.list === facets[0]) { setStatusBit(bits.revocation, s.index, s.status === 'revoked'); setStatusBit(bits.suspension, s.index, s.status === 'suspended'); }
+      else setStatusBit(bits.token, s.index, s.status !== 'valid');
+    }
+    const lists = Object.fromEntries(Object.entries(bits).map(([k, b]) => [k, hex(b)]));
+    served = { lists, revision: JSON.stringify({ iss: issuer, sequence: current.head.sequence,
+      lists: Object.fromEntries(Object.entries(lists).map(([k, b]) => [k, digest({ b })])) }) };
+    return served;
+  }
+  /** Every public output: the on-chain property and each call that set it, the three lists, the revision. */
+  const publicOutputs = async () => structuredClone({ chain: { commitment, block: String(block), calls }, ...await republish() });
+
+  const submit = vi.fn(async (p: { commitment: Hex32; head: CredentialStatusHeadV1 }) => {
+    if (!world.mined) return 'pending' as const;
+    if (commitment !== p.commitment) { const call = statusCommitmentCall(pin, p.head); calls.push({ to: call.to, data: call.data }); mine(p.commitment); }
+    return 'final' as const;
+  });
+  const at = () => Math.floor(time / 1000);
+  const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: 41, observerId, now: () => time, authorize: async () => true, verifyObserver });
+  const observe = retainedObservation({ issuer, receipts, commitment: (head) => statusCommitmentCall(pin, head).commitment, read: async (head) => {
+    observations(head.sequence);
+    return world.observed ? { type: 'IssuerStatusReadbackV1', issuer, sequence: head.sequence, revisionDigest: sha('1'),
+      listDigests: { revocation: sha('2'), suspension: sha('3'), token: sha('4') }, issuedAt: at() - 10, expiresAt: at() + 600, observedAtMs: time } : null;
+  } });
+  const publication = createScheduledPublication({ acts, finalizedHead: () => journal.readFinalizedHead(issuer), vault,
+    issuer: owner, chainId: 41, now: () => time, periodMs: PERIOD, submit, observe });
+
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', keys.publicKey) as { kty: 'EC'; crv: 'P-256'; x: string; y: string };
   const badge = (c: MembershipConnection, slots: readonly { list: string; index: number }[]) =>
-    ({ id: 'urn:test:' + c.operation, iss: 'did:web:home.example:a:' + owner, sub: c.member, nbf: c.observedAt, exp: c.observedAt + 1000, index: slots[0]!.index });
+    ({ id: 'urn:test:' + c.operation, iss: 'did:web:home.example:a:' + owner, sub: c.member, nbf: c.observedAt, exp: c.observedAt + 100_000, index: slots[0]!.index });
   const sign = async (document: object, key = keys.privateKey) => {
     const input = b64u(JSON.stringify({ alg: 'ES256', typ: 'vc+jwt' })) + '.' + b64u(JSON.stringify(document));
     return input + '.' + b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(input)));
   };
-  // The independent observer and the issuer's transaction ceremony, as the operator binds them.
-  const world = { accept: true, mined: true, observed: true };
-  const confirmed = new Set<string>();
-  const submit = vi.fn(async (p: { commitment: Hex32 }) => {
-    if (!world.mined) return 'pending' as const;
-    if (commitment !== p.commitment) chain(p.commitment);
-    return 'final' as const;
-  });
-  const service = createMembershipIssuance({
-    acts: { ...acts, confirm: async (r) => { confirmed.add(r); }, readConfirmedHead: async (_i, r) => confirmed.has(r) ? {} as never : null },
-    finalizedHead: () => journal.readFinalizedHead(issuer), vault,
-    pins: { estate: 'pilot', chainId: 41, issuer: owner, policyDigest: hash('3'), publicKeyJwk: { kty, crv, x, y } },
-    now: () => time, acceptMember: async () => world.accept, badge, submit,
-    observe: async (head) => world.observed ? digest({ observed: head }) as Hex32 : null,
-  });
-  const at = () => Math.floor(time / 1000);
+  // The email row's document states its validity as timestamps, not as `nbf`/`exp`: the row's `interval` reads it.
+  const emailBadge = (c: MembershipConnection, slots: readonly { list: string; index: number }[]) =>
+    ({ id: 'urn:test:email:' + c.operation, issuer: 'did:web:home.example:a:' + owner, holder: c.member, from: c.observedAt, until: c.observedAt + 86_400, index: slots[0]!.index });
+  const accepted = vi.fn(async (_c: MembershipConnection, _e: unknown) => world.accept);
+  // Two rows of the estate's table: each its own pinned policy, acceptance rule and credential.
+  const types = {
+    member: { policyDigest: hash('3'), accept: accepted, badge, interval: (c: Record<string, unknown>) => ({ from: Number(c.nbf), until: Number(c.exp) }) },
+    email: { policyDigest: hash('5'), accept: accepted, badge: emailBadge, interval: (c: Record<string, unknown>) => ({ from: Number(c.from), until: Number(c.until) }) },
+  };
+  const pins = { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: { kty, crv, x, y } };
+  const service = createMembershipIssuance({ acts, vault, pins, now: () => time, types });
+  /** The same issuer with the member row only, as on a host that has no mailbox verifier. */
+  const memberOnly = () => createMembershipIssuance({ acts, vault, pins, now: () => time, types: { member: types.member } });
   const propose = (m = member, operation = hash('a')) => ({ member: m, custody: { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) }, operation, observedAt: at(), expiresAt: at() + 300 });
-  return { service, vault, sign, badge, keys, world, submit, journal, propose, at, pass: (ms: number) => { time += ms; } };
+  const receipt = 'aGVhZGVy.cGF5bG9hZA.c2ln';
+  const proposeEmail = (m = member, operation = hash('d')) => ({ type: 'email' as const, member: m, receipt, operation, observedAt: at(), expiresAt: at() + 300 });
+  /** Open, sign and record one member's credential; the reply is whatever `record` answered. */
+  async function issue(m = member, operation = hash('a')) {
+    const o = await service.open(propose(m, operation));
+    if (o.state !== 'open') throw Error('expected_open');
+    const document = badge(o.connection, o.slots);
+    const credential = await sign(document);
+    return { credential, credentialDigest: digest(document) as Hex32, slots: o.slots, reply: await service.record({ operation, credential }) };
+  }
+  const revoke = (credentialDigest: Hex32): CredentialStatusCommand => ({ issuer, credentialDigest, policyDigest: hash('3'), actor: issuer,
+    action: 'revoke', at: at(), expectedRevision: 0, operationId: digest({ revoke: credentialDigest }) as Hex32,
+    mandateDigest: hash('6'), evidenceDigest: hash('7'), reasonRef: hash('8') });
+  return { service, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
+    publicOutputs, calls, pass: (ms: number) => { time += ms; } };
 }
 
 describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault', () => {
@@ -95,47 +169,55 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     await expect(service.advance(hash('a'))).rejects.toThrow('membership_not_signed');
     await expect(service.record({ operation: hash('d'), credential: await sign(document) })).rejects.toThrow('membership_delivery_missing');
   });
-  it('holds delivery until the commitment is final and independently observed, then delivers the first signed copy', async () => {
-    const { service, propose, sign, badge, world, submit, journal, vault } = await setup();
-    const o = await service.open(propose());
-    if (o.state !== 'open') throw Error();
-    const credential = await sign(badge(o.connection, o.slots));
-    world.mined = false;
-    expect(await service.record({ operation: hash('a'), credential })).toEqual({ state: 'pending', operation: hash('a') });
-    expect(await journal.readFinalizedHead(issuer)).toBeNull();
+  it('delivers against the publication confirmed now, without waiting for a new one, and delivers the first signed copy', async () => {
+    const { service, propose, issue, sign, publication, submit, observations, journal, vault } = await setup();
+    // No publication has been observed yet: the credential is signed and kept privately, and not delivered.
+    const first = await issue();
+    expect(first.reply).toEqual({ state: 'pending', operation: hash('a') });
     expect(await service.approval(hash('a'))).toBeNull();
-    world.mined = true; world.observed = false;
-    expect((await service.advance(hash('a'))).state).toBe('pending');
-    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 2, count: 1 });
-    world.observed = true;
-    expect(await service.open(propose(member, hash('b')))).toEqual({ state: 'delivered', operation: hash('a'), credential });
-    expect(await service.record({ operation: hash('a'), credential: await sign(badge(o.connection, o.slots)) })).toMatchObject({ credential });
-    expect(submit).toHaveBeenCalledTimes(2);
-    const issued = await vault.readStored(owner, 'vault:credential.issued:' + digest(badge(o.connection, o.slots)));
+    expect(submit).not.toHaveBeenCalled();
+    expect(observations).not.toHaveBeenCalled();
+    const issued = await vault.readStored(owner, 'vault:credential.issued:' + first.credentialDigest);
     expect(issued?.data).toMatchObject({ type: 'ap.issuance.v1', credentialType: 'urn:ap:EstateMembership' });
+    const kept = await vault.readStored(owner, 'vault:credential.publication:intake:1:origin:' + first.credentialDigest);
+    expect(kept?.data).toMatchObject({ type: 'IssuerStatusIntakeV1', kind: 'origin', sequence: 1 });
+    // The operator's clock publishes and has the publication observed. Delivery then needs nothing else.
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 2 });
+    const sent = submit.mock.calls.length, asked = observations.mock.calls.length;
+    expect(await service.open(propose(member, hash('b')))).toEqual({ state: 'delivered', operation: hash('a'), credential: first.credential });
+    expect(await service.advance(hash('a'))).toMatchObject({ state: 'delivered', credential: first.credential });
+    expect(submit.mock.calls.length).toBe(sent);
+    expect(observations.mock.calls.length).toBe(asked);
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 2, count: 1 });
+    // A later signature over the same document changes nothing: the first signed copy is the one delivered.
+    const payload = JSON.parse(Buffer.from(first.credential.split('.')[1]!, 'base64url').toString());
+    expect(await service.record({ operation: hash('a'), credential: await sign(payload) })).toMatchObject({ credential: first.credential });
   });
-  it('lets a second member through only after the first publication is final', async () => {
-    const { service, propose, sign, badge, world, journal } = await setup();
-    const a = await service.open(propose()), b = await service.open(propose(other, hash('c')));
-    if (a.state !== 'open' || b.state !== 'open') throw Error();
-    world.mined = false;
-    await service.record({ operation: hash('a'), credential: await sign(badge(a.connection, a.slots)) });
-    expect((await service.record({ operation: hash('c'), credential: await sign(badge(b.connection, b.slots)) })).state).toBe('pending');
-    world.mined = true;
+  it('delivers two members against the same publication; the next scheduled act covers both in one head', async () => {
+    const { issue, publication, journal, calls, pass, service } = await setup();
+    await publication.tick();
+    const a = await issue(), b = await issue(other, hash('c'));
+    expect(a.reply.state).toBe('delivered');
+    expect(b.reply.state).toBe('delivered');
+    expect(calls).toHaveLength(0);
+    pass(PERIOD);
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 2 });
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 2, count: 2 });
+    expect(calls).toHaveLength(1);                    // one commitment for both, at the scheduled time
     expect((await service.advance(hash('a'))).state).toBe('delivered');
-    expect((await service.advance(hash('c'))).state).toBe('delivered');
-    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 3, count: 2 });
   });
   it('replaces a connection whose evidence aged out unsigned, and renews after the credential expires', async () => {
-    const { service, propose, sign, badge, pass } = await setup();
+    const { service, propose, sign, badge, pass, publication } = await setup();
     await service.open(propose());
     pass(301_000);
+    await publication.tick();
     const fresh = await service.open(propose(member, hash('b')));
     if (fresh.state !== 'open') throw Error();
     expect(fresh.connection.operation).toBe(hash('b'));
     await expect(service.open(propose(other, hash('a')))).rejects.toThrow('membership_operation_reused');
     expect((await service.record({ operation: hash('b'), credential: await sign(badge(fresh.connection, fresh.slots)) })).state).toBe('delivered');
-    pass(1_001_000);
+    pass(100_001_000);
+    await publication.tick();
     expect((await service.open(propose(member, hash('c')))).state).toBe('open');
   });
   it('answers only its own caller on its three paths', async () => {
@@ -152,5 +234,252 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ state: 'open' });
     expect(await (await call('advance', { operation: hash('a') })).json()).toEqual({ error: 'membership_issue_refused' });
+  });
+});
+
+// Ring 0 spec 465 D1 / §6.3 rule 7: Email Verified is a second row of the same issuer, through the same harness.
+describe.runIf(sqliteAvailable)('a second credential type through the same harness', () => {
+  const delivery = 'vault:credential.publication:delivery:';
+  it('keeps the member row’s records exactly as they were stored before there was a second type', async () => {
+    const { service, propose, vault } = await setup();
+    await service.open(propose());
+    const pointer = await vault.readStored(owner, delivery + 'member:' + member);
+    expect(pointer?.data).toEqual({ operation: hash('a') });
+    const kept = await vault.readStored(owner, delivery + hash('a'));
+    expect(Object.keys(kept!.data as object)).toEqual(['type', 'issuer', 'policyDigest', 'connection', 'custody', 'slots']);
+    expect(kept!.data).toMatchObject({ type: 'EstateMembershipDeliveryV1', policyDigest: hash('3'), custody: { kind: 'eoa' } });
+    expect(await service.approval(hash('a'))).toMatchObject({ type: 'member', custody: { kind: 'eoa' }, evidence: { kind: 'custody-session' } });
+  });
+  it('opens the email row on its receipt, under its own policy, pointer and slots', async () => {
+    const { service, proposeEmail, receipt, accepted, vault, emailBadge } = await setup();
+    const o = await service.open(proposeEmail());
+    if (o.state !== 'open') throw Error();
+    expect(accepted).toHaveBeenCalledWith(o.connection, { kind: 'mailbox-challenge', receipt });
+    expect((await vault.readStored(owner, delivery + 'email:' + member))?.data).toEqual({ operation: hash('d') });
+    expect(await vault.readStored(owner, delivery + 'member:' + member)).toBeNull();
+    const kept = (await vault.readStored(owner, delivery + hash('d')))!.data as Record<string, unknown>;
+    expect(kept).toMatchObject({ credentialType: 'email', policyDigest: hash('5'), receipt });
+    expect(kept.custody).toBeUndefined();
+    const approval = await service.approval(hash('d'));
+    expect(approval).toMatchObject({ type: 'email', evidence: { kind: 'mailbox-challenge', receipt },
+      reservation: { operation: hash('d'), issuer, policyDigest: hash('5'), slots: o.slots } });
+    expect(approval!.credential).toEqual(emailBadge(o.connection, o.slots));
+    expect('custody' in approval!).toBe(false);
+  });
+  it('has one issuance in flight per (type, member): the two types of one member do not share or replace each other', async () => {
+    const { service, propose, proposeEmail, pass } = await setup();
+    const m = await service.open(propose());
+    const e = await service.open(proposeEmail());
+    if (m.state !== 'open' || e.state !== 'open') throw Error();
+    expect(e.connection.operation).not.toBe(m.connection.operation);
+    expect(e.slots[0]!.index).not.toBe(m.slots[0]!.index);
+    pass(20_000);
+    // A retry of either type rejoins that type's own issuance, whatever operation it proposes.
+    expect(await service.open(proposeEmail(member, hash('e')))).toEqual(e);
+    expect(await service.open(propose(member, hash('b')))).toEqual(m);
+    // Another member's email issuance is separate again.
+    const o = await service.open(proposeEmail(other, hash('c')));
+    if (o.state !== 'open') throw Error();
+    expect(o.slots[0]!.index).not.toBe(e.slots[0]!.index);
+    // An operation belongs to one issuance of one type.
+    await expect(service.open(proposeEmail('0x' + '5'.repeat(40), hash('a')))).rejects.toThrow('membership_operation_reused');
+  });
+  it('refuses the email row with no receipt, with the member row’s evidence, or when its rule says no; nothing is kept', async () => {
+    const { service, proposeEmail, propose, world, vault, receipt } = await setup();
+    const { receipt: _none, ...bare } = proposeEmail();
+    await expect(service.open(bare as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...bare, custody: propose().custody } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), custody: propose().custody } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), receipt: 'not a jws' })).rejects.toThrow('membership_connection_invalid');
+    // The member row is never opened on a receipt, and a proposal cannot name the member row or an unknown one.
+    await expect(service.open({ ...propose(), receipt } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), type: 'member' } as never)).rejects.toThrow('membership_connection_invalid');
+    await expect(service.open({ ...proposeEmail(), type: 'phone' } as never)).rejects.toThrow('membership_connection_invalid');
+    world.accept = false;
+    await expect(service.open(proposeEmail())).rejects.toThrow('membership_not_accepted');
+    expect(await vault.readStored(owner, delivery + 'email:' + member)).toBeNull();
+    expect(await service.approval(hash('d'))).toBeNull();
+  });
+  it('refuses a type this issuer has no row for', async () => {
+    const { memberOnly, proposeEmail, propose } = await setup();
+    const service = memberOnly();
+    await expect(service.open(proposeEmail())).rejects.toThrow('membership_type_not_issued');
+    expect((await service.open(propose())).state).toBe('open');
+    expect(() => createMembershipIssuance({ acts: {} as never, vault: {} as never, now: () => 0, types: {},
+      pins: { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: {} as never } })).toThrow('invalid_membership_issuer');
+  });
+  it('records and delivers the email credential, and its issuance record names the email type', async () => {
+    const { service, proposeEmail, emailBadge, sign, publication, vault } = await setup();
+    await publication.tick();
+    const o = await service.open(proposeEmail());
+    if (o.state !== 'open') throw Error();
+    const document = emailBadge(o.connection, o.slots);
+    const credential = await sign(document);
+    await expect(service.record({ operation: hash('d'), credential: await sign({ ...document, holder: other }) })).rejects.toThrow('membership_credential_mismatch');
+    expect(await service.record({ operation: hash('d'), credential })).toEqual({ state: 'delivered', operation: hash('d'), credential });
+    const issued = await vault.readStored(owner, 'vault:credential.issued:' + digest(document));
+    expect(issued?.data).toMatchObject({ type: 'ap.issuance.v1', credentialType: 'urn:ap:EstateEmailVerified', policyDigest: hash('5') });
+    // Delivered and still valid: a new connection of the same type is answered with the same credential.
+    expect(await service.open(proposeEmail(member, hash('e')))).toEqual({ state: 'delivered', operation: hash('d'), credential });
+  });
+  it('spends a mailbox receipt for one issuance only, in the issuer vault', async () => {
+    const { service } = await setup();
+    const jti = 'j'.repeat(22);
+    expect(await service.receipts.claim(jti, hash('d'), 2_000_000_000)).toBe(true);
+    expect(await service.receipts.claim(jti, hash('d'), 2_000_000_000)).toBe(true);     // the same issuance, checked again
+    expect(await service.receipts.claim(jti, hash('e'), 2_000_000_000)).toBe(false);    // another issuance
+    expect(await service.receipts.claim('k'.repeat(22), hash('e'), 2_000_000_000)).toBe(true);
+    expect(await service.receipts.claim('', hash('e'), 2_000_000_000)).toBe(false);
+  });
+  it('takes the email proposal on the same private path, in its one closed shape', async () => {
+    const { service, proposeEmail, propose } = await setup();
+    const token = 't'.repeat(43);
+    const endpoint = membershipIssuanceEndpoint(service, Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString('hex'));
+    const call = (body: object) => endpoint(new Request('https://issuer.internal/v1/estate-membership/open',
+      { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    expect((await call({ ...proposeEmail(), custody: propose().custody })).status).toBe(403);
+    expect((await call({ ...propose(), type: 'email' })).status).toBe(403);
+    const ok = await call(proposeEmail());
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ state: 'open', connection: { operation: hash('d') } });
+  });
+});
+
+describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () => {
+  it('issuance is silent in public: issuing a credential changes no on-chain commitment, no list byte and no revision', async () => {
+    const { issue, publication, publicOutputs, submit, observations, pass } = await setup();
+    // An issuer with a history: one member issued and published at a scheduled time.
+    await publication.tick();
+    await issue();
+    pass(PERIOD);
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 2 });
+    const sent = submit.mock.calls.length, asked = observations.mock.calls.length;
+
+    const before = await publicOutputs();
+    const second = await issue(other, hash('c'));
+    expect(second.reply).toMatchObject({ state: 'delivered', credential: second.credential });
+    const after = await publicOutputs();
+
+    expect(after).toEqual(before);
+    expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+    expect(before.chain.calls).toHaveLength(1);
+    expect(before.revision).toContain('"sequence":2');
+    // And nothing was even attempted: no transaction ceremony, no question to the observer.
+    expect(submit.mock.calls.length).toBe(sent);
+    expect(observations.mock.calls.length).toBe(asked);
+    // Still nothing after the delivery is read again, until the next scheduled time.
+    pass(60_000);
+    expect(await publicOutputs()).toEqual(before);
+  });
+  it('negative twin: the scheduled act does change the public outputs, with or without an issuance', async () => {
+    const { issue, publication, publicOutputs, pass } = await setup();
+    await publication.tick();
+    await issue();
+    pass(PERIOD);
+    await publication.tick();
+    const before = await publicOutputs();
+    await issue(other, hash('c'));
+    pass(PERIOD);
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 3 });
+    const after = await publicOutputs();
+    expect(after.chain.commitment).not.toBe(before.chain.commitment);
+    expect(after.chain.calls).toHaveLength(before.chain.calls.length + 1);
+    expect(after.revision).not.toBe(before.revision);
+    expect(after.revision).toContain('"sequence":3');
+    // The list bytes do NOT change even here: a newly covered credential reads "valid", as its unused entry did.
+    expect(after.lists).toEqual(before.lists);
+    // A period with nothing issued or revoked looks the same from outside: one call, the next sequence.
+    pass(PERIOD);
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 4 });
+    const quiet = await publicOutputs();
+    expect(quiet.chain.calls).toHaveLength(after.chain.calls.length + 1);
+    expect(quiet.revision).toContain('"sequence":4');
+    // A tick inside the same period publishes nothing more.
+    pass(60_000);
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 4 });
+    expect((await publicOutputs()).chain).toEqual(quiet.chain);
+  });
+  it('refuses delivery when the latest confirmed publication is stale, and delivers after the next scheduled observation', async () => {
+    const { issue, service, publication, world, submit, journal, pass } = await setup();
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 1 });
+    pass(300_000);                                    // the retained observation lives five minutes, no longer
+    const late = await issue();
+    expect(late.reply).toEqual({ state: 'pending', operation: hash('a') });
+    expect(await service.advance(hash('a'))).toEqual({ state: 'pending', operation: hash('a') });
+    // A head that is final on chain and not independently observed is not a confirmed publication.
+    world.observed = false;
+    expect(await publication.tick()).toEqual({ state: 'published', sequence: 1 });
+    expect(await service.advance(hash('a'))).toEqual({ state: 'pending', operation: hash('a') });
+    world.observed = true;
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 1 });
+    expect(await service.advance(hash('a'))).toEqual({ state: 'delivered', operation: hash('a'), credential: late.credential });
+    // Ticks inside one period refreshed the observation only. The head did not move for this issuance.
+    expect(submit).not.toHaveBeenCalled();
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 1, count: 0 });
+  });
+  it('refuses delivery while a scheduled act is unfinished, and when the published lists do not cover the slots as valid', async () => {
+    const { issue, service, acts, publication, world, pass, revoke } = await setup();
+    await publication.tick();
+    const a = await issue();
+    expect(a.reply.state).toBe('delivered');
+    // The commitment is sent and not final: there is no confirmed head, so the next member waits.
+    pass(PERIOD);
+    world.mined = false;
+    expect(await publication.tick()).toEqual({ state: 'pending' });
+    await expect(issue(other, hash('c'))).rejects.toThrow();   // no slot is reserved while the head is between two values
+    world.mined = true;
+    expect(await publication.tick()).toEqual({ state: 'observed', sequence: 2 });
+    const b = await issue(other, hash('c'));
+    expect(b.reply.state).toBe('delivered');
+    // Slots outside the range every list covers, another credential's slots, and a credential with no private record.
+    await expect(acts.covers(b.credentialDigest, [{ ...b.slots[0]!, index: 131_072 }, b.slots[1]!])).rejects.toThrow();
+    await expect(acts.covers(b.credentialDigest, a.slots)).rejects.toThrow();
+    await expect(acts.covers(hash('9'), b.slots)).rejects.toThrow();
+    await expect(acts.covers(a.credentialDigest, a.slots)).resolves.toMatchObject({ sequence: 2 });
+    // A revocation kept for the next act, then applied: the credential is not covered as valid in either state.
+    expect(await publication.change(revoke(a.credentialDigest))).toEqual({ outcome: 'queued', sequence: 2 });
+    await expect(acts.covers(a.credentialDigest, a.slots)).rejects.toThrow();
+    pass(PERIOD);
+    await publication.tick();
+    await expect(acts.covers(a.credentialDigest, a.slots)).rejects.toThrow();
+    await expect(acts.covers(b.credentialDigest, b.slots)).resolves.toMatchObject({ sequence: 3 });
+  });
+  it('never delivers a credential whose private inventory write failed', async () => {
+    const { issue, service, vault, publication, world } = await setup();
+    await publication.tick();
+    world.inventoryWrites = false;
+    const a = await issue();
+    expect(a.reply).toEqual({ state: 'pending', operation: hash('a') });
+    expect(await service.advance(hash('a'))).toEqual({ state: 'pending', operation: hash('a') });
+    expect(await vault.readStored(owner, 'vault:credential.publication:intake:1:origin:' + a.credentialDigest)).toBeNull();
+    world.inventoryWrites = true;
+    expect(await service.advance(hash('a'))).toEqual({ state: 'delivered', operation: hash('a'), credential: a.credential });
+  });
+  it('applies a revocation at the next scheduled time, and at once on the urgent path', async () => {
+    const { issue, publication, publicOutputs, revoke, pass, journal } = await setup();
+    await publication.tick();
+    const a = await issue(), b = await issue(other, hash('c'));
+    pass(PERIOD);
+    await publication.tick();
+    const before = await publicOutputs();
+    // Kept: nothing public moves until the clock does.
+    expect(await publication.change(revoke(a.credentialDigest))).toEqual({ outcome: 'queued', sequence: 2 });
+    expect(await publicOutputs()).toEqual(before);
+    pass(PERIOD);
+    await publication.tick();
+    const scheduled = await publicOutputs();
+    expect(scheduled.lists.revocation).not.toBe(before.lists.revocation);
+    expect(scheduled.chain.calls).toHaveLength(before.chain.calls.length + 1);
+    // Urgent: published in the same call, inside the period, and only once however often it is repeated.
+    pass(60_000);
+    const urgent = await publication.change(revoke(b.credentialDigest), { urgent: true });
+    expect(urgent).toEqual({ outcome: 'queued', sequence: 3, publication: { state: 'observed', sequence: 4 } });
+    const now = await publicOutputs();
+    expect(now.lists.revocation).not.toBe(scheduled.lists.revocation);
+    expect(now.chain.calls).toHaveLength(scheduled.chain.calls.length + 1);
+    expect(await publication.change(revoke(b.credentialDigest), { urgent: true })).toEqual({ outcome: 'duplicate', sequence: 4 });
+    expect((await publicOutputs()).chain).toEqual(now.chain);
+    expect((await publication.read())).toMatchObject({ urgent: true, sequence: 3, finalized: true });
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 4, count: 2 });
   });
 });

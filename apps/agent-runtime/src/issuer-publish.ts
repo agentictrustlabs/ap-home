@@ -52,11 +52,17 @@ export interface IssuerPublishDeps {
   liveness: () => Promise<FacetLiveness[]>;
   cache: { get(url: string): Promise<CachedStatusList | null>; put(url: string, list: CachedStatusList): Promise<void> };
   signerFor: StatusSignerFor;
+  /** The estate's issuer host publishes from its own clock (apps/vault/src/issuer-list-publisher.ts): this Worker then
+   *  serves the bytes that host kept, and signs, reads and verifies nothing per request. */
+  published?: PublishedStatus;
   /** Required for vault mode. Never synthesize a source when a binding is missing. */
   statusSource?: Pick<IssuerStatusSource, 'current'>;
   statusRevision?: PublicationService;
   now: () => number;
 }
+
+/** The vault Worker's `IssuerPublicStatus` entrypoint: one public status document by path, or a refusal. */
+export interface PublishedStatus { get(path: string): Promise<Served> }
 
 export type Served = { status: number; body: string; contentType: string; cacheSeconds?: number };
 const json = (status: number, v: unknown, cacheSeconds?: number): Served => ({ status, body: JSON.stringify(v), contentType: status === 200 ? 'application/did+json' : 'application/json', ...(cacheSeconds !== undefined ? { cacheSeconds } : {}) });
@@ -77,6 +83,18 @@ export async function serveIssuerDid(deps: IssuerPublishDeps, address: string): 
 
 /** GET /issuer/status/<facetKeyId>/<purpose>/<n> — the cached list, or a freshly signed one when it is missing or due. */
 export async function serveIssuerStatus(deps: IssuerPublishDeps, path: string): Promise<Served> {
+  if (deps.published) {
+    // Public bytes from the issuer host's last scheduled publication. Its answer is passed on as it came, with the
+    // short cache lifetime it names; anything else is one fixed refusal.
+    try {
+      const kept = await deps.published.get(path);
+      if (!kept || ![200, 404, 503].includes(kept.status) || typeof kept.body !== 'string' || typeof kept.contentType !== 'string') throw Error();
+      const cacheSeconds = kept.status === 200 && Number.isSafeInteger(kept.cacheSeconds) ? Math.max(0, Math.min(kept.cacheSeconds!, 300)) : 0;
+      return { status: kept.status, body: kept.body, contentType: kept.contentType, cacheSeconds };
+    } catch {
+      return refusal(503, 'status_not_published');
+    }
+  }
   if (path === REVISION_PATH) {
     if (deps.issuer.statusMode !== 'vault') return refusal(404,'not_found');
     try {
@@ -127,12 +145,12 @@ function served(facet: EstateIssuerFacetEntry, list: Pick<CachedStatusList,'body
 
 /** Install only in the private issuer publisher. Home's public runtime gets
  * this two-method service binding, never the publisher's grants or signing ports. */
-export function createStatusPublisher(config: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody): PublicationService {
+export function createStatusPublisher(config: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody, mode: { together?: boolean } = {}): PublicationService {
   return {
     async publish(...args: never[]) {
       if (args.length) throw Error('publication_takes_no_input');
       return buildPublication(config,source,custody,(facet,purpose,url,at,bits) =>
-        signStatusList(config,facet,purpose,url,at,bits));
+        signStatusList(config,facet,purpose,url,at,bits),mode.together===true);
     },
     verifyRevision: (token,input) => custody.verifyRevision(token,input),
   };
@@ -183,6 +201,8 @@ async function signStatusList(deps: PublisherConfig, facet: EstateIssuerFacetEnt
 export async function resignDueStatusLists(deps: IssuerPublishDeps): Promise<{ signed: string[]; unavailable: Array<{ url: string; reason: string }> }> {
   const out = { signed: [] as string[], unavailable: [] as Array<{ url: string; reason: string }> };
   const now = deps.now();
+  // The issuer host's own clock signs: nothing is signed from this Worker's cron.
+  if (deps.published) return out;
   if (deps.issuer.statusMode !== 'bootstrap') {
     try {
       const set = await currentStatusSet(deps);
@@ -227,6 +247,9 @@ export interface IssuerPublishEnv extends AkcsEnv {
   ISSUER_PUBLICATION?: PublicationService & Pick<IssuerStatusSource, 'current'>;
   ISSUER_STATUS_VAULT?: Pick<IssuerStatusSource, 'current'>;
   ISSUER_STATUS_REVISION?: PublicationService;
+  /** The vault Worker's `IssuerPublicStatus` entrypoint (service binding). With it, this Worker needs no status
+   *  caller token and no publication host: it conflicts with every other status binding above. */
+  ISSUER_PUBLISHED?: PublishedStatus;
 }
 
 const CACHE_SCHEMA = 'CREATE TABLE IF NOT EXISTS issuer_status_lists (url TEXT PRIMARY KEY, body TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_until INTEGER NOT NULL)';
@@ -263,6 +286,9 @@ export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: Pick<Iss
   const issuer = parseEstateIssuer(env.ISSUER);
   if (!issuer) return null;
   const publication = env.ISSUER_PUBLICATION;
+  const published = env.ISSUER_PUBLISHED;
+  if (published && (issuer.statusMode !== 'vault' || publication || statusSource || env.ISSUER_PUBLICATION_PINS || env.ISSUER_STATUS_VAULT ||
+      env.ISSUER_STATUS_REVISION || env.AKCS_ISSUER_TOKEN)) throw Error('conflicting_publication_bindings');
   if (publication && (issuer.statusMode !== 'vault' || statusSource || env.ISSUER_STATUS_VAULT ||
       env.ISSUER_STATUS_REVISION || env.AKCS_ISSUER_TOKEN)) throw Error('conflicting_publication_bindings');
   if (!!publication!==!!env.ISSUER_PUBLICATION_PINS) throw Error('publication_pin_required');
@@ -291,6 +317,8 @@ export function issuerPublishDeps(env: IssuerPublishEnv, statusSource?: Pick<Iss
     }};
   }
   return {
+    // Invoked on the bound service so Cloudflare RPC keeps its receiver.
+    ...(published ? { published: { get: (path: string) => published.get(path) } } : {}),
     issuer, homeOrigin, statusSource:publication ?? statusSource ?? env.ISSUER_STATUS_VAULT,
     statusRevision:authority,
     liveness: () => facetLiveness(issuer, { client: client as never, signatures, nowMs: Date.now() }),

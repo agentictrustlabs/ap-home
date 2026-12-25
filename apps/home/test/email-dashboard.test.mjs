@@ -67,12 +67,17 @@ test('Today and Credentials suggest only the signed-in email and never send it o
   const origin = 'https://home.example.invalid';
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
   let grantNeeded = true, csrfReads = 0, approvalToken, pendingToken;
-  const failures = [], requests = [];
+  const failures = [], requests = [], estateReads = [];
   page.on('pageerror', error => failures.push(error.message));
   await page.route('**/*', route => {
     const r = route.request();
     if (r.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
     if (r.url() === origin + '/a2a/auth/csrf') { csrfReads++; return route.fulfill({ json: { token: csrf } }); }
+    // This estate issues no credential of its own, so the prompt after sign-in is the federation's, as it was.
+    if (r.url() === origin + '/connect/estate-credentials' && r.method() === 'POST') {
+      estateReads.push([r.headers().authorization, r.postDataJSON()]);
+      return route.fulfill({ status: 404, json: { error: 'not_configured' } });
+    }
     if (r.url() !== origin + '/a2a/session/federated-credentials' || r.method() !== 'POST' || r.headers()['x-csrf-token'] !== csrf) {
       failures.push('Unexpected request'); return route.abort();
     }
@@ -260,7 +265,7 @@ test('a failed mailbox check after a code request reads status once without repe
   page.setDefaultTimeout(4000);
   const origin = 'https://home.example.invalid';
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
-  const failures = [], requests = [];
+  const failures = [], requests = [], estateReads = [];
   const chosen = 'chosen@example.invalid';
   const base = { email: 'none', connection: 'none', connected: false, name: 'none', protectedNaming: false };
   const pending = { ...base, connection: 'code' };
@@ -272,6 +277,11 @@ test('a failed mailbox check after a code request reads status once without repe
     const r = route.request();
     if (r.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
     if (r.url() === origin + '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
+    // This estate issues no credential of its own, so the prompt after sign-in is the federation's, as it was.
+    if (r.url() === origin + '/connect/estate-credentials' && r.method() === 'POST') {
+      estateReads.push([r.headers().authorization, r.postDataJSON()]);
+      return route.fulfill({ status: 404, json: { error: 'not_configured' } });
+    }
     if (r.url() !== origin + '/a2a/session/federated-credentials' || r.method() !== 'POST' || r.headers()['x-csrf-token'] !== csrf) {
       failures.push('unexpected request');
       return route.abort();

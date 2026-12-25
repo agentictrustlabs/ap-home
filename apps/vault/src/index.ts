@@ -6,6 +6,7 @@
 import { CATALOG_RECORD } from './catalog-codec.js';
 import { bindIssuerPublication, type PublicationInstallation } from './issuer-publication.js';
 import { isLocalKekRef } from './vault-key';
+import { estateIssuerWorker, type EstateIssuerEnv } from './estate-issuer-worker';
 import { reservedIssuerResource } from './credential-status-store.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
@@ -406,6 +407,24 @@ async function authorizePersonVaultOp(
   return { ok: true, pv };
 }
 
+/**
+ * The vault's gate for ONE record operation of an issuer agent's own harness (estate-issuer-worker.ts): the issuer's
+ * current key binding and vault-key authorization for this exact resource and operation, and an EXTERNAL key only. A
+ * binding whose KEK is derived inside this Worker (`local-kek:`) is refused: the issuer's records would then be
+ * readable by whoever holds this Worker's dev secret, with no key service in between.
+ */
+async function openIssuerVault(env: Env, owner: string, resource: string, op: 'read' | 'write') {
+  const gate = await authorizePersonVaultOp(env, owner, resource, op, 'internal');
+  if (!gate.ok || !gate.pv.binding.kmsKeyRef || isLocalKekRef(gate.pv.binding.kmsKeyRef)) throw Error('issuer_vault_key_unauthorized');
+  return gate.pv.vault;
+}
+// The estate issuer's private entrypoint and its clock (Ring 0 spec 465 §6.2.3). No public route reaches either.
+const issuerWorker = estateIssuerWorker<Env>(openIssuerVault);
+export const EstateMembershipHost = issuerWorker.EstateMembershipHost;
+export const IssuerPublicationClock = issuerWorker.IssuerPublicationClock;
+// The public status documents the clock published, for the Worker that serves them at the Home's origin.
+export const IssuerPublicStatus = issuerWorker.IssuerPublicStatus;
+
 /** Private operator binding. Keep this outside public Worker RPC and MCP tools. */
 export function installIssuerPublication(env: Env, installation: PublicationInstallation) {
   return bindIssuerPublication(installation, {
@@ -419,7 +438,7 @@ export function installIssuerPublication(env: Env, installation: PublicationInst
   });
 }
 
-export interface Env extends AkcsEnv {
+export interface Env extends AkcsEnv, EstateIssuerEnv {
   DB: D1Database;
   /** Audit retention (2026-12-03): this estate's R2 archive bucket, declared in `estates/<id>.estate.json` as
    *  `auditArchive.bucket`. Absent ⇒ `audit_events` is never pruned (src/audit-retention.ts). Not a text binding. */
@@ -2525,6 +2544,8 @@ export default {
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Two steps, IN SEQUENCE on the one D1 (concurrent big deletes drew "D1 DB is overloaded"); a failure in one never
     // blocks the other.
+    // The issuer's clock runs whether or not anything is issued: this arms it for a configured issuer (a no-op otherwise).
+    ctx.waitUntil(issuerWorker.ensureClock(env).catch(() => console.error('[vault] issuer clock not armed')));
     ctx.waitUntil((async () => {
       await pruneExpiredJtis(env.DB).then((n) => console.log(`[vault] pruned ${n} expired JTI rows`)).catch((e: unknown) => console.error('[vault] JTI prune failed', e));
       await runAuditRetention(env).catch((e: unknown) => console.error('[vault] audit retention crashed', e));

@@ -5,6 +5,7 @@ import {
 import { ESTATE_MEMBERSHIP_TYPE, buildEstateMembership, estateMembershipProfile, type MembershipExpectation } from '../src/estate-membership';
 import { membershipServices } from '../src/estate-membership-home';
 import { createMembershipTrust, type MembershipTrustOptions } from '../src/estate-membership-trust';
+import { ESTATE_CREDENTIAL_TYPES } from '../src/estate-credential-types';
 import { createMembershipTrustWorker } from '../src/estate-membership-trust-worker';
 import { relayMembership } from '../src/estate-membership-worker';
 
@@ -29,6 +30,20 @@ describe('the estate’s membership trust reader', () => {
     expect(await r.json()).toEqual({ accredited: true, issuer, definitionDigest });
     expect(resolve).toHaveBeenCalledWith({ issuer: 'eip155:22:' + issuer, accreditation: pins.accreditation, credentialType: ESTATE_MEMBERSHIP_TYPE,
       typeDefinition: definitionDigest, at: START / 1000, rootDigest: pins.rootDigest });
+  });
+  it('answers for each row of the estate’s table under that row’s own definition, and never one row’s type under the other’s', async () => {
+    const resolve = accreditedBy();
+    const trust = createMembershipTrust({ pins, now: () => START, resolve });
+    const email = ESTATE_CREDENTIAL_TYPES.email, emailDefinition = email.profile(homeOrigin).pins.definitionDigest;
+    expect(emailDefinition).not.toBe(definitionDigest);
+    const r = await ask(trust, question({ typeId: email.typeId, definitionDigest: emailDefinition }));
+    expect(await r.json()).toEqual({ accredited: true, issuer, definitionDigest: emailDefinition });
+    expect(resolve).toHaveBeenCalledWith({ issuer: 'eip155:22:' + issuer, accreditation: pins.accreditation, credentialType: email.typeId,
+      typeDefinition: emailDefinition, at: START / 1000, rootDigest: pins.rootDigest });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(await (await ask(trust, question({ typeId: email.typeId }))).json()).toEqual({ accredited: false });
+    expect(await (await ask(trust, question({ definitionDigest: emailDefinition }))).json()).toEqual({ accredited: false });
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
   it('says no, and asks nothing, about another issuer, type, definition or a clock that is not now', async () => {
     const resolve = accreditedBy();

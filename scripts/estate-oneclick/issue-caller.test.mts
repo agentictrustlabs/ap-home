@@ -26,7 +26,7 @@ const pin={key:grant.publicKey.export({format:'jwk'}),chainId:p.chainId,epoch:p.
 const issuer={type:'ap.estate-issuer.v1',agent:p.issuer,statusMode:'vault',chainId:p.chainId,
   attestationRegistry:p.registry,facets:[{suite:'es256-vc-jose',akcsKeyId:p.keyId,attestation:hex('3'),
     document:{facet:{subjectAgent:p.issuer,suite:'es256-vc-jose',keyId:plan.purpose,publicKeyJwk:jwk,
-      credentialTypes:['urn:ap:EstateMembership']}}}]};
+      credentialTypes:['OpenBadgeCredential','urn:ap:EstateMembership','urn:ap:EstateEmailVerified']}}}]};
 const vars={ESTATE_ID:p.estate,CHAIN_ID:'44',A2A_KMS_BACKEND:'agentic-kms',AKCS_TENANT_ID:p.estate,
   AKCS_BASE_URL:p.kmsOrigin,INTERACTIONS_SERVICE_SA:p.issuer,ISSUER:JSON.stringify(issuer)};
 const bindings=[

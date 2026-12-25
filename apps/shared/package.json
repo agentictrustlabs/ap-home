@@ -77,9 +77,21 @@
       "types": "./src/estate-issuer-names.ts",
       "import": "./src/estate-issuer-names.ts"
     },
+    "./estate-credential-types": {
+      "types": "./src/estate-credential-types.ts",
+      "import": "./src/estate-credential-types.ts"
+    },
     "./estate-membership": {
       "types": "./src/estate-membership.ts",
       "import": "./src/estate-membership.ts"
+    },
+    "./mailbox-receipt": {
+      "types": "./src/mailbox-receipt.ts",
+      "import": "./src/mailbox-receipt.ts"
+    },
+    "./verified-chain": {
+      "types": "./src/verified-chain.ts",
+      "import": "./src/verified-chain.ts"
     }
   },
   "scripts": {
@@ -89,7 +101,7 @@
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
     "@agenticprimitives/context": "0.0.0-alpha.33",
-    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/fabric": "0.0.0-alpha.44",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/types": "1.0.0-alpha.50",

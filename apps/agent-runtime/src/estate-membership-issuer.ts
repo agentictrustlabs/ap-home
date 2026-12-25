@@ -6,7 +6,9 @@
 // estate-membership-issuance.ts); this side sends it references and the signed credential, nothing else.
 import { bitstringStatusEntries, credentialDigestOf, VC_JOSE_SUITE, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { statusListUrl } from '@ap-home/shared/estate-issuer-names';
-import { ESTATE_MEMBERSHIP_TYPE, buildEstateMembership, estateMembershipProfile } from './estate-membership.js';
+import {
+  ESTATE_CREDENTIAL_TYPES, estateCredentialType, estateEvidenceFor, type EstateCredentialTypeId, type EstateCredentialTypeKey, type EstateCredentialTypeRow, type EstateEvidence,
+} from './estate-credential-types.js';
 import type { ApprovedEstateBadge } from './evidence/estate-badge.js';
 import type { MembershipCustody, MembershipIssuer } from './estate-membership-home.js';
 import type { EstateBadgeOrder } from './evidence/client.js';
@@ -22,8 +24,12 @@ export type HarnessReply =
   | { state: 'open'; connection: { member: string; operation: Hex32; observedAt: number; expiresAt: number }; slots: Slots }
   | { state: 'pending'; operation: Hex32 }
   | { state: 'delivered'; operation: Hex32; credential: string };
+/** What the runtime sends to open an issuance. The member type's proposal is exactly what it was before the estate
+ *  issued a second type (`custody`, no `type`); any other row names its `type` and carries that row's evidence. */
+export type HarnessProposal = { member: string; operation: Hex32; observedAt: number; expiresAt: number } &
+  ({ custody: MembershipCustody } | { type: Exclude<EstateCredentialTypeKey, 'member'>; receipt: string });
 export interface MembershipHarness {
-  open(proposal: { member: string; custody: MembershipCustody; operation: Hex32; observedAt: number; expiresAt: number }): Promise<HarnessReply>;
+  open(proposal: HarnessProposal): Promise<HarnessReply>;
   record(input: { operation: Hex32; credential: string }): Promise<HarnessReply>;
   advance(operation: Hex32): Promise<HarnessReply>;
 }
@@ -38,19 +44,23 @@ export const membershipCredentialId = (operation: string): string => {
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
 };
 
-/** The one unsecured credential a connection and its reserved slots allow. Pure: the runtime signs it, the issuer
- *  harness compares what was signed with it, and the independent approver hands it to the evidence authority. */
-export function membershipBadge(s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots) {
+/** The one unsecured credential a connection and its reserved slots allow, for one row of the estate's table. Pure:
+ *  the runtime signs it, the issuer harness compares what was signed with it, and the independent approver hands it to
+ *  the evidence authority. */
+export function estateCredential(row: EstateCredentialTypeRow, s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots) {
   const [vc] = slots;
   if (slots.length !== 2 || vc?.list !== s.keyId) throw new TypeError('The reservation is not this issuer’s');
-  return buildEstateMembership({
+  return row.build({
     homeOrigin: s.homeOrigin, issuerDid: `did:web:${new URL(s.homeOrigin).hostname}:a:${s.issuer.toLowerCase()}`,
     estateName: s.estateName, chainId: s.chainId, member: connection.member, id: membershipCredentialId(connection.operation),
     from: connection.observedAt,
     credentialStatus: bitstringStatusEntries({ index: vc.index,
       revocationList: statusListUrl(s.homeOrigin, s.keyId, 'revocation'), suspensionList: statusListUrl(s.homeOrigin, s.keyId, 'suspension') }),
-  }) as Record<string, unknown>;
+  });
 }
+/** The member row's credential. */
+export const membershipBadge = (s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots) =>
+  estateCredential(ESTATE_CREDENTIAL_TYPES.member, s, connection, slots);
 
 /**
  * For the independent approver's `readApprovedBadge` (evidence/estate-approver.ts): the badge rebuilt from what the
@@ -58,11 +68,12 @@ export function membershipBadge(s: MembershipIssuerSettings, connection: { membe
  * accepted and the custody session current is the approver's own check (`readConnection`), never answered here.
  */
 export function approvedMembershipBadge(s: MembershipIssuerSettings,
-  kept: { connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] },
+  kept: { type?: EstateCredentialTypeKey; connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] },
   facet: VcJwtIssuerFacet): ApprovedEstateBadge {
-  const { definition, policy } = estateMembershipProfile(s.homeOrigin);
+  const row = estateCredentialType(kept.type ?? 'member');
+  const { definition, policy } = row.profile(s.homeOrigin);
   if (kept.reservation.operation !== kept.connection.operation) throw new TypeError('The reservation is another connection’s');
-  return { credential: membershipBadge(s, kept.connection, kept.reservation.slots), definition, policy, facet, reservation: kept.reservation };
+  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots), definition, policy, facet, reservation: kept.reservation };
 }
 
 export interface MembershipIssuerPorts {
@@ -86,16 +97,24 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
   return { async issue(order) {
     try {
       if (order.chainId !== settings.chainId || order.member === settings.issuer.toLowerCase()) return null;
+      // The row this order names (the member row when it names none), and the evidence that row is issued from. An
+      // order without its row's evidence is refused here, before anything is opened: an email order with no receipt
+      // reserves no slot.
+      const row = estateCredentialType(order.type ?? 'member');
+      const evidence: EstateEvidence | null = estateEvidenceFor(row, order);
+      if (!evidence) return null;
       const observedAt = Math.floor(ports.now() / 1000);
-      const opened = await harness.open({ member: order.member, custody: order.custody, observedAt, expiresAt: observedAt + 300,
+      const opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
+        ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateCredentialTypeKey, 'member'>, receipt: evidence.receipt }),
         operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
       if (opened.state !== 'open') return answer(opened);
       const { connection, slots } = opened;
       if (connection.member !== order.member) return null;
       const facet = await ports.facet();
       if (!facet || facet.suite !== VC_JOSE_SUITE || facet.keyId !== settings.keyId || facet.subjectAgent.toLowerCase() !== settings.issuer.toLowerCase()) return null;
-      const credential = membershipBadge(settings, connection, slots);
-      const signed = await ports.sign({ kind: 'estate-membership', credentialType: ESTATE_MEMBERSHIP_TYPE, subject: settings.issuer.toLowerCase() as `0x${string}`,
+      if (!facet.credentialTypes || !row.facetCredentialTypes.every((type) => facet.credentialTypes!.includes(type))) return null;
+      const credential = estateCredential(row, settings, connection, slots);
+      const signed = await ports.sign({ kind: 'estate-membership', credentialType: row.typeId as EstateCredentialTypeId, subject: settings.issuer.toLowerCase() as `0x${string}`,
         member: connection.member as `0x${string}`, keyId: settings.keyId, akcsKeyId: settings.akcsKeyId, operation: connection.operation }, credential, facet);
       if (signed.digest !== credentialDigestOf(credential)) return null;
       return answer(await harness.record({ operation: connection.operation, credential: signed.jwt }));

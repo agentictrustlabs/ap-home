@@ -42,14 +42,44 @@ function requireOwner(st: KmsState, label: string) {
 
 const LABEL_RE = /^[a-z][a-z0-9-]{1,40}(\/[a-z][a-z0-9-]{1,30})?$/;
 
+/** Every key the build reads from the status line by name, for one estate: the three signing keys and the two issuing
+ *  keys. `KmsState.keys` holds these and no other. */
+export function statusKeyNames(id: string): string[] {
+  return [`${id}-relay`, `${id}-interactions-session`, `${id}-home-gate`, ...ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName(id, s)), issuanceApproverNames(id).key];
+}
+
+/**
+ * KEY A (Ring 0 spec 465 §6.2.3): the estate's issuance approver key. A secp256k1 signing key in the estate's tenant
+ * of THIS key service, under a purpose of its own, with one caller (the approver Worker) allowed that purpose and
+ * the signing purpose `EIP712` only. It is not one of the estate's issuing keys: those are on the isolated listener.
+ */
+export const APPROVER_SIGNING_PURPOSES = 'EIP712';
+export function issuanceApproverNames(id: string): { key: string; purpose: string; subject: string } {
+  if (!ID_RE.test(id)) throw new Error(`"${id}" is not an estate id`);
+  return { key: `${id}-issuance-approver`, purpose: `issuance-approver:${id}`, subject: `${id}-issuance-approver` };
+}
+
+/**
+ * The program the status command pipes the key service's whole status through (python3, on the CVM). It prints ONE
+ * line, `KMS {json}`, with what `KmsState` needs for this estate and nothing else. A tenant's key list also holds one
+ * `vault-kek-…` key per vault; nobody reads those here, and with them the line outgrew what `az vm run-command`
+ * returns (about 4 KB), arrived cut and failed to parse. It holds no single quote: it is passed as `python3 -c '…'`.
+ */
+export function statusProgram(id: string, tenant = id): string {
+  if (!ID_RE.test(id) || !ID_RE.test(tenant)) throw new Error(`"${id}" is not an estate id`);
+  const wanted = JSON.stringify(statusKeyNames(id));
+  return `import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; a=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuance-approver"]; w=${wanted}; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "approverPurposes": a[0] if len(a)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[]) if x["name"] in w}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))`;
+}
+
 export function commands(k: Kms, id: string, tenant = id, label = id) {
   if (!ID_RE.test(id) || !ID_RE.test(tenant)) throw new Error(`"${id}" is not an estate id`);
   if (!LABEL_RE.test(label)) throw new Error(`"${label}" is not a tenant label`);
   const op = operatorCmd(k);
   return {
-    // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which keys exist (name → id).
-    // `runtime`: the runtime caller's id and the signing purposes it holds (null from a key service too old to say).
-    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
+    // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which of THIS estate's keys exist
+    // (name → id). `runtime`: the runtime caller's id and the signing purposes it holds (null from a key service too
+    // old to say). Only the keys the build looks up by name are printed (`statusKeyNames`), see `statusProgram`.
+    status: withEnv(k, `${op} status 2>/dev/null | python3 -c '${statusProgram(id, tenant)}'`),
     createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
     // Re-bind the runtime caller IN PLACE to the town's list (same caller, same token): how an estate bound before spec
@@ -72,6 +102,10 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     // two facets and one purpose. Credential issuance needs separate accreditation.
     createIssuerKeys: withEnv(k, ESTATE_ISSUER_SUITES.map((s) => `${op} create-key --tenant-id ${tenant} --name ${estateIssuerKeyName(id, s)} --kind SIGNING --algorithm P256 --purpose ${estateIssuerKeyId(id, s)} 2>&1 | tail -1`).join('\n')),
     bindIssuer: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-issuer --name "${id} issuer" --operations status,key-read,key-public-key,key-sign --purposes ${ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyId(id, s)).join(',')} --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${ISSUER_SIGNING_PURPOSES} 2>&1 | tail -2`),
+    // Key A and its one caller (`issuanceApproverNames`). The caller reads and signs with that key's purpose and
+    // no other, and signs `EIP712` only: a child delegation's digest.
+    createApproverKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${issuanceApproverNames(id).key} --kind SIGNING --purpose ${issuanceApproverNames(id).purpose} 2>&1 | tail -1`),
+    bindApprover: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${issuanceApproverNames(id).subject} --name "${id} issuance approver" --operations status,key-read,key-public-key,key-sign --purposes ${issuanceApproverNames(id).purpose} --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${APPROVER_SIGNING_PURPOSES} 2>&1 | tail -2`),
     mint: (subject: string) => {
       if (!/^[a-z][a-z0-9-]{1,40}$/.test(subject)) throw new Error(`"${subject}" is not a caller subject`);
       return withEnv(k, `akcs dev mint-token --signing-key ${k.signingKey} --kid ${k.kid} --issuer ${k.issuer} --audience ${k.audience} --ttl-secs ${k.tokenTtlSecs} --subject ${subject} 2>/dev/null | tail -1`);
@@ -81,13 +115,19 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
 
 /** The bootstrap caller can sign only the two facets’ status lists (spec 462 B1). */
 export const ISSUER_SIGNING_PURPOSES = 'ES256_STATUS_SHA256';
+// Ring 0 spec 465 §6.2.3: the estate's status REVISION key, like its list keys under 465, is not in this key service.
+// It is in the estate's tenant `<estate>-issuer-v1` on the isolated listener, made by the operator and asked only by
+// the estate station's publication process on the operator's host. This build makes no key and no caller for it.
 /** The key names (after `<id>-`) the issuer step may create — what `withEgress` must know to open the unseal path. */
 export const ISSUER_KEY_SUFFIXES = ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName('x0', s).slice('x0-'.length));
 
 export interface KmsState {
+  /** `keys`: name → key id, for the names in `statusKeyNames(id)` only. Other keys of the tenant are not reported. */
   tenant: boolean; label?: string; callers: string[]; keys: Record<string, string>;
   /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
   issuerPurposes?: string[] | null;
+  /** The issuance approver's caller, when bound: the signing purposes it holds (null: not bound, or not reported). */
+  approverPurposes?: string[] | null;
   runtime?: { callerId: string; signingPurposes: string[] | null } | null;
 }
 
@@ -179,6 +219,33 @@ export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label: string): 
   return key;
 }
 
+/** Does the approver caller hold exactly `EIP712`? A key service that reports no caller's purposes (akcs 0.1.0) is
+ *  accepted only when the operator says so (`AKCS_STATUS_OMITS_PURPOSES=1`, as for the runtime's read-back). */
+export function approverGrant(st: KmsState, id: string, omits = process.env.AKCS_STATUS_OMITS_PURPOSES === '1'): 'unbound' | 'current' | 'unknown' | 'wrong' {
+  if (!st.callers.includes(issuanceApproverNames(id).subject)) return 'unbound';
+  if (!Array.isArray(st.approverPurposes)) return omits ? 'current' : 'unknown';
+  return st.approverPurposes.length === 1 && st.approverPurposes[0] === APPROVER_SIGNING_PURPOSES ? 'current' : 'wrong';
+}
+
+/** Key A and the approver's caller, each only if it is not there yet. Returns the key id. The key comes first (it
+ *  needs the unseal path, `withEgress(…, ['issuance-approver'])`); binding the caller does not. */
+export function ensureIssuanceApprover(run: CvmRun, k: Kms, id: string, label: string): string {
+  const c = commands(k, id, id, label);
+  const names = issuanceApproverNames(id);
+  let st = readStatus(run, k, id);
+  requireOwner(st, label);
+  if (!st.keys[names.key]) run(c.createApproverKey);
+  if (!st.callers.includes(names.subject)) run(c.bindApprover);
+  st = readStatus(run, k, id);
+  requireOwner(st, label);
+  const key = st.keys[names.key];
+  if (!key) throw new Error(`the key custody has no key ${names.key} after creating it`);
+  const grant = approverGrant(st, id);
+  if (grant === 'unbound') throw new Error(`the key custody did not bind the caller ${names.subject}`);
+  if (grant !== 'current') throw new Error(`the caller ${names.subject} must hold exactly the signing purpose ${APPROVER_SIGNING_PURPOSES}${grant === 'unknown' ? ' (the key service did not report its purposes; AKCS_STATUS_OMITS_PURPOSES=1 accepts that)' : ''}. Review the key service binding.`);
+  return key;
+}
+
 /** What the issuer step found or made in the key vault. `blocked` names what the key service cannot do yet. */
 export type IssuerVault = { keys: Record<EstateIssuerSuite, string>; caller: true } | { keys: Partial<Record<EstateIssuerSuite, string>>; caller: false; blocked: string };
 
@@ -224,7 +291,9 @@ export function mintEstateToken(run: CvmRun, k: Kms, id: string, label: string, 
   requireOwner(st, label);
   if (subject === id + '-issuer' && (st.issuerPurposes?.length !== 1 || st.issuerPurposes[0] !== ISSUER_SIGNING_PURPOSES))
     throw Error('Issuer caller must have only the status signing purpose');
-  if (!['vault', 'runtime', 'home', 'issuer'].some(role => subject === `${id}-${role}`) || !st.callers.includes(subject))
+  if (subject === issuanceApproverNames(id).subject && approverGrant(st, id) !== 'current')
+    throw Error('Issuance approver caller must have only the EIP712 signing purpose');
+  if (!['vault', 'runtime', 'home', 'issuer', 'issuance-approver'].some(role => subject === `${id}-${role}`) || !st.callers.includes(subject))
     throw Error('Unbound estate caller');
   return mintToken(run, k, id, subject);
 }

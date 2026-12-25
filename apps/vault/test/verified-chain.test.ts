@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import type { Hex32 } from '@agenticprimitives/verifiable-credentials';
+import { createStatusFinalityReader, statusProfileAbi } from '../src/issuer-publication-journal.js';
+import { finalitySource, jsonRpc, pinnedChainPort, verifiedBlockReader } from '../src/verified-chain.js';
+import { chainSim, rpcResponse, SIM_ABI } from './support/chain-sim.js';
+
+const T = 1_800_000_000;
+const profile = { chainId: 41, issuer: ('0x' + '1'.repeat(40)) as `0x${string}`, resolver: ('0x' + '2'.repeat(40)) as `0x${string}`, predicate: ('0x' + '1'.repeat(64)) as Hex32 };
+const setup = () => {
+  const sim = chainSim(41, 'ep_town', T);
+  const port = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: sim.rpc });
+  return { sim, port, readFinal: createStatusFinalityReader(profile, port, () => (T + 5) * 1000) };
+};
+const pins = (sim: ReturnType<typeof chainSim>) => sim.s.calls.filter((c) => c.method === 'eth_call' || c.method === 'eth_getCode').map((c) => c.params[1]);
+
+describe('the chain port over a finality service', () => {
+  it('answers `finalized` and `latest` from the verified head, and never asks the node for a block tag', async () => {
+    const { sim, port } = setup();
+    const head = await port.getBlock({ blockTag: 'finalized' });
+    expect(head).toEqual({ number: 10n, hash: sim.hashOf(10), stateRoot: sim.hashOf(10, 1), timestamp: BigInt(T) });
+    expect(await port.getBlock({ blockTag: 'latest' })).toEqual(head);
+    expect(sim.s.calls.every((c) => c.method === 'eth_getBlockByNumber' && /^0x[0-9a-f]+$/.test(c.params[0] as string))).toBe(true);
+    expect(JSON.stringify(sim.s.calls)).not.toMatch(/finalized|latest|safe/);
+  });
+
+  it('a null head is a failed read: nothing falls back to the node’s own latest block', async () => {
+    const { sim, port, readFinal } = setup();
+    sim.s.down = true;
+    await expect(port.getBlock({ blockTag: 'finalized' })).rejects.toThrow('no_verified_head');
+    await expect(port.getBlock({ blockTag: 'latest' })).rejects.toThrow('no_verified_head');
+    await expect(port.readAtHead({ address: profile.resolver, abi: SIM_ABI, functionName: 'getBytes32Property', args: [profile.issuer, profile.predicate] })).rejects.toThrow('no_verified_head');
+    // The journal's reader over this port: the publication is not final, so every act stays pending.
+    await expect(readFinal()).rejects.toThrow('no_verified_head');
+    expect(sim.s.calls.filter((c) => c.method !== 'eth_chainId')).toEqual([]);
+  });
+
+  it('refuses a head from another chain deployment and a node that holds another block at that height', async () => {
+    const { sim, port } = setup();
+    sim.s.epoch = 'ep_other';
+    await expect(port.getBlock({ blockTag: 'finalized' })).rejects.toThrow('no_verified_head');
+    sim.s.epoch = 'ep_town'; sim.s.fork = true;
+    await expect(port.getBlock({ blockTag: 'finalized' })).rejects.toThrow('reader_disagrees');
+  });
+
+  it('pins every contract and code read to the verified block’s hash (EIP-1898, canonical required)', async () => {
+    const { sim, port, readFinal } = setup();
+    const snapshot = await readFinal();
+    expect(snapshot).toMatchObject({ block: 10n, blockHash: sim.hashOf(10), commitment: '0x' + '0'.repeat(64) });
+    const head = await port.getBlock({ blockTag: 'latest' });
+    expect(await port.getCode({ address: profile.resolver, blockNumber: head.number })).toBe('0x6080604052');
+    expect(pins(sim).length).toBeGreaterThanOrEqual(3);
+    for (const pin of pins(sim)) expect(pin).toEqual({ blockHash: sim.hashOf(10), requireCanonical: true });
+  });
+
+  it('refuses a read at a block it did not hand out as a verified head', async () => {
+    const { sim, port } = setup();
+    const read = (blockNumber: bigint) => port.readContract({ address: profile.resolver, abi: statusProfileAbi, functionName: 'getBytes32Property', args: [profile.issuer, profile.predicate], blockNumber });
+    await expect(read(10n)).rejects.toThrow('unpinned_read');          // no head taken yet
+    await port.getBlock({ blockTag: 'finalized' });
+    await expect(read(9n)).rejects.toThrow('unpinned_read');           // an older number the node would answer
+    await expect(port.getCode({ address: profile.resolver, blockNumber: 11n })).rejects.toThrow('unpinned_read');
+    expect(await read(10n)).toBe('0x' + '0'.repeat(64));
+    expect(pins(sim)).toHaveLength(1);
+  });
+
+  it('compares entry and exit: a head that moved, or a block no longer canonical, during the read is not final', async () => {
+    const { sim, port, readFinal } = setup();
+    // The journal's reader takes the head, reads, then asks for the block at that height and for `latest` again.
+    const rpc = sim.rpc;
+    let moved = false;
+    const moving = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
+      const out = await rpc(method, params);
+      if (method === 'eth_call' && !moved) { moved = true; sim.advance(T + 2); }
+      return out;
+    } });
+    await expect(createStatusFinalityReader(profile, moving, () => (T + 5) * 1000)()).rejects.toThrow('publication_not_final');
+    // Settled again, the same reader answers.
+    expect((await readFinal()).block).toBe(11n);
+    // `readAtHead` does the same for a single read: the block must still be canonical at its height afterwards.
+    const forking = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
+      const out = await rpc(method, params);
+      if (method === 'eth_call') sim.s.fork = true;
+      return out;
+    } });
+    await expect(forking.readAtHead({ address: profile.resolver, abi: SIM_ABI, functionName: 'getBytes32Property', args: [profile.issuer, profile.predicate] })).rejects.toThrow('head_not_canonical');
+    sim.s.fork = false;
+    expect(await port.readAtHead({ address: profile.resolver, abi: SIM_ABI, functionName: 'getNonce', args: [profile.issuer, 0n] })).toBe(4n);
+  });
+
+  it('answers only for the pinned chain', async () => {
+    const sim = chainSim(42, 'ep_town', T);
+    await expect(pinnedChainPort({ chainId: 41, finality: sim.finality, rpc: sim.rpc }).getChainId()).rejects.toThrow('wrong_chain');
+  });
+});
+
+describe('a finality source from settings', () => {
+  const sim = chainSim(41, 'ep_town', T);
+  it('is a service binding or a URL, exactly one', () => {
+    expect(() => finalitySource({})).toThrow('finality_binding_invalid');
+    expect(() => finalitySource({ binding: sim.finality, url: 'https://finality.example' })).toThrow('finality_binding_invalid');
+    expect(() => finalitySource({ url: 'http://finality.example' })).toThrow('finality_binding_invalid');
+    expect(() => finalitySource({ url: 'https://finality.example/v1/head' })).toThrow('finality_binding_invalid');
+    expect(() => finalitySource({ binding: {} })).toThrow('finality_binding_invalid');
+  });
+  it('reads GET /v1/head; a 503, a redirect, a malformed head or a throw is no verified head', async () => {
+    const head = await sim.finality.verifiedHead();
+    const asked: string[] = [];
+    const over = (answer: () => Response | Promise<Response>) => finalitySource({ url: 'https://finality.example' }, async (url, init) => { asked.push((init?.method ?? 'GET') + ' ' + url); return answer(); });
+    expect(await over(() => Response.json({ head })).verifiedHead()).toEqual(head);
+    expect(asked).toEqual(['GET https://finality.example/v1/head']);
+    expect(await over(() => Response.json({ head: null }, { status: 503 })).verifiedHead()).toBeNull();
+    expect(await over(() => Response.json({ head: { ...head, hash: '0x12' } })).verifiedHead()).toBeNull();
+    expect(await over(() => Response.json({ head: { ...head, height: 0 } })).verifiedHead()).toBeNull();
+    expect(await over(() => new Response('nope')).verifiedHead()).toBeNull();
+    expect(await over(() => { throw Error('down'); }).verifiedHead()).toBeNull();
+    expect(await finalitySource({ binding: { verifiedHead: async () => ({ height: 3 }) as never } }).verifiedHead()).toBeNull();
+    expect(await finalitySource({ binding: { verifiedHead: async () => { throw Error('rpc'); } } }).verifiedHead()).toBeNull();
+  });
+  it('the copied adapter passes a numbered read to the caller’s own reader unchanged', async () => {
+    const own = { getBlock: async (input: { blockNumber: bigint }) => ({ number: input.blockNumber, hash: sim.hashOf(Number(input.blockNumber)), timestamp: BigInt(T), extra: 'kept' }) };
+    expect(await verifiedBlockReader(sim.finality, own).getBlock({ blockNumber: 7n })).toMatchObject({ number: 7n, extra: 'kept' });
+  });
+  it('a JSON-RPC error never carries the reader’s address', async () => {
+    const rpc = jsonRpc('https://reader.example/token-in-path', async (_url, init) => rpcResponse(chainSim(41, 'e', T), { ...init, body: JSON.stringify({ id: 1, method: 'eth_nope', params: [] }) }));
+    const error = await rpc('eth_nope', []).catch((e: Error) => e.message);
+    expect(error).toBe('chain_reader_refused');
+    const down = await jsonRpc('https://reader.example/token-in-path', async () => { throw Error('connect https://reader.example/token-in-path'); })('eth_chainId', []).catch((e: Error) => e.message);
+    expect(down).toBe('chain_reader_unavailable');
+    expect(() => jsonRpc('http://reader.example')).toThrow('chain_reader_invalid');
+  });
+});

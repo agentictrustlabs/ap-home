@@ -116,6 +116,20 @@ export interface Env {
   ESTATE_SERVICES_JSON?: string;
   FEDERATED_PROTECTED_NAMING?: string;
   ESTATE_BADGE_GATE?: { fetch(request: Request): Promise<Response> };
+  /** Spec 465 §6.3 rule 2 — the estate's private mailbox challenge Worker (a service binding). Present ⇒ the sign-in
+   *  code is made, mailed and checked THERE and this server never holds it; absent ⇒ sign-in is unchanged. A switch
+   *  between two mechanisms, never a fallback (server/_lib/mailbox-challenge.ts). */
+  MAILBOX_CHALLENGE?: import('./mailbox-challenge').MailboxChallengeBinding;
+  /** The four pins a challenge receipt is verified against: the receipt key's PUBLIC JWK, and the estate, Home origin
+   *  and audience the receipt must name. Data, not secrets. Required when MAILBOX_CHALLENGE is bound. */
+  MAILBOX_RECEIPT_JWK?: string;
+  MAILBOX_RECEIPT_ESTATE?: string;
+  MAILBOX_RECEIPT_ORIGIN?: string;
+  MAILBOX_RECEIPT_AUDIENCE?: string;
+  /** Spec 465 D12 — `true` turns on Email Verified as this estate observed it (server/connect/estate-credentials.ts):
+   *  the Home asks for it with the sign-in code's receipt. Off unless it says `true`; it also needs MAILBOX_CHALLENGE
+   *  and the four pins above. Data. */
+  ESTATE_EMAIL_CREDENTIAL?: string;
   /** The domain rule: a label whose .com/.org exists needs a verified email there. On unless this is 'off'. Data. */
   NAMING_DOMAIN_RULE?: string;
   /** Spec 460 §0b′ — the estate's PAYMENT GATE key: signs one `EstateCredits.Payment` at the moment a person pays.

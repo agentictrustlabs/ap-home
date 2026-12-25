@@ -1,0 +1,373 @@
+// THE ESTATE ISSUER'S TWO WORKER SHAPES, inside the vault Worker (Ring 0 spec 465 §6.2.3 "Where it runs").
+//
+//   EstateMembershipHost     a private `WorkerEntrypoint`: service binding only, no route, no public host. The estate
+//                            runtime's `ESTATE_MEMBERSHIP_ISSUER` binding names it (`entrypoint = "EstateMembershipHost"`)
+//                            and keeps the request contract it always had (three POSTs, its own caller token).
+//   IssuerPublicationClock   a Durable Object whose alarm calls the scheduled publication's `tick()` at fixed times.
+//
+// WHY INSIDE THE VAULT WORKER. The harness reads and writes the issuer's own records (reservations, the intake, the
+// journal, deliveries) under the issuer agent as owner, with compare-and-set and guard conditions, dozens per act.
+// Here every one of them goes through the vault's own per-record gate (`authorizePersonVaultOp`: the issuer's current
+// key binding and vault-key authorization, external KEK only), in process. A harness in another Worker would need a
+// generic private record interface on the vault for it to call: a second way in, and a hop per record. No record is
+// copied anywhere: the Durable Object keeps the alarm, the last tick's status and the last observation verdict, all
+// of which the next tick writes again.
+//
+// The classes are made by a factory because the per-record gate lives in index.ts, which exports them.
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand, type Hex32, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
+import { facetLiveness, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
+import { createPublicClient, http } from 'viem';
+import { composeEstateIssuer, estateIssuerPins, tokenMatches, type AccreditationService, type EstateIssuer, type EstateIssuerPins,
+  type EstateIssuerPorts, type ListPublicationPorts, type VerdictCache } from './estate-issuer-composition.js';
+import { issuerObserver } from './issuer-observer-port.js';
+import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
+import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
+import { createListPublisher, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
+import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
+import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
+import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
+import type { DemoVault } from './vault.js';
+
+type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
+type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
+
+/** What the operator binds on the vault Worker for an estate that issues. All optional: unset, the host is not installed. */
+export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
+  // `MAILBOX_RECEIPT_JWK` · `MAILBOX_RECEIPT_ESTATE` · `MAILBOX_RECEIPT_ORIGIN` · `MAILBOX_RECEIPT_AUDIENCE`: the mailbox
+  // challenge service's PUBLIC key and the three values a receipt must name (Ring 0 spec 465 §6.3 rule 2). All four
+  // unset: this host does not issue Email Verified. Some set, or naming another estate or Home: the host stops.
+  /** The installation's public pins (`EstateIssuerPins`, JSON). */
+  ESTATE_ISSUER_HOST?: string;
+  /** `open` while the operator enrols this issuer: the clock then runs the enrolment act until head 1 is final. A
+   *  final switch: remove it once `read()` says `enrolled`. Any other value, or none, and the clock never enrols. */
+  ISSUER_ENROLMENT?: string;
+  /** The estate's chain through the operator's own reader. The vault's existing secret. */
+  RPC_URL: string;
+  /** AP Commons, read by the clock only (the observer's account lives there). */
+  COMMONS_RPC_URL?: string;
+  /** The town chain's finality service: a service binding (`verifiedHead()`), or its HTTP form. Exactly one. */
+  TOWN_FINALITY?: Finality;
+  TOWN_FINALITY_URL?: string;
+  /** The federation's Commons finality service: a service binding in the same account, or its HTTP form. Exactly one. */
+  COMMONS_FINALITY?: Finality;
+  COMMONS_FINALITY_URL?: string;
+  /** The independent observer (another operator's account), over HTTPS only. */
+  ISSUER_OBSERVER_URL?: string;
+  /** The town's accreditation walk. */
+  MEMBERSHIP_ACCREDITATION?: AccreditationService;
+  /** The issuer agent's transaction ceremony: ONE zero-value call from the issuer's agent carrying exactly `nonce`
+   *  (decimal). The runtime Worker's private entrypoint `IssuerSender` (apps/agent-runtime/src/issuer-sender.ts): it
+   *  sends only the status commitment call its own pins allow. It answers `final` or `pending` and throws on a refusal;
+   *  the submitter reads the chain itself before and after, so the answer is never what makes a head final here. */
+  ISSUER_SENDER?: { send(input: { sender: string; to: string; data: string; nonce: string; token?: string }): Promise<unknown> };
+  /** This host's caller token for the sender (a Worker secret). The sender pins its SHA-256. */
+  ISSUER_SENDER_TOKEN?: string;
+  ISSUER_CLOCK?: DurableObjectNamespace;
+
+  // ── the list publisher (issuer-list-publisher.ts). All unset: this Worker publishes no lists. Some set: it says
+  //    `list_publisher_not_configured` on every tick and publishes nothing. ─────────────────────────────────────────
+  /** The issuer's public record, `ap.estate-issuer.v1` with `statusMode: "vault"`: the same JSON as the runtime's
+   *  `ISSUER` var (the two facets, their key ids in the key service and their anchored documents). */
+  ESTATE_ISSUER_RECORD?: string;
+  /** The revision key, public values only: `{ keyId: "issuer-publication:…", publicKeyJwk }`. */
+  ISSUER_REVISION?: string;
+  /** The estate station's publication process on the operator's host (apps/agent-runtime/src/evidence/
+   *  estate-publication-server.ts, loopback 8799): a private VPC service, and this estate's caller token for it (a
+   *  secret; the station pins its SHA-256). It makes all four status signatures. This Worker holds NO key-service
+   *  token for a list or a revision: the estate's status keys are in a tenant only the operator's host reaches. */
+  ESTATE_PUBLICATION?: { fetch(input: string, init?: RequestInit): Promise<Response> };
+  ESTATE_PUBLICATION_TOKEN?: string;
+  /** For the facets' liveness check (the issuer's ERC-1271 signature over each facet document). */
+  UNIVERSAL_SIGNATURE_VALIDATOR?: string;
+}
+
+const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'ESTATE_PUBLICATION', 'ESTATE_PUBLICATION_TOKEN'] as const;
+
+/**
+ * The list publisher from this installation's settings, for the clock. Null when none of its settings is present;
+ * `list_publisher_not_configured` when only some are, or when the record names another issuer, Home or pair of
+ * facets than the host's own pins.
+ */
+export interface ListPublisherSeams {
+  /** Which declared facets are live on chain. Default: read from the estate's chain (`facetLiveness`). */
+  liveness?: (record: NonNullable<ReturnType<typeof parseEstateIssuer>>) => ReturnType<typeof facetLiveness>;
+}
+export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: ListPublicationPorts, pins: EstateIssuerPins,
+  store: { get(): Promise<PublishedStatusSet | undefined>; put(set: PublishedStatusSet): Promise<void> }, now: () => number = Date.now, seams: ListPublisherSeams = {}) {
+  const present = PUBLISHER_SETTINGS.filter((k) => env[k] !== undefined && env[k] !== '');
+  if (!present.length) return null;
+  const bad = (): never => { throw Error('list_publisher_not_configured'); };
+  if (present.length !== PUBLISHER_SETTINGS.length || !env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim()) bad();
+  let record: NonNullable<ReturnType<typeof parseEstateIssuer>>;
+  let revision: { keyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
+  try { record = parseEstateIssuer(env.ESTATE_ISSUER_RECORD)!; revision = JSON.parse(env.ISSUER_REVISION!); } catch { return bad(); }
+  const jose = record?.facets.find((f) => f.suite === 'es256-vc-jose'), sdJwt = record?.facets.find((f) => f.suite === 'es256-sd-jwt');
+  if (!record || record.statusMode !== 'vault' || record.agent.toLowerCase() !== pins.issuer || record.chainId !== pins.chainId || record.facets.length !== 2 ||
+      jose?.document.facet.keyId !== pins.facets[0] || sdJwt?.document.facet.keyId !== pins.facets[1] ||
+      !revision || Object.keys(revision).sort().join() !== 'keyId,publicKeyJwk' ||
+      // The revision key is named for the issuer's JOSE facet, as the builder creates it (`issuer-publication:<estate>-connect-1`).
+      revision.keyId !== 'issuer-publication:' + pins.facets[0].split(':').at(-1)) return bad();
+  const client = createPublicClient({ transport: http(env.RPC_URL.trim()) });
+  const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR!.trim() });
+  const { source, authorizeRelease } = publication;
+  let service: ReturnType<typeof createRemotePublication>;
+  try {
+    service = createRemotePublication({
+      publisher: { issuer: record, homeOrigin: pins.homeOrigin, now,
+        liveness: () => seams.liveness ? seams.liveness(record) : facetLiveness(record, { client: client as never, signatures, nowMs: now() }) },
+      source, authorizeRelease,
+      core: { issueStatusRevision: issueStatusRevision as never, verifyStatusRevision: verifyStatusRevision as never },
+      publicationKeyId: revision.keyId, publicKeyJwk: revision.publicKeyJwk,
+      // One request per publication, to the operator's host. Every returned signature is verified here against its
+      // pinned public key before a byte is kept.
+      sign: estatePublicationClient(env.ESTATE_PUBLICATION, env.ESTATE_PUBLICATION_TOKEN?.trim(), pins.estate),
+    });
+  } catch { return bad(); }
+  const publisher = createListPublisher({ now, issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, urls: statusSetUrls(pins.homeOrigin, pins.facets), store,
+    current: () => service.current(), publish: () => service.publish() });
+  return publisher;
+}
+
+/** The vault's own gate for one record operation of the issuer's (index.ts). Throws unless it is authorized. */
+export type OpenIssuerVault<E> = (env: E, owner: string, resource: string, op: 'read' | 'write') => Promise<Vault>;
+
+const refused = () => Response.json({ error: 'membership_issue_refused' }, { status: 403, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+const json = (value: unknown) => Response.json(value, { headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+
+/**
+ * The mailbox challenge as THIS host pins it, for the email row. Three outcomes and no fourth:
+ *   none of the four vars            undefined: the row is not issued here (`membership_type_not_issued` at `open`);
+ *   all four, for this estate+Home   the verifier bound to the pinned public key, and the pinned audience;
+ *   anything else                    `issuer_host_not_configured`: a half-pinned verifier never switches a type on, and
+ *                                    a receipt key pinned for another estate or origin is an installation error.
+ * The single-use ledger is not bound here: the harness spends a receipt in the issuer vault's own
+ * (`estateMembershipHost` hands the row `service.receipts`).
+ */
+export function hostMailbox(env: MailboxReceiptPinEnv, pins: Pick<EstateIssuerPins, 'estate' | 'homeOrigin'>): EstateIssuerPorts['mailbox'] {
+  const named = [env.MAILBOX_RECEIPT_JWK, env.MAILBOX_RECEIPT_ESTATE, env.MAILBOX_RECEIPT_ORIGIN, env.MAILBOX_RECEIPT_AUDIENCE].filter((v) => v !== undefined && v !== '');
+  if (!named.length) return undefined;
+  const bound = named.length === 4 ? mailboxEvidencePorts(env) : undefined;
+  if (!bound?.verifyMailboxReceipt || env.MAILBOX_RECEIPT_ESTATE!.trim() !== pins.estate || bound.origin !== pins.homeOrigin) throw Error('issuer_host_not_configured');
+  return { audience: bound.audience, verifyMailboxReceipt: bound.verifyMailboxReceipt };
+}
+
+/** The ports an installation's settings give. Throws `issuer_host_not_configured` when a required one is missing. */
+export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenIssuerVault<E>, verdicts: VerdictCache, now: () => number = Date.now): EstateIssuerPorts {
+  const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
+  const observerChain = Number(pins.observerId.split(':')[1]);
+  if (!env.RPC_URL?.trim() || !env.COMMONS_RPC_URL?.trim()) throw Error('issuer_host_not_configured');
+  // Re-authorized at the point of use. A decrypted vault handle is never kept across operations.
+  const vault: Vault = {
+    async readStored(a, r) { return (await open(env, a, r, 'read')).readStored(a, r); },
+    async livePrefix(a, r) { return (await open(env, a, r, 'read')).livePrefix(a, r); },
+    async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
+  };
+  const sender = env.ISSUER_SENDER;
+  const mailbox = hostMailbox(env, pins);
+  return {
+    pins, now, vault, verdicts, ...(mailbox ? { mailbox } : {}),
+    town: pinnedChainPort({ chainId: pins.chainId, epoch: pins.townEpoch, rpc: jsonRpc(env.RPC_URL.trim()),
+      finality: finalitySource({ binding: env.TOWN_FINALITY, url: env.TOWN_FINALITY_URL }) }),
+    commons: pinnedChainPort({ chainId: observerChain, epoch: pins.commonsEpoch, rpc: jsonRpc(env.COMMONS_RPC_URL.trim()),
+      finality: finalitySource({ binding: env.COMMONS_FINALITY, url: env.COMMONS_FINALITY_URL }) }),
+    observer: env.ISSUER_OBSERVER_URL?.trim() ? issuerObserver(env.ISSUER_OBSERVER_URL) : null,
+    accreditation: typeof env.MEMBERSHIP_ACCREDITATION?.resolve === 'function'
+      // Invoked on the bound service so Cloudflare RPC keeps its receiver.
+      ? { resolve: (question) => env.MEMBERSHIP_ACCREDITATION!.resolve(question) } : null,
+    send: typeof sender?.send === 'function'
+      ? async (from, call, _what, pin) => {
+          if (!pin || (call.value ?? 0n) !== 0n) throw Error('status_submission_invalid');
+          const token = env.ISSUER_SENDER_TOKEN?.trim();
+          await sender.send({ sender: from, to: call.to, data: call.data, nonce: pin.nonce.toString(), ...(token ? { token } : {}) });
+        }
+      : null,
+  };
+}
+
+const VERDICT = 'verdict';
+const PUBLISHED = 'published-status-set';
+const PUBLISHED_STATUS = 'published-status';
+interface ClockRpc {
+  ensure(): Promise<number>;
+  read(): Promise<ClockStatus>;
+  verdict(receiptDigest: Hex32): Promise<Verdict | null>;
+  published(): Promise<PublishedStatusSet | null>;
+  lists(): Promise<ListPublicationStatus | null>;
+}
+
+/** The two classes as the Worker exports them. Their methods are the ones documented on the classes below. */
+export interface EstateIssuerWorker<E> {
+  EstateMembershipHost: new (ctx: ExecutionContext, env: E) => WorkerEntrypoint<E>;
+  IssuerPublicationClock: new (ctx: DurableObjectState, env: E) => DurableObject<E>;
+  IssuerPublicStatus: new (ctx: ExecutionContext, env: E) => WorkerEntrypoint<E>;
+  /** From the Worker's own cron: arm the clock of a configured issuer. Nothing happens for an estate without one. */
+  ensureClock(env: E): Promise<void>;
+}
+
+export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVault<E>, seams: ListPublisherSeams = {}): EstateIssuerWorker<E> {
+  const clockOf = (env: E, pins: EstateIssuerPins): ClockRpc | null => {
+    const ns = env.ISSUER_CLOCK;
+    return ns ? ns.get(ns.idFromName(pins.issuer)) as unknown as ClockRpc : null;
+  };
+
+  class IssuerPublicationClock extends DurableObject<E> {
+    #clock() {
+      const env = this.env, storage = this.ctx.storage;
+      const verdicts: VerdictCache = {
+        async get(receiptDigest) { const kept = await storage.get<Verdict>(VERDICT); return kept?.receiptDigest === receiptDigest ? kept : null; },
+        // One verdict: the current head's. A new reading replaces it.
+        async put(_receiptDigest, verdict) { await storage.put(VERDICT, verdict); },
+      };
+      const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
+      return createPublicationClock({
+        now: Date.now, everyMs: pins.tickMs,
+        storage: { get: (k) => storage.get(k), put: (k, v) => storage.put(k, v), getAlarm: () => storage.getAlarm(), setAlarm: (at) => storage.setAlarm(at) },
+        async tick(words) {
+          // The public lists are published inside the tick, on the clock and never on an issuance. What the publisher
+          // did is kept for the operator's status read.
+          const publishLists = async (publication: ListPublicationPorts) => {
+            const atMs = Date.now();
+            try {
+              const publisher = listPublisher(env, publication, pins, { get: () => storage.get<PublishedStatusSet>(PUBLISHED), put: (set) => storage.put(PUBLISHED, set) }, Date.now, seams);
+              if (publisher) await storage.put(PUBLISHED_STATUS, { atMs, ...(await publisher.run()) } satisfies ListPublicationStatus);
+            } catch (e) {
+              const error = e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published';
+              await storage.put(PUBLISHED_STATUS, { atMs, state: 'failed', error } satisfies ListPublicationStatus);
+              throw Error(error);
+            }
+          };
+          const issuer = composeEstateIssuer({ ...estateIssuerPorts(env, open, verdicts), publishLists });
+          if (env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: 'pending' }; }
+          return issuer.tick(words);
+        },
+      });
+    }
+    override async alarm(): Promise<void> {
+      // A host that is no longer configured stops: no alarm is armed again and nothing is published.
+      let clock: ReturnType<typeof createPublicationClock>;
+      try { clock = this.#clock(); } catch { return; }
+      await clock.alarm();
+    }
+    /** Arm the alarm if it is not armed. Returns the time of the next tick. */
+    async ensure(): Promise<number> { return this.#clock().ensure(); }
+    async read(): Promise<ClockStatus> { return this.#clock().read(); }
+    /** The public status set the clock last published: bytes any stranger may read. */
+    async published(): Promise<PublishedStatusSet | null> { return (await this.ctx.storage.get<PublishedStatusSet>(PUBLISHED)) ?? null; }
+    /** What the list publisher did on the last tick, for the operator. */
+    async lists(): Promise<ListPublicationStatus | null> { return (await this.ctx.storage.get<ListPublicationStatus>(PUBLISHED_STATUS)) ?? null; }
+    /** The verdict the clock kept for this observation, for an issuance in another isolate. */
+    async verdict(receiptDigest: Hex32): Promise<Verdict | null> {
+      const kept = await this.ctx.storage.get<Verdict>(VERDICT);
+      return kept?.receiptDigest === receiptDigest ? kept : null;
+    }
+  }
+
+  /** The issuer for a request outside the clock. It can read the clock's verdict and cannot replace it. */
+  function issuerFor(env: E): { issuer: EstateIssuer; pins: EstateIssuerPins; clock: ClockRpc | null } {
+    const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
+    const clock = clockOf(env, pins);
+    const verdicts: VerdictCache = {
+      get: async (receiptDigest) => clock ? clock.verdict(receiptDigest) : null,
+      put: async () => { /* only the clock keeps a verdict */ },
+    };
+    return { issuer: composeEstateIssuer(estateIssuerPorts(env, open, verdicts)), pins, clock };
+  }
+
+  class EstateMembershipHost extends WorkerEntrypoint<E> {
+    /**
+     * The runtime's three calls, exactly as its relay carried them (`membershipHarness` in the runtime):
+     *   POST https://estate-membership-issuer.internal/v1/estate-membership/{open,record,advance}
+     * with the runtime's own caller token, which the harness checks against its pinned SHA-256. And the operator's
+     * three, under the operator's token:
+     *   POST https://estate-membership-issuer.internal/v1/estate-issuer/{status,enrol,change}
+     * Reached by service binding only: this entrypoint has no route, and the Worker's public `fetch` is another export.
+     */
+    override async fetch(request: Request): Promise<Response> {
+      try {
+        const url = new URL(request.url);
+        if (url.origin !== 'https://estate-membership-issuer.internal' || request.method !== 'POST') return refused();
+        const { issuer, pins, clock } = issuerFor(this.env);
+        // First use arms the clock. It also runs from the Worker's cron, so it never depends on an issuance.
+        if (clock) this.ctx.waitUntil(clock.ensure().catch(() => undefined));
+        if (/^\/v1\/estate-membership\/(?:open|record|advance)$/.test(url.pathname)) return await issuer.endpoint(request);
+        const act = /^\/v1\/estate-issuer\/(status|enrol|change)$/.exec(url.pathname)?.[1];
+        const token = /^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1];
+        if (!act || !await tokenMatches(token, pins.operatorSha256) || ['cookie', 'origin', 'sec-fetch-site'].some((h) => request.headers.has(h))) return refused();
+        const text = await request.text();
+        if (text.length > 20_000) return refused();
+        const body = (text ? JSON.parse(text) : {}) as { command?: CredentialStatusCommand; urgent?: unknown };
+        if (act === 'status') return json({ issuer: await issuer.read(), clock: clock ? await clock.read() : null, lists: clock ? await clock.lists() : null });
+        if (act === 'enrol') return json(await issuer.enrol());
+        if (Object.keys(body).sort().join() !== 'command' && Object.keys(body).sort().join() !== 'command,urgent') return refused();
+        return json(await issuer.change(body.command!, { urgent: body.urgent === true }));
+      } catch {
+        return refused();
+      }
+    }
+
+    // ── The same calls as RPC, for a caller that binds the entrypoint and prefers methods. Each takes the caller's
+    //    own token last; a wrong token is a throw, and nothing is read before it is checked. ────────────────────────
+    async #caller(token: string, pin: (pins: EstateIssuerPins) => string) {
+      const made = issuerFor(this.env);
+      if (!await tokenMatches(token, pin(made.pins))) throw Error('membership_issue_refused');
+      return made;
+    }
+    async open(proposal: Parameters<EstateIssuer['host']['service']['open']>[0], token: string) {
+      return (await this.#caller(token, (p) => p.callerSha256)).issuer.host.service.open(proposal);
+    }
+    async record(input: { operation: Hex32; credential: string }, token: string) {
+      return (await this.#caller(token, (p) => p.callerSha256)).issuer.host.service.record(input);
+    }
+    async advance(operation: Hex32, token: string) {
+      return (await this.#caller(token, (p) => p.callerSha256)).issuer.host.service.advance(operation);
+    }
+    /** For the independent approver (evidence/estate-approver.ts `readConnection`): the fixed observation and the
+     *  evidence it was opened on. Its own token; null once the credential is signed or the evidence has aged out. */
+    async kept(operation: Hex32, token: string) {
+      return (await this.#caller(token, (p) => p.approverSha256)).issuer.host.kept(operation);
+    }
+    /** For the approver's `readApprovedBadge`: the badge rebuilt from the issuer vault with the facet it resolved. */
+    async approvedBadge(operation: Hex32, facet: VcJwtIssuerFacet, token: string) {
+      return (await this.#caller(token, (p) => p.approverSha256)).issuer.host.approvedBadge(operation, facet);
+    }
+    /** The operator's status read: the issuer (enrolled, founded, the schedule's record) and the clock. */
+    async read(token: string) {
+      const { issuer, clock } = await this.#caller(token, (p) => p.operatorSha256);
+      return { issuer: await issuer.read(), clock: clock ? await clock.read() : null, lists: clock ? await clock.lists() : null };
+    }
+    async enrol(token: string) { return (await this.#caller(token, (p) => p.operatorSha256)).issuer.enrol(); }
+    async change(command: CredentialStatusCommand, mode: { urgent?: boolean }, token: string) {
+      return (await this.#caller(token, (p) => p.operatorSha256)).issuer.change(command, mode);
+    }
+  }
+
+  /**
+   * THE PUBLIC STATUS DOCUMENTS, for the Worker that serves them at the Home's origin (the estate runtime binds this
+   * as `ISSUER_PUBLISHED`, `entrypoint = "IssuerPublicStatus"`). Public bytes only, so it takes no token: the kept
+   * set, or a refusal. It signs nothing, reads no vault record and calls no service.
+   */
+  class IssuerPublicStatus extends WorkerEntrypoint<E> {
+    override async fetch(): Promise<Response> { return new Response(null, { status: 404 }); }
+    /** `path` is `/status/revision` or `/status/<facetKeyId>/<purpose>/0`. */
+    async get(path: string): Promise<ServedStatus> {
+      try {
+        const pins = estateIssuerPins(this.env.ESTATE_ISSUER_HOST);
+        const clock = clockOf(this.env, pins);
+        if (typeof path !== 'string' || path.length > 512 || !clock) return { status: 404, body: '{"error":"not_found"}', contentType: 'application/json' };
+        return servePublishedStatus(await clock.published(), { issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, homeOrigin: pins.homeOrigin, path, nowMs: Date.now() });
+      } catch {
+        return { status: 503, body: '{"error":"status_not_published"}', contentType: 'application/json' };
+      }
+    }
+  }
+
+  return {
+    EstateMembershipHost, IssuerPublicationClock, IssuerPublicStatus,
+    async ensureClock(env: E): Promise<void> {
+      if (!env.ESTATE_ISSUER_HOST || !env.ISSUER_CLOCK) return;
+      await clockOf(env, estateIssuerPins(env.ESTATE_ISSUER_HOST))!.ensure();
+    },
+  };
+}

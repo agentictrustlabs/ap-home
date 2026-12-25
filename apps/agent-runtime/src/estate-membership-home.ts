@@ -7,17 +7,22 @@
 // builds, approves or signs a credential, and it keeps only one that passes the full verification here.
 import { credentialDigestOf, type VcJwtFacetResolver } from '@agenticprimitives/verifiable-credentials';
 import { issuerDidHost, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
-import type { MembershipAction, MembershipExport, MembershipView } from '@ap-home/shared/estate-membership';
+import type { EstateCredentialResults, MembershipAction, MembershipExport, MembershipView } from '@ap-home/shared/estate-membership';
 import {
-  ESTATE_MEMBERSHIP_RECORD, acceptMembership, createMembershipVerifier, exportMembership, membershipView,
+  ESTATE_MEMBERSHIP_RECORD, acceptMembership, createEstateCredentialVerifier, createMembershipVerifier, exportMembership, membershipView,
   type MembershipExpectation, type MembershipRecordV1,
 } from './estate-membership.js';
+import {
+  ESTATE_CREDENTIAL_TYPES, estateEvidenceFor, isEstateCredentialTypeKey, isReceiptJws,
+  type EstateCredentialTypeKey, type EstateCredentialTypeRow, type MembershipCustody,
+} from './estate-credential-types.js';
 
-/** The credential this session was proved by, as the chain names it (stands-for.ts `ActorCredential`). */
-export type MembershipCustody = { kind: 'eoa'; address: `0x${string}` } | { kind: 'passkey'; digest: `0x${string}` };
+export type { MembershipCustody } from './estate-credential-types.js';
 export interface MembershipIssuer {
-  /** The credential for this connection, or `pending` while the issuer's status is not publicly confirmed. Null = refused. */
-  issue(order: { member: string; custody: MembershipCustody; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true } | null>;
+  /** The credential for this connection, or `pending` while the issuer's status is not publicly confirmed. Null = refused.
+   *  `type` names a row of the estate's table and is absent for the member row, whose order is unchanged. Any other
+   *  row's order carries that row's evidence too: for `email`, the mailbox challenge `receipt` (a compact JWS). */
+  issue(order: { type?: EstateCredentialTypeKey; member: string; custody: MembershipCustody; receipt?: string; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true } | null>;
 }
 
 export interface MembershipHomePorts {
@@ -31,38 +36,86 @@ export interface MembershipHomePorts {
   issuer?: MembershipIssuer;
   /** The credential the route verified custody with. The issuer's operator rechecks it on chain (the member rule). */
   custody?: MembershipCustody;
+  /** The row of the estate's table these ports serve (its record, its verifier). The member row when absent. */
+  row?: EstateCredentialTypeRow;
+  /** The mailbox challenge receipt the request carried, for a row whose evidence it is. Relayed, never read here. */
+  receipt?: string;
 }
 
-/** One operation per connection, the same on every retry; a new one only after a credential was kept (a renewal). */
-export const membershipOperation = (estate: string, e: MembershipExpectation, generation: number) =>
+/** One operation per connection and type, the same on every retry; a new one only after a credential was kept (a
+ *  renewal). The member row's digest is what it was before the table existed. */
+export const membershipOperation = (estate: string, e: MembershipExpectation, generation: number, row: EstateCredentialTypeRow = ESTATE_CREDENTIAL_TYPES.member) =>
   credentialDigestOf({ type: 'EstateMembershipConnectionV1', estate, origin: e.homeOrigin,
-    subject: `eip155:${e.chainId}:${e.member.toLowerCase()}`, generation }) as `0x${string}`;
+    subject: `eip155:${e.chainId}:${e.member.toLowerCase()}`, generation,
+    ...(row.key === 'member' ? {} : { credentialType: row.typeId }) }) as `0x${string}`;
 
 export async function membershipAction(ports: MembershipHomePorts, command: unknown): Promise<MembershipView | MembershipExport> {
   const action = (command as MembershipAction | null)?.action;
   if (!command || typeof command !== 'object' || Object.keys(command).join() !== 'action' || !['status', 'connect', 'export'].includes(String(action)))
     throw new Error('invalid_action');
   const { estate, expected, verify } = ports;
+  const row = ports.row ?? ESTATE_CREDENTIAL_TYPES.member;
   const record = await ports.read();
   if (action === 'export') {
-    const out = await exportMembership(record, estate, expected, verify);
+    const out = await exportMembership(record, estate, expected, verify, row);
     if (!out) throw new Error('not_exportable');
     return out;
   }
-  const view = await membershipView(record, estate, expected, verify);
+  const view = await membershipView(record, estate, expected, verify, row);
   if (action === 'status' || !ports.issuer || !ports.custody) return view;
   // Connect: ask only when nothing usable is held. A suspended or revoked membership is the estate's decision, and an
   // unknown standing is not a reason to ask for another credential.
   if (view.held && view.standing !== 'expired') return view;
   if (!view.held && view.standing) return view;
-  const answer = await ports.issuer.issue({ member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId,
-    operation: membershipOperation(estate, expected, (record?.revision ?? -1) + 1) });
+  // A row is asked for only with its own evidence in hand. No mailbox receipt, no request for Email Verified.
+  if (!estateEvidenceFor(row, ports)) return view;
+  const operation = membershipOperation(estate, expected, (record?.revision ?? -1) + 1, row);
+  const answer = await ports.issuer.issue(row.key === 'member'
+    ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation }
+    : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation });
   if (!answer) return view;
   if ('pending' in answer) return { ...view, pending: true };
-  const next = await acceptMembership(record, estate, answer.credential, expected, verify, ports.now());
+  const next = await acceptMembership(record, estate, answer.credential, expected, verify, ports.now(), row);
   if (!next) return view;
   await ports.write(next);
-  return membershipView(next, estate, expected, verify);
+  return membershipView(next, estate, expected, verify, row);
+}
+
+/**
+ * THE ROUTE'S COMMAND, for one type or several (`POST /session/estate-membership`).
+ *
+ *   { action }                         Estate Member only. The reply is one view (or one export), as it always was.
+ *   { action, types: [...] }           One result per type asked: `{ results: { member: …, email: … } }`.
+ *   { action: 'connect', types, receipt }   `receipt` is the mailbox challenge receipt the `email` row is issued from.
+ *
+ * Each type runs the one ceremony above over its own record and verifier (`portsFor`). A type the request did not
+ * name is not read. An `export` that cannot be given is `{ error: 'not_exportable' }` for that type only.
+ */
+export async function estateCredentialActions(
+  portsFor: (row: EstateCredentialTypeRow, receipt: string | undefined) => MembershipHomePorts, command: unknown,
+): Promise<MembershipView | MembershipExport | EstateCredentialResults> {
+  const c = command as { action?: unknown; types?: unknown; receipt?: unknown } | null;
+  if (!c || typeof c !== 'object' || Array.isArray(c) || Object.keys(c).some((k) => !['action', 'types', 'receipt'].includes(k)) ||
+      !['status', 'connect', 'export'].includes(String(c.action))) throw new Error('invalid_action');
+  const { action, types, receipt } = c;
+  if (types === undefined) {
+    if (receipt !== undefined) throw new Error('invalid_action');
+    return membershipAction(portsFor(ESTATE_CREDENTIAL_TYPES.member, undefined), { action });
+  }
+  if (!Array.isArray(types) || !types.length || types.length > Object.keys(ESTATE_CREDENTIAL_TYPES).length ||
+      !types.every(isEstateCredentialTypeKey) || new Set(types).size !== types.length ||
+      (receipt !== undefined && (action !== 'connect' || !isReceiptJws(receipt)))) throw new Error('invalid_action');
+  const results: EstateCredentialResults['results'] = {};
+  // One at a time, in the order asked: each is its own record, its own issuance and its own vault write.
+  for (const key of types as EstateCredentialTypeKey[]) {
+    const ports = portsFor(ESTATE_CREDENTIAL_TYPES[key], receipt as string | undefined);
+    try { results[key] = await membershipAction(ports, { action }); }
+    catch (e) {
+      if (!(e instanceof Error && e.message === 'not_exportable')) throw e;
+      results[key] = { error: 'not_exportable' };
+    }
+  }
+  return { results };
 }
 
 // ── this deployment's ports ─────────────────────────────────────────────────────────────────────────────────────
@@ -105,10 +158,11 @@ export function membershipServices(env: MembershipEnv, deps: {
   statusList(path: string): Promise<string>;
   /** The estate's issuance for a verified connection (estate-membership-issuer.ts); absent when not provisioned. */
   issuer?: MembershipIssuer;
-}): { verify: ReturnType<typeof createMembershipVerifier>; issuer?: MembershipIssuer } {
+}): { verify: ReturnType<typeof createMembershipVerifier>; verifyFor(row: EstateCredentialTypeRow): ReturnType<typeof createMembershipVerifier>; issuer?: MembershipIssuer } {
   const home = (env.BROKER_ISS ?? '').trim();
   const trust = env.ESTATE_MEMBERSHIP_TRUST;
-  const verify = createMembershipVerifier({
+  // One verifier per row of the estate's table, over the same facet resolver, status lists and trust reader.
+  const verifyFor = (row: EstateCredentialTypeRow) => createEstateCredentialVerifier(row, {
     now: deps.now, resolveFacet: deps.resolveFacet,
     fetchStatusList: async (url) => {
       const at = new URL(url);
@@ -122,7 +176,8 @@ export function membershipServices(env: MembershipEnv, deps: {
       return status === 200 && data.accredited === true && data.issuer === q.issuer && data.definitionDigest === q.definitionDigest;
     },
   });
-  return deps.issuer ? { verify, issuer: deps.issuer } : { verify };
+  const verify = verifyFor(ESTATE_CREDENTIAL_TYPES.member);
+  return deps.issuer ? { verify, verifyFor, issuer: deps.issuer } : { verify, verifyFor };
 }
 
 export { ESTATE_MEMBERSHIP_RECORD };

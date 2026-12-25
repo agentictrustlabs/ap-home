@@ -15,109 +15,37 @@
 // The holder keeps it in a record of its own (`credential.membership:home`), not in `credential.federated:home`: that
 // record is for credentials an INDEPENDENT service issued, and its verifier refuses the estate's own agent as issuer
 // on purpose (462 §4.1). Membership is the estate's own fact, so it is kept and checked by its own rules, here.
-import {
-  buildOpenBadge, credentialDigestOf, credentialProfileDigests, matchesOpenBadge, parseIssuerDidWeb, VC_JWT_TYP, verifyVcJwt,
-  type CredentialTypeDefinitionV1, type CredentialTypePolicyV1, type VcJwtFacetResolver,
-} from '@agenticprimitives/verifiable-credentials';
+import { parseIssuerDidWeb, verifyVcJwt, type VcJwtFacetResolver } from '@agenticprimitives/verifiable-credentials';
 
-import { ESTATE_MEMBERSHIP_TYPE, type MembershipStanding, type MembershipView } from '@ap-home/shared/estate-membership';
+import { type MembershipStanding, type MembershipView } from '@ap-home/shared/estate-membership';
+import {
+  ESTATE_CREDENTIAL_TYPES, memberAccount, type EstateCredentialExpectation, type EstateCredentialInput, type EstateCredentialTypeRow,
+} from './estate-credential-types.js';
 export { ESTATE_MEMBERSHIP_RECORD, ESTATE_MEMBERSHIP_TYPE, type MembershipStanding, type MembershipView } from '@ap-home/shared/estate-membership';
+export { memberDid } from './estate-credential-types.js';
 
 type Hex32 = `0x${string}`;
+// Estate Member is one row of the estate's credential type table (./estate-credential-types.ts, Ring 0 spec 465 D1).
+// The names below are that row, kept so the code that speaks of membership reads as it did.
+const MEMBER = ESTATE_CREDENTIAL_TYPES.member;
 
 /** How long one credential states membership before the estate must issue it again. */
-export const ESTATE_MEMBERSHIP_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
-
-const origin = (value: string) => {
-  const url = new URL(value);
-  if (value !== url.origin || url.protocol !== 'https:' || url.port || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname))
-    throw new TypeError('An estate membership profile needs the Home’s own https origin');
-  return value;
-};
+export const ESTATE_MEMBERSHIP_LIFETIME_SECONDS = MEMBER.lifetimeSeconds;
 
 /**
  * The public resources of the type, for one Home: the subject's JSON Schema, the definition, the policy and their
  * digests. Pure, and a function of the origin only, so the issuer, the holder and an outside verifier each derive the
  * same digests and compare them with the ones pinned in the credential.
  */
-export function estateMembershipProfile(homeOrigin: string) {
-  const base = origin(homeOrigin) + '/credentials/EstateMembership/1';
-  const schema = {
-    $id: base + '/subject.json', $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object',
-    properties: {
-      id: { type: 'string' }, type: { const: ['AchievementSubject'] },
-      achievement: { type: 'object', properties: { id: { const: ESTATE_MEMBERSHIP_TYPE } }, required: ['id'] },
-    },
-    required: ['id', 'type', 'achievement'], additionalProperties: false,
-  };
-  const definition: CredentialTypeDefinitionV1 = {
-    id: ESTATE_MEMBERSHIP_TYPE, version: '1', jsonSchema: { uri: schema.$id, digest: credentialDigestOf(schema) },
-    openBadge: {
-      achievementType: 'Membership',
-      criteria: 'The person connected to this estate’s Home with a credential that controls their own agent, and the estate accepted them as a member. The estate may suspend or revoke membership.',
-    },
-    issuerKinds: ['service'], disclosure: { alwaysDisclosed: ['achievement'], selectivelyDisclosable: [] },
-  };
-  const definitionDigest = credentialDigestOf(definition);
-  const policy: CredentialTypePolicyV1 = {
-    type: 'CredentialTypePolicyV1', version: '1', definitionDigest,
-    subjectKinds: ['person'], issuerKinds: ['service'], assurance: 'estate-roster',
-    // What the estate must have seen before it issues: a session whose credential custodies the agent on chain now.
-    requiredEvidence: ['custody-session'], maxEvidenceAgeSeconds: 300, maxLifetimeSeconds: ESTATE_MEMBERSHIP_LIFETIME_SECONDS,
-    statusMethods: ['BitstringStatusListEntry'], suites: [VC_JWT_TYP],
-    // The holder may show it to the estate's own payment gate, and to anybody else they choose.
-    requests: ['estate-sponsorship', 'peer-verification'].map((purpose) => ({
-      purpose, selectors: ['achievement'], maxRetentionSeconds: 0, onwardSharing: false,
-    })),
-  };
-  const pins = credentialProfileDigests(definition, policy);
-  return { schema, definition, policy, pins };
-}
+export const estateMembershipProfile = (homeOrigin: string) => MEMBER.profile(homeOrigin);
 
-/** The holder's id in the credential: their agent as a `did:pkh` account (no email, no name, nothing else). */
-export const memberDid = (chainId: number, agent: string): string => {
-  if (!Number.isSafeInteger(chainId) || chainId <= 0 || !/^0x[0-9a-fA-F]{40}$/.test(agent) || /^0x0{40}$/.test(agent))
-    throw new TypeError('A member is an agent on a chain');
-  return `did:pkh:eip155:${chainId}:${agent.toLowerCase()}`;
-};
+export type MembershipBadgeInput = EstateCredentialInput;
 
-export interface MembershipBadgeInput {
-  homeOrigin: string;
-  /** `did:web:<home host>:a:<issuer agent>` — the estate's connect service agent. */
-  issuerDid: string;
-  estateName: string;
-  chainId: number;
-  member: string;
-  /** A fresh UUID: the credential's id, `urn:uuid:<id>`. */
-  id: string;
-  /** Unix seconds. */
-  from: number;
-  /** The two entries from `bitstringStatusEntries`, at the slot the issuer reserved. */
-  credentialStatus: readonly { statusPurpose: string }[];
-}
-
-/** The unsecured credential, ready for `issueVcJwt` under the issuer's facet. Refuses an issuer on another host. */
-export function buildEstateMembership(input: MembershipBadgeInput) {
-  const { definition, pins } = estateMembershipProfile(input.homeOrigin);
-  const issuer = parseIssuerDidWeb(input.issuerDid);
-  if (!issuer || issuer.host !== new URL(input.homeOrigin).hostname) throw new TypeError('The estate issues its own membership');
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(input.id)) throw new TypeError('A credential id is a UUID');
-  return buildOpenBadge({
-    definition, policyDigest: pins.policyDigest, id: 'urn:uuid:' + input.id, issuerDid: input.issuerDid,
-    issuerName: input.estateName, recipient: memberDid(input.chainId, input.member),
-    name: `Member of ${input.estateName}`, description: `A member of the ${input.estateName} estate.`,
-    from: input.from, until: input.from + ESTATE_MEMBERSHIP_LIFETIME_SECONDS, credentialStatus: input.credentialStatus,
-  });
-}
+export { buildEstateMembership } from './estate-credential-types.js';
 
 // ── the holder's side ───────────────────────────────────────────────────────────────────────────────────────────
-export interface MembershipExpectation {
-  homeOrigin: string;
-  /** From the estate's own configuration (`ISSUER`), never from the credential. */
-  issuerDid: string;
-  chainId: number;
-  member: string;
-}
+/** `issuerDid` is from the estate's own configuration (`ISSUER`), never from the credential. */
+export type MembershipExpectation = EstateCredentialExpectation;
 
 export interface MembershipVerifierOptions {
   now(): number;                                   // ms
@@ -130,14 +58,15 @@ export interface MembershipVerifierOptions {
 }
 
 /**
- * One path, in order, each step refusing: the issuer is the estate's pinned one → the signature and both status lists
- * (Core) → the lists are the Home's own → the credential is exactly the membership badge for THIS person under the
- * pinned definition and policy → within its lifetime → the issuer is accredited for the type.
+ * One path for every row of the estate's table, in order, each step refusing: the issuer is the estate's pinned one →
+ * the signature and both status lists (Core) → the lists are the Home's own → the credential is exactly the row's
+ * credential for THIS person under the pinned definition and policy → within the row's lifetime → the issuer is
+ * accredited for the row's type.
  */
-export function createMembershipVerifier(opts: MembershipVerifierOptions) {
+export function createEstateCredentialVerifier(row: EstateCredentialTypeRow, opts: MembershipVerifierOptions) {
   return async (credential: string, expected: MembershipExpectation): Promise<MembershipStanding> => {
     try {
-      const { definition, pins } = estateMembershipProfile(expected.homeOrigin);
+      const { pins } = row.profile(expected.homeOrigin);
       const issuer = parseIssuerDidWeb(expected.issuerDid);
       const host = new URL(expected.homeOrigin).hostname;
       if (!issuer || issuer.host !== host || typeof credential !== 'string' || credential.length > 16_384) return 'unknown';
@@ -155,21 +84,24 @@ export function createMembershipVerifier(opts: MembershipVerifierOptions) {
       }
       const vc = result.credential;
       if (!result.statusChecked || result.issuer !== issuer.address) return 'unknown';
-      if (!matchesOpenBadge(vc, definition, pins.policyDigest, memberDid(expected.chainId, expected.member))) return 'unknown';
-      const { nbf, exp } = vc as { nbf: number; exp: number };
+      if (!row.matches(vc, expected)) return 'unknown';
+      const valid = row.interval(vc);
       const at = Math.floor(nowMs / 1000);
-      if (exp - nbf > ESTATE_MEMBERSHIP_LIFETIME_SECONDS || nbf > at) return 'unknown';
-      if (exp <= at) return 'expired';
-      if (!await opts.accredited({ issuer: issuer.address, typeId: ESTATE_MEMBERSHIP_TYPE, definitionDigest: pins.definitionDigest, now: at })) return 'unknown';
+      if (!valid || valid.until - valid.from > row.lifetimeSeconds || valid.from > at) return 'unknown';
+      if (valid.until <= at) return 'expired';
+      if (!await opts.accredited({ issuer: issuer.address, typeId: row.typeId, definitionDigest: pins.definitionDigest, now: at })) return 'unknown';
       return 'valid';
     } catch {
       return 'unknown';
     }
   };
 }
+/** The member row's verifier. */
+export const createMembershipVerifier = (opts: MembershipVerifierOptions) => createEstateCredentialVerifier(MEMBER, opts);
 
+/** The holder's record of one row. `type` is the row's `holderRecordType`; the member row's is the first below. */
 export interface MembershipRecordV1 {
-  type: 'ap.home-estate-membership.v1';
+  type: 'ap.home-estate-membership.v1' | 'ap.home-estate-email.v1';
   revision: number;
   /** The holder: `eip155:<chain>:<agent>`. */
   subject: string;
@@ -178,9 +110,9 @@ export interface MembershipRecordV1 {
   held?: { format: 'vc+jwt'; credential: string; acceptedAt: number };
 }
 
-const subjectOf = (e: MembershipExpectation) => `eip155:${e.chainId}:${e.member.toLowerCase()}`;
-const own = (record: MembershipRecordV1 | null, estate: string, e: MembershipExpectation) =>
-  !record || (record.type === 'ap.home-estate-membership.v1' && record.subject === subjectOf(e) && record.estate === estate &&
+const subjectOf = (e: MembershipExpectation) => memberAccount(e.chainId, e.member);
+const own = (record: MembershipRecordV1 | null, estate: string, e: MembershipExpectation, row: EstateCredentialTypeRow) =>
+  !record || (record.type === row.holderRecordType && record.subject === subjectOf(e) && record.estate === estate &&
     record.origin === e.homeOrigin && Number.isSafeInteger(record.revision) && record.revision >= 0);
 
 /**
@@ -190,13 +122,13 @@ const own = (record: MembershipRecordV1 | null, estate: string, e: MembershipExp
  */
 export async function acceptMembership(
   record: MembershipRecordV1 | null, estate: string, credential: string, expected: MembershipExpectation,
-  verify: ReturnType<typeof createMembershipVerifier>, nowMs: number,
+  verify: ReturnType<typeof createMembershipVerifier>, nowMs: number, row: EstateCredentialTypeRow = MEMBER,
 ): Promise<MembershipRecordV1 | null> {
-  if (!own(record, estate, expected)) throw new Error('That membership record is not this person’s on this estate');
+  if (!own(record, estate, expected, row)) throw new Error('That membership record is not this person’s on this estate');
   if (record?.held?.credential === credential) return null;
   if (await verify(credential, expected) !== 'valid') return null;
   return {
-    type: 'ap.home-estate-membership.v1', revision: (record?.revision ?? -1) + 1, subject: subjectOf(expected), estate,
+    type: row.holderRecordType as MembershipRecordV1['type'], revision: (record?.revision ?? -1) + 1, subject: subjectOf(expected), estate,
     origin: expected.homeOrigin, held: { format: 'vc+jwt', credential, acceptedAt: Math.floor(nowMs / 1000) },
   };
 }
@@ -204,8 +136,9 @@ export async function acceptMembership(
 /** The standing of what is held, rechecked on every read (issuer, signature, both status lists, accreditation). */
 export async function membershipView(
   record: MembershipRecordV1 | null, estate: string, expected: MembershipExpectation, verify: ReturnType<typeof createMembershipVerifier>,
+  row: EstateCredentialTypeRow = MEMBER,
 ): Promise<MembershipView> {
-  if (!own(record, estate, expected)) return { held: false, standing: 'unknown' };
+  if (!own(record, estate, expected, row)) return { held: false, standing: 'unknown' };
   if (!record?.held) return { held: false };
   const standing = await verify(record.held.credential, expected);
   if (standing === 'unknown') return { held: true, standing };
@@ -219,10 +152,11 @@ export async function membershipView(
  */
 export async function exportMembership(
   record: MembershipRecordV1 | null, estate: string, expected: MembershipExpectation, verify: ReturnType<typeof createMembershipVerifier>,
+  row: EstateCredentialTypeRow = MEMBER,
 ) {
-  if (!own(record, estate, expected) || !record?.held) return null;
+  if (!own(record, estate, expected, row) || !record?.held) return null;
   if (await verify(record.held.credential, expected) !== 'valid') return null;
-  const { pins } = estateMembershipProfile(expected.homeOrigin);
+  const { pins } = row.profile(expected.homeOrigin);
   const issuer = parseIssuerDidWeb(expected.issuerDid)!;
   return {
     format: 'vc+jwt' as const, mediaType: 'application/vc+jwt' as const, credential: record.held.credential,

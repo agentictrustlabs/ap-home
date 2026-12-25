@@ -34,7 +34,7 @@ function world(grantState = 'legacy', readResult?: unknown) {
   const resources = grantState === 'stale' ? REQUIRED_SCOPES.slice(1) : [...REQUIRED_SCOPES];
   const groups = [{server:'demo-mcp', resources, ops:['read','write']}];
   if (grantState !== 'legacy') groups.push({server:grantState === 'other' ? 'wrong-server' : 'demo-mcp',
-    resources:['vault:' + FEDERATED_HOME, 'vault:credential.membership:home'], ops:grantState === 'read' ? ['read'] : ['read','write']});
+    resources:['vault:' + FEDERATED_HOME, 'vault:credential.membership:home', ...(grantState === 'email' ? ['vault:credential.estate-email:home'] : [])], ops:grantState === 'read' ? ['read'] : ['read','write']});
   const cav = buildVaultRecordScopeCaveat(groups as never);
   const grant = { delegator: PERSON, delegate: '0x4444444444444444444444444444444444444444', authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: cav.enforcer, terms: cav.terms, args: '0x' }], salt: '0', signature: `0x${'ab'.repeat(65)}` };
   const m = new Map<string, unknown>([['state', grantState === 'absent' ? {} : {grant}]]);
@@ -128,6 +128,44 @@ it('keeps the estate membership record to its own ceremony, one revision at a ti
   expect((await write({ revision: 2 }, {})).ok).toBe(false);
   expect((await write({ revision: 2 }, { federatedHome: true })).ok).toBe(false);
   expect((w.records.get(recordType) as { revision: number }).revision).toBe(1);
+});
+// The second row of the estate's credential type table (Ring 0 spec 465 D1): its own record, its own additive scope,
+// its own ceremony flag. A grant issued before the row existed still serves the member record and nothing else.
+it('keeps the estate email credential under its own record, scope and flag, apart from the membership record', async () => {
+  const recordType = 'credential.estate-email:home';
+  const record = { type: 'ap.home-estate-email.v1', subject: 'eip155:84532:' + PERSON, estate: 'test-estate', origin: 'https://home.example', revision: 0 };
+  // A grant without the new scope: the email record asks for renewal, the member record is served as before.
+  const before = world('current');
+  expect(await before.op('internal.coordination.vaultRead', { recordType, estateEmail: true })).toMatchObject({ ok: false, recordType, needsEnable: true });
+  expect((await before.op('internal.coordination.vaultWrite', { recordType, estateEmail: true, record })).ok).not.toBe(true);
+  expect(before.records.has(recordType)).toBe(false);
+  expect((await before.op('internal.coordination.vaultRead', { recordType: 'credential.membership:home', estateMembership: true })).data).toBeNull();
+
+  const w = world('email');
+  const write = (over: object = {}, flags: object = { estateEmail: true }) => w.op('internal.coordination.vaultWrite', { recordType, ...flags, record: { ...record, ...over } });
+  expect((await w.op('internal.coordination.vaultRead', { recordType, estateEmail: true })).data).toBeNull();
+  const results = await Promise.all([write(), write()]);
+  expect(results.filter(r => r.ok)).toHaveLength(1);
+  expect(w.records.get(recordType)).toEqual(record);
+  expect((await write({ revision: 0 })).ok).toBe(false);
+  expect((await write({ revision: 2 })).ok).toBe(false);
+  expect((await write({ revision: 1, estate: 'another-estate' })).ok).toBe(false);
+  expect((await write({ revision: 1, subject: 'eip155:84532:0x' + '9'.repeat(40) })).ok).toBe(false);
+  // The other row's record type, the other row's flag, both flags, no flag, a batch: refused.
+  expect((await write({ revision: 1, type: 'ap.home-estate-membership.v1' })).ok).toBe(false);
+  expect((await write({ revision: 1 }, { estateMembership: true })).ok).toBe(false);
+  expect((await write({ revision: 1 }, { estateMembership: true, estateEmail: true })).ok).toBe(false);
+  expect((await write({ revision: 1 }, {})).ok).toBe(false);
+  for (const entry of [{ recordType }, { recordType, estateMembership: true }, { recordType, estateMembership: true, estateEmail: true },
+    { recordTypes: [recordType], estateEmail: true }, { recordType: 'credential.membership:home', estateEmail: true }]) {
+    const result = await w.op('internal.coordination.vaultRead', entry);
+    expect(result.ok).toBe(false);
+    expect(result.data).toBeUndefined();
+  }
+  expect((await write({ revision: 1 })).ok).toBe(true);
+  expect((w.records.get(recordType) as { revision: number }).revision).toBe(1);
+  // The two records are separate: writing one never wrote the other.
+  expect(w.records.has('credential.membership:home')).toBe(false);
 });
 it('asks for the grant to be renewed when it does not cover the membership record', async () => {
   const w = world('legacy');

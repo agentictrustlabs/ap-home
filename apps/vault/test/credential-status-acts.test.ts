@@ -43,13 +43,15 @@ async function setup() {
     issuer,credentialDigest,policyDigest,actor:issuer,action,at:time/1000+revision+1,expectedRevision:revision,
     operationId:digest({action,revision}),mandateDigest:hash('6'),evidenceDigest:hash('7'),reasonRef:hash('8'),
   });
-  const init=()=>acts.initialize(operation,origin,1);
-  async function finalize(r:Awaited<ReturnType<typeof init>>) {
-    if(!('publication' in r) || r.publication!=='pending')throw Error('expected_pending');
+  /** One scheduled act: publish head `sequence + 1`, mine its commitment, finalize it. */
+  async function publish(sequence:number,by=acts) {
+    const r=await by.publish(sequence);
+    if(!r)throw Error('expected_publication');
     submit(r.call.commitment);
-    await acts.finalize(r.operation,r.head);
+    await by.finalize(r.operation,r.head);
+    return r;
   }
-  return {acts,options,submit,journal,operation,origin,authorizeStatus,change,init,finalize};
+  return {acts,options,vault,submit,journal,operation,origin,authorizeStatus,change,publish,chainCommitment:()=>commitment};
 }
 describe.runIf(sqliteAvailable)('Connect status acts with the encrypted issuer vault',()=>{
   it('reserves independently on both facets, with a stable winner for concurrent retries',async()=>{
@@ -64,43 +66,121 @@ describe.runIf(sqliteAvailable)('Connect status acts with the encrypted issuer v
     await expect(createIssuerStatusActs({...options,authorizeReservation:async()=>false})
       .reserve(operation,origin.policyDigest)).rejects.toThrow();
   });
-  it('requires exact reserved slots, the issued record and live authority before blocking publication',async()=>{
-    const {acts,origin,journal,operation,authorizeStatus,init}=await setup();
-    await expect(acts.initialize(operation,{...origin,slots:[...origin.slots].reverse()},1)).rejects.toThrow();
-    expect(await acts.initialize(operation,{...origin,issuanceDigest:hash('b')},1)).toMatchObject({reason:'issuance_mismatch'});
+  it('requires exact reserved slots, the issued record and live authority before keeping an origin, and moves no head',async()=>{
+    const {acts,origin,journal,operation,authorizeStatus,chainCommitment}=await setup();
+    const before=chainCommitment();
+    await expect(acts.enqueue(operation,{...origin,slots:[...origin.slots].reverse()})).rejects.toThrow();
+    await expect(acts.enqueue(operation,{...origin,issuanceDigest:hash('b')})).rejects.toThrow();
     authorizeStatus.mockResolvedValueOnce('denied');
-    expect(await init()).toEqual({outcome:'refused',reason:'authority_denied'});
-    expect((await journal.readFinalizedHead(issuer))?.head.sequence).toBe(1);
+    await expect(acts.enqueue(operation,origin)).rejects.toThrow();
+    authorizeStatus.mockResolvedValueOnce('indeterminate');
+    await expect(acts.enqueue(operation,origin)).rejects.toThrow();
+    expect(await acts.enqueue(operation,origin)).toBe('queued');
+    expect(await acts.enqueue(operation,origin)).toBe('queued');
+    // The issuance is a private write: the head, its sequence and the chain are as they were.
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({sequence:1,count:0});
+    expect(chainCommitment()).toBe(before);
   });
-  it('resumes only the exact pending publication and keeps observer confirmation separate',async()=>{
-    const {acts,init,operation,origin,options,journal,finalize}=await setup();
-    const first=await init();
-    expect(first).toMatchObject({outcome:'recorded',publication:'pending'});
-    if(!('publication' in first) || first.publication!=='pending')throw Error();
+  it('publishes the whole intake as one head, resumes only the exact pending act and keeps observer confirmation separate',async()=>{
+    const {acts,operation,origin,options,journal,submit}=await setup();
+    await acts.enqueue(operation,origin);
+    const first=await acts.publish(1);
+    if(!first)throw Error();
+    expect(first).toMatchObject({items:1,refused:[],head:{sequence:2,count:1}});
     expect(await journal.readFinalizedHead(issuer)).toBeNull();
     await expect(acts.finalize(first.operation,first.head)).rejects.toThrow();
-    const retry=await createIssuerStatusActs(options).initialize(operation,origin,1);
-    expect(retry).toMatchObject({outcome:'duplicate',call:first.call,head:first.head});
+    // While the act is pending nothing is offered, reserved or covered.
+    await expect(acts.reserve(hash('c'),origin.policyDigest)).rejects.toThrow();
+    await expect(acts.covers(origin.credentialDigest,origin.slots)).rejects.toThrow();
+    const retry=await createIssuerStatusActs(options).publish(1);
+    expect(retry).toEqual(first);
     const revoked=createIssuerStatusActs({...options,authorize:async action=>action.action!=='begin'});
-    await expect(revoked.initialize(operation,origin,1)).rejects.toThrow('journal_denied');
-    await expect(createIssuerStatusActs({...options,authorizeReservation:async()=>false}).initialize(operation,origin,1)).rejects.toThrow();
+    await expect(revoked.publish(1)).rejects.toThrow('journal_denied');
     await expect(journal.finalize(first.operation,{...first.head,inventoryDigest:hash('b')})).rejects.toThrow('journal_conflict');
-    await finalize(retry);
+    submit(retry!.call.commitment);
+    await acts.finalize(retry!.operation,retry!.head);
     await acts.finalize(first.operation,first.head);
+    // The finished act reads as itself; it does not run twice.
+    expect(await acts.publish(1)).toEqual(first);
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({sequence:2,count:1});
     for(const data of [null,{}])expect(await writeVaultRecord(options.vault as ReturnType<typeof sqliteVault>['vault'],
       owner,'credential.issued:'+origin.credentialDigest,data)).toMatchObject({ok:false,error:'immutable_issuance'});
     expect(await acts.readConfirmedHead(issuer,hash('4'))).toBeNull();
-    expect(await acts.initialize(operation,origin,2)).toMatchObject({outcome:'duplicate',publication:'unchanged'});
+    expect(await acts.enqueue(operation,origin)).toBe('published');
   });
-  it('suspends, reinstates and permanently revokes the same credential on both facets',async()=>{
-    const {acts,init,change,finalize,journal}=await setup();
-    await finalize(await init());
+  it('moves the head on an empty intake: the commitment follows the clock, not the issuer’s activity',async()=>{
+    const {acts,operation,origin,publish,journal,chainCommitment}=await setup();
+    await acts.enqueue(operation,origin);
+    await publish(1);
+    const before=chainCommitment();
+    const r=await publish(2);
+    expect(r).toMatchObject({items:0,head:{sequence:3,count:1}});
+    expect(chainCommitment()).not.toBe(before);
+    expect((await publish(3))!.head).toMatchObject({sequence:4,count:1});
+    expect((await journal.readFinalizedHead(issuer))?.head.sequence).toBe(4);
+  });
+  it('keeps the enrollment head as the only empty head: an issuer with no credential publishes nothing',async()=>{
+    const {acts,operation,origin,journal,vault,chainCommitment}=await setup();
+    const before=chainCommitment();
+    expect(await acts.publish(1)).toBeNull();
+    expect(await acts.publish(1)).toBeNull();
+    expect(chainCommitment()).toBe(before);
+    // Nothing was closed: the first origin is still taken by sequence 1.
+    expect(await vault.readStored(owner,'vault:credential.publication:closing:1')).toBeNull();
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({sequence:1,count:0});
+    expect(await acts.enqueue(operation,origin)).toBe('queued');
+    expect(await acts.publish(1)).toMatchObject({items:1,head:{sequence:2,count:1}});
+  });
+  it('closes an intake before reading it: a late origin is refused and offered to the next sequence',async()=>{
+    const {acts,operation,origin,options,vault,publish}=await setup();
+    const other=hash('c');
+    const slots=await acts.reserve(other,origin.policyDigest);
+    const record={type:'ap.issuance.v1',digest:digest({slots}),issuedAt:'2026-12-21T12:00:00Z',policyDigest:origin.policyDigest};
+    await vault.write({owner,resource:issuerStatusResources(digest({slots}) as Hex32).issued,data:record});
+    const late={...origin,credentialDigest:digest({slots}) as Hex32,issuanceDigest:digest(record) as Hex32,slots};
+    await acts.enqueue(operation,origin);
+    // An act closed sequence 1 and stopped before its batch: the late offer cannot land beside it.
+    await vault.writeGuarded(owner,'vault:credential.publication:closing:1',{issuer,sequence:1},{expectRev:-1});
+    await expect(acts.enqueue(other,late)).rejects.toThrow();
+    expect((await publish(1))!.items).toBe(1);
+    expect(await createIssuerStatusActs(options).enqueue(other,late)).toBe('queued');
+    expect(await publish(2)).toMatchObject({items:1,head:{sequence:3,count:2}});
+  });
+  it('suspends, reinstates and permanently revokes the same credential on both facets, each at a scheduled act',async()=>{
+    const {acts,operation,origin,change,publish,journal,vault}=await setup();
+    await acts.enqueue(operation,origin);
+    await publish(1);
     for(const [n,action] of (['suspend','reinstate','revoke'] as const).entries()){
-      const result=await acts.change(change(action,n),n+2);
-      expect(result).toMatchObject({outcome:'recorded',receipt:{after:['suspended','valid','revoked'][n]}});
-      await finalize(result);
+      expect(await acts.defer(change(action,n))).toEqual({outcome:'queued',sequence:n+2});
+      // Kept, not applied: the history and the head wait for the scheduled act.
+      const kept=await vault.readStored(owner,issuerStatusResources(origin.credentialDigest).resource);
+      expect((kept?.data as {events:unknown[]}).events).toHaveLength(n);
+      expect((await publish(n+2)).refused).toEqual([]);
+      const after=await vault.readStored(owner,issuerStatusResources(origin.credentialDigest).resource);
+      expect((after?.data as {events:{after:string}[]}).events.at(-1)?.after).toBe(['suspended','valid','revoked'][n]);
     }
     expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({sequence:5,count:1});
-    await expect(acts.change(change('reinstate',3),5)).rejects.toThrow();
+    expect(await acts.defer(change('reinstate',3))).toEqual({outcome:'refused',reason:'revoked'});
+    expect(await acts.defer(change('revoke',2))).toEqual({outcome:'duplicate',sequence:5});
+  });
+  it('applies a revocation kept in the same intake as its credential, and lets a revoke win a tie with a reinstatement',async()=>{
+    const {acts,operation,origin,change,publish,authorizeStatus,vault}=await setup();
+    await acts.enqueue(operation,origin);
+    expect(await acts.defer(change('suspend',0))).toEqual({outcome:'queued',sequence:1});
+    await publish(1);
+    expect(await acts.defer(change('reinstate',1))).toMatchObject({outcome:'queued'});
+    expect(await acts.defer(change('revoke',1))).toMatchObject({outcome:'queued'});
+    const r=await publish(2);
+    expect(r.refused).toEqual([{operationId:change('reinstate',1).operationId,reason:'revision_conflict'}]);
+    const after=await vault.readStored(owner,issuerStatusResources(origin.credentialDigest).resource);
+    expect((after?.data as {events:{after:string}[]}).events.map(e=>e.after)).toEqual(['suspended','revoked']);
+    // Authority is asked again when the act applies a command; one that is denied then is left out and reported.
+    const next=await setup();
+    await next.acts.enqueue(next.operation,next.origin);
+    await next.publish(1);
+    await next.acts.defer(next.change('suspend',0));
+    next.authorizeStatus.mockResolvedValueOnce('denied');
+    expect((await next.publish(2)).refused).toEqual([{operationId:next.change('suspend',0).operationId,reason:'authority_denied'}]);
+    expect(authorizeStatus).toHaveBeenCalled();
   });
 });

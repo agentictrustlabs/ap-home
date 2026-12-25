@@ -149,7 +149,9 @@ const isFederatedCredential = (key: string) =>
   /^(ISSUER_PUBLICATION|ISSUER_PUBLICATION_PINS|ISSUER_STATUS_VAULT|ISSUER_STATUS_REVISION|AKCS_ISSUER_TOKEN)$/.test(key) ||
   /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key) ||
   // Estate membership (scripts/estate-oneclick/estate-membership.mts): this estate's own issuer harness, its caller and its trust reader.
-  /^ESTATE_MEMBERSHIP_(ISSUER|ISSUER_TOKEN|TRUST|TRUST_PINS)$/.test(key);
+  /^ESTATE_MEMBERSHIP_(ISSUER|ISSUER_TOKEN|TRUST|TRUST_PINS)$/.test(key) ||
+  // The issuer host inside the vault Worker (stageIssuerHost): this estate's own pins, observer, finality readers, sender and list publisher.
+  /^(ESTATE_ISSUER_HOST|ESTATE_ISSUER_RECORD|ISSUER_REVISION|ESTATE_PUBLICATION|ISSUER_ENROLMENT|ISSUER_OBSERVER_URL|(TOWN|COMMONS)_FINALITY(_URL)?|MEMBERSHIP_ACCREDITATION|ISSUER_SENDER)$/.test(key);
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);

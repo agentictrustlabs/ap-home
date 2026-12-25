@@ -105,7 +105,9 @@ async function verifiedContext(deps: Omit<PublisherConfig, 'signerFor'>, source:
 
 // Only install the result of this factory on the private publication service.
 // No data from an HTTP request can select a head, list or issuer here.
-export async function buildPublication(deps: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody, sign: Sign) {
+// `together`: the three lists are asked for at once, for a custody that signs a whole publication in one request
+// (issuer-publication-remote.ts). Each list is still checked by `sign` before it is kept.
+export async function buildPublication(deps: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody, sign: Sign, together = false) {
   const { head, facets, routes, unchanged, revisionInput } = await verifiedContext(deps, source);
   const requireGrant = async () => {
     if (await custody.authorize({ ...head }) !== true) throw Error('status_signing_denied');
@@ -133,10 +135,16 @@ export async function buildPublication(deps: PublisherConfig, source: IssuerStat
   if ([...seen.values()].some(indices => indices.size !== head.count)) throw Error('incomplete_status_projection');
   const lists: Record<string,string> = {};
   let validUntil = Number.MAX_SAFE_INTEGER;
-  for (const { f,purpose,url } of routes) {
+  const one = async ({ f,purpose,url }: typeof routes[number]) => {
     await requireGrant();
     const list = await sign(f,purpose,url,now,bits[purpose]);
     if ('unavailable' in list) throw Error('status_signer_unavailable');
+    return { url, list };
+  };
+  const made = [];
+  if (together) made.push(...await Promise.all(routes.map(one)));
+  else for (const route of routes) made.push(await one(route));
+  for (const { url,list } of made) {
     lists[url] = list.body;
     validUntil = Math.min(validUntil,list.validUntil);
   }

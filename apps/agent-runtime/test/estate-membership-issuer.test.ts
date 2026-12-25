@@ -3,6 +3,7 @@ import { credentialDigestOf, matchesOpenBadge } from '@agenticprimitives/verifia
 import { approvedMembershipBadge, createMembershipIssuer, membershipBadge, membershipCredentialId, membershipHarness, type HarnessReply, type MembershipIssuerSettings } from '../src/estate-membership-issuer';
 import { estateMembershipProfile } from '../src/estate-membership';
 import { checkEstateBadge } from '../src/evidence/estate-badge';
+import { ESTATE_VC_FACET_CREDENTIAL_TYPES } from '../src/estate-credential-types';
 
 const hex = (c: string, n = 40) => ('0x' + c.repeat(n)) as `0x${string}`;
 const settings: MembershipIssuerSettings = { estate: 'hope', estateName: 'Hope', homeOrigin: 'https://home.example', chainId: 22,
@@ -10,7 +11,7 @@ const settings: MembershipIssuerSettings = { estate: 'hope', estateName: 'Hope',
 const custody = { kind: 'eoa' as const, address: hex('7') };
 const member = hex('2'), operation = hex('a', 64), attempt = hex('b', 64);
 const slots = [{ list: settings.keyId, index: 7 }, { list: 'issuer-key:sd-jwt:hope-connect-1', index: 9 }];
-const facet = { subjectAgent: settings.issuer, keyId: settings.keyId, suite: 'es256-vc-jose', credentialTypes: ['OpenBadgeCredential', 'urn:ap:EstateMembership'] };
+const facet = { subjectAgent: settings.issuer, keyId: settings.keyId, suite: 'es256-vc-jose', credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES] };
 const open = (over: object = {}): HarnessReply => ({ state: 'open', connection: { member, operation: attempt, observedAt: 1_000, expiresAt: 1_300 }, slots, ...over } as HarnessReply);
 
 function world(first: HarnessReply = open()) {
@@ -45,7 +46,7 @@ describe('the independent approval', () => {
     const policy = { estate: 'hope', homeOrigin: settings.homeOrigin, ...pins, publicKeyJwk: jwk };
     const order = { kind: 'estate-membership' as const, credentialType: 'urn:ap:EstateMembership' as const, subject: settings.issuer, member,
       keyId: settings.keyId, akcsKeyId: 'key-1', operation: attempt };
-    const connection = { estate: 'hope', chainId: 22, member, operation: attempt, accepted: true, custody: true, observedAt: 1_000, expiresAt: 1_300 };
+    const connection = { estate: 'hope', chainId: 22, member, operation: attempt, accepted: true, custody: true, credential: { kind: 'eoa' as const, address: hex('7') }, observedAt: 1_000, expiresAt: 1_300 };
     const reservation = { operation: attempt, issuer: 'eip155:22:' + settings.issuer, policyDigest: pins.policyDigest, slots };
     const live = { ...facet, publicKeyJwk: jwk } as never;
     const badge = approvedMembershipBadge(settings, { connection, reservation }, live);

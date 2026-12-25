@@ -2,7 +2,7 @@
 // locate, record, enrol, registered, accept. Each step is saved before the next.
 import { expect, it, vi } from 'vitest';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
-import { createHomeCredentialJourney, enrolmentIds, registrationWire, type JourneyOptions, type RegistrationWire } from '../src/federated-credentials';
+import { createHomeCredentialJourney, credentialEnd, enrolmentIds, registrationWire, type JourneyOptions, type RegistrationWire } from '../src/federated-credentials';
 
 const hex = (c: string, n = 64) => '0x' + c.repeat(n);
 const subject = 'eip155:333:' + hex('2', 40);
@@ -131,4 +131,18 @@ it('computes the same ids as the issuer for the same coordinates', () => {
   expect(ids).toEqual({ operationId: '0x0fa4bd08efa0469feff1bb177cb99591318aa1e048771889fc22daa5139d0ccd',
     quoteDigest: '0xa420766d74288e6dcb6bcc83cc2825d2a792e7a3f373c76f1e29af4459856ef3' });
   expect(registrationWire(registration, 'sample.me', subject)).toEqual(registration);
+});
+
+it('shows when a verified credential ends, as a date read from the credential, and nothing for one it cannot read', async () => {
+  const jwt = (claims: object) => 'h.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.s';
+  expect(credentialEnd(jwt({ validUntil: '2027-01-24T00:00:00.000Z', credentialSubject: { name: 'sample.me' } }))).toBe('2027-01-24T00:00:00.000Z');
+  expect(credentialEnd(jwt({ exp: 1_800_000_000 }))).toBe('2027-01-15T08:00:00.000Z');
+  for (const unreadable of [undefined, '', 'private.name.jwt', jwt({}), jwt({ validUntil: 'soon' }), jwt({ exp: '1800000000' }), 'a.b']) expect(credentialEnd(unreadable)).toBeUndefined();
+  // The view carries the date only for a credential that verified in this read.
+  const f = fixture();
+  f.offer.mockResolvedValue({ type: 'NameRegistered', format: 'vc+jwt', credential: jwt({ validUntil: '2027-01-24T00:00:00.000Z' }) });
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).not.toHaveProperty('nameValidUntil');
+  expect(await f.act({ action: 'accept', type: 'NameRegistered' })).toMatchObject({ name: 'valid', nameValidUntil: '2027-01-24T00:00:00.000Z' });
+  f.verify.mockResolvedValue('unknown' as never);
+  expect(await f.act({ action: 'status' })).not.toHaveProperty('nameValidUntil');
 });

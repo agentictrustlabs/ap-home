@@ -5,15 +5,16 @@ import { z } from 'zod';
 import { timingSafeEqual } from 'node:crypto';
 import { sha256, type Hex } from 'viem';
 import {
-  CAPABILITY_RAR_TYPE, DEFAULT_SUBSET_HANDLERS, ROOT_AUTHORITY, boundEvidenceClaims,
-  capabilityHandler, buildDigestBindingCaveat, hashDelegation,
+  CAPABILITY_RAR_TYPE, DEFAULT_SUBSET_HANDLERS, ISSUANCE_RAR_TYPE, ROOT_AUTHORITY, boundEvidenceClaims,
+  capabilityHandler, buildDigestBindingCaveat, hashDelegation, createIssuanceRelease,
   createPresentationRelease, intentDigest, parseAudienceBoundChallenge, readMandate, verifyMandateForStep,
-  type Address, type MandateUseLedger, type MethodAuthorizationChecks,
+  type Address, type IssuanceStepV1, type MandateUseLedger, type MethodAuthorizationChecks,
 } from '@agenticprimitives/delegation';
 import { openAcChallenge } from '@agenticprimitives/privacy-credentials';
-import { prepareApprovedIssue } from './prepare.js';
-import { checkEstateBadge, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
-import type { IssueOrder } from './client.js';
+import { prepareApprovedIssue, type IssueClaims } from './prepare.js';
+import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
+import { estateCredentialTypeById, type EstateEvidencePorts } from '../estate-credential-types.js';
+import type { EstateBadgeOrder, IssueOrder } from './client.js';
 
 const address = z.templateLiteral(['0x', z.string().regex(/^[a-fA-F0-9]{40}$/)])
   .refine(value => !/^0x0{40}$/i.test(value)).transform(v => v.toLowerCase() as Address);
@@ -22,7 +23,7 @@ const digest = z.string().regex(/^0x[\da-f]{64}$/).transform(v => v as Hex);
 const seconds = z.number().int().positive();
 const key = z.string().regex(/^[\w.:-]{1,200}$/);
 const facet = z.string().regex(/^issuer-key:[\w.:-]{1,189}$/);
-const wire = z.strictObject({
+export const wire = z.strictObject({
   delegator: address, delegate: address, authority: digest, signature: hex,
   salt: z.string().regex(/^(?:0|[1-9][0-9]{0,77})$/).transform(v => BigInt(v)),
   caveats: z.array(z.strictObject({ enforcer: address, terms: hex, args: hex.optional() })).min(1).max(32),
@@ -52,6 +53,10 @@ const presentation = z.strictObject({
   parent: wire, mandate: wire, challenge: z.string().min(1).max(4096),
 });
 const readerPurchase = z.strictObject({ kind: z.literal('reader-purchase'), actor: address, holder: address, keyId: key });
+/** WHICH standing wire and WHICH approver key authorize an estate credential type (Ring 0 spec 465 §6.2.3;
+ *  delegation `IssuanceStandingPins`). The operator installs both beside the facet after the ceremony
+ *  (issuance-standing.ts). They are configuration of this verifier and never a field of a request. */
+export const standingPins = z.strictObject({ standingHash: digest, approver: address });
 const envelope = z.strictObject({ chainId: seconds, tenantId: key, request: z.union([issue, wallet, estateBadgeOrder, presentation, readerPurchase]) });
 export const authorityConfig = z.strictObject({
   tenantId: key, chainId: seconds, issuer: z.url({ protocol: /^https$/ }).refine(v => new URL(v).origin === v), audience: z.string().min(1).max(256),
@@ -61,24 +66,52 @@ export const authorityConfig = z.strictObject({
     kind: z.enum(['wallet', 'membership', 'reader', 'estate-membership']), actor: address, subject: address,
     keyId: facet, akcsKeyId: key.optional(), credentialType: z.string().min(1).max(128),
     badge: estateBadgePolicy.optional(),
+    // Absent on an estate facet, every order for that type is refused: there is no other path for an estate type.
+    standing: standingPins.optional(),
   }).refine(f => f.kind === 'estate-membership'
-    ? f.badge && f.akcsKeyId && f.credentialType === 'urn:ap:EstateMembership'
-    : !f.badge && f.credentialType !== 'urn:ap:EstateMembership' && !f.keyId.startsWith('issuer-key:vc-jose:'))),
+    ? f.badge && f.akcsKeyId && !!estateCredentialTypeById(f.credentialType) && f.standing?.approver !== f.actor && f.standing?.approver !== f.subject
+    : !f.badge && !f.standing && !estateCredentialTypeById(f.credentialType) && !f.keyId.startsWith('issuer-key:vc-jose:'))),
   callers: z.array(z.strictObject({
     role: z.enum(['issuer', 'holder']), actor: address, tokenHash: digest, expiresAt: seconds, validFrom: seconds,
   })).min(1),
 });
 export type AuthorityConfig = z.output<typeof authorityConfig>;
-interface ReleasePorts {
+/** What the evidence signer is shown for one estate credential: everything this authority judged, so the signer
+ *  judges the badge and the two wires again against its own pins (estate-evidence-broker.ts). */
+export interface EstateEvidenceRequest {
+  actor: Address;
+  order: EstateBadgeOrder;
+  /** The approver's `{ connection, badge }`, as received. */
+  approval: unknown;
+  /** The per-credential child and the standing wire, as received (wire-shaped, salt as a decimal string). */
+  mandate: unknown;
+  standing: unknown;
+  /** The evidence claims this authority computed from the badge. The signer computes its own and compares. */
+  claims: IssueClaims;
+  /** Unix seconds. The token ends by here at the latest. */
+  until: number;
+}
+export interface ReleasePorts {
   config(): AuthorityConfig;
   now(): number;
   checks(role: 'holder' | 'issuer'): Promise<MethodAuthorizationChecks>;
+  /** The independent approval for an order. For an estate credential type: `{ wire, standing, approval }`. */
   grant(id: Hex, intent: ReturnType<typeof issueIntent>): Promise<unknown>;
   deviceGrant(binding: Hex): Promise<unknown>;
   uses: MandateUseLedger;
-  consume(...keys: string[]): boolean;
+  /** Single use, all keys or none. Synchronous over a local database, a promise over a Durable Object. */
+  consume(...keys: string[]): boolean | Promise<boolean>;
   signer: { kid: string; sign(bytes: Uint8Array): Promise<Uint8Array> };
   device(keyId: string): Promise<{ sign(bytes: Uint8Array, evidence: { evidenceToken: string; audience: string }): Promise<Uint8Array> }>;
+  /** This authority's OWN evidence reads for the estate's types (estate-credential-types.ts): its chain reader for
+   *  the custody rule, and its mailbox receipt verifier and single-use ledger. A type whose reader is absent is refused. */
+  estateEvidence?: Pick<EstateEvidencePorts, 'mailbox' | 'custodies'>;
+  /** Where the evidence key and the issuing key are reached only from another process (spec 465 §6.2.3 "Where it
+   *  runs": the policy is a Worker, the signatures stay off Cloudflare): the estate station's answer for one estate
+   *  credential, which is the ISSUING SIGNATURE itself (base64url, 64 bytes). The station is shown what was judged
+   *  here and judges it again. When this port is set, `signer` is never used for an estate type and the answer
+   *  carries `signature` and no evidence token. Absent, this process holds the evidence key and `signer` signs. */
+  estateSignature?(request: EstateEvidenceRequest): Promise<string>;
 }
 
 function need(ok: unknown): asserts ok {
@@ -94,12 +127,13 @@ export function issueIntent(config: Pick<AuthorityConfig, 'chainId' | 'tenantId'
 }
 // An issuer's own approver constructs this from its authorized facts.
 // No signing key or approval API is installed in either workload.
-export function unsignedIssueGrant(policy: AuthorityConfig, delegate: Address, order: IssueOrder, validAfter: number, credentialDigest?: Hex) {
+// Never for an estate credential type: those are authorized by a child of the pinned standing wire
+// (issuance-standing.ts), and a root grant for one is refused here and by the authority.
+export function unsignedIssueGrant(policy: AuthorityConfig, delegate: Address, order: IssueOrder, validAfter: number) {
   const config = authorityConfig.parse(policy);
   const actor = address.parse(delegate);
-  const request = z.union([issue, wallet, estateBadgeOrder]).parse(order);
-  need(request.kind === 'estate-membership' ? digest.safeParse(credentialDigest).success : credentialDigest === undefined);
-  const intent = issueIntent(config, actor, request, credentialDigest);
+  const request = z.union([issue, wallet]).parse(order);
+  const intent = issueIntent(config, actor, request);
   const id = intentDigest(intent);
   const { enforcers } = config;
   const requirements = {
@@ -167,7 +201,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       // One purchase per independently enrolled reader key. This request
       // grants no permission and never calls either signer.
       if (request.kind === 'reader-purchase') {
-        need(ports.consume('reader-purchase:' + binding));
+        need(await ports.consume('reader-purchase:' + binding));
         return { reserved: true };
       }
       const { mandate, parent, statement, challenge } = request;
@@ -181,7 +215,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
         evidence: async facts => {
           const until = await activeDevice();
           const ref = checks.delegationDigest(mandate);
-          need(ports.consume('mandate:' + ref, 'challenge:' + intentDigest({ binding, digest: facts.digest })));
+          need(await ports.consume('mandate:' + ref, 'challenge:' + intentDigest({ binding, digest: facts.digest })));
           return { evidenceToken: await mint(facts.subject, boundEvidenceClaims(facts), until), audience: facts.venue };
         },
         signer: {
@@ -225,23 +259,12 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
     const holder = crypto.randomUUID();
     let approved: Hex | undefined;
     let badge: ReturnType<typeof checkEstateBadge> | undefined;
-    async function check() {
-      const response = await ports.grant(proposalDigest, proposal);
-      // Badge proposals contain references only. The issuer mandate additionally
-      // binds the exact document built from the estate's own current records.
-      let grant = response;
-      if (request.kind === 'estate-membership') {
-        const receipt = z.strictObject({ wire: z.unknown(), approval: z.unknown() }).parse(response);
-        const live = checkEstateBadge(request, chainId, pins[0]!.badge!, receipt.approval, current());
-        // The checked connection and BOTH slot reservations must stay fixed,
-        // even when a change would leave the vc+jwt bytes identical.
-        need(!badge || badge.approvalDigest === live.approvalDigest);
-        badge = live;
-        grant = receipt.wire;
-      }
-      const intent = badge ? issueIntent(config, actor, proposal.request, badge.credentialDigest) : proposal;
-      const orderDigest = intentDigest(intent);
-      const presented = wire.parse(grant);
+    // The root mandate: one wire from the issuer, bound to this order. Every type but the estate's.
+    async function checkRoot() {
+      need(request.kind !== 'estate-membership');
+      const intent = proposal;
+      const orderDigest = proposalDigest;
+      const presented = wire.parse(await ports.grant(proposalDigest, proposal));
       need(presented.delegator === subject && presented.authority === ROOT_AUTHORITY);
       const requirement = readMandate(presented, CAPABILITY_RAR_TYPE, enforcers, DEFAULT_SUBSET_HANDLERS);
       need(requirement && requirement.intentDigest === orderDigest && requirement.validUntil > current() &&
@@ -256,17 +279,67 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       need(result.decision === 'allow' && !result.obligations.length &&
         (!approved || approved === result.evidence.mandateRef));
       approved = result.evidence.mandateRef;
-      const until = Math.min(requirement.validUntil, badge?.expiresAt ?? expiresAt ?? Number.MAX_SAFE_INTEGER);
+      const until = Math.min(requirement.validUntil, expiresAt ?? Number.MAX_SAFE_INTEGER);
       need(current() < until);
       return until;
     }
+    // AN ESTATE CREDENTIAL TYPE (Ring 0 spec 465 §6.2.3): the approver's child of the pinned standing wire, bound to
+    // this credential's digest, and nothing else. The estate's types never take the root-mandate path: the issuer
+    // agent's only custodian is a key its runtime signs with, so a mandate signed per credential by that key would be
+    // the runtime approving itself.
+    let presentedChain: { mandate: unknown; standing: unknown; approval: unknown } | undefined;
+    async function checkEstate() {
+      need(request.kind === 'estate-membership');
+      const pin = pins[0]!;
+      const row = estateCredentialTypeById(request.credentialType);
+      // No pins, no issuance. The pins come from this authority's configuration only.
+      need(row && pin.badge && pin.standing);
+      const receipt = z.strictObject({ wire: z.unknown(), standing: z.unknown(), approval: z.unknown() })
+        .parse(await ports.grant(proposalDigest, proposal));
+      // The badge is rebuilt from the estate's own current records and checked against this authority's pins.
+      const live = checkEstateBadge(request, chainId, pin.badge, receipt.approval, current());
+      // The row's evidence, checked AGAIN here: this authority's own chain read of custody, or its own verification
+      // of the mailbox receipt, spent in its own ledger.
+      await checkEstateBadgeEvidence(request, chainId, pin.badge, receipt.approval, ports.estateEvidence, current());
+      // The checked connection and BOTH slot reservations must stay fixed,
+      // even when a change would leave the vc+jwt bytes identical.
+      need(!badge || badge.approvalDigest === live.approvalDigest);
+      badge = live;
+      const mandate = wire.parse(receipt.wire), standing = wire.parse(receipt.standing);
+      const step: IssuanceStepV1 = {
+        credentialDigest: live.credentialDigest, credentialTypeDigest: pin.badge.definitionDigest, policyDigest: pin.badge.policyDigest,
+        issuerKeyId: request.keyId, audience, ruleId: row.ruleId,
+      };
+      // Pins first, then both shapes, the whole chain on chain now, and last the mandate's single use (delegation
+      // `createIssuanceRelease`). Built per check: nothing is remembered from one judgement to the next.
+      const decision = await createIssuanceRelease({
+        mandate, standing, issuer: subject, actor, pins: pin.standing, enforcers,
+        checks: await ports.checks('issuer'), now: current, uses: ports.uses, holder,
+      }).judge(step);
+      need(decision.decision === 'allow' && !decision.obligations.length &&
+        (!approved || approved === decision.evidence.mandateRef));
+      approved = decision.evidence.mandateRef;
+      presentedChain = { mandate: receipt.wire, standing: receipt.standing, approval: receipt.approval };
+      const until = Math.min(readMandate(mandate, ISSUANCE_RAR_TYPE, enforcers, DEFAULT_SUBSET_HANDLERS)?.validUntil ?? 0, live.expiresAt);
+      need(current() < until);
+      return until;
+    }
+    let signature: string | undefined;
+    const check = kind === 'estate-membership' ? checkEstate : checkRoot;
     await check();
     const result = await prepareApprovedIssue(request, current(), async (principal, claims) => {
       const until = await check();
-      need(ports.consume('order:' + approved, ...(kind === 'membership' ? [] : [kind + ':' + operation])));
-      return mint(principal, claims, until);
+      need(await ports.consume('order:' + approved, ...(kind === 'membership' ? [] : [kind + ':' + operation])));
+      if (request.kind !== 'estate-membership' || !ports.estateSignature) return mint(principal, claims, until);
+      // The keys are reached from another process. It is shown what was judged here and judges it again.
+      const answer = await ports.estateSignature({ actor, order: request, ...presentedChain!, claims, until: Math.min(until, current() + 60, caller!.expiresAt) });
+      need(typeof answer === 'string' && /^[\w-]{86}$/.test(answer) && current() < until);
+      signature = answer;
+      return '';
     }, badge);
     await check();
+    // The station's answer is the signature. No evidence token exists outside the station.
+    if (signature) return { input: result.input, signature, disclosures: result.disclosures };
     return result;
   };
 }

@@ -32,6 +32,39 @@ export const caller = (role:Role) => defaultTenant(role)+'-'+role;
 /** The naming station's callers (ap-federation spec 464). It signs no receipt. */
 export const nameTenant = (role:Role) => role==='holder' ? 'ap1-name-holder-v1' : role==='data' ? 'commons-names-vault-v1' : 'commons-names-v1';
 export const nameCaller = (role:Role) => nameTenant(role)+'-'+role;
+/** The estate station's callers (Ring 0 spec 465 §6.2.3): one tenant per estate on the isolated listener, holding
+ * that estate's issuer keys. The estate is the operator's installation setting, never a caller's. A caller function
+ * made here is the only kind the estate exchange mints for. */
+const estateCallers=new WeakSet<(role:Role)=>string>();
+export const estateTenant = (estate:string) => {
+  requireBroker(typeof estate==='string' && /^[a-z][a-z0-9-]{1,30}$/.test(estate));
+  return (_role:Role) => estate+'-issuer-v1';
+};
+export const estateCaller = (estate:string) => {
+  const tenant=estateTenant(estate);
+  const callerOf=(role:Role)=>tenant(role)+'-'+role;
+  estateCallers.add(callerOf);
+  return callerOf;
+};
+/** The estate station's PUBLICATION callers (estate-publication-server.ts). They are minted only by the estate
+ * exchange's publication path, with its own bearer: the authority's path mints `vc` and nothing else. The issuer
+ * tenant's roles here are the three status roles. */
+const publicationCallers=new WeakSet<(role:Role)=>string>();
+export const publicationRoles = ['bitstring','token','publication'] as const;
+export const estatePublicationCaller = (estate:string) => {
+  const tenant=estateTenant(estate);
+  const callerOf=(role:Role)=>tenant(role)+'-'+role;
+  publicationCallers.add(callerOf);
+  return callerOf;
+};
+/** A second tenant the publication half asks for (the accreditors' status lists). The tenant and its role names are
+ * the operator's configuration on the station's host, never a caller's. The subject is `<tenant>-<role>`. */
+export const estateSecondCaller = (tenant:string) => {
+  requireBroker(typeof tenant==='string' && /^[a-z][a-z0-9-]{1,62}$/.test(tenant));
+  const callerOf=(role:Role)=>tenant+'-'+role;
+  publicationCallers.add(callerOf);
+  return callerOf;
+};
 export type Workload = (role:Role)=>Promise<{expiresAt:number;token:string}>;
 export type Exchange = (request:{role:Role;subject:string;ttlSeconds:number})=>Promise<string>;
 /** Clock difference accepted between this machine and the token's minter, in milliseconds. */
@@ -60,13 +93,14 @@ function payload(encoded:string) {
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
 }
 
+/** `allowed`: the role names this workload mints for. Default: the stations' closed set. */
 export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Exchange|undefined, now=Date.now,
-  callerOf:(role:Role)=>string=caller):Workload {
+  callerOf:(role:Role)=>string=caller, allowed:readonly string[]=roles):Workload {
   const pinned=workloadConfig.parse(config);
   const managed=pinned.mode==='isolated' ? managedAuthority(pinned,now) : null;
   requireBroker(pinned.mode==='pilot' ? typeof exchange==='function' : !exchange);
   return async role=>{
-    requireBroker(roles.includes(role));
+    requireBroker(allowed.includes(role));
     const subject=callerOf(role);
     if (pinned.mode==='isolated') return managed!.mint(subject,now()+30_000);
     const before=now();
@@ -94,13 +128,19 @@ export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Ex
 /** Each station has its own token exchange: its own listener, bearer and callers. */
 export const emailExchange='https://10.60.1.5:9447/v1/email-workload';
 export const nameExchange='https://10.60.1.5:9449/v1/names-workload';
+/** The estate exchange has two paths, each with its own bearer: this one mints only `vc`, for the authority (8791). */
+export const estateExchange='https://10.60.1.5:9451/v1/estate-workload';
+/** And this one mints the status roles and the accreditors' roles, for the publication process (8799). */
+export const estatePublicationExchange='https://10.60.1.5:9451/v1/estate-publication-workload';
 export function pilotExchange(bearer:string, send=fetch, callerOf:(role:Role)=>string=caller,
-  endpoint:typeof emailExchange|typeof nameExchange=emailExchange):Exchange {
+  endpoint:typeof emailExchange|typeof nameExchange|typeof estateExchange|typeof estatePublicationExchange=emailExchange,
+  allowed:readonly string[]=roles):Exchange {
   requireBroker(/^[\w.-]{32,512}$/.test(bearer));
-  // A station's callers are minted only by that station's exchange.
-  requireBroker((endpoint===nameExchange)===(callerOf===nameCaller));
+  // A station's callers are minted only by that station's exchange, and each estate path only for its own callers.
+  requireBroker((endpoint===nameExchange)===(callerOf===nameCaller) && (endpoint===estateExchange)===estateCallers.has(callerOf) &&
+    (endpoint===estatePublicationExchange)===publicationCallers.has(callerOf));
   return async body=>{
-    requireBroker(roles.includes(body.role) && body.subject===callerOf(body.role) && body.ttlSeconds===30);
+    requireBroker(allowed.includes(body.role) && body.subject===callerOf(body.role) && body.ttlSeconds===30);
     const response=await send(endpoint,{
       method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},
       redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000),body:JSON.stringify(body),
