@@ -1,0 +1,35 @@
+// What differs between the issuer stations on the private publisher path
+// (ap-federation spec 464 §4). The loopback ports are those of the custody-side
+// host, where both stations run as separate processes:
+//   8791 estate evidence · 8792 email authority · 8793 email publication ·
+//   8794 custody transport · 8795 email grant standing · 8796 naming authority ·
+//   8797 naming publication · 8798 naming grant standing.
+// A station is chosen by the operator's installation, never by a caller.
+export interface PublicationStation {
+  type:'EmailVerified'|'NameRegistered';
+  origin:string;
+  jose:string;
+  sdJwt:string;
+  publicationKeyId:string;
+  /** Name of the one object that holds the published set. */
+  object:string;
+  authorityPort:number;
+  publicationPort:number;
+}
+export const publicationStations={
+  email:{type:'EmailVerified',origin:'https://email.agenticprimitives.net',
+    jose:'issuer-key:vc-jose:email-verified-v1',sdJwt:'issuer-key:sd-jwt:email-verified-v1',
+    publicationKeyId:'issuer-publication:email-verified-v1',object:'email-verified-v1',
+    authorityPort:8792,publicationPort:8793},
+  names:{type:'NameRegistered',origin:'https://names.agenticprimitives.net',
+    jose:'issuer-key:vc-jose:name-registered-v1',sdJwt:'issuer-key:sd-jwt:name-registered-v1',
+    publicationKeyId:'issuer-publication:name-registered-v1',object:'name-registered-v1',
+    authorityPort:8796,publicationPort:8797},
+} as const satisfies Record<string,PublicationStation>;
+export type StationName=keyof typeof publicationStations;
+
+/** An unknown or absent station is an installation error. There is no default. */
+export function publicationStation(name:unknown):PublicationStation {
+  if(name!=='email'&&name!=='names')throw Error('publication_station_invalid');
+  return publicationStations[name];
+}

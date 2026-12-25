@@ -69,7 +69,9 @@ export const APP_CREDENTIAL_SCOPES = ['vault:credential.issuer-facet:*', 'vault:
   // and keeps it. ADDITIVE like the rest of this list: an older grant refuses the write until its steward re-enables.
   'vault:credential.received:*',
   // Spec 462. A single holder-private record. Older grants must explicitly re-enable this scope.
-  'vault:credential.federated:home'] as const;
+  'vault:credential.federated:home',
+  // The estate membership a person holds (spec 462 §3). One holder-private record; older grants re-enable for it.
+  'vault:credential.membership:home'] as const;
 
 /** Spec 442 §4.1 — the pairwise secret her agent derives a per-service pseudonym from. ADDITIVE, like the credential scopes. */
 export const APP_IDENTITY_SCOPES = ['vault:identity.pairwise-secret'] as const;

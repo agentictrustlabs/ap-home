@@ -1,6 +1,6 @@
 // The only public projection of a holder's Spec 462 ceremony. Credentials,
 // proofs, private references and verification receipts remain server-side.
-export type BadgeType = 'EmailVerified' | 'NameRegistered';
+export type BadgeType = 'EmailVerified' | 'NameRegistered' | 'EstateMember';
 export type Standing = 'valid' | 'suspended' | 'revoked' | 'unknown';
 export interface Quote {
   operationId: string; subject: string; name: string; price: string; expiresAt: number;
@@ -8,16 +8,23 @@ export interface Quote {
 }
 export type JourneyAction =
   | { action: 'status' | 'connect' | 'connect-and-save' | 'disconnect' | 'resend' | 'resume' | 'reconcile' }
+  /** Ask the estate to attest this person's membership and keep the credential.
+   * It does nothing when one is held or the estate does not offer the type. */
+  | { action: 'join' }
   | { action: 'send'; email: string }
   | { action: 'restart'; email: string }
   | { action: 'confirm' | 'confirm-and-save'; code: string }
   | { action: 'accept' | 'decline'; type: BadgeType }
   | { action: 'quote'; name: string }
+  /** Ask for a credential about a `.me` name this person already owns. */
+  | { action: 'enrol'; name: string }
   | { action: 'purchase'; operationId: string; consent: true };
 export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' | 'disputed' };
 export type Display = Standing | 'offered' | 'none' | 'declined';
 export interface JourneyView {
-  email: Display; name: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  email: Display; name: Display; member: Display; connected: boolean; connection: 'none' | 'code' | 'verified';
+  /** This estate offers the member credential, so `join` can obtain one. */
+  memberOffered?: true;
   /** The private mailbox needs its own current, user-approved delegation. */
   mailboxGrantRequired?: true;
   /** Present only after the person explicitly disconnected this mailbox. */
@@ -31,4 +38,8 @@ export interface JourneyView {
   /** Delay before another send to this mailbox, calculated by Home. */
   retryAfterSeconds?: number;
   protectedNaming: boolean; purchase?: Purchase;
+  /** This Home can ask the naming issuer about a name the person already owns. */
+  nameEnrolment?: true;
+  /** The name being enrolled and how far it got. `pending` may be retried. */
+  enrolment?: { name: string; state: 'pending' | 'recorded' | 'refused' };
 }

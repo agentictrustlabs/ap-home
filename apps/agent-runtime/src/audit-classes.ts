@@ -104,6 +104,7 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
   'internal.profile.merge': r('profile merge — vault-recorded'),
   'internal.household.record': r('household record — vault-recorded'),
   'internal.email.admit': r('an inbound email admitted to the inbox'),
+  'internal.holder.name': r('consent for a proof about an owned name, under live custody, memory only'),
   'internal.holder.mailbox': r('private mailbox access under the current grant, writes are recorded by the vault'),
   'internal.network.state': r('private owner record under an existing network mandate — vault-recorded'),
   'internal.friend.request': r('a friend request note beside its signed grant (the grant is minted under a mandate)'),

@@ -9,13 +9,18 @@ import { buildDeclaration } from './estate-oneclick/declaration.mts';
 
 const base: EstateDeclaration = { id: 'x', homeHost: 'www.x.test', zone: 'x.test', town: 'faithchain' };
 
-test('every existing estate is declared development with both demo settings on (spec 448 §D)', () => {
+// A one-click estate is built with demo access and signing off (the test below). The estates that were declared
+// before the one-click build keep both on. Each one-click estate on master is named here, so a hand-kept estate
+// that turned its demo settings off would still fail.
+const ONE_CLICK = new Set(['ap1-estate']);
+test('every existing estate is declared development; hand-kept ones with both demo settings on, one-click ones with both off (spec 448 §D)', () => {
   const decls = readDeclarations();
   assert.ok(decls.length >= 7);
   for (const d of decls) {
     assert.deepEqual(demoSettingFindings(d), [], d.id);
     assert.equal(d.stage, 'development', d.id);
-    assert.deepEqual(deriveHomeVars(d), { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' }, d.id);
+    const on = ONE_CLICK.has(d.id) ? 'false' : 'true';
+    assert.deepEqual(deriveHomeVars(d), { DEMO_PERSONAS_ENABLED: on, DEMO_PERSONA_SYSTEM_SIGNING: on }, d.id);
   }
 });
 

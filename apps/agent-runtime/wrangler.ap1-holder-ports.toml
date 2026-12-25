@@ -1,0 +1,47 @@
+# Four independent, private default RPC entrypoints. Each environment needs
+# HOLDER_SITE from the same approved estate release as the holder Worker.
+name = "ap1-holder-ports-template"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[env.session]
+name = "ap1-holder-session"
+main = "src/holder-session-port.ts"
+workers_dev = false
+preview_urls = false
+[[env.session.services]]
+binding = "ESTATE"
+service = "ap1-estate-runtime"
+entrypoint = "HolderSession"
+
+[env.custody]
+name = "ap1-holder-custody"
+main = "src/holder-custody-port.ts"
+workers_dev = false
+preview_urls = false
+[[env.custody.services]]
+binding = "ESTATE"
+service = "ap1-estate-runtime"
+entrypoint = "HolderCustody"
+
+[env.mailbox]
+name = "ap1-holder-mailbox"
+main = "src/holder-mailbox-port.ts"
+workers_dev = false
+preview_urls = false
+[[env.mailbox.services]]
+binding = "ESTATE"
+service = "ap1-estate-runtime"
+entrypoint = "HolderMailboxVault"
+
+[env.policy]
+name = "ap1-holder-policy"
+main = "src/holder-policy-port.ts"
+workers_dev = false
+preview_urls = false
+[[env.policy.services]]
+binding = "ESTATE"
+service = "ap1-estate-runtime"
+entrypoint = "HolderPolicy"

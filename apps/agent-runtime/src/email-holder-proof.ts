@@ -83,16 +83,24 @@ export async function verifyEmailProof(env:Pick<SigningEnv,'HOLDER_KEY'|'HOLDER_
   }catch{return false;}
 }
 
-export async function signEmailProof(env:SigningEnv,request:HolderProofRequest,now=Date.now) {
+export function signEmailProof(env:SigningEnv,request:HolderProofRequest,now=Date.now) {
+  return signHolderProof(env,request,now,holderSigningInput,verifyEmailProof);
+}
+
+/** One custody ceremony for every holder proof. The caller supplies only how
+ * the signing input is rebuilt and how the finished proof is checked. */
+export async function signHolderProof<Site>(env:SigningEnv,request:HolderProofRequest,now:()=>number,
+  build:(site:Site,key:HolderKey,r:HolderProofRequest,iat:number,now:number)=>string,
+  verify:(env:Pick<SigningEnv,'HOLDER_KEY'|'HOLDER_SITE'>,proof:string,r:HolderProofRequest,now:()=>number)=>Promise<boolean>) {
   try {
     const r=structuredClone(request);
     const pins:HolderKey=JSON.parse(env.HOLDER_KEY);
-    const site:HolderSite=JSON.parse(env.HOLDER_SITE);
+    const site:Site=JSON.parse(env.HOLDER_SITE);
     const access:Access=JSON.parse(env.HOLDER_AKCS);
     check(exact(access,'baseUrl keyId tenantId')&&access.baseUrl.startsWith('https://')&&
       new URL(access.baseUrl).origin===access.baseUrl&&id(access.keyId)&&id(access.tenantId));
     const issuedAt=Math.floor(now()/1000);
-    const input=holderSigningInput(site,pins,r,issuedAt,now());
+    const input=build(site,pins,r,issuedAt,now());
     const proofDigest=digest(r);
     const approval=await env.HOLDER_APPROVAL.authorizeSigning(structuredClone(r));
     check(approval&&approval.proofDigest===proofDigest&&approval.validUntil===r.expiresAt&&now()<r.expiresAt);
@@ -119,7 +127,7 @@ export async function signEmailProof(env:SigningEnv,request:HolderProofRequest,n
     check(jwk.x===pins.publicKeyJwk.x&&jwk.y===pins.publicKeyJwk.y&&now()<r.expiresAt);
     const sig=await signer.sign(new TextEncoder().encode(input));
     const proof=input+'.'+Buffer.from(sig).toString('base64url');
-    check(await verifyEmailProof(env,proof,r,now));
+    check(await verify(env,proof,r,now));
     return proof;
   }catch{throw Error('holder_proof_unavailable');}
 }

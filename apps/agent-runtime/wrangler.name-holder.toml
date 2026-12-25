@@ -1,0 +1,122 @@
+# The naming holder (ap-federation spec 464): the private Workers that turn one
+# consent the person opened in her Home into one signed proof about a name she
+# already owns. A template: an estate's release replaces every `replace-` name
+# and installs HOLDER_SITE, HOLDER_KEY and HOLDER_AKCS as secrets. None of
+# these Workers has a route.
+name = "replace-name-holder-template"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# HOLDER_SITE here: {origin, estate, chainId, audience, emailIssuer, nameIssuer}.
+[env.holder]
+name = "replace-name-holder"
+main = "src/name-holder-worker.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.holder.services]]
+binding = "HOLDER_SESSION"
+service = "replace-name-holder-session"
+[[env.holder.services]]
+binding = "HOLDER_CUSTODY"
+service = "replace-name-holder-custody"
+[[env.holder.services]]
+binding = "HOLDER_POLICY"
+service = "replace-name-holder-policy"
+[[env.holder.services]]
+binding = "HOLDER_ENROLMENT"
+service = "replace-name-holder-enrolment"
+[[env.holder.services]]
+binding = "HOLDER_SIGNER"
+service = "replace-name-holder-signer"
+[[env.holder.services]]
+binding = "HOLDER_EVIDENCE"
+service = "replace-name-holder-evidence"
+
+# HOLDER_SITE in every Worker below: {origin, estate, chainId, audience, nameIssuer}.
+[env.session]
+name = "replace-name-holder-session"
+main = "src/name-holder-session-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.session.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderSession"
+
+[env.custody]
+name = "replace-name-holder-custody"
+main = "src/name-holder-custody-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.custody.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderCustody"
+
+[env.policy]
+name = "replace-name-holder-policy"
+main = "src/name-holder-policy-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.policy.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderPolicy"
+
+[env.enrolment]
+name = "replace-name-holder-enrolment"
+main = "src/name-holder-enrolment-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.enrolment.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderEnrolment"
+
+# The custodian signs only after the person's own object approves this exact
+# proof and the broker mints evidence for it. AKCS is the custody gateway.
+[env.signer]
+name = "replace-name-holder-signer"
+main = "src/name-holder-signing-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.signer.services]]
+binding = "HOLDER_APPROVAL"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderSigning"
+[[env.signer.services]]
+binding = "HOLDER_AUTHORITY"
+service = "replace-name-holder-authority"
+[[env.signer.services]]
+binding = "AKCS"
+service = "ap-federation-names-custody-split"
+
+[env.evidence]
+name = "replace-name-holder-evidence"
+main = "src/name-holder-evidence-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+
+# What the federation's naming authority binds as HOLDER_RELEASE
+# (`ap-estate-name-holder-release-split`): the person's own Home object says
+# whether this exact signed proof is still approved.
+[env.release]
+name = "replace-name-holder-release"
+main = "src/name-holder-release-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.release.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderRelease"

@@ -6,7 +6,7 @@ The Home dashboard uses `POST /a2a/session/federated-credentials`. The runtime h
 
 Give the runtime a direct service binding to the estate Home called `HOLDER_HOME_AUTH`. Home checks the exact bearer at `GET /me/holder-session` with the existing broker sign-out cutoff. A valid session returns an empty 204 and its expiry. The runtime requires the canonical `FEDERATED_HOME_ORIGIN`, estate, chain and custody-grade session. It cannot query the broker database.
 
-Use `apps/agent-runtime/wrangler.federated-holder.toml` and `wrangler.holder-ports.toml` in the same directory. Replace every template service with the approved private target. Give the four role Workers and holder the same public `HOLDER_SITE` JSON containing `estate`, numeric `chainId`, `origin`, `audience` and `emailIssuer`. Each role has one `ESTATE` service binding to a named runtime entrypoint.
+Use `apps/agent-runtime/wrangler.federated-holder.toml` and `wrangler.ap1-holder-ports.toml` in the same directory. Replace every template service with the approved private target. Give the four role Workers and holder the same public `HOLDER_SITE` JSON containing `estate`, numeric `chainId`, `origin`, `audience` and `emailIssuer`. Each role has one `ESTATE` service binding to a named runtime entrypoint.
 
 | Holder binding | Template environment | Runtime RPC |
 | --- | --- | --- |
@@ -39,6 +39,16 @@ Bind the signer's `HOLDER_APPROVAL` to the runtime's `HolderSigning` entrypoint.
 Provision the runtime's `HOLDER_LIMIT_KEY` separately as 32 random bytes encoded with unpadded base64url. Keep it stable across releases. It derives distinct private HMAC handles for the normalized destination, canonical subject and source estate. Rotation changes the handles and requires coordination with the issuer's quota window.
 
 The templates leave profiles and approvals unset. Keep mailbox data, bearers, wires and codes out of logs and release artifacts.
+
+## AP1 routing
+
+For `ap1-estate`, use `https://ap1.agenticprimitives.net`, chain `3432073`, and `wrangler.ap1-holder-ports.toml`. The four private services point to the named entrypoints on `ap1-estate-runtime`. Add the Home binding alongside the runtime's existing service bindings.
+
+```toml
+[[env.ap1-estate.services]]
+binding = "HOLDER_HOME_AUTH"
+service = "ap1-estate-home"
+```
 
 ## Sign and independently verify an email action
 

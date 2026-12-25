@@ -37,7 +37,16 @@ export interface HomeOfferReaders {
 }
 // Mailbox verification is independently deployable. Adding naming must
 // never be implied by the presence of the federation email issuer.
-export type IssuerProfiles<T> = { EmailVerified: T; NameRegistered?: T };
+// The member type is the naming issuer's second type (spec 465 §4).
+export type IssuerProfiles<T> = { EmailVerified: T; NameRegistered?: T; EstateMember?: T };
+/** What a relying estate asks the issuer's grant to cover, per type. One table
+ * for the verifier and the private reader, so the two cannot drift. */
+export function grantScope(type: BadgeType) {
+  if (type === 'EmailVerified') return { purpose: 'email.connect', selectors: ['mailboxVerified'], assurance: 'independent-mailbox-control' };
+  if (type === 'NameRegistered') return { purpose: 'name.register', selectors: ['name', 'epoch'], assurance: 'finalized-registry-ownership' };
+  if (type === 'EstateMember') return { purpose: 'estate.member', selectors: ['estate', 'origin'], assurance: 'estate-attested-membership' };
+  throw Error('unknown credential type');
+}
 export interface HomeVerifierOptions extends HomeOfferReaders {
   profiles: IssuerProfiles<HomeIssuerProfile>; now?: () => number;
 }
@@ -50,7 +59,8 @@ export function createHomeOfferVerifier(opts: HomeVerifierOptions) {
   const now = opts.now ?? Date.now;
   return async (offer: Offer, expected: Expectation): Promise<Standing> => {
     try {
-      const { type, subject, offerRef, audience, name, operationId } = structuredClone(expected);
+      const { type, subject, offerRef, audience, name, operationId, estate, origin } = structuredClone(expected);
+      if (type !== 'EmailVerified' && type !== 'NameRegistered' && type !== 'EstateMember') return 'unknown';
       const { credential } = offer;
       const p = profiles[type];
       if (!p) return 'unknown';
@@ -119,20 +129,33 @@ export function createHomeOfferVerifier(opts: HomeVerifierOptions) {
         if (at <= nowMs || at >= statusUntil) return 'unknown';
         r = await verifyVcJwt(credential, {...verifyOptions, nowMs:at});
       }
-      if (!r.valid) return r.reason === 'credential_suspended' ? 'suspended' : r.reason === 'credential_revoked' ? 'revoked' : 'unknown';
+      if (!r.valid) {
+        // Core's own fixed reason word. Never a value from the credential.
+        if (r.reason !== 'credential_suspended' && r.reason !== 'credential_revoked')
+          console.log(JSON.stringify({ credential: type, stage: 'unverified', reason: /^[a-z_]{2,48}$/.test(String(r.reason)) ? r.reason : 'other' }));
+        return r.reason === 'credential_suspended' ? 'suspended' : r.reason === 'credential_revoked' ? 'revoked' : 'unknown';
+      }
       if (!r.statusChecked || r.status !== 'valid' || r.issuerDid !== p.did || r.keyId !== p.keyId) return 'unknown';
       const { validFrom, validUntil, credentialSubject, credentialStatus } = r.credential;
       if (!canonicalTime(validFrom) || !canonicalTime(validUntil) || Date.parse(validFrom) > nowMs ||
           Date.parse(validUntil) <= nowMs || Date.parse(validUntil) - Date.parse(validFrom) > p.lifetimeSeconds * 1000 ||
           !Array.isArray(credentialStatus)) return 'unknown';
-      const email = type === 'EmailVerified';
+      const email = type === 'EmailVerified', member = type === 'EstateMember', named = type === 'NameRegistered';
       const epoch = (credentialSubject as { epoch?: number }).epoch;
-      if (!email && (!name || !operationId || !hash(operationId) || !Number.isSafeInteger(epoch) || epoch! < 0)) return 'unknown';
+      if (named && (!name || !operationId || !hash(operationId) || !Number.isSafeInteger(epoch) || epoch! < 0)) return 'unknown';
+      // A member credential is about THIS estate at THIS origin, held by this
+      // person's agent on the estate's chain. Its issuer's references begin with `b`.
+      if (member && (!/^[a-z][a-z0-9-]{1,62}$/.test(estate) || !origin.startsWith('https://') ||
+          new URL(origin).origin !== origin || !offerRef.startsWith('b'))) return 'unknown';
+      // The subject may also be named inside the claims. It is this agent or the credential is refused.
+      const claimed = (credentialSubject as { id?: unknown }).id;
+      if (member && claimed !== undefined && claimed !== subject) return 'unknown';
       const exact = {
         '@context': ['https://www.w3.org/ns/credentials/v2', p.context],
         id: 'urn:uuid:' + offerRef, type: ['VerifiableCredential', p.typeId], issuer: p.did,
         holder: subject, validFrom, validUntil,
-        credentialSubject: email ? { mailboxVerified: true } : { name, epoch },
+        credentialSubject: email ? { mailboxVerified: true } : member
+          ? { ...(claimed === undefined ? {} : { id: subject }), estate, origin } : { name, epoch },
         credentialProfile: p.pins,
         credentialStatus: bitstringStatusEntries({ index: Number(credentialStatus[0]?.statusListIndex),
           revocationList: p.revocationList, suspensionList: p.suspensionList }),
@@ -146,9 +169,7 @@ export function createHomeOfferVerifier(opts: HomeVerifierOptions) {
       const nowSeconds = Math.floor(grantAt / 1000);
       const grant = await opts.resolveProtectedRole(type, {
         role: 'issuer', subject: p.account, rootDigest: p.rootDigest, frameworkDigest: p.frameworkDigest,
-        ...p.pins, purpose: email ? 'email.connect' : 'name.register', audience,
-        selectors: email ? ['mailboxVerified'] : ['name', 'epoch'], maxRetentionSeconds: 0, onwardSharing: false,
-        assurance: email ? 'independent-mailbox-control' : 'finalized-registry-ownership', now: nowSeconds,
+        ...p.pins, ...grantScope(type), audience, maxRetentionSeconds: 0, onwardSharing: false, now: nowSeconds,
       });
       if (grant.decision !== 'match' || !hash(grant.leafDigest) || grant.checkedAt !== nowSeconds ||
           !Number.isSafeInteger(grant.freshUntil) || grant.freshUntil <= nowSeconds ||
@@ -156,7 +177,8 @@ export function createHomeOfferVerifier(opts: HomeVerifierOptions) {
       const expires = Math.min(deadline, grant.freshUntil * 1000);
       const ownerAt = clock();
       if (ownerAt >= expires) return 'unknown';
-      if (!email && await opts.verifyOwner({ subject, name: name!, operationId: operationId!, epoch: epoch!,
+      // Only a name has a chain owner. A member has none and none is read.
+      if (named && await opts.verifyOwner({ subject, name: name!, operationId: operationId!, epoch: epoch!,
         nowSeconds:Math.floor(ownerAt / 1000) }) !== true) return 'unknown';
       return clock() < expires ? 'valid' : 'unknown';
     } catch { return 'unknown'; }

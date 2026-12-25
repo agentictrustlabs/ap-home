@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BadgeType, Display, JourneyAction, JourneyView } from '@ap-home/shared/federated-home';
 import { ensureCsrfToken, resetCsrf } from '../../csrf';
+import { ESTATE_NAME } from '../../lib/domain';
 import { aprim } from '../../lib/estate-services';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from './theme';
 
@@ -25,6 +26,10 @@ type Props = {
   readSavedEmails?: () => Promise<string[]>;
   confirmCustody?: ReactNode;
   fixedMailbox?: { address: string; instructions: ReactNode; inbox: ReactNode };
+  /** The .me name this person's agent already presents, when there is one. */
+  ownedName?: string;
+  /** Renders this Home's own name form for a person with no name. It calls back with the claimed name. */
+  claimName?: (claimed: (name: string) => void) => ReactNode;
 };
 
 // Only the display projection comes back. No browser or telemetry persistence,
@@ -55,6 +60,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
     const error = await response.json().catch(() => null);
     if (error?.error === 'credential_vault_key_required') return 'vault-key-required';
     if (error?.error === 'credential_vault_grant_required') return 'access-required';
+    if (error?.error === 'name_not_owned' && action.action === 'enrol') throw new NameNotOwned();
     if (error?.error === 'canonical_home_required' && typeof error.home === 'string') {
       const home = new URL(error.home);
       if (home.protocol === 'https:' && home.origin === error.home && !home.port &&
@@ -62,6 +68,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
         return { canonicalHome: home.origin };
     }
   }
+  if (response.status === 409 && action.action === 'accept') throw new SaveNotReady();
   if (!response.ok) throw new Error('credential_action_failed');
   if (action.action === 'grant-mailbox') {
     if ((await response.json() as { granted?: boolean }).granted !== true) throw Error('mailbox_grant_refused');
@@ -71,6 +78,23 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
 }
 
 class RetryStatus extends Error {}
+/** Home could not verify the offer yet. The issuer's published status can trail a new credential. */
+class SaveNotReady extends Error {}
+
+// The same save, asked again: at most four more times, six seconds apart.
+// Saving is idempotent, and nothing else is tried in its place.
+async function saveOffer(token: string, type: BadgeType, current: () => boolean) {
+  for (let retries = 0; ; retries++) {
+    try { return await request(token, { action: 'accept', type }); }
+    catch (failure) {
+      if (!(failure instanceof SaveNotReady) || retries >= 4) throw failure;
+      await new Promise(resolve => setTimeout(resolve, 6000));
+      if (!current()) throw failure;
+    }
+  }
+}
+/** AP Commons shows another owner, or no owner, for the name that was asked about. */
+class NameNotOwned extends Error {}
 
 // Only the initial read may retry. Never replay a consent, code, or credential action.
 async function initialStatus(token: string, current: () => boolean) {
@@ -85,7 +109,7 @@ async function initialStatus(token: string, current: () => boolean) {
   return request(token, { action: 'status' });
 }
 
-export function FederatedCredentials({ token, refreshAccess, readSignInEmail, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, onConnect = false }: Props) {
+export function FederatedCredentials({ token, refreshAccess, readSignInEmail, readSavedEmails, confirmCustody, grantMailbox, fixedMailbox, ownedName: presentedName, claimName, onConnect = false }: Props) {
   const [result, setResult] = useState<JourneyView | Gate | null>(null);
   const view = result && typeof result === 'object' && !('canonicalHome' in result) ? result : null;
   const generation = useRef(0);
@@ -94,7 +118,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [choices, setChoices] = useState<string[]>([]);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<boolean | 'code-request'>(false);
+  const [problem, setProblem] = useState<boolean | 'code-request' | 'name-not-owned' | 'name-step'>(false);
+  const [ownedLabel, setOwnedLabel] = useState('');
   // A deliberate edit (even clearing the field) wins over a late vault read.
   const [email, setEmail] = useState<string | null>(null);
   const [signInEmail, setSignInEmail] = useState('');
@@ -105,6 +130,17 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [label, setLabel] = useState('');
   const [retryIn, setRetryIn] = useState(0);
   const [inboxVersion, setInboxVersion] = useState(0);
+  // Membership is confirmed once per sign-in, without a button.
+  const [joining, setJoining] = useState(false);
+  const [joinFailed, setJoinFailed] = useState(false);
+  const joinTried = useRef(0);
+  // The name being confirmed and saved, while that runs.
+  const [naming, setNaming] = useState('');
+  const [otherName, setOtherName] = useState(false);
+  // An issuer republishes its status after each new credential. A saved
+  // credential that could not be verified is read again, three times at most.
+  const rechecks = useRef(0);
+  const [rechecking, setRechecking] = useState(false);
   useEffect(() => {
     const wait = view?.retryAfterSeconds ?? 0;
     setRetryIn(wait);
@@ -133,6 +169,11 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setProblem(false);
     setChangingEmail(false);
     setRequestedHere(false);
+    setJoining(false);
+    setJoinFailed(false);
+    setNaming('');
+    rechecks.current = 0;
+    setRechecking(false);
     setBusy(true);
     void initialStatus(token, () => current === generation.current)
       .then(v => { if (current === generation.current) setResult(v); })
@@ -158,6 +199,139 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       if (current === generation.current) setProblem(true);
     } finally { if (current === generation.current) setBusy(false); }
   };
+  // The estate attests that this sign-in controls this agent. Nothing the
+  // person typed is cleared, and a failure leaves every other card as it was.
+  const join = async () => {
+    if (busy) return;
+    const current = generation.current;
+    const live = () => current === generation.current;
+    setBusy(true);
+    setJoining(true);
+    setJoinFailed(false);
+    try {
+      let next = await request(token, { action: 'join' });
+      if (!live()) return;
+      if (shown(next)) setResult(next);
+      // Issued but not verifiable yet: finish the save with the same bounded retry.
+      if (shown(next) && next.member === 'offered') {
+        next = await saveOffer(token, 'EstateMember', live);
+        if (!live()) return;
+        if (shown(next)) setResult(next);
+      }
+      setJoinFailed(!shown(next) || next.member === 'none' || next.member === 'offered');
+    } catch {
+      if (live()) setJoinFailed(true);
+    } finally {
+      if (live()) { setJoining(false); setBusy(false); }
+    }
+  };
+  useEffect(() => {
+    if (busy || !view?.memberOffered || view.member !== 'none' || joinTried.current === generation.current) return;
+    joinTried.current = generation.current;
+    void join();
+  }, [view, busy]);
+  const shown = (v: JourneyView | Gate | null): v is JourneyView => !!v && typeof v === 'object' && !('canonicalHome' in v);
+  const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  // One click: allow the vault record for this verification, then send one
+  // code to the address named on the button. A code is never sent twice here.
+  const verifyEmail = async (address: string) => {
+    if (busy || !grantMailbox) return;
+    const current = generation.current;
+    const live = () => current === generation.current;
+    setBusy(true);
+    setEngaged(true);
+    setProblem(false);
+    let granted = false;
+    try {
+      let next = await request(token, { action: 'grant-mailbox', wire: await grantMailbox() });
+      if (!live()) return;
+      granted = true;
+      setResult(next);
+      if (!shown(next) || next.mailboxGrantRequired || next.emailRestartAvailable ||
+          next.email !== 'none' || next.connection !== 'none') return;
+      next = await request(token, { action: 'send', email: address });
+      if (next === 'holder_mailbox_unavailable') throw Error('check_code_request');
+      if (!live()) return;
+      setRequestedHere(true);
+      setChangingEmail(false);
+      setResult(next);
+    } catch {
+      if (!live()) return;
+      // A lost reply can hide a completed write. Read the state; never send again.
+      const next = await request(token, { action: 'status' }).catch(() => null);
+      if (!live()) return;
+      if (granted) {
+        setRequestedHere(false);
+        setInboxVersion(n => n + 1);
+        setProblem('code-request');
+        setResult(next ?? 'holder_mailbox_unavailable');
+      } else {
+        setProblem(!(shown(next) && !next.mailboxGrantRequired));
+        setResult(next);
+      }
+    } finally { if (live()) setBusy(false); }
+  };
+  // Ask the issuer to confirm a name this agent owns, then save the credential.
+  // The same question is asked again while the issuer is still confirming, and
+  // for a name claimed a moment ago that AP Commons has not finalized yet.
+  const getName = async (name: string, justClaimed = false) => {
+    if (busy) return;
+    const current = generation.current;
+    const live = () => current === generation.current;
+    setBusy(true);
+    setEngaged(true);
+    setProblem(false);
+    setNaming(name);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        let next: JourneyView | Gate;
+        try { next = await request(token, { action: 'enrol', name }); }
+        catch (failure) {
+          if (!(failure instanceof NameNotOwned) || !justClaimed || attempt >= 8) throw failure;
+          await pause(8000);
+          if (!live()) return;
+          continue;
+        }
+        if (!live()) return;
+        setResult(next);
+        if (!shown(next)) return;
+        if (next.name === 'offered') {
+          next = await saveOffer(token, 'NameRegistered', live);
+          if (live()) setResult(next);
+          return;
+        }
+        // Still confirming, or refused on one of the first tries: the issuer's
+        // own checks may not have been current yet. The same question is asked again.
+        const state = next.enrolment?.state;
+        if (next.name !== 'none' || attempt >= 12 || !(state === 'pending' || (state === 'refused' && attempt < 3))) return;
+        await pause(8000);
+        if (!live()) return;
+      }
+    } catch (failure) {
+      if (!live()) return;
+      if (failure instanceof NameNotOwned) { setProblem('name-not-owned'); return; }
+      const next = await request(token, { action: 'status' }).catch(() => null);
+      if (!live()) return;
+      setProblem(shown(next) && (next.name === 'valid' || next.name === 'offered' ||
+        (next.enrolment?.name === name && next.enrolment.state !== 'refused')) ? false : 'name-step');
+      setResult(next);
+    } finally { if (live()) { setNaming(''); setBusy(false); } }
+  };
+  useEffect(() => {
+    const unsure = !!view && [view.email, view.name, view.member].includes('unknown');
+    if (!unsure || rechecks.current >= 3) { setRechecking(false); return; }
+    if (busy) return;
+    const current = generation.current;
+    setRechecking(true);
+    const timer = setTimeout(() => {
+      if (current !== generation.current) return;
+      rechecks.current++;
+      void request(token, { action: 'status' }).then(next => {
+        if (current === generation.current && shown(next)) setResult(next);
+      }).catch(() => { if (current === generation.current) setRechecking(false); });
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [view, busy]);
   const loadSaved = async () => {
     if (busy || !readSavedEmails) return;
     const current = generation.current;
@@ -186,7 +360,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         ? { action: 'grant-mailbox' as const, wire: await grantMailbox!() }
         : action;
       if (current !== generation.current) return;
-      const next = await request(token, command);
+      const next = command.action === 'accept'
+        ? await saveOffer(token, command.type, () => current === generation.current) : await request(token, command);
       // The final mailbox check can fail after a challenge has been saved.
       // Reconcile once through the same path as a lost response.
       if (requestingCode && next === 'holder_mailbox_unavailable') throw Error('check_code_request');
@@ -195,8 +370,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       setResult(next);
       if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
       if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
-    } catch {
+    } catch (failure) {
       if (current !== generation.current) return;
+      // A plain answer about public chain state. Nothing was written.
+      if (failure instanceof NameNotOwned) { setProblem('name-not-owned'); return; }
       // A lost reply can hide a completed write. Reconcile without resending.
       const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
       if (current !== generation.current) return;
@@ -215,12 +392,14 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       const recovered = next && typeof next === 'object' && !('canonicalHome' in next) && (
         (action.action === 'grant-mailbox' && !next.mailboxGrantRequired) ||
         ((action.action === 'confirm' || action.action === 'resume') && next.connection === 'verified') ||
-        (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email : next.name) === 'valid') ||
+        (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email :
+          action.type === 'EstateMember' ? next.member : next.name) === 'valid') ||
         ((action.action === 'confirm-and-save' || action.action === 'connect-and-save') && next.connected && next.email === 'valid') ||
         (action.action === 'connect' && next.connected) ||
+        (action.action === 'enrol' && next.enrolment?.name === action.name && next.enrolment.state !== 'refused') ||
         (action.action === 'disconnect' && next.connection === 'verified' && !next.connected)
       );
-      setProblem(!recovered);
+      setProblem(recovered ? false : action.action === 'enrol' ? 'name-step' : true);
       setResult(next);
     } finally { if (current === generation.current) setBusy(false); }
   };
@@ -246,6 +425,17 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const receiptExpired = !!view?.emailReceiptExpired && !view.connected;
   const purchase = view?.purchase;
   const quote = purchase?.quote;
+  const enrolment = purchase ? undefined : view?.enrolment;
+  const ownedName = quote?.name ?? enrolment?.name;
+  // The name this agent presents, or the one it last asked the issuer about.
+  const knownName = presentedName ?? (enrolment?.state === 'refused' ? enrolment.name : undefined);
+  const myName = knownName && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.me$/.test(knownName) ? knownName : '';
+  const nameOpen = !!view?.nameEnrolment && !purchase && view.name === 'none' && (!enrolment || enrolment.state === 'refused');
+  const steps: [string, boolean][] = !onConnect && view ? [
+    ...(view.memberOffered || (view.member && view.member !== 'none') ? [['Estate Member', view.member === 'valid'] as [string, boolean]] : []),
+    ['Email Verified', view.email === 'valid'],
+    ...(view.nameEnrolment || view.name !== 'none' ? [['Name Registered', view.name === 'valid'] as [string, boolean]] : []),
+  ] : [];
   const action = (title: string, a: JourneyAction, primary = false) => (
     <button type="button" disabled={busy} style={primary ? btnPrimarySty : btnSty} onClick={() => void run(a)}>{title}</button>
   );
@@ -287,20 +477,25 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   );
   if (onConnect && (dismissed || (!engaged && (!view || view.emailDisconnected ||
     (view.email !== 'none' && view.email !== 'offered'))))) return null;
+  // The estate's own name from this Home's configuration. Never a fixed one.
+  const estateName = ESTATE_NAME || 'This estate';
   const badge = (type: BadgeType, title: string, status: Display) => (
     <div>
-      <div role="status"><strong>{title}</strong> · {labels[status]}</div>
+      <div role="status" aria-busy={status === 'unknown' && rechecking}><strong>{title}</strong> · {status === 'unknown' && rechecking ? 'Checking the issuer’s latest status…' : labels[status]}
+        {type === 'EstateMember' && status === 'valid' && ' — ' + estateName + ' confirms your sign-in controls your agent here.'}</div>
       {type === 'EmailVerified' && status === 'valid' &&
         <div style={mutedText}>
           <p>Saved in your vault. This federation credential proves mailbox access without revealing the address.</p>
           {view?.emailIssuerDid?.startsWith('did:web:') &&
             <div>Issued by <code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{view.emailIssuerDid}</code></div>}
         </div>}
-      {type === 'NameRegistered' && status === 'valid' && quote && <div>{quote.name}</div>}
+      {type === 'NameRegistered' && status === 'valid' && ownedName && <div>{ownedName}</div>}
       {status === 'offered' && <p>
         {type === 'EmailVerified'
           ? 'The federation offers a credential proving mailbox access. It omits your address. Your agent checks the issuer and status before saving it.'
-          : 'AP Commons confirms your agent owns ' + quote?.name + '.'}{' '}
+          : type === 'EstateMember'
+          ? estateName + ' confirms your sign-in controls your agent here. Your agent checks the issuer and the status before saving the credential.'
+          : 'AP Commons confirms your agent owns ' + ownedName + '. Your agent checks the issuer, the owner and the status before saving the credential.'}{' '}
         {type === 'EmailVerified' ? <>
           {!receiptExpired && action(view?.connected ? 'Save to my vault' : 'Connect and save', { action: 'connect-and-save' }, true)}{' '}
           {!view?.connected && action('Save without connecting', { action: 'accept', type }, receiptExpired)}{' '}
@@ -318,6 +513,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         {onConnect && <button type="button" style={btnSty} disabled={busy}
           onClick={() => { clearPrivateInputs(); setDismissed(true); }}>{view?.email === 'valid' ? 'Done' : 'Not now'}</button>}
       </div>
+      {steps.length > 1 && <ol aria-label="Your federation credentials" style={{ display: 'flex', flexWrap: 'wrap', gap: '.4rem 1.2rem', listStyle: 'none', padding: 0, margin: 0 }}>
+        {steps.map(([title, done], i) => <li key={title} aria-label={title + (done ? ', done' : ', not yet')} style={done ? { fontWeight: 600 } : mutedText}>
+          <span aria-hidden="true">{done ? '✓' : i + 1 + '.'} {title}</span></li>)}
+      </ol>}
       {result === 'disabled' && <div role="status"><strong>Email Verified is unavailable on this estate.</strong> The federation issues the credential separately. Signing in again won’t issue it.</div>}
       {result === 'signed-out' && <div role="alert">Sign in again to check your federation credentials.</div>}
       {result === 'custody' && (confirmCustody ?? <div role="alert">Confirm with a credential that can sign for this Home.</div>)}
@@ -332,13 +531,28 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
+      {view && (joining || (view.memberOffered && view.member === 'none')) ? <div role="status" aria-busy={joining}>
+        <strong>Estate Member</strong> · {joining ? 'Confirming your membership…' :
+          joinFailed ? 'Not confirmed yet. Nothing was lost.' : labels.none}{' '}
+        {!joining && <button type="button" disabled={busy} style={btnSty} onClick={() => void join()}>Check again</button>}
+      </div> : view && view.member && view.member !== 'none' && <>
+        {badge('EstateMember', 'Estate Member', view.member)}
+        {joinFailed && view.member === 'offered' && <p role="status" style={mutedText}>Home could not verify the credential yet. You can save it in a moment.</p>}
+      </>}
       {suggestEmail && signInEmail && <div style={mutedText}>Signed in with <strong>{signInEmail}</strong></div>}
-      {view?.mailboxGrantRequired && <div>
+      {view?.mailboxGrantRequired && (grantMailbox && signInEmail && !onConnect ? <div>
+        <strong>Email Verified</strong> · A credential that proves you control a mailbox. It keeps the address private.
+        <p><button type="button" disabled={busy} style={btnPrimarySty}
+          onClick={() => void verifyEmail(signInEmail)}>Verify {signInEmail}</button>{' '}
+          <button type="button" disabled={busy} style={btnSty}
+            onClick={() => void run({action:'grant-mailbox'})}>Use a different address</button></p>
+        <p style={mutedText}>This sends one eight-digit code to that address, and lets your agent keep the verification record in your personal vault for 75 minutes. The address is shared with the federation email service only for verification.</p>
+      </div> : <div>
         <strong>Private mailbox access</strong>
         <p>Your agent needs permission to read and update the email verification record in your personal vault for 75 minutes. You’ll choose an address and request the code separately.</p>
         {grantMailbox && <button type="button" disabled={busy} style={btnPrimarySty}
           onClick={() => void run({action:'grant-mailbox'})}>Allow mailbox access</button>}
-      </div>}
+      </div>)}
       {view && !view.mailboxGrantRequired && <>
         {onConnect && !engaged && !restart && view.email === 'offered' &&
           <p style={mutedText}>This offer applies to the mailbox you verified, even if you later added another address.</p>}
@@ -416,6 +630,42 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
             </label>{' '}
             <button type="submit" disabled={busy} style={btnSty}>Check sponsorship</button>
           </form>}
+        {!onConnect && naming && <div role="status" aria-busy="true">
+          <strong>Name Registered</strong> · Confirming {naming} with AP Commons and saving your credential. This can take a minute.
+        </div>}
+        {!onConnect && !naming && nameOpen && myName && !otherName && <div>
+          <p><strong>Name Registered</strong> · A credential that your agent owns {myName} on AP Commons. It contains the name and no other detail about you.</p>
+          <button type="button" disabled={busy} style={btnPrimarySty} onClick={() => void getName(myName)}>Get Name Registered for {myName}</button>{' '}
+          <button type="button" disabled={busy} style={btnSty} onClick={() => setOtherName(true)}>Use another name I own</button>
+          {enrolment?.state === 'refused' && <p role="alert" style={errorText}>The issuer could not confirm that your agent registered {enrolment.name}. You can check again.</p>}
+          {problem === 'name-not-owned' && <p role="alert" style={errorText}>AP Commons does not show your agent as the owner of that name.</p>}
+        </div>}
+        {!onConnect && !naming && nameOpen && !myName && claimName && !otherName && <div>
+          <p><strong>Name Registered</strong> · Choose your .me name. When it is yours, Home asks AP Commons for the credential and saves it in your vault.</p>
+          {claimName(name => void getName(name, true))}
+          <button type="button" disabled={busy} style={btnSty} onClick={() => setOtherName(true)}>I already own a name</button>
+          {problem === 'name-not-owned' && <p role="alert" style={errorText}>AP Commons does not show your agent as the owner of that name yet. Choose Refresh in a moment.</p>}
+        </div>}
+        {!onConnect && !naming && nameOpen && (otherName || (!myName && !claimName)) &&
+          <form onSubmit={e => { e.preventDefault(); void getName(ownedLabel.toLowerCase() + '.me'); }}>
+            <p><strong>Name Registered</strong> · A credential that your agent owns a .me name on AP Commons. It contains the name and no other detail about you.</p>
+            <label>A name you already own{' '}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '.25rem', maxWidth: '100%' }}>
+                <input required style={{ ...inputSty, minWidth: 0, width: '11rem' }} maxLength={63} pattern="[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?"
+                  value={ownedLabel} onChange={e => setOwnedLabel(e.target.value)} />
+                <span>.me</span>
+              </span>
+            </label>{' '}
+            <button type="submit" disabled={busy} style={btnSty}>{busy ? 'Checking AP Commons…' : 'Check my name'}</button>
+            <div style={mutedText}>The check reads public registry records and can take about 20 seconds.</div>
+            {enrolment?.state === 'refused' && <p role="alert" style={errorText}>The issuer could not confirm that your agent registered {enrolment.name}. You can check again or try another name.</p>}
+            {problem === 'name-not-owned' && <p role="alert" style={errorText}>AP Commons does not show your agent as the owner of that name. Check the spelling, or register the name first.</p>}
+          </form>}
+        {!onConnect && problem === 'name-step' && <p role="alert" style={errorText}>Home could not finish checking that name. Nothing was lost. You can check again.</p>}
+        {!onConnect && !naming && enrolment?.state === 'pending' && view.name === 'none' && <div role="status">
+          Confirming {enrolment.name} with the issuer.{' '}
+          <button type="button" disabled={busy} style={btnSty} onClick={() => void getName(enrolment.name)}>Check again</button>
+        </div>}
         {!onConnect && purchase?.state === 'quoted' && quote && view.email === 'valid' && <div>
           <strong>{quote.name} · {aprim(BigInt(quote.price))} APrim</strong>
           <p>Share only proof of mailbox access with {quote.audience} for this registration. The sponsor may keep no copy.</p>

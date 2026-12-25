@@ -115,6 +115,7 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
   const prior = claim.state === 'claimed' && <p>
     {claim.name ? <>Your agent already owns <strong>{claim.name}</strong> on AP Commons.</> : <>This agent has already used its .{tld} claim.</>}
     {' '}Each agent can claim one .{tld} name.
+    {claim.name && <>{' '}<button type="button" style={btnSty} onClick={() => onDone(claim.name!)}>Continue with {claim.name}</button></>}
   </p>;
 
   if (attempt) {

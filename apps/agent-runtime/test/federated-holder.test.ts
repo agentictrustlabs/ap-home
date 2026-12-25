@@ -5,7 +5,7 @@ import { paymentDomain, paymentFromWire, PAYMENT_TYPES } from '../../home/src/li
 import { createEmailHolderWorker } from '../src/federated-holder-worker';
 import { approveEstateBadge } from '../src/federated-home-bindings';
 import {
-  createFederatedHolderBinding, HOLDER_MAILBOX, type FederatedHolderConfig, type HolderMailbox,
+  createFederatedHolderBinding, HOLDER_MAILBOX, memberOperation, type FederatedHolderConfig, type HolderMailbox,
   type HolderProofRequest, type HolderBadgeChallenge, type HolderIntent,
 } from '../src/federated-holder';
 import { quoteDigest } from '../src/federated-sponsor';
@@ -34,7 +34,7 @@ const paymentDigest = (payment: HolderBadgeChallenge['payment'], contract: strin
   hashTypedData({ domain: paymentDomain(44, contract as Address), types: PAYMENT_TYPES,
     primaryType: 'Payment', message: paymentFromWire(payment) });
 
-function fixture(emailOnly = false) {
+function fixture(emailOnly = false, enrolled?: { name: string; quoteDigest: string; holder: string; validUntil: number } | null) {
   const state = {
     now: Date.now(), stored: null as HolderMailbox | null, settled: false, custody: true, consent: true,
     recognized: true, held: true, verify: true, challengeOk: true, delay: 0, signer: 'signed-by-external-custodian',
@@ -89,6 +89,11 @@ function fixture(emailOnly = false) {
     config.issuers = {EmailVerified: issuers.EmailVerified};
     delete config.naming;
   }
+  const enrolments = { record: enrolled, reads: [] as string[] };
+  if (enrolled !== undefined) {
+    delete config.naming;
+    config.enrolment = { async read(owner, id) { expect(owner).toEqual(scope); enrolments.reads.push(id); return enrolments.record ?? null; } };
+  }
   const service = createFederatedHolderBinding(config);
   const call = async (path: string, body: unknown) => {
     const r = await service.fetch(new Request('https://holder.internal/' + path, { method: 'POST', redirect: 'manual',
@@ -107,7 +112,7 @@ function fixture(emailOnly = false) {
   const registered = (command: object) =>
     call('proof', { session, scope: { ...scope, purpose: 'name.register', operationId, ...command } });
   return { config, service, call, proof, registered, state, vault, signed, intents, quote, authorize, present,
-    naming, badge, approve, badgePorts };
+    naming, badge, approve, badgePorts, enrolments };
 }
 
 describe('private holder release', () => {
@@ -309,6 +314,114 @@ describe('private holder release', () => {
     expect(signed[0]!.binding).toMatchObject({ ...scope, operationId, request: operationId, name: quote.name, quoteDigest: quoteDigest(quote) });
     expect(signed[0]!.action).toEqual({ ...command, purpose: 'name.register', issuer: issuers.NameRegistered });
     expect(JSON.stringify(signed)).not.toContain('mailboxVersion');
+  });
+
+  it('proves an owned name from the recorded enrolment, with no quote, payment or mailbox', async () => {
+    const held = { name: 'sample.me', quoteDigest: hex('6'), holder: reference, validUntil: 0 };
+    const { registered, state, signed, intents, enrolments, call, config } = fixture(false, held);
+    held.validUntil = state.now + 3_600_000;
+    const enrol = { operation: 'enrol', reference: operationId };
+    expect(await registered({ ...enrol, reference: hex('2') })).toBeNull();
+    expect(await registered(enrol)).toEqual({ proof: state.signer });
+    expect(await registered({ operation: 'registered', reference: operationId })).toEqual({ proof: state.signer });
+    expect(await registered({ operation: 'offer', reference })).toEqual({ proof: state.signer });
+    expect(signed.map(r => r.action.operation)).toEqual(['enrol', 'registered', 'offer']);
+    for (const request of signed) {
+      expect(request.binding).toEqual({ ...scope, operationId, request: operationId, name: held.name,
+        quoteDigest: held.quoteDigest, holder: reference, validUntil: held.validUntil });
+      expect(request.action).toMatchObject({ purpose: 'name.register', issuer: issuers.NameRegistered });
+    }
+    expect(intents.at(-1)).toMatchObject({ operation: 'proof', operationId });
+    expect(enrolments.reads).toEqual([operationId, operationId, operationId]);
+    expect(JSON.stringify(signed)).not.toContain('mailboxVersion');
+    // Nothing recorded, a malformed record or a lapsed one refuses. The sponsored routes do not exist here.
+    for (const record of [null, { ...held, name: 'Sample.me' }, { ...held, holder: operationId }, { ...held, extra: 1 },
+        { ...held, validUntil: state.now }]) {
+      enrolments.record = record as typeof held | null;
+      expect(await registered(enrol)).toBeNull();
+    }
+    expect(await call('authorize', { session, scope, quote: {}, request: {} })).toBeNull();
+    // One naming path per installation.
+    expect(() => createFederatedHolderBinding({ ...config, naming: {} as NonNullable<FederatedHolderConfig['naming']> })).toThrow();
+    expect(() => createFederatedHolderBinding({ ...config, issuers: { EmailVerified: issuers.EmailVerified } })).toThrow();
+  });
+
+  it('attests membership from the saved handle and the recomputed operation, beside the naming path', async () => {
+    const held = { name: 'sample.me', quoteDigest: hex('6'), holder: reference, validUntil: 0 };
+    const { config, state, signed, intents, enrolments } = fixture(false, held);
+    held.validUntil = state.now + 3_600_000;
+    const memberId = memberOperation(scope);
+    expect(memberId).toBe(credentialDigestOf({ type: 'estate.member.v1', subject, estate: target.estate, origin: target.origin }));
+    const membership = { record: { holder: 'h'.repeat(32), validUntil: state.now + 3_000_000 } as object | null, reads: [] as string[] };
+    const member = { ...config, issuers: { ...issuers, EstateMember: issuers.NameRegistered },
+      membership: { async read(owner: unknown, id: string) { expect(owner).toEqual(scope); membership.reads.push(id); return membership.record as never; } } };
+    const service = createFederatedHolderBinding(member);
+    const prove = async (command: object, at: object = scope) => {
+      const r = await service.fetch(new Request('https://holder.internal/proof', { method: 'POST', redirect: 'manual',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ session, scope: { ...at, purpose: 'estate.member', operationId: memberId, ...command } }) }));
+      return r.status === 200 ? r.json() : null;
+    };
+    const offerRef = 'b' + crypto.randomUUID().slice(1);
+    expect(await prove({ operation: 'member', reference: memberId })).toEqual({ proof: state.signer });
+    state.now += 1000;
+    membership.record = { holder: 'h'.repeat(32), validUntil: state.now + 3_000_000 };
+    expect(await prove({ operation: 'member', reference: memberId })).toEqual({ proof: state.signer });
+    expect(await prove({ operation: 'offer', reference: offerRef })).toEqual({ proof: state.signer });
+    expect(signed.map(r => r.action.operation)).toEqual(['member', 'member', 'offer']);
+    for (const request of signed) {
+      expect(Object.keys(request.binding).sort().join(' ')).toBe('audience estate holder operationId origin request subject validUntil');
+      expect(request.binding).toMatchObject({ ...scope, operationId: memberId, request: memberId, holder: 'h'.repeat(32) });
+      expect(request.action).toMatchObject({ purpose: 'estate.member', issuer: issuers.NameRegistered });
+    }
+    // A second proof differs in its own validity and nonce, never in what the reservation is made of.
+    expect(signed[1]!.binding).toEqual({ ...signed[0]!.binding, validUntil: signed[1]!.binding.validUntil });
+    expect(signed[1]!.binding.validUntil).not.toBe(signed[0]!.binding.validUntil);
+    expect(intents.at(-1)).toMatchObject({ operation: 'proof', operationId: memberId });
+    expect(membership.reads).toEqual([memberId, memberId, memberId]);
+    expect(enrolments.reads).toEqual([]);
+    // Another operation, estate, origin, audience or subject. A name operation. A handle of another type.
+    for (const [command, at] of [
+      [{ operation: 'member', reference: memberId, operationId }, scope],
+      [{ operation: 'member', reference: operationId, operationId }, scope],
+      [{ operation: 'member', reference: memberId }, { ...scope, estate: 'second' }],
+      [{ operation: 'member', reference: memberId }, { ...scope, origin: 'https://second.example.invalid' }],
+      [{ operation: 'member', reference: memberId }, { ...scope, audience: address('7') }],
+      [{ operation: 'member', reference: memberId }, { ...scope, subject: account('5') }],
+      [{ operation: 'registered', reference: memberId }, scope],
+      [{ operation: 'enrol', reference: memberId }, scope],
+      [{ operation: 'offer', reference: memberId }, scope],
+      [{ operation: 'offer', reference: 'a' + crypto.randomUUID().slice(1) }, scope],
+      [{ operation: 'member', reference: memberId, name: 'sample.me' }, scope],
+    ] as const) expect(await prove(command, at)).toBeNull();
+    // No handle, a malformed one, or one equal to the operation.
+    for (const record of [null, { holder: memberId, validUntil: state.now + 1000 }, { holder: 'h'.repeat(32) },
+        { holder: 'h'.repeat(32), validUntil: state.now + 1000, name: 'sample.me' }, { holder: 'h'.repeat(32), validUntil: state.now }]) {
+      membership.record = record;
+      expect(await prove({ operation: 'member', reference: memberId })).toBeNull();
+    }
+    expect(signed).toHaveLength(3);
+    // The name path is unchanged, and a name command never reads the membership.
+    const name = await service.fetch(new Request('https://holder.internal/proof', { method: 'POST', redirect: 'manual',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session, scope: { ...scope, purpose: 'name.register', operationId, operation: 'registered', reference: operationId } }) }));
+    expect(name.status).toBe(200);
+    expect(signed.at(-1)!.binding).toMatchObject({ name: held.name, quoteDigest: held.quoteDigest });
+    expect(membership.reads).toHaveLength(8);
+    // Membership is the naming issuer's second type or it is not installed.
+    expect(() => createFederatedHolderBinding({ ...member, issuers: { ...issuers, EstateMember: address('b') } })).toThrow();
+    expect(() => createFederatedHolderBinding({ ...member, issuers: { ...issuers, EstateMember: issuers.EmailVerified } })).toThrow();
+    expect(() => createFederatedHolderBinding({ ...member, membership: undefined })).toThrow();
+    expect(() => createFederatedHolderBinding({ ...config, membership: member.membership })).toThrow();
+    // Not installed: a member command is refused before any signature.
+    const { call } = fixture(false, held);
+    expect(await call('proof', { session, scope: { ...scope, purpose: 'estate.member', operationId: memberId, operation: 'member', reference: memberId } })).toBeNull();
+  });
+
+  it('refuses to enrol through the sponsored path', async () => {
+    const { registered, state } = fixture();
+    state.settled = true;
+    expect(await registered({ operation: 'enrol', reference: operationId })).toBeNull();
   });
 
   it('checks exact cost, authority and consent on every protected presentation before the private credential read', async () => {

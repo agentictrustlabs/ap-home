@@ -253,7 +253,7 @@ export default function SignInPage() {
       </Panel>
       {session && personAgent && (emailLink?.agent === personAgent || channels.some(r => r.kind === 'email') || via === 'email')
         ? <PersonalEmailCredentials key={emailLink?.revision ?? 0} onConnect />
-        : session && <Note>To prove mailbox access elsewhere, <a href="/credentials">request an Email Verified credential</a>.</Note>}
+        : session && <Note>To check for Email Verified, <a href="/credentials">open Credentials</a>.</Note>}
 
       {/* ── Retired ─────────────────────────────────────────────────────────────────────────────────── */}
       {retired.length > 0 && (

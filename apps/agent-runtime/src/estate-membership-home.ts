@@ -1,0 +1,128 @@
+// THE MEMBERSHIP CEREMONY at a person's own agent: read what is held, ask the estate for the credential on connect,
+// keep it once it verifies, and hand it to the holder when they ask. Pure over its ports, so every refusal is tested
+// without a vault, a chain or an issuer (index.ts binds the ports).
+//
+// The estate's issuer is a separate private service. This side sends it two references only — who the member is and an
+// opaque operation — and gets back a signed credential or "not yet" (its status is still being published). It never
+// builds, approves or signs a credential, and it keeps only one that passes the full verification here.
+import { credentialDigestOf, type VcJwtFacetResolver } from '@agenticprimitives/verifiable-credentials';
+import { issuerDidHost, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
+import type { MembershipAction, MembershipExport, MembershipView } from '@ap-home/shared/estate-membership';
+import {
+  ESTATE_MEMBERSHIP_RECORD, acceptMembership, createMembershipVerifier, exportMembership, membershipView,
+  type MembershipExpectation, type MembershipRecordV1,
+} from './estate-membership.js';
+
+/** The credential this session was proved by, as the chain names it (stands-for.ts `ActorCredential`). */
+export type MembershipCustody = { kind: 'eoa'; address: `0x${string}` } | { kind: 'passkey'; digest: `0x${string}` };
+export interface MembershipIssuer {
+  /** The credential for this connection, or `pending` while the issuer's status is not publicly confirmed. Null = refused. */
+  issue(order: { member: string; custody: MembershipCustody; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true } | null>;
+}
+
+export interface MembershipHomePorts {
+  estate: string;
+  expected: MembershipExpectation;
+  now(): number;
+  verify: ReturnType<typeof createMembershipVerifier>;
+  read(): Promise<MembershipRecordV1 | null>;
+  write(next: MembershipRecordV1): Promise<void>;
+  /** Absent on an estate whose issuer is not provisioned: nothing is asked, and nothing is held. */
+  issuer?: MembershipIssuer;
+  /** The credential the route verified custody with. The issuer's operator rechecks it on chain (the member rule). */
+  custody?: MembershipCustody;
+}
+
+/** One operation per connection, the same on every retry; a new one only after a credential was kept (a renewal). */
+export const membershipOperation = (estate: string, e: MembershipExpectation, generation: number) =>
+  credentialDigestOf({ type: 'EstateMembershipConnectionV1', estate, origin: e.homeOrigin,
+    subject: `eip155:${e.chainId}:${e.member.toLowerCase()}`, generation }) as `0x${string}`;
+
+export async function membershipAction(ports: MembershipHomePorts, command: unknown): Promise<MembershipView | MembershipExport> {
+  const action = (command as MembershipAction | null)?.action;
+  if (!command || typeof command !== 'object' || Object.keys(command).join() !== 'action' || !['status', 'connect', 'export'].includes(String(action)))
+    throw new Error('invalid_action');
+  const { estate, expected, verify } = ports;
+  const record = await ports.read();
+  if (action === 'export') {
+    const out = await exportMembership(record, estate, expected, verify);
+    if (!out) throw new Error('not_exportable');
+    return out;
+  }
+  const view = await membershipView(record, estate, expected, verify);
+  if (action === 'status' || !ports.issuer || !ports.custody) return view;
+  // Connect: ask only when nothing usable is held. A suspended or revoked membership is the estate's decision, and an
+  // unknown standing is not a reason to ask for another credential.
+  if (view.held && view.standing !== 'expired') return view;
+  if (!view.held && view.standing) return view;
+  const answer = await ports.issuer.issue({ member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId,
+    operation: membershipOperation(estate, expected, (record?.revision ?? -1) + 1) });
+  if (!answer) return view;
+  if ('pending' in answer) return { ...view, pending: true };
+  const next = await acceptMembership(record, estate, answer.credential, expected, verify, ports.now());
+  if (!next) return view;
+  await ports.write(next);
+  return membershipView(next, estate, expected, verify);
+}
+
+// ── this deployment's ports ─────────────────────────────────────────────────────────────────────────────────────
+export interface MembershipService { fetch(request: Request): Promise<Response> }
+export interface MembershipEnv {
+  ISSUER?: string;
+  BROKER_ISS?: string;
+  ESTATE_ID?: string;
+  CHAIN_ID?: string;
+  /** The estate's private issuer harness (a service binding, no public route) and this ceremony's own caller token. */
+  ESTATE_MEMBERSHIP_ISSUER?: MembershipService;
+  ESTATE_MEMBERSHIP_ISSUER_TOKEN?: string;
+  ESTATE_NAME?: string;
+  /** The private reader that answers whether the estate accredits its issuer for this type now. */
+  ESTATE_MEMBERSHIP_TRUST?: MembershipService;
+}
+
+const post = async (service: MembershipService, url: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> => {
+  const r = await service.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'error' }));
+  const text = await r.text();
+  if (text.length > 20_000) throw new Error('membership_service_reply');
+  return { status: r.status, data: text ? JSON.parse(text) as Record<string, unknown> : {} };
+};
+
+/** What this estate expects of a membership credential, from its own settings; null when it has no issuer. */
+export function membershipExpectation(env: MembershipEnv, member: string): { estate: string; expected: MembershipExpectation } | null {
+  const issuer = parseEstateIssuer(env.ISSUER);
+  const homeOrigin = (env.BROKER_ISS ?? '').trim();
+  const chainId = Number(env.CHAIN_ID);
+  if (!issuer || !env.ESTATE_ID || !homeOrigin.startsWith('https://') || issuer.chainId !== chainId) return null;
+  return { estate: env.ESTATE_ID, expected: {
+    homeOrigin, chainId, member, issuerDid: `did:web:${issuerDidHost(homeOrigin)}:a:${issuer.agent.toLowerCase()}` } };
+}
+
+/** The verifier and the issuer over this deployment's bindings. `facets` and `statusList` come from the issuer's own
+ *  publication path (issuer-publish.ts), so the holder checks exactly what the public is served. */
+export function membershipServices(env: MembershipEnv, deps: {
+  now(): number;
+  resolveFacet: VcJwtFacetResolver;
+  statusList(path: string): Promise<string>;
+  /** The estate's issuance for a verified connection (estate-membership-issuer.ts); absent when not provisioned. */
+  issuer?: MembershipIssuer;
+}): { verify: ReturnType<typeof createMembershipVerifier>; issuer?: MembershipIssuer } {
+  const home = (env.BROKER_ISS ?? '').trim();
+  const trust = env.ESTATE_MEMBERSHIP_TRUST;
+  const verify = createMembershipVerifier({
+    now: deps.now, resolveFacet: deps.resolveFacet,
+    fetchStatusList: async (url) => {
+      const at = new URL(url);
+      if (at.origin !== home || !at.pathname.startsWith('/status/') || at.search || at.hash) throw new Error('not the estate’s status list');
+      return deps.statusList(at.pathname.slice('/status/'.length));
+    },
+    // No reader, no answer: an unaccredited or unreadable issuer is never treated as accredited.
+    accredited: async (q) => {
+      if (!trust) return false;
+      const { status, data } = await post(trust, 'https://estate-membership-trust.internal/accredited', q);
+      return status === 200 && data.accredited === true && data.issuer === q.issuer && data.definitionDigest === q.definitionDigest;
+    },
+  });
+  return deps.issuer ? { verify, issuer: deps.issuer } : { verify };
+}
+
+export { ESTATE_MEMBERSHIP_RECORD };

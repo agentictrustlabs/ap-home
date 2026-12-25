@@ -147,7 +147,9 @@ const LATER = new Set(['ISSUER', 'AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID'
 // A shared Cloudflare account does not authorize reusing the sibling's holder.
 const isFederatedCredential = (key: string) =>
   /^(ISSUER_PUBLICATION|ISSUER_PUBLICATION_PINS|ISSUER_STATUS_VAULT|ISSUER_STATUS_REVISION|AKCS_ISSUER_TOKEN)$/.test(key) ||
-  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key);
+  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key) ||
+  // Estate membership (scripts/estate-oneclick/estate-membership.mts): this estate's own issuer harness, its caller and its trust reader.
+  /^ESTATE_MEMBERSHIP_(ISSUER|ISSUER_TOKEN|TRUST|TRUST_PINS)$/.test(key);
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);

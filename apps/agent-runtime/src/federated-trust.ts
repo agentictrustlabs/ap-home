@@ -3,7 +3,7 @@
 import { parseIssuerDidWeb, verifyStatusListJwt } from '@agenticprimitives/verifiable-credentials';
 import { checkTokenStatus, type IssuerKeyFacetV1 } from '@agenticprimitives/privacy-credentials';
 import type { BadgeType } from './federated-credentials.js';
-import type { HomeIssuerProfile, HomeOfferReaders, IssuerProfiles } from './federated-offers.js';
+import { grantScope, type HomeIssuerProfile, type HomeOfferReaders, type IssuerProfiles } from './federated-offers.js';
 import type { StatusRevisionInput } from './issuer-status-set.js';
 import { privateCredentialService } from './private-credential-service.js';
 
@@ -61,19 +61,38 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
   const profiles = structuredClone(options.profiles);
   const pins = structuredClone(publication.pins);
   const types: BadgeType[] = profiles.NameRegistered === undefined
-    ? ['EmailVerified'] : ['EmailVerified', 'NameRegistered'];
+    ? ['EmailVerified'] : profiles.EstateMember === undefined
+      ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified', 'NameRegistered', 'EstateMember'];
+  // The member type is issued by the naming issuer itself (spec 465 §4). It is
+  // the one pair that may share an account, a key and status lists, and only
+  // when every shared value is equal. Anything else stays unique per profile.
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const sharesNaming = (type: BadgeType) => {
+    if (type !== 'EstateMember') return false;
+    const m = profiles.EstateMember, n = profiles.NameRegistered, mp = pins.EstateMember, np = pins.NameRegistered;
+    requireValid(m && n && mp && np && m.account === n.account && m.did === n.did && m.keyId === n.keyId &&
+      coordinates(m.publicKeyJwk) === coordinates(n.publicKeyJwk) && m.revocationList === n.revocationList &&
+      m.suspensionList === n.suspensionList && m.frameworkDigest === n.frameworkDigest &&
+      mp.keyId === np.keyId && coordinates(mp.publicKeyJwk) === coordinates(np.publicKeyJwk) && mp.tokenList === np.tokenList &&
+      same(mp.tokenFacet, np.tokenFacet) && m.typeId !== n.typeId &&
+      !same(m.pins, n.pins) && m.pins.definitionDigest !== n.pins.definitionDigest && m.rootDigest !== n.rootDigest);
+    return true;
+  };
   fields(profiles, types);
   fields(pins, types);
-  const urls = new Set<string>(), keys = new Set<string>(), accounts = new Set<string>();
+  const urls = new Set<string>(), keys = new Set<string>(), accounts = new Set<string>(), typeIds = new Set<string>();
   requireValid(uint(holderChainId) && holderChainId > 0 && /^0x[a-f0-9]{40}$/.test(audience) && !/^0x0{40}$/.test(audience));
   for (const type of types) {
     const p = profiles[type], pin = pins[type];
     requireValid(p && pin);
     const token = pin.tokenFacet;
     const issuer = parseIssuerDidWeb(p.did);
+    const shared = sharesNaming(type);
+    requireValid(typeof p.typeId === 'string' && !typeIds.has(p.typeId));
+    typeIds.add(p.typeId);
     requireValid(issuer && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(p.account) &&
       p.account.endsWith(':' + issuer.address) && !/^0x0{40}$/.test(issuer.address) &&
-      !accounts.has(issuer.address) && p.typeId && token.subjectAgent === issuer.address &&
+      (shared || !accounts.has(issuer.address)) && p.typeId && token.subjectAgent === issuer.address &&
       token.type === 'IssuerKeyFacetV1' && token.suite === 'es256-sd-jwt' &&
       [p.pins.definitionDigest, p.pins.policyDigest, p.rootDigest, p.frameworkDigest].every(hash) &&
       [p.keyId, pin.keyId, token.keyId].every(k => typeof k === 'string' && /^[A-Za-z0-9._~:-]{1,512}$/.test(k)) &&
@@ -81,7 +100,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
     accounts.add(issuer.address);
     for (const key of [p.publicKeyJwk, pin.publicKeyJwk, token.publicKeyJwk]) {
       const id = coordinates(key);
-      requireValid(!keys.has(id));
+      requireValid(shared || !keys.has(id));
       keys.add(id);
     }
     for (const url of [p.revocationList, p.suspensionList, pin.tokenList]) {
@@ -89,7 +108,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       requireValid(u.origin === 'https://' + issuer.host && u.href === url &&
         !u.username && !u.password && !u.port && !u.search && !u.hash && !/[?#]/.test(url) &&
         !/^(?:localhost|[0-9.]+)$/.test(u.hostname) && u.pathname.startsWith('/status/') &&
-        u.pathname !== '/status/revision' && !urls.has(url) && !/%(?:2f|5c)/i.test(u.pathname));
+        u.pathname !== '/status/revision' && (shared || !urls.has(url)) && !/%(?:2f|5c)/i.test(u.pathname));
       urls.add(url);
     }
   }
@@ -105,7 +124,9 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
   function context(p: HomeIssuerProfile) {
     return { issuerDid:p.did, issuerAddress:parseIssuerDidWeb(p.did)!.address, kid:p.did + '#' + p.keyId };
   }
-  async function liveFacet(p: HomeIssuerProfile) {
+  // `also` are the other approved types of the SAME issuer key. Each is listed
+  // only when the live facet lists it, so one type's absence never hides another.
+  async function liveFacet(p: HomeIssuerProfile, also: HomeIssuerProfile[] = []) {
     const c = context(p);
     const result = await readers.resolveFacet(p.keyId, c);
     requireValid(result.ok && result.facet.subjectAgent === c.issuerAddress && result.facet.keyId === p.keyId &&
@@ -113,7 +134,8 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       Array.isArray(result.facet.credentialTypes) && result.facet.credentialTypes.includes(p.typeId));
     const { kty, crv, x, y } = p.publicKeyJwk;
     return { subjectAgent:c.issuerAddress, keyId:p.keyId, suite:'es256-vc-jose',
-      credentialTypes:[p.typeId], publicKeyJwk:{kty, crv, x, y} };
+      credentialTypes:[p.typeId, ...also.filter(a => a.did === p.did && a.keyId === p.keyId &&
+        result.facet.credentialTypes!.includes(a.typeId)).map(a => a.typeId)], publicKeyJwk:{kty, crv, x, y} };
   }
   async function status(type: BadgeType, purpose: 'revocation' | 'suspension', paired: boolean) {
     const p = profiles[type], pin = pins[type];
@@ -171,13 +193,11 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
       fields(body, ['keyId', 'context']);
       const c = body.context;
       fields(c, ['issuerDid', 'issuerAddress', 'kid']);
-      const type = types.find(t => profiles[t]?.did === c.issuerDid);
-      requireValid(type);
-      const p = profiles[type];
+      const [p, ...also] = types.map(t => profiles[t]).filter(q => q?.did === c.issuerDid);
       requireValid(p);
       const expected = context(p);
       requireValid(body.keyId === p.keyId && c.kid === expected.kid && c.issuerAddress === expected.issuerAddress);
-      return { ok:true, facet:await liveFacet(p) };
+      return { ok:true, facet:await liveFacet(p, also as HomeIssuerProfile[]) };
     }
     if (path === '/status') {
       fields(body, ['url']);
@@ -191,15 +211,13 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
     if (path === '/grant') {
       fields(body, ['type', 'query']);
       const { type, query } = body;
-      requireValid(type === 'EmailVerified' || type === 'NameRegistered');
-      const p = profiles[type], email = type === 'EmailVerified';
-      requireValid(p);
+      requireValid(type === 'EmailVerified' || type === 'NameRegistered' || type === 'EstateMember');
+      const p = profiles[type];
+      requireValid(p && types.includes(type));
       const expected = {
         role:'issuer' as const, subject:p.account, rootDigest:p.rootDigest, frameworkDigest:p.frameworkDigest,
         definitionDigest:p.pins.definitionDigest, policyDigest:p.pins.policyDigest,
-        purpose:email ? 'email.connect' : 'name.register', audience,
-        selectors:email ? ['mailboxVerified'] : ['name', 'epoch'], maxRetentionSeconds:0 as const,
-        onwardSharing:false as const, assurance:email ? 'independent-mailbox-control' : 'finalized-registry-ownership',
+        ...grantScope(type), audience, maxRetentionSeconds:0 as const, onwardSharing:false as const,
       };
       fields(query, [...Object.keys(expected), 'now']);
       recent(query.now);

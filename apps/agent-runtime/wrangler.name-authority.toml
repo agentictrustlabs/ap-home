@@ -1,0 +1,52 @@
+# The naming station's bridges to its own authority process (ap-federation
+# spec 464): `src/evidence/name-server.ts`, port 8796, path /v1/name-authority.
+# The same three bridge Workers as the email station, each a separate release
+# with BROKER_STATION = "names", its own BROKER_CALLER secret and its own
+# private network binding. None has a route. The issuer and vault bridges carry
+# the names the federation's naming station binds (ap-federation
+# apps/federated-email/names). An estate's release replaces every `replace-` name.
+name = "name-authority-template"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# Asks the person's own Home object about this exact proof before the broker
+# mints evidence for the custodian.
+[env.holder]
+name = "replace-name-holder-authority"
+main = "src/email-authority-holder.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[env.holder.vars]
+BROKER_STATION = "names"
+[[env.holder.services]]
+binding = "HOLDER_CURRENT"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderRelease"
+
+# Asks the naming issuer's vault whether this reservation is current, which
+# reads both chains again, before the broker mints issuance evidence.
+[env.issuer]
+name = "ap-federation-names-delegation-split"
+main = "src/email-authority-issuer.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[env.issuer.vars]
+BROKER_STATION = "names"
+[[env.issuer.services]]
+binding = "ISSUER_STATE"
+service = "ap-federation-names-vault-split"
+entrypoint = "IssuerState"
+
+[env.vault]
+name = "ap-federation-names-vault-keys-split"
+main = "src/email-authority-vault.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[env.vault.vars]
+BROKER_STATION = "names"

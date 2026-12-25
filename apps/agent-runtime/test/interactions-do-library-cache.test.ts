@@ -34,13 +34,13 @@ function world(grantState = 'legacy', readResult?: unknown) {
   const resources = grantState === 'stale' ? REQUIRED_SCOPES.slice(1) : [...REQUIRED_SCOPES];
   const groups = [{server:'demo-mcp', resources, ops:['read','write']}];
   if (grantState !== 'legacy') groups.push({server:grantState === 'other' ? 'wrong-server' : 'demo-mcp',
-    resources:['vault:' + FEDERATED_HOME], ops:grantState === 'read' ? ['read'] : ['read','write']});
+    resources:['vault:' + FEDERATED_HOME, 'vault:credential.membership:home'], ops:grantState === 'read' ? ['read'] : ['read','write']});
   const cav = buildVaultRecordScopeCaveat(groups as never);
   const grant = { delegator: PERSON, delegate: '0x4444444444444444444444444444444444444444', authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: cav.enforcer, terms: cav.terms, args: '0x' }], salt: '0', signature: `0x${'ab'.repeat(65)}` };
   const m = new Map<string, unknown>([['state', grantState === 'absent' ? {} : {grant}]]);
   const obj = new InteractionsDO(
     { storage: { async get(k: string) { return m.get(k); }, async put(k: string, v: unknown) { m.set(k, v); }, async delete(k: string) { m.delete(k); } } } as never,
-    { RPC_URL: 'https://rpc.test', CHAIN_ID: '84532', MCP_URL: 'https://mcp.test', A2A_INTERNAL_MARKER: MARKER } as never,
+    { RPC_URL: 'https://rpc.test', CHAIN_ID: '84532', ESTATE_ID: 'test-estate', MCP_URL: 'https://mcp.test', A2A_INTERNAL_MARKER: MARKER } as never,
     deps,
   );
   const op = async (name: string, body: Record<string, unknown>) =>
@@ -100,6 +100,39 @@ it('serializes competing holder revisions and keeps both private records out of 
     expect(result.ok).toBe(false);
     expect(result.data).toBeUndefined();
   }
+});
+
+
+it('keeps the estate membership record to its own ceremony, one revision at a time, for this person on this estate', async () => {
+  const w = world('current');
+  const recordType = 'credential.membership:home';
+  const record = { type: 'ap.home-estate-membership.v1', subject: 'eip155:84532:' + PERSON, estate: 'test-estate', origin: 'https://home.example', revision: 0 };
+  const write = (over: object = {}, flags: object = { estateMembership: true }) => w.op('internal.coordination.vaultWrite', { recordType, ...flags, record: { ...record, ...over } });
+  expect((await w.op('internal.coordination.vaultRead', { recordType, estateMembership: true })).data).toBeNull();
+  const results = await Promise.all([write(), write()]);
+  expect(results.filter(r => r.ok)).toHaveLength(1);
+  expect(w.records.get(recordType)).toEqual(record);
+  expect((await write({ revision: 0 })).ok).toBe(false);
+  expect((await write({ revision: 2 })).ok).toBe(false);
+  expect((await write({ revision: 1, estate: 'another-estate' })).ok).toBe(false);
+  expect((await write({ revision: 1, subject: 'eip155:84532:0x' + '9'.repeat(40) })).ok).toBe(false);
+  expect((await write({ revision: 1, type: 'ap.home-federated-credentials.v1' })).ok).toBe(false);
+  expect((await write({ revision: 1 })).ok).toBe(true);
+  // No general read or write, no other ceremony's flag, no batch, and never both flags at once.
+  for (const entry of [{ recordType }, { recordType, federatedHome: true }, { recordType, federatedHome: true, estateMembership: true },
+    { recordTypes: [recordType], estateMembership: true }, { recordType: 'credential.federated:home', estateMembership: true }]) {
+    const result = await w.op('internal.coordination.vaultRead', entry);
+    expect(result.ok).toBe(false);
+    expect(result.data).toBeUndefined();
+  }
+  expect((await write({ revision: 2 }, {})).ok).toBe(false);
+  expect((await write({ revision: 2 }, { federatedHome: true })).ok).toBe(false);
+  expect((w.records.get(recordType) as { revision: number }).revision).toBe(1);
+});
+it('asks for the grant to be renewed when it does not cover the membership record', async () => {
+  const w = world('legacy');
+  const out = await w.op('internal.coordination.vaultRead', { recordType: 'credential.membership:home', estateMembership: true });
+  expect(out).toMatchObject({ ok: false, recordType: 'credential.membership:home', needsEnable: true });
 });
 
 

@@ -1,0 +1,32 @@
+{
+  "done": [
+    "home-address",
+    "declare",
+    "workers-config",
+    "cloud-resources",
+    "key-vault",
+    "chain-access",
+    "agents",
+    "secrets",
+    "deploy",
+    "custody",
+    "home",
+    "estate-name",
+    "federation",
+    "vault-custody",
+    "town",
+    "check"
+  ],
+  "notes": [
+    "runtime: REVIEW: still mentions faithnet → EMAIL_FROM = \"invites@faithnet.ai\"",
+    "runtime: INFERENCE_URL removed — the template's value is faithchain's and fr-town-2 has none yet",
+    "runtime: PAYMASTER_VERIFYING_SIGNER removed — the template's value is faithchain's and fr-town-2 has none yet",
+    "Federation services: treasury 0x1724fbd108a7b63c7853cee098ae9e1eb684bd4d, payment gate 0x31f0fe83fefadb1450e20564c3910ba94992095b, naming gate 0x31f0fe83fefadb1450e20564c3910ba94992095b — published at https://ap1.agenticprimitives.net/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury); approved estates are listed at https://federation.agenticprimitives.foundation/directory/api/estates. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit).",
+    "Every estate agent (interactions, harness, estate agent, treasury, registry) is custodied by the key vault's interactions key 0x1bdb2723d2c1063cf8ef2ea7b37371c24c18ce46; the local relay and interactions keys were deleted from the custody file. Changing the treasury's settings from now on goes through the key vault, not a key on a machine."
+  ],
+  "operatorNotes": [],
+  "homeHost": "ap1.agenticprimitives.net",
+  "gatewayTokenHash": "f0985393173405a6e1e8f44cc2ce78e4d1505b1665bd5645702b7dfb8c3641aa",
+  "deployedDigest": "58510970abb56262e572ed1e5bf81b61cba8adf6ec96b147fc01d184086bd300",
+  "federationHome": "4d614eb83bdeb79bb5563e8e08fbeb4e28c4eef60f783cb287b3f627285eacec"
+}
