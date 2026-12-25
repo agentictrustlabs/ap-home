@@ -1,5 +1,5 @@
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
-import { liveBearer, mailboxCall } from './federated-holder-runtime.js';
+import { liveBearer, mailboxCall, nameCall } from './federated-holder-runtime.js';
 export { NameHolderSession, NameHolderCustody, NameHolderPolicy, NameHolderEnrolment, NameHolderSigning, NameHolderRelease } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
 import { FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
@@ -1370,7 +1370,7 @@ app.get('/ops/heartbeat', async (c) => {
 });
 // This fixed set of failures is the only diagnostic sent to a signed-in Home.
 // Never classify a refusal by matching a raw provider message.
-type CredentialStageFailure = 'holder_session_unavailable' | 'credential_vault_unavailable' | 'holder_mailbox_unavailable';
+type CredentialStageFailure = 'holder_session_unavailable' | 'credential_vault_unavailable' | 'holder_mailbox_unavailable' | 'holder_name_unavailable';
 class CredentialFailure extends Error {
   constructor(readonly code: CredentialStageFailure | 'credential_vault_grant_required' | 'credential_vault_key_required') { super(code); }
 }
@@ -1430,11 +1430,19 @@ app.post('/session/federated-credentials', async (c) => {
         if (out.ok !== true || out.recordType !== recordType) throw Error('vault_write_failed');
         saved = true;
       }),
-    }, Date.now, async intent => {
+    }, Date.now, async (intent, enrolled) => {
       // The validated journey selects the action, issuer and current vault
       // references. Only a fresh one-use handle goes to the email holder.
       const validUntil = await live();
       if (c.req.raw.signal.aborted) throw Error('credential_action_refused');
+      if (enrolled) {
+        // A proof about a name she owns. The enrolment is what this session
+        // just read from her vault. The handle works once, at the naming holder.
+        const permit = await credentialStep('holder_name_unavailable', () =>
+          nameCall(env, identity.subject, {action:'consent',intent,actor:authority.actor,validUntil,enrolment:enrolled}));
+        if (typeof permit.reference!=='string') throw new CredentialFailure('holder_name_unavailable');
+        return permit.reference;
+      }
       const permit = await mailbox({action:'consent',intent,actor:authority.actor,validUntil});
       if (typeof permit.reference!=='string') throw new CredentialFailure('holder_mailbox_unavailable');
       return permit.reference;
@@ -1455,6 +1463,8 @@ app.post('/session/federated-credentials', async (c) => {
   } catch (e) {
     if (e instanceof CredentialFailure)
       return c.json({error:e.code}, e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required' ? 409 : 503);
+    // A fact about public chain state: this account does not own that name now.
+    if (e instanceof Error && e.message === 'name_not_owned') return c.json({ error: 'name_not_owned' }, 409);
     // Never relay service, vault or JSON parser details. Re-read state to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
