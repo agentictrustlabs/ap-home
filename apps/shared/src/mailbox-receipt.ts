@@ -199,8 +199,20 @@ export type MailboxCheckRefusal =
   | 'no_challenge' | 'expired' | 'too_many_tries' | 'wrong_code' | 'signer_unavailable';
 
 export type MailboxStartResult = { ok: true; expiresAt: number } | { ok: false; reason: MailboxStartRefusal };
-/** `receipt` is null only when `check` was asked with no agent (a person with no Home yet): confirmed, nothing signed. */
-export type MailboxCheckResult = { ok: true; receipt: string | null } | { ok: false; reason: MailboxCheckRefusal };
+/**
+ * A correct code for an agent returns the receipt. A correct code with NO agent (a first-time person whose agent does
+ * not exist yet) signs nothing: it returns a single-use `confirmation` handle and the time the code was checked, and
+ * `bind` turns that into the receipt once the agent exists, inside the same 300 seconds.
+ */
+export type MailboxCheckResult =
+  | { ok: true; receipt: string }
+  | { ok: true; receipt: null; confirmation: string; checkedAt: number }
+  | { ok: false; reason: MailboxCheckRefusal };
+
+export type MailboxBindRefusal =
+  | 'invalid_address' | 'invalid_agent' | 'audience_mismatch'
+  | 'no_confirmation' | 'wrong_confirmation' | 'expired' | 'signer_unavailable';
+export type MailboxBindResult = { ok: true; receipt: string } | { ok: false; reason: MailboxBindRefusal };
 
 export type MailboxReceiptUse =
   | { ok: true; receipt: MailboxChallengeReceiptV1 }
@@ -212,6 +224,8 @@ export interface MailboxChallengeService {
   start(input: { address: string; audience: string }): Promise<MailboxStartResult>;
   /** Compare what the person typed (5 tries, single use). A correct code for an agent returns the signed receipt. */
   check(input: { address: string; code: string; agent: string | null; audience: string }): Promise<MailboxCheckResult>;
+  /** Sign the receipt for a confirmation `check` returned with no agent. Once, with the ORIGINAL `checkedAt`: the window is not extended. */
+  bind(input: { address: string; confirmation: string; agent: string; audience: string }): Promise<MailboxBindResult>;
   /** Issuance side: verify the receipt for this agent, require it to commit to this address, and spend it once for `scope`. */
   useReceipt(input: { receipt: string; agent: string; address: string; scope: string }): Promise<MailboxReceiptUse>;
 }

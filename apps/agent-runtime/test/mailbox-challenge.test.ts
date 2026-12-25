@@ -154,10 +154,90 @@ describe('mailbox challenge', () => {
     expect((await b.challenge.check({ address: ADDRESS, code: second, agent: AGENT, audience: AUDIENCE })).ok).toBe(true);
   });
 
-  it('a correct code with no agent is confirmed and consumed, and nothing is signed', async () => {
-    await b.challenge.start({ address: ADDRESS, audience: AUDIENCE });
-    expect(await b.challenge.check({ address: ADDRESS, code: b.sent[0]!.code, agent: null, audience: AUDIENCE })).toEqual({ ok: true, receipt: null });
+  /** A first-time person: the code is right and there is no agent yet. */
+  async function confirmed(bn: Bench = b) {
+    await bn.challenge.start({ address: ADDRESS, audience: AUDIENCE });
+    const r = await bn.challenge.check({ address: ADDRESS, code: bn.sent.at(-1)!.code, agent: null, audience: AUDIENCE });
+    if (!r.ok || r.receipt !== null) throw Error('not confirmed');
+    return r;
+  }
+  const bindWith = (confirmation: string, over: Record<string, string> = {}, bn: Bench = b) =>
+    bn.challenge.bind({ address: ADDRESS, confirmation, agent: AGENT, audience: AUDIENCE, ...over });
+
+  it('a correct code with no agent spends the code, signs nothing, and keeps only a confirmation', async () => {
+    const r = await confirmed();
+    expect(r).toEqual({ ok: true, receipt: null, confirmation: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/), checkedAt: b.clock.now });
+    const key = await mailboxAddressCommitment(commitmentKey, ESTATE, ADDRESS);
+    expect(await b.storage.get(key)).toBeNull(); // the code is spent
+    const kept = await b.storage.get(`confirmed:${key}`);
+    expect(Object.keys(kept!).sort()).toEqual(['audience', 'checkedAt', 'commitment', 'handleDigest']);
+    expect(kept).toMatchObject({ commitment: key, audience: AUDIENCE, checkedAt: b.clock.now });
+    const stored = JSON.stringify(kept);
+    expect(stored).not.toContain(r.confirmation);
+    expect(stored).not.toContain(ADDRESS);
+    expect(await b.challenge.check({ address: ADDRESS, code: b.sent[0]!.code, agent: AGENT, audience: AUDIENCE })).toEqual({ ok: false, reason: 'no_challenge' });
+  });
+
+  it('bind signs the receipt for the agent with the ORIGINAL check time: the window is not extended', async () => {
+    const r = await confirmed();
+    const checkedAt = b.clock.now;
+    b.clock.now += 120;
+    const bound = await bindWith(r.confirmation);
+    if (!bound.ok) throw Error(bound.reason);
+    const v = await verifyMailboxReceipt(bound.receipt, expectation(b));
+    if (!v.ok) throw Error(v.reason);
+    expect(v.receipt).toMatchObject({ agent: AGENT, checkedAt, exp: checkedAt + 300, audience: AUDIENCE });
+    expect(v.receipt.addressCommitment).toBe(await mailboxAddressCommitment(commitmentKey, ESTATE, ADDRESS));
+    expect((await verifyMailboxReceipt(bound.receipt, expectation(b, { now: checkedAt + 300 }))).ok).toBe(false);
     expect(b.storage.size()).toBe(0);
+  });
+
+  it('bind works exactly once', async () => {
+    const r = await confirmed();
+    expect((await bindWith(r.confirmation)).ok).toBe(true);
+    expect(await bindWith(r.confirmation)).toEqual({ ok: false, reason: 'no_confirmation' });
+    expect(await bindWith(r.confirmation, { agent: OTHER_AGENT })).toEqual({ ok: false, reason: 'no_confirmation' });
+  });
+
+  it('bind refuses a wrong handle and leaves the confirmation for the right one', async () => {
+    const r = await confirmed();
+    expect(await bindWith('A'.repeat(22))).toEqual({ ok: false, reason: 'wrong_confirmation' });
+    expect(await bindWith('')).toEqual({ ok: false, reason: 'wrong_confirmation' });
+    expect((await bindWith(r.confirmation)).ok).toBe(true);
+  });
+
+  it('bind refuses another audience, another address, an invalid agent, and a bind with nothing confirmed', async () => {
+    const r = await confirmed();
+    expect(await bindWith(r.confirmation, { audience: 'urn:example:other' })).toEqual({ ok: false, reason: 'audience_mismatch' });
+    expect(await bindWith(r.confirmation, { address: 'someone-else@example.test' })).toEqual({ ok: false, reason: 'no_confirmation' });
+    expect(await bindWith(r.confirmation, { address: 'not-an-address' })).toEqual({ ok: false, reason: 'invalid_address' });
+    expect(await bindWith(r.confirmation, { agent: '0xnot-an-agent' })).toEqual({ ok: false, reason: 'invalid_agent' });
+    expect((await bindWith(r.confirmation)).ok).toBe(true);
+    const fresh = await bench();
+    expect(await bindWith('A'.repeat(22), {}, fresh)).toEqual({ ok: false, reason: 'no_confirmation' });
+  });
+
+  it('a late bind is refused: at checkedAt + 300 the confirmation is over', async () => {
+    const r = await confirmed();
+    b.clock.now += 299;
+    const other = await bench();
+    const late = await confirmed(other);
+    other.clock.now += 300;
+    expect(await bindWith(late.confirmation, {}, other)).toEqual({ ok: false, reason: 'expired' });
+    expect(other.storage.size()).toBe(0);
+    expect(await bindWith(late.confirmation, {}, other)).toEqual({ ok: false, reason: 'no_confirmation' });
+    expect((await bindWith(r.confirmation)).ok).toBe(true);
+  });
+
+  it('a second confirmation replaces the first, and a failed signer still spends the confirmation', async () => {
+    const first = await confirmed();
+    const second = await confirmed();
+    expect(await bindWith(first.confirmation)).toEqual({ ok: false, reason: 'wrong_confirmation' });
+    expect((await bindWith(second.confirmation)).ok).toBe(true);
+    const down = await bench({ signer: { sign: async () => { throw Error('down'); } } });
+    const r = await confirmed(down);
+    expect(await bindWith(r.confirmation, {}, down)).toEqual({ ok: false, reason: 'signer_unavailable' });
+    expect(await bindWith(r.confirmation, {}, down)).toEqual({ ok: false, reason: 'no_confirmation' });
   });
 
   it('the receipt verifies and carries exactly the agreed fields', async () => {
@@ -356,7 +436,8 @@ describe('the private Worker over its objects', () => {
     await w.entry.start({ address: ADDRESS, audience: AUDIENCE });
     const r = await w.entry.check({ address: ADDRESS, code: w.codeOf(), agent: AGENT, audience: AUDIENCE });
     if (!r.ok || !r.receipt) throw Error('no receipt');
-    const use = (over: Record<string, string> = {}) => w.entry.useReceipt({ receipt: r.receipt!, agent: AGENT, address: ADDRESS, scope: 'urn:example:email', ...over });
+    const receipt = r.receipt;
+    const use = (over: Record<string, string> = {}) => w.entry.useReceipt({ receipt, agent: AGENT, address: ADDRESS, scope: 'urn:example:email', ...over });
     expect(await use({ agent: OTHER_AGENT })).toEqual({ ok: false, reason: 'agent' });
     expect(await use({ address: 'someone-else@example.test' })).toEqual({ ok: false, reason: 'address' });
     expect((await use()).ok).toBe(true);
@@ -365,6 +446,26 @@ describe('the private Worker over its objects', () => {
     expect(await use({ scope: 'urn:example:member' })).toEqual({ ok: false, reason: 'spent' });
     const ledger = durableMailboxReceiptLedger(w.env);
     expect(await ledger.consume({ scope: 'urn:example:email', jti: 'not a jti', exp: 9_999_999_999 })).toBe(false);
+  });
+
+  it('a first-time person: check with no agent keeps a confirmation in the object, and bind signs it once', async () => {
+    const w = await worker();
+    await w.entry.start({ address: ADDRESS, audience: AUDIENCE });
+    const r = await w.entry.check({ address: ADDRESS, code: w.codeOf(), agent: null, audience: AUDIENCE });
+    if (!r.ok || r.receipt !== null) throw Error('not confirmed');
+    const [[, held]] = [...w.challenges.objects];
+    expect([...held!.storage.m.keys()]).toEqual(['confirmed']);
+    expect(JSON.stringify([...held!.storage.m])).not.toContain(r.confirmation);
+    expect(held!.storage.alarm).toBe((r.checkedAt + 301) * 1000);
+    expect(await w.entry.bind({ address: ADDRESS, confirmation: 'A'.repeat(22), agent: AGENT, audience: AUDIENCE })).toEqual({ ok: false, reason: 'wrong_confirmation' });
+    const bound = await w.entry.bind({ address: ADDRESS, confirmation: r.confirmation, agent: AGENT, audience: AUDIENCE });
+    if (!bound.ok) throw Error(bound.reason);
+    const v = await verifyMailboxReceipt(bound.receipt, { key: w.publicKey, estate: ESTATE, origin: ORIGIN, audience: AUDIENCE, agent: AGENT, now: Math.floor(Date.now() / 1000) });
+    expect(v.ok && v.receipt.checkedAt).toBe(r.checkedAt);
+    expect(held!.storage.m.size).toBe(0);
+    expect(await w.entry.bind({ address: ADDRESS, confirmation: r.confirmation, agent: AGENT, audience: AUDIENCE })).toEqual({ ok: false, reason: 'no_confirmation' });
+    expect(await w.entry.bind({ address: 'nope', confirmation: r.confirmation, agent: AGENT, audience: AUDIENCE })).toEqual({ ok: false, reason: 'invalid_address' });
+    expect((await w.entry.useReceipt({ receipt: bound.receipt, agent: AGENT, address: ADDRESS, scope: 'urn:example:email' })).ok).toBe(true);
   });
 
   it('there is no default signer, and the key-service signer needs its evidence side', async () => {

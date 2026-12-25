@@ -1,7 +1,7 @@
 // Spec 465 §6.3 rule 2 (H4). The mailbox challenge's state and its bindings.
 //
 // `MailboxChallengeDO`: one object per address commitment. It holds a keyed digest of one code in flight, the
-// tries, and an expiry. This is serving-plane state (ADR-0055): a wipe loses only codes people have not typed
+// tries, and an expiry; and, for a first-time person, one confirmation waiting to be bound to an agent. This is serving-plane state (ADR-0055): a wipe loses only codes people have not typed
 // yet, and they ask for another. Nothing here is a record of a person.
 //
 // `MailboxReceiptLedgerDO`: one object per receipt `jti`. It remembers which purposes have spent the receipt
@@ -15,7 +15,7 @@ import {
 } from '@ap-home/shared/mailbox-receipt';
 import {
   createMailboxChallenge, mailboxAddressCommitment, normalizeMailboxAddress, webCryptoMailboxSigner,
-  type MailboxChallenge, type MailboxChallengeRecord, type MailboxChallengeStorage, type MailboxCheckResult,
+  mailboxRecordEnd, type MailboxBindResult, type MailboxChallenge, type MailboxChallengeStorage, type MailboxCheckResult, type MailboxStoredRecord,
   type MailboxMailPort, type MailboxReceiptSigner, type MailboxStartResult,
 } from './mailbox-challenge.js';
 
@@ -29,7 +29,7 @@ interface ObjectStorage {
 interface ObjectNamespace<T> { idFromName(name: string): unknown; get(id: unknown): T }
 
 export interface MailboxChallengeEnv {
-  MAILBOX_CHALLENGES: ObjectNamespace<Pick<MailboxChallengeDO, 'start' | 'check'>>;
+  MAILBOX_CHALLENGES: ObjectNamespace<Pick<MailboxChallengeDO, 'start' | 'check' | 'bind'>>;
   MAILBOX_RECEIPTS: ObjectNamespace<Pick<MailboxReceiptLedgerDO, 'consume'>>;
   /** Cloudflare Email Service binding (`[[send_email]]`). */
   SEND_EMAIL: { send(message: { to: string; from: { email: string; name?: string }; subject: string; text: string; html?: string }): Promise<unknown> };
@@ -147,13 +147,29 @@ export async function mailboxObjectName(env: Pick<MailboxChallengeEnv, 'MAILBOX_
 /** One slot of object storage as the module's storage port. The object is already per address, so the key is fixed. */
 export function objectChallengeStorage(storage: ObjectStorage): MailboxChallengeStorage {
   return {
-    get: async () => (await storage.get<MailboxChallengeRecord>('challenge')) ?? null,
-    async put(_key, record) {
-      await storage.put('challenge', record);
-      await storage.setAlarm((record.expiresAt + 1) * 1000);
+    get: async (key) => (await storage.get<MailboxStoredRecord>(slotOf(key))) ?? null,
+    async put(key, record) {
+      await storage.put(slotOf(key), record);
+      await armAlarm(storage);
     },
-    delete: async () => void (await storage.delete('challenge')),
+    delete: async (key) => void (await storage.delete(slotOf(key))),
   };
+}
+
+const SLOTS = ['challenge', 'confirmed'] as const;
+const slotOf = (key: string): (typeof SLOTS)[number] => (key.startsWith('confirmed:') ? 'confirmed' : 'challenge');
+
+/** Forget what has ended and wake again for what has not. */
+async function armAlarm(storage: ObjectStorage, now = Math.floor(Date.now() / 1000)): Promise<void> {
+  let next = Infinity;
+  for (const slot of SLOTS) {
+    const record = await storage.get<MailboxStoredRecord>(slot);
+    if (!record) continue;
+    const end = mailboxRecordEnd(record);
+    if (end <= now) await storage.delete(slot);
+    else next = Math.min(next, end);
+  }
+  if (Number.isFinite(next)) await storage.setAlarm((next + 1) * 1000);
 }
 
 export class MailboxChallengeDO extends DurableObject<MailboxChallengeEnv> {
@@ -168,11 +184,12 @@ export class MailboxChallengeDO extends DurableObject<MailboxChallengeEnv> {
   async check(input: { address: string; code: string; agent: string | null; audience: string }): Promise<MailboxCheckResult> {
     return this.#service().check(input);
   }
-  /** A code nobody typed is forgotten at its expiry. */
+  async bind(input: { address: string; confirmation: string; agent: string; audience: string }): Promise<MailboxBindResult> {
+    return this.#service().bind(input);
+  }
+  /** A code nobody typed, and a confirmation nobody bound, are forgotten at their end. */
   override async alarm(): Promise<void> {
-    const storage = (this.ctx as unknown as { storage: ObjectStorage }).storage;
-    const record = await storage.get<MailboxChallengeRecord>('challenge');
-    if (record && record.expiresAt <= Math.floor(Date.now() / 1000)) await storage.deleteAll();
+    await armAlarm((this.ctx as unknown as { storage: ObjectStorage }).storage);
   }
   override async fetch(): Promise<Response> { return new Response(null, { status: 404 }); }
 }

@@ -14,7 +14,7 @@
 import {
   MAILBOX_RECEIPT_TTL, MAILBOX_RECEIPT_TYPE, MAILBOX_RULE_ID,
   b64urlDecode, b64urlEncode, isMailboxReceiptKey, mailboxReceiptSigningInput, receiptAgent, verifyMailboxReceipt,
-  type MailboxChallengeReceiptV1, type MailboxCheckResult, type MailboxReceiptKey, type MailboxStartResult,
+  type MailboxBindResult, type MailboxChallengeReceiptV1, type MailboxCheckResult, type MailboxReceiptKey, type MailboxStartResult,
 } from '@ap-home/shared/mailbox-receipt';
 
 /** Seconds a mailed code can be typed. */
@@ -64,11 +64,32 @@ export interface MailboxChallengeRecord {
   expiresAt: number;
 }
 
+/**
+ * What is stored after a correct code that named no agent: the address is confirmed and waits, for what is left of
+ * 300 seconds, for the agent to exist. The commitment, the audience, the time, and a keyed digest of the handle.
+ */
+export interface MailboxConfirmedRecord {
+  commitment: string;
+  audience: string;
+  checkedAt: number;
+  /** HMAC-SHA-256 over the commitment and the handle, base64url. The handle itself is returned once and not kept. */
+  handleDigest: string;
+}
+
+export type MailboxStoredRecord = MailboxChallengeRecord | MailboxConfirmedRecord;
+
+/** Two slots per address: the commitment (a code in flight) and `confirmed:` + the commitment. */
 export interface MailboxChallengeStorage {
-  get(key: string): Promise<MailboxChallengeRecord | null>;
-  put(key: string, record: MailboxChallengeRecord): Promise<void>;
+  get(key: string): Promise<MailboxStoredRecord | null>;
+  put(key: string, record: MailboxStoredRecord): Promise<void>;
   delete(key: string): Promise<void>;
 }
+
+export const confirmedKey = (commitment: string): string => `confirmed:${commitment}`;
+const isChallenge = (r: MailboxStoredRecord | null): r is MailboxChallengeRecord => !!r && 'digest' in r;
+const isConfirmed = (r: MailboxStoredRecord | null): r is MailboxConfirmedRecord => !!r && 'handleDigest' in r;
+/** When a stored record stops being useful, for the adapter that forgets it. */
+export const mailboxRecordEnd = (r: MailboxStoredRecord): number => ('digest' in r ? r.expiresAt : r.checkedAt + MAILBOX_RECEIPT_TTL);
 
 export interface MailboxMailPort {
   /** Deliver the code. Throw when the provider did not accept it. */
@@ -99,11 +120,12 @@ export interface MailboxChallengePorts {
   signer: MailboxReceiptSigner;
 }
 
-export type { MailboxCheckRefusal, MailboxCheckResult, MailboxStartRefusal, MailboxStartResult } from '@ap-home/shared/mailbox-receipt';
+export type { MailboxBindRefusal, MailboxBindResult, MailboxCheckRefusal, MailboxCheckResult, MailboxStartRefusal, MailboxStartResult } from '@ap-home/shared/mailbox-receipt';
 
 export interface MailboxChallenge {
   start(input: { address: string; audience: string }): Promise<MailboxStartResult>;
   check(input: { address: string; code: string; agent: string | null; audience: string }): Promise<MailboxCheckResult>;
+  bind(input: { address: string; confirmation: string; agent: string; audience: string }): Promise<MailboxBindResult>;
 }
 
 /** Six digits, uniform: values past the last whole million are drawn again. */
@@ -126,6 +148,26 @@ export function createMailboxChallenge(config: MailboxChallengeConfig, ports: Ma
 
   const codeDigest = async (salt: string, commitment: string, code: string) =>
     hmac(commitmentKey, `ap-mailbox-code-v1\n${salt}\n${commitment}\n${code}`);
+  const handleDigest = async (commitment: string, handle: string) =>
+    hmac(commitmentKey, `ap-mailbox-confirmation-v1\n${commitment}\n${handle}`);
+
+  /** Sign a receipt for a check made at `checkedAt`. Null when the signer fails or signs with another key. */
+  const signReceipt = async (commitment: string, agent: string, checkedAt: number): Promise<string | null> => {
+    const receipt: MailboxChallengeReceiptV1 = {
+      type: MAILBOX_RECEIPT_TYPE, estate, origin, audience, addressCommitment: commitment, agent,
+      ruleId: MAILBOX_RULE_ID, checkedAt, exp: checkedAt + MAILBOX_RECEIPT_TTL, jti: b64urlEncode(ports.random(16)),
+    };
+    const signingInput = mailboxReceiptSigningInput(receipt);
+    try {
+      const signature = await ports.signer.sign(new TextEncoder().encode(signingInput));
+      const jws = `${signingInput}.${b64urlEncode(signature)}`;
+      // Never hand out a receipt the pinned key would not verify (a signer configured with another key).
+      const verdict = await verifyMailboxReceipt(jws, { key: publicKey, estate, origin, audience, agent, now: checkedAt });
+      return verdict.ok ? jws : null;
+    } catch {
+      return null;
+    }
+  };
 
   return {
     async start(input) {
@@ -157,7 +199,7 @@ export function createMailboxChallenge(config: MailboxChallengeConfig, ports: Ma
 
       const key = await mailboxAddressCommitment(commitmentKey, estate, address);
       const record = await ports.storage.get(key);
-      if (!record) return { ok: false, reason: 'no_challenge' };
+      if (!isChallenge(record)) return { ok: false, reason: 'no_challenge' };
       const now = ports.now();
       if (now >= record.expiresAt) {
         await ports.storage.delete(key);
@@ -181,30 +223,48 @@ export function createMailboxChallenge(config: MailboxChallengeConfig, ports: Ma
       }
       // Single use: the record is gone before anything is signed, so a failed signature still spends the code.
       await ports.storage.delete(key);
-      if (!agent) return { ok: true, receipt: null };
-
-      const receipt: MailboxChallengeReceiptV1 = {
-        type: MAILBOX_RECEIPT_TYPE, estate, origin, audience, addressCommitment: key, agent,
-        ruleId: MAILBOX_RULE_ID, checkedAt: now, exp: now + MAILBOX_RECEIPT_TTL, jti: b64urlEncode(ports.random(16)),
-      };
-      const signingInput = mailboxReceiptSigningInput(receipt);
-      try {
-        const signature = await ports.signer.sign(new TextEncoder().encode(signingInput));
-        const jws = `${signingInput}.${b64urlEncode(signature)}`;
-        // Never hand out a receipt the pinned key would not verify (a signer configured with another key).
-        const verdict = await verifyMailboxReceipt(jws, { key: publicKey, estate, origin, audience, agent, now });
-        if (!verdict.ok) return { ok: false, reason: 'signer_unavailable' };
-        return { ok: true, receipt: jws };
-      } catch {
-        return { ok: false, reason: 'signer_unavailable' };
+      if (!agent) {
+        // No agent yet. Nothing is signed: the address waits, confirmed, for `bind`. A second such check replaces it.
+        const confirmation = b64urlEncode(ports.random(16));
+        await ports.storage.put(confirmedKey(key), {
+          commitment: key, audience, checkedAt: now, handleDigest: b64urlEncode(await handleDigest(key, confirmation)),
+        });
+        return { ok: true, receipt: null, confirmation, checkedAt: now };
       }
+      const jws = await signReceipt(key, agent, now);
+      return jws ? { ok: true, receipt: jws } : { ok: false, reason: 'signer_unavailable' };
+    },
+
+    async bind(input) {
+      const address = normalizeMailboxAddress(input?.address);
+      if (!address) return { ok: false, reason: 'invalid_address' };
+      const agent = typeof input.agent === 'string' ? receiptAgent(input.agent) : null;
+      if (!agent) return { ok: false, reason: 'invalid_agent' };
+      if (input.audience !== audience) return { ok: false, reason: 'audience_mismatch' };
+      const commitment = await mailboxAddressCommitment(commitmentKey, estate, address);
+      const slot = confirmedKey(commitment);
+      const record = await ports.storage.get(slot);
+      if (!isConfirmed(record) || record.commitment !== commitment) return { ok: false, reason: 'no_confirmation' };
+      if (record.audience !== input.audience) return { ok: false, reason: 'audience_mismatch' };
+      if (ports.now() >= record.checkedAt + MAILBOX_RECEIPT_TTL) {
+        await ports.storage.delete(slot);
+        return { ok: false, reason: 'expired' };
+      }
+      let stored: Uint8Array;
+      try { stored = b64urlDecode(record.handleDigest); } catch { stored = new Uint8Array(0); }
+      const handle = typeof input.confirmation === 'string' ? input.confirmation : '';
+      if (!equalBytes(await handleDigest(commitment, handle), stored)) return { ok: false, reason: 'wrong_confirmation' };
+      // Exactly once: the confirmation is gone before anything is signed. The receipt keeps the ORIGINAL time.
+      await ports.storage.delete(slot);
+      const jws = await signReceipt(commitment, agent, record.checkedAt);
+      return jws ? { ok: true, receipt: jws } : { ok: false, reason: 'signer_unavailable' };
     },
   };
 }
 
 /** The storage port over a plain map, for tests. */
 export function memoryMailboxChallengeStorage(): MailboxChallengeStorage & { size(): number } {
-  const m = new Map<string, MailboxChallengeRecord>();
+  const m = new Map<string, MailboxStoredRecord>();
   return {
     get: async (k) => { const r = m.get(k); return r ? { ...r } : null; },
     put: async (k, r) => void m.set(k, { ...r }),

@@ -10,7 +10,7 @@ import {
   parseMailboxReceiptKey, verifyMailboxReceipt,
   type MailboxChallengeService, type MailboxReceiptUse,
 } from '@ap-home/shared/mailbox-receipt';
-import { mailboxAddressMatches, type MailboxCheckResult, type MailboxStartResult } from './mailbox-challenge.js';
+import { mailboxAddressMatches, type MailboxBindResult, type MailboxCheckResult, type MailboxStartResult } from './mailbox-challenge.js';
 import {
   durableMailboxReceiptLedger, mailboxCommitmentKey, mailboxObjectName, type MailboxChallengeEnv,
 } from './mailbox-challenge-do.js';
@@ -33,6 +33,11 @@ export default class MailboxChallengeEntrypoint extends WorkerEntrypoint<Mailbox
   async check(input: { address: string; code: string; agent: string | null; audience: string }): Promise<MailboxCheckResult> {
     const object = await this.#object(input?.address);
     return object ? object.check(input) : { ok: false, reason: 'invalid_address' };
+  }
+
+  async bind(input: { address: string; confirmation: string; agent: string; audience: string }): Promise<MailboxBindResult> {
+    const object = await this.#object(input?.address);
+    return object ? object.bind(input) : { ok: false, reason: 'invalid_address' };
   }
 
   async useReceipt(input: { receipt: string; agent: string; address: string; scope: string }): Promise<MailboxReceiptUse> {
