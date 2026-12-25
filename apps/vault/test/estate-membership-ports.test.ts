@@ -15,6 +15,7 @@ const issuer = 'eip155:41:' + owner;
 const observerId = 'eip155:42:0x' + 'b'.repeat(40);
 const pin = { issuer: owner, resolver: '0x2222222222222222222222222222222222222222', chainId: 41, predicate: hash('1') } as const;
 const member = '0x' + '3'.repeat(40);
+const commitment = (head: Parameters<typeof statusCommitmentCall>[1]) => statusCommitmentCall(pin, head).commitment;
 const opened: ReturnType<typeof sqliteVault>[] = [];
 afterEach(() => { for (const d of opened.splice(0)) d.sqlite.close(); });
 const b64u = (b: ArrayBuffer | Uint8Array | string) => Buffer.from(b as never).toString('base64url');
@@ -120,14 +121,31 @@ describe('observe: an independent observer’s read-back, or nothing', () => {
   it('is null with no observer, for another head’s read-back, and when the receipt store refuses it', async () => {
     expect(await noObserver(head)).toBeNull();
     const retain = vi.fn(async () => 'recorded' as const);
-    expect(await retainedObservation({ issuer, receipts: { retain }, read: async () => null })(head)).toBeNull();
-    expect(await retainedObservation({ issuer, receipts: { retain }, read: async () => ({ ...receipt, sequence: 2 }) })(head)).toBeNull();
-    expect(await retainedObservation({ issuer, receipts: { retain }, read: async () => ({ ...receipt, issuer: 'eip155:41:0x' + '9'.repeat(40) }) })(head)).toBeNull();
-    expect(await retainedObservation({ issuer: 'eip155:41:0x' + '9'.repeat(40), receipts: { retain }, read: async () => receipt })(head)).toBeNull();
+    expect(await retainedObservation({ issuer, receipts: { retain }, commitment, read: async () => null })(head)).toBeNull();
+    expect(await retainedObservation({ issuer, receipts: { retain }, commitment, read: async () => ({ ...receipt, sequence: 2 }) })(head)).toBeNull();
+    expect(await retainedObservation({ issuer, receipts: { retain }, commitment, read: async () => ({ ...receipt, issuer: 'eip155:41:0x' + '9'.repeat(40) }) })(head)).toBeNull();
+    expect(await retainedObservation({ issuer: 'eip155:41:0x' + '9'.repeat(40), receipts: { retain }, commitment, read: async () => receipt })(head)).toBeNull();
     expect(retain).not.toHaveBeenCalled();
-    const refused = retainedObservation({ issuer, receipts: { retain: async () => { throw Error('status_receipt_refused'); } }, read: async () => receipt });
+    const refused = retainedObservation({ issuer, receipts: { retain: async () => { throw Error('status_receipt_refused'); } }, commitment, read: async () => receipt });
     expect(await refused(head)).toBeNull();
-    expect(await retainedObservation({ issuer, receipts: { retain }, read: async () => receipt })(head)).toBe(digest(receipt));
+    expect(await retainedObservation({ issuer, receipts: { retain }, commitment, read: async () => receipt })(head)).toBe(digest(receipt));
+  });
+
+  it('tells the observer only the issuer, the sequence and the opaque commitment', async () => {
+    const asked: unknown[] = [];
+    const observe = retainedObservation({ issuer, receipts: { retain: async () => 'recorded' as const }, commitment,
+      read: async (question) => { asked.push(question); return receipt; } });
+    expect(await observe(head)).toBe(digest(receipt));
+    // Exactly three members. The head's count and inventory digest stay in the vault.
+    expect(asked).toEqual([{ issuer, sequence: head.sequence, commitment: statusCommitmentCall(pin, head).commitment }]);
+    expect(Object.keys(asked[0] as object)).toEqual(['issuer', 'sequence', 'commitment']);
+    expect(JSON.stringify(asked)).not.toContain(head.inventoryDigest);
+    expect(JSON.stringify(asked)).not.toContain('count');
+    // A commitment that cannot be computed for this head is not asked about at all.
+    const none = retainedObservation({ issuer, receipts: { retain: async () => 'recorded' as const }, commitment: () => { throw Error('invalid_status_head'); },
+      read: async (question) => { asked.push(question); return receipt; } });
+    expect(await none(head)).toBeNull();
+    expect(asked).toHaveLength(1);
   });
 });
 
@@ -170,7 +188,7 @@ describe.runIf(sqliteAvailable)('the three ports under the real journal, status 
     });
     // The operator's clock: the only caller of the transaction ceremony and of the observer.
     const publication = createScheduledPublication({ acts, finalizedHead: () => journal.readFinalizedHead(issuer), vault, issuer: owner, chainId: 41,
-      now: () => chain.time, periodMs: 3_600_000, submit: w.submit, observe: retainedObservation({ issuer, receipts, read: async () => observer.read }) });
+      now: () => chain.time, periodMs: 3_600_000, submit: w.submit, observe: retainedObservation({ issuer, receipts, commitment, read: async () => observer.read }) });
     const at = () => Math.floor(chain.time / 1000);
     const custody = { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) };
     const propose = () => ({ member, custody, operation: hash('a'), observedAt: at(), expiresAt: at() + 300 });

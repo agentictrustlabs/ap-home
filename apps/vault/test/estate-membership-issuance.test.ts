@@ -88,7 +88,7 @@ async function setup() {
   });
   const at = () => Math.floor(time / 1000);
   const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: 41, observerId, now: () => time, authorize: async () => true, verifyObserver });
-  const observe = retainedObservation({ issuer, receipts, read: async (head) => {
+  const observe = retainedObservation({ issuer, receipts, commitment: (head) => statusCommitmentCall(pin, head).commitment, read: async (head) => {
     observations(head.sequence);
     return world.observed ? { type: 'IssuerStatusReadbackV1', issuer, sequence: head.sequence, revisionDigest: sha('1'),
       listDigests: { revocation: sha('2'), suspension: sha('3'), token: sha('4') }, issuedAt: at() - 10, expiresAt: at() + 600, observedAtMs: time } : null;

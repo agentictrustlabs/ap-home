@@ -194,8 +194,9 @@ import { publicationClock } from './estate-membership-host.mts';
 
 test('the publication clock ticks at fixed wall-clock times, one tick at a time, and never for a request', async (t) => {
   assert.throws(() => publicationClock({ tick: async () => {} }, 500), /publication_clock_invalid/);
-  // A retained observation lives five minutes: a clock that slow could never keep one fresh.
+  // The observer keeps one reading for 180 seconds: a clock that slow leaves stretches with no fresh witness.
   assert.throws(() => publicationClock({ tick: async () => {} }, 300_000), /publication_clock_invalid/);
+  assert.throws(() => publicationClock({ tick: async () => {} }, 180_000), /publication_clock_invalid/);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let time = 1_800_000_030_000, ticks = 0;
   let release: (() => void) | undefined;

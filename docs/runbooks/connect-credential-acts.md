@@ -92,22 +92,85 @@ Three limits follow from this design:
 - An issuer with no credential at all has only its enrollment head. No
   reader admits another empty head (`validIssuerInventory`), so nothing is
   published until the first credential exists. The first publication then
-  happens at the first period boundary after the first issuance. To avoid
-  that signal, issue one credential during enrollment.
+  happens at the first period boundary after the first issuance, and it
+  tells the public that somebody joined in that period. Issue the estate
+  owner's own credential during enrollment, through the normal Connect
+  path. The owner is public already, so that first publication says
+  nothing new. The operator status read reports `founded: true` once a
+  credential exists. Do not open Connect to other people before that.
 - A credential can be delivered only while a confirmed observation is
-  fresh. Run the clock more often than every five minutes
-  (`publicationClock(publication, everyMs)`), and choose `periodMs` for how
-  often the chain commitment moves.
+  fresh. The observer keeps one reading for 180 seconds and its witness is
+  valid for 300 seconds. The clock ticks every 120 seconds by default
+  (`tickMs`) and refuses a setting of 180 seconds or more. Choose
+  `periodMs` (default one hour) for how often the chain commitment moves.
 - While a scheduled act is between its first write and finality, nothing is
   reserved or delivered. Callers retry.
 
 ## The harness as built
 
-`estateMembershipHost(settings, authority, callerSha256)` in
-`scripts/lib/estate-membership-host.mts` runs the steps above on the managed
-operator host, beside the publication host. The operator supplies the issuer
-vault under its external key, the live authorization and finality readers,
-the observer, and three decisions the code never makes:
+The issuer's host and its clock run inside the estate's vault Worker (Ring 0
+spec 465 §6.2.3). There is no issuer process on the operator's VM.
+
+| Part | Where | What it is |
+|---|---|---|
+| Host | `EstateMembershipHost` in `apps/vault/src/estate-issuer-worker.ts` | A private entrypoint of the vault Worker. It has no public route. The runtime reaches it by service binding |
+| Clock | `IssuerPublicationClock`, same file | A Durable Object alarm that calls `tick()`. It keeps the alarm, the last tick's status and one observer verdict. It holds no record |
+| Composition | `apps/vault/src/estate-issuer-composition.ts` | Builds the harness over the issuer's vault and the ports below |
+| Pure host | `apps/vault/src/estate-membership-host.ts` | `estateMembershipHost(settings, authority, callerSha256)`, unchanged |
+
+The host runs inside the vault Worker because each act reads and writes
+dozens of the issuer's records, and each one passes the vault's own
+per-record check under the issuer's external key. A separate Worker would
+need a general private record interface into the vault. That would be a
+second way in.
+
+The Worker reads the issuer's chain and AP Commons only at a block a
+finality service has verified (`apps/vault/src/verified-chain.ts`). Every
+contract read names that block by hash. When the finality service has no
+verified head the read fails and the act stays pending. Nothing falls back
+to the node's latest block.
+
+An issuance calls nobody outside the estate. Only the clock asks the
+observer and reads AP Commons. An issuance is delivered under the verdict
+the clock last kept, while that verdict is fresh. The observer is told the
+issuer, the sequence and the commitment, and nothing else.
+
+Bindings and settings of the vault Worker for the host:
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `ESTATE_ISSUER_HOST` | var, JSON | The pins: estate, issuer agent, key ids, public key, resolver, predicate, EntryPoint, observer id, the two chain deployment ids, the accreditation anchor and root digest, and the SHA-256 of the three caller tokens. Optional `periodMs` and `tickMs` |
+| `ISSUER_CLOCK` | Durable Object | `IssuerPublicationClock`, added by an additive migration |
+| `TOWN_FINALITY` | service | The town's finality Worker, `verifiedHead()` |
+| `COMMONS_FINALITY_URL` | var | The federation's finality reader, `GET /v1/head` |
+| `ISSUER_OBSERVER_URL` | var | The federation's observer, `POST /v1/observe` and `/v1/observation` |
+| `MEMBERSHIP_ACCREDITATION` | service | `resolve(question)`, Core's accreditation walk |
+| `ISSUER_SENDER` | service | `send({ sender, to, data, nonce })`, the issuer agent's own operation |
+| `RPC_URL` | secret, already set | The estate's reader for its own chain |
+| `COMMONS_RPC_URL` | secret | The estate's reader for AP Commons |
+| `ISSUER_ENROLMENT` | var, testing switch | `open` lets the clock run the enrolment. Remove it once the issuer is enrolled |
+
+`stageIssuerHost` in `scripts/estate-oneclick/estate-membership.mts` writes
+the vars, the Durable Object, its migration and the three services into the
+estate's own vault block. It writes no secret and never the enrolment
+switch.
+
+The operator's calls go to the same entrypoint under the operator's own
+token (`operatorSha256`): `read`, `enrol` and `change`, or
+`POST /v1/estate-issuer/status`, `/enrol` and `/change`. `enrol` publishes
+the empty head at sequence 1 once. It answers `pending` until the
+commitment is final at a verified head, then `enrolled`. `read` returns
+the enrolment state, `founded`, the schedule and the clock's status: the
+last tick, the last publication, the last observation and one error word.
+`observer_clock_ahead` means the observer dated its witness after this
+Worker's clock.
+
+The issuer's vault must be bound to an external key. The host refuses a
+vault whose key reference starts with `local-kek:`
+(`issuer_vault_key_unauthorized`).
+
+The pure host takes the issuer vault, the readers, the observer, and three
+decisions the code never makes:
 
 | Port | Supplied by the operator | Built in |
 |---|---|---|
@@ -128,15 +191,14 @@ without the commitment appearing, and after three of those nothing more is sent 
 `createIssuerStatusReceiptStore`, whose `verifyObserver` authenticates that observer. Until an observer exists, bind
 `noObserver`: no publication is ever confirmed, every issuance stays `pending` and no credential is delivered.
 
-Serve `membershipListener(endpoint)` on `127.0.0.1:8794` in the installation's isolated network namespace, beside the
-publication host. The private Worker `apps/agent-runtime/src/estate-membership-worker.ts` carries the runtime's three
-calls to it over the installation's VPC service and holds no token.
-
-Mount `endpoint` on the private service behind the runtime's
-`ESTATE_MEMBERSHIP_ISSUER` binding. Give the runtime
-`ESTATE_MEMBERSHIP_ISSUER_TOKEN`, a caller token used for nothing else, and
-pin its SHA-256 as `callerSha256`. The runtime asks only when the issuer is in
-vault status mode and the issuing caller and evidence service are bound.
+Bind the runtime's `ESTATE_MEMBERSHIP_ISSUER` to the estate's vault Worker
+with `entrypoint = "EstateMembershipHost"`. The runtime's code does not
+change. Give the runtime `ESTATE_MEMBERSHIP_ISSUER_TOKEN`, a caller token
+used for nothing else, and pin its SHA-256 as `callerSha256`. The runtime
+asks only when the issuer is in vault status mode and the issuing caller
+and evidence service are bound. The relay Worker
+`apps/agent-runtime/src/estate-membership-worker.ts` and the listener on
+`127.0.0.1:8794` are superseded by this binding.
 
 | Path | Body | Answer |
 |---|---|---|
@@ -154,7 +216,8 @@ harness and the approver derive one document.
 `{ kind: 'passkey', digest }`. It is public on chain and proves nothing by being named. The harness keeps it with the
 first observation so the approver can read the same credential again.
 
-For the approver, `estateMembershipApprover(host, ports)` binds `readApprovedBadge` to `approvedBadge(operation, facet)`
+The approver reads the same entrypoint under its own token (`approverSha256`): `kept(operation)` and
+`approvedBadge(operation, facet)`. `estateMembershipApprover(host, ports)` binds `readApprovedBadge` to `approvedBadge(operation, facet)`
 with the facet the approver resolved itself, and `readConnection` to the kept observation plus the approver's own
 custody read of the kept credential now. Under the member rule acceptance is custody, so one read answers both. The
 caller pin, authority configuration, accreditation read and signed mandate remain the operator's ports. Both reads
@@ -171,8 +234,8 @@ accreditation anchor and the trusted root digest. It answers yes only when the b
 (Core `resolveAccreditation` over the installation's finalized readers) says `accredited` under that root for
 `urn:ap:EstateMembership` and the pinned definition. Without the binding nothing verifies as accredited.
 
-`scripts/estate-oneclick/estate-membership.mts` names the two private Workers, gives their closed configurations and
-stages the runtime's two service bindings in the estate's own block. The builder never copies an
+`scripts/estate-oneclick/estate-membership.mts` gives the trust reader's closed configuration, stages the runtime's two
+service bindings in the estate's own block and stages the issuer host in the estate's vault block. The builder never copies an
 `ESTATE_MEMBERSHIP_*` setting from a sibling estate and never takes one from an override.
 `ESTATE_MEMBERSHIP_ISSUER_TOKEN` is a Worker secret the operator sets. Nothing here installs a Worker.
 
