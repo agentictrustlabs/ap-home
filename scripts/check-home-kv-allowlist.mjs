@@ -35,6 +35,10 @@ const ALLOWLIST = {
   // (ADR-0055). It is NOT in related-orgs on purpose (spec 345 §0: a person is not an org they steward).
   'self-grant': { class: 'ephemeral', why: 'person self-grant, chain-verified, expires with its caveat' },
   'emailotp': { class: 'ephemeral', why: 'email OTP code' },
+  // Spec 465 §6.3 rule 2 — sign-in's code as a mailbox challenge outside this server. None of these is the code.
+  'mailbox-challenge': { class: 'ephemeral', why: 'which audience asked for a code in flight, keyed by the address hash; TTL 300 s' },
+  'mailbox-receipt': { class: 'ephemeral', why: 'the signed challenge receipt for an agent, kept for its 300 s so issuance can present it' },
+  'mailbox-confirmation': { class: 'ephemeral', why: 'a first-time person\'s confirmation handle and address until the agent exists, keyed by the hash of an HttpOnly cookie id; at most 300 s' },
   'phoneverify': { class: 'ephemeral', why: 'phone OTP code' },
   'linkreq': { class: 'ephemeral', why: 'credential-link request' },
   'link-failed': { class: 'ephemeral', why: 'link-attempt failure marker' },

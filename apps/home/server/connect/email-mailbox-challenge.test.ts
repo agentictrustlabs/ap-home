@@ -17,6 +17,7 @@ import { generateBrokerKeypair } from '@agenticprimitives/connect';
 import { onRequestPost as start } from './email-start';
 import { onRequestPost as verify } from './email-verify';
 import { readMailboxReceipt } from '../_lib/mailbox-challenge';
+import { withRecognition } from '../_lib/recognition';
 import { emailHash, readEmailFacet } from '../../src/lib/kv-indexer';
 import { verifyMailboxReceipt, type MailboxChallengeService, type MailboxReceiptKey } from '@ap-home/shared/mailbox-receipt';
 import {
@@ -69,14 +70,15 @@ async function service(over: { agentInReceipt?: string; estate?: string } = {}) 
       signer: webCryptoMailboxSigner(pair.privateKey),
     },
   );
-  const state = { down: false, starts: 0, checks: [] as Array<{ agent: string | null }> };
-  const binding: Pick<MailboxChallengeService, 'start' | 'check'> = {
+  const state = { down: false, bindDown: false, starts: 0, binds: 0, checks: [] as Array<{ agent: string | null }> };
+  const binding: Pick<MailboxChallengeService, 'start' | 'check' | 'bind'> = {
     async start(input) { state.starts++; if (state.down) throw Error('service binding failed'); return challenge.start(input); },
     async check(input) {
       state.checks.push({ agent: input.agent });
       if (state.down) throw Error('service binding failed');
       return challenge.check({ ...input, agent: input.agent === null ? null : over.agentInReceipt ?? input.agent });
     },
+    async bind(input) { state.binds++; if (state.bindDown) throw Error('service binding failed'); return challenge.bind({ ...input, agent: over.agentInReceipt ?? input.agent }); },
   };
   return { binding, publicKey, mailed, state };
 }
@@ -240,15 +242,82 @@ describe('sign-in with the mailbox challenge binding', () => {
     expect(s.state.checks).toHaveLength(0);
   });
 
-  it('a person with no Home yet: the code is confirmed with no agent and no receipt, and the client onboards', async () => {
+  /** A first-time person types the code before any agent exists; then signs up, and that route answers through withRecognition. */
+  async function firstTime(s: Service, env: Env) {
     kms.answer = { ok: false, reason: 'custody not configured' };
-    const s = await service();
-    const env = await bound(s);
     await begin(env);
     const r = await answer(env, s.mailed[0]!);
-    expect(await r.json()).toEqual({ status: 'bootstrap', via: 'email', email: EMAIL });
+    const setCookie = r.headers.get('set-cookie') ?? '';
+    const cookie = setCookie.split(';')[0]!;
+    const signUp = (agent: string, cookies = cookie) => withRecognition(
+      new Response(JSON.stringify({ status: 'issued' }), { status: 200 }),
+      { request: new Request(`${ORIGIN}/connect/passkey`, { method: 'POST', headers: { cookie: cookies } }), env: env as never },
+      { sub: agent, principal: { kind: 'passkey' }, assurance: 'onchain-confirmed', ttlSeconds: 3600 },
+    );
+    return { r, setCookie, cookie, signUp };
+  }
+
+  it('first-time person: one code, receipt bound after the agent is created', async () => {
+    const s = await service();
+    const env = await bound(s);
+    const { r, setCookie, cookie, signUp } = await firstTime(s, env);
+    // Verify: the code is confirmed with no agent; the client is told to onboard and is told nothing else.
+    const text = await r.text();
+    expect(JSON.parse(text)).toEqual({ status: 'bootstrap', via: 'email', email: EMAIL });
     expect(s.state.checks).toEqual([{ agent: null }]);
     expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+    // The handle is in this server's store under the hash of an opaque id; the browser holds only the id, HttpOnly.
+    const [held] = keys(env, 'mailbox-confirmation:');
+    const kept = JSON.parse(env.AUTH_CODES.m.get(held!)!) as { address: string; confirmation: string; checkedAt: number };
+    expect(Object.keys(kept).sort()).toEqual(['address', 'checkedAt', 'confirmation']);
+    expect(setCookie).toMatch(/^__Secure-ap_mailbox=[A-Za-z0-9_-]{43}; Max-Age=\d+; Path=\/; HttpOnly; SameSite=Lax; Secure/);
+    expect(setCookie).not.toContain(kept.confirmation);
+    expect(text).not.toContain(kept.confirmation);
+    expect(held).not.toContain(cookie.split('=')[1]!);
+    // The agent now exists: the sign-up route proves a credential and the confirmation becomes the receipt.
+    const signed = await signUp(AGENT);
+    expect(signed.status).toBe(200);
+    expect(s.state.binds).toBe(1);
+    const jws = await readMailboxReceipt(env.AUTH_CODES, env as never, AGENT);
+    const v = await verifyMailboxReceipt(jws!, { key: s.publicKey, estate: ESTATE, origin: ORIGIN, audience: AUDIENCE, agent: AGENT, now: Math.floor(Date.now() / 1000) });
+    if (!v.ok) throw Error(v.reason);
+    expect(v.receipt.checkedAt).toBe(kept.checkedAt); // the original check time: the window is not extended
+    expect(keys(env, 'mailbox-confirmation:')).toHaveLength(0);
+    expect(signed.headers.getSetCookie().some((c) => c.startsWith('__Secure-ap_mailbox=; Max-Age=0'))).toBe(true);
+    expect(signed.headers.getSetCookie().join('\n')).not.toContain(jws!);
+    expect(await signed.text()).not.toContain(jws!);
+    // Once: the same cookie binds nothing for another agent.
+    await signUp(OTHER_AGENT);
+    expect(s.state.binds).toBe(1);
+    expect(await readMailboxReceipt(env.AUTH_CODES, env as never, OTHER_AGENT)).toBeNull();
+  });
+
+  it('first-time person: a bind that fails, or a receipt that does not verify, still lets the sign-up complete with no receipt', async () => {
+    const down = await service();
+    const env = await bound(down);
+    const first = await firstTime(down, env);
+    down.state.bindDown = true;
+    const signed = await first.signUp(AGENT);
+    expect(signed.status).toBe(200);
+    expect(await signed.json()).toEqual({ status: 'issued' });
+    expect(signed.headers.getSetCookie().some((c) => c.startsWith('__Secure-ap_sid='))).toBe(true); // recognition still set
+    expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+    expect(keys(env, 'mailbox-confirmation:')).toHaveLength(0);
+
+    const lying = await service({ agentInReceipt: OTHER_AGENT });
+    const env2 = await bound(lying);
+    const second = await firstTime(lying, env2);
+    expect((await second.signUp(AGENT)).status).toBe(200);
+    expect(lying.state.binds).toBe(1);
+    expect(keys(env2, 'mailbox-receipt:')).toHaveLength(0);
+
+    // A browser with no confirmation cookie, or an unknown one, asks the service nothing.
+    const none = await service();
+    const env3 = await bound(none);
+    const third = await firstTime(none, env3);
+    expect((await third.signUp(AGENT, '')).status).toBe(200);
+    expect((await third.signUp(AGENT, '__Secure-ap_mailbox=unknown')).status).toBe(200);
+    expect(none.state.binds).toBe(0);
   });
 });
 
@@ -277,6 +346,7 @@ describe('sign-in without the binding', () => {
     expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBe(AGENT);
     expect(keys(env, 'mailbox-')).toHaveLength(0);
     expect(await readMailboxReceipt(env.AUTH_CODES, env as never, AGENT)).toBeNull();
+    expect(ok.headers.getSetCookie().some((c) => c.includes('ap_mailbox'))).toBe(false);
   });
 
   it('binding absent ⇒ the receipt pins alone switch nothing on', async () => {

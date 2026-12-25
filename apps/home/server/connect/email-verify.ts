@@ -10,14 +10,14 @@ import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { readEmailFacet, recordEmailFacet, recordEmailOwner, unlinkEmailFacet, emailHash, readRotation } from '../../src/lib/kv-indexer';
 import { retiredFacet } from '../_lib/retired-facet';
-import { withRecognition } from '../_lib/recognition';
+import { cookieAttributes, withRecognition } from '../_lib/recognition';
 import { resolveKmsAgent } from '../_lib/kms-resolve';
 import { isSocialCustodyAud } from '../../src/lib/oidc-clients';
 import { oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import type { CredentialPrincipal, CanonicalAgentId } from '@agenticprimitives/types';
 import { admitOtpTry, clearOtpTries } from '../_lib/otp-attempts';
 import { callerIp, countSignin, emailLimitResponse, signinBlock } from '../_lib/signin-limits';
-import { keepMailboxReceipt, mailboxPins, pendingChallengeKey } from '../_lib/mailbox-challenge';
+import { keepMailboxConfirmation, keepMailboxReceipt, mailboxPins, pendingChallengeKey } from '../_lib/mailbox-challenge';
 import { verifyMailboxReceipt } from '@ap-home/shared/mailbox-receipt';
 
 // The (iss, sub) namespace for email-subject KMS custody. Email has no OIDC provider, so WE are the
@@ -244,7 +244,8 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
   try { aud = (JSON.parse(raw) as { aud?: unknown }).aud; } catch { aud = undefined; }
   if (typeof aud !== 'string' || !aud) return unavailable();
 
-  return openSession(ctx, email, hash, aud, async (agent) => {
+  let confirmed: { address: string; confirmation: string; checkedAt: number } | null = null;
+  const answer = await openSession(ctx, email, hash, aud, async (agent) => {
     const result = await challenge.check({ address: email, code: otp, agent, audience: pins.audience }).catch(() => null);
     if (!result) {
       console.error('[signin] mailbox challenge did not answer');
@@ -266,9 +267,14 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
       return unavailable();
     }
     await env.AUTH_CODES.delete(pending); // the code is spent at the service; this is single use here too
-    // No Home yet: the code is confirmed, nothing was signed, and the client goes on to onboard.
-    if (agent === null) return result.receipt === null ? null : unavailable();
-    if (!result.receipt) {
+    // No Home yet: the code is confirmed and nothing was signed. The handle is kept server-side and bound when the
+    // agent exists (recognition.ts); the client goes on to onboard.
+    if (agent === null) {
+      if (result.receipt !== null) return unavailable();
+      confirmed = { address: email, confirmation: result.confirmation, checkedAt: result.checkedAt };
+      return null;
+    }
+    if (result.receipt === null) {
       console.error('[signin] mailbox challenge confirmed the code and returned no receipt');
       return unavailable();
     }
@@ -280,4 +286,9 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
     await keepMailboxReceipt(env.AUTH_CODES, verdict.receipt, result.receipt);
     return null;
   });
+  const waiting = confirmed as { address: string; confirmation: string; checkedAt: number } | null;
+  if (!waiting || !answer.ok) return answer;
+  // Best-effort: without it the person onboards and simply has no receipt from this code.
+  return keepMailboxConfirmation(answer, env.AUTH_CODES, waiting, (maxAge) => cookieAttributes(ctx.request, env, maxAge))
+    .catch(() => answer);
 }
