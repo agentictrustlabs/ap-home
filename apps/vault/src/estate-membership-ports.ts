@@ -108,9 +108,12 @@ export interface ObservationOptions {
   issuer: string;
   /** `createIssuerStatusReceiptStore(...)`: it authenticates the observer's evidence before and after the write. */
   receipts: { retain(receipt: unknown): Promise<'recorded' | 'duplicate'> };
-  /** The independent observer's `IssuerStatusReadbackV1` for this head, or null. An installation binding that reaches
-   *  a separately operated observer; never this host's own reader. */
-  read(head: CredentialStatusHeadV1): Promise<unknown | null>;
+  /** The opaque on-chain commitment of a head, computed here: `statusCommitmentCall(profile, head).commitment`. */
+  commitment(head: CredentialStatusHeadV1): Hex32;
+  /** The independent observer's `IssuerStatusReadbackV1` for this publication, or null. An installation binding that
+   *  reaches a separately operated observer; never this host's own reader. The observer is told ONLY the issuer, the
+   *  sequence and the opaque commitment (Ring 0 spec 465 §6.2.1): not the credential count, not the inventory digest. */
+  read(question: { issuer: string; sequence: number; commitment: Hex32 }): Promise<unknown | null>;
 }
 
 /**
@@ -121,7 +124,10 @@ export function retainedObservation(options: ObservationOptions) {
   return async (head: CredentialStatusHeadV1): Promise<Hex32 | null> => {
     try {
       if (head.issuer !== options.issuer) return null;
-      const receipt = await options.read(structuredClone(head)) as { issuer?: unknown; sequence?: unknown } | null;
+      const commitment = options.commitment(structuredClone(head));
+      if (!hash(commitment)) return null;
+      // A new object with three members. The head itself (count, inventory digest) never reaches the port.
+      const receipt = await options.read({ issuer: head.issuer, sequence: head.sequence, commitment }) as { issuer?: unknown; sequence?: unknown } | null;
       if (!receipt || typeof receipt !== 'object' || receipt.issuer !== head.issuer || receipt.sequence !== head.sequence) return null;
       await options.receipts.retain(receipt);
       return credentialDigestOf(receipt) as Hex32;

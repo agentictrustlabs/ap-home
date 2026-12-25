@@ -70,7 +70,7 @@ async function world(options: { mailbox?: boolean } = {}) {
   commitment = statusCommitmentCall(pin, genesis).commitment; block++;
   await journal.finalize(hash('e'), genesis);
   const statusReceipts = createIssuerStatusReceiptStore({ vault, owner, chainId, observerId, now: () => time, authorize: async () => true, verifyObserver });
-  const observe = retainedObservation({ issuer, receipts: statusReceipts, read: async (head) => ({ type: 'IssuerStatusReadbackV1', issuer, sequence: head.sequence,
+  const observe = retainedObservation({ issuer, receipts: statusReceipts, commitment: (head) => statusCommitmentCall(pin, head).commitment, read: async (head) => ({ type: 'IssuerStatusReadbackV1', issuer, sequence: head.sequence,
     revisionDigest: sha('1'), listDigests: { revocation: sha('2'), suspension: sha('3'), token: sha('4') }, issuedAt: sec() - 10, expiresAt: sec() + 600, observedAtMs: time }) });
 
   // The issuing key. Only a test mints one; production signs in the estate's key service under bound evidence.
