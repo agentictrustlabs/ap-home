@@ -41,7 +41,8 @@ export function issuerSenderPorts(env: Env): IssuerSenderPorts {
     sign: (userOpHash) => interactionsSignUserOp(env, userOpHash),
     async build(call) {
       const audit = buildAuditSink(env);
-      const client = accountClient(env);
+      // The runtime's one build path (test/paymaster-service.test.ts holds every op to it).
+      const acct = accountClient(env);
       // The same sponsorship every server-side operation of this Worker has: the town's paymaster service when the
       // town runs one (inside `accountClient`), this estate's relayer signature when the paymaster verifies it.
       let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
@@ -51,7 +52,7 @@ export function issuerSenderPorts(env: Env): IssuerSenderPorts {
       }
       // One call, never a batch. Its gas is sized by the client from this call; one it cannot size is not built.
       const callData = buildExecuteCallData({ to: call.to, value: 0n, data: call.data });
-      const { userOp, userOpHash, sender } = await client.buildCallUserOp({ sender: pins.issuer, callData, paymaster: env.PAYMASTER as Address, verifyingPaymaster });
+      const { userOp, userOpHash, sender } = await acct.buildCallUserOp({ sender: pins.issuer, callData, paymaster: env.PAYMASTER as Address, verifyingPaymaster });
       if ((userOp as { callData?: string }).callData !== callData) throw Error('issuer_sender_unavailable');
       return {
         sender, nonce: BigInt((userOp as { nonce: bigint | string }).nonce), userOpHash: userOpHash as Hex,
@@ -60,7 +61,7 @@ export function issuerSenderPorts(env: Env): IssuerSenderPorts {
           const pub = createPublicClient({ chain: chainFor(env), transport: http(rpcUrl) });
           let timer: ReturnType<typeof setTimeout> | undefined;
           const timedOut = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('no receipt')), SEND_TIMEOUT_MS); });
-          const submitted = client.submitCallUserOp({ ...userOp, signature }, relayer)
+          const submitted = acct.submitCallUserOp({ ...userOp, signature }, relayer)
             .catch((e) => receiptOfRejectedOp(e, async (hash) => ({ receipt: await pub.getTransactionReceipt({ hash }) })));
           submitted.catch(() => undefined);
           try {
