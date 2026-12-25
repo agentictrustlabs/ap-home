@@ -46,14 +46,20 @@ async function installation(paired=false) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revision));
   const env: TrustWorkerEnv = {
     CHAIN_ID:'44', FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience,profiles}), FEDERATED_TRUST_PINS:JSON.stringify(pins),
-    TRUST_FACETS:{resolveFacet:vi.fn(async (kid:string)=>({ok:true as const,facet:kid===e.profile.keyId?e.facet:n.facet}))},
+    TRUST_FACETS:{resolveFacet:vi.fn(async ()=>({ok:true as const,facet:e.facet}))},
     TRUST_GRANTS:{resolveProtectedRole:vi.fn(async ()=>({decision:'deny' as const}))},
     TRUST_HEADS:{current:vi.fn(async ()=>({issuer:e.profile.account,sequence:4,checkedAt:t,freshUntil:t+60,
       revisionDigest:'sha256:'+Buffer.from(digest).toString('hex')}))},
     TRUST_PUBLICATIONS:{read:vi.fn(async ()=>({revision,issuedAt:t-1,expiresAt:t+60,
       lists:{revocation:'raw-r',suspension:'raw-s',token:'raw-t'}}))},
     TRUST_REVISIONS:{verifyStatusRevision:vi.fn(async ()=>false)},
-    ...(paired?{TRUST_OWNERS:{verifyOwner:vi.fn(async ()=>true)}}:{}),
+    ...(paired?{TRUST_OWNERS:{verifyOwner:vi.fn(async ()=>true)},
+      // The naming station's own readers. Nothing is shared with the email set.
+      TRUST_NAME_FACETS:{resolveFacet:vi.fn(async ()=>({ok:true as const,facet:n.facet}))},
+      TRUST_NAME_GRANTS:{resolveProtectedRole:vi.fn(async ()=>({decision:'deny' as const}))},
+      TRUST_NAME_HEADS:{current:vi.fn(async ()=>null)},
+      TRUST_NAME_PUBLICATIONS:{read:vi.fn(async ()=>{throw Error('unread');})},
+      TRUST_NAME_REVISIONS:{verifyStatusRevision:vi.fn(async ()=>false)}}:{}),
   };
   return {env,e,n,profiles,pins};
 }
@@ -93,6 +99,23 @@ describe('private trust Worker installation', () => {
     const handler=createTrustWorker(env,now);
     const owner={subject:'eip155:44:'+hex('4',40),name:'sample.me',epoch:3,operationId:hex('e'),nowSeconds:t};
     expect((await handler.fetch(post('facet',{keyId:n.profile.keyId,context:n.context}))).status).toBe(200);
+    // Each station is read through its own bindings, chosen from the approved profiles.
+    expect(env.TRUST_NAME_FACETS!.resolveFacet).toHaveBeenCalledWith(n.profile.keyId,n.context);
+    expect(env.TRUST_FACETS.resolveFacet).not.toHaveBeenCalled();
+    const {e}=await installation(true);
+    void e;
+    const query={role:'issuer',subject:n.profile.account,rootDigest:n.profile.rootDigest,frameworkDigest:n.profile.frameworkDigest,
+      ...n.profile.pins,purpose:'name.register',audience,selectors:['name','epoch'],maxRetentionSeconds:0,
+      onwardSharing:false,assurance:'finalized-registry-ownership',now:t};
+    await handler.fetch(post('grant',{type:'NameRegistered',query}));
+    expect(env.TRUST_NAME_GRANTS!.resolveProtectedRole).toHaveBeenCalledWith('NameRegistered',query);
+    expect(env.TRUST_GRANTS.resolveProtectedRole).not.toHaveBeenCalled();
+    await handler.fetch(post('status',{url:n.profile.revocationList}));
+    expect(env.TRUST_NAME_HEADS!.current).toHaveBeenCalledWith('NameRegistered',{...(JSON.parse(env.FEDERATED_TRUST_PINS).NameRegistered),issuer:n.profile.account});
+    expect(env.TRUST_HEADS.current).not.toHaveBeenCalled();
+    // An email-only installation refuses naming bindings.
+    const alone=await installation();
+    expect(()=>createTrustWorker({...alone.env,TRUST_NAME_FACETS:env.TRUST_NAME_FACETS})).toThrow();
     expect(await (await handler.fetch(post('owner',owner))).json()).toEqual({verified:true});
     expect(env.TRUST_OWNERS!.verifyOwner).toHaveBeenCalledWith(owner);
     expect(()=>createTrustWorker({...env,TRUST_OWNERS:undefined})).toThrow();

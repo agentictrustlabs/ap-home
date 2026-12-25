@@ -13,7 +13,7 @@ export type ReceiptExpected = Connection & Omit<HomeScope, 'subject'> & {
   challenge: string; receiptRef: string; offerRef: string;
 };
 type Command = {
-  operation: 'send' | 'confirm' | 'resume' | 'receipt' | 'offer' | 'registered';
+  operation: 'send' | 'confirm' | 'resume' | 'receipt' | 'offer' | 'registered' | 'enrol';
   purpose: 'email.connect' | 'name.register';
   connection?: Connection; challenge?: string; reference?: string; operationId?: string;
 };
@@ -34,11 +34,54 @@ export interface HolderChecks<Proof> {
   open(email: string, scope: HomeScope, previous?: Connection): Promise<Connection>;
   restartable(scope: HomeScope, connection: Connection): Promise<boolean>;
   // Current session and holder proof of possession, externally signed. No code in this proof.
-  proof(scope: HomeScope & Command): Promise<Proof>;
+  // `enrolled` accompanies a proof about a name the person already owns.
+  proof(scope: HomeScope & Command, enrolled?: Enrolled): Promise<Proof>;
   receipt(jwt: string, expected: ReceiptExpected): Promise<boolean>;
   // Re-evaluate live accredited grant, issuer key, signed VC, canonical status,
   // subject and definition. Name requires FINAL owner, epoch and cross-chain evidence.
   verify(offer: Offer, expected: Expectation): Promise<Standing>;
+}
+/** Public chain coordinates of one registration, as the naming issuer's
+ * `/locate-name` answers and `/enrol-name` accepts (ap-federation spec 464 §3). */
+export interface RegistrationWire {
+  name: string; registry: string; chainId: number; owner: string; epoch: string; blockNumber: string; blockHash: string;
+  transactionHash: string; logIndex: number;
+  origin: { originChainId: number; credits: string; bridge: string; originTx: string; originBlockNumber: string;
+    originBlockHash: string; paidLogIndex: number; message: string };
+}
+/** What the holder signs over for a name it already owns. Both ids are
+ * functions of the coordinates. The issuer recomputes them from the chain. */
+export type Enrolled = { operationId: string; quoteDigest: string; name: string; holder: string };
+export interface NameEnrolments<Proof> {
+  /** Null when this subject does not own that name now. */
+  locate(name: string, scope: HomeScope): Promise<unknown | null>;
+  enrol(proof: Proof, registration: RegistrationWire): Promise<{ state: 'enrolled' | 'refused' }>;
+  digest(value: object): string;
+}
+const wireHash = (s: unknown) => operation(s) && !/^0x0+$/.test(s);
+const wireAddress = (s: unknown) => typeof s === 'string' && /^0x[a-f0-9]{40}$/.test(s) && !/^0x0+$/.test(s);
+const wireCount = (s: unknown) => typeof s === 'string' && /^(?:0|[1-9]\d{0,15})$/.test(s);
+const wireIndex = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+/** Accept only the exact shape, for this name, owned by this subject on its own chain. */
+export function registrationWire(value: unknown, name: string, subject: string): RegistrationWire {
+  const r = value as RegistrationWire, o = r?.origin;
+  requireThat(r && typeof r === 'object' && o && typeof o === 'object' &&
+    Object.keys(r).sort().join(' ') === 'blockHash blockNumber chainId epoch logIndex name origin owner registry transactionHash' &&
+    Object.keys(o).sort().join(' ') === 'bridge credits message originBlockHash originBlockNumber originChainId originTx paidLogIndex' &&
+    r.name === name && namePattern.test(name) && [r.owner, r.registry, o.credits, o.bridge].every(wireAddress) &&
+    [r.blockHash, r.transactionHash, o.originTx, o.originBlockHash, o.message].every(wireHash) &&
+    [r.epoch, r.blockNumber, o.originBlockNumber].every(wireCount) &&
+    [r.chainId, r.logIndex, o.originChainId, o.paidLogIndex].every(wireIndex) &&
+    r.chainId !== o.originChainId && subject === 'eip155:' + o.originChainId + ':' + r.owner);
+  return structuredClone(r);
+}
+export function enrolmentIds(digest: (value: object) => string, r: RegistrationWire) {
+  return {
+    operationId: digest({ type: 'name.enrolment.v1',
+      commons: { chainId: r.chainId, registry: r.registry, transactionHash: r.transactionHash, logIndex: r.logIndex },
+      origin: { chainId: r.origin.originChainId, transactionHash: r.origin.originTx, paidLogIndex: r.origin.paidLogIndex } }),
+    quoteDigest: digest({ type: 'name.enrolment.quote.v1', name: r.name, owner: r.owner, epoch: r.epoch, message: r.origin.message }),
+  };
 }
 type Settlement = { state: 'settled' | 'pending' | 'disputed'; operationId: string };
 export interface ProtectedNaming {
@@ -61,12 +104,18 @@ export interface JourneyOptions<Proof> extends HomeScope {
   };
   issuers: PrivateIssuers<Proof>; checks: HolderChecks<Proof>;
   sponsorship?: ProtectedNaming; now?: () => number;
+  /** Present when this Home may enrol an owned name. Exclusive with `sponsorship` per record. */
+  enrolments?: NameEnrolments<Proof>;
+  /** A fresh opaque reference. The default draws 32 random bytes. */
+  reference?: () => string;
 }
 type Badge = { offerRef: string; held?: Offer; declined?: true };
 type Delivery = Connection & { challenge: string; retryAt?: number; receiptRef?: string; receiptExpiresBy?: number; linked?: boolean };
+type Enrolment = Enrolled & { state: 'located' | 'enrolled' | 'refused'; registration: RegistrationWire };
 type RecordV1 = {
   type: 'ap.home-federated-credentials.v1'; revision: number; subject: string; estate: string; audience: string;
   origin: string; connection?: Delivery; purchase?: Purchase; EmailVerified?: Badge; NameRegistered?: Badge;
+  enrolment?: Enrolment;
 };
 const opaque = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]{22,128}$/.test(s);
 const account = (s: unknown): s is string => typeof s === 'string' && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(s);
@@ -92,7 +141,9 @@ function safeQuote(q: Quote, name: string, subject: string, now: number): Quote 
 }
 
 export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
-  const { subject, estate, origin, audience, issuers, checks, vault, sponsorship } = o;
+  const { subject, estate, origin, audience, issuers, checks, vault, sponsorship, enrolments } = o;
+  const reference = o.reference ?? (() => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
   const scope = { subject, estate, origin, audience };
   const now = o.now ?? Date.now;
   requireThat(account(subject) && /^0x[0-9a-f]{40}$/.test(audience) && /^[a-z][a-z0-9-]{1,62}$/.test(estate) &&
@@ -112,10 +163,22 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       wrote = true;
       await vault.write(FEDERATED_HOME, structuredClone(data));
     };
+    const enrolled = (e: Enrolment | undefined): Enrolled => {
+      requireThat(e && operation(e.operationId) && operation(e.quoteDigest) && namePattern.test(e.name) && opaque(e.holder));
+      const { operationId, quoteDigest, name, holder } = e;
+      return { operationId, quoteDigest, name, holder };
+    };
+    const named = () => {
+      if (data.purchase) return { operationId: data.purchase.quote.operationId, name: data.purchase.quote.name };
+      const { operationId, name } = enrolled(data.enrolment);
+      return { operationId, name };
+    };
     const proof = async (type: BadgeType, command: Omit<Command, 'purpose' | 'connection' | 'operationId'>) => {
+      // A name is either bought through the sponsor or enrolled as already owned.
+      const owned = type === 'NameRegistered' && !data.purchase ? enrolled(data.enrolment) : undefined;
       const p = await checks.proof({ ...scope, ...command, ...(type === 'EmailVerified'
         ? { purpose: 'email.connect', connection: mailbox(data.connection!) }
-        : { purpose: 'name.register', operationId: data.purchase!.quote.operationId }) });
+        : { purpose: 'name.register', operationId: owned ? owned.operationId : data.purchase!.quote.operationId }) }, owned);
       requireThat(!!p);
       return p;
     };
@@ -123,7 +186,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       if (offer.type !== type || offer.format !== 'vc+jwt' || typeof offer.credential !== 'string' || !offer.credential || offer.credential.length > 48_000 ||
           !opaque(badge.offerRef)) return 'unknown';
       const result = await checks.verify(offer, { ...scope, type, offerRef: badge.offerRef,
-        ...(type === 'NameRegistered' ? { operationId: data.purchase!.quote.operationId, name: data.purchase!.quote.name } : {})
+        ...(type === 'NameRegistered' ? named() : {})
       }).catch(() => 'unknown' as const);
       return result === 'valid' || result === 'suspended' || result === 'revoked' ? result : 'unknown';
     };
@@ -309,7 +372,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       }
       case 'quote': {
         exact(input, ['action', 'name']);
-        requireThat(sponsorship && (!purchase || purchase.state === 'quoted') && typeof input.name === 'string' &&
+        requireThat(sponsorship && !data.enrolment && (!purchase || purchase.state === 'quoted') && typeof input.name === 'string' &&
           namePattern.test(input.name));
         const quote = safeQuote(await sponsorship.quote(input.name, scope), input.name, subject, now());
         data.purchase = { state: 'quoted', quote };
@@ -355,6 +418,44 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         }
         break;
       }
+      case 'enrol': {
+        // A name this person already owns (ap-federation spec 464). Each step
+        // is saved before the next, so a retry resumes and never repeats one.
+        exact(input, ['action', 'name']);
+        requireThat(enrolments && !purchase && typeof input.name === 'string' && namePattern.test(input.name));
+        let e = data.enrolment;
+        // Another name may replace one that never reached the issuer or was refused.
+        requireThat(!e || e.name === input.name || (!data.NameRegistered && e.state !== 'enrolled'));
+        if (data.NameRegistered) break;
+        if (!e || e.name !== input.name || e.state === 'refused') {
+          const found = await enrolments.locate(input.name, scope);
+          if (found === null) throw new Error('name_not_owned');
+          const registration = registrationWire(found, input.name, subject);
+          const ids = enrolmentIds(enrolments.digest, registration);
+          requireThat(operation(ids.operationId) && operation(ids.quoteDigest) && ids.operationId !== ids.quoteDigest);
+          e = data.enrolment = { ...ids, name: input.name, holder: reference(), state: 'located', registration };
+          requireThat(opaque(e.holder));
+          await save();
+        }
+        if (e.state === 'located') {
+          const result = await enrolments.enrol(
+            await proof('NameRegistered', { operation: 'enrol', reference: e.operationId }), structuredClone(e.registration));
+          requireThat(result.state === 'enrolled' || result.state === 'refused');
+          e.state = result.state;
+          await save();
+          if (e.state === 'refused') break;
+        }
+        const result = await issuers.registered(
+          await proof('NameRegistered', { operation: 'registered', reference: e.operationId }), e.operationId);
+        if (result.state === 'pending') break;
+        if (result.state === 'refused') e.state = 'refused';
+        else {
+          requireThat(result.state === 'recorded' && opaque(result.offerRef));
+          data.NameRegistered = { offerRef: result.offerRef };
+        }
+        await save();
+        break;
+      }
       default: throw new Error('credential_action_refused');
     }
     const [email, name] = await Promise.all([display('EmailVerified'), display('NameRegistered')]);
@@ -368,7 +469,10 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       ...(data.connection?.linked === undefined && data.connection?.receiptExpiresBy !== undefined &&
         now() >= data.connection.receiptExpiresBy ? { emailReceiptExpired: true } : {}),
       connection: !data.connection ? 'none' : data.connection.receiptRef ? 'verified' : 'code',
-      protectedNaming: !!sponsorship, ...(data.purchase ? { purchase: data.purchase } : {}) };
+      protectedNaming: !!sponsorship, ...(data.purchase ? { purchase: data.purchase } : {}),
+      ...(enrolments ? { nameEnrolment: true as const } : {}),
+      ...(data.enrolment ? { enrolment: { name: data.enrolment.name, state: data.NameRegistered ? 'recorded' as const
+        : data.enrolment.state === 'refused' ? 'refused' as const : 'pending' as const } } : {}) };
   }
   return { act };
 }

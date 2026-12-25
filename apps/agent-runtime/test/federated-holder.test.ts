@@ -34,7 +34,7 @@ const paymentDigest = (payment: HolderBadgeChallenge['payment'], contract: strin
   hashTypedData({ domain: paymentDomain(44, contract as Address), types: PAYMENT_TYPES,
     primaryType: 'Payment', message: paymentFromWire(payment) });
 
-function fixture(emailOnly = false) {
+function fixture(emailOnly = false, enrolled?: { name: string; quoteDigest: string; holder: string; validUntil: number } | null) {
   const state = {
     now: Date.now(), stored: null as HolderMailbox | null, settled: false, custody: true, consent: true,
     recognized: true, held: true, verify: true, challengeOk: true, delay: 0, signer: 'signed-by-external-custodian',
@@ -89,6 +89,11 @@ function fixture(emailOnly = false) {
     config.issuers = {EmailVerified: issuers.EmailVerified};
     delete config.naming;
   }
+  const enrolments = { record: enrolled, reads: [] as string[] };
+  if (enrolled !== undefined) {
+    delete config.naming;
+    config.enrolment = { async read(owner, id) { expect(owner).toEqual(scope); enrolments.reads.push(id); return enrolments.record ?? null; } };
+  }
   const service = createFederatedHolderBinding(config);
   const call = async (path: string, body: unknown) => {
     const r = await service.fetch(new Request('https://holder.internal/' + path, { method: 'POST', redirect: 'manual',
@@ -107,7 +112,7 @@ function fixture(emailOnly = false) {
   const registered = (command: object) =>
     call('proof', { session, scope: { ...scope, purpose: 'name.register', operationId, ...command } });
   return { config, service, call, proof, registered, state, vault, signed, intents, quote, authorize, present,
-    naming, badge, approve, badgePorts };
+    naming, badge, approve, badgePorts, enrolments };
 }
 
 describe('private holder release', () => {
@@ -309,6 +314,42 @@ describe('private holder release', () => {
     expect(signed[0]!.binding).toMatchObject({ ...scope, operationId, request: operationId, name: quote.name, quoteDigest: quoteDigest(quote) });
     expect(signed[0]!.action).toEqual({ ...command, purpose: 'name.register', issuer: issuers.NameRegistered });
     expect(JSON.stringify(signed)).not.toContain('mailboxVersion');
+  });
+
+  it('proves an owned name from the recorded enrolment, with no quote, payment or mailbox', async () => {
+    const held = { name: 'sample.me', quoteDigest: hex('6'), holder: reference, validUntil: 0 };
+    const { registered, state, signed, intents, enrolments, call, config } = fixture(false, held);
+    held.validUntil = state.now + 3_600_000;
+    const enrol = { operation: 'enrol', reference: operationId };
+    expect(await registered({ ...enrol, reference: hex('2') })).toBeNull();
+    expect(await registered(enrol)).toEqual({ proof: state.signer });
+    expect(await registered({ operation: 'registered', reference: operationId })).toEqual({ proof: state.signer });
+    expect(await registered({ operation: 'offer', reference })).toEqual({ proof: state.signer });
+    expect(signed.map(r => r.action.operation)).toEqual(['enrol', 'registered', 'offer']);
+    for (const request of signed) {
+      expect(request.binding).toEqual({ ...scope, operationId, request: operationId, name: held.name,
+        quoteDigest: held.quoteDigest, holder: reference, validUntil: held.validUntil });
+      expect(request.action).toMatchObject({ purpose: 'name.register', issuer: issuers.NameRegistered });
+    }
+    expect(intents.at(-1)).toMatchObject({ operation: 'proof', operationId });
+    expect(enrolments.reads).toEqual([operationId, operationId, operationId]);
+    expect(JSON.stringify(signed)).not.toContain('mailboxVersion');
+    // Nothing recorded, a malformed record or a lapsed one refuses. The sponsored routes do not exist here.
+    for (const record of [null, { ...held, name: 'Sample.me' }, { ...held, holder: operationId }, { ...held, extra: 1 },
+        { ...held, validUntil: state.now }]) {
+      enrolments.record = record as typeof held | null;
+      expect(await registered(enrol)).toBeNull();
+    }
+    expect(await call('authorize', { session, scope, quote: {}, request: {} })).toBeNull();
+    // One naming path per installation.
+    expect(() => createFederatedHolderBinding({ ...config, naming: {} as NonNullable<FederatedHolderConfig['naming']> })).toThrow();
+    expect(() => createFederatedHolderBinding({ ...config, issuers: { EmailVerified: issuers.EmailVerified } })).toThrow();
+  });
+
+  it('refuses to enrol through the sponsored path', async () => {
+    const { registered, state } = fixture();
+    state.settled = true;
+    expect(await registered({ operation: 'enrol', reference: operationId })).toBeNull();
   });
 
   it('checks exact cost, authority and consent on every protected presentation before the private credential read', async () => {

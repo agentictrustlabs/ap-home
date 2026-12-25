@@ -55,6 +55,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
     const error = await response.json().catch(() => null);
     if (error?.error === 'credential_vault_key_required') return 'vault-key-required';
     if (error?.error === 'credential_vault_grant_required') return 'access-required';
+    if (error?.error === 'name_not_owned' && action.action === 'enrol') throw new NameNotOwned();
     if (error?.error === 'canonical_home_required' && typeof error.home === 'string') {
       const home = new URL(error.home);
       if (home.protocol === 'https:' && home.origin === error.home && !home.port &&
@@ -71,6 +72,8 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
 }
 
 class RetryStatus extends Error {}
+/** AP Commons shows another owner, or no owner, for the name that was asked about. */
+class NameNotOwned extends Error {}
 
 // Only the initial read may retry. Never replay a consent, code, or credential action.
 async function initialStatus(token: string, current: () => boolean) {
@@ -94,7 +97,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [choices, setChoices] = useState<string[]>([]);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<boolean | 'code-request'>(false);
+  const [problem, setProblem] = useState<boolean | 'code-request' | 'name-not-owned' | 'name-step'>(false);
+  const [ownedLabel, setOwnedLabel] = useState('');
   // A deliberate edit (even clearing the field) wins over a late vault read.
   const [email, setEmail] = useState<string | null>(null);
   const [signInEmail, setSignInEmail] = useState('');
@@ -195,8 +199,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       setResult(next);
       if (action.action === 'send' || action.action === 'restart' || action.action === 'status') setChangingEmail(false);
       if (action.action === 'resend' || action.action === 'status') setInboxVersion(n => n + 1);
-    } catch {
+    } catch (failure) {
       if (current !== generation.current) return;
+      // A plain answer about public chain state. Nothing was written.
+      if (failure instanceof NameNotOwned) { setProblem('name-not-owned'); return; }
       // A lost reply can hide a completed write. Reconcile without resending.
       const next = action.action === 'status' ? null : await request(token, { action: 'status' }).catch(() => null);
       if (current !== generation.current) return;
@@ -218,9 +224,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email : next.name) === 'valid') ||
         ((action.action === 'confirm-and-save' || action.action === 'connect-and-save') && next.connected && next.email === 'valid') ||
         (action.action === 'connect' && next.connected) ||
+        (action.action === 'enrol' && next.enrolment?.name === action.name && next.enrolment.state !== 'refused') ||
         (action.action === 'disconnect' && next.connection === 'verified' && !next.connected)
       );
-      setProblem(!recovered);
+      setProblem(recovered ? false : action.action === 'enrol' ? 'name-step' : true);
       setResult(next);
     } finally { if (current === generation.current) setBusy(false); }
   };
@@ -246,6 +253,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const receiptExpired = !!view?.emailReceiptExpired && !view.connected;
   const purchase = view?.purchase;
   const quote = purchase?.quote;
+  const enrolment = purchase ? undefined : view?.enrolment;
+  const ownedName = quote?.name ?? enrolment?.name;
   const action = (title: string, a: JourneyAction, primary = false) => (
     <button type="button" disabled={busy} style={primary ? btnPrimarySty : btnSty} onClick={() => void run(a)}>{title}</button>
   );
@@ -296,11 +305,11 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           {view?.emailIssuerDid?.startsWith('did:web:') &&
             <div>Issued by <code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{view.emailIssuerDid}</code></div>}
         </div>}
-      {type === 'NameRegistered' && status === 'valid' && quote && <div>{quote.name}</div>}
+      {type === 'NameRegistered' && status === 'valid' && ownedName && <div>{ownedName}</div>}
       {status === 'offered' && <p>
         {type === 'EmailVerified'
           ? 'The federation offers a credential proving mailbox access. It omits your address. Your agent checks the issuer and status before saving it.'
-          : 'AP Commons confirms your agent owns ' + quote?.name + '.'}{' '}
+          : 'AP Commons confirms your agent owns ' + ownedName + '. Your agent checks the issuer, the owner and the status before saving the credential.'}{' '}
         {type === 'EmailVerified' ? <>
           {!receiptExpired && action(view?.connected ? 'Save to my vault' : 'Connect and save', { action: 'connect-and-save' }, true)}{' '}
           {!view?.connected && action('Save without connecting', { action: 'accept', type }, receiptExpired)}{' '}
@@ -416,6 +425,25 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
             </label>{' '}
             <button type="submit" disabled={busy} style={btnSty}>Check sponsorship</button>
           </form>}
+        {!onConnect && view.nameEnrolment && !purchase && view.name === 'none' && (!enrolment || enrolment.state === 'refused') &&
+          <form onSubmit={e => { e.preventDefault(); void run({ action: 'enrol', name: ownedLabel.toLowerCase() + '.me' }); }}>
+            <p><strong>Name Registered</strong> · A credential that your agent owns a .me name on AP Commons. It contains the name and no other detail about you.</p>
+            <label>A name you already own{' '}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '.25rem', maxWidth: '100%' }}>
+                <input required style={{ ...inputSty, minWidth: 0, width: '11rem' }} maxLength={63} pattern="[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?"
+                  value={ownedLabel} onChange={e => setOwnedLabel(e.target.value)} />
+                <span>.me</span>
+              </span>
+            </label>{' '}
+            <button type="submit" disabled={busy} style={btnSty}>{busy ? 'Checking AP Commons…' : 'Check my name'}</button>
+            <div style={mutedText}>The check reads public registry records and can take about 20 seconds.</div>
+            {enrolment?.state === 'refused' && <p role="alert" style={errorText}>The issuer could not confirm that your agent registered {enrolment.name}. You can check again or try another name.</p>}
+            {problem === 'name-not-owned' && <p role="alert" style={errorText}>AP Commons does not show your agent as the owner of that name. Check the spelling, or register the name first.</p>}
+          </form>}
+        {!onConnect && problem === 'name-step' && <p role="alert" style={errorText}>Home could not finish checking that name. Nothing was lost. You can check again.</p>}
+        {!onConnect && enrolment?.state === 'pending' && view.name === 'none' && <div role="status">
+          Confirming {enrolment.name} with the issuer. {action('Check again', { action: 'enrol', name: enrolment.name })}
+        </div>}
         {!onConnect && purchase?.state === 'quoted' && quote && view.email === 'valid' && <div>
           <strong>{quote.name} · {aprim(BigInt(quote.price))} APrim</strong>
           <p>Share only proof of mailbox access with {quote.audience} for this registration. The sponsor may keep no copy.</p>

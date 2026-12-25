@@ -25,7 +25,7 @@ export type HolderPrincipal = Omit<HomeScope, 'audience'> & {
   credential: string; role: 'custody-grade'; validUntil: number;
 };
 type IssuerAction = {
-  operation: 'send' | 'confirm' | 'resume' | 'offer' | 'receipt' | 'registered';
+  operation: 'send' | 'confirm' | 'resume' | 'offer' | 'receipt' | 'registered' | 'enrol';
   purpose: 'email.connect' | 'name.register'; issuer: string;
   challenge?: string; reference?: string;
 };
@@ -81,6 +81,15 @@ export interface FederatedHolderConfig {
    * Independent local verification is non-consuming. The issuer consumes the proof. */
   sign(request: HolderProofRequest): Promise<string>;
   verify(proof: string, request: HolderProofRequest): Promise<boolean>;
+  /** A name the person already owns (ap-federation spec 464). The Home recorded
+   * where the chain holds the registration. Both ids are digests of those
+   * public coordinates, so nothing is quoted, paid or sponsored on this path.
+   * An installation has this port or `naming`, never both. */
+  enrolment?: {
+    read(scope: HomeScope, operationId: string, principal: HolderPrincipal): Promise<{
+      name: string; quoteDigest: string; holder: string; validUntil: number;
+    } | null>;
+  };
   naming?: {
     readQuote(scope: HomeScope, operationId: string): Promise<{
       quote: Quote; state: 'quoted' | 'settled'; holder: string; validUntil: number;
@@ -174,7 +183,8 @@ export function issuerIntent(scope: HomeScope, cmd: Body, issuers: FederatedHold
     requireThat(exact(cmd, [...keys, 'connection']) && connection(cmd.connection));
     return { scope, operation: 'proof', action, connection: cmd.connection };
   }
-  requireThat(issuers.NameRegistered && purpose === 'name.register' && (operation === 'registered' || operation === 'offer') &&
+  requireThat(issuers.NameRegistered && purpose === 'name.register' &&
+    (operation === 'registered' || operation === 'offer' || operation === 'enrol') &&
     exact(cmd, [...keys, 'operationId', 'reference']) && hash(cmd.operationId) && opaque(cmd.reference) &&
     (operation === 'offer' || cmd.reference === cmd.operationId));
   return { scope, operation: 'proof', operationId: cmd.operationId,
@@ -201,11 +211,12 @@ function badgeChallenge(badge: NonNullable<FederatedHolderConfig['badge']>, inpu
 
 export function createFederatedHolderBinding(config: FederatedHolderConfig) {
   const { scope: target, issuers } = structuredClone({ scope: config.scope, issuers: config.issuers });
-  const { vault, naming, badge } = config;
+  const { vault, naming, enrolment, badge } = config;
   requireThat(exact(target, ['estate', 'origin', 'audience']) && word(target.estate) && /^[a-z][a-z0-9-]{1,62}$/.test(target.estate) &&
     word(target.origin) && target.origin.startsWith('https://') && new URL(target.origin).origin === target.origin &&
     [target.audience, issuers.EmailVerified].every(addr => address(addr) && addr === addr.toLowerCase()) &&
-    (issuers.NameRegistered === undefined ? !naming :
+    !(naming && enrolment) &&
+    (issuers.NameRegistered === undefined ? !naming && !enrolment :
       address(issuers.NameRegistered) && issuers.NameRegistered === issuers.NameRegistered.toLowerCase() &&
       issuers.EmailVerified !== issuers.NameRegistered));
   const now = () => {
@@ -292,11 +303,21 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
         binding = { ...scope, ...refs(current), validUntil: current.validUntil };
       } else {
         const { operationId } = intent;
+        if (enrolment) {
+          const held = await enrolment.read(structuredClone(scope), operationId, structuredClone(principal));
+          requireThat(held && exact(held, ['name', 'quoteDigest', 'holder', 'validUntil']) &&
+            typeof held.name === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(held.name) &&
+            hash(held.quoteDigest) && opaque(held.holder) && held.holder !== operationId && number(held.validUntil));
+          binding = { ...scope, operationId, request: operationId, name: held.name, quoteDigest: held.quoteDigest,
+            holder: held.holder, validUntil: held.validUntil };
+        } else {
+        requireThat(intent.action.operation !== 'enrol');
         const settled = await naming?.readQuote(structuredClone(scope), operationId);
         requireThat(settled && settled.state === 'settled' && quoteFor(settled.quote, subject) &&
           settled.quote.operationId === operationId && opaque(settled.holder) && number(settled.validUntil));
         binding = { ...scope, operationId, request: operationId, name: settled.quote.name, quoteDigest: quoteDigest(settled.quote),
           holder: settled.holder, validUntil: settled.validUntil };
+        }
       }
       fresh();
       const expiresAt = expiry(binding.validUntil);

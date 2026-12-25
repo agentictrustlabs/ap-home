@@ -1,5 +1,8 @@
 import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
 import { HolderReadReuse } from './holder-read-reuse.js';
+import { NameAccess, type NameAccessRequest } from './federated-name-access.js';
+import { nameIssuer } from './federated-holder-runtime.js';
+import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 import { HOLDER_MAILBOX, type HolderMailbox } from './federated-holder.js';
 import { holderScope } from './federated-holder-runtime.js';
 import { credentialCustodies } from './stands-for.js';
@@ -2914,6 +2917,7 @@ export class InteractionsDO {
   private ownPrincipal: string | null = null;
   private readonly holderMailbox = new MailboxAccess();
   private readonly holderReads = new HolderReadReuse();
+  private readonly holderName = new NameAccess();
   private async isOwnPrincipal(principal: string): Promise<{ ok: true } | { ok: false; why: string }> {
     const named = (this.state.id as { name?: string } | undefined)?.name?.toLowerCase();
     if (named && /^0x[0-9a-f]{40}$/.test(named) && named !== principal) return { ok: false, why: `addressed as ${named}, asked to act as ${principal}` };
@@ -3007,6 +3011,22 @@ export class InteractionsDO {
     // No raw credential record in a display, inventory, tool, steward or app
     // read. The dedicated ceremony also needs the in-Worker check below.
     const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim());
+    // Consent for a proof about a name the person already owns (ap-federation
+    // spec 464). No record is read or written: the authority is the actor's
+    // live custody of this account, checked on every access.
+    if (op === 'internal.holder.name') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST')
+        return json({ok:false,error:'Private holder service'},403);
+      return this.serialize(async () => {
+        const subject = 'eip155:' + this.env.CHAIN_ID + ':' + principal;
+        const scope = holderScope(this.env, subject);
+        const out = await this.holderName.run(nameIssuer(this.env), scope, body as NameAccessRequest, {
+          custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
+          custodyDigest: actor => credentialDigestOf({type:'ap.name.custody.v1',subject,actor}),
+        });
+        return json({ok:true,...out});
+      }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
     if (op === 'internal.holder.mailbox' || op === 'internal.holder.grant') {
       if (!isInternalCall(request, this.env) || request.method !== 'POST' ||
           (op === 'internal.holder.grant') !== (body.action === 'grant'))
