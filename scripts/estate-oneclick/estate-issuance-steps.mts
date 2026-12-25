@@ -264,6 +264,16 @@ export const mailboxReceiptVars = (estate: string, homeOrigin: string, record: E
   need(record.mailbox, 'no mailbox receipt key is recorded: run mailbox-challenge first');
   return mailboxVars(estate, homeOrigin, record.mailbox);
 };
+/**
+ * The Home's part of the mailbox challenge as a DECLARED CHANGE to a live Home: one service binding and the four
+ * pins, in the Cloudflare API form. For an estate whose Home is not rebuilt from the custody file (a live Home whose
+ * settings were changed after its build): `ESTATE_MAILBOX_HOME=staged` makes `mailbox-challenge` print this and leave
+ * the Home alone, and the operator uploads the Home from its LIVE settings plus exactly this.
+ */
+export const mailboxHomeDelta = (estate: string, homeOrigin: string, record: EstateIssuanceRecord) => ({
+  addVars: mailboxReceiptVars(estate, homeOrigin, record),
+  addBindings: [{ name: 'MAILBOX_CHALLENGE', type: 'service' as const, service: issuanceWorkerNames(estate).mailbox }],
+});
 
 export interface IssuanceWorkerFacts extends IssuanceFacts {
   /** The two templates' text (apps/agent-runtime/wrangler.estate-approver.toml and wrangler.estate-authority.toml). */

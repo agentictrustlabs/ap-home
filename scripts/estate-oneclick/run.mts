@@ -58,7 +58,7 @@ import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
-import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
+import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1745,6 +1745,13 @@ const steps: Record<string, Step> = {
     title: 'Install the mailbox challenge Worker and pin its receipt key',
     run: async () => {
       if (!cloudHome) return { state: 'waiting', detail: 'this estate\'s Home is not a Cloudflare Worker, so it cannot bind the mailbox challenge' };
+      // The Home is last and is rebuilt from the custody file by the `home` step. Said before anything is deployed:
+      // a custody file without the Home's signing key cannot rebuild it, and `ESTATE_MAILBOX_HOME=staged` leaves the
+      // Home to the operator (its live settings plus the printed change).
+      const homeStaged = process.env.ESTATE_MAILBOX_HOME === 'staged';
+      if (process.env.ESTATE_MAILBOX_HOME && !homeStaged) throw new Error('ESTATE_MAILBOX_HOME is `staged` or unset');
+      if (!DRY && !homeStaged && (!localVars().BROKER_PRIVATE_JWK || !localVars().BROKER_KID))
+        throw new Error('the custody file has no Home signing key, so this step cannot rebuild the Home: nothing was changed. Run it with the estate\'s full custody file, or with ESTATE_MAILBOX_HOME=staged and install the printed change on the Home yourself');
       const d = decl();
       const rv = wranglerVars(TOML_PATHS.runtime, request.id);
       const operator = operatorPins(['mailbox']);
@@ -1785,6 +1792,11 @@ const steps: Record<string, Step> = {
       if (!DRY && state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       // 3. The Home: the binding in its generated config, the four pins among its settings, and a build. The `home`
       //    step does all three from the record.
+      if (homeStaged) {
+        console.log(`\n--- the Home's change, for the operator to upload onto ${names.home}'s live settings ---\n${JSON.stringify(mailboxHomeDelta(request.id, homeOrigin, record), null, 2)}\n---`);
+        if (DRY) return { state: 'done', detail: 'dry run: nothing was written, made or deployed; the Home is the operator\'s to change' };
+        return { state: 'done', detail: `${name} is deployed; the vault and the runtime pin its receipt key for audience ${audience}. The Home was NOT changed: it has no MAILBOX_CHALLENGE binding until the operator uploads the printed change` };
+      }
       if (DRY) { would(`rebuild and deploy the Home ${names.home} with the service binding MAILBOX_CHALLENGE -> ${name} and ${Object.keys(pins).join(', ')}`); return { state: 'done', detail: 'dry run: nothing was written, made or deployed' }; }
       await steps.home!.run();
       return { state: 'done', detail: `${name} is deployed; the vault, the runtime and the Home pin its receipt key for audience ${audience}` };

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, authorityConfigOf, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles,
-  issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport,
+  issuanceWorkerNames, listenerIssuerKeys, mailboxHomeDelta, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport,
   STANDING_RENEW_SECONDS, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts,
 } from './estate-issuance-steps.mts';
 import { issuerHostPlan, parseOperatorIssuerPins } from './estate-issuer-steps.mts';
@@ -310,4 +310,17 @@ test('the issuance record is public: it holds key A’s address, the wire and th
   // The files and the custody entries have one name each, by estate.
   assert.deepEqual(issuanceWorkerFiles(ESTATE), { approver: 'apps/agent-runtime/wrangler.hope-issuance-approver.toml', authority: 'apps/agent-runtime/wrangler.hope-issuance-authority.toml', mailbox: 'apps/agent-runtime/wrangler.hope-mailbox-challenge.toml' });
   assert.equal(new Set(Object.values(ISSUANCE_CUSTODY)).size, Object.keys(ISSUANCE_CUSTODY).length);
+});
+
+test('the Home’s part of the mailbox challenge is one declared change: the binding and the four pins, and nothing else', () => {
+  const delta = mailboxHomeDelta(ESTATE, HOME, record);
+  assert.deepEqual(Object.keys(delta), ['addVars', 'addBindings']);
+  assert.deepEqual(delta.addVars, mailboxReceiptVars(ESTATE, HOME, record));
+  assert.deepEqual(delta.addBindings, [{ name: 'MAILBOX_CHALLENGE', type: 'service', service: issuanceWorkerNames(ESTATE).mailbox }]);
+  assert.throws(() => mailboxHomeDelta(ESTATE, HOME, { ...record, mailbox: undefined }), /run mailbox-challenge first/);
+  // The step says the Home's state before it deploys anything, and a staged Home is never rebuilt by it.
+  const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
+  const step = run.slice(run.indexOf("  'mailbox-challenge': {"), run.indexOf("  'issuance-workers': {"));
+  assert.ok(step.indexOf('the custody file has no Home signing key') < step.indexOf('deployPrivateWorker('));
+  assert.ok(step.indexOf('if (homeStaged) {') > 0 && step.indexOf('if (homeStaged) {') < step.indexOf('await steps.home!.run()'));
 });
