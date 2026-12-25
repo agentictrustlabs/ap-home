@@ -293,7 +293,8 @@ export function routeIssuerPublication(source: string, estate: string, to: Publi
   requireThat(had.length === 1 && /^\s*\[\[env\.[a-z0-9-]+\.(vpc_services|services)\]\]/.test(had[0]!), 'no_list_publisher_to_move');
   const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
   const setting = new RegExp('^[ \\t]*' + ESTATE_SIGNING_VAR + '[ \\t]*=.*\\n?', 'm');
-  const vars = to.direct === undefined ? table.replace(setting, '') : setting.test(table) ? table.replace(setting, ESTATE_SIGNING_VAR + ' = "direct"\n') : table.trimEnd() + '\n' + ESTATE_SIGNING_VAR + ' = "direct"\n\n';
+  // The table and the binding keep their own trailing space, so a move there and back leaves the file as it was.
+  const vars = to.direct === undefined ? table.replace(setting, '') : setting.test(table) ? table.replace(setting, ESTATE_SIGNING_VAR + ' = "direct"\n') : table.replace(/\s*$/, (end) => '\n' + ESTATE_SIGNING_VAR + ' = "direct"' + (end || '\n'));
   const want = publicationBinding(estate, to);
-  return sections.map((s) => s === table ? vars : s === had[0] ? want + '\n' + (/\n\s*\n$/.test(s) ? '\n' : '') : s).join('');
+  return sections.map((s) => s === table ? vars : s === had[0] ? want + (/\s*$/.exec(s)![0] || '\n') : s).join('');
 }

@@ -232,7 +232,7 @@ test('signing-route moves the estate’s record, the vault’s publisher binding
   assert.match(stageIssuerHost(vault, direct.vault as never), /\[\[env\.hope\.services\]\]\nbinding = "ESTATE_PUBLICATION"\nservice = "hope-issuance-signer"\n/);
   // Back: the station's binding and no setting.
   const back = routeIssuerPublication(moved, 'hope', { station: operatorJson.publication.vpcServiceId });
-  assert.equal(strip(back), strip(onStation));
+  assert.equal(back, onStation);   // byte for byte
   assert.match(back, /\[\[env\.hope\.vpc_services\]\]\nbinding = "ESTATE_PUBLICATION"\nservice_id = "11111111-2222-4333-8444-555555555555"\n/);
   assert.equal(settingOf(back, 'hope', 'ESTATE_SIGNING'), undefined);
   assert.equal(stageIssuerHost(back, station.vault as never), back);
