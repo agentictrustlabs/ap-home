@@ -59,7 +59,8 @@ const core={createAkcsEs256Signer,issueStatusRevision,verifyStatusRevision} as u
 // fixed word or status code. Never a head, a token, a list or a key reference.
 const reason=(e:unknown)=>{
   const {message,status,code,name:kind}=(e??{}) as {message?:unknown;status?:unknown;code?:unknown;name?:unknown};
-  const word=(v:unknown)=>typeof v==='string'&&/^[A-Za-z][A-Za-z0-9_ .:-]{0,59}$/.test(v)&&!/[A-Za-z0-9_-]{24,}/.test(v)?v:undefined;
+  // Long runs (keys, digests, tokens) are cut out; the sentence that remains is the refusal.
+  const word=(v:unknown)=>typeof v==='string'?v.replace(/[A-Za-z0-9_+\/=-]{24,}/g,'[cut]').replace(/[^\x20-\x7e]/g,' ').slice(0,200):undefined;
   return {kind:word(kind),message:word(message),code:word(code)??(Number.isSafeInteger(code)?code:undefined),status:Number.isSafeInteger(status)?status:undefined};
 };
 const serve=channel(async(asked:Ask)=>{
