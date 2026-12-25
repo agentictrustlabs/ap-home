@@ -35,6 +35,9 @@ export interface JourneyView {
   emailReceiptExpired?: true;
   /** Public issuer from the pinned profile, only for a currently verified VC. */
   emailIssuerDid?: string;
+  /** When a currently verified credential ends (ISO time), read from the credential the holder verified. */
+  emailValidUntil?: string;
+  nameValidUntil?: string;
   /** Delay before another send to this mailbox, calculated by Home. */
   retryAfterSeconds?: number;
   protectedNaming: boolean; purchase?: Purchase;

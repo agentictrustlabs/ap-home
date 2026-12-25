@@ -121,6 +121,19 @@ export interface JourneyOptions<Proof> extends HomeScope {
   reference?: () => string;
 }
 type Badge = { offerRef: string; held?: Offer; declined?: true };
+/** The end of a vc+jwt credential's validity as an ISO time, from `validUntil` or `exp`; undefined when it states none
+ *  that can be read. Called only for a credential the holder's verifier has just accepted. */
+export function credentialEnd(jwt: string | undefined): string | undefined {
+  try {
+    const part = jwt?.split('.')[1];
+    if (!part || !/^[A-Za-z0-9_-]+$/.test(part)) return undefined;
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(part.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
+    const claims = JSON.parse(text) as { validUntil?: unknown; exp?: unknown };
+    const at = typeof claims.validUntil === 'string' ? Date.parse(claims.validUntil)
+      : Number.isSafeInteger(claims.exp) ? (claims.exp as number) * 1000 : NaN;
+    return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : undefined;
+  } catch { return undefined; }
+}
 type Delivery = Connection & { challenge: string; retryAt?: number; receiptRef?: string; receiptExpiresBy?: number; linked?: boolean };
 type Enrolment = Enrolled & { state: 'located' | 'enrolled' | 'refused'; registration: RegistrationWire };
 type RecordV1 = {
@@ -525,6 +538,9 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
     }
     const [email, name, member] = await Promise.all([display('EmailVerified'), display('NameRegistered'),
       members ? display('EstateMember') : 'none' as const]);
+    // When a credential that verified in this read ends: a date, read from the credential itself. Nothing else leaves.
+    const emailValidUntil = email === 'valid' ? credentialEnd(data.EmailVerified?.held?.credential) : undefined;
+    const nameValidUntil = name === 'valid' ? credentialEnd(data.NameRegistered?.held?.credential) : undefined;
     // The send proof just established the active mailbox. Probe for expiry
     // on subsequent reads, including a cooldown replay, and before a restart.
     const restartAvailable = !challengeSaved && await canRestart();
@@ -537,6 +553,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       connection: !data.connection ? 'none' : data.connection.receiptRef ? 'verified' : 'code',
       protectedNaming: !!sponsorship, ...(data.purchase ? { purchase: data.purchase } : {}),
       ...(enrolments ? { nameEnrolment: true as const } : {}),
+      ...(emailValidUntil ? { emailValidUntil } : {}), ...(nameValidUntil ? { nameValidUntil } : {}),
       ...(data.enrolment ? { enrolment: { name: data.enrolment.name, state: data.NameRegistered ? 'recorded' as const
         : data.enrolment.state === 'refused' ? 'refused' as const : 'pending' as const } } : {}) };
   }
