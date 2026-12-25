@@ -66,17 +66,24 @@ export function mailboxMail(env: Pick<MailboxChallengeEnv, 'SEND_EMAIL' | 'EMAIL
   return {
     async send({ to, code, expiresInSeconds }) {
       const minutes = Math.round(expiresInSeconds / 60);
-      await env.SEND_EMAIL.send({
-        to, from: { email: from, name: brand },
-        subject: `${code} is your ${brand} sign-in code`,
-        text: `Your ${brand} sign-in code is ${code}. It expires in ${minutes} minutes.`,
-        html: `<div style="font-family:system-ui,sans-serif;max-width:440px;margin:auto;padding:24px">
-<p style="font-size:13px;color:#6b7280;margin:0 0 16px">${esc(brand)}</p>
-<p style="font-size:15px">Your sign-in code:</p>
-<p style="font-size:30px;font-weight:700;letter-spacing:4px;margin:8px 0">${code}</p>
-<p style="font-size:13px;color:#6b7280">Expires in ${minutes} minutes.</p>
-<p style="font-size:12px;color:#9ca3af;margin-top:24px">If you didn't request this, you can ignore this email.</p></div>`,
-      });
+      // The caller learns only `mail_unavailable`. The operator's log gets the provider's reason, never the address or code.
+      try {
+        await env.SEND_EMAIL.send({
+          to, from: { email: from, name: brand },
+          subject: `${code} is your ${brand} sign-in code`,
+          text: `Your ${brand} sign-in code is ${code}. It expires in ${minutes} minutes.`,
+          html: `<div style="font-family:system-ui,sans-serif;max-width:440px;margin:auto;padding:24px">
+  <p style="font-size:13px;color:#6b7280;margin:0 0 16px">${esc(brand)}</p>
+  <p style="font-size:15px">Your sign-in code:</p>
+  <p style="font-size:30px;font-weight:700;letter-spacing:4px;margin:8px 0">${code}</p>
+  <p style="font-size:13px;color:#6b7280">Expires in ${minutes} minutes.</p>
+  <p style="font-size:12px;color:#9ca3af;margin-top:24px">If you didn't request this, you can ignore this email.</p></div>`,
+        });
+      } catch (e) {
+        const why = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+        console.warn('[mailbox-challenge] mail not accepted: ' + why.replace(/[\w.+-]+@[\w.-]+/g, '<address>').replace(/\d{6}/g, '<code>').slice(0, 300));
+        throw e;
+      }
     },
   };
 }
