@@ -56,7 +56,7 @@
     "@agenticprimitives/devkit": "0.0.0-alpha.39",
     "@agenticprimitives/evaluation": "0.0.0-alpha.13",
     "@agenticprimitives/fabric": "0.0.0-alpha.44",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.52",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.53",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/orchestration": "0.0.0-alpha.32",

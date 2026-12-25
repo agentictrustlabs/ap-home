@@ -36,7 +36,7 @@
     "@agenticprimitives/harness": "0.0.0-alpha.35",
     "@agenticprimitives/home": "0.0.0-alpha.44",
     "@agenticprimitives/intent-engagement": "0.0.0-alpha.29",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.52",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.53",
     "@agenticprimitives/mcp-runtime": "1.0.0-alpha.50",
     "@agenticprimitives/model-client": "0.0.0-alpha.24",
     "@agenticprimitives/model-gateway": "0.0.0-alpha.24",
