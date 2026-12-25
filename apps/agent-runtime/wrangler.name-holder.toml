@@ -98,7 +98,7 @@ binding = "HOLDER_AUTHORITY"
 service = "replace-name-holder-authority"
 [[env.signer.services]]
 binding = "AKCS"
-service = "ap-federation-email-custody-split"
+service = "ap-federation-names-custody-split"
 
 [env.evidence]
 name = "replace-name-holder-evidence"
@@ -106,3 +106,17 @@ main = "src/name-holder-evidence-port.ts"
 workers_dev = false
 preview_urls = false
 routes = []
+
+# What the federation's naming authority binds as HOLDER_RELEASE
+# (`ap-estate-name-holder-release-split`): the person's own Home object says
+# whether this exact signed proof is still approved.
+[env.release]
+name = "replace-name-holder-release"
+main = "src/name-holder-release-port.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.release.services]]
+binding = "ESTATE"
+service = "replace-estate-runtime"
+entrypoint = "NameHolderRelease"

@@ -74,3 +74,20 @@ export class NameEvidence extends WorkerEntrypoint<Pick<SigningEnv,'HOLDER_KEY'|
   override async fetch() {return new Response(null,{status:404});}
   async verify(proof:string,request:HolderProofRequest) {return verifyNameProof(this.env,proof,request);}
 }
+
+/** The issuer's authority asks this before it accepts a proof. The answer is
+ * for one estate only: a proof scoped to another estate or origin gets null. */
+export class NameReleasePort extends WorkerEntrypoint<{ HOLDER_SITE: string;
+  ESTATE: { inspect(proof: HolderProofRequest): Promise<{ proofDigest: string; validUntil: number } | null> } }> {
+  override async fetch() {return new Response(null,{status:404});}
+  async inspect(proof: HolderProofRequest) {
+    const {estate,chainId,origin,audience,nameIssuer} = JSON.parse(this.env.HOLDER_SITE);
+    const b = proof?.binding, a = proof?.action;
+    if (!b || !a || b.estate !== estate || b.origin !== origin || b.audience !== audience || a.issuer !== nameIssuer ||
+        a.purpose !== 'name.register' || typeof b.subject !== 'string' || !b.subject.startsWith('eip155:' + chainId + ':')) return null;
+    const decision = await this.env.ESTATE.inspect(proof);
+    if (!decision || typeof decision.proofDigest !== 'string' || !Number.isSafeInteger(decision.validUntil) ||
+        decision.validUntil <= Date.now()) return null;
+    return {proofDigest:decision.proofDigest, validUntil:decision.validUntil};
+  }
+}

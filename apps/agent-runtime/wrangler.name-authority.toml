@@ -2,8 +2,9 @@
 # spec 464): `src/evidence/name-server.ts`, port 8793, path /v1/name-authority.
 # The same three bridge Workers as the email station, each a separate release
 # with BROKER_STATION = "names", its own BROKER_CALLER secret and its own
-# private network binding. None has a route. A template: an estate's release
-# replaces every `replace-` name.
+# private network binding. None has a route. The issuer and vault bridges carry
+# the names the federation's naming station binds (ap-federation
+# apps/federated-email/names). An estate's release replaces every `replace-` name.
 name = "name-authority-template"
 compatibility_date = "2026-09-01"
 compatibility_flags = ["nodejs_compat"]
@@ -29,7 +30,7 @@ entrypoint = "NameHolderRelease"
 # Asks the naming issuer's vault whether this reservation is current, which
 # reads both chains again, before the broker mints issuance evidence.
 [env.issuer]
-name = "replace-name-delegation"
+name = "ap-federation-names-delegation-split"
 main = "src/email-authority-issuer.ts"
 workers_dev = false
 preview_urls = false
@@ -38,11 +39,11 @@ routes = []
 BROKER_STATION = "names"
 [[env.issuer.services]]
 binding = "ISSUER_STATE"
-service = "replace-name-vault"
+service = "ap-federation-names-vault-split"
 entrypoint = "IssuerState"
 
 [env.vault]
-name = "replace-name-vault-keys"
+name = "ap-federation-names-vault-keys-split"
 main = "src/email-authority-vault.ts"
 workers_dev = false
 preview_urls = false
