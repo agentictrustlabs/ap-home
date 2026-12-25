@@ -31,12 +31,16 @@ async function fixture(type: BadgeType, listStart = -1) {
     sign: async bytes => new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes as BufferSource)),
   } };
   const entries = bitstringStatusEntries({ ...profile, index: 51 });
-  const subject = email ? { mailboxVerified: true } : { name: expected.name, epoch: 2 };
+  const member = type === 'EstateMember';
+  // The issuer's member references begin with `b`.
+  const offerRef = member ? 'b' + expected.offerRef.slice(1) : expected.offerRef;
+  const subject = email ? { mailboxVerified: true } : member
+    ? { estate: expected.estate, origin: expected.origin } : { name: expected.name, epoch: 2 };
   const sign = async (over: object = {}): Promise<Offer> => ({
     type, format: 'vc+jwt',
     credential: await issueVcJwt({
       '@context': ['https://www.w3.org/ns/credentials/v2', profile.context],
-      id: 'urn:uuid:' + expected.offerRef, type: ['VerifiableCredential', profile.typeId], issuer: profile.did,
+      id: 'urn:uuid:' + offerRef, type: ['VerifiableCredential', profile.typeId], issuer: profile.did,
       holder: expected.subject, validFrom: iso(-1), validUntil: iso(599),
       credentialSubject: subject, credentialProfile: profile.pins, credentialStatus: entries, ...over,
     }, signing),
@@ -51,7 +55,7 @@ async function fixture(type: BadgeType, listStart = -1) {
   });
   const verifyOwner = vi.fn(async () => true);
   const readers: HomeVerifierOptions = {
-    now: () => now, profiles: { EmailVerified: profile, NameRegistered: profile },
+    now: () => now, profiles: { EmailVerified: profile, NameRegistered: profile, ...(member ? { EstateMember: profile } : {}) },
     resolveFacet: async () => ({ ok: true, facet }), fetchStatusList, verifyOwner,
     resolveProtectedRole: async (_type, q) => ({
       decision: 'match', checkedAt: q.now, freshUntil: q.now + 60,
@@ -59,8 +63,8 @@ async function fixture(type: BadgeType, listStart = -1) {
     }),
   };
   const verify = createHomeOfferVerifier(readers);
-  const check = async (over: object = {}) => verify(await sign(over), { ...expected, type });
-  return { sign, verify, check, readers, fetchStatusList, status, verifyOwner, subject, entries };
+  const check = async (over: object = {}) => verify(await sign(over), { ...expected, offerRef, type });
+  return { sign, verify, check, readers, fetchStatusList, status, verifyOwner, subject, entries, offerRef };
 }
 
 describe('federated Home offers', () => {
@@ -163,5 +167,57 @@ describe('federated Home offers', () => {
     f.verifyOwner.mockClear();
     expect(await f.check({ credentialSubject: { name: 'someone-else.me', epoch: 2 } })).toBe('unknown');
     expect(f.verifyOwner).not.toHaveBeenCalled();
+  });
+  it('holds a member credential only for this estate, this origin and this agent, with no chain owner read', async () => {
+    const f = await fixture('EstateMember');
+    const grant = vi.fn(f.readers.resolveProtectedRole);
+    const verify = createHomeOfferVerifier({ ...f.readers, resolveProtectedRole: grant });
+    const mine = { ...expected, offerRef: f.offerRef, type: 'EstateMember' as const };
+    const vc = await f.sign();
+    expect(await verify(vc, mine)).toBe('valid');
+    expect(grant.mock.calls[0]![0]).toBe('EstateMember');
+    expect(grant.mock.calls[0]![1]).toMatchObject({ purpose: 'estate.member', selectors: ['estate', 'origin'],
+      assurance: 'estate-attestation', audience: expected.audience });
+    expect(f.verifyOwner).not.toHaveBeenCalled();
+    // The agent may also be named inside the claims. It is this agent or nothing.
+    expect(await f.check({ credentialSubject: { id: expected.subject, ...f.subject } })).toBe('valid');
+    expect(await f.check({ credentialSubject: { id: expected.subject.replace(/2{40}$/, '9'.repeat(40)), ...f.subject } })).toBe('unknown');
+    // Another estate, origin, agent or audience is not this membership.
+    expect(await f.check({ credentialSubject: { ...f.subject, estate: 'other-estate' } })).toBe('unknown');
+    expect(await f.check({ credentialSubject: { ...f.subject, origin: 'https://other.example' } })).toBe('unknown');
+    expect(await f.check({ credentialSubject: { estate: expected.estate } })).toBe('unknown');
+    expect(await f.check({ credentialSubject: { ...f.subject, name: expected.name, epoch: 2 } })).toBe('unknown');
+    expect(await f.check({ holder: expected.subject.replace(/2{40}$/, '9'.repeat(40)) })).toBe('unknown');
+    expect(await verify(vc, { ...mine, estate: 'other-estate' })).toBe('unknown');
+    expect(await verify(vc, { ...mine, origin: 'https://other.example' })).toBe('unknown');
+    expect(await verify(vc, { ...mine, subject: expected.subject.replace(/2{40}$/, '9'.repeat(40)) })).toBe('unknown');
+    // Status, accreditation and facet are checked as for every other type.
+    f.status.add('suspension');
+    expect(await verify(vc, mine)).toBe('suspended');
+    f.status.clear();
+    f.status.add('revocation');
+    expect(await verify(vc, mine)).toBe('revoked');
+    f.status.clear();
+    expect(await createHomeOfferVerifier({ ...f.readers, resolveProtectedRole: async () => ({ decision: 'deny' }) })(vc, mine)).toBe('unknown');
+    expect(await createHomeOfferVerifier({ ...f.readers, resolveFacet: async (k, c) => {
+      const r = await f.readers.resolveFacet(k, c);
+      return r.ok ? { ...r, facet: { ...r.facet, credentialTypes: ['https://example.org/NameRegistered'] } } : r;
+    } })(vc, mine)).toBe('unknown');
+    expect(f.verifyOwner).not.toHaveBeenCalled();
+  });
+  it('never reads a credential of one type as another, and refuses an unknown or unoffered type', async () => {
+    const member = await fixture('EstateMember'), name = await fixture('NameRegistered');
+    const memberVc = await member.sign(), nameVc = await name.sign();
+    const asMember = { ...expected, offerRef: member.offerRef, type: 'EstateMember' as const };
+    // A name credential offered as a member, and a member credential offered as a name.
+    expect(await member.verify({ ...nameVc, type: 'EstateMember' }, asMember)).toBe('unknown');
+    expect(await member.verify({ ...memberVc, type: 'NameRegistered' }, { ...expected, type: 'NameRegistered' })).toBe('unknown');
+    expect(await member.verify(memberVc, { ...expected, type: 'NameRegistered' })).toBe('unknown');
+    // A member reference that is not the issuer's member prefix.
+    expect(await member.verify(memberVc, { ...asMember, offerRef: expected.offerRef })).toBe('unknown');
+    // Not offered here, or not a type at all.
+    expect(await name.verify(memberVc, asMember)).toBe('unknown');
+    expect(await member.verify(memberVc, { ...asMember, type: 'Other' as never })).toBe('unknown');
+    expect(member.verifyOwner).not.toHaveBeenCalled();
   });
 });

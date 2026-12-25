@@ -155,4 +155,74 @@ describe('private trust Worker installation', () => {
     ]) expect(()=>createTrustWorker({...env,...patch})).toThrow();
     expect(env.TRUST_FACETS.resolveFacet).not.toHaveBeenCalled();
   });
+
+  // The member type is the naming station's second type (spec 465 §4).
+  async function joined() {
+    const i=await installation(true);
+    const n=i.n.profile;
+    const {mailboxVerified:_m,epoch:_e,...terms}=n.context;
+    const member={...n,typeId:'https://catalog.example.invalid/EstateMember',
+      pins:{definitionDigest:hex('a'),policyDigest:hex('b')},rootDigest:hex('c'),
+      context:{...terms,estate:'https://catalog.example.invalid/terms#estate',origin:'https://catalog.example.invalid/terms#origin'}};
+    // One shared token facet may list exactly the station's two types.
+    const namePin={...i.n.pin,tokenFacet:{...i.n.pin.tokenFacet,credentialTypes:[n.typeId,member.typeId]}};
+    const profiles={...i.profiles,EstateMember:member};
+    const pins={...i.pins,NameRegistered:namePin,EstateMember:structuredClone(namePin)};
+    const env={...i.env,FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience,profiles}),FEDERATED_TRUST_PINS:JSON.stringify(pins)};
+    return {...i,env,member,profiles,pins,namePin};
+  }
+
+  it('routes the member type to the naming station and names that station for heads and publications',async()=>{
+    const {env,n,member,namePin}=await joined();
+    const handler=createTrustWorker(env,now);
+    const query={role:'issuer',subject:member.account,rootDigest:member.rootDigest,frameworkDigest:member.frameworkDigest,
+      ...member.pins,purpose:'estate.member',audience,selectors:['estate','origin'],maxRetentionSeconds:0,
+      onwardSharing:false,assurance:'estate-attestation',now:t};
+    expect(await (await handler.fetch(post('grant',{type:'EstateMember',query}))).json()).toEqual({decision:'indeterminate'});
+    expect(env.TRUST_NAME_GRANTS!.resolveProtectedRole).toHaveBeenCalledWith('EstateMember',query);
+    expect(env.TRUST_GRANTS.resolveProtectedRole).not.toHaveBeenCalled();
+    expect((await handler.fetch(post('facet',{keyId:member.keyId,context:n.context}))).status).toBe(200);
+    expect(env.TRUST_NAME_FACETS!.resolveFacet).toHaveBeenCalledWith(n.profile.keyId,n.context);
+    expect(env.TRUST_FACETS.resolveFacet).not.toHaveBeenCalled();
+    await handler.fetch(post('status',{url:member.revocationList}));
+    expect(env.TRUST_NAME_HEADS!.current).toHaveBeenCalledWith('NameRegistered',{...namePin,issuer:member.account});
+    expect(env.TRUST_HEADS.current).not.toHaveBeenCalled();
+    expect(env.TRUST_OWNERS!.verifyOwner).not.toHaveBeenCalled();
+  });
+
+  it('installs the member type only as the naming issuer’s second type, and stays unchanged without it',async()=>{
+    const {env,e,member,profiles,pins,namePin}=await joined();
+    expect(()=>createTrustWorker(env,now)).not.toThrow();
+    const release=(m:object,p:object=pins)=>({FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience,profiles:{...profiles,EstateMember:m}}),
+      FEDERATED_TRUST_PINS:JSON.stringify(p)});
+    for(const patch of [
+      release({...member,account:e.profile.account,did:e.profile.did}),
+      release({...member,keyId:'vc:Other'}),
+      release({...member,publicKeyJwk:e.profile.publicKeyJwk}),
+      release({...member,revocationList:member.revocationList.replace('status/','status/member/')}),
+      release({...member,frameworkDigest:hex('8')}),
+      release({...member,typeId:profiles.NameRegistered!.typeId}),
+      release({...member,typeId:'https://catalog.example.invalid/Membership'}),
+      release({...member,pins:profiles.NameRegistered!.pins}),
+      release({...member,rootDigest:profiles.NameRegistered!.rootDigest}),
+      release({...member,context:profiles.NameRegistered!.context}),
+      release({...member,context:{...member.context,name:'https://catalog.example.invalid/terms#name'}}),
+      release(member,{...pins,EstateMember:{...namePin,keyId:'revision:Other'}}),
+      release(member,{...pins,EstateMember:{...namePin,tokenList:namePin.tokenList+'2'}}),
+      release(member,{EmailVerified:pins.EmailVerified,NameRegistered:namePin}),
+      // A third type on the shared facet, or the member type on the email issuer's facet.
+      release(member,{...pins,NameRegistered:{...namePin,tokenFacet:{...namePin.tokenFacet,credentialTypes:[member.typeId,'https://catalog.example.invalid/Other']}}}),
+      release(member,{...pins,EmailVerified:{...e.pin,tokenFacet:{...e.pin.tokenFacet,credentialTypes:[e.profile.typeId,member.typeId]}}}),
+    ]) expect(()=>createTrustWorker({...env,...patch},now)).toThrow();
+    // No naming type, no member type.
+    const alone=await installation();
+    expect(()=>createTrustWorker({...alone.env,FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience,
+      profiles:{EmailVerified:alone.e.profile,EstateMember:member}}),
+      FEDERATED_TRUST_PINS:JSON.stringify({EmailVerified:alone.e.pin,EstateMember:namePin})},now)).toThrow();
+    // Without the member entries a member question is refused and names answer as before.
+    const paired=await installation(true);
+    const handler=createTrustWorker(paired.env,now);
+    expect((await handler.fetch(post('grant',{type:'EstateMember',query:{}}))).status).toBe(403);
+    expect(paired.env.TRUST_NAME_GRANTS!.resolveProtectedRole).not.toHaveBeenCalled();
+  });
 });

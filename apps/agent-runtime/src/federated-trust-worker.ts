@@ -48,11 +48,14 @@ function publicKey(jwk: Record<string, unknown> | undefined, keyId: string) {
 // Restrict the serialized configuration to Studio's public Home profile. The
 // underlying reader additionally checks DID/account, key coordinates, digests,
 // suite binding and distinct issuer-controlled list locations.
-function profile(type: BadgeType, p: HomeIssuerProfile, pin: Publication['pins']['EmailVerified']) {
+function profile(type: BadgeType, p: HomeIssuerProfile, pin: Publication['pins']['EmailVerified'], sibling?: HomeIssuerProfile) {
   fields(p, ['account', 'did', 'typeId', 'context', 'keyId', 'publicKeyJwk', 'pins',
     'rootDigest', 'frameworkDigest', 'lifetimeSeconds', 'revocationList', 'suspensionList']);
   fields(p.pins, ['definitionDigest', 'policyDigest']);
-  fields(p.context, ['holder', 'credentialProfile', 'definitionDigest', 'policyDigest',
+  check(type === 'EmailVerified' || type === 'NameRegistered' || type === 'EstateMember');
+  // A member credential claims the estate and its origin and nothing else.
+  if (type === 'EstateMember') fields(p.context, ['holder', 'credentialProfile', 'definitionDigest', 'policyDigest', 'estate', 'origin']);
+  else fields(p.context, ['holder', 'credentialProfile', 'definitionDigest', 'policyDigest',
     type === 'EmailVerified' ? 'mailboxVerified' : 'epoch'], ['name', 'mailboxVerified', 'epoch']);
   for (const [term, uri] of Object.entries(p.context)) {
     const u = new URL(uri);
@@ -74,8 +77,12 @@ function profile(type: BadgeType, p: HomeIssuerProfile, pin: Publication['pins']
   publicKey(facet.publicKeyJwk, facet.keyId);
   check(typeof facet.validFrom === 'string' && Number.isFinite(Date.parse(facet.validFrom)) &&
     (facet.validUntil === undefined || (typeof facet.validUntil === 'string' && Date.parse(facet.validUntil) > Date.parse(facet.validFrom))) &&
+    // One issuer key serves the naming type and the member type, so their one
+    // shared facet may list exactly those two. Every other facet lists its own.
     (facet.credentialTypes === undefined || (Array.isArray(facet.credentialTypes) &&
-      facet.credentialTypes.length === 1 && facet.credentialTypes[0] === p.typeId)));
+      ((facet.credentialTypes.length === 1 && facet.credentialTypes[0] === p.typeId) ||
+       (sibling !== undefined && sibling.typeId !== p.typeId && facet.credentialTypes.length === 2 &&
+        facet.credentialTypes.includes(p.typeId) && facet.credentialTypes.includes(sibling.typeId))))));
 }
 
 export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.now) {
@@ -84,9 +91,12 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
   const pins: Publication['pins'] = JSON.parse(env.FEDERATED_TRUST_PINS);
   fields(release, ['audience', 'profiles']);
   const { audience, profiles } = release;
-  fields(profiles, ['EmailVerified'], ['NameRegistered']);
+  fields(profiles, ['EmailVerified'], ['NameRegistered', 'EstateMember']);
   const paired = Object.hasOwn(profiles, 'NameRegistered');
-  fields(pins, paired ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified']);
+  // The member type exists only beside the naming type, whose issuer it shares.
+  const joined = Object.hasOwn(profiles, 'EstateMember');
+  check(!joined || paired);
+  fields(pins, [...(paired ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified']), ...(joined ? ['EstateMember'] : [])]);
   const ports = [env.TRUST_FACETS, env.TRUST_GRANTS, env.TRUST_HEADS, env.TRUST_PUBLICATIONS, env.TRUST_REVISIONS];
   const named = [env.TRUST_NAME_FACETS, env.TRUST_NAME_GRANTS, env.TRUST_NAME_HEADS, env.TRUST_NAME_PUBLICATIONS, env.TRUST_NAME_REVISIONS];
   const roles = paired ? [...ports, ...named, env.TRUST_OWNERS] : ports;
@@ -108,10 +118,23 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
   if (paired) {
     const name = profiles.NameRegistered;
     check(name && pins.NameRegistered);
-    profile('NameRegistered', name, pins.NameRegistered);
+    profile('NameRegistered', name, pins.NameRegistered, joined ? profiles.EstateMember : undefined);
     check(!name.account.endsWith(':' + audience) && name.frameworkDigest === email.frameworkDigest &&
       name.account.split(':')[1] === email.account.split(':')[1]);
     expectedDigests.push(name.pins.definitionDigest, name.pins.policyDigest, name.rootDigest);
+    if (joined) {
+      const member = profiles.EstateMember, pin = pins.EstateMember, namePin = pins.NameRegistered;
+      check(member && pin);
+      profile('EstateMember', member, pin, name);
+      // Same issuer account, DID, key, lists and publication as the naming
+      // type. Its own definition, policy and root. The reader checks this again.
+      check(member.account === name.account && member.did === name.did && member.keyId === name.keyId &&
+        member.publicKeyJwk.x === name.publicKeyJwk.x && member.publicKeyJwk.y === name.publicKeyJwk.y &&
+        member.revocationList === name.revocationList && member.suspensionList === name.suspensionList &&
+        member.frameworkDigest === name.frameworkDigest && member.typeId !== name.typeId && member.typeId !== email.typeId &&
+        JSON.stringify(pin) === JSON.stringify(namePin));
+      expectedDigests.push(member.pins.definitionDigest, member.pins.policyDigest, member.rootDigest);
+    }
   }
   check(new Set(expectedDigests).size === expectedDigests.length);
   // The station is chosen from this installation's approved profiles, never
@@ -119,9 +142,12 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
   const name = paired ? profiles.NameRegistered! : undefined;
   check(!name || (name.did !== email.did && name.account !== email.account));
   const naming = (type: BadgeType) => {
-    check(type === 'EmailVerified' || (type === 'NameRegistered' && paired));
-    return type === 'NameRegistered';
+    check(type === 'EmailVerified' || (type === 'NameRegistered' && paired) || (type === 'EstateMember' && joined));
+    return type !== 'EmailVerified';
   };
+  // The naming station publishes one status set for both of its types and
+  // answers for it under its own station type.
+  const station = (type: BadgeType): BadgeType => naming(type) ? 'NameRegistered' : type;
   const namingIssuer = (value: string, email_: string, name_?: string) => {
     check(value === email_ || (name_ !== undefined && value === name_));
     return value !== email_;
@@ -142,9 +168,9 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
     publication: {
       pins,
       current: (type, expected) => naming(type)
-        ? env.TRUST_NAME_HEADS!.current(type, expected) : env.TRUST_HEADS.current(type, expected),
+        ? env.TRUST_NAME_HEADS!.current(station(type), expected) : env.TRUST_HEADS.current(type, expected),
       read: (type, sequence) => naming(type)
-        ? env.TRUST_NAME_PUBLICATIONS!.read(type, sequence) : env.TRUST_PUBLICATIONS.read(type, sequence),
+        ? env.TRUST_NAME_PUBLICATIONS!.read(station(type), sequence) : env.TRUST_PUBLICATIONS.read(type, sequence),
       verifyStatusRevision: (token, expected) => namingIssuer(expected.issuer, email.account, name?.account)
         ? env.TRUST_NAME_REVISIONS!.verifyStatusRevision(token, expected) : env.TRUST_REVISIONS.verifyStatusRevision(token, expected),
     },

@@ -206,4 +206,81 @@ describe('private federated trust reader', () => {
     for (const delta of [{name:'other.me'}, {epoch:2}, {operationId:hex('e')}, {subject:'eip155:44:'+hex('8',40)}])
       expect(await (await post('owner',{...owner,...delta})).json()).toEqual({verified:false});
   });
+  it('lets the member type share the naming issuer only when every shared value is equal', async () => {
+    const {opts, name, email} = await fixture();
+    const member = {...name.profile, typeId:'https://catalog.example/member',
+      pins:{definitionDigest:hex('5'), policyDigest:hex('6')}, rootDigest:hex('7')};
+    const build = (profile: object = {}, pin: object = {}, other: object = {}) => createFederatedTrust({...opts,
+      profiles:{...opts.profiles, EstateMember:{...member, ...profile}, ...other},
+      publication:{...opts.publication, pins:{...opts.publication.pins, EstateMember:{...structuredClone(name.pin), ...pin}}}});
+    expect(() => build()).not.toThrow();
+    const third = await issuer('5');
+    // Partial sharing, a different key or list, the same definition, or no naming type at all.
+    for (const [profile, pin] of [
+      [{account:third.profile.account, did:third.profile.did}, {}],
+      [{keyId:'issuer-key:vc-jose:other'}, {}],
+      [{publicKeyJwk:third.profile.publicKeyJwk}, {}],
+      [{revocationList:third.profile.revocationList}, {}],
+      [{suspensionList:name.profile.suspensionList.replace('suspension', 'suspended')}, {}],
+      [{frameworkDigest:hex('e')}, {}],
+      [{typeId:name.profile.typeId}, {}],
+      [{pins:name.profile.pins}, {}],
+      [{rootDigest:name.profile.rootDigest}, {}],
+      [{}, {keyId:'revision:other'}],
+      [{}, {publicKeyJwk:third.pin.publicKeyJwk}],
+      [{}, {tokenList:name.pin.tokenList + '2'}],
+      [{}, {tokenFacet:{...name.pin.tokenFacet, keyId:'issuer-key:sd-jwt:other'}}],
+    ] as const) expect(() => build(profile, pin)).toThrow();
+    // The member type never shares with the email issuer, and no other pair may share anything.
+    expect(() => build({...email.profile, typeId:member.typeId, pins:member.pins, rootDigest:member.rootDigest}, structuredClone(email.pin))).toThrow();
+    expect(() => build({}, {}, {NameRegistered:undefined})).toThrow();
+    expect(() => createFederatedTrust({...opts, profiles:{...opts.profiles, NameRegistered:{...name.profile, publicKeyJwk:email.profile.publicKeyJwk}}})).toThrow();
+    expect(() => createFederatedTrust({...opts, profiles:{...opts.profiles, NameRegistered:{...email.profile, typeId:name.profile.typeId}},
+      publication:{...opts.publication, pins:{...opts.publication.pins, NameRegistered:email.pin}}})).toThrow();
+    // A profile without its pin, or a pin without its profile.
+    expect(() => createFederatedTrust({...opts, profiles:{...opts.profiles, EstateMember:member}})).toThrow();
+    expect(() => createFederatedTrust({...opts, publication:{...opts.publication, pins:{...opts.publication.pins, EstateMember:name.pin}}})).toThrow();
+  });
+  it('answers the member grant under its own scope and lists the member type only when the live facet does', async () => {
+    const {opts, name, grant, query} = await fixture();
+    const member = {...name.profile, typeId:'https://catalog.example/member',
+      pins:{definitionDigest:hex('5'), policyDigest:hex('6')}, rootDigest:hex('7')};
+    const live = {...name.facet, credentialTypes:[name.profile.typeId, member.typeId]};
+    vi.mocked(opts.readers.resolveFacet).mockImplementation(async () => ({ok:true as const, facet:live}));
+    vi.mocked(opts.readers.resolveProtectedRole).mockImplementation(async () =>
+      ({...grant, path:[grant.path[0]!, {subject:member.account, role:'issuer'}]}));
+    const reader = createFederatedTrust({...opts, profiles:{...opts.profiles, EstateMember:member},
+      publication:{...opts.publication, pins:{...opts.publication.pins, EstateMember:structuredClone(name.pin)},
+        read:vi.fn(async ()=>({revision:'test-publication', issuedAt:t-1, expiresAt:t+60, lists:await name.lists()}))}});
+    const post = (path:string, data:object, headers:Record<string,string> = {}) => reader.fetch(new Request('https://trust.internal/'+path,{
+      method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(data)}));
+    const mine = {role:'issuer', subject:member.account, rootDigest:member.rootDigest, frameworkDigest:member.frameworkDigest,
+      ...member.pins, purpose:'estate.member', audience, selectors:['estate','origin'], maxRetentionSeconds:0,
+      onwardSharing:false, assurance:'estate-attestation', now:t};
+    expect((await post('grant', {type:'EstateMember', query:mine})).status).toBe(200);
+    expect(opts.readers.resolveProtectedRole).toHaveBeenLastCalledWith('EstateMember', mine);
+    // The naming scope, the naming pins or the email scope do not obtain the member grant, nor the reverse.
+    for (const delta of [{purpose:'name.register'}, {selectors:['name','epoch']}, {assurance:'finalized-registry-ownership'},
+      {definitionDigest:name.profile.pins.definitionDigest}, {rootDigest:name.profile.rootDigest}, {purpose:'email.connect'}])
+      expect((await post('grant', {type:'EstateMember', query:{...mine, ...delta}})).status).toBe(403);
+    expect((await post('grant', {type:'NameRegistered', query:mine})).status).toBe(403);
+    expect((await post('grant', {type:'EstateMember', query})).status).toBe(403);
+    expect((await post('grant', {type:'Other', query:mine})).status).toBe(403);
+    expect(opts.readers.resolveProtectedRole).toHaveBeenCalledTimes(1);
+    // One issuer key, two approved types.
+    const context = {issuerAddress:name.facet.subjectAgent, issuerDid:member.did, kid:member.did + '#' + member.keyId};
+    expect((await (await post('facet', {keyId:member.keyId, context})).json()).facet.credentialTypes).toEqual([name.profile.typeId, member.typeId]);
+    live.credentialTypes = [name.profile.typeId];
+    expect((await (await post('facet', {keyId:member.keyId, context})).json()).facet.credentialTypes).toEqual([name.profile.typeId]);
+    live.credentialTypes = [member.typeId];
+    expect((await post('facet', {keyId:member.keyId, context})).status).toBe(403);
+    // The shared lists are read once, as the naming station's publication.
+    live.credentialTypes = [name.profile.typeId, member.typeId];
+    vi.mocked(opts.publication.current).mockImplementation(async () => ({issuer:member.account, sequence:2, checkedAt:t, freshUntil:t+60,
+      revisionDigest:'sha256:' + Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('test-publication'))).toString('hex')}));
+    expect((await post('status', {url:member.revocationList}, {'x-ap-status-pair':'1'})).status).toBe(200);
+    expect(vi.mocked(opts.publication.current).mock.calls.every(call => call[0] === 'NameRegistered')).toBe(true);
+    // There is no chain owner question for a member.
+    expect(opts.readers.verifyOwner).not.toHaveBeenCalled();
+  });
 });
