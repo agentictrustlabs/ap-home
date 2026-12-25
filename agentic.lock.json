@@ -25,7 +25,7 @@
     "@agenticprimitives/context": "0.0.0-alpha.32",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/coordination": "0.0.0-alpha.33",
-    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/edge-cloudflare": "0.0.0-alpha.25",
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
     "@agenticprimitives/entitlements": "0.0.0-alpha.6",

@@ -18,7 +18,7 @@
     "@agenticprimitives/audit": "1.0.0-alpha.50",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
-    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
     "@agenticprimitives/entitlements": "0.0.0-alpha.6",
     "@agenticprimitives/key-authorization": "0.0.0-alpha.27",
