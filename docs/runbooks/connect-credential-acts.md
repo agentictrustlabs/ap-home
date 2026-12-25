@@ -5,7 +5,45 @@ membership record belongs in the person's private vault. The federation
 email record and issuer stay independent. A mailbox code proves a different
 fact from an accepted connection on an estate.
 
-## Provision the estate
+## A new estate, in order
+
+From nothing to the first issued credential. Builder steps run from the
+operator's checkout, one at a time, each first with `--dry-run`:
+
+```
+ESTATE_ISSUER_PINS_FILE=<pins.json> npx tsx scripts/estate-oneclick/run.mts --request <approved request.json> --only <step> [--dry-run]
+```
+
+A dry run writes nothing, sends nothing and prints every file and command a
+real run would make. The request file is the approved one: the key service
+confirms the tenant against it. A real run needs the Cloudflare token and
+account of the estate and an `az` sign-in as the key service's operator. The
+pins file holds public values only and stays outside the repository. A pin
+listed under its `placeholders` is a stand-in: a dry run shows it and a real
+run of a step that uses it stops.
+
+| # | Step | Who | What it changes | Check |
+|---|---|---|---|---|
+| 1 | Build the estate (`estate:new`, the one-click list) | Builder | The estate's Workers, agents, tenant on the shared key service | `pnpm check:estate-shape` |
+| 2 | Make the three P-256 keys in tenant `<id>-issuer-v1` on the isolated listener. Write their ids and public keys to the pins file under `publication.keys` | Operator, on the operator host | Three keys on the listener | The listener returns each public key |
+| 3 | `--only issuer` | Builder | Town chain: the Connect agent declared a service, two facets signed and anchored. Declaration and runtime `ISSUER` with status mode `vault`. Runtime deployed. No key or caller on the shared key service | `https://<home>/a/<agent>/did.json` lists both keys |
+| 4 | `--only types-export > types.json` | Builder | Nothing | One row per credential type, each with a 32-byte digest |
+| 5 | Accreditation ceremony with `types.json`. Put the UID and root digest in the pins file | Town operator, then estate operator (Studio's `createConnectAccreditor`) | Town chain: the accreditation and its grant | The UID resolves on the town chain |
+| 6 | `--only issuance-approver` | Builder | Shared key service: key `<id>-issuance-approver` and a caller with that purpose and `EIP712` only. Its token in the custody file. `estates/<id>.issuance.json` | A second run creates nothing |
+| 7 | `--only issuance-standing` | Builder | `estates/<id>.issuance.json` gains the wire. Town chain: one `approveDigest` from the issuer agent | The step reads the digest as approved and prints the expiry. A second run sends nothing until 7 days remain |
+| 8 | Create the two private network services to the operator host (issue 8791, publication 8799). Put their ids in the pins file | Operator | Cloudflare private network services | Each id is a UUID in the account |
+| 9 | `--only issuer-host` | Builder | Vault and runtime settings, tokens as secrets, both deployed | The step ends `done` |
+| 10 | `--only mailbox-challenge` | Builder | Worker `<id>-mailbox-challenge` with its receipt key as a secret. Receipt pins on vault, runtime and Home. All three deployed | A second run changes nothing |
+| 11 | `--only issuance-workers` | Builder | Workers `<id>-issuance-approver` then `<id>-issuance-authority`, their secrets, the runtime's `ESTATE_CREDENTIAL_EVIDENCE` binding and `CREDENTIAL_EVIDENCE` secret. Runtime deployed | The step ends `done` |
+| 12 | `--only issuer-pins > host.json` | Builder | Nothing | No value in angle brackets other than the operator's own |
+| 13 | Install the estate station: `authority.json`, `callers.json`, `publication.json`, `publication-callers.json` from `host.json`, then start both processes | Operator, on the operator host | The two processes on the operator host | Each process answers its health route |
+| 14 | `--only issuer-enrol` | Builder | Enrolment at sequence 1 | `enrolled`. `pending` means run it again |
+| 15 | The first resident connects at the Home | A person | The first credential: issued through the authority, approver and station, kept in her vault | She sees the membership credential in her Home |
+| 16 | `--only issuer-founded` | Builder | Nothing | The issuer is founded and its lists are published for the current sequence |
+
+Steps 2, 5, 8, 13 and 15 are outside the builder. Steps 4, 12 and 16 change nothing.
+
+## What provisioning sets up
 
 1. Register the Connect facets and use the [publication runbook](issuer-publication.md)
    to install the private publisher. Enroll the authenticated empty inventory
@@ -469,15 +507,23 @@ token against `operatorSha256`. A status command is not relayed.
 
 Run one at a time: `run.mts --only <step>`, with `--dry-run` first. None is
 part of the one-click list. Each prints what it reads and what it changes.
+[A new estate, in order](#a-new-estate-in-order) gives the sequence.
 
-1. `issuer-types`: the facets name every credential type (three on the JOSE facet).
-2. `issuer-host`: status mode `vault`, the vault and runtime settings, the tokens as secrets, both Workers deployed. It needs `ESTATE_ISSUER_PINS_FILE`, the operator's public pins, which name the three status keys on the isolated listener under `publication.keys`. It refuses facets that are not over those keys. It prints the entries the operator installs for the publication process.
-3. `issuer-enrol`: enrolment at sequence 1 through the host's `enrol()`. `pending` means run it again.
-4. `issuer-founded`: the founding credential check.
+- `issuer`: with the operator's pins, the facets are built over the listener's public keys (`publication.keys`). The shared key service is not asked and the runtime gets no `AKCS_ISSUER_TOKEN`.
+- `issuer-types`: the facets name every credential type (three on the JOSE facet).
+- `issuance-approver`: key A and its caller on the shared key service. Purpose `issuance-approver:<id>`, signing purpose `EIP712` only.
+- `issuance-standing`: the standing wire, its pins and the one `approveDigest`. It keeps a wire with more than 7 days left.
+- `issuer-host`: status mode `vault`, the vault and runtime settings, the tokens as secrets, both Workers deployed. It refuses facets that are not over the pinned keys.
+- `mailbox-challenge`: the mailbox Worker and its P-256 receipt key. The public key is pinned on the vault, runtime, Home and both issuance Workers.
+- `issuance-workers`: the approver and authority Workers from `apps/agent-runtime/wrangler.estate-approver.toml` and `wrangler.estate-authority.toml`, written as `wrangler.<id>-issuance-*.toml`, deployed approver first.
+- `types-export`: the accreditation `types.json`.
+- `issuer-pins`: the `authority.json` and `publication.json` blocks for the operator host.
+- `issuer-enrol`: enrolment at sequence 1 through the host's `enrol()`. `pending` means run it again.
+- `issuer-founded`: the founding credential check.
 
-The builder makes no status key and no status caller. It does not stage the
-authority or approver Workers. Their templates are
-`apps/agent-runtime/wrangler.estate-authority.toml` and
-`wrangler.estate-approver.toml`.
+The builder makes no issuing key and no status key. Public results are in
+`estates/<id>.issuance.json`. Tokens are in the custody file only. A runtime
+that already holds a `CREDENTIAL_EVIDENCE` secret from another path keeps it:
+pin that caller's digest as `issuance.issuerCallerSha256`.
 
 `run.mts --only issuer-operator --act read` (or `enrol`) prints the host's answer.
