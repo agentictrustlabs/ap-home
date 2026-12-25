@@ -13,7 +13,7 @@ const kms = { answer: { ok: false, reason: 'unset' } as { ok: true; agentId: str
 vi.mock('../_lib/kms-resolve', () => ({ resolveKmsAgent: async () => { kms.calls++; return kms.answer; } }));
 vi.mock('../_lib/retired-facet', () => ({ retiredFacet: async () => false }));
 
-import { generateBrokerKeypair } from '@agenticprimitives/connect';
+import { generateBrokerKeypair, mintAgentSession } from '@agenticprimitives/connect';
 import { onRequestPost as start } from './email-start';
 import { onRequestPost as verify } from './email-verify';
 import { readMailboxReceipt } from '../_lib/mailbox-challenge';
@@ -318,6 +318,62 @@ describe('sign-in with the mailbox challenge binding', () => {
     expect((await third.signUp(AGENT, '')).status).toBe(200);
     expect((await third.signUp(AGENT, '__Secure-ap_mailbox=unknown')).status).toBe(200);
     expect(none.state.binds).toBe(0);
+  });
+});
+
+describe('a signed-in person verifies an email (the link path)', () => {
+  // A person who signed in with a passkey holds no receipt. Their session on the same two routes runs the estate's
+  // challenge for THEIR agent, so the receipt it leaves is one an issuance request from that session can present.
+  const PASSKEY_AGENT = 'eip155:34348:0x' + 'ef'.repeat(20);
+  async function passkeySession(env: Env, sub = PASSKEY_AGENT): Promise<string> {
+    const { getServer } = await import('../_lib/server-broker');
+    const { signer } = await getServer(env as never);
+    return mintAgentSession({ sub: sub as never, principal: { kind: 'passkey', id: '0x' + '11'.repeat(32), assurance: 'onchain-confirmed', role: 'custody-grade' },
+      assurance: 'onchain-confirmed', aud: 'demo-sso', iss: ORIGIN, ttlSeconds: 600 }, signer);
+  }
+  const signedIn = (path: string, body: unknown, token: string) =>
+    new Request(`${ORIGIN}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-real-ip': '203.0.113.9', authorization: `Bearer ${token}` } });
+
+  it('the code is checked for the session’s agent, the receipt is kept for that agent, and no new session is minted', async () => {
+    const s = await service();
+    const env = await bound(s);
+    const token = await passkeySession(env);
+    expect(await readMailboxReceipt(env.AUTH_CODES, env as never, PASSKEY_AGENT)).toBeNull();
+    expect((await start({ request: signedIn('/connect/email/start', { email: EMAIL }, token), env } as never)).status).toBe(200);
+    const r = await verify({ request: signedIn('/connect/email/verify', { email: EMAIL, otp: s.mailed[0]! }, token), env } as never);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ status: 'linked', via: 'email' });
+    // The challenge service was asked about the signed-in agent, never the address's own home.
+    expect(s.state.checks).toEqual([{ agent: PASSKEY_AGENT }]);
+    expect(kms.calls).toBe(0);
+    const jws = await readMailboxReceipt(env.AUTH_CODES, env as never, PASSKEY_AGENT);
+    expect(jws).toBeTruthy();
+    const v = await verifyMailboxReceipt(jws!, { key: s.publicKey, estate: ESTATE, origin: ORIGIN, audience: AUDIENCE, agent: PASSKEY_AGENT, now: Math.floor(Date.now() / 1000) });
+    expect(v.ok).toBe(true);
+    expect(await readMailboxReceipt(env.AUTH_CODES, env as never, AGENT)).toBeNull();
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBe(PASSKEY_AGENT);
+    expect(r.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('a wrong code, a failed service or a receipt for another agent links nothing and keeps no receipt', async () => {
+    const s = await service();
+    const env = await bound(s);
+    const token = await passkeySession(env);
+    await start({ request: signedIn('/connect/email/start', { email: EMAIL }, token), env } as never);
+    const bad = await verify({ request: signedIn('/connect/email/verify', { email: EMAIL, otp: wrong(s.mailed[0]!) }, token), env } as never);
+    expect(bad.status).toBe(400);
+    s.state.down = true;
+    expect((await verify({ request: signedIn('/connect/email/verify', { email: EMAIL, otp: s.mailed[0]! }, token), env } as never)).status).toBe(503);
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+    expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+
+    const other = await service({ agentInReceipt: OTHER_AGENT });
+    const env2 = await bound(other);
+    const token2 = await passkeySession(env2);
+    await start({ request: signedIn('/connect/email/start', { email: EMAIL }, token2), env: env2 } as never);
+    expect((await verify({ request: signedIn('/connect/email/verify', { email: EMAIL, otp: other.mailed[0]! }, token2), env: env2 } as never)).status).toBe(503);
+    expect(await readEmailFacet(env2.AUTH_CODES, EMAIL)).toBeNull();
+    expect(keys(env2, 'mailbox-receipt:')).toHaveLength(0);
   });
 });
 

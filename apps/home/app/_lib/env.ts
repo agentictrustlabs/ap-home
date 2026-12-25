@@ -71,6 +71,8 @@ export function makeEnv(): Env {
     MAILBOX_RECEIPT_ESTATE: t(process.env.MAILBOX_RECEIPT_ESTATE),
     MAILBOX_RECEIPT_ORIGIN: t(process.env.MAILBOX_RECEIPT_ORIGIN),
     MAILBOX_RECEIPT_AUDIENCE: t(process.env.MAILBOX_RECEIPT_AUDIENCE),
+    // Spec 465 D12: `true` ⇒ the estate issues Email Verified from the sign-in code's receipt. Off by default.
+    ESTATE_EMAIL_CREDENTIAL: t(process.env.ESTATE_EMAIL_CREDENTIAL),
     // The domain rule (naming-ticket.ts): on unless this says 'off' (off for end-to-end testing, the owner's choice).
     NAMING_DOMAIN_RULE: t(process.env.NAMING_DOMAIN_RULE),
     ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),
