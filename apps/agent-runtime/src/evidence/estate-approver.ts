@@ -51,12 +51,15 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       !/^0x[0-9a-f]{64}$/.test(caller.tokenHash) || !Number.isSafeInteger(caller.validFrom) ||
       !Number.isSafeInteger(caller.expiresAt) || caller.validFrom >= caller.expiresAt) throw Error('invalid_approver_config');
   return async function approve(request: Request): Promise<Response> {
+    // Which check refused, for the operator's log: a fixed word. The answer stays the one 403.
+    let stage = 'caller';
     try {
       const token = /^Bearer ([\w-]{43,256})$/.exec(request.headers.get('authorization') ?? '')?.[1];
       if (request.url !== origin + '/v1/credential-issue-grants' || request.method !== 'POST' ||
           ['cookie', 'origin', 'sec-fetch-site'].some(name => request.headers.has(name)) ||
           !token || !timingSafeEqual(Buffer.from(caller.tokenHash), Buffer.from(sha256(new TextEncoder().encode(token)))))
         throw Error();
+      stage = 'proposal';
       const config = authorityConfig.parse(ports.config());
       const snapshot = intentDigest(config);
       const { id, intent } = proposal.parse(await privateCredentialJson(request, 8192));
@@ -78,10 +81,16 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
             snapshot !== intentDigest(authorityConfig.parse(ports.config()))) throw Error();
         return at;
       }
+      stage = 'window';
       current();
-      const [connection, badge] = await Promise.all([ports.readConnection(order), ports.readApprovedBadge(order)]);
+      stage = 'read';
+      const [connection, badge] = await Promise.all([
+        ports.readConnection(order).catch((e) => { stage = 'read_connection'; throw e; }),
+        ports.readApprovedBadge(order).catch((e) => { stage = 'read_badge'; throw e; })]);
+      stage = 'badge';
       const approval = structuredClone({ connection, badge });
       const { credentialDigest, expiresAt } = checkEstateBadge(order, config.chainId, pins, approval, current());
+      stage = 'accreditation';
       const authorized = await ports.accredited({
         issuer: 'eip155:' + config.chainId + ':' + order.subject, typeId: order.credentialType,
         definitionDigest: pins.definitionDigest, now: current(),
@@ -95,10 +104,13 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
         credentialDigest, credentialTypeDigest: pins.definitionDigest, policyDigest: pins.policyDigest,
         issuerKeyId: order.keyId, audience: config.audience, ruleId: row.ruleId,
       };
+      stage = 'mandate';
       const chain = await ports.mandate({ actor, order, step, now: current() });
       if (!chain?.wire || !chain.standing || current() >= expiresAt) throw Error();
       return Response.json({ id, wire: chain.wire, standing: chain.standing, approval }, { headers });
-    } catch {
+    } catch (e) {
+      console.warn(JSON.stringify({ kind: 'estate_approver_refused', stage,
+        ...(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? { error: e.message } : {}) }));
       return Response.json({ error: 'issuer_grant_denied' }, { status: 403, headers });
     }
   };
