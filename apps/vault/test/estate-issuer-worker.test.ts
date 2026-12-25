@@ -8,7 +8,7 @@ import { verifyStatusRevision } from '@agenticprimitives/verifiable-credentials'
 import { LocalEs256Signer, p256JwkThumbprint } from '@agenticprimitives/key-custody';
 import { estateIssuerFacet, type EstateIssuerV1 } from '@ap-home/shared/estate-issuer';
 import { estateIssuerWorker, type EstateIssuerEnv, type ListPublisherSeams } from '../src/estate-issuer-worker.js';
-import { createRevisionBroker, ledgerAllows, revisionCommitment, REVISION_EVIDENCE_PATH, type RevisionBrokerPins } from '../../agent-runtime/src/evidence/revision-broker.js';
+import { createEstatePublication, createRevisionBroker, ESTATE_PUBLICATION_PATH, ledgerAllows, revisionCommitment, type EstatePublicationPorts, type PublicationSignRequest, type RevisionBrokerPins } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
 import { statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { estateIssuerPins, type EstateIssuerPins } from '../src/estate-issuer-composition.js';
 import { ESTATE_CREDENTIAL_TYPES } from '../../agent-runtime/src/estate-credential-types.js';
@@ -413,83 +413,89 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
   });
 
   // ── the list publisher ────────────────────────────────────────────────────────────────────────────────────────
-  /** A key service and a revision broker, as far as the publisher meets them. The key service applies the revision
-   *  evidence rules of the real one (faithkms crates/akcs-auth/src/evidence.rs `check_revision_authority`). */
+  /** The estate station's publication process and the isolated key-service listener behind it, as far as the
+   *  publisher meets them. The station is the real decision (estate-publication-broker.ts) over the same chain, its
+   *  own ledger and its own evidence key. The key service applies the rules of the real one: a list is signed only
+   *  for its own key and role and never with evidence; a revision only under the revision evidence rules (faithkms
+   *  crates/akcs-auth/src/evidence.rs `check_revision_authority`). The vault Worker holds no key-service token. */
   async function publishing() {
-    const TENANT = 'hope-tenant', REVISION_KEY = '11111111-2222-4333-8444-555555555555', PUBLICATION_KEY = 'issuer-publication:hope-connect-1';
+    const TENANT = 'hope-issuer-v1', REVISION_KEY = '11111111-2222-4333-8444-555555555555', PUBLICATION_KEY = 'issuer-publication:hope-connect-1';
     const EVIDENCE = { issuer: 'https://revision-evidence.example', audience: 'key-service-revision' };
-    const brokerToken = 'b'.repeat(43);
-    const keys = { jose: LocalEs256Signer.generate(), sdJwt: LocalEs256Signer.generate(), revision: LocalEs256Signer.generate(), evidence: LocalEs256Signer.generate() };
+    const stationToken = 'b'.repeat(43);
+    const keys = { jose: LocalEs256Signer.generate(), sdJwt: LocalEs256Signer.generate(), revision: LocalEs256Signer.generate(), evidence: LocalEs256Signer.generate(), stranger: LocalEs256Signer.generate() };
     const bare = (k: LocalEs256Signer) => { const { x, y } = k.publicJwk(); return { kty: 'EC' as const, crv: 'P-256' as const, x, y }; };
     const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt', key: LocalEs256Signer, akcsKeyId: string) => ({ suite, akcsKeyId, attestation: hex('9', 64),
       document: { facet: estateIssuerFacet({ agent: issuer, estate: 'hope', suite, publicKeyJwk: bare(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' as const } });
     const record = { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent: issuer, chainId: 41, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose', keys.jose, 'akcs-jose'), facet('es256-sd-jwt', keys.sdJwt, 'akcs-sd')] } as unknown as EstateIssuerV1;
-    const calls = { lists: 0, revisions: 0, evidence: 0, publicKeys: 0, refusedByKeyService: [] as string[] };
+    const calls = { lists: 0, revisions: 0, asked: 0, refusedByKeyService: [] as string[] };
     const sha256hex = async (bytes: Uint8Array) => '0x' + Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
     const seams: ListPublisherSeams = {
       liveness: async (r) => r.facets.map((f) => ({ keyId: f.document.facet.keyId, facet: f.document.facet, live: true as const })) as never,
-      createSigner: async (config, request) => {
-        calls.publicKeys++;
-        const token = await config.tokenProvider();
-        const key = { 'akcs-jose': keys.jose, 'akcs-sd': keys.sdJwt, [REVISION_KEY]: keys.revision }[request.keyId]!;
-        const list = request.signingPurpose === 'ES256_STATUS_SHA256';
-        return { alg: 'ES256' as const, publicJwk: () => bare(key), async sign(message: Uint8Array) {
-          const refuse = (why: string): never => { calls.refusedByKeyService.push(why); throw Error('key service: ' + why); };
-          if (config.tenantId !== TENANT) refuse('tenant');
-          if (list) {
-            // Lists: the `<estate>-issuer` caller, and an evidence token is refused for this purpose.
-            if (token !== 'list-caller' || request.evidence || request.keyId === REVISION_KEY) refuse('list caller');
-            calls.lists++;
-            return key.sign(message);
-          }
-          if (token !== 'revision-caller' || request.keyId !== REVISION_KEY || !request.evidence) refuse('revision caller');
-          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', message));
-          const { audience, evidenceToken } = await request.evidence!({ message, digest });
-          const [h, c, sig] = evidenceToken.split('.') as [string, string, string];
-          const claims = JSON.parse(Buffer.from(c, 'base64url').toString()) as Record<string, unknown>;
-          const revision = JSON.parse(Buffer.from(Buffer.from(message).toString().split('.')[1]!, 'base64url').toString()) as { iss: string; sequence: number };
-          const jwsHeader = JSON.parse(Buffer.from(Buffer.from(message).toString().split('.')[0]!, 'base64url').toString()) as { kid: string };
-          const now = Math.floor(Date.now() / 1000);
-          const evidenceKey = await crypto.subtle.importKey('jwk', bare(keys.evidence), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-          if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, evidenceKey, Buffer.from(sig, 'base64url'), new TextEncoder().encode(h + '.' + c))) refuse('evidence signature');
-          if (Object.keys(claims).sort().join() !== 'aud,digest,exp,iat,iss,key_id,publication_key_id,signing_purpose,status_sequence,sub,tenant_id') refuse('unknown claim');
-          if (audience !== jwsHeader.kid || claims.iss !== EVIDENCE.issuer || claims.aud !== EVIDENCE.audience || claims.sub !== revision.iss || claims.tenant_id !== config.tenantId ||
-              claims.key_id !== request.keyId || claims.publication_key_id !== jwsHeader.kid || claims.status_sequence !== String(revision.sequence) ||
-              claims.signing_purpose !== 'ES256_STATUS_REVISION_SHA256' || claims.digest !== await sha256hex(message) ||
-              (claims.iat as number) > now || (claims.exp as number) <= now || (claims.exp as number) - (claims.iat as number) > 60) refuse('evidence claims');
-          calls.revisions++;
-          return key.sign(message);
-        } } as never;
-      },
     };
+    const listener = { wrongKey: false, revisionInputs: [] as string[] };
+    async function keyService(request: PublicationSignRequest): Promise<Uint8Array> {
+      const refuse = (why: string): never => { calls.refusedByKeyService.push(why); throw Error('key service: ' + why); };
+      const { message } = request;
+      if (request.purpose === 'ES256_STATUS_SHA256') {
+        // Lists: each key through its own role's caller, and an evidence token is refused for this purpose.
+        const key = request.keyId === 'akcs-jose' && request.role === 'bitstring' ? keys.jose : request.keyId === 'akcs-sd' && request.role === 'token' ? keys.sdJwt : refuse('list caller');
+        if (request.evidence) refuse('evidence on a list');
+        calls.lists++;
+        return (listener.wrongKey ? keys.stranger : key).sign(message);
+      }
+      if (request.role !== 'publication' || request.keyId !== REVISION_KEY || !request.evidence) refuse('revision caller');
+      const { audience, evidenceToken } = request.evidence!;
+      const [h, c, sig] = evidenceToken.split('.') as [string, string, string];
+      const claims = JSON.parse(Buffer.from(c, 'base64url').toString()) as Record<string, unknown>;
+      const revision = JSON.parse(Buffer.from(Buffer.from(message).toString().split('.')[1]!, 'base64url').toString()) as { iss: string; sequence: number };
+      const jwsHeader = JSON.parse(Buffer.from(Buffer.from(message).toString().split('.')[0]!, 'base64url').toString()) as { kid: string };
+      const now = Math.floor(Date.now() / 1000);
+      const evidenceKey = await crypto.subtle.importKey('jwk', bare(keys.evidence), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, evidenceKey, Buffer.from(sig, 'base64url'), new TextEncoder().encode(h + '.' + c))) refuse('evidence signature');
+      if (Object.keys(claims).sort().join() !== 'aud,digest,exp,iat,iss,key_id,publication_key_id,signing_purpose,status_sequence,sub,tenant_id') refuse('unknown claim');
+      if (audience !== jwsHeader.kid || claims.iss !== EVIDENCE.issuer || claims.aud !== EVIDENCE.audience || claims.sub !== revision.iss || claims.tenant_id !== TENANT ||
+          claims.key_id !== request.keyId || claims.publication_key_id !== jwsHeader.kid || claims.status_sequence !== String(revision.sequence) ||
+          claims.signing_purpose !== 'ES256_STATUS_REVISION_SHA256' || claims.digest !== await sha256hex(message) ||
+          (claims.iat as number) > now || (claims.exp as number) <= now || (claims.exp as number) - (claims.iat as number) > 60) refuse('evidence claims');
+      calls.revisions++;
+      listener.revisionInputs.push(Buffer.from(message).toString());
+      return keys.revision.sign(message);
+    }
     const w = await world({
-      ESTATE_ISSUER_RECORD: JSON.stringify(record), ISSUER_REVISION: JSON.stringify({ keyId: PUBLICATION_KEY, akcsKeyId: REVISION_KEY, publicKeyJwk: bare(keys.revision) }),
-      AKCS_BASE_URL: 'https://kms.example', AKCS_TENANT_ID: TENANT, AKCS_ISSUER_TOKEN: 'list-caller', AKCS_ISSUER_REVISION_TOKEN: 'revision-caller',
-      UNIVERSAL_SIGNATURE_VALIDATOR: hex('f'), REVISION_EVIDENCE_TOKEN: brokerToken,
-      REVISION_EVIDENCE: { fetch: async (url, init) => broker(url, init) },
+      ESTATE_ISSUER_RECORD: JSON.stringify(record), ISSUER_REVISION: JSON.stringify({ keyId: PUBLICATION_KEY, publicKeyJwk: bare(keys.revision) }),
+      UNIVERSAL_SIGNATURE_VALIDATOR: hex('f'), ESTATE_PUBLICATION_TOKEN: stationToken,
+      ESTATE_PUBLICATION: { fetch: async (url, init) => station(url, init) },
     }, seams);
-    // The operator's broker: the real decision, over the same chain, its own ledger and its own key.
     const brokerPins: RevisionBrokerPins = { estate: 'hope', issuer: caip, homeOrigin: w.pins.homeOrigin, lists: w.pins.facets, tenantId: TENANT, keyId: REVISION_KEY, publicationKeyId: PUBLICATION_KEY,
       evidence: EVIDENCE, chainId: 41, townEpoch: 'ep_town', resolver: w.pins.resolver, predicate: w.pins.predicate, maxPerHour: 6 };
     const ledger: { sequence: number; issuedAt: number; at: number }[] = [];
+    const attempts: number[] = [];
     const chain = pinnedChainPort({ chainId: 41, epoch: 'ep_town', rpc: (m, p) => w.town.rpc(m, p), finality: w.town.finality });
-    const decide = createRevisionBroker(brokerPins, {
+    const ports: EstatePublicationPorts = {
       now: Date.now, signer: { alg: 'ES256', kid: p256JwkThumbprint(bare(keys.evidence)), sign: async (m) => keys.evidence.sign(m) },
       readCommitment: () => chain.readAtHead({ address: w.pins.resolver, abi: SIM_ABI, functionName: 'getBytes32Property', args: [issuer, w.pins.predicate] }),
-      ledger: { advance(entry) {
-        if (!ledgerAllows(ledger.at(-1) ?? null, ledger.filter((r) => r.at > entry.at - 3600).length, entry)) return false;
-        ledger.push(entry);
-        return true;
-      } },
-    });
-    const brokerState = { down: false, requests: [] as string[] };
-    async function broker(url: string, init?: RequestInit): Promise<Response> {
-      calls.evidence++;
+      ledger: {
+        advance(entry) {
+          if (!ledgerAllows(ledger.at(-1) ?? null, ledger.filter((r) => r.at > entry.at - 3600).length, entry)) return false;
+          ledger.push(entry);
+          return true;
+        },
+        attempt(_kind, at, max) { if (attempts.filter((t) => t > at - 3600).length >= max) return false; attempts.push(at); return true; },
+      },
+      sign: keyService,
+    };
+    const stationKeys = { lists: [{ akcsKeyId: 'akcs-jose', publicKeyJwk: bare(keys.jose) }, { akcsKeyId: 'akcs-sd', publicKeyJwk: bare(keys.sdJwt) }], revision: { publicKeyJwk: bare(keys.revision) } } as const;
+    const publishAtStation = createEstatePublication(brokerPins, stationKeys, ports);
+    /** The revision's own check, chain read and ledger, as the publication runs it on the bytes it built. */
+    const decide = createRevisionBroker(brokerPins, ports);
+    const brokerState = { down: false, requests: [] as string[], answer: undefined as undefined | ((answer: { lists: Record<string, string>; revision: string }) => unknown) };
+    async function station(url: string, init?: RequestInit): Promise<Response> {
+      calls.asked++;
       brokerState.requests.push(String(init?.body));
-      if (brokerState.down) return Response.json({ error: 'revision_unavailable' }, { status: 503 });
-      if (!url.endsWith(REVISION_EVIDENCE_PATH) || (init!.headers as Record<string, string>)['x-ap-authorization'] !== 'Bearer ' + brokerToken) return Response.json({ error: 'revision_refused' }, { status: 403 });
-      try { return Response.json(await decide(JSON.parse(String(init!.body)))); }
-      catch (e) { return Response.json({ error: (e as Error).message }, { status: (e as Error).message === 'revision_unavailable' ? 503 : 403 }); }
+      if (brokerState.down) return Response.json({ error: 'publication_unavailable' }, { status: 503 });
+      if (!url.endsWith(ESTATE_PUBLICATION_PATH) || (init!.headers as Record<string, string>)['x-ap-authorization'] !== 'Bearer ' + stationToken) return Response.json({ error: 'publication_refused' }, { status: 403 });
+      try { const answer = await publishAtStation(JSON.parse(String(init!.body))); return Response.json(brokerState.answer ? await brokerState.answer(answer) : answer); }
+      catch (e) { return Response.json({ error: (e as Error).message }, { status: (e as Error).message === 'publication_unavailable' ? 503 : 403 }); }
     }
     const served = (path: string) => (new w.made.IssuerPublicStatus({} as never, w.env) as unknown as { get(path: string): Promise<{ status: number; body: string; contentType: string; cacheSeconds?: number }> }).get(path);
     const revisionUrl = w.pins.homeOrigin + '/status/revision';
@@ -504,17 +510,17 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
         publicKeyJwk: bare(keys.revision), nowSeconds: Math.floor(Date.now() / 1000),
         lists: { revocation: { url: url(listPaths[0]!), body: lists[0]!.body }, suspension: { url: url(listPaths[1]!), body: lists[1]!.body }, token: { url: url(listPaths[2]!), body: lists[2]!.body } } });
     }
-    return { w, calls, served, listPaths, strangerVerifies, brokerState, brokerPins, ledger, decide };
+    return { w, calls, served, listPaths, strangerVerifies, brokerState, brokerPins, ledger, decide, publishAtStation, listener, keys, attempts };
   }
 
-  it('publishes the three lists and the revision from the clock, with the broker’s evidence, and serves the kept bytes', async () => {
+  it('publishes the three lists and the revision from the clock with ONE request to the station, and serves the kept bytes', async () => {
     const { w, calls, served, listPaths, strangerVerifies, ledger } = await publishing();
     // Not enrolled: nothing is published and nothing is served.
     expect((await served('/status/revision')).status).toBe(503);
     await w.enrol();
     await w.tick();
     // Head 1, an empty inventory: one complete set, signed once.
-    expect(calls).toMatchObject({ lists: 3, revisions: 1, evidence: 1, refusedByKeyService: [] });
+    expect(calls).toMatchObject({ lists: 3, revisions: 1, asked: 1, refusedByKeyService: [] });
     expect(await w.clock().lists()).toMatchObject({ state: 'published', sequence: 1 });
     expect(await strangerVerifies(1)).toBe(true);
     const revision = await served('/status/revision');
@@ -528,7 +534,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     await w.tick();
     expect(await w.issue()).toMatchObject({ state: 'delivered' });
     await w.tick();
-    expect(calls).toMatchObject({ lists: 3, revisions: 1, evidence: 1 });
+    expect(calls).toMatchObject({ lists: 3, revisions: 1, asked: 1 });
     expect(await w.clock().lists()).toMatchObject({ state: 'current', sequence: 1 });
     expect((await served('/status/revision')).body).toBe(revision.body);
 
@@ -537,7 +543,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     w.pass(3_600_000);
     await w.tick();
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 }, lastError: null });
-    expect(calls).toMatchObject({ lists: 6, revisions: 2, evidence: 2, refusedByKeyService: [] });
+    expect(calls).toMatchObject({ lists: 6, revisions: 2, asked: 2, refusedByKeyService: [] });
     expect(await strangerVerifies(2)).toBe(true);
     expect(ledger.map((r) => r.sequence)).toEqual([1, 2]);
 
@@ -553,7 +559,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect((await w.host().read(tokens.operator) as unknown as { lists: unknown }).lists).toMatchObject({ sequence: head });
   });
 
-  it('keeps serving the last set while the broker is away, never past its validity, and never signs a revision without evidence', async () => {
+  it('keeps serving the last set while the station is away, never past its validity, and never signs a revision without evidence', async () => {
     const { w, calls, served, brokerState, strangerVerifies } = await publishing();
     await w.enrol();
     await w.tick();
@@ -566,7 +572,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     // The chain is at head 2; the revision for it could not be signed. The set for head 1 is still the one served: a
     // reader that holds a revision to the chain refuses it by its sequence.
     expect(calls.revisions).toBe(1);
-    expect(await w.clock().lists()).toMatchObject({ state: 'failed', error: 'revision_evidence_unavailable' });
+    expect(await w.clock().lists()).toMatchObject({ state: 'failed', error: 'estate_publication_unavailable' });
     expect((await w.clock().published())!.sequence).toBe(1);
     w.pass(48 * 3_600_000);
     expect((await served('/status/revision')).status).toBe(503);
@@ -577,11 +583,41 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect((await served('/status/revision')).status).toBe(200);
   });
 
-  it('refuses at the broker: another estate’s caller, a head the chain does not carry, a sequence going back, a changed address', async () => {
-    const { w, brokerState, brokerPins, decide } = await publishing();
+  it('refuses at the station: another estate, a head the chain does not carry, a sequence going back, a changed address', async () => {
+    const { w, calls, brokerState, brokerPins, decide, publishAtStation, listener, attempts } = await publishing();
     await w.enrol();
     await w.tick();
-    const good = JSON.parse(brokerState.requests.at(-1)!) as { estate: string; signingInput: string; head: { sequence: number; count: number; inventoryDigest: string } };
+    // What the vault sent: the head and three unsigned lists. No token of a key service, no revision bytes.
+    const sent = JSON.parse(brokerState.requests.at(-1)!) as { estate: string; head: { sequence: number; count: number; inventoryDigest: string }; lists: Record<string, string> };
+    expect(Object.keys(sent).sort()).toEqual(['estate', 'head', 'lists']);
+    expect(Object.keys(sent.lists).sort()).toEqual(['revocation', 'suspension', 'token']);
+    expect(Object.values(sent.lists).every((l) => l.split('.').length === 2)).toBe(true);
+    // The whole request, refused before any signature is asked of the key service.
+    const before = { ...calls };
+    const refusedWhole = async (request: unknown) => expect(publishAtStation(request)).rejects.toThrow('publication_refused');
+    const editList = (input: string, change: (payload: Record<string, unknown>) => void) => {
+      const [h, c] = input.split('.') as [string, string];
+      const payload = JSON.parse(Buffer.from(c, 'base64url').toString()) as Record<string, unknown>;
+      change(payload);
+      return h + '.' + b64u(JSON.stringify(payload));
+    };
+    await refusedWhole({ ...sent, estate: 'other' });
+    await refusedWhole({ ...sent, extra: 1 });
+    await refusedWhole({ ...sent, head: { ...sent.head, count: 1 } });                             // not the head the chain carries
+    await refusedWhole({ ...sent, head: { ...sent.head, sequence: 2 } });
+    await refusedWhole({ ...sent, lists: { ...sent.lists, revocation: sent.lists.suspension } });  // a list under another purpose
+    await refusedWhole({ ...sent, lists: { ...sent.lists, token: editList(sent.lists.token!, (p) => { p.sub = 'https://elsewhere.example/status/x/token/0'; }) } });
+    await refusedWhole({ ...sent, lists: { ...sent.lists, token: editList(sent.lists.token!, (p) => { p.exp = (p.iat as number) + 49 * 3600; }) } });
+    await refusedWhole({ ...sent, lists: { ...sent.lists, revocation: editList(sent.lists.revocation!, (p) => { p.id = 'https://elsewhere.example/status/x/revocation/0'; }) } });
+    expect(calls).toEqual(before);
+    // A list the key service signed with another key is not used, and no revision is asked for.
+    listener.wrongKey = true;
+    await refusedWhole(sent);
+    listener.wrongKey = false;
+    expect(calls.revisions).toBe(before.revisions);
+    // Its hour: `maxPerHour` requests reach the key service, then none.
+    expect(attempts.length).toBe(2);
+    const good = { estate: sent.estate, head: sent.head, signingInput: listener.revisionInputs.at(-1)! };
     // The broker's commitment is the vault's own.
     expect(revisionCommitment(brokerPins, good.head as never)).toBe(statusCommitmentCall({ chainId: 41, issuer, resolver: w.pins.resolver, predicate: w.pins.predicate }, good.head as never).commitment);
     expect(w.town.commitment()).toBe(revisionCommitment(brokerPins, good.head as never));
@@ -620,8 +656,29 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     await refused({ ...good, signingInput: edit((c) => { const d = Math.floor(Date.now() / 1000) - (c.iat as number); c.iat = (c.iat as number) + d; c.exp = (c.exp as number) + d; }) });
   });
 
-  it('stops with a fixed word when the publisher is half configured or names another issuer', async () => {
-    const half = await world({ AKCS_ISSUER_TOKEN: 'list-caller' });
+  it('keeps nothing when a returned signature is not the pinned key’s over the bytes this Worker built', async () => {
+    const { w, brokerState, keys, served, strangerVerifies } = await publishing();
+    const sig = async (text: string) => b64u(await keys.stranger.sign(new TextEncoder().encode(text)));
+    await w.enrol();
+    // A station that answers with a revision signature from another key: the lists verify, the revision does not.
+    brokerState.answer = async (answer) => ({ ...answer, revision: await sig('another revision') });
+    await w.tick();
+    expect(await w.clock().lists()).toMatchObject({ state: 'failed', error: 'publication_revision_refused' });
+    expect(await w.clock().published()).toBeNull();
+    expect((await served('/status/revision')).status).toBe(503);
+    // One list signature from another key: that list is refused against its facet's anchored key.
+    brokerState.answer = async (answer) => ({ ...answer, lists: { ...answer.lists, token: await sig('another list') } });
+    await w.tick();
+    expect(await w.clock().lists()).toMatchObject({ state: 'failed' });
+    expect(await w.clock().published()).toBeNull();
+    // The honest answer is kept.
+    brokerState.answer = undefined;
+    await w.tick();
+    expect(await strangerVerifies(1)).toBe(true);
+  });
+
+  it('stops with a fixed word when the publisher is half configured or names another issue', async () => {
+    const half = await world({ ESTATE_PUBLICATION_TOKEN: 'b'.repeat(43) });
     await half.enrol();
     await half.tick();
     expect(await half.clock().lists()).toMatchObject({ state: 'failed', error: 'list_publisher_not_configured' });

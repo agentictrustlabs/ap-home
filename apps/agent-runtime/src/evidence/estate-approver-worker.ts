@@ -80,6 +80,11 @@ const hash32 = (v: unknown): v is Hex => typeof v === 'string' && /^0x(?!0{64}$)
  * KEY A's SIGNER. A is a secp256k1 signing key at the key service, used under signing purpose `EIP712` for the
  * 32-byte digest of a child delegation, through the caller `AKCS_APPROVER_TOKEN`. That caller is allowed this one
  * key's purpose and this one signing purpose, and no other caller in the tenant is allowed the key's purpose.
+ *
+ * WHICH KEY SERVICE. The SHARED one this Worker reaches over HTTPS (`AKCS_BASE_URL`, the estate's own tenant), which
+ * signs `EIP712` with a secp256k1 key. A is not on the isolated listener: that listener holds the estate's P-256
+ * issuing and status keys and is reached only from the operator's host (estate-server.ts, estate-publication-server.ts).
+ * Nothing here uses a workload exchange, a private transport or an evidence token.
  */
 export function approverKeySigner(env: Pick<EstateApproverEnv, 'AKCS_BASE_URL' | 'AKCS_TENANT_ID' | 'AKCS_APPROVER_TOKEN' | 'AKCS_APPROVER_KEY_ID' | 'AKCS_ACCEPTED_PROTECTION_LEVELS'>): (digest: Hex) => Promise<Hex> {
   const keyId = env.AKCS_APPROVER_KEY_ID?.trim();

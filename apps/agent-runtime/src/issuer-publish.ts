@@ -145,12 +145,12 @@ function served(facet: EstateIssuerFacetEntry, list: Pick<CachedStatusList,'body
 
 /** Install only in the private issuer publisher. Home's public runtime gets
  * this two-method service binding, never the publisher's grants or signing ports. */
-export function createStatusPublisher(config: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody): PublicationService {
+export function createStatusPublisher(config: PublisherConfig, source: IssuerStatusSource, custody: RevisionCustody, mode: { together?: boolean } = {}): PublicationService {
   return {
     async publish(...args: never[]) {
       if (args.length) throw Error('publication_takes_no_input');
       return buildPublication(config,source,custody,(facet,purpose,url,at,bits) =>
-        signStatusList(config,facet,purpose,url,at,bits));
+        signStatusList(config,facet,purpose,url,at,bits),mode.together===true);
     },
     verifyRevision: (token,input) => custody.verifyRevision(token,input),
   };

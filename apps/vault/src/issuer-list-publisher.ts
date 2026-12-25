@@ -2,8 +2,11 @@
 //
 // After each scheduled tick the clock asks: is the set this Worker last published still the one for the journal's
 // final head, and is it less than a day old? If so nothing is signed. Otherwise the three lists and the revision are
-// built and signed once (apps/agent-runtime/src/issuer-publication-brokered.ts) and kept here as PUBLIC BYTES. Every
-// reader is then served those bytes: no request signs anything, reads the vault, or calls the key service.
+// built here, unsigned, and signed in ONE request to the estate station's publication process on the operator's host
+// (apps/agent-runtime/src/issuer-publication-remote.ts): this Worker holds no key-service token for a list or a
+// revision, and keeps the bytes only after every returned signature verifies against its pinned public key. They are
+// kept here as PUBLIC BYTES. Every reader is then served those bytes: no request signs anything, reads the vault, or
+// calls a key service.
 //
 // WHEN THE PUBLIC DOCUMENTS CHANGE. Only here, so only on the clock: when the head the chain carries moved (which the
 // scheduled publication does once per period), or once a day to renew lists that are valid for two. An issuance never

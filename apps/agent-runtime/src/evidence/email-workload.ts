@@ -46,6 +46,14 @@ export const estateCaller = (estate:string) => {
   estateCallers.add(callerOf);
   return callerOf;
 };
+/** A second tenant the estate station's publication half asks for (the accreditors' status lists). The tenant is the
+ * operator's configuration on the station's host, never a caller's. Its callers are minted by the estate exchange. */
+export const estateSecondCaller = (tenant:string) => {
+  requireBroker(typeof tenant==='string' && /^[a-z][a-z0-9-]{1,62}$/.test(tenant));
+  const callerOf=(role:Role)=>tenant+'-'+role;
+  estateCallers.add(callerOf);
+  return callerOf;
+};
 export type Workload = (role:Role)=>Promise<{expiresAt:number;token:string}>;
 export type Exchange = (request:{role:Role;subject:string;ttlSeconds:number})=>Promise<string>;
 /** Clock difference accepted between this machine and the token's minter, in milliseconds. */

@@ -15,7 +15,6 @@
 //
 // The classes are made by a factory because the per-record gate lives in index.ts, which exports them.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { createAkcsEs256Signer, staticTokenProvider, loadSecret, type AgenticKmsConfig, type AkcsProtectionLevel } from '@agenticprimitives/key-custody';
 import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand, type Hex32, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
 import { facetLiveness, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
@@ -27,8 +26,8 @@ import { createPublicationClock, type ClockStatus } from './issuer-publication-c
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
 import { createListPublisher, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
-import { revisionEvidenceClient } from '../../agent-runtime/src/evidence/revision-broker.js';
-import { createBrokeredPublication } from '../../agent-runtime/src/issuer-publication-brokered.js';
+import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
+import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
 import type { DemoVault } from './vault.js';
 
 type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
@@ -72,23 +71,19 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   /** The issuer's public record, `ap.estate-issuer.v1` with `statusMode: "vault"`: the same JSON as the runtime's
    *  `ISSUER` var (the two facets, their key ids in the key service and their anchored documents). */
   ESTATE_ISSUER_RECORD?: string;
-  /** The revision key, public values only: `{ keyId: "issuer-publication:…", akcsKeyId, publicKeyJwk }`. */
+  /** The revision key, public values only: `{ keyId: "issuer-publication:…", publicKeyJwk }`. */
   ISSUER_REVISION?: string;
-  /** The key service (the vault's existing settings) and this estate's two status callers' tokens (secrets):
-   *  `<estate>-issuer` signs lists, `<estate>-issuer-revision` signs the revision with the broker's evidence. */
-  AKCS_BASE_URL?: string;
-  AKCS_TENANT_ID?: string;
-  AKCS_ACCEPTED_PROTECTION_LEVELS?: string;
-  AKCS_ISSUER_TOKEN?: string;
-  AKCS_ISSUER_REVISION_TOKEN?: string;
-  /** The operator's revision evidence broker: a private VPC service, and this estate's caller token for it (secret). */
-  REVISION_EVIDENCE?: { fetch(input: string, init?: RequestInit): Promise<Response> };
-  REVISION_EVIDENCE_TOKEN?: string;
+  /** The estate station's publication process on the operator's host (apps/agent-runtime/src/evidence/
+   *  estate-publication-server.ts, loopback 8799): a private VPC service, and this estate's caller token for it (a
+   *  secret; the station pins its SHA-256). It makes all four status signatures. This Worker holds NO key-service
+   *  token for a list or a revision: the estate's status keys are in a tenant only the operator's host reaches. */
+  ESTATE_PUBLICATION?: { fetch(input: string, init?: RequestInit): Promise<Response> };
+  ESTATE_PUBLICATION_TOKEN?: string;
   /** For the facets' liveness check (the issuer's ERC-1271 signature over each facet document). */
   UNIVERSAL_SIGNATURE_VALIDATOR?: string;
 }
 
-const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'AKCS_ISSUER_TOKEN', 'AKCS_ISSUER_REVISION_TOKEN', 'REVISION_EVIDENCE', 'REVISION_EVIDENCE_TOKEN'] as const;
+const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'ESTATE_PUBLICATION', 'ESTATE_PUBLICATION_TOKEN'] as const;
 
 /**
  * The list publisher from this installation's settings, for the clock. Null when none of its settings is present;
@@ -98,40 +93,36 @@ const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'AKCS_ISS
 export interface ListPublisherSeams {
   /** Which declared facets are live on chain. Default: read from the estate's chain (`facetLiveness`). */
   liveness?: (record: NonNullable<ReturnType<typeof parseEstateIssuer>>) => ReturnType<typeof facetLiveness>;
-  /** The key service's ES256 signer. Default: `createAkcsEs256Signer`. */
-  createSigner?: Parameters<typeof createBrokeredPublication>[0]['core']['createAkcsEs256Signer'];
 }
 export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: ListPublicationPorts, pins: EstateIssuerPins,
   store: { get(): Promise<PublishedStatusSet | undefined>; put(set: PublishedStatusSet): Promise<void> }, now: () => number = Date.now, seams: ListPublisherSeams = {}) {
   const present = PUBLISHER_SETTINGS.filter((k) => env[k] !== undefined && env[k] !== '');
   if (!present.length) return null;
   const bad = (): never => { throw Error('list_publisher_not_configured'); };
-  if (present.length !== PUBLISHER_SETTINGS.length || !env.AKCS_BASE_URL?.trim() || !env.AKCS_TENANT_ID?.trim() || !env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim()) bad();
+  if (present.length !== PUBLISHER_SETTINGS.length || !env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim()) bad();
   let record: NonNullable<ReturnType<typeof parseEstateIssuer>>;
-  let revision: { keyId: string; akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
+  let revision: { keyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
   try { record = parseEstateIssuer(env.ESTATE_ISSUER_RECORD)!; revision = JSON.parse(env.ISSUER_REVISION!); } catch { return bad(); }
   const jose = record?.facets.find((f) => f.suite === 'es256-vc-jose'), sdJwt = record?.facets.find((f) => f.suite === 'es256-sd-jwt');
   if (!record || record.statusMode !== 'vault' || record.agent.toLowerCase() !== pins.issuer || record.chainId !== pins.chainId || record.facets.length !== 2 ||
       jose?.document.facet.keyId !== pins.facets[0] || sdJwt?.document.facet.keyId !== pins.facets[1] ||
-      !revision || Object.keys(revision).sort().join() !== 'akcsKeyId,keyId,publicKeyJwk' ||
+      !revision || Object.keys(revision).sort().join() !== 'keyId,publicKeyJwk' ||
       // The revision key is named for the issuer's JOSE facet, as the builder creates it (`issuer-publication:<estate>-connect-1`).
       revision.keyId !== 'issuer-publication:' + pins.facets[0].split(':').at(-1)) return bad();
-  const levels = (env.AKCS_ACCEPTED_PROTECTION_LEVELS ?? 'CVM_DERIVED,CVM_WRAPPED').split(',').map((v) => v.trim()).filter(Boolean) as AkcsProtectionLevel[];
-  const caller = (token: string): AgenticKmsConfig => ({ baseUrl: env.AKCS_BASE_URL!.trim(), tenantId: env.AKCS_TENANT_ID!.trim(),
-    tokenProvider: staticTokenProvider(loadSecret<'akcs-token'>(token)), acceptedProtectionLevels: levels });
   const client = createPublicClient({ transport: http(env.RPC_URL.trim()) });
   const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR!.trim() });
   const { source, authorizeRelease } = publication;
-  let service: ReturnType<typeof createBrokeredPublication>;
+  let service: ReturnType<typeof createRemotePublication>;
   try {
-    service = createBrokeredPublication({
+    service = createRemotePublication({
       publisher: { issuer: record, homeOrigin: pins.homeOrigin, now,
         liveness: () => seams.liveness ? seams.liveness(record) : facetLiveness(record, { client: client as never, signatures, nowMs: now() }) },
       source, authorizeRelease,
-      core: { createAkcsEs256Signer: seams.createSigner ?? createAkcsEs256Signer as never, issueStatusRevision: issueStatusRevision as never, verifyStatusRevision: verifyStatusRevision as never },
-      lists: caller(env.AKCS_ISSUER_TOKEN!), revisions: caller(env.AKCS_ISSUER_REVISION_TOKEN!),
-      keyId: revision.akcsKeyId, publicationKeyId: revision.keyId, publicKeyJwk: revision.publicKeyJwk,
-      evidence: revisionEvidenceClient(env.REVISION_EVIDENCE, env.REVISION_EVIDENCE_TOKEN, pins.estate),
+      core: { issueStatusRevision: issueStatusRevision as never, verifyStatusRevision: verifyStatusRevision as never },
+      publicationKeyId: revision.keyId, publicKeyJwk: revision.publicKeyJwk,
+      // One request per publication, to the operator's host. Every returned signature is verified here against its
+      // pinned public key before a byte is kept.
+      sign: estatePublicationClient(env.ESTATE_PUBLICATION, env.ESTATE_PUBLICATION_TOKEN?.trim(), pins.estate),
     });
   } catch { return bad(); }
   const publisher = createListPublisher({ now, issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, urls: statusSetUrls(pins.homeOrigin, pins.facets), store,
