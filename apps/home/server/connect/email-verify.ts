@@ -17,6 +17,8 @@ import { oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import type { CredentialPrincipal, CanonicalAgentId } from '@agenticprimitives/types';
 import { admitOtpTry, clearOtpTries } from '../_lib/otp-attempts';
 import { callerIp, countSignin, emailLimitResponse, signinBlock } from '../_lib/signin-limits';
+import { keepMailboxReceipt, mailboxPins, pendingChallengeKey } from '../_lib/mailbox-challenge';
+import { verifyMailboxReceipt } from '@ap-home/shared/mailbox-receipt';
 
 // The (iss, sub) namespace for email-subject KMS custody. Email has no OIDC provider, so WE are the
 // issuer authority: `iss = 'email'`, `sub = SHA-256(email)`. demo-a2a derives the per-subject custodian
@@ -67,6 +69,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return emailLimitResponse(refused, cors);
   }
 
+  // Spec 465 §6.3 rule 2: with the challenge service bound, the code is checked THERE and this server never holds it.
+  // One mechanism or the other, by configuration; the KV code below is not a fallback for it.
+  if (env.MAILBOX_CHALLENGE) return verifyByChallenge({ request, env }, email, otp, hash);
+
   const raw = await env.AUTH_CODES.get(key);
   if (!raw) return json({ error: 'code expired — request a new one' }, 400);
   const rec = JSON.parse(raw) as { code: string; aud: string; attempts: number };
@@ -90,10 +96,25 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   }
   await env.AUTH_CODES.delete(key); // single-use — consumed on the first correct code
   await clearOtpTries(env.AUTH_CODES, key);
+  return openSession({ request, env }, email, hash, rec.aud);
+};
 
+/** Asked once the agent is known and BEFORE anything is written. A Response refuses; null lets the session open. */
+type Confirm = (agent: CanonicalAgentId | null) => Promise<Response | null>;
+
+/**
+ * What a correct code opens: a link for a signed-in person, a session, or the bootstrap answer.
+ *
+ * The KV path calls this after it compared the code, with no `confirm`. The challenge path has not compared
+ * anything yet: its `confirm` asks the challenge service, naming the agent this function resolved, so the receipt
+ * binds that agent. Everything before `confirm` only reads. Every write comes after it, in the order it always had.
+ */
+async function openSession({ request, env }: FnContext, email: string, hash: string, aud: string, confirm?: Confirm): Promise<Response> {
   // LINK: a signed-in user is adding email as a login method → record the facet for THEIR agent.
   const signedIn = await sessionAgent(request, env);
   if (signedIn) {
+    const refused = await confirm?.(signedIn);
+    if (refused) return refused;
     await recordEmailFacet(env.AUTH_CODES, email, signedIn);
     await recordEmailOwner(env.AUTH_CODES, email, signedIn);
     return json({ status: 'linked', via: 'email' });
@@ -112,7 +133,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   let facet = await readEmailFacet(env.AUTH_CODES, email); // a prior email-home OR a linked device home
   // KMS custody is offered for the Personal-Home aud (+ socialCustody clients, spec 294); other auds stay
   // login-grade — their members onboard through the Personal Home.
-  const custodyEligible = isSocialCustodyAud(rec.aud, custodyAud);
+  const custodyEligible = isSocialCustodyAud(aud, custodyAud);
   const rotation = await readRotation(env.AUTH_CODES, EMAIL_ISS, hash);
   let kms = custodyEligible
     ? await resolveKmsAgent(env, EMAIL_ISS, hash, rotation)
@@ -132,14 +153,24 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // an earlier contract generation (the email's own home before the estate was re-chartered, most often) is history:
   // signing the person in to it gives them a home that refuses every approval. Unlink it and carry on as if the
   // address had no home, which opens its current KMS home below or sends the client to onboard.
+  let staleFacet: CanonicalAgentId | null = null;
   if (facet && !(kms.ok && facet.toLowerCase() === kms.agentId.toLowerCase())) {
     const stale = await retiredFacet(env, facet);
     if (stale === 'unreadable') return json({ error: 'the network could not be read to open your Home — request a new code and try again' }, 503);
     if (stale) {
-      console.warn('[email-verify] facet names a home from an earlier contract generation — unlinking it', { facet });
-      await unlinkEmailFacet(env.AUTH_CODES, email, facet);
+      staleFacet = facet;
       facet = null;
     }
+  }
+
+  // The agent this sign-in opens is decided. Nothing has been written yet.
+  const opens: CanonicalAgentId | null = kms.ok && (!facet || facet.toLowerCase() === kms.agentId.toLowerCase()) ? kms.agentId : facet;
+  const refused = await confirm?.(opens);
+  if (refused) return refused;
+
+  if (staleFacet) {
+    console.warn('[email-verify] facet names a home from an earlier contract generation — unlinking it', { facet: staleFacet });
+    await unlinkEmailFacet(env.AUTH_CODES, email, staleFacet);
   }
 
   let agent: CanonicalAgentId;
@@ -179,7 +210,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       // carrying the rotation so it derives the matching per-subject key (spec 235 §5b). Login-grade stays
       // bound to the requesting aud.
       assurance: custodyGrade ? 'onchain-confirmed' : 'asserted',
-      aud: custodyGrade ? custodyAud : rec.aud,
+      aud: custodyGrade ? custodyAud : aud,
       iss,
       ttlSeconds: HOME_SIGN_IN_TTL,
       ...(custodyGrade ? { rotation } : {}),
@@ -189,4 +220,64 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // `custody:true` tells the client to secure the home on-chain (secureHomeNoName) before proceeding — a
   // fresh KMS home isn't deployed until then. For a linked device home it's already secured.
   return withRecognition(json({ status: 'issued', token, via: 'email', custody: custodyGrade }), { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
-};
+}
+
+/**
+ * The challenge path (spec 465 §6.3 rule 2). The agent is resolved first, the challenge service checks the code for
+ * that agent, the receipt is verified against this Home's pins, and only then is a session minted. Any failure of the
+ * service or of the receipt refuses the sign-in. The receipt is kept server-side for the issuance request.
+ */
+async function verifyByChallenge(ctx: FnContext, email: string, otp: string, hash: string): Promise<Response> {
+  const { env } = ctx;
+  const env_ = env as unknown as Record<string, unknown>;
+  const challenge = env.MAILBOX_CHALLENGE!;
+  const unavailable = () => json({ error: 'sign-in by email is not available right now — request a new code and try again' }, 503);
+  const pins = mailboxPins(env);
+  if (!pins) {
+    console.error('[signin] mailbox challenge is bound but its receipt pins are not set');
+    return unavailable();
+  }
+  const pending = pendingChallengeKey(hash);
+  const raw = await env.AUTH_CODES.get(pending);
+  if (!raw) return json({ error: 'code expired — request a new one' }, 400);
+  let aud: unknown;
+  try { aud = (JSON.parse(raw) as { aud?: unknown }).aud; } catch { aud = undefined; }
+  if (typeof aud !== 'string' || !aud) return unavailable();
+
+  return openSession(ctx, email, hash, aud, async (agent) => {
+    const result = await challenge.check({ address: email, code: otp, agent, audience: pins.audience }).catch(() => null);
+    if (!result) {
+      console.error('[signin] mailbox challenge did not answer');
+      return unavailable();
+    }
+    if (!result.ok) {
+      if (result.reason === 'wrong_code' || result.reason === 'too_many_tries') {
+        await countSignin(env.AUTH_CODES, env_, 'failPerAddressHour', hash);
+        await countSignin(env.AUTH_CODES, env_, 'failPerAddressDay', hash);
+        if (result.reason === 'wrong_code') return json({ error: 'incorrect code' }, 400);
+        await env.AUTH_CODES.delete(pending);
+        return json({ error: 'too many attempts — request a new code' }, 429);
+      }
+      if (result.reason === 'no_challenge' || result.reason === 'expired') {
+        await env.AUTH_CODES.delete(pending);
+        return json({ error: 'code expired — request a new one' }, 400);
+      }
+      console.error(`[signin] mailbox challenge refused: ${result.reason}`);
+      return unavailable();
+    }
+    await env.AUTH_CODES.delete(pending); // the code is spent at the service; this is single use here too
+    // No Home yet: the code is confirmed, nothing was signed, and the client goes on to onboard.
+    if (agent === null) return result.receipt === null ? null : unavailable();
+    if (!result.receipt) {
+      console.error('[signin] mailbox challenge confirmed the code and returned no receipt');
+      return unavailable();
+    }
+    const verdict = await verifyMailboxReceipt(result.receipt, { ...pins, agent, now: Math.floor(Date.now() / 1000) });
+    if (!verdict.ok) {
+      console.error(`[signin] mailbox receipt refused: ${verdict.reason}`);
+      return unavailable();
+    }
+    await keepMailboxReceipt(env.AUTH_CODES, verdict.receipt, result.receipt);
+    return null;
+  });
+}

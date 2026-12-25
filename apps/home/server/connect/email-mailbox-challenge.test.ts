@@ -1,0 +1,291 @@
+// Spec 465 §6.3 rule 2: sign-in's code as a mailbox challenge outside this server, and the unchanged KV code for a
+// Home without the binding. The challenge side here is the runtime's real module over in-memory ports, so the receipt
+// this Home verifies is one the service would really sign.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const sent: Array<{ to: string; code: string }> = [];
+vi.mock('../_lib/email-sender', () => ({
+  emailSendingEnabled: () => true,
+  otpEmail: (to: string, code: string) => ({ to, code }),
+  sendEmail: async (_env: unknown, msg: { to: string; code: string }) => { sent.push(msg); return { ok: true }; },
+}));
+const kms = { answer: { ok: false, reason: 'unset' } as { ok: true; agentId: string } | { ok: false; reason: string }, calls: 0 };
+vi.mock('../_lib/kms-resolve', () => ({ resolveKmsAgent: async () => { kms.calls++; return kms.answer; } }));
+vi.mock('../_lib/retired-facet', () => ({ retiredFacet: async () => false }));
+
+import { generateBrokerKeypair } from '@agenticprimitives/connect';
+import { onRequestPost as start } from './email-start';
+import { onRequestPost as verify } from './email-verify';
+import { readMailboxReceipt } from '../_lib/mailbox-challenge';
+import { emailHash, readEmailFacet } from '../../src/lib/kv-indexer';
+import { verifyMailboxReceipt, type MailboxChallengeService, type MailboxReceiptKey } from '@ap-home/shared/mailbox-receipt';
+import {
+  createMailboxChallenge, memoryMailboxChallengeStorage, webCryptoMailboxSigner,
+} from '../../../agent-runtime/src/evidence/mailbox-challenge';
+
+const HOST = 'home.example.test';
+const ESTATE = 'test-estate';
+const ORIGIN = `https://${HOST}`;
+const AUDIENCE = 'urn:example:estate-issuer';
+const AGENT = 'eip155:34348:0x' + 'ab'.repeat(20);
+const OTHER_AGENT = 'eip155:34348:0x' + 'cd'.repeat(20);
+const EMAIL = 'person@example.test';
+
+function kv() {
+  const m = new Map<string, string>();
+  return {
+    get: async (k: string) => m.get(k) ?? null,
+    put: async (k: string, v: string) => void m.set(k, v),
+    delete: async (k: string) => void m.delete(k),
+    incr: async (k: string) => { const n = Number(m.get(k) ?? 0) + 1; m.set(k, String(n)); return n; },
+    list: async () => ({ keys: [...m.keys()].map((name) => ({ name })), list_complete: true }),
+    ttl: async (_key: string): Promise<number | null> => null,
+    m,
+  };
+}
+
+const req = (path: string, body: unknown, ip = '203.0.113.7') =>
+  new Request(`${ORIGIN}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-real-ip': ip } });
+
+type Env = Record<string, unknown> & { AUTH_CODES: ReturnType<typeof kv> };
+let brokerJwk = '';
+async function baseEnv(): Promise<Env> {
+  if (!brokerJwk) brokerJwk = JSON.stringify(await crypto.subtle.exportKey('jwk', (await generateBrokerKeypair('ES256')).privateKey));
+  return { AUTH_CODES: kv(), DEMO_SSO_AUD: 'demo-sso', BROKER_PRIVATE_JWK: brokerJwk, BROKER_KID: 'test-broker', ALLOWED_ISSUER_HOSTS: HOST, RPC_URL: 'http://localhost:0' };
+}
+
+/** The challenge service as the Home's binding sees it, with switches for the ways it can fail. */
+async function service(over: { agentInReceipt?: string; estate?: string } = {}) {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const publicKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! } as MailboxReceiptKey;
+  const mailed: string[] = [];
+  const challenge = createMailboxChallenge(
+    { estate: over.estate ?? ESTATE, origin: ORIGIN, audience: AUDIENCE, publicKey, commitmentKey: new Uint8Array(32).fill(3) },
+    {
+      storage: memoryMailboxChallengeStorage(), now: () => Math.floor(Date.now() / 1000),
+      random: (n) => crypto.getRandomValues(new Uint8Array(n)),
+      mail: { send: async (m) => void mailed.push(m.code) },
+      signer: webCryptoMailboxSigner(pair.privateKey),
+    },
+  );
+  const state = { down: false, starts: 0, checks: [] as Array<{ agent: string | null }> };
+  const binding: Pick<MailboxChallengeService, 'start' | 'check'> = {
+    async start(input) { state.starts++; if (state.down) throw Error('service binding failed'); return challenge.start(input); },
+    async check(input) {
+      state.checks.push({ agent: input.agent });
+      if (state.down) throw Error('service binding failed');
+      return challenge.check({ ...input, agent: input.agent === null ? null : over.agentInReceipt ?? input.agent });
+    },
+  };
+  return { binding, publicKey, mailed, state };
+}
+
+type Service = Awaited<ReturnType<typeof service>>;
+const bound = async (s: Service, pins: { key?: MailboxReceiptKey } = {}): Promise<Env> => ({
+  ...(await baseEnv()),
+  MAILBOX_CHALLENGE: s.binding,
+  MAILBOX_RECEIPT_JWK: JSON.stringify(pins.key ?? s.publicKey),
+  MAILBOX_RECEIPT_ESTATE: ESTATE, MAILBOX_RECEIPT_ORIGIN: ORIGIN, MAILBOX_RECEIPT_AUDIENCE: AUDIENCE,
+});
+
+const begin = (env: Env, ip?: string) => start({ request: req('/connect/email/start', { email: EMAIL }, ip), env } as never);
+const answer = (env: Env, otp: string) => verify({ request: req('/connect/email/verify', { email: EMAIL, otp }), env } as never);
+const keys = (env: Env, prefix: string) => [...env.AUTH_CODES.m.keys()].filter((k) => k.startsWith(prefix));
+const wrong = (code: string) => (code === '000000' ? '000001' : '000000');
+
+beforeEach(() => {
+  sent.length = 0;
+  kms.calls = 0;
+  kms.answer = { ok: true, agentId: AGENT };
+});
+
+describe('sign-in with the mailbox challenge binding', () => {
+  it('start forwards to the service: this server makes no code, stores none and mails nothing itself', async () => {
+    const s = await service();
+    const env = await bound(s);
+    const r = await begin(env);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, delivery: 'sent' });
+    expect(s.mailed).toHaveLength(1);
+    expect(sent).toHaveLength(0);
+    expect(keys(env, 'emailotp:')).toHaveLength(0);
+    const everything = JSON.stringify([...env.AUTH_CODES.m]);
+    expect(everything).not.toContain(s.mailed[0]!);
+    expect(everything).not.toContain(EMAIL);
+    expect(env.AUTH_CODES.m.get(`mailbox-challenge:${await emailHash(EMAIL)}`)).toBe(JSON.stringify({ aud: 'demo-sso' }));
+  });
+
+  it('start keeps the rate limits where they were: the sixth code in an hour is refused before the service is asked', async () => {
+    const s = await service();
+    const env = await bound(s);
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) statuses.push((await begin(env, `198.51.100.${i}`)).status);
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
+    expect(s.state.starts).toBe(5);
+  });
+
+  it('start refuses when the service fails, and when the pins are missing it never asks the service', async () => {
+    const s = await service();
+    const env = await bound(s);
+    s.state.down = true;
+    const r = await begin(env);
+    expect(r.status).toBe(502);
+    expect(sent).toHaveLength(0);
+    expect(keys(env, 'emailotp:')).toHaveLength(0);
+    expect(keys(env, 'mailbox-challenge:')).toHaveLength(0);
+
+    const unpinned = { ...(await bound(s)), MAILBOX_RECEIPT_JWK: undefined };
+    const before = s.state.starts;
+    expect((await begin(unpinned)).status).toBe(503);
+    expect(s.state.starts).toBe(before);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('a correct code resolves the agent first, verifies the receipt, then mints the session and keeps the receipt server-side', async () => {
+    const s = await service();
+    const env = await bound(s);
+    await begin(env);
+    const r = await answer(env, s.mailed[0]!);
+    expect(r.status).toBe(200);
+    const body = await r.json() as { status: string; token: string; custody: boolean };
+    expect(body).toMatchObject({ status: 'issued', via: 'email', custody: true });
+    expect(body.token.split('.')).toHaveLength(3);
+    // The agent was resolved before the service was asked, and the service was asked about that agent.
+    expect(kms.calls).toBe(1);
+    expect(s.state.checks).toEqual([{ agent: AGENT }]);
+    // The receipt is in this server's store for that agent, and nowhere a script can read.
+    const jws = await readMailboxReceipt(env.AUTH_CODES, env as never, AGENT);
+    expect(jws).toBeTruthy();
+    const v = await verifyMailboxReceipt(jws!, { key: s.publicKey, estate: ESTATE, origin: ORIGIN, audience: AUDIENCE, agent: AGENT, now: Math.floor(Date.now() / 1000) });
+    expect(v.ok).toBe(true);
+    expect(JSON.stringify(body)).not.toContain(jws!);
+    expect(r.headers.get('set-cookie') ?? '').not.toContain(jws!);
+    expect(await readMailboxReceipt(env.AUTH_CODES, env as never, OTHER_AGENT)).toBeNull();
+    expect(await readMailboxReceipt(env.AUTH_CODES, env as never, AGENT, Math.floor(Date.now() / 1000) + 301)).toBeNull();
+    expect(keys(env, 'mailbox-challenge:')).toHaveLength(0);
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBe(AGENT);
+    // Single use: the same code does nothing a second time.
+    expect((await answer(env, s.mailed[0]!)).status).toBe(400);
+  });
+
+  it('binding present + service error ⇒ sign-in refused, no session', async () => {
+    const s = await service();
+    const env = await bound(s);
+    await begin(env);
+    s.state.down = true;
+    const r = await answer(env, s.mailed[0]!);
+    expect(r.status).toBe(503);
+    const body = await r.json() as Record<string, unknown>;
+    expect(body.token).toBeUndefined();
+    expect(body.status).toBeUndefined();
+    expect(r.headers.get('set-cookie')).toBeNull();
+    expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+    expect(keys(env, 'recognition:')).toHaveLength(0);
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+  });
+
+  it('binding present ⇒ a code left in this server\'s store is never accepted, whatever the service does', async () => {
+    const s = await service();
+    const env = await bound(s);
+    await begin(env);
+    await env.AUTH_CODES.put(`emailotp:${await emailHash(EMAIL)}`, JSON.stringify({ code: '424242', aud: 'demo-sso', attempts: 0 }));
+    expect((await answer(env, '424242')).status).toBe(400); // the service says wrong code
+    s.state.down = true;
+    const r = await answer(env, '424242');
+    expect(r.status).toBe(503);
+    expect((await r.json() as Record<string, unknown>).token).toBeUndefined();
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+  });
+
+  it('a wrong code is refused, counted against the address, and writes nothing', async () => {
+    const s = await service();
+    const env = await bound(s);
+    await begin(env);
+    const r = await answer(env, wrong(s.mailed[0]!));
+    expect(r.status).toBe(400);
+    expect(await r.json()).toEqual({ error: 'incorrect code' });
+    const hash = await emailHash(EMAIL);
+    expect(env.AUTH_CODES.m.get(`signin-limit:failPerAddressHour:${hash}`)).toBe('1');
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+    expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+    for (let i = 0; i < 3; i++) expect((await answer(env, wrong(s.mailed[0]!))).status).toBe(400);
+    expect((await answer(env, wrong(s.mailed[0]!))).status).toBe(429); // the fifth
+    expect((await answer(env, s.mailed[0]!)).status).toBe(400); // the right code no longer opens anything
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+  });
+
+  it('a receipt for another agent, another estate or under another key refuses the sign-in', async () => {
+    for (const [s, pins] of [
+      [await service({ agentInReceipt: OTHER_AGENT }), {}],
+      [await service({ estate: 'other-estate' }), {}],
+      [await service(), { key: (await service()).publicKey }],
+    ] as Array<[Service, { key?: MailboxReceiptKey }]>) {
+      const env = await bound(s, pins);
+      await begin(env);
+      const r = await answer(env, s.mailed[0]!);
+      expect(r.status).toBe(503);
+      expect((await r.json() as Record<string, unknown>).token).toBeUndefined();
+      expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+      expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+    }
+  });
+
+  it('a verify with no challenge in flight asks neither the custody service nor the challenge service', async () => {
+    const s = await service();
+    const env = await bound(s);
+    const r = await answer(env, '123456');
+    expect(r.status).toBe(400);
+    expect(kms.calls).toBe(0);
+    expect(s.state.checks).toHaveLength(0);
+  });
+
+  it('a person with no Home yet: the code is confirmed with no agent and no receipt, and the client onboards', async () => {
+    kms.answer = { ok: false, reason: 'custody not configured' };
+    const s = await service();
+    const env = await bound(s);
+    await begin(env);
+    const r = await answer(env, s.mailed[0]!);
+    expect(await r.json()).toEqual({ status: 'bootstrap', via: 'email', email: EMAIL });
+    expect(s.state.checks).toEqual([{ agent: null }]);
+    expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+  });
+});
+
+describe('sign-in without the binding', () => {
+  it('binding absent ⇒ unchanged: the code is made here, kept in this store for 600 s, mailed by this server, and opens the session', async () => {
+    const env = await baseEnv();
+    const puts: Array<{ key: string; ttl?: number }> = [];
+    const put = env.AUTH_CODES.put;
+    env.AUTH_CODES.put = async (k: string, v: string, o?: { expirationTtl?: number }) => { puts.push({ key: k, ttl: o?.expirationTtl }); return put(k, v); };
+    const r = await begin(env);
+    expect(await r.json()).toEqual({ ok: true, delivery: 'sent' });
+    expect(sent).toHaveLength(1);
+    const key = `emailotp:${await emailHash(EMAIL)}`;
+    expect(JSON.parse(env.AUTH_CODES.m.get(key)!)).toEqual({ code: sent[0]!.code, aud: 'demo-sso', attempts: 0 });
+    expect(puts).toEqual([{ key, ttl: 600 }]);
+    expect(keys(env, 'mailbox-')).toHaveLength(0);
+
+    const bad = await answer(env, wrong(sent[0]!.code));
+    expect(bad.status).toBe(400);
+    expect(JSON.parse(env.AUTH_CODES.m.get(key)!).attempts).toBe(1);
+
+    const ok = await answer(env, sent[0]!.code);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'issued', via: 'email', custody: true });
+    expect(env.AUTH_CODES.m.has(key)).toBe(false);
+    expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBe(AGENT);
+    expect(keys(env, 'mailbox-')).toHaveLength(0);
+    expect(await readMailboxReceipt(env.AUTH_CODES, env as never, AGENT)).toBeNull();
+  });
+
+  it('binding absent ⇒ the receipt pins alone switch nothing on', async () => {
+    const s = await service();
+    const env = { ...(await bound(s)), MAILBOX_CHALLENGE: undefined };
+    await begin(env);
+    expect(s.state.starts).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect((await answer(env, sent[0]!.code)).status).toBe(200);
+    expect(s.state.checks).toHaveLength(0);
+  });
+});
