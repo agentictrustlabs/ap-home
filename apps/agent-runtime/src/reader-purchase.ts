@@ -15,7 +15,7 @@ export function readerPurchaseGate(env: GateEnv) {
   return async (device: { holder: string; actor: string; keyId: string }) => {
     try {
       const response = await fetch(url + '/v1/credential-evidence', {
-        method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5_000),
+        method: 'POST', credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(5_000),
         headers: { authorization: 'Bearer ' + caller.token, 'content-type': 'application/json' },
         body: JSON.stringify({ tenantId, chainId, request: { kind: 'reader-purchase', ...device } }),
       });

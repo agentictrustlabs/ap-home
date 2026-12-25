@@ -214,7 +214,8 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(w.out.sent).toHaveLength(1);
     expect(w.out.observer).toEqual([]);
     expect(await w.host().read(tokens.operator)).toMatchObject({ issuer: { enrolled: true, founded: false, sequence: 1 } });
-  });
+  // While the finality service has no head, every read asks it three times, a pause apart.
+  }, 20_000);
 
   it('the clock enrols by itself only while the operator’s switch is open', async () => {
     const closed = await world();

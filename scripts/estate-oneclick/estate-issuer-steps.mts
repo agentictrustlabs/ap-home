@@ -8,6 +8,8 @@
 // resolved town (`resolveTown()`), the estate's generated settings and the operator's public pins file, never from a
 // default town.
 //
+//   issuer-vault-key  the issuer agent's vault key binding: its storage, scoped to its own status, publication and
+//                     issuance records (scripts/lib/issuer-vault-key.mts)
 //   issuer-types      the issuer's two facets name every credential type the estate issues (three for the JOSE facet)
 //   issuer-host       status mode `vault`, the vault and runtime bindings, the callers' tokens, both Workers deployed;
 //                     it prints the estate station's two configuration entries for the operator's host
@@ -23,17 +25,19 @@
 // a key or a caller for them, and no Worker holds a key-service token for them.
 import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
 
-export const ESTATE_ISSUER_STEPS = ['issuer-types', 'issuer-host', 'issuer-enrol', 'issuer-founded'] as const;
+export const ESTATE_ISSUER_STEPS = ['issuer-vault-key', 'issuer-types', 'issuer-host', 'issuer-enrol', 'issuer-founded'] as const;
 export type EstateIssuerStep = (typeof ESTATE_ISSUER_STEPS)[number];
 
 /** What each step changes outside this checkout. The builder prints this before it does anything (`--dry-run`), and
  *  the operator reads it to know what a step touches on ground shared with other estates. */
 export const ESTATE_ISSUER_STEP_EFFECTS: Record<EstateIssuerStep, { reads: string; changes: string }> = {
+  'issuer-vault-key': { reads: 'the estate vault\'s own answer for the issuer agent (`/custody/vault-key/is-bound`)',
+    changes: 'when the issuer agent has no current binding that covers its records: ONE envelope key for the issuer agent in the estate\'s tenant of the shared key service (made by the vault under its own caller, after the agent\'s custodian proves control), and ONE binding row in the estate vault, scoped to `vault:credential.status:*`, `vault:credential.publication:*` and `vault:credential.issued:*`, read and write, for 90 days. Two signatures by the agent\'s custodian through the key service. Nothing on the chain, no Worker deployed, no setting changed. Otherwise nothing.' },
   'issuer-types': { reads: 'the declared issuer and the facets live on the town chain',
     changes: 'when a facet lacks a type name: the issuer agent signs and anchors the corrected facet on the town chain (two operations through the key service), the runtime\'s ISSUER setting and one runtime deploy. Otherwise nothing.' },
   'issuer-host': { reads: 'the estate\'s generated Worker settings and the operator\'s public pins',
     changes: 'this estate\'s blocks in the generated vault and runtime settings; Worker secrets on this estate\'s vault and runtime (tokens minted here; no key-service token); the private Worker `<id>-membership-trust` (its settings file and one deploy; it holds no secret and binds the town\'s accreditation resolver); one deploy of the vault and of the runtime. It prints the two entries the OPERATOR installs on the operator\'s host for the estate station\'s publication process. Nothing on the chain, nothing in another estate, nothing in a key service.' },
-  'issuer-enrol': { reads: 'the issuer host\'s status',
+  'issuer-enrol': { reads: 'the town chain (the issuer agent\'s profile at the resolver and whether the status predicate is an active term of the town\'s ontology registry), then the issuer host\'s status',
     changes: 'ONE transaction on the town chain from the issuer agent (the status commitment for the empty head, sponsored by the town\'s paymaster) and the journal record in the issuer\'s vault. Repeating it sends nothing once enrolled.' },
   'issuer-founded': { reads: 'the issuer host\'s status', changes: 'nothing.' },
 };

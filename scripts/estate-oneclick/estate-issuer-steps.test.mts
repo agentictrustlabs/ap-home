@@ -27,6 +27,20 @@ const facts: IssuerHostFacts = { estate: 'hope', estateName: 'Hope', homeOrigin:
   operator: parseOperatorIssuerPins(JSON.stringify(operator)), tokens: { callerSha256: sha('a'), operatorSha256: sha('b'), senderSha256: sha('c'), publicationSha256: sha('d') },
   vault: 'hope-vault', runtime: 'hope-runtime' };
 
+test('a dry run of issuer-host stages in memory: it writes no settings, declares nothing and keeps no state', () => {
+  const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
+  const step = run.slice(run.indexOf("  'issuer-host': {"), run.indexOf("  'issuer-enrol': {"));
+  // Every write of the checkout, the declaration or the step's state sits behind the dry-run branch.
+  const live = step.slice(step.indexOf('} else {'));
+  for (const write of ['writeFileSync(TOML_PATHS.vault', 'writeFileSync(TOML_PATHS.runtime', 'writeDecl(', "setVar('runtime', 'ISSUER'"]) {
+    assert.equal(step.split(write).length, 2, write);
+    assert.ok(live.includes(write) && step.indexOf('if (DRY) {') < step.indexOf(write), write);
+  }
+  assert.ok(step.indexOf("if (DRY) return { state: 'done'") > 0 && step.indexOf("if (DRY) return { state: 'done'") < step.indexOf('state.issuerDeployed ='));
+  // Before the issuer is declared, a dry run plans the issuer the `issuer` step would declare; a real run never does.
+  assert.match(step, /issuer: DRY \? \(await declaredOrPlannedIssuer\(d, operator\)\)\.issuer : d\.issuer/);
+});
+
 test('the estate issuer’s steps are run by name only, each says what it changes, and each has a step in the builder’s table', () => {
   const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
   for (const step of [...ESTATE_ISSUER_STEPS, 'issuer-operator']) assert.match(run, new RegExp(`^  '${step}': \\{$`, 'm'), step);

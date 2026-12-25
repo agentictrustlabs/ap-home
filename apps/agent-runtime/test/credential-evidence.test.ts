@@ -202,7 +202,7 @@ it('configured clients pin the endpoint, redact upstream errors and have no loca
   const { release } = await fixture();
   const send = vi.fn(async (target, init) => {
     expect(target).toBe(url + '/v1/credential-evidence');
-    expect(init.redirect).toBe('error');
+    expect(init.redirect).toBe('manual');
     expect(init.headers.authorization).toBe('Bearer ' + issuer);
     return Response.json(await release(issuer, JSON.parse(init.body)));
   });
@@ -223,7 +223,7 @@ it('fetches live signed decisions from one approved issuer and fails closed if a
   const send = vi.fn(async (target, init) => {
     expect(target).toBe(url + '/v1/credential-issue-grants');
     expect(init.headers.authorization).toBe('Bearer ' + token);
-    expect(init.redirect).toBe('error');
+    expect(init.redirect).toBe('manual');
     expect(JSON.parse(init.body)).toEqual({ id: grant.id, intent });
     return Response.json({ id: grant.id, wire });
   });

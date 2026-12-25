@@ -83,7 +83,7 @@ export function externalIssuance(env: EvidenceEnv): PrepareIssuance | null {
     const { url, token, chainId, tenantId } = caller;
     try {
       const init = {
-        method: 'POST', redirect: 'error' as const, credentials: 'omit' as const, signal: AbortSignal.timeout(25_000),
+        method: 'POST', redirect: 'manual' as const, credentials: 'omit' as const, signal: AbortSignal.timeout(25_000),
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify({ chainId, tenantId, request }),
       };

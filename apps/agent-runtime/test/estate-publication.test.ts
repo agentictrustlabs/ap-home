@@ -158,7 +158,7 @@ describe('the estate station’s publication half', () => {
     const service = (answer: () => Response) => ({ fetch: async (url: string, init?: RequestInit) => { seen.push({ url, init: init! }); return answer(); } });
     const answer = await estatePublicationClient(service(() => Response.json(good)), token, 'hope')({ head, lists });
     expect([answer.revocation[0], answer.suspension[0], answer.token[0], answer.revision[0], answer.revision.length]).toEqual([114, 115, 116, 118, 64]);
-    expect(seen[0]!.url).toBe('https://estate-publication.internal' + ESTATE_PUBLICATION_PATH);
+    expect(seen[0]!.url).toBe('http://127.0.0.1:8799' + ESTATE_PUBLICATION_PATH);
     expect((seen[0]!.init.headers as Record<string, string>)['x-ap-authorization']).toBe('Bearer ' + token);
     expect(JSON.parse(String(seen[0]!.init.body))).toEqual({ estate: 'hope', head, lists });
     await expect(estatePublicationClient(undefined, token, 'hope')({ head, lists })).rejects.toThrow('estate_publication_not_bound');

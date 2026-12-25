@@ -17,7 +17,8 @@ async function world() {
   // A chain of blocks; each holds the resolver's value and the issuer's nonce as of that block.
   const s = { blocks: [{ value: hex('0', 64), nonce: 7n }], verified: 0, down: false, reorg: false,
     built: [] as { to: string; data: string }[], signed: [] as string[], submitted: 0,
-    builderNonce: null as bigint | null, outcome: 'ran' as SentOperation['outcome'], submitThrows: false, mineBeyondHead: false };
+    builderNonce: null as bigint | null, outcome: 'ran' as SentOperation['outcome'], submitThrows: false, mineBeyondHead: false,
+    buildThrows: false, signThrows: false, noted: [] as string[] };
   const blockHash = (n: number) => hex((n + 1).toString(16).padStart(2, '0'), 32);
   const mine = (change: Partial<{ value: `0x${string}`; nonce: bigint }> = {}) => { s.blocks.push({ ...s.blocks.at(-1)!, ...change }); return s.blocks.length - 1; };
   const finality = { verifiedHead: async (): Promise<Checkpoint | null> => s.down ? null :
@@ -40,8 +41,10 @@ async function world() {
   const sender = createIssuerSender({
     pins, chain: pinnedChainPort({ chainId: 41, epoch: 'ep_town', rpc, finality }),
     caller: (t) => senderCaller(t, pins.callerSha256),
-    sign: async (h) => { s.signed.push(h); return hex('9', 130) as Hex; },
+    sign: async (h) => { if (s.signThrows) throw Error('key service https://kms.example/?k=secret'); s.signed.push(h); return hex('9', 130) as Hex; },
+    note: (stage) => { s.noted.push(stage); },
     build: async (call) => {
+      if (s.buildThrows) throw Error('execution reverted at https://rpc.example/?k=secret');
       s.built.push(call);
       return { sender: issuer, nonce: s.builderNonce ?? s.blocks.at(-1)!.nonce, userOpHash: hex('b', 64), async submit() {
         s.submitted++;
@@ -133,6 +136,25 @@ describe('the issuer agent’s sender', () => {
     const reverted = await world();
     reverted.s.outcome = 'reverted';
     await expect(reverted.ask()).rejects.toThrow('issuer_sender_reverted');
+  });
+
+  it('names the step that could not be done to the operator’s log only, and the caller still gets the one fixed word', async () => {
+    const down = await world();
+    down.s.down = true;
+    await expect(down.ask()).rejects.toThrow(/^issuer_sender_unavailable$/);
+    // A call the resolver would revert (a predicate the town has not registered) cannot be sized: it fails at the build.
+    const reverting = await world();
+    reverting.s.buildThrows = true;
+    await expect(reverting.ask()).rejects.toThrow(/^issuer_sender_unavailable$/);
+    const unsigned = await world();
+    unsigned.s.signThrows = true;
+    await expect(unsigned.ask()).rejects.toThrow(/^issuer_sender_unavailable$/);
+    expect([down.s.noted, reverting.s.noted, unsigned.s.noted]).toEqual([['head'], ['build'], ['sign']]);
+    expect(unsigned.s.submitted + reverting.s.submitted).toBe(0);
+    // Nothing is noted for a call that went through.
+    const fine = await world();
+    await fine.ask();
+    expect(fine.s.noted).toEqual([]);
   });
 
   it('parses its pins strictly', async () => {

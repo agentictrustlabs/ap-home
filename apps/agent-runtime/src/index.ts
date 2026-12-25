@@ -1277,6 +1277,9 @@ app.use('*', async (c, next) => {
   if (c.req.path.startsWith('/huddles/') && secretMatches(String((c.env as { READER_HUDDLE_SECRET?: string }).READER_HUDDLE_SECRET ?? ''), c.req.header('authorization') ?? '')) return next();
   // Federated-token custody (spec 265) — server-to-server from the Connect broker / MCP, bridge-HMAC
   // authenticated (no browser cookie).
+  // Spec 465: the operator's two issuer commands (status, enrol). Server to server under the operator token, which the
+  // issuer host checks against its pins; no browser, no cookie, nothing for CSRF to defend.
+  if (c.req.path === '/ops/estate-issuer/status' || c.req.path === '/ops/estate-issuer/enrol') return next();
   if (c.req.path === '/custody/youversion/store-token') return next();
   if (c.req.path.startsWith('/custody/connector/')) return next(); // spec 400 W4 — bridge-authenticated, server-to-server
   if (c.req.path === '/custody/youversion/fetch') return next();
@@ -1558,6 +1561,9 @@ app.post('/session/estate-membership', async (c) => {
           sign: (order, credential, facet) => signApprovedEstateBadge(signing, order, credential, facet),
         })
       : undefined;
+    // An estate that is set up to issue and cannot: say which part is missing, by name only.
+    if (!issuer) console.warn(JSON.stringify({ kind: 'estate_issuer_not_bound', harness: !!menv.ESTATE_MEMBERSHIP_ISSUER, callerToken: !!callerToken,
+      signing: !!signing, joseFacet: !!jose, statusMode: publish.issuer.statusMode }));
     const services = membershipServices(env as unknown as MembershipEnv, {
       now: Date.now, issuer,
       resolveFacet: async (keyId) => {
@@ -1579,7 +1585,9 @@ app.post('/session/estate-membership', async (c) => {
       typeof command?.receipt === 'string' ? command.receipt : undefined,
       { estate: settings.estate, origin: settings.expected.homeOrigin,
         agent: 'eip155:' + settings.expected.chainId + ':' + who.sa.toLowerCase(), now: Math.floor(Date.now() / 1000) });
-    const out = await estateCredentialActions((row, asked) => {
+    // An issuance that has started is finished even if the browser leaves the page (a reload cancels this request):
+    // the credential the authority signed is recorded and kept, not left for a later visit to find half made.
+    const ceremony = estateCredentialActions((row, asked) => {
       const recordType = row.holderRecord;
       const receipt = asked === undefined ? undefined : relayed;
       return {
@@ -1595,6 +1603,8 @@ app.post('/session/estate-membership', async (c) => {
         }),
       };
     }, command);
+    try { c.executionCtx.waitUntil(ceremony.then(() => undefined, () => undefined)); } catch { /* no execution context (a test): the await below is the whole wait */ }
+    const out = await ceremony;
     return c.json(out);
   } catch (e) {
     if (e instanceof CredentialFailure)

@@ -40,6 +40,7 @@
 //
 // THE ACCREDITOR LISTS (`createAccreditorLists`) are a second, narrower route of the same process: one
 // `ES256_STATUS_SHA256` signature over a status list of a configured accreditor account. No revision, no chain read.
+import { estatePublicationPort } from '../issuer-publication-stations.js';
 import { credentialDigestOf, issueStatusRevision, jcsCanonicalize } from '@agenticprimitives/verifiable-credentials';
 import { statusListUrl } from '@ap-home/shared/estate-issuer-names';
 
@@ -423,12 +424,14 @@ const SIGNATURE = /^[\w-]{86}$/;
  * service over the operator's tunnel): no public address. The token goes in `x-ap-authorization`, because the tunnel
  * owns `authorization`. The answer is four signatures; the caller verifies each against its own pinned key.
  */
+/** The private link ends at the publication process's loopback listener, which speaks plain HTTP: an `https` address is refused by the link. */
+export const ESTATE_PUBLICATION_ORIGIN = 'http://127.0.0.1:' + estatePublicationPort;
 export function estatePublicationClient(service: { fetch(input: string, init?: RequestInit): Promise<Response> } | undefined, token: string | undefined, estate: string) {
   return async function sign(input: { head: RevisionHead; lists: Record<ListPurpose, string> }): Promise<Record<ListPurpose | 'revision', Uint8Array>> {
     if (!service || typeof token !== 'string' || !/^[\w-]{43,128}$/.test(token)) throw Error('estate_publication_not_bound');
     let answer: Response;
     try {
-      answer = await service.fetch('https://estate-publication.internal' + ESTATE_PUBLICATION_PATH, { method: 'POST', redirect: 'manual',
+      answer = await service.fetch(ESTATE_PUBLICATION_ORIGIN + ESTATE_PUBLICATION_PATH, { method: 'POST', redirect: 'manual',
         headers: { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer ' + token },
         body: JSON.stringify({ estate, head: input.head, lists: input.lists }), signal: AbortSignal.timeout(25_000) });
     } catch { throw Error('estate_publication_unavailable'); }

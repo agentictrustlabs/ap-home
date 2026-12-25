@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, authorityConfigOf, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles,
-  issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, typesExport,
+  issuanceWorkerNames, listenerIssuerKeys, mailboxHomeDelta, emailCredentialDeclared, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport,
   STANDING_RENEW_SECONDS, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts,
 } from './estate-issuance-steps.mts';
 import { issuerHostPlan, parseOperatorIssuerPins } from './estate-issuer-steps.mts';
@@ -272,7 +272,10 @@ test('issuer-pins: the authority block is the station’s own shape, and what th
   assert.deepEqual(parsed.types.map((t) => t.akcsKeyId), [listener['es256-vc-jose'].akcsKeyId, listener['es256-vc-jose'].akcsKeyId]);
   assert.deepEqual(parsed.mailbox, { publicKeyJwk: jwk('m'), audience: defaultMailboxAudience(ESTATE) });
   assert.deepEqual(full.authority.chain, { finalityUrl: 'https://finality.town.example', epoch: 'ep_0123456789abcdef' });
-  assert.deepEqual(full.caller, { role: 'issue', tokenHash: sha('f'), validFrom: record.callers!.validFrom, expiresAt: record.callers!.expiresAt });
+  // The host's processes compare a caller's window with Date.now(): milliseconds there, seconds in the record.
+  assert.deepEqual(full.caller, { role: 'issue', tokenHash: sha('f'), validFrom: record.callers!.validFrom * 1000, expiresAt: record.callers!.expiresAt * 1000 });
+  assert.ok((full.caller as { validFrom: number }).validFrom <= NOW * 1000 && (full.caller as { expiresAt: number }).expiresAt > NOW * 1000);
+  assert.throws(() => stationCallerWindow({ validFrom: NOW * 1000, expiresAt: (NOW + 60) * 1000 }), /Unix seconds/);
   assert.deepEqual(full.placeholders, ['workload']);
   const bare = stationAuthorityOf(facts, { issuance: operatorJson.issuance }, undefined);
   assert.deepEqual(bare.placeholders, ['pins.baseUrl', 'pins.evidence.managed', 'workload', 'chain.finalityUrl', 'callers.json']);
@@ -307,4 +310,26 @@ test('the issuance record is public: it holds key A’s address, the wire and th
   // The files and the custody entries have one name each, by estate.
   assert.deepEqual(issuanceWorkerFiles(ESTATE), { approver: 'apps/agent-runtime/wrangler.hope-issuance-approver.toml', authority: 'apps/agent-runtime/wrangler.hope-issuance-authority.toml', mailbox: 'apps/agent-runtime/wrangler.hope-mailbox-challenge.toml' });
   assert.equal(new Set(Object.values(ISSUANCE_CUSTODY)).size, Object.keys(ISSUANCE_CUSTODY).length);
+});
+
+test('the Home’s part of the mailbox challenge is one declared change: the binding and the four pins, and nothing else', () => {
+  const delta = mailboxHomeDelta(ESTATE, HOME, record);
+  assert.deepEqual(Object.keys(delta), ['addVars', 'addBindings']);
+  assert.deepEqual(delta.addVars, mailboxReceiptVars(ESTATE, HOME, record));
+  assert.deepEqual(delta.addBindings, [{ name: 'MAILBOX_CHALLENGE', type: 'service', service: issuanceWorkerNames(ESTATE).mailbox }]);
+  assert.throws(() => mailboxHomeDelta(ESTATE, HOME, { ...record, mailbox: undefined }), /run mailbox-challenge first/);
+  // The email switch travels with the binding: declared `true` unless the declaration already says, and an explicit
+  // `false` is kept. A Home with the binding and no switch would join the federation's member beside the estate's.
+  assert.deepEqual(emailCredentialDeclared(undefined), { vars: { ESTATE_EMAIL_CREDENTIAL: 'true' }, changed: true });
+  assert.deepEqual(emailCredentialDeclared({ FEDERATED_PROTECTED_NAMING: 'false' }), { vars: { FEDERATED_PROTECTED_NAMING: 'false', ESTATE_EMAIL_CREDENTIAL: 'true' }, changed: true });
+  assert.deepEqual(emailCredentialDeclared({ ESTATE_EMAIL_CREDENTIAL: 'false' }), { vars: { ESTATE_EMAIL_CREDENTIAL: 'false' }, changed: false });
+  assert.equal(emailCredentialDeclared({ ESTATE_EMAIL_CREDENTIAL: 'true' }).changed, false);
+  assert.deepEqual(mailboxHomeDelta(ESTATE, HOME, record, { ESTATE_EMAIL_CREDENTIAL: 'true' }).addVars, { ...mailboxReceiptVars(ESTATE, HOME, record), ESTATE_EMAIL_CREDENTIAL: 'true' });
+  assert.deepEqual(mailboxHomeDelta(ESTATE, HOME, record, { ESTATE_EMAIL_CREDENTIAL: 'false', FEDERATED_PROTECTED_NAMING: 'false' }).addVars, mailboxReceiptVars(ESTATE, HOME, record));
+  assert.match(readFileSync('scripts/estate-oneclick/run.mts', 'utf8'), /emailCredentialDeclared\(decl\(\)\.releaseBindings\?\.home\?\.vars/);
+  // The step says the Home's state before it deploys anything, and a staged Home is never rebuilt by it.
+  const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
+  const step = run.slice(run.indexOf("  'mailbox-challenge': {"), run.indexOf("  'issuance-workers': {"));
+  assert.ok(step.indexOf('the custody file has no Home signing key') < step.indexOf('deployPrivateWorker('));
+  assert.ok(step.indexOf('if (homeStaged) {') > 0 && step.indexOf('if (homeStaged) {') < step.indexOf('await steps.home!.run()'));
 });

@@ -138,7 +138,11 @@ export async function buildPublication(deps: PublisherConfig, source: IssuerStat
   const one = async ({ f,purpose,url }: typeof routes[number]) => {
     await requireGrant();
     const list = await sign(f,purpose,url,now,bits[purpose]);
-    if ('unavailable' in list) throw Error('status_signer_unavailable');
+    if ('unavailable' in list) {
+      // The reason is the signer's own text and stays in the operator's log; the caller gets the fixed word.
+      console.warn(JSON.stringify({ kind: 'status_signer_unavailable', purpose, reason: String(list.unavailable).slice(0, 240) }));
+      throw Error('status_signer_unavailable');
+    }
     return { url, list };
   };
   const made = [];

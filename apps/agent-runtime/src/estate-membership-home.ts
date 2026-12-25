@@ -62,11 +62,17 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
     return out;
   }
   const view = await membershipView(record, estate, expected, verify, row);
-  if (action === 'status' || !ports.issuer || !ports.custody) return view;
+  if (action === 'status' || !ports.issuer || !ports.custody) {
+    if (action === 'connect') console.warn(JSON.stringify({ kind: 'estate_connect_not_asked', type: row.key, issuer: !!ports.issuer, custody: !!ports.custody }));
+    return view;
+  }
   // Connect: ask only when nothing usable is held. A suspended or revoked membership is the estate's decision, and an
   // unknown standing is not a reason to ask for another credential.
   if (view.held && view.standing !== 'expired') return view;
-  if (!view.held && view.standing) return view;
+  if (!view.held && view.standing) {
+    console.warn(JSON.stringify({ kind: 'estate_connect_not_asked', type: row.key, standing: view.standing }));
+    return view;
+  }
   // A row is asked for only with its own evidence in hand. No mailbox receipt, no request for Email Verified.
   if (!estateEvidenceFor(row, ports)) return view;
   const operation = membershipOperation(estate, expected, (record?.revision ?? -1) + 1, row);
@@ -134,7 +140,7 @@ export interface MembershipEnv {
 }
 
 const post = async (service: MembershipService, url: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> => {
-  const r = await service.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'error' }));
+  const r = await service.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual' }));
   const text = await r.text();
   if (text.length > 20_000) throw new Error('membership_service_reply');
   return { status: r.status, data: text ? JSON.parse(text) as Record<string, unknown> : {} };

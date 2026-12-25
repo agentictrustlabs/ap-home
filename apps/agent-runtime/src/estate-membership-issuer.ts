@@ -95,32 +95,43 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
   const { settings, harness } = ports;
   const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' ? { pending: true as const } : null;
   return { async issue(order) {
+    // Which step answered nothing, for the operator's log: a fixed word, never a member, a receipt or an answer.
+    let stage = 'order';
+    const none = (word: string, error?: unknown) => {
+      console.warn(JSON.stringify({ kind: 'estate_issue_none', type: order.type ?? 'member', stage: word,
+        ...(error instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(error.message) ? { error: error.message } : {}) }));
+      return null;
+    };
     try {
-      if (order.chainId !== settings.chainId || order.member === settings.issuer.toLowerCase()) return null;
+      if (order.chainId !== settings.chainId || order.member === settings.issuer.toLowerCase()) return none('order');
       // The row this order names (the member row when it names none), and the evidence that row is issued from. An
       // order without its row's evidence is refused here, before anything is opened: an email order with no receipt
       // reserves no slot.
       const row = estateCredentialType(order.type ?? 'member');
       const evidence: EstateEvidence | null = estateEvidenceFor(row, order);
-      if (!evidence) return null;
+      if (!evidence) return none('evidence');
       const observedAt = Math.floor(ports.now() / 1000);
+      stage = 'open';
       const opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
         ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateCredentialTypeKey, 'member'>, receipt: evidence.receipt }),
         operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
       if (opened.state !== 'open') return answer(opened);
       const { connection, slots } = opened;
-      if (connection.member !== order.member) return null;
+      if (connection.member !== order.member) return none('open_other_member');
+      stage = 'facet';
       const facet = await ports.facet();
-      if (!facet || facet.suite !== VC_JOSE_SUITE || facet.keyId !== settings.keyId || facet.subjectAgent.toLowerCase() !== settings.issuer.toLowerCase()) return null;
-      if (!facet.credentialTypes || !row.facetCredentialTypes.every((type) => facet.credentialTypes!.includes(type))) return null;
+      if (!facet || facet.suite !== VC_JOSE_SUITE || facet.keyId !== settings.keyId || facet.subjectAgent.toLowerCase() !== settings.issuer.toLowerCase()) return none('facet_not_live');
+      if (!facet.credentialTypes || !row.facetCredentialTypes.every((type) => facet.credentialTypes!.includes(type))) return none('facet_types');
       const credential = estateCredential(row, settings, connection, slots);
+      stage = 'sign';
       const signed = await ports.sign({ kind: 'estate-membership', credentialType: row.typeId as EstateCredentialTypeId, subject: settings.issuer.toLowerCase() as `0x${string}`,
         member: connection.member as `0x${string}`, keyId: settings.keyId, akcsKeyId: settings.akcsKeyId, operation: connection.operation }, credential, facet);
-      if (signed.digest !== credentialDigestOf(credential)) return null;
+      if (signed.digest !== credentialDigestOf(credential)) return none('signed_other_credential');
+      stage = 'record';
       return answer(await harness.record({ operation: connection.operation, credential: signed.jwt }));
-    } catch {
+    } catch (e) {
       // Declined, unavailable or raced: nothing is held, and the next connection resumes from the harness's record.
-      return null;
+      return none(stage, e);
     }
   } };
 }
@@ -128,11 +139,17 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
 /** The harness over its private binding. The caller token is this ceremony's own; it opens nothing else. */
 export function membershipHarness(service: { fetch(request: Request): Promise<Response> }, token: string): MembershipHarness {
   const call = async (path: string, body: unknown): Promise<HarnessReply> => {
-    const r = await service.fetch(new Request('https://estate-membership-issuer.internal/v1/estate-membership/' + path, {
-      method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
-    const text = await r.text();
-    if (r.status !== 200 || text.length > 20_000) throw Error('membership_issue_refused');
-    const out = JSON.parse(text) as HarnessReply;
+    let r: Response, text: string;
+    // `redirect: 'manual'`, never `'error'`: workerd refuses to build a request with `'error'` (Node accepts it, so a
+    // Node test does not see this). A redirect is still never followed: any status but 200 is refused below.
+    try {
+      r = await service.fetch(new Request('https://estate-membership-issuer.internal/v1/estate-membership/' + path, {
+        method: 'POST', redirect: 'manual', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      text = await r.text();
+    } catch { throw Error('membership_host_unreachable'); }
+    if (r.status !== 200 || text.length > 20_000) throw Error(r.status === 403 ? 'membership_issue_refused' : 'membership_host_status_' + r.status);
+    let out: HarnessReply;
+    try { out = JSON.parse(text) as HarnessReply; } catch { throw Error('membership_host_reply'); }
     if (!['open', 'pending', 'delivered'].includes(out?.state)) throw Error('membership_issue_refused');
     return out;
   };

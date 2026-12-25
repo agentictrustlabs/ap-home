@@ -35,9 +35,24 @@ export function estateTenantLabel(town: string, chain: number, request: {
   return 'estate-' + createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
 }
 
+const REQUEST_LABEL = /^estate-[a-f0-9]{32}$/;
+/** A tenant made before labels were bound to the request: `<town>/<estate>`, the form the build then wrote. */
+const LEGACY_LABEL = /^[a-z][a-z0-9-]{1,40}\/[a-z][a-z0-9-]{1,30}$/;
 function requireOwner(st: KmsState, label: string) {
-  if (!/^estate-[a-f0-9]{32}$/.test(label) || !st.tenant || st.label !== label)
+  if (!(REQUEST_LABEL.test(label) || LEGACY_LABEL.test(label)) || !st.tenant || st.label !== label)
     throw Error('Key custody did not confirm this estate request. Existing or legacy tenants require operator review.');
+}
+/**
+ * THE OPERATOR'S REVIEW OF A LEGACY TENANT, stated on the command (`ESTATE_REVIEWED_LEGACY_TENANT`). An estate built
+ * before its tenant label was bound to the request holds a tenant named `<town>/<estate>`; no request reproduces that
+ * label, so every later step refused it. The operator who read the key service's status and knows the tenant is this
+ * estate's names it exactly. Only `<this town>/<this estate>` is accepted: never a bare id, another town's tenant or a
+ * request label. The key service must still report that very name, and a legacy label never creates a tenant.
+ */
+export function reviewedLegacyTenantLabel(town: string, id: string, reviewed: string): string {
+  if (!town || !id || town === id || reviewed !== `${town}/${id}` || !LEGACY_LABEL.test(reviewed))
+    throw Error(`ESTATE_REVIEWED_LEGACY_TENANT must be exactly this estate's legacy tenant label, ${town}/${id}`);
+  return reviewed;
 }
 
 const LABEL_RE = /^[a-z][a-z0-9-]{1,40}(\/[a-z][a-z0-9-]{1,30})?$/;
@@ -172,6 +187,7 @@ export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label: string): 
   const c = commands(k, id, id, label);
   let st = readStatus(run, k, id);
   if (!st.tenant) {
+    if (!REQUEST_LABEL.test(label)) throw Error('Key custody has no tenant for this estate. A reviewed legacy label names an existing tenant and never creates one.');
     run(c.createTenant);
     st = readStatus(run, k, id);
   }

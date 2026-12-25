@@ -196,7 +196,11 @@ for (const d of decls) {
       if (bound[k] !== want) add(d.id, 'release-bindings', k, `declared → ${want} · the runtime's block binds ${bound[k] ?? '<nothing>'} — run the builder with --only release-bindings`);
     }
   }
-  const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {}), ...Object.keys(releaseVars)]);
+  // An estate that declares an issuer carries the runtime sender's pins (public; written by the issuer-host step).
+  // Without a declared issuer the same row is a setting nobody classified.
+  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER'] : [];
+  if (issuerVars.length && !runtime.ISSUER_SENDER) add(d.id, 'derived', 'ISSUER_SENDER', 'the estate declares an issuer and the runtime has no sender pins: run the builder with --only issuer-host');
+  const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {}), ...Object.keys(releaseVars), ...issuerVars]);
   for (const k of Object.keys(runtime)) {
     if (known.has(k) || isTownBaseline(k)) continue;
     add(d.id, 'unclassified', k, `= ${String(runtime[k]).slice(0, 60)} — neither derived, posture, nor a declared extra (441 D2)`);

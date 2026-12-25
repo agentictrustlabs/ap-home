@@ -552,6 +552,10 @@ workers_dev = true
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.ap1-estate.vars]
+MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:ap1-estate"
+MAILBOX_RECEIPT_ORIGIN = "https://ap1.agenticprimitives.net"
+MAILBOX_RECEIPT_ESTATE = "ap1-estate"
+MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"IIygyl4W7c5K238sv9crq7GfFSg5IIQ_hAqfBL4faKw","y":"0zKdnag6PcA_DJ2mdaf5xbksdXPDTmyAHIHFiXChnCI"}'
 NAMES_ROOT_UNIVERSAL_RESOLVER = "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"
 NAMES_ROOT_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
 NAMES_ROOT_CHAIN_ID = "3431798"
@@ -578,6 +582,12 @@ DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
 A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 ESTATE_STAGE = "development"
+ESTATE_ISSUER_HOST = '{"estate":"ap1-estate","estateName":"ap1-estate","homeOrigin":"https://ap1.agenticprimitives.net","chainId":3432073,"issuer":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","keyId":"issuer-key:vc-jose:ap1-estate-connect-1","akcsKeyId":"01a2ae10-eaa3-7821-92d7-cc25420dd26a","facets":["issuer-key:vc-jose:ap1-estate-connect-1","issuer-key:sd-jwt:ap1-estate-connect-1"],"publicKeyJwk":{"kty":"EC","crv":"P-256","x":"QSFVpCuJW0RJRnWEl8NwRByThlb-_MGD1E3rXPB_r-I","y":"4GHQTgApnIpd8UOiw5fZGnhDj9e4EK45N-I_dB1N-8k"},"resolver":"0x8ce73b1c69b2da213c8dc1e433f50b0de65fd726","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x7a7880c7024589fc2dd3e1cc008afb3aa62fa1af","observerId":"eip155:3431798:0x35b8adf1bb40f0f59bbc92ed558ec15257c034df","townEpoch":"ep_c7b8e40c8ce63342","commonsEpoch":"ep_cec0271ae98be2b6","callerSha256":"55d7533b7cfd493d66728046c6a10aa186371498e7f744bd2f4f31957bb41e04","approverSha256":"b1c15bebb9e578c68cc414f0e469717c77de50663afa158e610848cefb5255b0","operatorSha256":"f8cc985689e28fb88d6e5feeb7a56c497b9a283d569d61efb7b81e4e268c4b8e","accreditation":{"uid":"0x2589f16e813658f00618f7a6aa097e36fd94dbea345fc8a4ce14d0aee9a5fb5e","chainId":3432073},"rootDigest":"0x3d75b8b4263a9f0d2066f06358621a7e87524ba926f9ee3ee90f80368f30de5a"}'
+COMMONS_FINALITY_URL = "https://commons-finality.agenticprimitives.foundation"
+ISSUER_OBSERVER_URL = "https://observer.agenticprimitives.foundation"
+ESTATE_ISSUER_RECORD = '{"type":"ap.estate-issuer.v1","statusMode":"vault","agent":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","chainId":3432073,"attestationRegistry":"0xeb566b8d95ac7fc295491db3a30e064e94cfe25c","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2ae10-eaa3-7821-92d7-cc25420dd26a","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","keyId":"issuer-key:vc-jose:ap1-estate-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"QSFVpCuJW0RJRnWEl8NwRByThlb-_MGD1E3rXPB_r-I","y":"4GHQTgApnIpd8UOiw5fZGnhDj9e4EK45N-I_dB1N-8k"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-25T18:38:53.045Z"},"facetHash":"sha256:a44cac2fdea6e2ba76c034a1c3e5d693830d6791de9d30322b48f3e4fae9671a","signature":"0xa27c546bc0ef872aefff209277260d2576738643c3ef87a069cd64287a9ce85f50d8bd746fb4221a10e4483d2f3876242e24e856aed496a29f950dbc480395a71c"},"attestation":"0xb94bac1b25908ffc1573bd637cea375eb7f6b81e6d302dd119f9ebfebceff061"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2ae10-ed9f-7d81-a3f0-66fd32164125","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","keyId":"issuer-key:sd-jwt:ap1-estate-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"xex--ZCgQidMZvO3k_VOhjhegMHWlGQpum0f8VzfzGA","y":"qaq1TAc3wv3bY9g3Re95ifuG1QGjVSzXQn-ShInJUTI"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-25T18:38:53.045Z"},"facetHash":"sha256:e45b5df7b82d3336fa14a40c4938ac7f75ab7c8ed9836a5eb9b405744a9dd561","signature":"0x06cdac431a24396438bad086d5487538fe8c5c5124c0da79d91ba4b07a4b2bf30355ebbe7050b0e584f8b9ec703317f7d330a067113016d90c4987c0f6f140141c"},"attestation":"0x4120002c8a9d7935957b8b23b0fa3b0e6f193b4a2fbcd0185ad6e809e161f482"}]}'
+ISSUER_REVISION = '{"keyId":"issuer-publication:ap1-estate-connect-1","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"_4WNS6BBoKiZdNhGxJzg1NWu9i2dz4ITqi_WHZnS5cs","y":"QqcJuTV6uSvwlf931a18nl54uYNOieF7L5h9BXQFqes"}}'
+
 
 [[env.ap1-estate.d1_databases]]
 binding = "DB"
@@ -596,3 +606,28 @@ class_name = "SmartAgentBudgetDO"
 [[env.ap1-estate.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.ap1-estate.durable_objects.bindings]]
+name = "ISSUER_CLOCK"
+class_name = "IssuerPublicationClock"
+
+[[env.ap1-estate.migrations]]
+tag = "v2"
+new_sqlite_classes = ["IssuerPublicationClock"]
+
+[[env.ap1-estate.services]]
+binding = "TOWN_FINALITY"
+service = "fr-town-2-finality"
+
+[[env.ap1-estate.services]]
+binding = "MEMBERSHIP_ACCREDITATION"
+service = "fr-town-2-accreditation"
+
+[[env.ap1-estate.services]]
+binding = "ISSUER_SENDER"
+service = "ap1-estate-runtime"
+entrypoint = "IssuerSender"
+
+[[env.ap1-estate.vpc_services]]
+binding = "ESTATE_PUBLICATION"
+service_id = "01a2ae4d-1010-7b31-9eb0-0c4fa03636d6"

@@ -105,8 +105,14 @@ export async function estateAuthorityRequest(request: Request, ports: () => Rele
     // Every other kind of order belongs to the authority that holds the evidence key.
     if (body?.request?.kind !== 'estate-membership') return denied();
     return Response.json(await createEvidenceAuthority(ports())(token, body), { headers });
-  } catch {
-    // No request, proof, credential, issuer or upstream error in a log or an answer.
+  } catch (e) {
+    // No request, proof, credential, issuer or upstream error text in a log or an answer. The log gets the refusal's
+    // own fixed word when it has one (`issuer_grant_denied`, `authority_offline`, `evidence_denied`, ...), and for a
+    // shape refusal the field names; the answer is the one denial.
+    console.warn(JSON.stringify({ kind: 'estate_authority_refused',
+      ...(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? { error: e.message } : {}),
+      ...(Array.isArray((e as { issues?: unknown })?.issues) ? { shape: ((e as { issues: Array<{ path?: unknown[]; code?: unknown }> }).issues)
+        .slice(0, 8).map((i) => (Array.isArray(i.path) ? i.path.filter((k) => typeof k === 'string' || typeof k === 'number').join('.') : '') + ':' + String(i.code).slice(0, 32)) } : {}) }));
     return denied();
   }
 }

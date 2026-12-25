@@ -39,6 +39,7 @@ export function issuerSenderPorts(env: Env): IssuerSenderPorts {
     pins, chain,
     caller: (token) => senderCaller(token, pins.callerSha256),
     sign: (userOpHash) => interactionsSignUserOp(env, userOpHash),
+    note: (stage) => console.log(JSON.stringify({ issuerSender: 'issuer_sender_unavailable', stage })),
     async build(call) {
       const audit = buildAuditSink(env);
       // The runtime's one build path (test/paymaster-service.test.ts holds every op to it).

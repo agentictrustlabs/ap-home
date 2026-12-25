@@ -73,9 +73,21 @@ describe('the chain port over a finality service', () => {
       if (method === 'eth_call' && !moved) { moved = true; sim.advance(T + 2); }
       return out;
     } });
-    await expect(createStatusFinalityReader(profile, moving, () => (T + 5) * 1000)()).rejects.toThrow('publication_not_final');
-    // Settled again, the same reader answers.
-    expect((await readFinal()).block).toBe(11n);
+    await expect(createStatusFinalityReader(profile, moving, () => (T + 5) * 1000, 1)()).rejects.toThrow('publication_not_final');
+    // The default reader makes the whole reading again after a block arrived during it, and answers at the new head.
+    moved = false;
+    expect((await createStatusFinalityReader(profile, moving, () => (T + 9) * 1000)()).block).toBe(12n);
+    // A head that moves during every reading is refused after the last one.
+    let reads = 0;
+    const restless = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
+      const out = await rpc(method, params);
+      if (method === 'eth_call') sim.advance(T + 10 + ++reads);
+      return out;
+    } });
+    await expect(createStatusFinalityReader(profile, restless, () => (T + 60) * 1000)()).rejects.toThrow('publication_not_final');
+    expect(reads).toBe(6);                                              // three readings, two contract reads each
+    // Settled again, a reader answers at the head the chain stopped on.
+    expect((await createStatusFinalityReader(profile, port, () => (T + 60) * 1000)()).block).toBe(BigInt(sim.s.height));
     // `readAtHead` does the same for a single read: the block must still be canonical at its height afterwards.
     const forking = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
       const out = await rpc(method, params);
@@ -105,7 +117,7 @@ describe('a finality source from settings', () => {
   it('reads GET /v1/head; a 503, a redirect, a malformed head or a throw is no verified head', async () => {
     const head = await sim.finality.verifiedHead();
     const asked: string[] = [];
-    const over = (answer: () => Response | Promise<Response>) => finalitySource({ url: 'https://finality.example' }, async (url, init) => { asked.push((init?.method ?? 'GET') + ' ' + url); return answer(); });
+    const over = (answer: () => Response | Promise<Response>) => finalitySource({ url: 'https://finality.example' }, async (url, init) => { asked.push((init?.method ?? 'GET') + ' ' + url); return answer(); }, { tries: 1, pauseMs: 0 });
     expect(await over(() => Response.json({ head })).verifiedHead()).toEqual(head);
     expect(asked).toEqual(['GET https://finality.example/v1/head']);
     expect(await over(() => Response.json({ head: null }, { status: 503 })).verifiedHead()).toBeNull();
@@ -115,6 +127,29 @@ describe('a finality source from settings', () => {
     expect(await over(() => { throw Error('down'); }).verifiedHead()).toBeNull();
     expect(await finalitySource({ binding: { verifiedHead: async () => ({ height: 3 }) as never } }).verifiedHead()).toBeNull();
     expect(await finalitySource({ binding: { verifiedHead: async () => { throw Error('rpc'); } } }).verifiedHead()).toBeNull();
+  });
+  it('asks the service again for its own "no head now", a bounded number of times, and for nothing else', async () => {
+    const head = await sim.finality.verifiedHead();
+    const quick = { tries: 3, pauseMs: 0 };
+    let calls = 0;
+    const later = (until: number) => finalitySource({ binding: { verifiedHead: async () => (++calls < until ? null : head) } }, fetch, quick);
+    expect(await later(3).verifiedHead()).toEqual(head);
+    expect(calls).toBe(3);
+    calls = 0;
+    expect(await later(4).verifiedHead()).toBeNull();
+    expect(calls).toBe(3);
+    let asked = 0;
+    const over = (answer: () => Response) => finalitySource({ url: 'https://finality.example' }, async () => { asked++; return answer(); }, quick);
+    expect(await over(() => (asked < 2 ? Response.json({ head: null }, { status: 503 }) : Response.json({ head }))).verifiedHead()).toEqual(head);
+    expect(asked).toBe(2);
+    // A malformed answer, another status and a thrown call are one call each.
+    for (const answer of [() => Response.json({ head: { ...head, hash: '0x12' } }), () => new Response(null, { status: 500 }), () => { throw Error('down'); }]) {
+      asked = 0;
+      expect(await over(answer).verifiedHead()).toBeNull();
+      expect(asked).toBe(1);
+    }
+    expect(() => finalitySource({ binding: sim.finality }, fetch, { tries: 0, pauseMs: 0 })).toThrow('finality_binding_invalid');
+    expect(() => finalitySource({ binding: sim.finality }, fetch, { tries: 6, pauseMs: 0 })).toThrow('finality_binding_invalid');
   });
   it('the copied adapter passes a numbered read to the caller’s own reader unchanged', async () => {
     const own = { getBlock: async (input: { blockNumber: bigint }) => ({ number: input.blockNumber, hash: sim.hashOf(Number(input.blockNumber)), timestamp: BigInt(T), extra: 'kept' }) };

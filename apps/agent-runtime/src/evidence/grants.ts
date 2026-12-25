@@ -20,7 +20,7 @@ export async function issuerGrant(url: string, token: string, id: Hex, intent: R
   const estate = intent.request.kind === 'estate-membership';
   const response = await send(origin.parse(url) + '/v1/credential-issue-grants', {
     // The estate approver reads the chain, the issuer vault and the accreditation service, and signs once.
-    method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(estate ? 9_000 : 4_000),
+    method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(estate ? 9_000 : 4_000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify({ id, intent }),
   });
