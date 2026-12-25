@@ -29,6 +29,9 @@ export const roles = ['holder','vc','receipt','bitstring','token','publication',
 export type Role = typeof roles[number];
 export const defaultTenant = (role:Role) => role==='holder' ? 'ap1-email-holder-v1' : role==='data' ? 'commons-email-vault-v1' : 'commons-email-v1';
 export const caller = (role:Role) => defaultTenant(role)+'-'+role;
+/** The naming station's callers (ap-federation spec 464). It signs no receipt. */
+export const nameTenant = (role:Role) => role==='holder' ? 'ap1-name-holder-v1' : role==='data' ? 'commons-names-vault-v1' : 'commons-names-v1';
+export const nameCaller = (role:Role) => nameTenant(role)+'-'+role;
 export type Workload = (role:Role)=>Promise<{expiresAt:number;token:string}>;
 export type Exchange = (request:{role:Role;subject:string;ttlSeconds:number})=>Promise<string>;
 /** Clock difference accepted between this machine and the token's minter, in milliseconds. */
@@ -57,13 +60,14 @@ function payload(encoded:string) {
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
 }
 
-export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Exchange|undefined, now=Date.now):Workload {
+export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Exchange|undefined, now=Date.now,
+  callerOf:(role:Role)=>string=caller):Workload {
   const pinned=workloadConfig.parse(config);
   const managed=pinned.mode==='isolated' ? managedAuthority(pinned,now) : null;
   requireBroker(pinned.mode==='pilot' ? typeof exchange==='function' : !exchange);
   return async role=>{
     requireBroker(roles.includes(role));
-    const subject=caller(role);
+    const subject=callerOf(role);
     if (pinned.mode==='isolated') return managed!.mint(subject,now()+30_000);
     const before=now();
     const token=await exchange!({role,subject,ttlSeconds:30});
@@ -87,11 +91,17 @@ export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Ex
 }
 
 /** The service unit pins the infrastructure CA in NODE_EXTRA_CA_CERTS. */
-export function pilotExchange(bearer:string, send=fetch):Exchange {
+/** Each station has its own token exchange: its own listener, bearer and callers. */
+export const emailExchange='https://10.60.1.5:9447/v1/email-workload';
+export const nameExchange='https://10.60.1.5:9449/v1/names-workload';
+export function pilotExchange(bearer:string, send=fetch, callerOf:(role:Role)=>string=caller,
+  endpoint:typeof emailExchange|typeof nameExchange=emailExchange):Exchange {
   requireBroker(/^[\w.-]{32,512}$/.test(bearer));
+  // A station's callers are minted only by that station's exchange.
+  requireBroker((endpoint===nameExchange)===(callerOf===nameCaller));
   return async body=>{
-    requireBroker(roles.includes(body.role) && body.subject===caller(body.role) && body.ttlSeconds===30);
-    const response=await send('https://10.60.1.5:9447/v1/email-workload',{
+    requireBroker(roles.includes(body.role) && body.subject===callerOf(body.role) && body.ttlSeconds===30);
+    const response=await send(endpoint,{
       method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},
       redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000),body:JSON.stringify(body),
     });

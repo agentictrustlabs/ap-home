@@ -4,7 +4,7 @@ import {LocalEs256Signer} from '@agenticprimitives/key-custody';
 import {credentialDigestOf as digest,issueVcJwt,bitstringStatusEntries} from '@agenticprimitives/verifiable-credentials';
 import {sha256} from 'viem';
 import {createEmailBroker} from '../src/evidence/email-broker.js';
-import {caller,emailWorkload,pilotExchange,pinWorkloadOrigin,roles,workloadConfig} from '../src/evidence/email-workload.js';
+import {caller,nameCaller,nameExchange,emailWorkload,pilotExchange,pinWorkloadOrigin,roles,workloadConfig} from '../src/evidence/email-workload.js';
 import {evidenceLedger} from '../src/evidence/ledger.js';
 import {callBroker} from '../src/evidence/email-transport.js';
 import {fixture} from './email-holder-fixture.js';
@@ -148,6 +148,14 @@ it('verifies the pilot signature, issuer and lifetime for every workload',async(
   for(const iat of [now+1,now+2,now-2])expect(parse((await issue({iat,exp:iat+30})('vc')).token).iat).toBe(iat);
   for(const patch of [{sub:caller('data')},{iss:'other'},{iat:now+3,exp:now+33},{iat:now-3,exp:now+27},{exp:now+31},{aud:'other'}])
     await expect(issue(patch)('vc')).rejects.toThrow();
+  // The naming station asks its own exchange, and only for its own callers.
+  const asked:string[]=[];
+  const naming=pilotExchange('a'.repeat(43),async url=>{asked.push(String(url));return Response.json({token:'t'.repeat(40)});},nameCaller,nameExchange);
+  expect(await naming({role:'vc',subject:nameCaller('vc'),ttlSeconds:30})).toBe('t'.repeat(40));
+  expect(asked).toEqual(['https://10.60.1.5:9449/v1/names-workload']);
+  await expect(naming({role:'vc',subject:caller('vc'),ttlSeconds:30})).rejects.toThrow();
+  expect(()=>pilotExchange('a'.repeat(43),fetch,nameCaller)).toThrow();
+  expect(()=>pilotExchange('a'.repeat(43),fetch,caller,nameExchange)).toThrow();
 });
 
 import {privateEmailCustody} from '../src/evidence/email-private-custody.js';
