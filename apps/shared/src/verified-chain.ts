@@ -77,6 +77,14 @@ const checkpoint = (v: unknown): Checkpoint | null => {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+// Why a finality source gave no head, for the operator's log. The answer stays `null` either way. The finality
+// service's address is public and a binding has none; an error's text is cut and carries no request of ours.
+function said(point: Checkpoint | null, word: string, error?: unknown): Checkpoint | null {
+  if (!point) console.warn(JSON.stringify({ kind: 'finality_source_no_head', word,
+    ...(error === undefined ? {} : { error: (error instanceof Error ? error.name + ': ' + error.message : String(error)).slice(0, 200) }) }));
+  return point;
+}
+
 /**
  * One finality source from an installation's settings: a service binding with `verifiedHead()`, or the HTTP form
  * (`GET <url>/v1/head`). Exactly one must be set. Whatever the service answers is checked for shape; anything that is
@@ -91,11 +99,11 @@ export function finalitySource(setting: { binding?: Partial<Finality> | null; ur
     async verifiedHead() {
       try {
         // Invoked on the bound service so Cloudflare RPC keeps its receiver.
-        if (binding) return checkpoint(await binding.verifiedHead!());
+        if (binding) return said(checkpoint(await binding.verifiedHead!()), 'no_well_formed_head');
         const r = await send(url + '/v1/head', { method: 'GET', redirect: 'manual', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
-        if (r.status !== 200 || r.redirected) return null;
-        return checkpoint((await r.json() as { head?: unknown })?.head);
-      } catch { return null; }
+        if (r.status !== 200 || r.redirected) return said(null, 'status_' + r.status);
+        return said(checkpoint((await r.json() as { head?: unknown })?.head), 'no_well_formed_head');
+      } catch (e) { return said(null, 'call_failed', e); }
     },
   };
 }
