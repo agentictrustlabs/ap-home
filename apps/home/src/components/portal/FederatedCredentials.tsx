@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BadgeType, Display, JourneyAction, JourneyView } from '@ap-home/shared/federated-home';
 import { ensureCsrfToken, resetCsrf } from '../../csrf';
+import { ESTATE_NAME } from '../../lib/domain';
 import { aprim } from '../../lib/estate-services';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from './theme';
 
@@ -63,6 +64,7 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
         return { canonicalHome: home.origin };
     }
   }
+  if (response.status === 409 && action.action === 'accept') throw new SaveNotReady();
   if (!response.ok) throw new Error('credential_action_failed');
   if (action.action === 'grant-mailbox') {
     if ((await response.json() as { granted?: boolean }).granted !== true) throw Error('mailbox_grant_refused');
@@ -72,6 +74,21 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
 }
 
 class RetryStatus extends Error {}
+/** Home could not verify the offer yet. The issuer's published status can trail a new credential. */
+class SaveNotReady extends Error {}
+
+// The same save, asked again: at most four more times, six seconds apart.
+// Saving is idempotent, and nothing else is tried in its place.
+async function saveOffer(token: string, type: BadgeType, current: () => boolean) {
+  for (let retries = 0; ; retries++) {
+    try { return await request(token, { action: 'accept', type }); }
+    catch (failure) {
+      if (!(failure instanceof SaveNotReady) || retries >= 4) throw failure;
+      await new Promise(resolve => setTimeout(resolve, 6000));
+      if (!current()) throw failure;
+    }
+  }
+}
 /** AP Commons shows another owner, or no owner, for the name that was asked about. */
 class NameNotOwned extends Error {}
 
@@ -109,6 +126,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const [label, setLabel] = useState('');
   const [retryIn, setRetryIn] = useState(0);
   const [inboxVersion, setInboxVersion] = useState(0);
+  // Membership is confirmed once per sign-in, without a button.
+  const [joining, setJoining] = useState(false);
+  const [joinFailed, setJoinFailed] = useState(false);
+  const joinTried = useRef(0);
   useEffect(() => {
     const wait = view?.retryAfterSeconds ?? 0;
     setRetryIn(wait);
@@ -137,6 +158,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setProblem(false);
     setChangingEmail(false);
     setRequestedHere(false);
+    setJoining(false);
+    setJoinFailed(false);
     setBusy(true);
     void initialStatus(token, () => current === generation.current)
       .then(v => { if (current === generation.current) setResult(v); })
@@ -162,6 +185,38 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       if (current === generation.current) setProblem(true);
     } finally { if (current === generation.current) setBusy(false); }
   };
+  // The estate attests that this sign-in controls this agent. Nothing the
+  // person typed is cleared, and a failure leaves every other card as it was.
+  const join = async () => {
+    if (busy) return;
+    const current = generation.current;
+    const live = () => current === generation.current;
+    setBusy(true);
+    setJoining(true);
+    setJoinFailed(false);
+    try {
+      let next = await request(token, { action: 'join' });
+      if (!live()) return;
+      const shown = (v: typeof next): v is JourneyView => !!v && typeof v === 'object' && !('canonicalHome' in v);
+      if (shown(next)) setResult(next);
+      // Issued but not verifiable yet: finish the save with the same bounded retry.
+      if (shown(next) && next.member === 'offered') {
+        next = await saveOffer(token, 'EstateMember', live);
+        if (!live()) return;
+        if (shown(next)) setResult(next);
+      }
+      setJoinFailed(!shown(next) || next.member === 'none' || next.member === 'offered');
+    } catch {
+      if (live()) setJoinFailed(true);
+    } finally {
+      if (live()) { setJoining(false); setBusy(false); }
+    }
+  };
+  useEffect(() => {
+    if (busy || !view?.memberOffered || view.member !== 'none' || joinTried.current === generation.current) return;
+    joinTried.current = generation.current;
+    void join();
+  }, [view, busy]);
   const loadSaved = async () => {
     if (busy || !readSavedEmails) return;
     const current = generation.current;
@@ -190,7 +245,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         ? { action: 'grant-mailbox' as const, wire: await grantMailbox!() }
         : action;
       if (current !== generation.current) return;
-      const next = await request(token, command);
+      const next = command.action === 'accept'
+        ? await saveOffer(token, command.type, () => current === generation.current) : await request(token, command);
       // The final mailbox check can fail after a challenge has been saved.
       // Reconcile once through the same path as a lost response.
       if (requestingCode && next === 'holder_mailbox_unavailable') throw Error('check_code_request');
@@ -221,7 +277,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       const recovered = next && typeof next === 'object' && !('canonicalHome' in next) && (
         (action.action === 'grant-mailbox' && !next.mailboxGrantRequired) ||
         ((action.action === 'confirm' || action.action === 'resume') && next.connection === 'verified') ||
-        (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email : next.name) === 'valid') ||
+        (action.action === 'accept' && (action.type === 'EmailVerified' ? next.email :
+          action.type === 'EstateMember' ? next.member : next.name) === 'valid') ||
         ((action.action === 'confirm-and-save' || action.action === 'connect-and-save') && next.connected && next.email === 'valid') ||
         (action.action === 'connect' && next.connected) ||
         (action.action === 'enrol' && next.enrolment?.name === action.name && next.enrolment.state !== 'refused') ||
@@ -296,9 +353,12 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   );
   if (onConnect && (dismissed || (!engaged && (!view || view.emailDisconnected ||
     (view.email !== 'none' && view.email !== 'offered'))))) return null;
+  // The estate's own name from this Home's configuration. Never a fixed one.
+  const estateName = ESTATE_NAME || 'This estate';
   const badge = (type: BadgeType, title: string, status: Display) => (
     <div>
-      <div role="status"><strong>{title}</strong> · {labels[status]}</div>
+      <div role="status"><strong>{title}</strong> · {labels[status]}
+        {type === 'EstateMember' && status === 'valid' && ' — ' + estateName + ' confirms your sign-in controls your agent here.'}</div>
       {type === 'EmailVerified' && status === 'valid' &&
         <div style={mutedText}>
           <p>Saved in your vault. This federation credential proves mailbox access without revealing the address.</p>
@@ -309,6 +369,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       {status === 'offered' && <p>
         {type === 'EmailVerified'
           ? 'The federation offers a credential proving mailbox access. It omits your address. Your agent checks the issuer and status before saving it.'
+          : type === 'EstateMember'
+          ? estateName + ' confirms your sign-in controls your agent here. Your agent checks the issuer and the status before saving the credential.'
           : 'AP Commons confirms your agent owns ' + ownedName + '. Your agent checks the issuer, the owner and the status before saving the credential.'}{' '}
         {type === 'EmailVerified' ? <>
           {!receiptExpired && action(view?.connected ? 'Save to my vault' : 'Connect and save', { action: 'connect-and-save' }, true)}{' '}
@@ -341,6 +403,14 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           view.email === 'offered' ? 'The offer is still available. Refresh before trying to save it again.' :
           'Could not complete this step. Choose Refresh to check your saved credentials.'}
       </div>}
+      {view && (joining || (view.memberOffered && view.member === 'none')) ? <div role="status" aria-busy={joining}>
+        <strong>Estate Member</strong> · {joining ? 'Confirming your membership…' :
+          joinFailed ? 'Not confirmed yet. Nothing was lost.' : labels.none}{' '}
+        {!joining && <button type="button" disabled={busy} style={btnSty} onClick={() => void join()}>Check again</button>}
+      </div> : view && view.member && view.member !== 'none' && <>
+        {badge('EstateMember', 'Estate Member', view.member)}
+        {joinFailed && view.member === 'offered' && <p role="status" style={mutedText}>Home could not verify the credential yet. You can save it in a moment.</p>}
+      </>}
       {suggestEmail && signInEmail && <div style={mutedText}>Signed in with <strong>{signInEmail}</strong></div>}
       {view?.mailboxGrantRequired && <div>
         <strong>Private mailbox access</strong>
