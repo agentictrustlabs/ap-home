@@ -7,6 +7,9 @@ import { readVerifiedEmails } from '../../home/credentials';
 import { loadImpactProfile } from '../../profile-store';
 import { ConfirmSession } from './ConfirmSession';
 import { FederatedCredentials } from './FederatedCredentials';
+import { CommonsNameCard, usePersonNameRoute } from './naming/CommonsNameCard';
+import { resolveVia } from '../../home/onboarding';
+import { NEW_PERSON_TLD } from '../../lib/domain';
 
 // A profile and the linked channels can contain different addresses. Keep
 // either source usable if the other is unavailable.
@@ -20,7 +23,8 @@ async function savedEmails(person: Address) {
 }
 
 export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: boolean }) {
-  const { session, profile, agentAddress, agentDeployed, credentialCheckReady, signInEmail } = useSession();
+  const { session, profile, agentAddress, agentDeployed, agentName, credentialCheckReady, signInEmail, refreshProfile } = useSession();
+  const route = usePersonNameRoute(NEW_PERSON_TLD);
   const token = session?.token;
   const agent = profile?.agent;
   const readSignInEmail = useCallback(async () => {
@@ -43,6 +47,10 @@ export function PersonalEmailCredentials({ onConnect = false }: { onConnect?: bo
       return mailboxGrant(agentAddress,session.token,session.via,profile?.credential);
     }}
     readSignInEmail={readSignInEmail}
+    {...(agentName ? { ownedName: agentName } : {})}
+    {...(!onConnect && !agentName && route === 'commons' ? { claimName: (claimed: (name: string) => void) =>
+      <CommonsNameCard owner={agentAddress} via={resolveVia(profile?.credential as string | undefined, session.via)}
+        token={session.token} tld={NEW_PERSON_TLD} onDone={name => { void refreshProfile?.(); claimed(name); }} /> } : {})}
     readSavedEmails={() => savedEmails(agentAddress)}
     confirmCustody={<ConfirmSession action="manage federation credentials" />} />;
 }
