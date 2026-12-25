@@ -424,7 +424,9 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const quote = purchase?.quote;
   const enrolment = purchase ? undefined : view?.enrolment;
   const ownedName = quote?.name ?? enrolment?.name;
-  const myName = presentedName && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.me$/.test(presentedName) ? presentedName : '';
+  // The name this agent presents, or the one it last asked the issuer about.
+  const knownName = presentedName ?? (enrolment?.state === 'refused' ? enrolment.name : undefined);
+  const myName = knownName && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.me$/.test(knownName) ? knownName : '';
   const nameOpen = !!view?.nameEnrolment && !purchase && view.name === 'none' && (!enrolment || enrolment.state === 'refused');
   const steps: [string, boolean][] = !onConnect && view ? [
     ...(view.memberOffered || (view.member && view.member !== 'none') ? [['Estate Member', view.member === 'valid'] as [string, boolean]] : []),
