@@ -129,7 +129,12 @@ export function createHomeOfferVerifier(opts: HomeVerifierOptions) {
         if (at <= nowMs || at >= statusUntil) return 'unknown';
         r = await verifyVcJwt(credential, {...verifyOptions, nowMs:at});
       }
-      if (!r.valid) return r.reason === 'credential_suspended' ? 'suspended' : r.reason === 'credential_revoked' ? 'revoked' : 'unknown';
+      if (!r.valid) {
+        // Core's own fixed reason word. Never a value from the credential.
+        if (r.reason !== 'credential_suspended' && r.reason !== 'credential_revoked')
+          console.log(JSON.stringify({ credential: type, stage: 'unverified', reason: /^[a-z_]{2,48}$/.test(String(r.reason)) ? r.reason : 'other' }));
+        return r.reason === 'credential_suspended' ? 'suspended' : r.reason === 'credential_revoked' ? 'revoked' : 'unknown';
+      }
       if (!r.statusChecked || r.status !== 'valid' || r.issuerDid !== p.did || r.keyId !== p.keyId) return 'unknown';
       const { validFrom, validUntil, credentialSubject, credentialStatus } = r.credential;
       if (!canonicalTime(validFrom) || !canonicalTime(validUntil) || Date.parse(validFrom) > nowMs ||

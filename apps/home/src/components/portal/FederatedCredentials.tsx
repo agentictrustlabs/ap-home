@@ -137,6 +137,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   // The name being confirmed and saved, while that runs.
   const [naming, setNaming] = useState('');
   const [otherName, setOtherName] = useState(false);
+  // An issuer republishes its status after each new credential. A saved
+  // credential that could not be verified is read again, three times at most.
+  const rechecks = useRef(0);
+  const [rechecking, setRechecking] = useState(false);
   useEffect(() => {
     const wait = view?.retryAfterSeconds ?? 0;
     setRetryIn(wait);
@@ -168,6 +172,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setJoining(false);
     setJoinFailed(false);
     setNaming('');
+    rechecks.current = 0;
+    setRechecking(false);
     setBusy(true);
     void initialStatus(token, () => current === generation.current)
       .then(v => { if (current === generation.current) setResult(v); })
@@ -308,6 +314,21 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       setResult(next);
     } finally { if (live()) { setNaming(''); setBusy(false); } }
   };
+  useEffect(() => {
+    const unsure = !!view && [view.email, view.name, view.member].includes('unknown');
+    if (!unsure || rechecks.current >= 3) { setRechecking(false); return; }
+    if (busy) return;
+    const current = generation.current;
+    setRechecking(true);
+    const timer = setTimeout(() => {
+      if (current !== generation.current) return;
+      rechecks.current++;
+      void request(token, { action: 'status' }).then(next => {
+        if (current === generation.current && shown(next)) setResult(next);
+      }).catch(() => { if (current === generation.current) setRechecking(false); });
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [view, busy]);
   const loadSaved = async () => {
     if (busy || !readSavedEmails) return;
     const current = generation.current;
@@ -455,7 +476,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const estateName = ESTATE_NAME || 'This estate';
   const badge = (type: BadgeType, title: string, status: Display) => (
     <div>
-      <div role="status"><strong>{title}</strong> · {labels[status]}
+      <div role="status" aria-busy={status === 'unknown' && rechecking}><strong>{title}</strong> · {status === 'unknown' && rechecking ? 'Checking the issuer’s latest status…' : labels[status]}
         {type === 'EstateMember' && status === 'valid' && ' — ' + estateName + ' confirms your sign-in controls your agent here.'}</div>
       {type === 'EmailVerified' && status === 'valid' &&
         <div style={mutedText}>
