@@ -7,6 +7,7 @@ import type { HomeScope } from './federated-credentials.js';
 import { HOLDER_CLOCK_MARGIN_MS, HOLDER_MAILBOX, type HolderMailbox, type MailboxView, type HolderPrincipal, type HolderAuthorization, type HolderIntent, type HolderProofRequest } from './federated-holder.js';
 import type { Limits } from './holder-email-policy.js';
 import type { MailboxRequest } from './federated-mailbox.js';
+import type { NameAccessRequest } from './federated-name-access.js';
 import { credentialHomeOrigin } from './origins.js';
 
 function requireHolder(test: unknown): asserts test {
@@ -46,6 +47,70 @@ export async function mailboxCall(env: Env, subject: string, input: MailboxReque
   try {
     return await callInteractionsInternal(env,owner.split(':')[2]!,op,input);
   } catch { throw Error('holder_authorization_unavailable'); }
+}
+
+/** The naming issuer's agent, from the installed credential profile. */
+export function nameIssuer(env: Pick<Env,'FEDERATED_CREDENTIALS_PROFILE'>) {
+  const account = JSON.parse(env.FEDERATED_CREDENTIALS_PROFILE ?? '{}').profiles?.NameRegistered?.account;
+  requireHolder(typeof account === 'string' && /^eip155:[1-9]\d*:0x[a-f0-9]{40}$/.test(account) && !/:0x0{40}$/.test(account));
+  return account.split(':')[2]!;
+}
+
+export async function nameCall(env: Env, subject: string, input: NameAccessRequest) {
+  const {subject:owner} = holderScope(env,subject);
+  try {
+    return await callInteractionsInternal(env,owner.split(':')[2]!,'internal.holder.name',input);
+  } catch { throw Error('holder_authorization_unavailable'); }
+}
+
+// The naming holder's private ports (ap-federation spec 464). Each is a
+// separate service binding. A session handle is one consent the person's own
+// Home command opened; no bearer token is accepted on this path.
+export class NameHolderSession extends WorkerEntrypoint<Env> {
+  async verifySession(token: string): Promise<HolderPrincipal | null> {
+    try {
+      const handle = /^home\.(0x[a-f0-9]{40})\.([a-f0-9-]{36})$/.exec(token);
+      if (!handle) return null;
+      const out = await nameCall(this.env,'eip155:'+this.env.CHAIN_ID+':'+handle[1],{action:'redeem',reference:handle[2]!});
+      return out.owner as HolderPrincipal;
+    } catch { return null; }
+  }
+}
+export class NameHolderCustody extends WorkerEntrypoint<Env> {
+  async hasCustody(owner: HolderPrincipal) {
+    try { return (await nameCall(this.env,owner.subject,{action:'custody',owner})).authorized === true; }
+    catch { return false; }
+  }
+}
+export class NameHolderPolicy extends WorkerEntrypoint<Env> {
+  async authorize(owner:HolderPrincipal,intent:HolderIntent,nonce?:string):Promise<HolderAuthorization|null> {
+    try { return (await nameCall(this.env,owner.subject,{action:'authorize',owner,intent,nonce})).authorization as HolderAuthorization; }
+    catch { return null; }
+  }
+}
+export class NameHolderEnrolment extends WorkerEntrypoint<Env> {
+  async read(scope: HomeScope, operationId: string, owner: HolderPrincipal) {
+    requireHolder(scope?.subject === owner?.subject);
+    const out = await nameCall(this.env,owner.subject,{action:'enrolment',owner,operationId});
+    requireHolder(out.enrolment && typeof out.enrolment === 'object');
+    return out.enrolment as {name:string;quoteDigest:string;holder:string;validUntil:number};
+  }
+}
+type NameDecision = {proofDigest:string; validUntil:number};
+async function nameRelease(env: Env, action:'sign'|'inspect', proof:HolderProofRequest):Promise<NameDecision|null> {
+  try {
+    const {proofDigest,validUntil} = await nameCall(env,proof.binding.subject,{action,proof});
+    requireHolder(typeof proofDigest==='string' && typeof validUntil==='number' && validUntil>Date.now());
+    return {proofDigest,validUntil};
+  } catch { return null; }
+}
+/** The custodian's question before it signs. */
+export class NameHolderSigning extends WorkerEntrypoint<Env> {
+  authorizeSigning(proof:HolderProofRequest) { return nameRelease(this.env,'sign',proof); }
+}
+/** The issuer authority's and the evidence broker's question about a signed proof. */
+export class NameHolderRelease extends WorkerEntrypoint<Env> {
+  inspect(proof:HolderProofRequest) { return nameRelease(this.env,'inspect',proof); }
 }
 
 export class HolderSession extends WorkerEntrypoint<Env> {

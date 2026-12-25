@@ -26,7 +26,6 @@ function setup() {
   const run=(input:NameAccessRequest)=>access.run(site.nameIssuer,scope,input,{
     custody:async()=>state.custody,
     custodyDigest:()=>digest({type:'custody',account:scope.subject,epoch:state.epoch}),
-    enrolment:async id=>id===operationId?state.record:null,
   },now) as Promise<any>;
   const verifier={HOLDER_SITE:JSON.stringify(site),HOLDER_KEY:JSON.stringify(pins)};
   const holder=createFederatedHolderBinding({
@@ -37,7 +36,7 @@ function setup() {
     verifySession:async reference=>(await run({action:'redeem',reference:reference.split('.')[2]!}).catch(()=>null))?.owner??null,
     hasCustody:async owner=>(await run({action:'custody',owner})).authorized===true,
     authorize:async(owner,intent,nonce)=>(await run({action:'authorize',owner,intent,nonce})).authorization,
-    enrolment:{read:async(_,id)=>(await run({action:'enrolment',owner:principal!,operationId:id})).enrolment},
+    enrolment:{read:async(_,id,owner)=>(await run({action:'enrolment',owner,operationId:id})).enrolment},
     async sign(request) {
       // The signer asks the owner object, which approves this exact proof once.
       const approval=await run({action:'sign',proof:request});
@@ -48,22 +47,13 @@ function setup() {
     },
     verify:(proof,request)=>verifyNameProof(verifier,proof,request,now),
   });
-  let principal:any;
   async function prove(command:{operation:string;reference:string}) {
     const intent=issuerIntent(scope,{...scope,purpose:'name.register',operationId,...command},
       {EmailVerified:addr('9'),NameRegistered:site.nameIssuer});
-    const {reference}=await run({action:'consent',actor,validUntil:state.at+30_000,intent});
-    // The holder's own redeem is the only one. Capture the principal it returns for the enrolment read.
-    const original=access.run.bind(access);
-    access.run=async(...args)=>{
-      const out:any=await original(...args);
-      if(args[2].action==='redeem')principal=out.owner;
-      return out;
-    };
+    const {reference}=await run({action:'consent',actor,validUntil:state.at+30_000,intent,enrolment:state.record!});
     const response=await holder.fetch(new Request('https://holder.internal/proof',{method:'POST',redirect:'manual',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({session:reference,scope:{...scope,purpose:'name.register',operationId,...command}})}));
-    access.run=original;
     return response.status===200?(await response.json() as {proof:string}).proof:null;
   }
   return {prove,run,state,scope,site,actor,verifier,now};
@@ -92,12 +82,11 @@ it('refuses without custody, without a recorded enrolment, after a custody chang
   let f=setup();
   f.state.custody=false;
   await expect(f.prove(command)).rejects.toThrow();
-  f=setup();
-  f.state.record=null;
-  expect(await f.prove(command)).toBeNull();
-  f=setup();
-  f.state.record={...f.state.record!,operationId:hex('7')};
-  expect(await f.prove(command)).toBeNull();
+  for(const record of [null,{operationId:hex('7')},{name:'Sample.me'},{holder:operationId},{extra:1}]){
+    f=setup();
+    f.state.record=record&&{...f.state.record!,...record} as NameEnrolment;
+    await expect(f.prove(command)).rejects.toThrow();
+  }
   // A proof signed before a custody change can no longer be inspected.
   f=setup();
   expect(await f.prove(command)).toBeTruthy();
@@ -111,6 +100,6 @@ it('refuses without custody, without a recorded enrolment, after a custody chang
   f=setup();
   const mailbox={scope:f.scope,operation:'proof' as const,action:{issuer:f.site.nameIssuer,purpose:'email.connect' as const,operation:'send' as const},
     connection:{holder:'a'.repeat(22),request:'b'.repeat(22),mailboxVersion:'c'.repeat(22)}};
-  await expect(f.run({action:'consent',actor:f.actor,validUntil:f.state.at+30_000,intent:mailbox})).rejects.toThrow();
+  await expect(f.run({action:'consent',actor:f.actor,validUntil:f.state.at+30_000,intent:mailbox,enrolment:f.state.record!})).rejects.toThrow();
   expect(f.state.signed).toHaveLength(0);
 });

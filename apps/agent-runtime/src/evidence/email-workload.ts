@@ -58,13 +58,14 @@ function payload(encoded:string) {
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
 }
 
-export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Exchange|undefined, now=Date.now):Workload {
+export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Exchange|undefined, now=Date.now,
+  callerOf:(role:Role)=>string=caller):Workload {
   const pinned=workloadConfig.parse(config);
   const managed=pinned.mode==='isolated' ? managedAuthority(pinned,now) : null;
   requireBroker(pinned.mode==='pilot' ? typeof exchange==='function' : !exchange);
   return async role=>{
     requireBroker(roles.includes(role));
-    const subject=caller(role);
+    const subject=callerOf(role);
     if (pinned.mode==='isolated') return managed!.mint(subject,now()+30_000);
     const before=now();
     const token=await exchange!({role,subject,ttlSeconds:30});
@@ -85,10 +86,10 @@ export function emailWorkload(config:z.infer<typeof workloadConfig>, exchange:Ex
 }
 
 /** The service unit pins the infrastructure CA in NODE_EXTRA_CA_CERTS. */
-export function pilotExchange(bearer:string, send=fetch):Exchange {
+export function pilotExchange(bearer:string, send=fetch, callerOf:(role:Role)=>string=caller):Exchange {
   requireBroker(/^[\w.-]{32,512}$/.test(bearer));
   return async body=>{
-    requireBroker(roles.includes(body.role) && body.subject===caller(body.role) && body.ttlSeconds===30);
+    requireBroker(roles.includes(body.role) && body.subject===callerOf(body.role) && body.ttlSeconds===30);
     const response=await send('https://10.60.1.5:9447/v1/email-workload',{
       method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},
       redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000),body:JSON.stringify(body),

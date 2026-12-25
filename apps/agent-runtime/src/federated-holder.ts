@@ -86,7 +86,7 @@ export interface FederatedHolderConfig {
    * public coordinates, so nothing is quoted, paid or sponsored on this path.
    * An installation has this port or `naming`, never both. */
   enrolment?: {
-    read(scope: HomeScope, operationId: string): Promise<{
+    read(scope: HomeScope, operationId: string, principal: HolderPrincipal): Promise<{
       name: string; quoteDigest: string; holder: string; validUntil: number;
     } | null>;
   };
@@ -304,7 +304,7 @@ export function createFederatedHolderBinding(config: FederatedHolderConfig) {
       } else {
         const { operationId } = intent;
         if (enrolment) {
-          const held = await enrolment.read(structuredClone(scope), operationId);
+          const held = await enrolment.read(structuredClone(scope), operationId, structuredClone(principal));
           requireThat(held && exact(held, ['name', 'quoteDigest', 'holder', 'validUntil']) &&
             typeof held.name === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(held.name) &&
             hash(held.quoteDigest) && opaque(held.holder) && held.holder !== operationId && number(held.validUntil));

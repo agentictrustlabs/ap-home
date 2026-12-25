@@ -6,13 +6,18 @@ export interface Bridge {
   BROKER_ORIGIN?:string;
   BROKER_ACCESS_ID?:string;
   BROKER_ACCESS_SECRET?:string;
+  /** Absent, the email station's broker. `names` selects the naming station's
+   * own process (ap-federation spec 464). The operator sets it, never a caller. */
+  BROKER_STATION?:string;
 }
 
 export async function callBroker(env:Bridge,role:'holder'|'issuer'|'vault',input:object,send=fetch) {
   if (!['holder','issuer','vault'].includes(role)||!/^[\w-]{43,256}$/.test(env.BROKER_CALLER)) throw Error('authority_offline');
   const headers = new Headers({'content-type':'application/json','cache-control':'no-store',
     'x-ap-authorization':'Bearer '+env.BROKER_CALLER});
-  let origin='http://127.0.0.1:8792';
+  if (env.BROKER_STATION!==undefined && env.BROKER_STATION!=='names') throw Error('authority_offline');
+  const names=env.BROKER_STATION==='names';
+  let origin=names ? 'http://127.0.0.1:8793' : 'http://127.0.0.1:8792';
   if (env.BROKER_VPC) {
     if (env.BROKER_ORIGIN || env.BROKER_ACCESS_ID || env.BROKER_ACCESS_SECRET) throw Error('authority_offline');
   } else {
@@ -23,7 +28,7 @@ export async function callBroker(env:Bridge,role:'holder'|'issuer'|'vault',input
     headers.set('cf-access-client-id',env.BROKER_ACCESS_ID);
     headers.set('cf-access-client-secret',env.BROKER_ACCESS_SECRET);
   }
-  const request=new Request(origin+'/v1/email-authority/'+role,{
+  const request=new Request(origin+(names ? '/v1/name-authority/' : '/v1/email-authority/')+role,{
     method:'POST',redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(8000),
     headers,body:JSON.stringify(input),
   });

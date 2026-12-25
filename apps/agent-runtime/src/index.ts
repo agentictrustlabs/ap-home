@@ -1,5 +1,6 @@
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { liveBearer, mailboxCall } from './federated-holder-runtime.js';
+export { NameHolderSession, NameHolderCustody, NameHolderPolicy, NameHolderEnrolment, NameHolderSigning, NameHolderRelease } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
 import { FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
 import { appAskAllowed } from './app-ask-policy.js';

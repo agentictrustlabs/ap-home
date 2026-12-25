@@ -16,7 +16,10 @@ type NameIntent = Extract<HolderIntent, { operation: 'proof'; operationId: strin
 type Ticket = { owner: HolderPrincipal; actor: ActorCredential; consent?: NameConsent };
 export type NameAccessRequest =
   | { action: 'session'; actor: ActorCredential; validUntil: number }
-  | { action: 'consent'; actor: ActorCredential; validUntil: number; intent: HolderIntent }
+  /** The enrolment is what the person's own session just read from her vault.
+   * It is public chain coordinates in digest form. The issuer recomputes it
+   * from the chain, so a wrong record is refused there and grants nothing. */
+  | { action: 'consent'; actor: ActorCredential; validUntil: number; intent: HolderIntent; enrolment: NameEnrolment }
   | { action: 'redeem'; reference: string }
   | { action: 'custody'; owner: HolderPrincipal }
   | { action: 'authorize'; owner: HolderPrincipal; intent: HolderIntent; nonce?: string }
@@ -27,8 +30,6 @@ export interface NameAccessPorts {
   custody(actor: ActorCredential): Promise<boolean>;
   /** A commitment to the custody evidence just checked. Never the evidence. */
   custodyDigest(actor: ActorCredential): string;
-  /** The person's recorded enrolment for this operation, from her vault. */
-  enrolment(operationId: string): Promise<NameEnrolment | null>;
 }
 
 const address = (x: unknown): x is Address => typeof x === 'string' && /^0x(?!0{40}$)[a-f0-9]{40}$/.test(x);
@@ -49,11 +50,17 @@ class NameConsent {
   private state: 'issued'|'redeemed'|'authorized'|'signed' = 'issued';
   readonly operationId: string;
 
-  constructor(intent: HolderIntent, private readonly custodyDigest: string) {
+  private readonly record: NameEnrolment;
+  constructor(intent: HolderIntent, private readonly custodyDigest: string, record: NameEnrolment) {
     check(!Object.hasOwn(intent,'proof') && intent.operation === 'proof' && 'operationId' in intent &&
       intent.action.purpose === 'name.register' && hash(intent.operationId) && hash(custodyDigest));
+    check(record && Object.keys(record).sort().join(' ') === 'holder name operationId quoteDigest' &&
+      record.operationId === intent.operationId && hash(record.quoteDigest) && opaque(record.holder) &&
+      record.holder !== record.operationId && typeof record.name === 'string' &&
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(record.name));
     this.intentDigest = digest(intent);
     this.operationId = intent.operationId;
+    this.record = structuredClone(record);
   }
   redeem() {
     check(this.state === 'issued');
@@ -63,10 +70,11 @@ class NameConsent {
   get consentDigest() { return this.approved?.consentDigest; }
   get enrolment() { return this.held && structuredClone(this.held); }
 
-  authorize(owner: HolderPrincipal, scope: HomeScope, intent: HolderIntent, issuer: string, record: NameEnrolment, at: number, nonce?: string) {
+  authorize(owner: HolderPrincipal, scope: HomeScope, intent: HolderIntent, issuer: string, at: number, nonce?: string) {
+    const {record} = this;
     check(this.state === 'redeemed' && intent.operation === 'proof' && 'operationId' in intent &&
       digest(intent) === this.intentDigest && digest(intent.scope) === digest(scope) &&
-      nonce && opaque(nonce) && record.operationId === this.operationId);
+      nonce && opaque(nonce));
     const action = (intent as NameIntent).action;
     const {issuer: target, ...command} = action;
     check(target === issuer);
@@ -140,7 +148,7 @@ export class NameAccess {
       check(this.tickets.size < 64);
       if (input.action === 'consent') {
         check(exact(scope,input.intent.scope));
-        ticket.consent = new NameConsent(input.intent,custodyDigest);
+        ticket.consent = new NameConsent(input.intent,custodyDigest,input.enrolment);
         this.tickets.set(ticket.owner.credential,ticket);
         return {reference:'home.'+account+'.'+ticket.owner.credential};
       }
@@ -156,12 +164,7 @@ export class NameAccess {
       return {owner:ticket.owner};
     }
     if (input.action === 'authorize') {
-      const record = await deps.enrolment(consent.operationId);
-      live();
-      check(record && Object.keys(record).sort().join(' ') === 'holder name operationId quoteDigest' &&
-        record.operationId === consent.operationId && hash(record.quoteDigest) && opaque(record.holder) &&
-        record.holder !== record.operationId && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(record.name));
-      const authorization = consent.authorize(ticket.owner,scope,input.intent,issuer,record,now(),input.nonce);
+      const authorization = consent.authorize(ticket.owner,scope,input.intent,issuer,now(),input.nonce);
       check(authorization.validUntil > now());
       return {authorization};
     }
