@@ -40,7 +40,11 @@
   "extras": {
     "ORCHESTRATION_LLM": "gemini",
     "EMAIL_FROM": "invites@faithnet.ai",
-    "EMAIL_FROM_NAME": "ap1-estate"
+    "EMAIL_FROM_NAME": "ap1-estate",
+    "MAILBOX_RECEIPT_JWK": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"IIygyl4W7c5K238sv9crq7GfFSg5IIQ_hAqfBL4faKw\",\"y\":\"0zKdnag6PcA_DJ2mdaf5xbksdXPDTmyAHIHFiXChnCI\"}",
+    "MAILBOX_RECEIPT_ESTATE": "ap1-estate",
+    "MAILBOX_RECEIPT_ORIGIN": "https://ap1.agenticprimitives.net",
+    "MAILBOX_RECEIPT_AUDIENCE": "urn:ap:estate-issuance:ap1-estate"
   },
   "_releaseBindings": "What the approved credential releases (Email Verified, Name Registered, Estate Member) bound on this estate, declared so every builder deploy carries it: the runtime's seven private service bindings and three public variables, and the Home's one variable. They were added to the live Workers by the releases' own uploads and were in no file here, so a plain deploy of the estate's block removed them. The builder writes the runtime's into its wrangler.toml block (run.mts --only release-bindings) and the Home's into its generated config; check:estate-shape holds the block to this. FEDERATED_PROTECTED_NAMING stays false until the owner decides otherwise.",
   "releaseBindings": {
@@ -110,5 +114,67 @@
     ]
   },
   "homeProvider": "cloudflare",
-  "estateNameRegistered": true
+  "estateNameRegistered": true,
+  "issuer": {
+    "type": "ap.estate-issuer.v1",
+    "statusMode": "vault",
+    "agent": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+    "chainId": 3432073,
+    "attestationRegistry": "0xeb566b8d95ac7fc295491db3a30e064e94cfe25c",
+    "facets": [
+      {
+        "suite": "es256-vc-jose",
+        "akcsKeyId": "01a2ae10-eaa3-7821-92d7-cc25420dd26a",
+        "document": {
+          "facet": {
+            "type": "IssuerKeyFacetV1",
+            "subjectAgent": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+            "keyId": "issuer-key:vc-jose:ap1-estate-connect-1",
+            "suite": "es256-vc-jose",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "QSFVpCuJW0RJRnWEl8NwRByThlb-_MGD1E3rXPB_r-I",
+              "y": "4GHQTgApnIpd8UOiw5fZGnhDj9e4EK45N-I_dB1N-8k"
+            },
+            "credentialTypes": [
+              "OpenBadgeCredential",
+              "urn:ap:EstateMembership",
+              "urn:ap:EstateEmailVerified"
+            ],
+            "validFrom": "2026-12-25T18:38:53.045Z"
+          },
+          "facetHash": "sha256:a44cac2fdea6e2ba76c034a1c3e5d693830d6791de9d30322b48f3e4fae9671a",
+          "signature": "0xa27c546bc0ef872aefff209277260d2576738643c3ef87a069cd64287a9ce85f50d8bd746fb4221a10e4483d2f3876242e24e856aed496a29f950dbc480395a71c"
+        },
+        "attestation": "0xb94bac1b25908ffc1573bd637cea375eb7f6b81e6d302dd119f9ebfebceff061"
+      },
+      {
+        "suite": "es256-sd-jwt",
+        "akcsKeyId": "01a2ae10-ed9f-7d81-a3f0-66fd32164125",
+        "document": {
+          "facet": {
+            "type": "IssuerKeyFacetV1",
+            "subjectAgent": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+            "keyId": "issuer-key:sd-jwt:ap1-estate-connect-1",
+            "suite": "es256-sd-jwt",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "xex--ZCgQidMZvO3k_VOhjhegMHWlGQpum0f8VzfzGA",
+              "y": "qaq1TAc3wv3bY9g3Re95ifuG1QGjVSzXQn-ShInJUTI"
+            },
+            "credentialTypes": [
+              "demo-person",
+              "email-connected"
+            ],
+            "validFrom": "2026-12-25T18:38:53.045Z"
+          },
+          "facetHash": "sha256:e45b5df7b82d3336fa14a40c4938ac7f75ab7c8ed9836a5eb9b405744a9dd561",
+          "signature": "0x06cdac431a24396438bad086d5487538fe8c5c5124c0da79d91ba4b07a4b2bf30355ebbe7050b0e584f8b9ec703317f7d330a067113016d90c4987c0f6f140141c"
+        },
+        "attestation": "0x4120002c8a9d7935957b8b23b0fa3b0e6f193b4a2fbcd0185ad6e809e161f482"
+      }
+    ]
+  }
 }
