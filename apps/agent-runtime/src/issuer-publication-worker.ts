@@ -57,6 +57,8 @@ export async function publishSet(env:Env) {
   return value;
  };
  let finished=false;
+ // One fixed word says where a round stopped. Never a value from the round.
+ let at='view';
  try {
  const validView=(v:any)=>!!v?.point&&Number.isSafeInteger(v.freshUntil)&&seconds()<v.freshUntil&&
    Array.isArray(v.checked)&&v.checked.length===2&&v.checked.every((row:any)=>row.live===true);
@@ -65,22 +67,28 @@ export async function publishSet(env:Env) {
  let next={begin:true} as any;
  let head;
  for(let n=0;n<49;n++){
+  at='deadline';
   must(Date.now()-started<30000);
+  at='publisher_request';
   const res=await env.PRIVATE_PUBLISHER.fetch(new Request('http://127.0.0.1:'+station.publicationPort+'/v1/publish',{
     method:'POST',headers:{'content-type':'application/json','x-ap-authorization':'Bearer '+env.RELEASE_SECRET},
     body:JSON.stringify(next),redirect:'manual',signal:AbortSignal.timeout(8000)}));
+  at='publisher_status_'+(res.status>=100&&res.status<600?res.status:0);
   must(res.status===200&&!res.redirected&&res.headers.get('content-type')==='application/json');
   const r=await res.json() as any;
   if (r.result) {
+   at='result_window';
    const s=r.result;
    const now=seconds();
    must(head&&equal(s,head)&&head.freshUntilMs>Date.now()&&s.validFrom<=Date.now()&&Date.now()<s.validUntil);
+   at='result_revision';
    const lists=Object.fromEntries(Object.entries(routes).map(([k,url])=>[k,{url,body:s.lists[url]}]));
    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s.revision));
    must('sha256:'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')===s.revisionDigest);
    const body={issuer:pin.issuer,keyId:pin.keyId,publicKeyJwk:pin.publicKeyJwk,url:revision,
     nowSeconds:now,sequence:s.sequence,issuedAt:s.validFrom/1000,expiresAt:s.validUntil/1000,lists};
    must(await verifyStatusRevision(s.revision,body as any));
+   at='result_finish';
    const [ok,finalView]=await Promise.all([env.SOURCE.finishPublication(window.id),env.FACETS.publicationView()]);
    must(ok===true&&validView(view)&&validView(finalView));
    must(view.checked.every((original:any)=>finalView.checked.some((current:any)=>current.keyId===original.keyId&&
@@ -91,6 +99,7 @@ export async function publishSet(env:Env) {
   }
   must(/^[\w-]{43}$/.test(r.id));
   let answer;
+  at=['current','liveness','restore','authorizeRelease'].includes(r.method)?'answer_'+r.method:'answer_unknown';
   if(r.method==='current'){
    const h=await guarded('current');
    must(h&&h.issuer===pin.issuer&&Date.now()<h.freshUntilMs&&(!head||equal(h,head)&&head.count===h.count));
@@ -106,9 +115,13 @@ export async function publishSet(env:Env) {
   }
   next={id:r.id,answer};
  }
+ at='too_many_steps';
  throw Error('unavailable');
  } finally {
-  if(!finished)await env.SOURCE.closePublication(window.id).catch(()=>{});
+  if(!finished){
+   console.log(JSON.stringify({publication:station.object,stage:'round_stopped_at_'+at}));
+   await env.SOURCE.closePublication(window.id).catch(()=>{});
+  }
  }
 }
 // A published set is three signed lists and a signed revision. It is public
