@@ -73,7 +73,7 @@ it('rebuilds the exact Name Registered credential and refuses changed facts',asy
   const grant={decision:'match',checkedAt:start,freshUntil:start+30,leafDigest:digest({leaf:2}),
     path:[{subject,role:'accreditor'},{subject:p.account,role:'issuer'}]};
   const r={type:'NameRegistered',issuer:p.account,profileDigest:digest(p),grant,
-    requestDigest:digest({subject,request:operationId,holder,origin,audience,estate,validUntil,operationId,quoteDigest,name}),
+    requestDigest:digest({subject,request:operationId,holder,origin,audience,estate,operationId,quoteDigest,name}),
     observation,observedAt:at,evidenceDigest:digest(facts),operationId,slots:{bitstring:1,token:0},offerRef:'a'+uuid().slice(1)};
   const decision={reservationDigest:digest(r),subject,validUntil,grantDigest:grant.leafDigest,freshUntil:at+30000,
     binding:{request:operationId,holder,estate,origin,audience}};

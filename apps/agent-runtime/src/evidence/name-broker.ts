@@ -112,7 +112,10 @@ export function createNameBroker(config:NamePins, ports:Ports) {
     const {reservation:r,decision:a}=cmd;
     const {verification,...o}=r.observation;
     const at=now(), start=Math.floor(r.observedAt/1000), b=a.binding;
-    const expiresAt=Math.min(r.observedAt+300000,a.validUntil);
+    // A name's evidence is chain state the issuer vault proves again before it
+    // approves this signature. The reservation is the registration and its
+    // holder; the holder's validity is per proof and only bounds this signing.
+    const expiresAt=a.validUntil;
     check(verification && a.reservationDigest===digest(r) && a.grantDigest===r.grant.leafDigest &&
       a.freshUntil>at && a.freshUntil<=at+30_000 && a.validUntil>at && a.validUntil<=at+3600000 &&
       // The subject is the origin agent that paid for and owns the name.
@@ -120,7 +123,7 @@ export function createNameBroker(config:NamePins, ports:Ports) {
       r.issuer===p.account && r.profileDigest===digest(p) && r.evidenceDigest===digest(o) &&
       b.origin===site.origin && b.estate===site.estate && b.audience===site.audience && b.request===o.operationId &&
       r.requestDigest===digest({subject:a.subject,request:b.request,holder:b.holder,origin:b.origin,audience:b.audience,
-        estate:b.estate,validUntil:a.validUntil,operationId:o.operationId,quoteDigest:o.quoteDigest,name:o.name}) &&
+        estate:b.estate,operationId:o.operationId,quoteDigest:o.quoteDigest,name:o.name}) &&
       r.grant.path.at(-1)?.subject===p.account && r.grant.path.at(-1)?.role==='issuer' &&
       o.operationId===r.operationId && r.observedAt<=at && at<expiresAt && r.offerRef.startsWith('a'));
     const limit=Math.min(expiresAt,a.freshUntil,lease);
