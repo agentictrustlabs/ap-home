@@ -300,7 +300,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           if (live()) setResult(next);
           return;
         }
-        if (next.name !== 'none' || next.enrolment?.state !== 'pending' || attempt >= 12) return;
+        // Still confirming, or refused on one of the first tries: the issuer's
+        // own checks may not have been current yet. The same question is asked again.
+        const state = next.enrolment?.state;
+        if (next.name !== 'none' || attempt >= 12 || !(state === 'pending' || (state === 'refused' && attempt < 3))) return;
         await pause(8000);
         if (!live()) return;
       }

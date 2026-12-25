@@ -461,7 +461,12 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
           const registration = registrationWire(found, input.name, subject);
           const ids = enrolmentIds(enrolments.digest, registration);
           requireThat(operation(ids.operationId) && operation(ids.quoteDigest) && ids.operationId !== ids.quoteDigest);
-          e = data.enrolment = { ...ids, name: input.name, holder: reference(), state: 'located', registration };
+          // The issuer's reservation for this registration names the holder
+          // handle of the first proof. A retry of the same registration keeps
+          // that handle, or the issuer could never finish what it reserved.
+          const kept = e && e.name === input.name && e.operationId === ids.operationId && e.quoteDigest === ids.quoteDigest &&
+            opaque(e.holder) ? e.holder : reference();
+          e = data.enrolment = { ...ids, name: input.name, holder: kept, state: 'located', registration };
           requireThat(opaque(e.holder));
           await save();
         }

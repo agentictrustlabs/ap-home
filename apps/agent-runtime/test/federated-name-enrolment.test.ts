@@ -106,7 +106,9 @@ it('refuses a name the person does not own, a wrong answer, and a second name on
   expect(f.record().enrolment.name).toBe('sample.me');
 });
 
-it('lets a refused enrolment be tried again, from a new location', async () => {
+// The issuer's reservation names the first proof's holder handle. A retry of the
+// same registration that drew a new handle could never be finished by the issuer.
+it('lets a refused enrolment be tried again, with the same holder handle for the same registration', async () => {
   const f = fixture();
   f.enrol.mockResolvedValueOnce({ state: 'refused' });
   expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'none', enrolment: { state: 'refused' } });
@@ -114,7 +116,7 @@ it('lets a refused enrolment be tried again, from a new location', async () => {
   const first = f.record().enrolment.holder;
   expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'offered' });
   expect(f.locate).toHaveBeenCalledTimes(2);
-  expect(f.record().enrolment.holder).not.toBe(first);
+  expect(f.record().enrolment.holder).toBe(first);
 });
 
 it('computes the same ids as the issuer for the same coordinates', () => {
