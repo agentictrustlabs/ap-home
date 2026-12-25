@@ -97,7 +97,7 @@ function said(point: Checkpoint | null, word: string, error?: unknown): Checkpoi
  * a redirect and a thrown call are not asked again, and nothing else is ever read in its place.
  */
 export function finalitySource(setting: { binding?: Partial<Finality> | null; url?: string | null }, send: Fetch = fetch,
-  again: { tries: number; pauseMs: number } = { tries: 3, pauseMs: 700 }): Finality {
+  again: { tries: number; pauseMs: number } = { tries: 3, pauseMs: 300 }): Finality {
   const binding = setting.binding && typeof setting.binding.verifiedHead === 'function' ? setting.binding : null;
   const url = typeof setting.url === 'string' && setting.url.trim() ? setting.url.trim().replace(/\/$/, '') : null;
   if ((binding ? 1 : 0) + (url ? 1 : 0) !== 1) throw Error('finality_binding_invalid');

@@ -73,9 +73,21 @@ describe('the chain port over a finality service', () => {
       if (method === 'eth_call' && !moved) { moved = true; sim.advance(T + 2); }
       return out;
     } });
-    await expect(createStatusFinalityReader(profile, moving, () => (T + 5) * 1000)()).rejects.toThrow('publication_not_final');
-    // Settled again, the same reader answers.
-    expect((await readFinal()).block).toBe(11n);
+    await expect(createStatusFinalityReader(profile, moving, () => (T + 5) * 1000, 1)()).rejects.toThrow('publication_not_final');
+    // The default reader makes the whole reading again after a block arrived during it, and answers at the new head.
+    moved = false;
+    expect((await createStatusFinalityReader(profile, moving, () => (T + 9) * 1000)()).block).toBe(12n);
+    // A head that moves during every reading is refused after the last one.
+    let reads = 0;
+    const restless = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
+      const out = await rpc(method, params);
+      if (method === 'eth_call') sim.advance(T + 10 + ++reads);
+      return out;
+    } });
+    await expect(createStatusFinalityReader(profile, restless, () => (T + 60) * 1000)()).rejects.toThrow('publication_not_final');
+    expect(reads).toBe(6);                                              // three readings, two contract reads each
+    // Settled again, a reader answers at the head the chain stopped on.
+    expect((await createStatusFinalityReader(profile, port, () => (T + 60) * 1000)()).block).toBe(BigInt(sim.s.height));
     // `readAtHead` does the same for a single read: the block must still be canonical at its height afterwards.
     const forking = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
       const out = await rpc(method, params);

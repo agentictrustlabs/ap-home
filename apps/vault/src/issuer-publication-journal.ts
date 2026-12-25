@@ -61,10 +61,21 @@ export interface ProfileReader {
 
 /** Read the latest and finalized state through the installation's approved
  * RPC. An unfinalized change, stale block, reorg or absent finality stops use. */
-export function createStatusFinalityReader(config:StatusProfile, client:ProfileReader, now:()=>number) {
+/**
+ * One reading of the chain at a verified head. The reading is consistent or it is refused: the head it started at is
+ * still the head when it ends, and the commitment is the same at both.
+ *
+ * A block that arrives DURING a reading is `publication_not_final` too. The town's blocks come on a period, and a
+ * publication makes many readings over tens of seconds, so one of them crosses a block boundary on almost every act.
+ * That reading says nothing against the publication: the same reading is therefore made again, at most `readings`
+ * times in all. Each is the whole check from the start; nothing from a refused reading is kept, and a state that is
+ * not final is refused every time.
+ */
+export function createStatusFinalityReader(config:StatusProfile, client:ProfileReader, now:()=>number, readings=3) {
   const pin = Object.freeze({...config});
   validate(pin);
-  return async (): Promise<Snapshot> => {
+  if (!Number.isSafeInteger(readings) || readings < 1 || readings > 5) throw Error('invalid_status_profile');
+  const once = async (): Promise<Snapshot> => {
     if (await client.getChainId() !== pin.chainId) throw Error('wrong_status_chain');
     const [block,tip] = await Promise.all([client.getBlock({blockTag:'finalized'}),client.getBlock({blockTag:'latest'})]);
     if (!hash(block.hash) || !hash(tip.hash) || block.number < 0n || tip.number < block.number ||
@@ -81,6 +92,12 @@ export function createStatusFinalityReader(config:StatusProfile, client:ProfileR
         confirmed.hash !== block.hash || again.hash !== tip.hash || latest !== commitment || (!hash(commitment) && commitment!==zero))
       throw Error('publication_not_final');
     return {block:block.number,blockHash:block.hash,commitment,observedAtMs,freshUntilMs};
+  };
+  return async (): Promise<Snapshot> => {
+    for (let reading = 1; ; reading++) {
+      try { return await once(); }
+      catch (e) { if (reading >= readings || !(e instanceof Error) || e.message !== 'publication_not_final') throw e; }
+    }
   };
 }
 
