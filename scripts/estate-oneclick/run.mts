@@ -60,6 +60,10 @@ import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTyp
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
 import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
+import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_CUSTODY, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parseReleaseRecord, parseSignerKmsState, releaseRowOf, releaseWorkerConfig, releaseWorkerFile, routedRecord, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, type ReleaseSignerRecord } from './estate-direct-signing.mts';
+import { routeIssuerPublication } from './estate-membership.mts';
+import { routeAuthorityConfig } from './estate-issuance-steps.mts';
+import { mintToken } from './kms.mts';
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -639,8 +643,8 @@ async function deployHome(): Promise<void> {
 /** A step's outcome: a state, or a state with a line for the site (a skipped step says why). Nothing = done. */
 type Outcome = StepState | { state: StepState; detail: string };
 /** The estate issuer's steps and the operator command: run only by name, never as part of a build's list. */
-const ISSUER_ONLY: readonly string[] = [...ESTATE_ISSUER_STEPS, ...ESTATE_ISSUANCE_STEPS, 'issuer-operator', 'release-bindings'];
-const STEP_EFFECTS: Record<string, { reads: string; changes: string }> = { ...ESTATE_ISSUER_STEP_EFFECTS, ...ESTATE_ISSUANCE_STEP_EFFECTS,
+const ISSUER_ONLY: readonly string[] = [...ESTATE_ISSUER_STEPS, ...ESTATE_ISSUANCE_STEPS, ...ESTATE_DIRECT_STEPS, 'issuer-operator', 'release-bindings'];
+const STEP_EFFECTS: Record<string, { reads: string; changes: string }> = { ...ESTATE_ISSUER_STEP_EFFECTS, ...ESTATE_ISSUANCE_STEP_EFFECTS, ...ESTATE_DIRECT_STEP_EFFECTS,
   'release-bindings': { reads: 'estates/<id>.estate.json (`releaseBindings`) and the estate\'s generated Worker settings',
     changes: 'the runtime\'s wrangler.toml [env.<id>]: the declared release variables and service bindings, when one is missing or differs. No deploy, no secret, nothing live: the next runtime deploy carries them, and no runtime deploy runs without them.' } };
 
@@ -1602,6 +1606,8 @@ const steps: Record<string, Step> = {
         tokens: { callerSha256: sha(local[TOKENS.caller]!), operatorSha256: sha(local[TOKENS.operator]!), senderSha256: sha(local[TOKENS.sender]!), publicationSha256: sha(local[TOKENS.publication]!),
           ...(operator.approverSha256 ? {} : { approverSha256: sha(local[ISSUANCE_CUSTODY.host]!) }) },
         vault: names.vault, runtime: names.runtime,
+        // The estate's record says which arrangement signs its lists (signing-route writes it).
+        ...(issuanceRecord().signing === 'direct' ? { signerService: signerNames(request.id).worker } : {}),
       });
       // 1. Settings, this estate's blocks only. A value already there under another setting stops the step.
       //    A dry run stages both in memory, so a refusal is the real one, and leaves the checkout as it is.
@@ -1885,7 +1891,9 @@ const steps: Record<string, Step> = {
         accreditation: { uid: operator.accreditation.uid, chainId: operator.accreditation.chainId, rootDigest: operator.rootDigest },
         universalSignatureValidator: rv.UNIVERSAL_SIGNATURE_VALIDATOR ?? '', townEpoch,
         akcs: { baseUrl: rv.AKCS_BASE_URL ?? '', tenantId: rv.AKCS_TENANT_ID ?? '', ...(rv.AKCS_ACCEPTED_PROTECTION_LEVELS ? { protectionLevels: rv.AKCS_ACCEPTED_PROTECTION_LEVELS } : {}) },
-        approverCallerSha256: sha256Hex(tokens[ISSUANCE_CUSTODY.approver]!), vpcServiceId: operator.issuance.vpcServiceId, publicFetch: !!TOWN.deployment,
+        approverCallerSha256: sha256Hex(tokens[ISSUANCE_CUSTODY.approver]!), publicFetch: !!TOWN.deployment,
+        // One arrangement, by the estate's record: the signer Worker's service binding, or the station's VPC service.
+        ...(record.signing === 'direct' ? { signerService: signerNames(request.id).worker } : operator.issuance.vpcServiceId ? { vpcServiceId: operator.issuance.vpcServiceId } : {}),
       });
       writeOrShow(files.approver, configs.approver);
       writeOrShow(files.authority, configs.authority);
@@ -1929,6 +1937,7 @@ const steps: Record<string, Step> = {
       const rv = wranglerVars(TOML_PATHS.runtime, request.id);
       const operator = operatorPins([]);
       if (!operator?.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins with an issuance block' };
+      if (issuanceRecord().signing === 'direct') return { state: 'done', detail: 'the estate is on the direct arrangement: the operator\'s host holds nothing for it, and there is nothing to print' };
       const have = custody();
       const digest = (kept: string) => (have[kept] ? sha256Hex(have[kept]!) : undefined);
       const missing = [ISSUANCE_CUSTODY.station, 'ESTATE_PUBLICATION_TOKEN', ...(operator.issuance.issuerCallerSha256 ? [] : [ISSUANCE_CUSTODY.evidenceIssuer])].filter((n) => !have[n]);
@@ -1963,6 +1972,164 @@ const steps: Record<string, Step> = {
       if (standIns.length) console.log(`  STAND-INS computed by this dry run: ${standIns.join('; ')}`);
       if (missing.length) console.log(`  not minted yet, so no digest is printed for: ${missing.join(', ')}`);
       return { state: 'done', detail: 'printed; nothing was changed' };
+    },
+  },
+  // ── the direct arrangement (estate-direct-signing.mts) ─────────────────────────────────────────────────────
+  'release-signer': {
+    title: 'Install the key service\'s release signer (once per key service)',
+    run: async () => {
+      const operator = operatorPins(['issuance.evidence', 'publication.evidence', 'direct']);
+      if (!operator?.direct || !operator.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins with a direct block (the tenant at the shared key service, the release signer\'s Worker name) and an issuance block' };
+      const custodyFile = process.env.RELEASE_SIGNER_CUSTODY_FILE;
+      if (!custodyFile && !DRY) return { state: 'waiting', detail: 'set RELEASE_SIGNER_CUSTODY_FILE to the operator\'s release custody file (mode 0600): it holds the release signer\'s two private keys and nothing else' };
+      const kept = (): Record<string, string> => (custodyFile && existsSync(custodyFile) ? Object.fromEntries(readFileSync(custodyFile, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])) : {});
+      const authorities = { evidence: { issuer: operator.issuance.evidence.issuer, audience: operator.issuance.evidence.audience }, revision: operator.publication.evidence };
+      let record: ReleaseSignerRecord;
+      if (existsSync(RELEASE_RECORD_FILE)) {
+        record = parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8'));
+        const same = (a: { issuer: string; audience: string }, b: { issuer: string; audience: string }) => a.issuer === b.issuer && a.audience === b.audience;
+        if (record.worker !== operator.direct.releaseService || !same(record.evidence, authorities.evidence) || !same(record.revision, authorities.revision))
+          throw new Error(`${RELEASE_RECORD_FILE} is for another release signer or other authorities than the operator's pins name. The record and the key service's configuration are one decision: change neither here`);
+      } else {
+        // The two keys, made once. The private halves go to the release custody file and from there to the Worker's
+        // secrets; the public halves go to the record and, by the operator's hand, to the key service.
+        if (!DRY && (kept()[RELEASE_CUSTODY.evidence] || kept()[RELEASE_CUSTODY.revision])) throw new Error(`${custodyFile} already holds release keys and ${RELEASE_RECORD_FILE} is absent: restore the record, never make a second pair`);
+        const pair = () => { const p = generateKeyPairSync('ec', { namedCurve: 'P-256' }); const { x, y } = p.publicKey.export({ format: 'jwk' }) as { x: string; y: string };
+          return { publicKeyJwk: { kty: 'EC' as const, crv: 'P-256' as const, x, y }, secret: JSON.stringify(p.privateKey.export({ format: 'jwk' })) }; };
+        const evidence = pair(), revision = pair();
+        if (DRY) { would(`make two P-256 keys and keep their private halves in ${custodyFile ?? '$RELEASE_SIGNER_CUSTODY_FILE'}`); console.log('  STAND-INS: the two public keys below (a dry run keeps no key)'); }
+        else writeFileSync(custodyFile!, `${existsSync(custodyFile!) ? readFileSync(custodyFile!, 'utf8').replace(/\n?$/, '\n') : ''}# the key service's release signer (${operator.direct.releaseService}): issuance evidence, revision approval\n${RELEASE_CUSTODY.evidence}=${evidence.secret}\n${RELEASE_CUSTODY.revision}=${revision.secret}\n`, { mode: 0o600 });
+        if (!DRY) chmodSync(custodyFile!, 0o600);
+        record = newReleaseRecord(operator.direct.releaseService, { ...authorities.evidence, publicKeyJwk: evidence.publicKeyJwk }, { ...authorities.revision, publicKeyJwk: revision.publicKeyJwk });
+        writeOrShow(RELEASE_RECORD_FILE, `${JSON.stringify(record, null, 2)}\n`);
+      }
+      const file = releaseWorkerFile(record.worker);
+      writeOrShow(file, releaseWorkerConfig(readFileSync('apps/agent-runtime/wrangler.release-signer.toml', 'utf8'), record));
+      const secrets = { [RELEASE_CUSTODY.evidence]: kept()[RELEASE_CUSTODY.evidence] ?? (DRY ? 'dry' : ''), [RELEASE_CUSTODY.revision]: kept()[RELEASE_CUSTODY.revision] ?? (DRY ? 'dry' : '') };
+      if (Object.values(secrets).some((v) => !v)) throw new Error(`${custodyFile} does not hold the release signer's two keys`);
+      deployPrivateWorker(file, secrets);
+      // The key service's side is the operator's, and is not made here.
+      console.log(`\n--- for the key service's operator: install once, then restart the key service ---\n${JSON.stringify(keyServiceInstall(record), null, 2)}\n---`);
+      console.log('  authorityEvidence.addToJwks: one more key in the [authority_evidence] JWKS file. revisionEvidence: a [revision_evidence] block (issuer, audience) with its own JWKS file holding exactly that key.');
+      return { state: 'done', detail: `${record.worker} is ${DRY ? 'planned' : 'deployed'} with ${record.estates.length} estate row(s); the key service does not trust it until its operator installs the two public keys printed above` };
+    },
+  },
+  'issuance-signer': {
+    title: 'Install the estate\'s signer Worker and its callers at the shared key service (nothing is moved)',
+    run: async () => {
+      const d = decl();
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      const operator = operatorPins(['issuance.evidence', 'publication.evidence', 'publication.keys', 'direct', 'townFinalityService', 'townEpoch', 'predicate']);
+      if (!operator?.direct || !operator.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins with a direct block and an issuance block' };
+      const townEpoch = TOWN.descriptor?.epoch ?? operator.townEpoch;
+      if (!townEpoch) throw new Error('no town epoch: a descriptor town carries it, any other town\'s operator pins it (townEpoch)');
+      const n = signerNames(request.id);
+      let release: ReleaseSignerRecord;
+      if (existsSync(RELEASE_RECORD_FILE)) release = parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8'));
+      else if (!DRY) return { state: 'waiting', detail: `${RELEASE_RECORD_FILE} is not here: run release-signer first` };
+      else {
+        const stand = (c: string) => ({ kty: 'EC' as const, crv: 'P-256' as const, x: createHash('sha256').update(`x${c}`).digest('base64url'), y: createHash('sha256').update(`y${c}`).digest('base64url') });
+        release = newReleaseRecord(operator.direct.releaseService, { issuer: operator.issuance.evidence.issuer, audience: operator.issuance.evidence.audience, publicKeyJwk: stand('e') }, { ...operator.publication.evidence, publicKeyJwk: stand('r') });
+        console.log(`  STAND-IN: ${RELEASE_RECORD_FILE} is not here, so the release signer's record below is made up (run release-signer first)`);
+      }
+      if (release.worker !== operator.direct.releaseService) throw new Error(`${RELEASE_RECORD_FILE} names ${release.worker}; the operator's pins name ${operator.direct.releaseService}`);
+      let record = issuanceRecord();
+      if (!DRY && (!record.approver || !record.standing)) return { state: 'waiting', detail: 'key A or the standing wire is not recorded: run issuance-approver and issuance-standing first' };
+      const windowed = callerWindow(record);
+      if (windowed !== record) { record = windowed; writeIssuanceRecord(record); }
+      // 1. The tokens that ask the signer are the ones that ask the station: each party pins the digest, so a move
+      //    in either direction changes no secret. The signer's own token for the release signer is new.
+      const tokens = custodyTokens([ISSUANCE_CUSTODY.station, 'ESTATE_PUBLICATION_TOKEN', DIRECT_CUSTODY.release], 'the estate\'s signer Worker: who asks it (authority Worker, vault) and its token for the release signer');
+      const { facts, standIns } = await issuanceFacts(operator, operator.issuance.issuerCallerSha256 ?? sha256Hex(custody()[ISSUANCE_CUSTODY.evidenceIssuer] ?? `not-minted:${ISSUANCE_CUSTODY.evidenceIssuer}`));
+      if (standIns.length) console.log(`  STAND-INS in the settings below: ${standIns.join('; ')}`);
+      const stand = (keptName: string) => sha256Hex(custody()[keptName] ?? `not-minted:${keptName}`);
+      const plan = issuerHostPlan({
+        estate: request.id, estateName: d.name ?? request.name ?? request.id, homeOrigin: facts.homeOrigin, chainId: TOWN.chain.id,
+        ...(TOWN.descriptor ? { descriptorEpoch: TOWN.descriptor.epoch } : {}),
+        resolver: rv.PROFILE_RESOLVER ?? '', entryPoint: rv.ENTRY_POINT ?? '', issuer: facts.issuer as never, operator,
+        tokens: { callerSha256: stand('ESTATE_MEMBERSHIP_ISSUER_TOKEN'), operatorSha256: stand('ESTATE_ISSUER_OPERATOR_TOKEN'), senderSha256: stand('ISSUER_SENDER_TOKEN'), publicationSha256: sha256Hex(tokens.ESTATE_PUBLICATION_TOKEN!),
+          ...(operator.approverSha256 ? {} : { approverSha256: stand(ISSUANCE_CUSTODY.host) }) },
+        vault: names.vault, runtime: names.runtime, signerService: n.worker,
+      });
+      const acc = operator.direct.accreditors;
+      const signerFacts = {
+        estate: request.id, kmsBaseUrl: rv.AKCS_BASE_URL ?? '', tenantId: operator.direct.tenantId,
+        authorityPins: stationAuthorityOf({ ...facts, record: { ...facts.record, callers: record.callers ?? facts.record.callers } }, { issuance: operator.issuance }, undefined).authority.pins as never,
+        publication: plan.station.publication as never, release, callers: (record.callers ?? facts.record.callers)!,
+        issueCallerSha256: sha256Hex(tokens[ISSUANCE_CUSTODY.station]!), publicationCallerSha256: sha256Hex(tokens.ESTATE_PUBLICATION_TOKEN!),
+        ...(acc ? { accreditors: { tenant: acc.tenant, maxPerHour: acc.maxPerHour, entries: acc.entries, callerSha256: acc.callerSha256 } } : {}),
+      };
+      const config = signerConfigOf(signerFacts);
+      // What the Worker will parse: refuse here, never there. (A dry run with stand-ins has no real wire to parse.)
+      if (!standIns.length) (await import('../../apps/agent-runtime/src/evidence/estate-signer.ts')).estateSignerConfig(JSON.stringify(config));
+      // 2. The callers at the shared key service: each for one signing purpose and this estate's key purposes.
+      const pins = plan.station.publication.pins;
+      const keyIds = { jose: operator.publication.keys['es256-vc-jose'].akcsKeyId, sdJwt: operator.publication.keys['es256-sd-jwt'].akcsKeyId, revision: operator.publication.keys.revision.akcsKeyId };
+      const shape = { facets: pins.lists as unknown as readonly [string, string], publicationKeyId: pins.publicationKeyId };
+      const callerPlan = signerCallerPlan({ estate: request.id, tenantId: operator.direct.tenantId, ...shape, ...(acc ? { accreditors: { tenant: acc.tenant, purposes: acc.purposes } } : {}) });
+      const commands = signerCallerCommands(TOWN.kms, callerPlan, Object.values(keyIds));
+      if (DRY) {
+        would(`read the key service's status for the tenant ${operator.direct.tenantId}: the three status keys must be there under ${[...shape.facets, shape.publicationKeyId].join(', ')}`);
+        for (const c of callerPlan) would(`bind the caller ${c.subject} in ${c.tenant}, if absent: ${c.signing} over ${c.purposes.join(', ')}${c.evidence ? ', evidence required' : ''}; then mint its token into the custody file (never printed)`);
+      } else {
+        const read = () => signerCallerWork(parseSignerKmsState(cvm(commands.status)), callerPlan, keyIds, shape);
+        const work = read();
+        for (const role of work.absent) cvm(commands.bind[role]);
+        if (work.absent.length && read().absent.length) throw new Error('the key service did not bind the signer\'s callers');
+        for (const c of callerPlan) if (!custody()[DIRECT_CUSTODY[c.role]]) keepInCustody(DIRECT_CUSTODY[c.role], mintToken(cvm, TOWN.kms, request.id, c.subject), `the signer Worker's caller at the key service: ${c.signing} only`);
+      }
+      // 3. The estate's row at the release signer, and that Worker again with the new row (its secrets stay).
+      const { ESTATE_CREDENTIAL_ROWS } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
+      const row = releaseRowOf(signerFacts, sha256Hex(tokens[DIRECT_CUSTODY.release]!), ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType));
+      const nextRelease = withReleaseRow(release, row);
+      if (JSON.stringify(nextRelease) !== JSON.stringify(release) || DRY) {
+        writeOrShow(RELEASE_RECORD_FILE, `${JSON.stringify(nextRelease, null, 2)}\n`);
+        const releaseFile = releaseWorkerFile(nextRelease.worker);
+        writeOrShow(releaseFile, releaseWorkerConfig(readFileSync('apps/agent-runtime/wrangler.release-signer.toml', 'utf8'), nextRelease));
+        wrangler(['deploy', '-c', basename(releaseFile)], { cwd: dirname(releaseFile) });
+      }
+      // 4. The signer Worker, with a chain reader of its own.
+      writeOrShow(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseService: nextRelease.worker, townEpoch, publicFetch: !!TOWN.deployment }));
+      const all = { ...custody(), ...tokens, [DIRECT_CUSTODY.rpc]: readerAddress(n.worker, DIRECT_CUSTODY.rpc) } as Record<string, string | undefined>;
+      const list = [...SIGNER_SECRETS, ...(acc ? [['AKCS_ACCREDITOR_TOKEN', DIRECT_CUSTODY.accreditor] as const] : [])];
+      const values = Object.fromEntries(list.map(([secret, keptName]) => [secret, all[keptName] ?? (DRY ? 'dry' : '')]));
+      const absent = Object.entries(values).filter(([, v]) => !v).map(([name]) => name);
+      if (absent.length) throw new Error(`${n.worker}: the custody file has no value for ${absent.join(', ')}`);
+      deployPrivateWorker(n.file, values);
+      const signer = { worker: n.worker, tenantId: operator.direct.tenantId, callers: Object.fromEntries(callerPlan.map((c) => [c.role, c.subject])), releaseService: nextRelease.worker };
+      if (JSON.stringify(record.signer) !== JSON.stringify(signer)) writeIssuanceRecord({ ...record, signer });
+      return { state: 'done', detail: `${n.worker} is ${DRY ? 'planned' : 'deployed'}; nothing asks it yet. Move the estate with --only signing-route --to direct` };
+    },
+  },
+  'signing-route': {
+    title: 'Move the estate between the station and its signer Worker (--to direct | --to station)',
+    run: async () => {
+      const to = arg('to');
+      if (to !== 'direct' && to !== 'station') return { state: 'waiting', detail: 'say where: --to direct (the estate\'s signer Worker) or --to station (the estate station on the operator\'s host)' };
+      const operator = operatorPins(to === 'station' ? ['publication.vpcServiceId', 'issuance.vpcServiceId'] : ['direct']);
+      if (!operator?.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins' };
+      const record = issuanceRecord();
+      const next = routedRecord(record, to);
+      const n = signerNames(request.id);
+      const stationIds = { publication: operator.publication.vpcServiceId, issuance: operator.issuance.vpcServiceId };
+      if (to === 'station' && (!stationIds.publication || !stationIds.issuance)) return { state: 'waiting', detail: 'the operator\'s pins name no VPC service for this estate: it has no station to go back to' };
+      const files = issuanceWorkerFiles(request.id);
+      if (!existsSync(files.authority)) return { state: 'waiting', detail: `${files.authority} is not here: run issuance-workers first` };
+      const vaultToml = readFileSync(TOML_PATHS.vault, 'utf8'), authorityToml = readFileSync(files.authority, 'utf8');
+      const movedVault = routeIssuerPublication(vaultToml, request.id, to === 'direct' ? { direct: n.worker } : { station: stationIds.publication! });
+      const movedAuthority = routeAuthorityConfig(authorityToml, to === 'direct' ? { direct: n.worker } : { station: stationIds.issuance! });
+      if (movedVault === vaultToml && movedAuthority === authorityToml && JSON.stringify(next) === JSON.stringify(record) && !argv.includes('--redeploy'))
+        return { state: 'done', detail: `the estate's settings are already on ${to === 'direct' ? 'its signer Worker' : 'the station'}; nothing was deployed (--redeploy deploys them again)` };
+      // The record first: every step that stages a binding reads it, so none can stage the other arrangement.
+      if (JSON.stringify(next) !== JSON.stringify(record)) writeIssuanceRecord(next);
+      if (movedVault !== vaultToml) { if (DRY) would(`replace this estate's ESTATE_PUBLICATION binding and ESTATE_SIGNING in ${TOML_PATHS.vault}`); else writeFileSync(TOML_PATHS.vault, movedVault); }
+      if (movedAuthority !== authorityToml) { if (DRY) would(`replace the issuing-signature binding and BROKER_STATION in ${files.authority}`); else writeFileSync(files.authority, movedAuthority); }
+      // Two deploys. Each Worker is on one arrangement at every moment; between the two, issuing and publishing are
+      // on different ones, and both are installed.
+      wrangler(['deploy', '-c', basename(files.authority)], { cwd: dirname(files.authority) });
+      deployWorker('vault');
+      if (!DRY) state.operatorNotes = [...state.operatorNotes.filter((x) => !x.startsWith('Estate signing:')), `Estate signing: ${request.id} is on ${to === 'direct' ? `its signer Worker ${n.worker}` : 'the estate station on the operator\'s host'}.`];
+      return { state: 'done', detail: `${names.vault} and ${issuanceWorkerNames(request.id).authority} now ask ${to === 'direct' ? n.worker : 'the estate station on the operator\'s host'}${DRY ? ' (planned)' : ''}` };
     },
   },
   accredit: {
@@ -2129,7 +2296,8 @@ function persist(message: string) {
   if (PART !== 'all' && PART !== 'estate') return; // the town's parts change nothing in ap-home
   if (!process.env.ESTATE_BRANCH && !DRY) return; // a local run: the files are simply on disk
   const branch = process.env.ESTATE_BRANCH ?? `estate/${request.id}`;
-  const files = [DECL, STATE_FILE, RECORD, ...Object.values(issuanceWorkerFiles(request.id)), ...Object.values(TOML_PATHS), 'scripts/estate-shape.mts'].filter((f) => existsSync(f));
+  const releaseFile = existsSync(RELEASE_RECORD_FILE) ? [RELEASE_RECORD_FILE, releaseWorkerFile(parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8')).worker)] : [];
+  const files = [DECL, STATE_FILE, RECORD, ...Object.values(issuanceWorkerFiles(request.id)), signerNames(request.id).file, ...releaseFile, ...Object.values(TOML_PATHS), 'scripts/estate-shape.mts'].filter((f) => existsSync(f));
   ctx.sh('git', ['add', '-f', ...files]);
   ctx.sh('git', ['-c', 'user.name=createestate', '-c', `user.email=createestate@${new URL(TOWN.townOrigin).host}`, 'commit', '--allow-empty', '-m', message]);
   ctx.sh('git', ['push', 'origin', `HEAD:refs/heads/${branch}`]);
