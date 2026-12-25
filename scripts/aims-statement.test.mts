@@ -146,10 +146,11 @@ test('a fresh green gate report demonstrates its rows; a stale one demonstrates 
   assert.deepEqual(stale.rows.filter((r) => r.assurance === 'demonstrated'), []);
 });
 
-test('every declared estate passes the AIMS shape; the two with registry agents generate', async () => {
+test('every declared estate passes the AIMS shape; the three with registry agents are known', async () => {
   for (const d of readDeclarations()) assert.deepEqual(aimsDeclarationFindings(d), [], d.id);
   const withRegistry = readDeclarations().filter((d) => d.agents?.registry).map((d) => d.id);
-  assert.deepEqual(withRegistry, ['faithnet', 'impact-agent']);
+  // ap1-estate is the first one-click estate whose declaration is on master; its build made a registry agent.
+  assert.deepEqual(withRegistry, ['ap1-estate', 'faithnet', 'impact-agent']);
 });
 
 // ── spec 441 W6: the key service's own signed caller policy is the keyService input ──────────────────────────────────

@@ -1461,7 +1461,12 @@ app.post('/session/federated-credentials', async (c) => {
     // A person with no Email Verified who opens the page may ask for a code
     // next. The issuer's public trust read takes seconds when it is not
     // current, so it starts now and is never awaited.
-    if (command.action === 'status' && view.email === 'none') c.executionCtx.waitUntil(journey.warm());
+    // The warm-up outlives the answer only where the platform gives a context to keep it alive.
+    if (command.action === 'status' && view.email === 'none') {
+      let keep: ((p: Promise<unknown>) => void) | undefined;
+      try { const ctx = c.executionCtx; keep = (p) => ctx.waitUntil(p); } catch { keep = undefined; }
+      keep?.(journey.warm());
+    }
     // A fresh challenge followed holder consent, proof and an acknowledged
     // vault write. A redundant readiness check could mask that success as
     // a failed send. Status and cooldown replays still check the live grant.
