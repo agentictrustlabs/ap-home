@@ -139,11 +139,15 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
 /** The harness over its private binding. The caller token is this ceremony's own; it opens nothing else. */
 export function membershipHarness(service: { fetch(request: Request): Promise<Response> }, token: string): MembershipHarness {
   const call = async (path: string, body: unknown): Promise<HarnessReply> => {
-    const r = await service.fetch(new Request('https://estate-membership-issuer.internal/v1/estate-membership/' + path, {
-      method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
-    const text = await r.text();
-    if (r.status !== 200 || text.length > 20_000) throw Error('membership_issue_refused');
-    const out = JSON.parse(text) as HarnessReply;
+    let r: Response, text: string;
+    try {
+      r = await service.fetch(new Request('https://estate-membership-issuer.internal/v1/estate-membership/' + path, {
+        method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      text = await r.text();
+    } catch { throw Error('membership_host_unreachable'); }
+    if (r.status !== 200 || text.length > 20_000) throw Error(r.status === 403 ? 'membership_issue_refused' : 'membership_host_status_' + r.status);
+    let out: HarnessReply;
+    try { out = JSON.parse(text) as HarnessReply; } catch { throw Error('membership_host_reply'); }
     if (!['open', 'pending', 'delivered'].includes(out?.state)) throw Error('membership_issue_refused');
     return out;
   };
