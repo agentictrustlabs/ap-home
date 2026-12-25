@@ -125,6 +125,10 @@ export interface IssuerSenderPorts {
   build(call: { to: Address; data: Hex }): Promise<{ sender: string; nonce: bigint; userOpHash: Hex32; submit(signature: Hex): Promise<SentOperation> }>;
   /** The issuer's custodian key in the key service, over the operation hash (`ERC4337_USER_OPERATION`). */
   sign(userOpHash: Hex32): Promise<Hex>;
+  /** Told which step could not be done when the answer is `issuer_sender_unavailable`: the verified head and its two
+   *  reads, the operation's build (which sizes its gas, so a call the resolver would revert fails here) or the
+   *  custodian's signature. A fixed word for the operator's log; the caller is told nothing more. */
+  note?(stage: 'head' | 'build' | 'sign'): void;
   /** How long to wait for the verified head to reach the operation's block: tries and the pause between them. */
   settle?: { tries: number; waitMs: number; sleep(ms: number): Promise<void> };
 }
@@ -146,8 +150,8 @@ export function createIssuerSender(ports: IssuerSenderPorts) {
     if ((await chain.getBlock({ blockNumber: head.number })).hash !== head.hash || typeof nonce !== 'bigint') throw Error('head_not_canonical');
     return { head, commitment: commitment as Hex32, nonce };
   }
-  const unavailable = async <T>(read: () => Promise<T>): Promise<T> => {
-    try { return await read(); } catch { throw Error('issuer_sender_unavailable'); }
+  const unavailable = async <T>(stage: 'head' | 'build' | 'sign', read: () => Promise<T>): Promise<T> => {
+    try { return await read(); } catch { try { ports.note?.(stage); } catch { /* a log never changes the answer */ } throw Error('issuer_sender_unavailable'); }
   };
 
   return {
@@ -157,16 +161,16 @@ export function createIssuerSender(ports: IssuerSenderPorts) {
       const call = allowedIssuerCall(pins, input);
 
       // 2. The chain at a verified head. With no verified head nothing is signed: the nonce below could be stale.
-      const before = await unavailable(atHead);
+      const before = await unavailable('head', atHead);
       if (before.commitment === call.commitment) return 'final';
       // The account has moved past the recorded nonce (or the record is ahead of the chain): this attempt is over.
       if (before.nonce !== call.nonce) throw Error('issuer_sender_nonce_moved');
 
       // 3. One operation carrying exactly that nonce. A builder that read a newer nonce is the same refusal.
-      const built = await unavailable(() => ports.build({ to: call.to, data: call.data }));
+      const built = await unavailable('build', () => ports.build({ to: call.to, data: call.data }));
       if (built.sender.toLowerCase() !== pins.issuer || !hash(built.userOpHash)) throw Error('issuer_sender_unavailable');
       if (built.nonce !== call.nonce) throw Error('issuer_sender_nonce_moved');
-      const signature = await unavailable(() => ports.sign(built.userOpHash));
+      const signature = await unavailable('sign', () => ports.sign(built.userOpHash));
 
       // 4. Sent once. From here the outcome may be unknown, and unknown is `pending`: never assumed unsent.
       let sent: SentOperation;
