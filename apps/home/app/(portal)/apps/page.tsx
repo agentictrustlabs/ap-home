@@ -12,7 +12,7 @@ import { listReadGrants } from '../../../src/lib/read-grants';
 import { mcpConnectors } from '../../../src/home/ask';
 import { connectorClient, type ConnectorName } from '../../../src/components/portal/CalendarConnectCard';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
-import { UserIcon, CodeIcon, GlobeIcon, BotIcon, DatabaseIcon, LinkIcon } from '../../../src/components/shared/Icons';
+import { UserIcon, CodeIcon, GlobeIcon, BotIcon, DatabaseIcon, LinkIcon, MailIcon } from '../../../src/components/shared/Icons';
 import { List, Row, Chip, Note } from '../../../src/ui';
 import { Panel } from '../../../src/ui/panel';
 
@@ -43,6 +43,7 @@ export default function ConnectedOverviewPage() {
     <SectionShell title="Connected" description="What is connected to you — the accounts and tools your agent can use, and the apps and assistants you have let act as you.">
       <Panel title="What is connected to you" icon={<LinkIcon size={18} />} state="ready" testId="connected-overview">
         <List>
+          <Row href="/credentials" title="Connect email" meta="Verify a mailbox with the federation and choose whether to save an Email Verified credential in your vault." side={<MailIcon size={16} />} />
           <Row href="/apps/accounts" title="Your accounts" meta="Google Calendar, Gmail, Google Drive, YouVersion — accounts of yours your agent may read through, and the one or two things each lets it do for you." side={<><UserIcon size={16} />{count(c.accounts, 'connected', 'connected')}</>} />
           <Row href="/apps/tools" title="Tools" meta="Tool servers you attached — each tool becomes something your agent can do. Reads it does on its own; anything that changes something waits for your signature." side={<><CodeIcon size={16} />{count(c.tools, 'server', 'servers')}</>} />
           <Row href="/apps/signed-in" title="Apps you signed into" meta="Apps that used this home to sign you in. Signing in proves who you are to them; it gives them no standing access to your records." side={<><GlobeIcon size={16} />{count(c.signedIn, 'app', 'apps')}</>} />

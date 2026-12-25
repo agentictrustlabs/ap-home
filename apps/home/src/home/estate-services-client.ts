@@ -1,7 +1,8 @@
 // The browser side of "the estate pays federation services" (spec 460 §0b′): read the Home's public config, ask the
 // estate's payment gate, and present what it signed — always from the person's (or the org treasury's) own agent, as
 // one user operation. Nothing here holds a balance or a key; the estate's money never passes through the person.
-import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { ensureCsrfToken } from '../csrf';
+import { createPublicClient, hashTypedData, http, type Address, type Hex } from 'viem';
 import type { ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { CHAIN, DEFAULT_RPC_URL } from '../lib/chain';
 import { TOWN_NAMING_ORIGIN } from '../lib/domain';
@@ -9,7 +10,8 @@ import { declareTypeCalls, executeCalls, presentRegisteredName, requestClaimTick
 import {
   buildAllowanceCall, buildConfigureCall, buildDirectNameCalls, buildDirectPrepayCalls, buildEstatePayCall, encodeDeskRequest,
   commonsNameState, erc20Abi, estateCreditsAbi, federationServicesAbi, isBridged, kindHash, paymentFromWire,
-  type BadgeId, type CommonsNameRead, type CommonsNameState, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
+  accreditedPolicy, aprim, paymentDomain, PAYMENT_TYPES, SERVICE_LABEL,
+  type AccreditedBadgePolicy, type BadgeId, type CommonsNameRead, type CommonsNameState, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
 } from '../lib/estate-services';
 
 let cached: Promise<EstateServicesAnswer> | null = null;
@@ -19,8 +21,12 @@ export function loadEstateServices(): Promise<EstateServicesAnswer> {
   return cached;
 }
 
+type Challenge = {
+  policy: AccreditedBadgePolicy; audience: string; subject: string; requestDigest: Hex;
+  payment: PaymentWire; credits: Address; nonce: Hex; expiry: number;
+};
 export type GateAnswer =
-  | { ok: true; preview?: boolean; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
+  | { ok: true; preview?: boolean; challenge?: Challenge; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
   | { ok: false; error: string; detail?: string; left?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' };
 
 /** Ask the estate's payment gate. A preview signs nothing. */
@@ -31,10 +37,44 @@ export async function askEstateGate(token: string, body: Record<string, unknown>
   return { ok: false, error: String(b.error ?? `HTTP ${res.status}`), ...(b.detail ? { detail: String(b.detail) } : {}), ...(b.left != null ? { left: String(b.left) } : {}), ...(b.badge ? { badge: b.badge as BadgeId } : {}), ...(b.need ? { need: b.need as 'email' | 'verify' | 'demo' } : {}) };
 }
 
-// A stale form value must never turn into an extra gate disclosure.
-function badgeEmail(cfg: EstateServicesPublic, kind: ServiceKind, email?: string) {
+// The signed transaction and the disclosure must name the same payment. The
+// browser sees an opaque single-use presentation reference, never a VC.
+export async function authorizedPayment(
+  cfg: EstateServicesPublic, token: string, person: Address, kind: ServiceKind,
+  email: string | undefined, terms: Record<string, unknown>,
+): Promise<GateAnswer> {
   const rule = cfg.credits?.rules.find(r => r.kinds.includes(kind));
-  return rule?.badge === 'email-verified' && email?.trim() ? { email: email.trim() } : {};
+  // Keep the separate domain proof at the ticket endpoint. Gate terms cannot opt into email disclosure.
+  const paymentTerms = { ...terms };
+  delete paymentTerms.email;
+  if (rule?.badge !== 'accredited') return askEstateGate(token, {
+    ...paymentTerms, kind, ...(rule?.badge === 'email-verified' && email?.trim() ? { email: email.trim() } : {}),
+  });
+  const refusal = { ok: false, error: 'An approved, current credential is required.' } as const;
+  const body = { ...paymentTerms, kind, rule: rule.id };
+  const prepared = await askEstateGate(token, { ...body, prepare: true });
+  if (!prepared.ok) return prepared;
+  const c = prepared.challenge;
+  if (!c || !cfg.gate || !cfg.credits || !rule.accredited) return refusal;
+  const digest = (wire: PaymentWire) => hashTypedData({ domain: paymentDomain(cfg.coin.chainId, cfg.coin.credits),
+    types: PAYMENT_TYPES, primaryType: 'Payment', message: paymentFromWire(wire) });
+  if (c.credits !== cfg.coin.credits || c.subject !== 'eip155:' + cfg.coin.chainId + ':' + person.toLowerCase() ||
+      c.audience !== 'eip155:' + cfg.coin.chainId + ':' + cfg.gate.toLowerCase() ||
+      JSON.stringify(accreditedPolicy(c.policy)) !== JSON.stringify(accreditedPolicy(rule.accredited)) ||
+      c.payment.estate !== cfg.credits.estateId || c.payment.rule !== rule.ruleHash || c.payment.kind !== kindHash(kind) ||
+      c.payment.person.toLowerCase() !== person.toLowerCase() || digest(c.payment) !== c.requestDigest) return refusal;
+  if (!window.confirm('Present ' + c.policy.badgeType + ' to ' + c.audience +
+      ' for this ' + SERVICE_LABEL[kind] + ' payment of ' + aprim(BigInt(c.payment.amount)) + ' APrim?')) return refusal;
+  const res = await fetch('/a2a/session/federated-credentials', { method: 'POST', redirect: 'manual', cache: 'no-store',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': await ensureCsrfToken() },
+    body: JSON.stringify({ action: 'approve-estate-badge', consent: true, challenge: c }),
+  });
+  if (!res.ok) return refusal;
+  const { presentationRef } = await res.json();
+  if (typeof presentationRef !== 'string' || !/^[a-zA-Z0-9_-]{22,128}$/.test(presentationRef)) return refusal;
+  const response = await askEstateGate(token, { ...body, approval: { nonce: c.nonce, expiry: c.expiry, presentationRef } });
+  if (!response.ok) return response;
+  return response.credits === c.credits && response.payment && digest(response.payment) === c.requestDigest ? response : refusal;
 }
 
 const ticketWire = (t: ClaimTicketV1): Record<string, string> => ({ ...t, price: t.price.toString(), expiry: t.expiry.toString() });
@@ -70,7 +110,7 @@ export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; toke
   const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.('Asking the estate to pay…');
-  const g = await askEstateGate(token, { kind: 'naming', ...badgeEmail(cfg, 'naming', email), ticket: ticketWire(t.ticket), ticketSignature: t.signature });
+  const g = await authorizedPayment(cfg, token, person, 'naming', email, { ticket: ticketWire(t.ticket), ticketSignature: t.signature });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   onStep?.(`Claiming ${label}.${tld} — the estate pays…`);
   const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
@@ -97,7 +137,7 @@ export async function prepayService(input: { cfg: EstateServicesPublic; token: s
     const r = await executeCalls(person, signOwner, buildDirectPrepayCalls(cfg.coin, kind, person, amount));
     return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
   }
-  const g = await askEstateGate(token, { kind, amount: input.amountText, ...badgeEmail(cfg, kind, input.email) });
+  const g = await authorizedPayment(cfg, token, person, kind, input.email ?? '', { amount: input.amountText });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
   return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;

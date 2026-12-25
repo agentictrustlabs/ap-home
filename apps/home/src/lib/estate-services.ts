@@ -56,7 +56,7 @@ export const SERVICE_LABEL: Record<ServiceKind, string> = { naming: 'a name', km
  *     connected (passkey, wallet, social, email). The gate requires that of every payment already, so this badge asks
  *     nothing more. One person can make several accounts: what the estate can lose is bounded by the rule's limit per
  *     account, its daily cap and its allowance. */
-export const BADGES = ['email-verified', 'demo-person', 'member'] as const;
+export const BADGES = ['email-verified', 'demo-person', 'accredited', 'member'] as const;
 export type BadgeId = (typeof BADGES)[number];
 
 export interface FederationCoinConfig {
@@ -78,7 +78,19 @@ export interface FederationCoinConfig {
   namingUrl: string | null;
 }
 
+export interface AccreditedBadgePolicy { badgeType: string; definitionDigest: Hex; policyDigest: Hex; rootDigest: Hex }
+export function accreditedPolicy(value: unknown): AccreditedBadgePolicy {
+  const v = value as AccreditedBadgePolicy;
+  if (!v || typeof v !== 'object' || Object.keys(v).length !== 4 ||
+      typeof v.badgeType !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_/.:#-]{0,255}$/.test(v.badgeType) ||
+      ![v.definitionDigest, v.policyDigest, v.rootDigest].every(h =>
+        typeof h === 'string' && /^0x[0-9a-f]{64}$/.test(h) && !/^0x0+$/.test(h)))
+    throw Error('An accredited badge needs an exact type, definition, policy and trust root.');
+  return { badgeType: v.badgeType, definitionDigest: v.definitionDigest, policyDigest: v.policyDigest, rootDigest: v.rootDigest };
+}
+
 export interface CreditRule {
+  accredited?: AccreditedBadgePolicy;
   /** The rule's name in the declaration (`email-verified`); on chain it is `ruleHash`. */
   id: string;
   ruleHash: Hex;
@@ -196,12 +208,14 @@ function parseCredits(cr: Record<string, unknown>): EstateCreditsConfig {
   if (!Array.isArray(cr.rules)) throw new Error('credits.rules must be a list');
   const seen = new Set<string>();
   const rules = cr.rules.map((r, i): CreditRule => {
-    const x = r as { id?: unknown; badge?: unknown; limit?: unknown; kinds?: unknown };
+    const x = r as { id?: unknown; badge?: unknown; accredited?: unknown; limit?: unknown; kinds?: unknown };
     const id = typeof x.id === 'string' ? x.id.trim() : '';
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) throw new Error(`credits.rules[${i}].id must be a short lowercase name`);
     if (seen.has(id)) throw new Error(`credits.rules: ${id} appears twice`);
     seen.add(id);
-    if (!(BADGES as readonly string[]).includes(String(x.badge))) throw new Error(`credits.rules[${i}].badge ${JSON.stringify(x.badge)} is not a badge this Home can check (${BADGES.join(', ')})`);
+    if (typeof x.badge !== 'string' || !(BADGES as readonly string[]).includes(x.badge)) throw new Error(`credits.rules[${i}].badge ${JSON.stringify(x.badge)} is not a badge this Home can check (${BADGES.join(', ')})`);
+    const accredited = x.badge === 'accredited' ? accreditedPolicy(x.accredited) : undefined;
+    if (x.accredited !== undefined && !accredited) throw Error('Only accredited rules may declare badge trust.');
     const limit = toAprimUnits(x.limit as string);
     if (limit <= 0n) throw new Error(`credits.rules[${i}].limit must be more than 0`);
     if (!Array.isArray(x.kinds) || x.kinds.length === 0) throw new Error(`credits.rules[${i}].kinds must name at least one service`);
@@ -209,8 +223,12 @@ function parseCredits(cr: Record<string, unknown>): EstateCreditsConfig {
       if (!(SERVICE_KINDS as readonly string[]).includes(String(k))) throw new Error(`credits.rules[${i}].kinds: ${JSON.stringify(k)} is not a service (${SERVICE_KINDS.join(', ')})`);
       return k as ServiceKind;
     });
-    return { id, ruleHash: ruleHashOf(id), badge: x.badge as BadgeId, limit, kinds: [...new Set(kinds)] };
+    return { id, ruleHash: ruleHashOf(id), badge: x.badge as BadgeId, ...(accredited ? { accredited } : {}), limit, kinds: [...new Set(kinds)] };
   });
+  // A caller may select a rule by id. Never let another rule bypass a
+  // protected service's accredited badge requirement.
+  for (const rule of rules) if (rule.accredited && rules.some(r => r !== rule && r.kinds.some(k => rule.kinds.includes(k))))
+    throw Error('An accredited service must have one exclusive payment rule.');
   return {
     estateId: estateIdOf(idText), estateIdText: idText,
     estateName: typeof cr.estateName === 'string' && cr.estateName.trim() ? cr.estateName.trim() : null,
@@ -228,9 +246,10 @@ export function ruleFor(credits: EstateCreditsConfig | null, kind: ServiceKind, 
 
 // ── the public projection a browser reads (GET /connect/estate-services) ──────────────────────────────────────
 export interface EstateServicesPublic {
+  protectedNaming?: true;
   enabled: true;
   coin: Omit<FederationCoinConfig, never>;
-  credits: null | { estateId: Hex; estateIdText: string; estateName: string | null; treasury: Address | null; dailyCap: string; rules: { id: string; ruleHash: Hex; badge: BadgeId; limit: string; kinds: ServiceKind[] }[] };
+  credits: null | { estateId: Hex; estateIdText: string; estateName: string | null; treasury: Address | null; dailyCap: string; rules: { id: string; ruleHash: Hex; badge: BadgeId; accredited?: AccreditedBadgePolicy; limit: string; kinds: ServiceKind[] }[] };
   /** The address this Home's payment gate signs with (what the operator configures), or null with no gate key. */
   gate: Address | null;
   /** The estate's APPLICATION to the federation, read by its operator (`ap-studio federation approve <estate>`), who
@@ -249,7 +268,7 @@ export function toPublic(cfg: EstateServicesConfig, gate: Address | null, naming
     credits: cr ? {
       estateId: cr.estateId, estateIdText: cr.estateIdText, estateName: cr.estateName, treasury: cr.treasury,
       dailyCap: cr.dailyCap.toString(),
-      rules: cr.rules.map((r) => ({ id: r.id, ruleHash: r.ruleHash, badge: r.badge, limit: r.limit.toString(), kinds: r.kinds })),
+      rules: cr.rules.map((r) => ({ id: r.id, ruleHash: r.ruleHash, badge: r.badge, ...(r.accredited ? { accredited: r.accredited } : {}), limit: r.limit.toString(), kinds: r.kinds })),
     } : null,
   };
 }
@@ -429,15 +448,20 @@ export const isBridged = (coin: Pick<FederationCoinConfig, 'chainId' | 'commonsC
 
 /** What the federated naming service says of a name (`GET /api/name/<name>`; ap-town apps/naming NameView). */
 export interface CommonsNameRead { status: string; owner: string | null; agent: string | null }
-export type CommonsNameState = 'available' | 'mine' | 'taken' | 'unclaimable' | 'unknown';
+export type CommonsNameState = 'available' | 'mine' | 'target' | 'taken' | 'unclaimable' | 'unknown';
 
 /** The purchase card's reading of a Commons name, for `person`: free to claim, already theirs, someone else's. */
 export function commonsNameState(v: CommonsNameRead | null, person: string): CommonsNameState {
   if (!v || typeof v.status !== 'string') return 'unknown';
   if (v.status === 'available' || v.status === 'expired') return 'available';
   if (v.status === 'registered') {
+    // Spec 462 T04. The resolver target can change independently of ownership.
+    // This display result alone can never support credential issuance.
+    const account = (s: unknown): s is string => typeof s === 'string' && /^0x[0-9a-f]{40}$/i.test(s) && !/^0x0{40}$/i.test(s);
+    if (!account(person) || !account(v.owner)) return 'unknown';
     const p = person.toLowerCase();
-    return v.owner?.toLowerCase() === p || v.agent?.toLowerCase() === p ? 'mine' : 'taken';
+    if (v.owner.toLowerCase() === p) return 'mine';
+    return account(v.agent) && v.agent.toLowerCase() === p ? 'target' : 'taken';
   }
   return 'unclaimable'; // invalid, not-claimable
 }

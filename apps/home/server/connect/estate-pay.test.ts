@@ -104,6 +104,16 @@ describe('who is paying', () => {
 });
 
 describe('the badge is required, and checked now', () => {
+  it('a local email facet never sponsors a protected name via the legacy gate', async () => {
+    for (const mode of ['true', 'invalid']) {
+      const r = await ask({ kind: 'naming', preview: true, label: 'longlabel', tld: 'me',
+        email: 'me@example.org', rule: 'email-verified' }, { ...baseEnv, FEDERATED_PROTECTED_NAMING: mode });
+      expect(r.status).toBe(403);
+      expect(r.body.error).toBe('protected_naming');
+      expect(r.body.signature).toBeUndefined();
+      expect(leftAsked).toEqual([]);
+    }
+  });
   it('no email named → badge_required (need: email)', async () => {
     const r = await ask({ kind: 'kms', amount: '5' });
     expect(r.status).toBe(402);
@@ -287,6 +297,90 @@ describe('one payment, signed by the gate, bound to the exact request', () => {
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ ok: true, preview: true, left: '100000000' });
     expect(r.body.signature).toBeUndefined();
+  });
+});
+
+describe('spec 461 accredited payment gate', () => {
+  const policy = {
+    badgeType: 'https://example.org/qualification', rootDigest: ('0x' + 'a'.repeat(64)) as Hex,
+    definitionDigest: ('0x' + 'b'.repeat(64)) as Hex, policyDigest: ('0x' + 'c'.repeat(64)) as Hex,
+  };
+  const presentationRef = 'private-approved-reference';
+  const at = Math.floor(deps.now().getTime() / 1000);
+  const payment = { kind: 'kms', amount: '5' };
+  const rule = { badge: 'accredited', id: 'qualification', limit: '50', accredited: policy, kinds: ['kms', 'naming'] };
+  const host = (rules: unknown[] = [rule]) => ({ ...baseEnv,
+    ESTATE_SERVICES_JSON: JSON.stringify({ ...JSON.parse(CONFIG), credits: { ...JSON.parse(CONFIG).credits, rules } }),
+  });
+
+  async function prepared(mode: 'match' | 'denied' | 'stale' | 'wrong-recipient' = 'match') {
+    const { createOpenBadgeGateBinding } = await import('../_lib/open-badge-gate');
+    const audience = 'eip155:' + CHAIN + ':' + gate.toLowerCase();
+    const subject = 'eip155:' + CHAIN + ':' + PERSON;
+    const recipient = 'urn:ap:recipient:local';
+    let digest: Hex;
+    let consumed = 0;
+    const service = createOpenBadgeGateBinding({
+      audience, policy, now: () => at, readers: {},
+      async readAuthorizedPresentation(q) {
+        if (q.presentationRef !== presentationRef) return null;
+        return { presentationRef, requestDigest: digest, credential: 'private.jwt.credential',
+          recipient: mode === 'wrong-recipient' ? 'urn:ap:recipient:someone-else' : recipient,
+          audience, subject };
+      },
+      async evaluateOpenBadgeGate(q) {
+        if (q.readers.recipient !== recipient || mode === 'denied' || consumed) return { decision: 'deny' as const };
+        consumed++;
+        return { decision: 'match' as const, subject, audience, requestDigest: q.requestDigest, ...policy,
+          credentialDigest: ('0x' + 'd'.repeat(64)) as Hex, checkedAt: at, freshUntil: mode === 'stale' ? at : at + 30 };
+      },
+    });
+    const env = { ...host(), ESTATE_BADGE_GATE: service };
+    const r = await ask({ ...payment, prepare: true }, env);
+    expect(r.status).toBe(200);
+    expect(r.body.signature).toBeUndefined();
+    const c = r.body.challenge as { requestDigest: Hex; nonce: Hex; expiry: number };
+    digest = c.requestDigest;
+    const approval = { nonce: c.nonce, expiry: c.expiry, presentationRef };
+    return { env, approval, consumed: () => consumed };
+  }
+
+  it('signs only after the exact approved transaction, with no fabricated badge in the response', async () => {
+    const { env, approval, consumed } = await prepared();
+    const r = await ask({ ...payment, approval }, env);
+    expect(r.status).toBe(200);
+    expect(consumed()).toBe(1);
+    const signed = paymentFromWire(r.body.payment as PaymentWire);
+    expect(await recoverTypedDataAddress({ domain: paymentDomain(CHAIN, CREDITS), types: PAYMENT_TYPES,
+      primaryType: 'Payment', message: signed, signature: r.body.signature as Hex })).toBe(gate);
+    expect(signed.expiry).toBe(BigInt(approval.expiry));
+    expect(r.body.badgeCredential).toBeUndefined();
+    expect(JSON.stringify(r.body)).not.toContain(presentationRef);
+    expect((await ask({ ...payment, approval }, env)).status).toBe(403);
+  });
+
+  it('refuses alternate payments, subjects, fabricated facets and invalid standing', async () => {
+    const { env, approval, consumed } = await prepared();
+    expect((await ask({ ...payment, amount: '6', approval }, env)).status).toBe(403);
+    expect((await ask({ ...payment, approval: { ...approval, expiry: at } }, env)).status).toBe(400);
+    expect((await ask({ ...payment, email: 'me@example.org' }, env)).status).toBe(400);
+    expect((await ask(payment, env)).status).toBe(403);
+    session = { person: OTHER, custodies: true };
+    expect((await ask({ ...payment, approval }, env)).status).toBe(403);
+    expect(consumed()).toBe(0);
+    session = { person: PERSON, custodies: true };
+    for (const mode of ['denied', 'stale', 'wrong-recipient'] as const) {
+      const f = await prepared(mode);
+      expect((await ask({ ...payment, approval: f.approval }, f.env)).status).toBe(403);
+    }
+  });
+
+  it('does not downgrade a missing reader, wrong policy or ambiguous rule to an email check', async () => {
+    expect((await ask(payment, host())).body.error).toBe('badge_reader_unavailable');
+    for (const rules of [[{ ...rule, accredited: undefined }], [{ ...rule, accredited: { ...policy, rootDigest: ZERO32 } }],
+        [rule, JSON.parse(CONFIG).credits.rules[0]], [{ ...rule, badge: ['accredited'] }]]) {
+      expect((await ask(payment, host(rules))).body.error).toBe('config_invalid');
+    }
   });
 });
 

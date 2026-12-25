@@ -76,7 +76,8 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
   const estate = estateDisplayName(cfg?.credits ?? null, whitelabel.brand.name);
   // Match the gate's first rule. A domain ownership check belongs to the ticket alone.
   const rule = cfg?.credits?.rules.find(r => r.kinds.includes('naming'));
-  const askEmail = rule?.badge === 'email-verified';
+  const askEmail = !cfg?.protectedNaming && rule?.badge === 'email-verified';
+  const accredited = rule?.badge === 'accredited';
   const badgeEmail = askEmail ? (picked && picked !== OTHER ? picked : typed).trim() : '';
   const free = bridged ? commons === 'available' : available;
 
@@ -106,7 +107,7 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
 
   // The gate's preview: does a rule cover this, does the person hold the badge now, and what is left for them.
   useEffect(() => {
-    if (!cfg?.credits || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
+    if (!cfg?.credits || cfg.protectedNaming || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
     let live = true;
     const t = setTimeout(async () => {
       const a = await askEstateGate(token, { kind: 'naming', preview: true, label, tld, ...(badgeEmail ? { email: badgeEmail } : {}) });
@@ -144,18 +145,21 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
     return <div style={box}>✓ {done.name} is yours on AP Commons — {paidBy(done.by)}.</div>;
   }
   const canSelf = held !== null && price !== null && held >= price && free;
-  const showEstate = free && !!cfg.credits && coverage.state !== 'none';
+  const showEstate = !cfg.protectedNaming && free && !!cfg.credits && coverage.state !== 'none';
   const commonsLine = !bridged || commons === null ? null
     : commons === 'checking' ? 'Checking AP Commons…'
     : commons === 'available' ? `${name} is free on AP Commons, where names live.`
     : commons === 'mine' ? `${name} is already yours on AP Commons.`
+    : commons === 'target' ? name + ' points to your agent. Another account owns it on AP Commons.'
     : commons === 'taken' ? `${name} is taken on AP Commons.`
     : commons === 'unclaimable' ? `${name} cannot be claimed on AP Commons.`
     : 'AP Commons could not be asked just now; try again in a moment.';
-  if (!showEstate && !canSelf && !commonsLine) return null;
+  const protectedName = cfg.protectedNaming && tld === 'me' && free;
+  if (!protectedName && !showEstate && !canSelf && !commonsLine) return null;
   return (
     <div style={{ ...box, fontSize: '.84rem' }}>
       {commonsLine && <p style={{ margin: '0 0 .4rem', ...mutedText }}>{commonsLine}</p>}
+      {protectedName && <p><a href="/credentials">Review estate sponsorship under Credentials</a></p>}
       {showEstate && (
         <>
           <p style={{ margin: '0 0 .4rem' }}>{coverage.state === 'covers' ? <strong>{coverageLine(estate, coverage, price)}</strong> : coverageLine(estate, coverage, price)}</p>
@@ -170,7 +174,7 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="your verified email on this Home" inputMode="email" aria-label="Your verified email on this Home" style={{ ...inputSty, flex: 1, minWidth: 200 }} disabled={busy !== null} />
             )}
             <BusyButton busy={busy === 'estate'} busyLabel={step || 'Claiming…'} style={btnPrimarySty} onClick={() => void pay('estate')} disabled={coverage.state !== 'covers' || busy !== null}>
-              {`Claim — ${estate} pays`}
+              {accredited ? 'Present badge and claim' : `Claim — ${estate} pays`}
             </BusyButton>
           </div>
           <p style={{ ...mutedText, fontSize: '.76rem', margin: '.35rem 0 0' }}>

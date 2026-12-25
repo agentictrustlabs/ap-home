@@ -8,7 +8,7 @@ WORKDIR /prover
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund --no-package-lock 2>&1 | tail -2
 COPY keys/1k_prepare_proving.key keys/1k_prepare_verifying.key keys/1k_show_proving.key keys/1k_show_verifying.key /keys/
-COPY server.mjs ./
+COPY server.mjs release-client.mjs ./
 ENV NODE_ENV=production PORT=8080 OPENAC_KEYS_DIR=/keys NODE_OPTIONS=--max-old-space-size=6656
 EXPOSE 8080
 CMD ["node", "server.mjs"]

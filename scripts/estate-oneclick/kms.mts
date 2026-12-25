@@ -8,7 +8,9 @@
 // Every step asks the CVM what already exists first, so a re-run creates nothing twice. Nothing secret is printed:
 // the status line carries names and ids only, and a minted token goes from the CVM's stdout straight to its caller.
 
+import { createHash } from 'node:crypto';
 import type { TownProfile } from './town.mts';
+import { ESTATE_ISSUER_SUITES, estateIssuerKeyId, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 
 type Kms = TownProfile['kms'];
 /** Runs one shell script on the CVM and returns its output (az vm run-command … --query value[0].message -o tsv). */
@@ -21,7 +23,23 @@ const withEnv = (k: Kms, body: string) => `set -a; . ${k.envFile} 2>/dev/null; s
 /** `az` arguments that run a script on the town's CVM. */
 export const azArgs = (k: Kms, script: string) => ['vm', 'run-command', 'invoke', '-g', k.resourceGroup, '-n', k.vm, '--command-id', 'RunShellScript', '--scripts', script, '--query', 'value[0].message', '-o', 'tsv'];
 
-// A tenant's label says which town its estate is in: every town's estates are tenants of the one shared custody.
+// Only the operator can set the canonical tenant name. Bind it to the approved
+// request including its recipient, so retries cannot redirect vault access.
+export function estateTenantLabel(town: string, chain: number, request: {
+  id: string; requestId: string; requestedBy: string; ownerKey: { n?: string; e?: string };
+}): string {
+  if (!town || town === request.id || !Number.isSafeInteger(chain) || chain < 1 ||
+      !request.requestId || !request.requestedBy || !request.ownerKey?.n || !request.ownerKey.e)
+    throw Error('Missing or conflicting estate custody identity');
+  const scope = [town, chain, request.id, request.requestId, request.requestedBy, request.ownerKey.n, request.ownerKey.e];
+  return 'estate-' + createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
+}
+
+function requireOwner(st: KmsState, label: string) {
+  if (!/^estate-[a-f0-9]{32}$/.test(label) || !st.tenant || st.label !== label)
+    throw Error('Key custody did not confirm this estate request. Existing or legacy tenants require operator review.');
+}
+
 const LABEL_RE = /^[a-z][a-z0-9-]{1,40}(\/[a-z][a-z0-9-]{1,30})?$/;
 
 export function commands(k: Kms, id: string, tenant = id, label = id) {
@@ -31,7 +49,7 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   return {
     // One line, `KMS {json}`: does the tenant exist, which callers are ACTIVE, which keys exist (name → id).
     // `runtime`: the runtime caller's id and the signing purposes it holds (null from a key service too old to say).
-    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; print("KMS "+json.dumps({"tenant": bool(t), "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
+    status: withEnv(k, `${op} status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); t=[x for x in d.get("tenants",[]) if x["tenantId"]=="${tenant}"]; t=t[0] if t else None; r=[c for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-runtime"]; i=[c.get("signingPurposes") for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE" and c["subject"]=="${id}-issuer"]; print("KMS "+json.dumps({"tenant": bool(t), "label": (t or {}).get("name"), "issuerPurposes": i[0] if len(i)==1 else None, "callers": [c["subject"] for c in (t or {}).get("callers",[]) if c["status"]=="ACTIVE"], "keys": {x["name"]: x["keyId"] for x in (t or {}).get("keys",[])}, "runtime": ({"callerId": r[0]["callerId"], "signingPurposes": r[0].get("signingPurposes")} if r else None)}))'`),
     createTenant: withEnv(k, `${op} create-tenant --tenant-id ${tenant} --name "${label}" 2>&1 | tail -2`),
     bindVault: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-vault --name "${id} vault" --profile estate-vault 2>&1 | tail -1`),
     // Re-bind the runtime caller IN PLACE to the town's list (same caller, same token): how an estate bound before spec
@@ -46,8 +64,14 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
     // tickets and payments; it cannot read, use or sign with the relay or the interactions key (keys.rs checks the
     // caller's purposes against the key's own purpose on every operation).
     bindHome: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-home --name "${id} home" --operations status,key-read,key-public-key,key-sign --purposes home-gate --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes EIP712 2>&1 | tail -1`),
+    createSigningKey: (purpose: 'relay' | 'interactions-session' | 'home-gate') =>
+      withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-${purpose} --kind SIGNING --purpose ${purpose}`),
     createHomeGateKey: withEnv(k, `${op} create-key --tenant-id ${tenant} --name ${id}-home-gate --kind SIGNING --purpose home-gate 2>&1 | tail -1`),
     createKeys: withEnv(k, `for s in relay interactions-session; do ${op} create-key --tenant-id ${tenant} --name ${id}-$s --kind SIGNING --purpose $s 2>&1 | python3 -c 'import json,sys; t=sys.stdin.read(); i=t.find("{"); d=json.loads(t[i:t.rfind("}")+1]); print(d["purpose"],d["keyId"])' ; done`),
+    // Spec 462 B1. Publishing lists needs a dedicated caller scoped to those
+    // two facets and one purpose. Credential issuance needs separate accreditation.
+    createIssuerKeys: withEnv(k, ESTATE_ISSUER_SUITES.map((s) => `${op} create-key --tenant-id ${tenant} --name ${estateIssuerKeyName(id, s)} --kind SIGNING --algorithm P256 --purpose ${estateIssuerKeyId(id, s)} 2>&1 | tail -1`).join('\n')),
+    bindIssuer: withEnv(k, `${op} bind-caller --tenant-id ${tenant} --issuer ${k.issuer} --subject ${id}-issuer --name "${id} issuer" --operations status,key-read,key-public-key,key-sign --purposes ${ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyId(id, s)).join(',')} --audiences urn:mcp:server:person --protection-levels CVM_WRAPPED,CVM_DERIVED --signing-purposes ${ISSUER_SIGNING_PURPOSES} 2>&1 | tail -2`),
     mint: (subject: string) => {
       if (!/^[a-z][a-z0-9-]{1,40}$/.test(subject)) throw new Error(`"${subject}" is not a caller subject`);
       return withEnv(k, `akcs dev mint-token --signing-key ${k.signingKey} --kid ${k.kid} --issuer ${k.issuer} --audience ${k.audience} --ttl-secs ${k.tokenTtlSecs} --subject ${subject} 2>/dev/null | tail -1`);
@@ -55,9 +79,15 @@ export function commands(k: Kms, id: string, tenant = id, label = id) {
   };
 }
 
+/** The bootstrap caller can sign only the two facets’ status lists (spec 462 B1). */
+export const ISSUER_SIGNING_PURPOSES = 'ES256_STATUS_SHA256';
+/** The key names (after `<id>-`) the issuer step may create — what `withEgress` must know to open the unseal path. */
+export const ISSUER_KEY_SUFFIXES = ESTATE_ISSUER_SUITES.map((s) => estateIssuerKeyName('x0', s).slice('x0-'.length));
+
 export interface KmsState {
-  tenant: boolean; callers: string[]; keys: Record<string, string>;
+  tenant: boolean; label?: string; callers: string[]; keys: Record<string, string>;
   /** The runtime caller, when bound: its id and the signing purposes it holds (null: the key service does not say). */
+  issuerPurposes?: string[] | null;
   runtime?: { callerId: string; signingPurposes: string[] | null } | null;
 }
 
@@ -98,14 +128,19 @@ export function readStatus(run: CvmRun, k: Kms, id: string): KmsState {
 }
 
 /** Tenant, two callers by profile, two signing keys — each only if it is not there yet. Returns the key ids. */
-export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { relay: string; interactions: string } {
+export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label: string): { relay: string; interactions: string } {
   const c = commands(k, id, id, label);
   let st = readStatus(run, k, id);
-  if (!st.tenant) run(c.createTenant);
+  if (!st.tenant) {
+    run(c.createTenant);
+    st = readStatus(run, k, id);
+  }
+  requireOwner(st, label);
   if (!st.callers.includes(`${id}-vault`)) run(c.bindVault);
   if (!st.callers.includes(`${id}-runtime`)) run(c.bindRuntime);
   st = readStatus(run, k, id);
-  if (!st.tenant || !st.callers.includes(`${id}-vault`) || !st.callers.includes(`${id}-runtime`)) {
+  requireOwner(st, label);
+  if (!st.callers.includes(`${id}-vault`) || !st.callers.includes(`${id}-runtime`)) {
     throw new Error(`the key custody has no tenant ${id} with both callers after creating them — is az signed in as its operator?`);
   }
   // A runtime bound before spec 441 W6 still holds RAW_32_BYTE_DIGEST / EIP7702_AUTHORIZATION: narrowed in place.
@@ -130,17 +165,127 @@ export function ensureKeyVault(run: CvmRun, k: Kms, id: string, label = id): { r
 }
 
 /** The Home's caller and its one gate key — each only if it is not there yet. Returns the key id. */
-export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label = id): string {
+export function ensureHomeGate(run: CvmRun, k: Kms, id: string, label: string): string {
   const c = commands(k, id, id, label);
   let st = readStatus(run, k, id);
-  if (!st.tenant) throw new Error(`the key custody has no tenant ${id} — the key-vault step makes it first`);
+  requireOwner(st, label);
   if (!st.callers.includes(`${id}-home`)) run(c.bindHome);
   if (!st.keys[`${id}-home-gate`]) run(c.createHomeGateKey);
   st = readStatus(run, k, id);
+  requireOwner(st, label);
   if (!st.callers.includes(`${id}-home`)) throw new Error(`the key custody did not bind the caller ${id}-home`);
   const key = st.keys[`${id}-home-gate`];
   if (!key) throw new Error(`the key custody has no key ${id}-home-gate after creating it`);
   return key;
+}
+
+/** What the issuer step found or made in the key vault. `blocked` names what the key service cannot do yet. */
+export type IssuerVault = { keys: Record<EstateIssuerSuite, string>; caller: true } | { keys: Partial<Record<EstateIssuerSuite, string>>; caller: false; blocked: string };
+
+/**
+ * The issuer's two keys and its caller — each only if it is not there yet. The keys come first (they need the unseal
+ * path, `withEgress(…, ISSUER_KEY_SUFFIXES)`); binding the caller does not. A key service that does not know
+ * `ES256_STATUS_SHA256` (its spec 461 W4 release adds it, §8.1) refuses the binding: that is reported as `blocked`,
+ * with the key service's words, and nothing is worked around — no other purpose, no raw key.
+ */
+export function ensureIssuerVault(run: CvmRun, k: Kms, id: string, label: string): IssuerVault {
+  const c = commands(k, id, id, label);
+  let st = readStatus(run, k, id);
+  requireOwner(st, label);
+  const missing = () => ESTATE_ISSUER_SUITES.filter((s) => !st.keys[estateIssuerKeyName(id, s)]);
+  if (missing().length) {
+    const out = run(c.createIssuerKeys);
+    st = readStatus(run, k, id);
+    requireOwner(st, label);
+    if (missing().length) throw new Error(`the key custody did not create ${missing().map((s) => estateIssuerKeyName(id, s)).join(', ')}: ${out.trim().slice(-300)}`);
+  }
+  const keys = Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, st.keys[estateIssuerKeyName(id, s)]!])) as Record<EstateIssuerSuite, string>;
+  if (!st.callers.includes(`${id}-issuer`)) {
+    const out = run(c.bindIssuer);
+    st = readStatus(run, k, id);
+    requireOwner(st, label);
+    if (!st.callers.includes(`${id}-issuer`)) return { keys, caller: false, blocked: issuerBindRefusal(out) };
+  }
+  if (st.issuerPurposes?.length !== 1 || st.issuerPurposes[0] !== ISSUER_SIGNING_PURPOSES)
+    return { keys, caller: false, blocked: 'issuer caller must have exactly ES256_STATUS_SHA256. Review the key service binding.' };
+  return { keys, caller: true };
+}
+
+/** The key service's words when it would not bind the issuer caller, said for the build's report. Pure. */
+export function issuerBindRefusal(out: string): string {
+  const said = out.trim().split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 200) ?? '';
+  if (/ES256_STATUS_SHA256/.test(out)) return `the key service does not know the purpose ES256_STATUS_SHA256 yet (its spec 461 W4 release adds it)${said ? `: ${said}` : ''}`;
+  return `the key service would not bind the issuer caller${said ? `: ${said}` : ''}`;
+}
+
+/** Also guard partial retries that skip the initial key-vault step. */
+export function mintEstateToken(run: CvmRun, k: Kms, id: string, label: string, subject: string): string {
+  const st = readStatus(run, k, id);
+  requireOwner(st, label);
+  if (subject === id + '-issuer' && (st.issuerPurposes?.length !== 1 || st.issuerPurposes[0] !== ISSUER_SIGNING_PURPOSES))
+    throw Error('Issuer caller must have only the status signing purpose');
+  if (!['vault', 'runtime', 'home', 'issuer'].some(role => subject === `${id}-${role}`) || !st.callers.includes(subject))
+    throw Error('Unbound estate caller');
+  return mintToken(run, k, id, subject);
+}
+
+/**
+ * Hosted estate with a vault-backed Home gate. One attestation window for all
+ * three keys. Only send non-secret setup commands together. Each batch is
+ * sequential on the VM, followed by an authoritative read before proceeding.
+ * Tokens are still minted separately, after the temporary network is removed.
+ */
+export function hostedVault(az: AzRun, run: CvmRun, k: Kms, id: string, label: string) {
+  if (!/^estate-[a-f0-9]{32}$/.test(label)) throw Error('Invalid estate request binding');
+  const c = commands(k, id, id, label);
+  const purposes = ['relay', 'interactions-session', 'home-gate'] as const;
+  const batch = (steps: string[]) => {
+    if (!steps.length) return;
+    const out = run(`bash -eo pipefail <<'AP_PROVISION'
+${steps.map(step => `(\n${step}\n) >/dev/null`).join('\n')}
+echo AP_PROVISION_DONE
+AP_PROVISION`, { secret: true });
+    // Azure also returns a message for a command whose guest process failed.
+    if (!/^AP_PROVISION_DONE\s*$/m.test(out)) throw Error('Vault setup interrupted. Resume from the last verified state.');
+  };
+  return withEgress(az, run, k, id, () => {
+    let st = readStatus(run, k, id);
+    // Never bind a caller until a separate status read confirms this exact request.
+    if (!st.tenant) {
+      batch([c.createTenant]);
+      st = readStatus(run, k, id);
+    }
+    requireOwner(st, label);
+    const grant = runtimeGrant(st, k);
+    const setup = [];
+    if (!st.callers.includes(id+'-vault')) setup.push(c.bindVault);
+    if (!st.callers.includes(id+'-runtime')) setup.push(c.bindRuntime);
+    else if (grant === 'stale') setup.push(c.rebindRuntime(st.runtime!.callerId));
+    if (!st.callers.includes(id+'-home')) setup.push(c.bindHome);
+    if (setup.length) {
+      batch(setup);
+      st = readStatus(run, k, id);
+    }
+    const verify = (s: KmsState) => {
+      requireOwner(s, label);
+      if (!s.tenant || !['vault','runtime','home'].every(role=>s.callers.includes(id+'-'+role))
+          || !['current', ...(process.env.AKCS_STATUS_OMITS_PURPOSES === '1' ? ['unknown'] : [])].includes(runtimeGrant(s,k))) throw Error('The vault cannot confirm the three callers and runtime signing purposes');
+      // akcs 0.1.0 reports signing purposes for no caller of any tenant, so "current" can never be read back from it.
+      // The runtime caller is still bound with --signing-purposes; only the read-back is missing, which ensureKeyVault
+      // already tolerates. An operator whose key service is that version says so with AKCS_STATUS_OMITS_PURPOSES=1;
+      // without it the read-back is required, as before.
+    };
+    verify(st);
+    const missing = purposes.filter(p=>!st.keys[id+'-'+p]);
+    if (missing.length) {
+      batch(missing.map(p=>c.createSigningKey(p)));
+      st = readStatus(run,k,id);
+      verify(st);
+    }
+    const keys = purposes.map(p=>st.keys[id+'-'+p]);
+    if (keys.some(key=>!key) || new Set(keys).size!==3) throw Error('The three distinct vault key IDs could not be confirmed');
+    return {relay:keys[0]!, interactions:keys[1]!, homeGate:keys[2]!};
+  }, purposes);
 }
 
 /** A caller token for one Worker: minted on the CVM, returned to the caller, never printed. */

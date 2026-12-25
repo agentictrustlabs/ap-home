@@ -48,6 +48,15 @@ export type EstateDeclaration = {
    *  estate; an estate without one gets no statement at all (`scripts/aims-statement.mts` refuses), never one about
    *  another agent. */
   agents?: { harness?: string; interactions?: string; estate?: string; registry?: string };
+  /** OUTPUT of the build's `issuer` step (spec 461 §8.2): the estate's issuer — its agent, its anchored facet
+   *  documents and their anchors (`ap.estate-issuer.v1`, apps/shared/src/estate-issuer.ts). Public data only: the keys
+   *  stay in the key vault. The runtime serves the issuer's DID document and status lists from the derived `ISSUER`. */
+  issuer?: { type: 'ap.estate-issuer.v1'; statusMode: 'bootstrap' | 'vault'; agent: string; chainId: number; attestationRegistry: string; facets: unknown[] };
+  /** Public revision pin and digest of the estate-specific private publisher installation. */
+  issuerPublication?: {
+    service:string; installation:string;
+    revision:{keyId:string; akcsKeyId:string; publicKeyJwk:{kty:'EC';crv:'P-256';x:string;y:string}};
+  };
   /** Spec 450 §2 / §10 — what this estate DECLARES for its AIMS conformance statement. Only absences: an input whose
    *  producer does not exist yet is declared `{ available: false, reason }` here (the generator lets the estate
    *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
@@ -248,16 +257,16 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
   const start = lines.findIndex((l) => l.trim() === `[env.${env}.vars]`);
   if (start < 0) throw new Error(`${tomlPath} has no [env.${env}.vars] — stamp the estate first`);
   let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) if (lines[i].trim().startsWith('[')) { end = i; break; }
+  for (let i = start + 1; i < lines.length; i++) if (lines[i]!.trim().startsWith('[')) { end = i; break; }
   const want = `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
   const before = wranglerVars(tomlPath, env)[key];
   const at = lines.slice(start + 1, end).findIndex((l) => new RegExp(`^${key}\\s*=`).test(l.trim()));
   if (at >= 0) {
-    if (lines[start + 1 + at].trim() === want) return { before, changed: false };
+    if (lines[start + 1 + at]!.trim() === want) return { before, changed: false };
     lines[start + 1 + at] = want;
   } else {
     let last = end - 1;
-    while (last > start && !lines[last].trim()) last--;
+    while (last > start && !lines[last]!.trim()) last--;
     lines.splice(last + 1, 0, want);
   }
   writeFileSync(tomlPath, lines.join('\n'));
@@ -268,11 +277,11 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
 export const AIMS_ABSENT_INPUTS = ['keyService', 'contracts', 'durableResume', 'missingAdapters', 'httpSignatureProfile'] as const;
 export type AimsAbsentInput = (typeof AIMS_ABSENT_INPUTS)[number];
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-/** The absences every estate declares TODAY (2026-12-04), each with the work that ends it. A new estate gets these from
- *  the builder; an input leaves this list only when its producer exists and the estate's statement reads it from there. */
+/** A new estate inherits these absences from the builder. Remove an input only when the estate's statement
+ *  reads it from its producer. */
 export const AIMS_DEFAULT_ABSENCES: Readonly<Record<AimsAbsentInput, string>> = {
   keyService: "the key service's signed caller policy (faithkms GET /v1/policy, served by the estate runtime at /key-service/policy) is not read yet: the absence is removed once the key service that publishes it runs, its policy signer is pinned (town profile kms.policySigner) and the estate's runtime caller holds no RAW_32_BYTE_DIGEST or EIP7702_AUTHORIZATION (spec 441 W6)",
-  contracts: "no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)",
+  contracts: "Home lacks a trusted source of automated audit ledger evidence for the deployed contract generation. A separate run must verify closure of applicable findings and passing gates after the production switches are set (ADR-0064).",
   durableResume: "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
   missingAdapters: "the adapter census (verify-aims-adapter-census) is not green for this estate yet: the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are republished, recompiled by the corpus service and re-pinned (aims-w2 H14); aims-statement --census replaces this absence once a green census exists",
   httpSignatureProfile: "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)",
@@ -305,9 +314,8 @@ export type EstateStage = 'development' | 'production';
 export const DEMO_SETTINGS = ['DEMO_PERSONAS_ENABLED', 'DEMO_PERSONA_SYSTEM_SIGNING'] as const;
 export type DemoSetting = (typeof DEMO_SETTINGS)[number];
 
-/** The demo settings a NEW development estate is declared with: on. Demo people must keep doing on a development
- *  estate everything they do today (spec 448 §0, 2026-12-02). */
-export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'true'> = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' };
+/** A new estate can be internet-facing from its first build. Keep demo identities off. */
+export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'false'> = { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false' };
 
 /** The Home's demo settings, as the declaration decides them. A production estate is off whatever it says (and
  *  `demoSettingFindings` fails it for saying otherwise); a development estate gets exactly what it declares. */
@@ -437,6 +445,9 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   };
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
+  // Spec 461 §8.2 — the issuer the `issuer` step published (compact JSON: a wrangler var is one line).
+  if (d.issuer) vars.ISSUER = JSON.stringify(d.issuer);
+  if (d.issuerPublication) vars.ISSUER_PUBLICATION_PINS=JSON.stringify(d.issuerPublication);
   for (const k of RUNTIME_DECLARED_SETTINGS) {
     const v = d.runtimeSettings?.[k];
     if (v === undefined) continue;
@@ -589,7 +600,12 @@ export const REQUIRED_KEY_IDS = ['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID'
  * THE SECRETS NO ESTATE MAY HOLD (441 D3). Not "discouraged": a raw private key in a Worker secret is the one
  * divergence between our two estates where one side is simply worse, and the gate names it by name.
  */
+export const evidencePlaintextForbidden = (name: string) =>
+  name === 'CREDENTIAL_EVIDENCE' || name === 'AKCS_CREDENTIAL_ISSUE_TOKEN' || /^(?:ISSUANCE|PRESENTATION)_EVIDENCE_(?:ES256_KEY|ISSUER|AUDIENCE)$/.test(name);
+
 export const FORBIDDEN_SECRETS: Record<string, string> = {
+  ISSUANCE_EVIDENCE_ES256_KEY: 'only the isolated credential evidence authority may use the managed key',
+  PRESENTATION_EVIDENCE_ES256_KEY: 'the holder prover requests an externally authorized device signature',
   A2A_MASTER_PRIVATE_KEY: 'the relayer\'s key belongs in the estate\'s tenant as AKCS_RELAY_KEY_ID',
   A2A_INTERACTIONS_SESSION_PRIVATE_KEY: 'the interactions session key belongs in the tenant as AKCS_INTERACTIONS_KEY_ID',
 };
@@ -668,8 +684,8 @@ export const wranglerVars = (tomlPath: string, env: string): Record<string, stri
     const m = /^([A-Z_0-9]+)\s*=\s*(.+)$/.exec(t);
     if (!m) continue;
     // strip a trailing comment, then the quotes TOML requires around a string
-    const raw = m[2].replace(/\s+#.*$/, '').trim();
-    out[m[1]] = /^(".*"|'.*')$/.test(raw) ? raw.slice(1, -1) : raw;
+    const raw = m[2]!.replace(/\s+#.*$/, '').trim();
+    out[m[1]!] = /^(".*"|'.*')$/.test(raw) ? raw.slice(1, -1) : raw;
   }
   return out;
 };

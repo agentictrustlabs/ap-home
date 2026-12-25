@@ -94,7 +94,7 @@ function ServiceRow({ cfg, kind, person, via, token }: { cfg: EstateServicesPubl
         {needsEmail && <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="your verified email on this Home" aria-label="Your verified email on this Home" disabled={busy !== null} style={{ flex: 1, minWidth: 180 }} />}
         {rule && (
           <BusyButton busy={busy === 'estate'} busyLabel="Prepaying…" className="btn-primary" onClick={() => void go('estate')} disabled={coverage.state !== 'covers' || busy !== null}>
-            {`Prepay — ${estate} pays`}
+            {rule.badge === 'accredited' ? 'Present badge and prepay' : `Prepay — ${estate} pays`}
           </BusyButton>
         )}
         {held !== null && amount !== null && amount > 0n && held >= amount && (

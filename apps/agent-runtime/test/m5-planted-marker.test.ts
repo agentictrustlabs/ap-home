@@ -237,3 +237,14 @@ describe('M5 — the needles', () => {
     expect(s).not.toContain(addr(0xd00));
   });
 });
+
+it('scrubs the evidence binding and each nested caller independently', async () => {
+  const { scrubDeep } = await import('../src/secret-scrub.js');
+  const issuer = 'M5ISSUER' + 'i'.repeat(43);
+  const holder = 'M5HOLDER' + 'h'.repeat(43);
+  const issuance = 'M5ISSUE' + 'j'.repeat(43);
+  const binding = JSON.stringify({ url: 'https://example.invalid', issuer, holder });
+  const secrets = runtimeSecrets({ CREDENTIAL_EVIDENCE: binding, AKCS_CREDENTIAL_ISSUE_TOKEN: issuance });
+  const safe = scrubDeep({ control: CONTROL, detail: [issuer, holder, issuance, binding] }, secrets);
+  expect(safe).toEqual({ control: CONTROL, detail: Array(4).fill('[redacted]') });
+});

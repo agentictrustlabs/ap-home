@@ -38,7 +38,7 @@
     "@agenticprimitives/identity-directory-adapters": "1.0.0-alpha.50",
     "@agenticprimitives/intent-engagement": "0.0.0-alpha.29",
     "@agenticprimitives/key-authorization": "0.0.0-alpha.27",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.52",
     "@agenticprimitives/mcp-oauth": "0.0.0-alpha.25",
     "@agenticprimitives/mcp-runtime": "1.0.0-alpha.50",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
@@ -60,12 +60,13 @@
     "@agenticprimitives/treasury-service-agent": "0.0.0-alpha.37",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "@agenticprimitives/vault": "0.0.0-alpha.6",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.49",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
     "@agenticprimitives/model-client": "0.0.0-alpha.23",
     "@agenticprimitives/model-gateway": "0.0.0-alpha.23",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
-    "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.13"
+    "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.13",
+    "@agenticprimitives/attestations": "0.0.0-alpha.48"
   },
   "rules": {
     "coordination-vs-orchestration": "sha256:f2754939240133643e020043fac5b7e97b2ca250e0824771d19ca578976defd6",

@@ -18,7 +18,8 @@
 // it is never logged, returned or echoed.
 import { claimTicketDomain, CLAIM_TICKET_TYPES, namehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { importJwks } from '@agenticprimitives/connect';
-import { createPublicClient, http, keccak256, recoverTypedDataAddress, toBytes, zeroHash, type Address, type Hex } from 'viem';
+import { consumedBadge, type BadgeBinding } from '../_lib/open-badge-gate';
+import { createPublicClient, hashTypedData, http, keccak256, recoverTypedDataAddress, toBytes, zeroHash, type Address, type Hex } from 'viem';
 import { gateAddressOf, gateSigner, type GateEnv } from '../_lib/estate-gate';
 import { CHAIN, CHAIN_ID, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
@@ -50,6 +51,8 @@ export interface EstatePayEnv {
   RPC_URL?: string;
   DEMO_SSO_AUD?: string;
   ESTATE_SERVICES_JSON?: string;
+  FEDERATED_PROTECTED_NAMING?: string;
+  ESTATE_BADGE_GATE?: BadgeBinding;
   ESTATE_STAGE?: string;
   DEMO_PERSONAS_ENABLED?: string;
   ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
@@ -169,6 +172,8 @@ export function makeEstateServicesGet(deps: Pick<EstatePayDeps, 'commonsClaim' |
     // Public by design: the federation's operator reads the naming gate, the payment gate, the treasury and the
     // estate's name here to approve the estate (spec 460). Addresses only — never a key.
     const pub = toPublic(cfg, await gateAddressOf(e as GateEnv, 'payment'), await gateAddressOf(e as GateEnv, 'naming'));
+    if (e.FEDERATED_PROTECTED_NAMING && e.FEDERATED_PROTECTED_NAMING !== 'false')
+      return json({ ...pub, protectedNaming: true });
     const memberNames = e.ESTATE_STAGE === 'development' && e.DEMO_PERSONAS_ENABLED === 'true'
       && cfg.credits?.rules.some(r => r.badge === 'demo-person' && r.kinds.length === 1 && r.kinds[0] === 'naming' && r.limit <= 10_000000n);
     return json(memberNames ? { ...pub, memberNames: { tld: 'me', eligibility: 'development-member' } } : pub);
@@ -179,6 +184,8 @@ export const onRequestGet = makeEstateServicesGet();
 // ── POST /connect/estate-pay ─────────────────────────────────────────────────────────────────────────────────
 interface Body {
   kind?: string; rule?: string; email?: string; preview?: boolean;
+  prepare?: true;
+  approval?: { nonce: Hex; expiry: number; presentationRef: string };
   /** metered services: whole APrim */
   amount?: string;
   /** a name, previewed: */
@@ -216,6 +223,10 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     const body = (await request.json().catch(() => ({}))) as Body;
     const kind = String(body.kind ?? '') as ServiceKind;
     if (!(SERVICE_KINDS as readonly string[]).includes(kind)) return json({ error: 'bad_request', detail: `kind must be one of ${SERVICE_KINDS.join(', ')}` }, 400);
+    // An opted-in estate sponsors names only through the holder's scoped
+    // credential presentation. Client rule selection cannot reach a legacy gate.
+    if (kind === 'naming' && e.FEDERATED_PROTECTED_NAMING && e.FEDERATED_PROTECTED_NAMING !== 'false')
+      return json({ error: 'protected_naming', detail: 'Review sponsorship under Credentials.' }, 403);
     const rule = ruleFor(credits, kind, body.rule);
     if (!rule) return json({ error: 'not_covered', detail: `This estate does not pay for ${kind}.` }, 404);
 
@@ -227,6 +238,12 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         : body.preview === true && body.tld === 'me');
     // THE BADGE, NOW. The person presents an address; the Home's own index says whose it is.
     const badge: BadgeId = rule.badge;
+    if (badge === 'accredited') {
+      if (!rule.accredited || !e.ESTATE_BADGE_GATE) return json({ error: 'badge_reader_unavailable' }, 503);
+      if (body.email || (body.approval && (body.prepare || body.preview ||
+          Object.keys(body.approval).sort().join(',') !== 'expiry,nonce,presentationRef')))
+        return json({ error: 'invalid_presentation' }, 400);
+    } else if (body.approval || body.prepare) return json({ error: 'unexpected_presentation' }, 400);
     if (badge === 'email-verified') {
       const email = (body.email ?? '').trim();
       if (!email) return json({ error: 'badge_required', badge, need: 'email', detail: 'Name the verified email on this Home this payment is for.' }, 402);
@@ -306,7 +323,8 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     if (amount > left) return json({ error: 'over_limit', left: left.toString(), amount: amount.toString(), detail: 'The estate has paid what this rule allows for you.' }, 402);
 
     const check = { rule: rule.id, ...(memberName ? { eligibility: 'development-member' } : { badge }), left: left.toString(), amount: amount.toString() };
-    if (body.preview) return json({ ok: true, preview: true, ...check });
+    if (body.preview) return json({ ok: true, preview: true, ...check,
+      ...(badge === 'accredited' ? { presentationRequired: true } : {}) });
 
     // Where a refund from the desk goes: the estate's treasury, never the person (CommonsNameDesk `refundTo`).
     if (ticketForName && ticketSig) data = encodeDeskRequest(ticketForName, ticketSig, onChain.treasury);
@@ -315,8 +333,32 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
       estate: credits.estateId, rule: rule.ruleHash, person, limit: rule.limit, chainId: BigInt(chainId), service, kind: kindHash(kind),
       amount, dataHash: keccak256(data), bind, expiry: BigInt(Math.floor(now.getTime() / 1000) + PAYMENT_TTL_S), nonce: deps.nonce(),
     };
+    if (badge === 'accredited') {
+      const at = Math.floor(now.getTime() / 1000);
+      // A short unsigned challenge commits to the exact payment the wallet reviews.
+      // Rebuild all terms from the chain and the signed ticket on the second call.
+      const expiry = body.approval?.expiry ?? Math.min(at + 30, Number(ticketForName?.expiry ?? at + 30));
+      const nonce = body.approval?.nonce ?? payment.nonce;
+      if (typeof nonce !== 'string' || !/^0x[0-9a-f]{64}$/.test(nonce) || nonce === zeroHash ||
+          !Number.isSafeInteger(expiry) || expiry <= at || expiry > at + 30 ||
+          (ticketForName && BigInt(expiry) > ticketForName.expiry)) return json({ error: 'invalid_approval' }, 400);
+      payment.expiry = BigInt(expiry);
+      payment.nonce = nonce;
+      const question = {
+        policy: rule.accredited!, subject: 'eip155:' + CHAIN_ID + ':' + person.toLowerCase(),
+        audience: 'eip155:' + CHAIN_ID + ':' + gate.address.toLowerCase(),
+        requestDigest: hashTypedData({ domain: paymentDomain(CHAIN_ID, coin.credits), types: PAYMENT_TYPES, primaryType: 'Payment', message: payment }),
+      };
+      if (body.prepare === true) return json({ ok: true, ...check, challenge: {
+        ...question, payment: paymentToWire(payment), credits: coin.credits, nonce, expiry,
+      } });
+      if (!body.approval || !await consumedBadge(e.ESTATE_BADGE_GATE!, {
+        ...question, presentationRef: body.approval.presentationRef, now: at,
+      }, () => Math.floor(deps.now().getTime() / 1000), expiry))
+        return json({ error: 'presentation_required', detail: 'An accredited, current badge and your approval are required.' }, 403);
+    }
     const signature = await gate.signTypedData({ domain: paymentDomain(CHAIN_ID, coin.credits), types: PAYMENT_TYPES, primaryType: 'Payment', message: payment });
-    if (memberName) return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address });
+    if (memberName || badge === 'accredited') return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address });
     const credential = badgeCredential({ badge, issuerOrigin: resolveOrigin(request, env as never), issuerName: whitelabel.brand.name, chainId: CHAIN_ID, person, now, ttlSeconds: PAYMENT_TTL_S, checkId: crypto.randomUUID() });
     return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address, badgeCredential: credential });
   };

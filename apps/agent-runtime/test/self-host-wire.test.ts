@@ -60,3 +60,33 @@ describe('forwardToSelfHost — under the agent\'s wire, for a steward only', ()
     expect(headers.authorization).toMatch(/^A2A-Session /);
   });
 });
+
+describe('standard A2A and app permissions remain independent', () => {
+  it('requires a grant for the verified standard method before claiming a wrapped assertion', async () => {
+    const { standardAgentPrincipal } = await import('../src/standard-a2a.js');
+    const { sessionWireSigner } = await import('@agenticprimitives/a2a/standard');
+    const spent: string[] = [];
+    const verify = standardAgentPrincipal({
+      enforcers: chain().enforcers, target: AGENT,
+      verifyDelegationSig: async () => true, isRevoked: async () => false,
+      claim: async digest => { spent.push(digest); return true; },
+    });
+    const audience = 'https://receiver.example.test';
+    async function check(grant: string, method: string) {
+      const signRequest = sessionWireSigner({
+        agent: AGENT, wire: wireOf(grant, { signature: '0x12' }), audience,
+        signDigest: hash => sign({ hash, privateKey: PK, to: 'hex' }),
+      });
+      const body = JSON.stringify({ method });
+      const headers = await signRequest(body, method);
+      return verify(new Request(audience, { method: 'POST', body, headers }));
+    }
+    for (const method of ['SendMessage', 'SendStreamingMessage', 'GetTask', 'CancelTask']) {
+      expect(await check('harness.ask', method)).toBeNull();
+    }
+    expect(await check('a2a.GetTask', 'SendMessage')).toBeNull();
+    expect(spent).toHaveLength(0);
+    expect(await check('a2a.SendMessage', 'SendMessage')).toEqual({ agent: AGENT, kind: 'agent' });
+    expect(spent).toHaveLength(1);
+  });
+});

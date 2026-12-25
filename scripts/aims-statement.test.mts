@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
-import { aimsDeclarationFindings, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
+import { AIMS_DEFAULT_ABSENCES, aimsDeclarationFindings, readDeclarations, type EstateDeclaration } from './estate-shape.mts';
+import { buildDeclaration } from './estate-oneclick/declaration.mts';
 import { generateEstateStatement, gatherAimsInputs, attestationVerifier, keyPolicyOptions, type ChainReader } from './aims-statement.mts';
 import { generateAimsConformanceStatement } from '@agenticprimitives/registry-kit/conformance';
 
@@ -44,6 +45,35 @@ test('faithnet: an honest claimable:false statement, every blocker named, from t
   assert.ok(!s.blockedDetail['single-key-or-weak-governance']?.some((x) => x.startsWith('timelock')));
   assert.equal(s.rows.length, 17);
   assert.match(s.retentionPolicy, /faithnet-vault-audit-archive/);
+});
+
+test('ADR-0064: new and tracked estates identify missing automated evidence for the deployed generation', () => {
+  const next = buildDeclaration({ name: 'Example', requestedBy: `0x${'ab'.repeat(20)}`, workersSubdomain: 'example' });
+  const reason = next.aims.absent.contracts;
+  assert.match(reason, /automated audit ledger/);
+  assert.match(reason, /deployed contract generation/);
+  assert.match(reason, /ADR-0064/);
+  for (const d of readDeclarations()) assert.doesNotMatch(d.aims?.absent?.contracts ?? '', /external audit/i, d.id);
+});
+
+test('a legacy or custom explanation remains an absence with the original declaration as its source', async () => {
+  const legacy = 'no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)';
+  const custom = 'No verified ledger entry for the estate after the last migration';
+  for (const [id, reason, expected] of [
+    ['legacy', legacy, AIMS_DEFAULT_ABSENCES.contracts],
+    ['custom', custom, custom],
+  ] as const) {
+    const file = declared(id, (d) => { d.aims!.absent!.contracts = reason; });
+    const original = readFileSync(join(ROOT, file), 'utf8');
+    const s = await generateEstateStatement({ ...base, declarationFile: file });
+    assert.equal(s.claimable, false);
+    assert.ok(s.blockedBy.includes('unaudited-generation'));
+    assert.deepEqual(s.blockedDetail['unaudited-generation'], [`not-available: ${expected}`]);
+    const fact = s.facts.entries.find((e) => e.name === 'contracts');
+    assert.equal(fact?.kind, 'estate-declaration');
+    assert.equal(fact?.ref, file);
+    assert.equal(readFileSync(join(ROOT, file), 'utf8'), original);
+  }
 });
 
 test('NEGATIVE TWIN: the delay read from the chain decides — a zero-delay timelock is named', async () => {

@@ -135,10 +135,7 @@ zone_name = "faithnet.ai"
 binding = "AI"
 
 [env.faithnet.vars]
-# Spec 444 on faithnet (the private-scripture build) — lbsb.svc issues its readers' OpenAC credentials. The pins are the key
-# service's [authority_evidence]; the key is the secret ISSUANCE_EVIDENCE_ES256_KEY (kid N-bSQ1uR…, in the CVM's JWKS).
-ISSUANCE_EVIDENCE_ISSUER = "https://presentation-release.faithnet.internal"
-ISSUANCE_EVIDENCE_AUDIENCE = "akcs-pilot-evidence"
+# Spec 444. Worker secrets CREDENTIAL_EVIDENCE (external authorization) and AKCS_CREDENTIAL_ISSUE_TOKEN (issuance only).
 # Private-scripture W3/W4 — the reader pass (POST /reader-pass/buy), ONE var because this Worker sits at the 128-text-binding
 # limit: lbsb.svc issues it, paid into lbsb-treasury.treasury, 1 mock USDC for 30 days, presented to scripture.faithnet.io.
 # demoFund: on faithchain the purse mints its own mock USDC in the same op, so no transfer from a named account ever funds
@@ -443,7 +440,7 @@ instance_type = "basic"
 
 # Private-scripture W4 — the holder's prover: the 1k proving + verifying keys (≈560 MB) and the Prepare pool (≈45 MB each).
 # Image built by wrangler from ../holder-prover (copy ~/.cache/openac-5.0.0/1k_*.key into ../holder-prover/keys first).
-# Secrets beside the Worker's: PROVER_SECRET (its bearer); it reuses AKCS_HOLDER_TOKEN and the issuance-evidence key.
+# PROVER_SECRET authenticates the runtime. The prover gets only the holder release caller.
 [[env.faithnet.containers]]
 class_name = "HolderProverContainer"
 image = "../holder-prover/Dockerfile"
@@ -743,10 +740,7 @@ AKCS_RELAY_KEY_ID = "01a13c7d-c613-78d2-97ba-483497f7a04b"               # spec 
 AKCS_INTERACTIONS_KEY_ID = "01a13c7d-c866-7c51-b56c-a933f5a563c3"        # spec 441 D3 — imb-interactions-session, same tenant; replaces A2A_INTERACTIONS_SESSION_PRIVATE_KEY
 FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'  # spec 439 F3 — the federation doors whose receipts this estate reads (custom domains only)
 CHAIN_ID = "34349"
-# Spec 444 W3 — the runtime's ISSUANCE EVIDENCE (an organization issuing its members' credentials): the iss/aud the key
-# service's [authority_evidence] pins; the key itself is the secret ISSUANCE_EVIDENCE_ES256_KEY (its JWK is in the CVM's JWKS).
-ISSUANCE_EVIDENCE_ISSUER = "https://presentation-release.faithnet.internal"
-ISSUANCE_EVIDENCE_AUDIENCE = "akcs-pilot-evidence"
+# Spec 444. Worker secrets CREDENTIAL_EVIDENCE (external authorization) and AKCS_CREDENTIAL_ISSUE_TOKEN (issuance only).
 # GENERATION 3 (W4, 2026-10-15): hopechain was deployed from the current Deploy.s.sol, so its DigestBindingEnforcer takes
 # (digest, stepNonce) — 64 bytes — and a runtime still speaking generation 1 (32 bytes) sees `BadArgsLength` at
 # redemption and nothing names the cause. The chain's deployment record says `contractsGeneration: 3`; this says so too.

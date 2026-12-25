@@ -4,6 +4,9 @@
 // Production: wrangler deploy + wrangler d1 migrations apply demo-mcp
 
 import { CATALOG_RECORD } from './catalog-codec.js';
+import { bindIssuerPublication, type PublicationInstallation } from './issuer-publication.js';
+import { isLocalKekRef } from './vault-key';
+import { reservedIssuerResource } from './credential-status-store.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
@@ -401,6 +404,19 @@ async function authorizePersonVaultOp(
     return { ok: false, error: 'vault_key_unauthorized' };
   }
   return { ok: true, pv };
+}
+
+/** Private operator binding. Keep this outside public Worker RPC and MCP tools. */
+export function installIssuerPublication(env: Env, installation: PublicationInstallation) {
+  return bindIssuerPublication(installation, {
+    audience: env.MCP_AUDIENCE, ledger: ledgerEntitlementResolver(env),
+    async open(owner, resource, op) {
+      const gate = await authorizePersonVaultOp(env, owner, resource, op, 'internal');
+      if (!gate.ok || !gate.pv.binding.kmsKeyRef || isLocalKekRef(gate.pv.binding.kmsKeyRef))
+        throw Error('publication_vault_key_unauthorized');
+      return gate.pv.vault;
+    },
+  });
 }
 
 export interface Env extends AkcsEnv {
@@ -1498,7 +1514,7 @@ async function listVaultRecordRun(env: Env, principal: Address, recordScopes: Pa
   if (!gate.ok) return { ok: false, error: gate.error, served_by: servedBy };
   const refs = await gate.pv.vault.list(principal);
   const records = refs
-    .filter((r) => r.resource.startsWith(VAULT_RECORD_PREFIX))
+    .filter((r) => r.resource.startsWith(VAULT_RECORD_PREFIX) && !reservedIssuerResource(r.resource))
     .filter((r) => recordScopeAllows(env, recordScopes, r.resource, 'read'))
     .map((r) => ({ record_type: r.resource.slice(VAULT_RECORD_PREFIX.length), updated_at: r.updatedAt }));
   return { ok: true, owner: principal, records, served_by: servedBy };
@@ -1665,6 +1681,9 @@ async function readEntitledRecord(
   env: Env,
   ctx: { actor: string; owner: string; recordType: string; fields?: string[]; purpose?: string; audience: string },
 ): Promise<{ ok: true; data: unknown; allowedFields: string[] | null } | { ok: false; error: string; reason?: string }> {
+  // Only the private projector can release a status projection. This purpose
+  // cannot be reused to extract the underlying issuance through general MCP.
+  if (ctx.purpose === 'credential-status-publication') return { ok: false, error: 'entitlement_denied' };
   const resource = `${VAULT_RECORD_PREFIX}${ctx.recordType}`;
   const gate = await authorizePersonVaultOp(env, ctx.owner, resource, 'read', 'internal');
   if (!gate.ok) return { ok: false, error: gate.error };

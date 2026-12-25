@@ -70,7 +70,7 @@ if (!existsSync(DECL(ID))) {
   const decl: EstateDeclaration & Record<string, unknown> = {
     _: 'spec 441 — THE ESTATE\'S DECLARATION, written by scripts/estate-new.mts. Five inputs, the agents the build charters, and this estate\'s own extras. Everything else is DERIVED (scripts/estate-shape.mts) or the town\'s, and `pnpm check:estate-shape` fails when the deployment disagrees.',
     id: ID, homeHost, zone, town, kmsTenant: arg('kms-tenant') ?? ID,
-    _stage: 'spec 448 §D — a DEVELOPMENT estate (demo people on). An estate that will hold real people declares stage "production" and both homeSettings "false".',
+    _stage: 'spec 448 §D — a development estate with demo access off. An estate that will hold real people declares stage "production" and both homeSettings "false".',
     stage: 'development', homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
     _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. deriveVars writes it into the runtime\'s [env.<id>.vars]; scripts/estate-session-cutover.mts moves it. SESSION_DEPLOY_DAILY_CAP: sponsored deploys one verified person makes under her own custody credential per UTC day (spec 448 §0; the runtime uses 50 when undeclared).',
     runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)), SESSION_DEPLOY_DAILY_CAP: SESSION_DEPLOY_DAILY_CAP_DEFAULT },

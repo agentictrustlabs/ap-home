@@ -21,7 +21,7 @@
 // Pure text in, text out. The `cloud-resources` step and the deploy run against what this writes.
 
 import { createHash } from 'node:crypto';
-import { POSTURE, VAULT_DECLARED_SETTINGS, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
+import { evidencePlaintextForbidden, POSTURE, VAULT_DECLARED_SETTINGS, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
 import { loadTown, type TownProfile } from './town.mts';
 
 export type App = 'runtime' | 'vault' | 'edge' | 'homeMcp';
@@ -141,16 +141,28 @@ function overridesFor(input: StampInput): Record<string, string> {
 // Set by the run once this estate's own agents exist — never copied from the sibling. VAULT_KEY_SERVER_DELEGATE (spec 445)
 // is the estate's OWN interactions service agent: a copy of faithnet's would make every person's vault-key authorization
 // name another estate's agent as its delegate.
-const LATER = new Set(['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
+const LATER = new Set(['ISSUER', 'AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
+
+// A release binds its own issuer pins and private services after provisioning.
+// A shared Cloudflare account does not authorize reusing the sibling's holder.
+const isFederatedCredential = (key: string) =>
+  /^(ISSUER_PUBLICATION|ISSUER_PUBLICATION_PINS|ISSUER_STATUS_VAULT|ISSUER_STATUS_REVISION|AKCS_ISSUER_TOKEN)$/.test(key) ||
+  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key);
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);
+  if (Object.keys(overrides).some(isFederatedCredential))
+    throw Error('federated credential settings require the approved release');
+  if (Object.keys(overrides).some(evidencePlaintextForbidden))
+    throw Error('credential evidence belongs in a scoped secret binding');
   if (input.app === 'runtime' && input.outboundEmail) {
     overrides.EMAIL_FROM = input.outboundEmail.from;
     overrides.EMAIL_FROM_NAME = input.outboundEmail.name;
   }
   const kept: Array<[string, string]> = [];
   for (const [k, v] of parseVars(body)) {
+    if (isFederatedCredential(k)) { dropped.push(k + ' — another estate’s credential settings'); continue; }
+    if (evidencePlaintextForbidden(k)) { dropped.push(k + ' — credential evidence binding'); continue; }
     if (k in overrides || LATER.has(k)) continue;
     // The vault's declared settings (pre-reset key bindings) are each estate's own declaration (spec 448): a new
     // estate has no pre-reset accounts, and check:estate-shape refuses a vault value its declaration does not carry.
@@ -268,6 +280,11 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
       lines = lines.map((l) => l.replace(/^(\s*namespace_id\s*=\s*)"\d+"/, `$1"${namespaceIdFor(input.id, name)}"`));
     }
     if (suffix === '.services') {
+      const binding = /^\s*binding\s*=\s*["']([^"']+)["']/m.exec(lines.join('\n'))?.[1];
+      if (binding && isFederatedCredential(binding)) {
+        dropped.push(binding + ' — another estate’s private credential service');
+        continue;
+      }
       const svc = /service\s*=\s*"([^"]+)"/.exec(lines.join('\n'))?.[1] ?? '';
       if (new RegExp(sib.ownWorkerPattern).test(svc) && !new RegExp(sib.townWorkerPattern).test(svc)) {
         dropped.push(`[${s.name}] binding to ${svc} — ${sib.env}'s own Worker`);

@@ -15,7 +15,7 @@ import type { Address } from '@agenticprimitives/types';
 import { canPerformSecurityAct, type SecurityAct } from '@agenticprimitives/connect';
 import { useSession } from '../../../../src/context/session';
 import { whitelabel } from '../../../../src/whitelabel/config';
-import { stepUpToAgent, rotationAvailability } from '../../../../src/connect-client';
+import { rotationAvailability } from '../../../../src/connect-client';
 import { addCredentialCeremony, labelCredentialCeremony, recordLinkedChannel, unlinkChannelCeremony, type CeremonyCtx } from '../../../../src/home/security-ceremonies';
 import { loadPasskey } from '../../../../src/lib/passkey';
 import { sessionGrade } from '../../../../src/lib/security-grade';
@@ -28,6 +28,7 @@ import { readCredentialSet, writeCredentialLabel, retireCredentialLabel, type Cr
 import { SectionShell } from '../../../../src/components/portal/SectionShell';
 import { BasisLine } from '../../../../src/components/portal/BasisLine';
 import { ApproveDevice } from '../../../../src/components/device-link';
+import { ConfirmSession } from '../../../../src/components/portal/ConfirmSession';
 import { PersonalEmailCredentials } from '../../../../src/components/portal/PersonalEmailCredentials';
 import { EmailAuthCard } from '../../../../src/components/portal/EmailAuthCard';
 import { PhoneAuthCard } from '../../../../src/components/portal/PhoneAuthCard';
@@ -40,30 +41,6 @@ const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 const STATE_TONE: Record<CredentialRow['state'], 'ok' | 'warn' | 'danger' | undefined> = { active: 'ok', 'pending-active': 'warn', retired: undefined, superseded: undefined, revoked: 'danger', compromised: 'danger' };
 const STATE_WORDS: Record<CredentialRow['state'], string> = { active: 'signs for you', 'pending-active': 'pending', retired: 'retired', superseded: 'replaced', revoked: 'revoked', compromised: 'compromised' };
-
-/** The inline step-up (spec 422 §3.4): a login-grade session confirming with a credential that signs. */
-function StepUp({ act, onDone }: { act: SecurityAct; onDone: () => void }) {
-  const { session, openSession } = useSession();
-  const [msg, setMsg] = useState<string | null>(null);
-  const run = async (m: 'passkey' | 'wallet') => {
-    if (!session) return;
-    setMsg('Confirming…');
-    try {
-      const out = await stepUpToAgent(m, session.token);
-      if (out.ok) { await openSession(out.token, m, false); onDone(); } else setMsg(out.error);
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'step-up failed'); }
-  };
-  return (
-    <Stack gap={0.5}>
-      <p className="ui-note" style={{ margin: 0 }}>This session opens your home but does not sign for it. <b>{act.replace('.', ' ')}</b> needs a credential that signs — confirm once and the act continues.</p>
-      <FlexRow gap={0.5}>
-        <Button variant="primary" onClick={() => void run('passkey')}>Confirm with passkey</Button>
-        <Button onClick={() => void run('wallet')}>Confirm with wallet</Button>
-      </FlexRow>
-      {msg && <p className="onboarding-hint taken" style={{ margin: 0 }}>{msg}</p>}
-    </Stack>
-  );
-}
 
 export default function SignInPage() {
   const { session, profile, agentAddress } = useSession();
@@ -270,14 +247,15 @@ export default function SignInPage() {
             />
           ))}
         </List>
-        <div className="ui-panel-body"><Note>An email or phone is a <b>channel</b>: it opens this home and is told about changes so you can stop one that was not you. It never signs for you, never approves anything, and is never a way to recover this home.</Note></div>
+        <div className="ui-panel-body">
+          <Note>These channels open your Home and receive alerts. They cannot sign, approve actions or recover your Home.</Note>
+        </div>
       </Panel>
-
-      {/* ── Retired ─────────────────────────────────────────────────────────────────────────────────── */}
       {session && personAgent && (emailLink?.agent === personAgent || channels.some(r => r.kind === 'email') || via === 'email')
         ? <PersonalEmailCredentials key={emailLink?.revision ?? 0} onConnect />
         : session && <Note>To check for Email Verified, <a href="/credentials">open Credentials</a>.</Note>}
 
+      {/* ── Retired ─────────────────────────────────────────────────────────────────────────────────── */}
       {retired.length > 0 && (
         <Panel title="Retired" icon={<LockIcon size={18} />} count={retired.length} state="ready" testId="sec-retired">
           <List>
@@ -293,7 +271,7 @@ export default function SignInPage() {
         {add.done ? (
           <Stack gap={0.5}><p className="onboarding-hint ok">✓ {add.done}.</p><FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setAdd({})}>Done</Button></FlexRow></Stack>
         ) : !can('credential.add').ok ? (
-          <StepUp act="credential.add" onDone={() => { /* the session re-opened custody-grade; the dialog stays */ }} />
+          <ConfirmSession action="add a credential" />
         ) : add.step ? (
           <FlexRow gap={0.4} className="muted"><span className="spinner" /> {add.step}</FlexRow>
         ) : (
@@ -330,7 +308,7 @@ export default function SignInPage() {
             <FlexRow gap={0.5} justify="flex-end"><Button variant="primary" onClick={() => setRotate({})}>Done</Button></FlexRow>
           </Stack>
         ) : !can('credential.replace').ok ? (
-          <StepUp act="credential.replace" onDone={() => {}} />
+          <ConfirmSession action="replace a credential" />
         ) : rotate.step ? (
           <FlexRow gap={0.4} className="muted"><span className="spinner" /> {rotate.step}</FlexRow>
         ) : rotate.loading ? (
