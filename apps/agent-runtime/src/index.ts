@@ -13,7 +13,7 @@ import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
-import { credentialIssuerDeps } from './credential-issuer-deps.js';
+import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
 import { estateHeartbeat, heartbeatAuthorized } from './ops-heartbeat.js';
@@ -358,6 +358,10 @@ export { ProviderMeterDO } from './provider-meter-do.js';
 export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
+import { ESTATE_MEMBERSHIP_RECORD, membershipAction, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
+import type { MembershipRecordV1 } from './estate-membership.js';
+import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
+import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
@@ -1480,6 +1484,83 @@ app.post('/session/federated-credentials', async (c) => {
     // with a digit run, an address or free text is written.
     const word = e instanceof Error && /^[a-z][a-z_]{2,48}$/.test(e.message) ? e.message : 'other';
     console.log(JSON.stringify({ journey: 'refused', action: typeof command?.action === 'string' && /^[a-z-]{2,24}$/.test(command.action) ? command.action : 'other', word }));
+    return c.json({ error: 'credential_action_unavailable' }, 409);
+  }
+});
+// The membership a person holds in this estate (spec 462 §3). Their own agent's ceremony, apart from login, the ask,
+// relying apps and model-visible tools: read what is held, ask the estate's issuer on connect, export on request.
+// Same gate as the federated ceremony: a custody-grade Home session whose credential custodies the agent on chain now.
+app.post('/session/estate-membership', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env;
+  const origin = c.req.header('origin');
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin) || !env.ESTATE_ID) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
+  if (!who.ok || who.principal.role !== 'custody-grade' ||
+      who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
+    return c.json({ error: 'custody_required' }, 403);
+  if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
+  const body = await c.req.text();
+  if (!body || body.length > 256) return c.json({ error: 'invalid_action' }, 400);
+  try {
+    const settings = membershipExpectation(env as unknown as MembershipEnv, who.sa.toLowerCase());
+    const publish = issuerDepsOr(env as unknown as IssuerPublishEnv);
+    // An estate with no issuer has no membership credential: say so, never an empty success.
+    if (!settings || 'status' in publish) return c.json({ error: 'not_configured' }, 404);
+    // The credential pins the Home's own origin. A named Home may open the session but not this ceremony.
+    if (origin !== settings.expected.homeOrigin) return c.json({ error: 'canonical_home_required', home: settings.expected.homeOrigin }, 409);
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
+      return c.json({ error: 'custody_required' }, 403);
+    const recordType = ESTATE_MEMBERSHIP_RECORD;
+    const liveFacet = async (keyId: string) => (await publish.liveness()).find((f) => f.keyId === keyId);
+    // Issuance needs all of: the private harness and its own caller token, the issuing key with independent evidence,
+    // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
+    const menv = env as unknown as MembershipEnv & CredentialIssuerEnv;
+    const jose = publish.issuer.facets.find((f) => f.suite === 'es256-vc-jose');
+    const signing = credentialIssuerDeps(menv);
+    const callerToken = menv.ESTATE_MEMBERSHIP_ISSUER_TOKEN?.trim();
+    const issuer = menv.ESTATE_MEMBERSHIP_ISSUER && callerToken && signing && jose && publish.issuer.statusMode === 'vault' &&
+        ![menv.AKCS_TOKEN, menv.AKCS_ISSUER_TOKEN, menv.AKCS_HOLDER_TOKEN, menv.AKCS_CREDENTIAL_ISSUE_TOKEN].some((t) => t?.trim() === callerToken)
+      ? createMembershipIssuer({
+          settings: { estate: settings.estate, estateName: menv.ESTATE_NAME?.trim() || settings.estate, homeOrigin: settings.expected.homeOrigin,
+            chainId: settings.expected.chainId, issuer: publish.issuer.agent, keyId: jose.document.facet.keyId, akcsKeyId: jose.akcsKeyId },
+          now: Date.now, harness: membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken),
+          facet: async () => { const f = await liveFacet(jose.document.facet.keyId); return f?.live ? f.facet as never : null; },
+          sign: (order, credential, facet) => signApprovedEstateBadge(signing, order, credential, facet),
+        })
+      : undefined;
+    const services = membershipServices(env as unknown as MembershipEnv, {
+      now: Date.now, issuer,
+      resolveFacet: async (keyId) => {
+        const live = await liveFacet(keyId);
+        return live?.live ? { ok: true, facet: live.facet } : { ok: false, reason: live ? 'issuer_key_not_valid' : 'issuer_key_unresolved' };
+      },
+      statusList: async (path) => {
+        const served = await serveIssuerStatus(publish, '/status/' + path);
+        if (served.status !== 200) throw Error('status_list_unavailable');
+        return served.body;
+      },
+    });
+    const out = await membershipAction({
+      ...settings, ...services, now: Date.now, custody: actor.credential,
+      read: () => credentialStep('credential_vault_unavailable', async () => {
+        const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, estateMembership: true });
+        if (read.ok !== true || read.recordType !== recordType || read.data === undefined) throw Error('vault_read_failed');
+        return read.data as MembershipRecordV1 | null;
+      }),
+      write: (record) => credentialStep('credential_vault_unavailable', async () => {
+        const wrote = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, estateMembership: true });
+        if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
+      }),
+    }, JSON.parse(body));
+    return c.json(out);
+  } catch (e) {
+    if (e instanceof CredentialFailure)
+      return c.json({error:e.code}, e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required' ? 409 : 503);
+    // Never relay service, vault or parser details. Read the status again to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
 });
@@ -7340,8 +7421,9 @@ export async function callInteractionsInternal(env: Env, principal: string, op: 
   chargeBill(res.headers, op); // spec 396 W3 — the op's cost, onto the run's bill when one is open
   const out = (await res.json().catch(() => ({}))) as Record<string, unknown> & { ok?: boolean; error?: string };
   if ((op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite') &&
-      out.ok === false && out.recordType === FEDERATED_HOME &&
-      (payload as {federatedHome?:boolean} | null)?.federatedHome === true) {
+      out.ok === false && ((out.recordType === FEDERATED_HOME &&
+      (payload as {federatedHome?:boolean} | null)?.federatedHome === true) || (out.recordType === ESTATE_MEMBERSHIP_RECORD &&
+      (payload as {estateMembership?:boolean} | null)?.estateMembership === true))) {
     if (out.needsEnable === true) throw new CredentialFailure('credential_vault_grant_required');
     if (out.vaultKeyRequired === true) throw new CredentialFailure('credential_vault_key_required');
   }

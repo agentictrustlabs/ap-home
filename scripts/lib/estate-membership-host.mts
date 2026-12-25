@@ -1,0 +1,178 @@
+// Managed operator host only, beside the estate's publication host. It joins the issuer vault's status acts with the
+// estate's pinned membership profile and serves the estate runtime's one caller. The operator supplies every
+// authority port: the vault under its external key, the live authorization readers, the finality reader, the
+// observer, the roster decision and the issuer's transaction ceremony. Nothing here holds a signing key.
+import { createServer } from 'node:http';
+import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import type { Address, Hex } from 'viem';
+import { createStatusFinalityReader, statusProfileAbi, type ProfileReader, type StatusProfile } from '../../apps/vault/src/issuer-publication-journal.ts';
+import { createStatusSubmitter, type StatusSubmitterOptions } from '../../apps/vault/src/estate-membership-ports.ts';
+import type { MemberCustody, MembershipConnection } from '../../apps/vault/src/estate-membership-issuance.ts';
+import { credentialCustodies, type ActorCredential, type MayActForDeps } from '../../apps/agent-runtime/src/stands-for.ts';
+import { createEstateBadgeApprover, type EstateApproverPorts } from '../../apps/agent-runtime/src/evidence/estate-approver.ts';
+import type { EstateBadgeOrder } from '../../apps/agent-runtime/src/evidence/client.ts';
+import type { SendAsAgent } from './agent-userop.mts';
+import { createIssuerStatusActs, type IssuerActOptions } from '../../apps/vault/src/credential-status-acts.ts';
+import { createPublicationJournal } from '../../apps/vault/src/issuer-publication-journal.ts';
+import { createMembershipIssuance, membershipIssuanceEndpoint, type MembershipIssuanceOptions } from '../../apps/vault/src/estate-membership-issuance.ts';
+import { approvedMembershipBadge, membershipBadge, type MembershipIssuerSettings } from '../../apps/agent-runtime/src/estate-membership-issuer.ts';
+import { estateMembershipProfile } from '../../apps/agent-runtime/src/estate-membership.ts';
+
+export interface MembershipHostAuthority extends IssuerActOptions,
+  Pick<MembershipIssuanceOptions, 'acceptMember' | 'submit' | 'observe'> {
+  /** The vc+jwt facet's public key, pinned from the approved installation. */
+  publicKeyJwk: MembershipIssuanceOptions['pins']['publicKeyJwk'];
+}
+
+export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
+  const { acceptMember, submit, observe, publicKeyJwk, ...status } = authority;
+  const issuer = settings.issuer.toLowerCase();
+  if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
+    throw Error('membership_host_pins');
+  const { pins } = estateMembershipProfile(settings.homeOrigin);
+  const journal = createPublicationJournal(status);
+  const service = createMembershipIssuance({
+    acts: createIssuerStatusActs(status), finalizedHead: () => journal.readFinalizedHead('eip155:' + settings.chainId + ':' + issuer),
+    vault: status.vault, now: status.now, acceptMember, submit, observe,
+    pins: { estate: settings.estate, chainId: settings.chainId, issuer, policyDigest: pins.policyDigest, publicKeyJwk },
+    badge: (connection, slots) => membershipBadge(settings, connection, slots),
+  });
+  return {
+    service,
+    /** Mount on the private service the runtime's `ESTATE_MEMBERSHIP_ISSUER` binding reaches. */
+    endpoint: membershipIssuanceEndpoint(service, callerSha256),
+    /** For the independent approver's `readApprovedBadge`, with the facet the approver resolved itself. */
+    async approvedBadge(operation: `0x${string}`, facet: VcJwtIssuerFacet) {
+      const kept = await service.approval(operation);
+      return kept ? approvedMembershipBadge(settings, kept, facet) : null;
+    },
+    /** For the approver's `readConnection`: the fixed observation. Acceptance and custody are the approver's own reads. */
+    async connection(operation: `0x${string}`) { return (await service.approval(operation))?.connection ?? null; },
+    /** The fixed observation with the credential it was proved by, for the approver's own custody read. */
+    async kept(operation: `0x${string}`) {
+      const k = await service.approval(operation);
+      return k ? { connection: k.connection, custody: k.custody } : null;
+    },
+  };
+}
+
+// ── the operator's ports, as built ──────────────────────────────────────────────────────────────────────────────
+
+type CustodyReader = Pick<MayActForDeps, 'isCustodian' | 'hasPasskey'>;
+const CUSTODY_ABI = [
+  { type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ name: 'account', type: 'address' }], outputs: [{ type: 'bool' }] },
+  { type: 'function', name: 'hasPasskey', stateMutability: 'view', inputs: [{ name: 'credentialIdDigest', type: 'bytes32' }], outputs: [{ type: 'bool' }] },
+] as const;
+const NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
+
+/** The two account reads the member rule runs on, through the operator's own chain reader (`readContract` only). */
+export function custodyReader(client: { readContract(input: { address: Address; abi: typeof CUSTODY_ABI; functionName: 'isCustodian' | 'hasPasskey'; args: readonly [Hex] }): Promise<unknown> }): CustodyReader {
+  return {
+    isCustodian: async (account, eoa) => (await client.readContract({ address: account, abi: CUSTODY_ABI, functionName: 'isCustodian', args: [eoa] })) === true,
+    hasPasskey: async (account, digest) => (await client.readContract({ address: account, abi: CUSTODY_ABI, functionName: 'hasPasskey', args: [digest] })) === true,
+  };
+}
+
+/**
+ * `acceptMember`: THE ESTATE'S MEMBER RULE. A member is a person whose sign-in credential custodies their agent on
+ * this estate's chain now. It is the one custody test the Home's payment gate and the runtime's membership route ask
+ * (`credentialCustodies`, stands-for.ts), read here by the operator instead of taken from the runtime. No roster.
+ * An unreadable chain, another chain or another estate is "no".
+ */
+export function memberCustodyRule(pins: { estate: string; chainId: number }, reader: CustodyReader) {
+  return async (connection: MembershipConnection, custody: MemberCustody): Promise<boolean> =>
+    connection.estate === pins.estate && connection.chainId === pins.chainId &&
+    await credentialCustodies(reader, connection.member as Address, custody as ActorCredential);
+}
+
+/**
+ * `submit`: the issuer's transaction ceremony, composed from the journal's own call (`statusCommitmentCall`), the
+ * approved finality reader (`createStatusFinalityReader`) and the issuer agent's sender (`userOpSender`). `reader` is
+ * the installation's approved RPC with `latest` and `finalized`; `nonce` reads the issuer account's EntryPoint nonce.
+ */
+export function statusSubmission(input: Pick<StatusSubmitterOptions, 'vault' | 'now' | 'resendAfterMs' | 'maxAttempts'> & {
+  profile: StatusProfile; reader: ProfileReader; nonce(): Promise<bigint>; send: SendAsAgent;
+}) {
+  const { profile, reader } = input;
+  return createStatusSubmitter({
+    profile, vault: input.vault, now: input.now,
+    ...(input.resendAfterMs === undefined ? {} : { resendAfterMs: input.resendAfterMs }),
+    ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
+    readFinal: createStatusFinalityReader(profile, reader, input.now),
+    chain: {
+      nonce: input.nonce,
+      async latest() {
+        if (await reader.getChainId() !== profile.chainId) throw Error('wrong_status_chain');
+        const tip = await reader.getBlock({ blockTag: 'latest' });
+        return reader.readContract({ address: profile.resolver, abi: statusProfileAbi, functionName: 'getBytes32Property',
+          args: [profile.issuer, profile.predicate], blockNumber: tip.number });
+      },
+    },
+    // One call, one operation, the recorded nonce. The log line carries no address and no digest.
+    send: (call, nonce) => input.send(profile.issuer, call, 'publish the status commitment', { nonce }),
+  });
+}
+
+/** The issuer account's nonce, straight from the EntryPoint (agent-userop.mts reads it the same way). */
+export const entryPointNonce = (client: { readContract(input: { address: Address; abi: typeof NONCE_ABI; functionName: 'getNonce'; args: readonly [Address, bigint] }): Promise<bigint> },
+  entryPoint: Address, issuer: Address) => () => client.readContract({ address: entryPoint, abi: NONCE_ABI, functionName: 'getNonce', args: [issuer, 0n] });
+
+/**
+ * The independent approver over this host's records (evidence/estate-approver.ts), on its own private endpoint.
+ * `readConnection` is the kept observation plus the approver's OWN custody read of the kept credential now;
+ * `readApprovedBadge` is the badge rebuilt from the issuer vault with the facet the approver resolved. The caller pin,
+ * the authority config, the accreditation read and the signed mandate stay the operator's ports.
+ */
+type ApproverReads = {
+  custody: CustodyReader;
+  /** The issuer's vc+jwt facet as it is live on chain now, resolved by the approver itself; null when it is not. */
+  facet(order: EstateBadgeOrder): Promise<VcJwtIssuerFacet | null>;
+};
+export function membershipApproverReads(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>, reads: ApproverReads):
+  Pick<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> {
+  return {
+    async readConnection(order) {
+      const kept = await host.kept(order.operation as `0x${string}`);
+      if (!kept || kept.connection.member !== order.member) return null;
+      const held = await credentialCustodies(reads.custody, kept.connection.member as Address, kept.custody as ActorCredential);
+      // Under the member rule acceptance IS custody, so one read answers both. `false` is denied by checkEstateBadge.
+      return { ...kept.connection, accepted: held, custody: held };
+    },
+    async readApprovedBadge(order) {
+      const live = await reads.facet(order);
+      return live ? host.approvedBadge(order.operation as `0x${string}`, live) : null;
+    },
+  };
+}
+export function estateMembershipApprover(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>,
+  ports: Omit<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> & ApproverReads) {
+  const { custody, facet, ...rest } = ports;
+  return createEstateBadgeApprover({ ...rest, ...membershipApproverReads(host, { custody, facet }) });
+}
+
+/**
+ * The loopback listener the installation's private VPC service routes to (beside the publication host, on its own
+ * port in the same isolated namespace). It carries the three membership calls to `endpoint`, which authenticates the
+ * runtime's caller token. Nothing about a request is logged.
+ */
+export function membershipListener(endpoint: (request: Request) => Promise<Response>) {
+  const refused = JSON.stringify({ error: 'membership_issue_refused' });
+  return createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.setHeader('cache-control', 'private, no-store');
+    try {
+      const bearer = req.headers['x-ap-authorization'];
+      if (req.method !== 'POST' || typeof bearer !== 'string' || req.headers['content-type'] !== 'application/json' ||
+          !/^\/v1\/estate-membership\/(?:open|record|advance)$/.test(req.url ?? '')) throw Error();
+      let size = 0;
+      const parts: Buffer[] = [];
+      for await (const chunk of req) {
+        if ((size += chunk.length) > 20_000) throw Error();
+        parts.push(chunk);
+      }
+      const out = await endpoint(new Request('http://127.0.0.1' + req.url, { method: 'POST',
+        headers: { authorization: bearer, 'content-type': 'application/json' }, body: Buffer.concat(parts) }));
+      res.writeHead(out.status).end(await out.text());
+    } catch { res.writeHead(403).end(refused); }
+  });
+}

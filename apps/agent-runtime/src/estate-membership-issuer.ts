@@ -1,0 +1,121 @@
+// THE ESTATE'S MEMBERSHIP ISSUANCE, the runtime's side (docs/runbooks/connect-credential-acts.md). The runtime is the
+// workload: it saw the custody session, it builds the credential the issuer's records require, and it asks the key
+// service to sign it. It cannot approve itself: the signature needs evidence from the independent authority, which
+// rebuilds the same credential from the issuer vault's own records (`membershipBadge` below, one definition for both).
+// The status slot, the issuance record and publication belong to the private issuer harness (apps/vault
+// estate-membership-issuance.ts); this side sends it references and the signed credential, nothing else.
+import { bitstringStatusEntries, credentialDigestOf, VC_JOSE_SUITE, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import { statusListUrl } from '@ap-home/shared/estate-issuer-names';
+import { ESTATE_MEMBERSHIP_TYPE, buildEstateMembership, estateMembershipProfile } from './estate-membership.js';
+import type { ApprovedEstateBadge } from './evidence/estate-badge.js';
+import type { MembershipCustody, MembershipIssuer } from './estate-membership-home.js';
+import type { EstateBadgeOrder } from './evidence/client.js';
+
+type Hex32 = `0x${string}`;
+type Slots = readonly { list: string; index: number }[];
+export interface MembershipIssuerSettings {
+  estate: string; estateName: string; homeOrigin: string; chainId: number;
+  /** The Connect service agent, and its vc+jwt key as the DID names it and as the key service knows it. */
+  issuer: `0x${string}`; keyId: string; akcsKeyId: string;
+}
+export type HarnessReply =
+  | { state: 'open'; connection: { member: string; operation: Hex32; observedAt: number; expiresAt: number }; slots: Slots }
+  | { state: 'pending'; operation: Hex32 }
+  | { state: 'delivered'; operation: Hex32; credential: string };
+export interface MembershipHarness {
+  open(proposal: { member: string; custody: MembershipCustody; operation: Hex32; observedAt: number; expiresAt: number }): Promise<HarnessReply>;
+  record(input: { operation: Hex32; credential: string }): Promise<HarnessReply>;
+  advance(operation: Hex32): Promise<HarnessReply>;
+}
+
+/** The credential's id: a UUID (version 8) fixed by the operation, so every party derives the same document. */
+export const membershipCredentialId = (operation: string): string => {
+  if (!/^0x[0-9a-f]{64}$/.test(operation)) throw new TypeError('An operation is a 32-byte digest');
+  const h = operation.slice(2, 34).split('');
+  h[12] = '8';
+  h[16] = '89ab'[parseInt(h[16]!, 16) & 3]!;
+  const s = h.join('');
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+};
+
+/** The one unsecured credential a connection and its reserved slots allow. Pure: the runtime signs it, the issuer
+ *  harness compares what was signed with it, and the independent approver hands it to the evidence authority. */
+export function membershipBadge(s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots) {
+  const [vc] = slots;
+  if (slots.length !== 2 || vc?.list !== s.keyId) throw new TypeError('The reservation is not this issuer’s');
+  return buildEstateMembership({
+    homeOrigin: s.homeOrigin, issuerDid: `did:web:${new URL(s.homeOrigin).hostname}:a:${s.issuer.toLowerCase()}`,
+    estateName: s.estateName, chainId: s.chainId, member: connection.member, id: membershipCredentialId(connection.operation),
+    from: connection.observedAt,
+    credentialStatus: bitstringStatusEntries({ index: vc.index,
+      revocationList: statusListUrl(s.homeOrigin, s.keyId, 'revocation'), suspensionList: statusListUrl(s.homeOrigin, s.keyId, 'suspension') }),
+  }) as Record<string, unknown>;
+}
+
+/**
+ * For the independent approver's `readApprovedBadge` (evidence/estate-approver.ts): the badge rebuilt from what the
+ * issuer vault kept (its `approval(operation)` read) and the facet the approver resolved itself. Whether the member is
+ * accepted and the custody session current is the approver's own check (`readConnection`), never answered here.
+ */
+export function approvedMembershipBadge(s: MembershipIssuerSettings,
+  kept: { connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] },
+  facet: VcJwtIssuerFacet): ApprovedEstateBadge {
+  const { definition, policy } = estateMembershipProfile(s.homeOrigin);
+  if (kept.reservation.operation !== kept.connection.operation) throw new TypeError('The reservation is another connection’s');
+  return { credential: membershipBadge(s, kept.connection, kept.reservation.slots), definition, policy, facet, reservation: kept.reservation };
+}
+
+export interface MembershipIssuerPorts {
+  settings: MembershipIssuerSettings;
+  now(): number; // ms
+  harness: MembershipHarness;
+  /** The issuer's vc+jwt facet as it is live on chain now, or null. */
+  facet(): Promise<VcJwtIssuerFacet | null>;
+  /** `signApprovedEstateBadge` over this deployment's issuing dependencies. Throws when the authority declines. */
+  sign(order: EstateBadgeOrder, credential: Record<string, unknown>, facet: VcJwtIssuerFacet): Promise<{ jwt: string; digest: string }>;
+}
+
+/**
+ * Issue for a connection the route has just verified (a custody-grade session whose credential custodies the member's
+ * agent on chain now). `order.operation` names the connection; the harness decides which issuance is in flight for
+ * the member, so a retry never reserves a second slot or signs a second credential.
+ */
+export function createMembershipIssuer(ports: MembershipIssuerPorts): MembershipIssuer {
+  const { settings, harness } = ports;
+  const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' ? { pending: true as const } : null;
+  return { async issue(order) {
+    try {
+      if (order.chainId !== settings.chainId || order.member === settings.issuer.toLowerCase()) return null;
+      const observedAt = Math.floor(ports.now() / 1000);
+      const opened = await harness.open({ member: order.member, custody: order.custody, observedAt, expiresAt: observedAt + 300,
+        operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
+      if (opened.state !== 'open') return answer(opened);
+      const { connection, slots } = opened;
+      if (connection.member !== order.member) return null;
+      const facet = await ports.facet();
+      if (!facet || facet.suite !== VC_JOSE_SUITE || facet.keyId !== settings.keyId || facet.subjectAgent.toLowerCase() !== settings.issuer.toLowerCase()) return null;
+      const credential = membershipBadge(settings, connection, slots);
+      const signed = await ports.sign({ kind: 'estate-membership', credentialType: ESTATE_MEMBERSHIP_TYPE, subject: settings.issuer.toLowerCase() as `0x${string}`,
+        member: connection.member as `0x${string}`, keyId: settings.keyId, akcsKeyId: settings.akcsKeyId, operation: connection.operation }, credential, facet);
+      if (signed.digest !== credentialDigestOf(credential)) return null;
+      return answer(await harness.record({ operation: connection.operation, credential: signed.jwt }));
+    } catch {
+      // Declined, unavailable or raced: nothing is held, and the next connection resumes from the harness's record.
+      return null;
+    }
+  } };
+}
+
+/** The harness over its private binding. The caller token is this ceremony's own; it opens nothing else. */
+export function membershipHarness(service: { fetch(request: Request): Promise<Response> }, token: string): MembershipHarness {
+  const call = async (path: string, body: unknown): Promise<HarnessReply> => {
+    const r = await service.fetch(new Request('https://estate-membership-issuer.internal/v1/estate-membership/' + path, {
+      method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    const text = await r.text();
+    if (r.status !== 200 || text.length > 20_000) throw Error('membership_issue_refused');
+    const out = JSON.parse(text) as HarnessReply;
+    if (!['open', 'pending', 'delivered'].includes(out?.state)) throw Error('membership_issue_refused');
+    return out;
+  };
+  return { open: (p) => call('open', p), record: (i) => call('record', i), advance: (operation) => call('advance', { operation }) };
+}

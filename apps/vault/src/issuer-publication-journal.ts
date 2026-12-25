@@ -19,6 +19,7 @@ const profile = parseAbi([
   'function setBytes32Property(address agent, bytes32 predicate, bytes32 value)',
 ]);
 
+export { profile as statusProfileAbi };
 export interface StatusProfile {
   chainId: number;
   issuer: Address;
