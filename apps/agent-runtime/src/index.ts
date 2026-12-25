@@ -1585,7 +1585,9 @@ app.post('/session/estate-membership', async (c) => {
       typeof command?.receipt === 'string' ? command.receipt : undefined,
       { estate: settings.estate, origin: settings.expected.homeOrigin,
         agent: 'eip155:' + settings.expected.chainId + ':' + who.sa.toLowerCase(), now: Math.floor(Date.now() / 1000) });
-    const out = await estateCredentialActions((row, asked) => {
+    // An issuance that has started is finished even if the browser leaves the page (a reload cancels this request):
+    // the credential the authority signed is recorded and kept, not left for a later visit to find half made.
+    const ceremony = estateCredentialActions((row, asked) => {
       const recordType = row.holderRecord;
       const receipt = asked === undefined ? undefined : relayed;
       return {
@@ -1601,6 +1603,8 @@ app.post('/session/estate-membership', async (c) => {
         }),
       };
     }, command);
+    try { c.executionCtx.waitUntil(ceremony.then(() => undefined, () => undefined)); } catch { /* no execution context (a test): the await below is the whole wait */ }
+    const out = await ceremony;
     return c.json(out);
   } catch (e) {
     if (e instanceof CredentialFailure)
