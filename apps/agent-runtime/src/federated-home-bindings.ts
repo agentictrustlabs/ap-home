@@ -353,6 +353,10 @@ export function federatedHome(
     },
   });
   return {
+    /** Asks the email issuer to make its public trust decision current. A hint
+     * with the estate's public audience only. It confers nothing, and the send
+     * that may follow runs every check itself. */
+    warm: prepareEmail,
     async act(action: Parameters<typeof journey.act>[0]) {
       try {
         const view = await journey.act(action);
