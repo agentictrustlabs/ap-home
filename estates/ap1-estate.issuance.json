@@ -91,5 +91,9 @@
     },
     "audience": "urn:ap:estate-issuance:ap1-estate",
     "signer": "worker-key"
+  },
+  "callers": {
+    "validFrom": 1798224443,
+    "expiresAt": 1806000743
   }
 }

@@ -2136,3 +2136,7 @@ service = "fr-town-2-finality"
 binding = "ISSUER_PUBLISHED"
 service = "ap1-estate-vault"
 entrypoint = "IssuerPublicStatus"
+
+[[env.ap1-estate.services]]
+binding = "ESTATE_CREDENTIAL_EVIDENCE"
+service = "ap1-estate-issuance-authority"

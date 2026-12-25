@@ -1277,6 +1277,9 @@ app.use('*', async (c, next) => {
   if (c.req.path.startsWith('/huddles/') && secretMatches(String((c.env as { READER_HUDDLE_SECRET?: string }).READER_HUDDLE_SECRET ?? ''), c.req.header('authorization') ?? '')) return next();
   // Federated-token custody (spec 265) — server-to-server from the Connect broker / MCP, bridge-HMAC
   // authenticated (no browser cookie).
+  // Spec 465: the operator's two issuer commands (status, enrol). Server to server under the operator token, which the
+  // issuer host checks against its pins; no browser, no cookie, nothing for CSRF to defend.
+  if (c.req.path === '/ops/estate-issuer/status' || c.req.path === '/ops/estate-issuer/enrol') return next();
   if (c.req.path === '/custody/youversion/store-token') return next();
   if (c.req.path.startsWith('/custody/connector/')) return next(); // spec 400 W4 — bridge-authenticated, server-to-server
   if (c.req.path === '/custody/youversion/fetch') return next();
