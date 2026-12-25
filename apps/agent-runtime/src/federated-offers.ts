@@ -44,7 +44,7 @@ export type IssuerProfiles<T> = { EmailVerified: T; NameRegistered?: T; EstateMe
 export function grantScope(type: BadgeType) {
   if (type === 'EmailVerified') return { purpose: 'email.connect', selectors: ['mailboxVerified'], assurance: 'independent-mailbox-control' };
   if (type === 'NameRegistered') return { purpose: 'name.register', selectors: ['name', 'epoch'], assurance: 'finalized-registry-ownership' };
-  if (type === 'EstateMember') return { purpose: 'estate.member', selectors: ['estate', 'origin'], assurance: 'estate-attestation' };
+  if (type === 'EstateMember') return { purpose: 'estate.member', selectors: ['estate', 'origin'], assurance: 'estate-attested-membership' };
   throw Error('unknown credential type');
 }
 export interface HomeVerifierOptions extends HomeOfferReaders {

@@ -177,7 +177,7 @@ describe('private trust Worker installation', () => {
     const handler=createTrustWorker(env,now);
     const query={role:'issuer',subject:member.account,rootDigest:member.rootDigest,frameworkDigest:member.frameworkDigest,
       ...member.pins,purpose:'estate.member',audience,selectors:['estate','origin'],maxRetentionSeconds:0,
-      onwardSharing:false,assurance:'estate-attestation',now:t};
+      onwardSharing:false,assurance:'estate-attested-membership',now:t};
     expect(await (await handler.fetch(post('grant',{type:'EstateMember',query}))).json()).toEqual({decision:'indeterminate'});
     expect(env.TRUST_NAME_GRANTS!.resolveProtectedRole).toHaveBeenCalledWith('EstateMember',query);
     expect(env.TRUST_GRANTS.resolveProtectedRole).not.toHaveBeenCalled();

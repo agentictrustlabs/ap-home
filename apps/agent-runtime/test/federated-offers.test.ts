@@ -177,7 +177,7 @@ describe('federated Home offers', () => {
     expect(await verify(vc, mine)).toBe('valid');
     expect(grant.mock.calls[0]![0]).toBe('EstateMember');
     expect(grant.mock.calls[0]![1]).toMatchObject({ purpose: 'estate.member', selectors: ['estate', 'origin'],
-      assurance: 'estate-attestation', audience: expected.audience });
+      assurance: 'estate-attested-membership', audience: expected.audience });
     expect(f.verifyOwner).not.toHaveBeenCalled();
     // The agent may also be named inside the claims. It is this agent or nothing.
     expect(await f.check({ credentialSubject: { id: expected.subject, ...f.subject } })).toBe('valid');

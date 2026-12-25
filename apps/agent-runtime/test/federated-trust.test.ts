@@ -256,7 +256,7 @@ describe('private federated trust reader', () => {
       method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(data)}));
     const mine = {role:'issuer', subject:member.account, rootDigest:member.rootDigest, frameworkDigest:member.frameworkDigest,
       ...member.pins, purpose:'estate.member', audience, selectors:['estate','origin'], maxRetentionSeconds:0,
-      onwardSharing:false, assurance:'estate-attestation', now:t};
+      onwardSharing:false, assurance:'estate-attested-membership', now:t};
     expect((await post('grant', {type:'EstateMember', query:mine})).status).toBe(200);
     expect(opts.readers.resolveProtectedRole).toHaveBeenLastCalledWith('EstateMember', mine);
     // The naming scope, the naming pins or the email scope do not obtain the member grant, nor the reverse.
