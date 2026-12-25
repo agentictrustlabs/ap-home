@@ -71,7 +71,11 @@ export const APP_CREDENTIAL_SCOPES = ['vault:credential.issuer-facet:*', 'vault:
   // Spec 462. A single holder-private record. Older grants must explicitly re-enable this scope.
   'vault:credential.federated:home',
   // The estate membership a person holds (spec 462 §3). One holder-private record; older grants re-enable for it.
-  'vault:credential.membership:home'] as const;
+  'vault:credential.membership:home',
+  // Email Verified as the estate observed it (Ring 0 spec 465 §6.3), the second row of the estate's credential type
+  // table (./estate-credential-types.ts `holderRecord`). One holder-private record. ADDITIVE and never required: a
+  // grant issued before this refuses the record until its person re-enables.
+  'vault:credential.estate-email:home'] as const;
 
 /** Spec 442 §4.1 — the pairwise secret her agent derives a per-service pseudonym from. ADDITIVE, like the credential scopes. */
 export const APP_IDENTITY_SCOPES = ['vault:identity.pairwise-secret'] as const;

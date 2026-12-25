@@ -77,6 +77,10 @@
       "types": "./src/estate-issuer-names.ts",
       "import": "./src/estate-issuer-names.ts"
     },
+    "./estate-credential-types": {
+      "types": "./src/estate-credential-types.ts",
+      "import": "./src/estate-credential-types.ts"
+    },
     "./estate-membership": {
       "types": "./src/estate-membership.ts",
       "import": "./src/estate-membership.ts"
