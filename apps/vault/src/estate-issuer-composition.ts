@@ -1,0 +1,334 @@
+// THE ESTATE ISSUER'S COMPOSITION ROOT (Ring 0 spec 465 §6.2.3 "Where it runs": Workers in the operator's account
+// with a Durable Object). It builds the harness (estate-membership-host.ts) from an installation's ports. It forks
+// none of their logic: every decision below is one of the modules it joins, or a port the installation binds.
+//
+// WHAT RUNS WHERE
+//   an issuance (`endpoint`, `service`)   writes in the issuer vault and reads the estate's own chain reader. It calls
+//                                         no observer, no Commons reader and no finality service of another operator:
+//                                         the observation it is delivered under was verified by the clock and is read
+//                                         back from `verdicts` (below). Nothing outside the estate and its operator
+//                                         learns that, or when, a credential was created (§6.2.0).
+//   the clock (`tick`)                    the only caller of `submit` and of the observer. It asks the observer for
+//                                         the read-back, then for the witness straight after, verifies the witness on
+//                                         Commons at a verified head, and keeps the verdict for the issuances between
+//                                         two ticks.
+//   the operator (`enrol`, `change`)      enrolment at sequence 1 and status commands. Only these and the clock may
+//                                         move the journal; an issuance asking to is refused by `authorize`.
+import {
+  credentialDigestOf as digest, credentialStatusHead, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
+} from '@agenticprimitives/verifiable-credentials';
+import type { Address, Hex } from 'viem';
+import type { IssuerActOptions } from './credential-status-acts.js';
+import { issuerStatusStore, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
+import { VaultRevConflictError } from './db.js';
+import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
+import { noObserver, retainedObservation } from './estate-membership-ports.js';
+import type { IssuerObserver } from './issuer-observer-port.js';
+import { createPublicationJournal, createStatusFinalityReader, statusCommitmentCall, type StatusProfile } from './issuer-publication-journal.js';
+import { createPublicationObserver } from './issuer-publication-observer.js';
+import { DEFAULT_PERIOD_MS, tickInterval } from './issuer-publication-clock.js';
+import { createIssuerStatusReceiptStore, type IssuerStatusReceiptOptions } from './issuer-status-receipt.js';
+import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
+import type { PinnedChainPort } from './verified-chain.js';
+import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
+import { ESTATE_CREDENTIAL_ROWS, type EstateCredentialTypeRow, type VerifyMailboxReceipt } from '../../agent-runtime/src/estate-credential-types.js';
+
+type Jwk = { kty: 'EC'; crv: 'P-256'; x: string; y: string };
+type Verdict = NonNullable<Awaited<ReturnType<IssuerStatusReceiptOptions['verifyObserver']>>>;
+
+/** The installation's public pins (`ESTATE_ISSUER_HOST`, JSON). No secret and no token is a pin. */
+export interface EstateIssuerPins {
+  estate: string; estateName: string; homeOrigin: string; chainId: number;
+  /** The Connect service agent, and its vc+jwt key as the DID names it and as the key service knows it. */
+  issuer: Address; keyId: string; akcsKeyId: string;
+  /** The two facet key ids, JOSE then SD-JWT. */
+  facets: readonly [string, string];
+  publicKeyJwk: Jwk;
+  /** The estate's status profile: the town's profile resolver and the registered predicate. */
+  resolver: Address; predicate: Hex32;
+  entryPoint: Address;
+  /** The independent observer's account on another chain: `eip155:<chain>:<lowercase address>`. */
+  observerId: string;
+  /** The chain deployments the two finality services must name. */
+  townEpoch: string; commonsEpoch: string;
+  /** SHA-256 (lowercase hex) of three different tokens: the runtime's caller, the independent approver, the operator. */
+  callerSha256: string; approverSha256: string; operatorSha256: string;
+  /** The Connect issuer's accreditation link and the one root this estate trusts. */
+  accreditation: { uid: Hex32; chainId: number }; rootDigest: Hex32;
+  /** How often the chain moves. Default one hour. */
+  periodMs?: number;
+  /** How often the clock ticks. Default 120 s; 180 s or more is refused (issuer-publication-clock.ts). */
+  tickMs?: number;
+}
+
+const hash = (v: unknown): v is Hex32 => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
+const addr = (v: unknown): v is Address => typeof v === 'string' && /^0x(?!0{40}$)[0-9a-f]{40}$/.test(v);
+const sha = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+const PIN_KEYS = ['accreditation', 'akcsKeyId', 'approverSha256', 'callerSha256', 'chainId', 'commonsEpoch', 'entryPoint', 'estate', 'estateName', 'facets', 'homeOrigin',
+  'issuer', 'keyId', 'observerId', 'operatorSha256', 'predicate', 'publicKeyJwk', 'resolver', 'rootDigest', 'townEpoch'];
+
+/** Parse and check the pins. A member that is not named above, or a value of the wrong shape, stops the host. */
+export function estateIssuerPins(text: string | undefined): EstateIssuerPins {
+  let p: EstateIssuerPins;
+  try { p = JSON.parse(text ?? '') as EstateIssuerPins; } catch { throw Error('issuer_host_not_configured'); }
+  const keys = p && typeof p === 'object' ? Object.keys(p).filter((k) => k !== 'periodMs' && k !== 'tickMs').sort() : [];
+  const jwk = p?.publicKeyJwk;
+  if (keys.join() !== PIN_KEYS.join() || !/^[a-z][a-z0-9-]{1,30}$/.test(p.estate) || typeof p.estateName !== 'string' || !p.estateName ||
+      typeof p.homeOrigin !== 'string' || !p.homeOrigin.startsWith('https://') || new URL(p.homeOrigin).origin !== p.homeOrigin ||
+      !Number.isSafeInteger(p.chainId) || p.chainId < 1 || !addr(p.issuer) || !addr(p.resolver) || !addr(p.entryPoint) || !hash(p.predicate) ||
+      !Array.isArray(p.facets) || p.facets.length !== 2 || p.facets[0] !== p.keyId || typeof p.akcsKeyId !== 'string' || !p.akcsKeyId ||
+      !jwk || Object.keys(jwk).sort().join() !== 'crv,kty,x,y' || jwk.kty !== 'EC' || jwk.crv !== 'P-256' ||
+      typeof p.observerId !== 'string' || !/^eip155:[1-9]\d{0,15}:0x[0-9a-f]{40}$/.test(p.observerId) || p.observerId.startsWith('eip155:' + p.chainId + ':') ||
+      typeof p.townEpoch !== 'string' || !p.townEpoch || typeof p.commonsEpoch !== 'string' || !p.commonsEpoch ||
+      ![p.callerSha256, p.approverSha256, p.operatorSha256].every(sha) || new Set([p.callerSha256, p.approverSha256, p.operatorSha256]).size !== 3 ||
+      !hash(p.rootDigest) || !hash(p.accreditation?.uid) || !Number.isSafeInteger(p.accreditation.chainId) || p.accreditation.chainId < 1 ||
+      Object.keys(p.accreditation).sort().join() !== 'chainId,uid' ||
+      (p.periodMs !== undefined && (!Number.isSafeInteger(p.periodMs) || p.periodMs < 60_000)) ||
+      (p.tickMs !== undefined && !Number.isSafeInteger(p.tickMs))) throw Error('issuer_host_not_configured');
+  tickInterval(p.tickMs); // 180 s or more is refused here, before anything runs
+  return p;
+}
+
+/** The town's accreditation service (`town-accreditation`, spec 465 §6.2.2): Core `resolveAccreditation` over its own
+ *  finalized readers. The question is the one the estate's trust reader asks (estate-membership-trust.ts). */
+export interface AccreditationService {
+  resolve(question: { issuer: string; accreditation: { uid: Hex32; chainId: number }; credentialType: string; typeDefinition: Hex32; at: number; rootDigest: Hex32 }):
+    Promise<{ decision: string; root?: { digest?: string } } | null>;
+}
+/** The verdicts the clock kept: serving-plane only (the Durable Object's storage). Wiped, nothing is delivered until
+ *  the next tick verifies again. */
+export interface VerdictCache {
+  get(receiptDigest: Hex32): Promise<Verdict | null>;
+  put(receiptDigest: Hex32, verdict: Verdict): Promise<void>;
+}
+
+export interface EstateIssuerPorts {
+  pins: EstateIssuerPins;
+  now(): number; // ms
+  /** The issuer's own vault: every operation authorized against the issuer's current key binding, external KEK only. */
+  vault: Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
+  /** The estate's chain, read through the operator's own reader, pinned to the town finality service's verified head. */
+  town: PinnedChainPort;
+  /** The observer's chain (AP Commons), pinned to the federation's verified head. Read by the clock only. */
+  commons: PinnedChainPort;
+  /** The independent observer; null when none is bound (nothing is ever observed, so nothing is delivered). */
+  observer: IssuerObserver | null;
+  accreditation: AccreditationService | null;
+  /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
+  send: SendAsAgent | null;
+  verdicts: VerdictCache;
+  /** The mailbox challenge as this host pins it. Absent, the email row is refused at `open`. */
+  mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
+}
+
+export type EnrolmentReply = { state: 'enrolled'; sequence: number } | { state: 'pending' };
+
+export function composeEstateIssuer(ports: EstateIssuerPorts) {
+  const { pins, now, vault, town, commons, observer, accreditation, verdicts } = ports;
+  const owner = pins.issuer, caip = 'eip155:' + pins.chainId + ':' + owner;
+  const profile: StatusProfile = { chainId: pins.chainId, issuer: owner, resolver: pins.resolver, predicate: pins.predicate };
+  const rows = new Map<string, EstateCredentialTypeRow>(ESTATE_CREDENTIAL_ROWS.map((row) => [row.profile(pins.homeOrigin).pins.policyDigest, row]));
+  const commitmentOf = (head: CredentialStatusHeadV1) => statusCommitmentCall(profile, head).commitment;
+
+  // Fixed words for the operator's status read. Never a value from a request, a record or an answer.
+  let words: string[] = [];
+  const say = (word: string) => { if (!words.includes(word)) words.push(word); };
+  // Who is acting. An issuance is `null`: it may read the journal and nothing else.
+  let acting: null | 'clock' | 'operator' = null;
+  async function as<T>(who: 'clock' | 'operator', run: () => Promise<T>): Promise<T> {
+    const before = acting;
+    acting = who;
+    try { return await run(); } finally { acting = before; }
+  }
+
+  const finality = createStatusFinalityReader(profile, town, now);
+  const readFinal = async () => {
+    try { return await finality(); }
+    catch (e) { say(e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? 'town_' + e.message : 'town_read_failed'); throw e; }
+  };
+
+  // ── the observer's evidence ────────────────────────────────────────────────────────────────────────────────────
+  // `readObservation` receives the binding (issuer, observer, sequence, receipt digest) and no commitment, so it
+  // closes over the current head's: the witness is asked for by the same three fields as the read-back.
+  const witnessed = createPublicationObserver({
+    issuer: caip, observerId: pins.observerId, now,
+    chain: {
+      getChainId: () => commons.getChainId(),
+      getBlock: async (input) => { try { return await commons.getBlock(input); } catch (e) { say('commons_' + (e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? e.message : 'read_failed')); throw e; } },
+      getCode: (input) => commons.getCode(input),
+      readContract: (input) => commons.readContract(input),
+    },
+    readFinalizedHead: (account) => journal.readFinalizedHead(account),
+    async readObservation(binding) {
+      if (!observer) { say('observer_not_bound'); return null; }
+      const local = await journal.readFinalizedHead(caip);
+      if (!local || local.head.sequence !== binding.sequence) { say('observer_head_not_current'); return null; }
+      const witness = await observer.observation({ issuer: caip, sequence: binding.sequence, commitment: commitmentOf(local.head) }) as
+        { observedAtMs?: unknown; receiptDigest?: unknown } | null;
+      if (!witness) { say('observer_no_witness'); return null; }
+      // The verifier refuses a witness dated after this clock. Said by its own word, so clock skew is diagnosable.
+      if (typeof witness.observedAtMs === 'number' && witness.observedAtMs > now()) say('observer_clock_ahead');
+      else if (witness.receiptDigest !== binding.receiptDigest) say('observer_witness_for_another_reading');
+      return witness;
+    },
+  });
+  /**
+   * The clock verifies the witness (the observer, Commons at a verified head, ERC-1271) and keeps the verdict. Any
+   * other caller gets the kept verdict while it is fresh and makes no call outside the estate: an issuance must not
+   * tell the observer, or the reader of another operator's chain, that it is happening.
+   */
+  const verifyObserver: IssuerStatusReceiptOptions['verifyObserver'] = async (binding) => {
+    if (binding.issuer !== caip || binding.observerId !== pins.observerId || !hash(binding.receiptDigest)) return null;
+    if (acting === 'clock') {
+      const verdict = await witnessed(binding);
+      if (!verdict) { say('observer_witness_refused'); return null; }
+      await verdicts.put(binding.receiptDigest, verdict);
+      return verdict;
+    }
+    const kept = await verdicts.get(binding.receiptDigest).catch(() => null);
+    return kept && kept.receiptDigest === binding.receiptDigest && kept.sequence === binding.sequence && kept.issuer === caip &&
+      kept.observerId === pins.observerId && Number.isSafeInteger(kept.freshUntilMs) && now() < kept.freshUntilMs ? kept : null;
+  };
+
+  // ── authority ──────────────────────────────────────────────────────────────────────────────────────────────────
+  /** Is the Connect issuer accredited for this row now? The town's walk decides; null, a throw and any other answer are no. */
+  async function accredited(row: EstateCredentialTypeRow): Promise<'yes' | 'no' | 'unknown'> {
+    if (!accreditation) { say('accreditation_not_bound'); return 'unknown'; }
+    try {
+      const answer = await accreditation.resolve({ issuer: caip, accreditation: { ...pins.accreditation }, credentialType: row.typeId,
+        typeDefinition: row.profile(pins.homeOrigin).pins.definitionDigest, at: Math.floor(now() / 1000), rootDigest: pins.rootDigest });
+      if (answer?.decision === 'accredited' && answer.root?.digest === pins.rootDigest) return 'yes';
+      say('issuer_not_accredited');
+      return answer?.decision === 'indeterminate' || !answer ? 'unknown' : 'no';
+    } catch { say('accreditation_unavailable'); return 'unknown'; }
+  }
+  const approvedCommand = (operationId: string) => VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'approved-command:' + operationId;
+  const status: IssuerActOptions = {
+    profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets,
+    // The journal: anybody may read it. Only the clock and the operator move it, and only the operator enrols.
+    authorize: async (request) => request.issuer === caip &&
+      (request.action === 'read' || (acting !== null && (request.action !== 'enroll' || acting === 'operator'))),
+    authorizeInventory: async (issuer) => issuer === caip,
+    // A slot is reserved only for a row this estate issues, while its issuer is accredited for that row.
+    authorizeReservation: async (input) => {
+      const row = rows.get(input.policyDigest);
+      return input.issuer === caip && !!row && await accredited(row) === 'yes';
+    },
+    authorizeStatus: async ({ request, priorDigest }) => {
+      if (request.issuer !== caip) return 'denied';
+      if (priorDigest === null) {
+        const row = rows.get((request as { policyDigest?: string }).policyDigest ?? '');
+        if (!row) return 'denied';
+        const answer = await accredited(row);
+        return answer === 'yes' ? 'authorized' : answer === 'no' ? 'denied' : 'indeterminate';
+      }
+      // A suspension, reinstatement or revocation is the operator's act. `change` keeps its approval in the issuer
+      // vault before the command is offered; the scheduled act, which runs with nobody present, reads it again.
+      const command = request as CredentialStatusCommand;
+      const row = await vault.readStored(owner, approvedCommand(command.operationId)).catch(() => null);
+      return row && !row.deleted && (row.data as { digest?: string })?.digest === digest(command) ? 'authorized' : 'denied';
+    },
+  };
+  const journal: ReturnType<typeof createPublicationJournal> = createPublicationJournal(status);
+  const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: pins.chainId, observerId: pins.observerId, now, verifyObserver,
+    // The receipt store is written by the clock only.
+    authorize: async (r) => r.issuer === caip && r.observerId === pins.observerId && (r.phase === 'read' || acting === 'clock') });
+
+  // ── the three operator ports of the harness ────────────────────────────────────────────────────────────────────
+  const custody = custodyReader({ readContract: (input) => town.readAtHead(input) });
+  const send = ports.send;
+  const submit = send
+    ? statusSubmission({ profile, vault, now, reader: town, send,
+        nonce: entryPointNonce({ readContract: (input) => town.readAtHead<bigint>(input) }, pins.entryPoint, owner) })
+    : async () => { say('sender_not_bound'); return 'pending' as const; };
+  const observe = observer
+    ? retainedObservation({ issuer: caip, receipts, commitment: commitmentOf, async read(question) {
+        const readback = await observer.observe(question);
+        if (!readback) say('observer_no_readback');
+        return readback;
+      } })
+    : async (head: CredentialStatusHeadV1) => { say('observer_not_bound'); return noObserver(head); };
+
+  const host = estateMembershipHost(
+    { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },
+    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), submit, observe,
+      periodMs: pins.periodMs ?? DEFAULT_PERIOD_MS, publicKeyJwk: pins.publicKeyJwk, ...(ports.mailbox ? { mailbox: ports.mailbox } : {}) },
+    pins.callerSha256);
+  const store = issuerStatusStore(vault, owner, pins.chainId);
+
+  /**
+   * ENROLMENT AT SEQUENCE 1 (docs/runbooks/issuer-publication.md "Enroll the authenticated empty inventory"). The
+   * operator's act, safe to repeat: it proves the inventory empty by enumeration, blocks the journal at sequence 0
+   * under the planned commitment, sends that one commitment from the issuer's agent, and finalizes head 1 only when
+   * the approved reader sees it at a verified head. `pending` means "call again"; nothing is assumed sent or unsent.
+   */
+  const enrol = (): Promise<EnrolmentReply> => as('operator', async () => {
+    const current = await journal.readFinalizedHead(caip);
+    if (current) return { state: 'enrolled', sequence: current.head.sequence };
+    if ((await store.histories()).length) throw Error('enrolment_inventory_not_empty');
+    const head = credentialStatusHead(caip, 1, []);
+    const commitment = commitmentOf(head);
+    const operation = digest({ type: 'IssuerEnrolmentV1', head, commitment }) as Hex32;
+    try {
+      await journal.begin(operation, 0, commitment);
+      if (await submit({ operation, head, commitment }) !== 'final') return { state: 'pending' };
+      await journal.finalize(operation, head);
+      return { state: 'enrolled', sequence: 1 };
+    } catch (e) {
+      // The journal is already past sequence 0, another act holds it, or the chain already carries a commitment this
+      // vault has no journal for: this is not an enrolment, and repeating the call will not make it one.
+      if (e instanceof Error && /^journal_(?:conflict|busy|duplicate|missing|denied|invalid)$/.test(e.message)) throw e;
+      // No verified head, a reader that did not answer, a commitment not final yet: call again.
+      return { state: 'pending' };
+    }
+  });
+
+  return {
+    host,
+    endpoint: host.endpoint,
+    journal,
+    /** One scheduled tick, as the clock. `said` receives the fixed words of this tick. */
+    async tick(said: string[] = []): Promise<ScheduledPublicationReply> {
+      words = said;
+      return as('clock', () => host.publication.tick());
+    },
+    enrol,
+    /**
+     * A suspension, reinstatement or revocation, by the operator. The approval is kept first, then the command is
+     * offered; the next scheduled act applies it. `urgent` publishes at once, which is a public event by its nature.
+     */
+    change: (command: CredentialStatusCommand, mode: { urgent?: boolean } = {}) => as('operator', async () => {
+      if (command?.issuer !== caip || !hash(command.operationId)) throw Error('issuer_status_refused');
+      try { await vault.writeGuarded(owner, approvedCommand(command.operationId), { type: 'IssuerStatusCommandApprovalV1', digest: digest(command) }, { expectRev: -1 }); }
+      catch (e) { if (!(e instanceof VaultRevConflictError)) throw e; }
+      return host.publication.change(command, mode);
+    }),
+    /**
+     * What an operator reads about this issuer: is it enrolled, has it issued its founding credential (an issuer
+     * with no credential publishes nothing, so its first publication would mark its first member), and the
+     * scheduled publication's own record. It names no member and no credential.
+     */
+    async read() {
+      const head = await journal.readFinalizedHead(caip).catch(() => null);
+      const inventory = (await store.histories().catch(() => [])).length;
+      const waiting = head ? (await vault.livePrefix(owner, VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'intake:' + head.head.sequence + ':origin:').catch(() => [])).length : 0;
+      return {
+        enrolled: !!head, sequence: head?.head.sequence ?? null,
+        /** True once the issuer holds at least one credential, published or waiting for the next scheduled act. */
+        founded: inventory + waiting > 0,
+        schedule: await host.publication.read().catch(() => null),
+      };
+    },
+  };
+}
+export type EstateIssuer = ReturnType<typeof composeEstateIssuer>;
+
+/** For a caller holding raw bytes: the constant-time comparison of a bearer token's SHA-256 with a pin. */
+export async function tokenMatches(token: string | null | undefined, pinSha256: string): Promise<boolean> {
+  if (typeof token !== 'string' || !/^[\w-]{43,128}$/.test(token) || !sha(pinSha256)) return false;
+  const seen = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+  let diff = 0;
+  for (let i = 0; i < 32; i++) diff |= seen[i]! ^ parseInt(pinSha256.slice(i * 2, i * 2 + 2), 16);
+  return diff === 0;
+}
+export type { Hex };
