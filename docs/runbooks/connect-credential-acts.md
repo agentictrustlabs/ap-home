@@ -48,20 +48,58 @@ operation digest for retries. Never put a member identifier into a public list.
   operation digest. The authority reconstructs the approved bytes. The key
   service signs only a matching input.
 - Record the issuer's `ap.issuance.v1` receipt under
-  `credential.issued:<digest>` once. Call
-  `initialize(operation, origin, currentSequence)` with the issuer CAIP-10,
-  canonical credential digest, issuance record digest, policy digest,
-  issuance time in seconds and both reserved slots. For a later change,
-  call `change(command, currentSequence)` with a Core status command
-  (`suspend`, `reinstate`, or terminal `revoke`). The individual history
-  revision and the issuer's publication sequence are separate counters.
-- On `publication: pending`, reconcile the returned operation under the
-  issuer's existing delegated transaction ceremony. Submit its exact
-  zero-value resolver call once. An uncertain transaction must be looked
-  up before retry. Call `finalize(operation, head)` after finality and
-  retain the independent publication observation. Use `confirm(receiptDigest)`
-  and `readConfirmedHead(issuer, receiptDigest)` before treating the
-  status as publicly confirmed. A private write alone leaves delivery pending.
+  `credential.issued:<digest>` once. Call `enqueue(operation, origin)` with
+  the issuer CAIP-10, canonical credential digest, issuance record digest,
+  policy digest, issuance time in seconds and both reserved slots. This is a
+  private write into the intake of the current sequence
+  (`credential.publication:intake:<sequence>:origin:<digest>`). It moves no
+  head, sends no transaction and re-signs no list.
+- Call `covers(credentialDigest, slots)` before delivery. It answers only
+  when the head's public observation is confirmed and still fresh, the
+  slots are inside the range every list covers, and the published lists read
+  "valid" there. Any other case leaves delivery pending.
+
+## Silent issuance and the issuer's clock
+
+Issuance is silent in public (Ring 0 spec 465 §6.2.0). Creating a member
+credential writes nothing public that is specific to the member or timed to
+the issuance. The lists are published with every unused entry reading
+"valid", so a new credential is checkable against the lists as they are.
+
+The head moves only in the scheduled act. The host calls
+`publication.tick()` at fixed times, whether or not anything was issued or
+revoked. Each tick does three things:
+
+1. It finishes an act that was interrupted.
+2. Once per period (`periodMs`) it calls `publish(sequence)`. That closes
+   the intake of the sequence and replaces the head by one that holds
+   everything offered since, with one commitment on chain. With an empty
+   intake the head still moves.
+3. It asks the independent observer for the current head and confirms the
+   read-back (`confirm`, `readConfirmedHead`). This happens on every tick,
+   because a retained observation is fresh for at most five minutes.
+
+For a later status change, call `publication.change(command)` with a Core
+status command (`suspend`, `reinstate`, or terminal `revoke`). It is
+authorized, kept in the intake and applied by the next scheduled act, which
+asks for its authority again. A command the act refuses is listed in the
+clock's record (`publication.read()`) and must be issued again. Use
+`publication.change(command, { urgent: true })` to publish at once. An
+urgent publication is a public event at the moment of the change.
+
+Three limits follow from this design:
+
+- An issuer with no credential at all has only its enrollment head. No
+  reader admits another empty head (`validIssuerInventory`), so nothing is
+  published until the first credential exists. The first publication then
+  happens at the first period boundary after the first issuance. To avoid
+  that signal, issue one credential during enrollment.
+- A credential can be delivered only while a confirmed observation is
+  fresh. Run the clock more often than every five minutes
+  (`publicationClock(publication, everyMs)`), and choose `periodMs` for how
+  often the chain commitment moves.
+- While a scheduled act is between its first write and finality, nothing is
+  reserved or delivered. Callers retry.
 
 ## The harness as built
 
@@ -74,8 +112,9 @@ the observer, and three decisions the code never makes:
 | Port | Supplied by the operator | Built in |
 |---|---|---|
 | `acceptMember(connection, custody)` | The member rule: the credential the session was proved by custodies the member's agent on this estate's chain now. It is the custody test of the payment gate and the membership route, read through the operator's own chain reader. There is no roster | `memberCustodyRule`, `custodyReader` |
-| `submit({ operation, head, commitment })` | The issuer's transaction for `statusCommitmentCall(profile, head)`. Answers `final` only for the finalized matching commitment | `statusSubmission` over `createStatusSubmitter` |
-| `observe(head)` | The independent observer's retained receipt digest for this head, or null | `retainedObservation`, or `noObserver` |
+| `submit({ operation, head, commitment })` | The issuer's transaction for `statusCommitmentCall(profile, head)`. Answers `final` only for the finalized matching commitment. Called by the clock only | `statusSubmission` over `createStatusSubmitter` |
+| `observe(head)` | The independent observer's retained receipt digest for this head, or null. Called by the clock only | `retainedObservation`, or `noObserver` |
+| `periodMs` | How often the head and its commitment move | `createScheduledPublication`, `publicationClock` |
 
 `submit` reads the chain before anything else. A finalized match is `final`. A match at the latest block waits for
 finality. Otherwise it reads its earlier attempt from the issuer vault
@@ -87,7 +126,7 @@ without the commitment appearing, and after three of those nothing more is sent 
 `observe` never reads the chain on this host. The submitter reading its own write back is not a witness. Bind
 `retainedObservation` to a separately operated observer's `IssuerStatusReadbackV1` for the head and to
 `createIssuerStatusReceiptStore`, whose `verifyObserver` authenticates that observer. Until an observer exists, bind
-`noObserver`: every issuance stays `pending` and no credential is delivered.
+`noObserver`: no publication is ever confirmed, every issuance stays `pending` and no credential is delivered.
 
 Serve `membershipListener(endpoint)` on `127.0.0.1:8794` in the installation's isolated network namespace, beside the
 publication host. The private Worker `apps/agent-runtime/src/estate-membership-worker.ts` carries the runtime's three

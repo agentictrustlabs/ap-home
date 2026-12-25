@@ -5,6 +5,7 @@ import { createPublicationJournal, statusCommitmentCall } from '../src/issuer-pu
 import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
 import { createMembershipIssuance, type MembershipConnection } from '../src/estate-membership-issuance.js';
 import { createStatusSubmitter, noObserver, retainedObservation } from '../src/estate-membership-ports.js';
+import { createScheduledPublication } from '../src/issuer-scheduled-publication.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const hash = (n: string) => ('0x' + n.repeat(64)) as Hex32;
@@ -159,17 +160,21 @@ describe.runIf(sqliteAvailable)('the three ports under the real journal, status 
     };
     const accept = vi.fn(async () => true);
     const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: 41, observerId, now: () => chain.time, authorize: async () => true, verifyObserver });
+    const acts = createIssuerStatusActs(options);
     const service = createMembershipIssuance({
-      acts: createIssuerStatusActs(options), finalizedHead: () => journal.readFinalizedHead(issuer), vault, now: () => chain.time,
+      acts, vault, now: () => chain.time,
       pins: { estate: 'pilot', chainId: 41, issuer: owner, policyDigest: hash('3'), publicKeyJwk: { kty, crv, x, y } },
-      acceptMember: accept, badge, submit: w.submit, observe: retainedObservation({ issuer, receipts, read: async () => observer.read }),
+      acceptMember: accept, badge,
     });
+    // The operator's clock: the only caller of the transaction ceremony and of the observer.
+    const publication = createScheduledPublication({ acts, finalizedHead: () => journal.readFinalizedHead(issuer), vault, issuer: owner, chainId: 41,
+      now: () => chain.time, periodMs: 3_600_000, submit: w.submit, observe: retainedObservation({ issuer, receipts, read: async () => observer.read }) });
     const at = () => Math.floor(chain.time / 1000);
     const custody = { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) };
     const propose = () => ({ member, custody, operation: hash('a'), observedAt: at(), expiresAt: at() + 300 });
     const readback = (sequence: number) => ({ type: 'IssuerStatusReadbackV1', issuer, sequence, revisionDigest: sha('1'),
       listDigests: { revocation: sha('2'), suspension: sha('3'), token: sha('4') }, issuedAt: at() - 10, expiresAt: at() + 600, observedAtMs: chain.time });
-    return { ...w, service, sign, badge, accept, observer, propose, readback, custody };
+    return { ...w, service, publication, sign, badge, accept, observer, propose, readback, custody };
   }
 
   it('refuses a person whose credential does not custody their agent, and reserves nothing for them', async () => {
@@ -187,29 +192,39 @@ describe.runIf(sqliteAvailable)('the three ports under the real journal, status 
     expect(s.accept).toHaveBeenCalledWith(expect.objectContaining({ estate: 'pilot', chainId: 41, member }), s.custody);
     expect((await s.service.approval(hash('a')))?.custody).toEqual(s.custody);
   });
-  it('sends the commitment once across retries, and delivers nothing the observer has not independently confirmed', async () => {
+  it('sends the commitment once across ticks, never for an issuance, and delivers nothing the observer has not independently confirmed', async () => {
     const s = await setup();
     const o = await s.service.open(s.propose());
     if (o.state !== 'open') throw Error();
     const credential = await s.sign(s.badge(o.connection, o.slots));
     const pending = { state: 'pending', operation: hash('a') };
+    // The issuance itself: kept in the vault, nothing sent, nothing delivered (no publication is confirmed yet).
     expect(await s.service.record({ operation: hash('a'), credential })).toEqual(pending);
     expect(await s.service.advance(hash('a'))).toEqual(pending);
+    expect(s.send).not.toHaveBeenCalled();
+    // The scheduled act sends the commitment. Repeated ticks while it is not final send nothing more.
+    expect(await s.publication.tick()).toEqual({ state: 'pending' });
+    expect(await s.publication.tick()).toEqual({ state: 'pending' });
     expect(await s.service.advance(hash('a'))).toEqual(pending);
-    expect(s.send).toHaveBeenCalledTimes(1);          // three calls, one transaction
+    expect(s.send).toHaveBeenCalledTimes(1);          // two ticks and three advances, one transaction
     s.finalize();
-    expect(await s.service.advance(hash('a'))).toEqual(pending);   // final, and no observer has spoken
+    expect(await s.publication.tick()).toEqual({ state: 'published', sequence: 2 });   // final, and no observer has spoken
+    expect(await s.service.advance(hash('a'))).toEqual(pending);
     // The observer read another publication: not this head's.
     s.observer.read = s.readback(1);
+    expect(await s.publication.tick()).toEqual({ state: 'published', sequence: 2 });
     expect(await s.service.advance(hash('a'))).toEqual(pending);
     // The observer's evidence does not verify as independent of the issuer's operator.
     s.observer.read = s.readback(2);
     s.observer.independent = false;
+    expect(await s.publication.tick()).toEqual({ state: 'published', sequence: 2 });
     expect(await s.service.advance(hash('a'))).toEqual(pending);
     // The observer's live evidence is for another sequence than its receipt.
     s.observer.independent = true; s.observer.sequence = 3;
+    expect(await s.publication.tick()).toEqual({ state: 'published', sequence: 2 });
     expect(await s.service.advance(hash('a'))).toEqual(pending);
     s.observer.sequence = 2;
+    expect(await s.publication.tick()).toEqual({ state: 'observed', sequence: 2 });
     expect(await s.service.advance(hash('a'))).toEqual({ state: 'delivered', operation: hash('a'), credential });
     expect(s.send).toHaveBeenCalledTimes(1);
   });

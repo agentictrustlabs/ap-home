@@ -1,8 +1,23 @@
 // Private Connect issuer port. Only the authorized issuer harness can construct
 // this object. Neither the browser nor a generic vault write can choose a grant.
+//
+// SILENT ISSUANCE (Ring 0 spec 465 §6.2.0). The head (sequence, count, inventory digest) and its on-chain commitment
+// move only in `publish`, the scheduled act. An issuance or a status command is a private write into the INTAKE of
+// the current sequence and changes nothing a third party can read:
+//
+//   enqueue(operation, origin)   an issued credential's origin, authorized now, kept for the next scheduled act
+//   defer(command)               a suspend / reinstate / revoke, authorized now, kept for the next scheduled act
+//   publish(sequence)            everything in the intake of `sequence`, as ONE head `sequence + 1`. With an empty
+//                                intake the head still moves: the chain shows a clock, not the issuer's activity.
+//                                Exception, kept from the earlier design: an issuer with NO credential at all has
+//                                only its enrollment head, so nothing is published until the first one exists
+//   covers(digest, slots)        may this credential be delivered against the head confirmed now?
+//
+// `publish` closes the intake before it reads it, and an intake write is conditional on the intake being open, so an
+// item is either in the act that closes its sequence or refused and offered to the next one. Nothing is in between.
 import {
-  allocateStatusListIndex, commitCredentialStatus, credentialDigestOf as digest,
-  credentialStatusHead, MIN_STATUS_LIST_ENTRIES, restoreCredentialStatusSlots,
+  allocateStatusListIndex, createCredentialStatusHistory, credentialDigestOf as digest, CredentialStatusHistoryError,
+  credentialStatusHead, MIN_STATUS_LIST_ENTRIES, planCredentialStatusChange, restoreCredentialStatusSlots,
   type CredentialStatusCommand, type CredentialStatusHeadV1, type CredentialStatusHistoryV1,
   type CredentialStatusOrigin, type CredentialStatusPorts, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
@@ -13,7 +28,17 @@ import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
 type Allocation = { issuer: string; operation: Hex32; policyDigest: Hex32 };
 type Pair = CredentialStatusOrigin['slots'];
-type Mutation = CredentialStatusOrigin | CredentialStatusCommand;
+type History = CredentialStatusHistoryV1;
+/** One private intake record. Immutable; it names the publication sequence whose act will take it. */
+type Intake = { type:'IssuerStatusIntakeV1'; issuer:string; sequence:number } &
+  ({ kind:'origin'; reservation:Hex32; origin:CredentialStatusOrigin } | { kind:'command'; command:CredentialStatusCommand });
+type Item = { resource:string; data:Intake };
+export type StatusRefusal = { operationId:Hex32; reason:string };
+/** The fixed content of one scheduled act. Written before the journal is blocked; a retry reads it, never rebuilds it. */
+type Batch = { type:'IssuerScheduledBatchV1'; issuer:string; sequence:number;
+  items:{ resource:string; digest:Hex32 }[]; refused:StatusRefusal[] };
+/** Most items one sequence takes. A later one waits for the next scheduled act (its delivery stays pending). */
+export const MAX_INTAKE = 256;
 export interface IssuerActOptions extends JournalOptions {
   vault: Pick<DemoVault,'readStored'|'writeGuarded'|'livePrefix'>;
   /** Ordered, operator-pinned Connect keys. Each facet has an independent list. */
@@ -95,64 +120,257 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     return winner;
   }
 
-  async function write(input:Mutation, sequence:number, reservation?:Hex32) {
-    const request=structuredClone(input);
-    check(request.issuer===issuer && Number.isSafeInteger(sequence) && sequence>=1);
-    if(!('action' in request)) {
-      check(reservation && hash(reservation));
-      const allocation=Object.freeze({issuer,operation:reservation,policyDigest:request.policyDigest});
-      check(await authorizeReservation(allocation)===true);
-      const slots=await readReservation(allocation);
-      check(slots && digest({slots})===digest({slots:request.slots}));
+  const intakePrefix=(sequence:number)=>prefix+'intake:'+sequence+':';
+  const closingKey=(sequence:number)=>prefix+'closing:'+sequence;
+  const batchKey=(sequence:number)=>prefix+'batch:'+sequence;
+  const same=(a:object,b:object)=>digest(a)===digest(b);
+  const order=(a:string,b:string)=>a<b?-1:a>b?1:0;
+
+  async function readIntake(resource:string,sequence:number):Promise<Intake|null> {
+    const row=await vault.readStored(owner,resource);
+    if(!row)return null;
+    const d=row.data as Intake;
+    check(!row.deleted && row.rev===0 && d?.type==='IssuerStatusIntakeV1' && d.issuer===issuer && d.sequence===sequence &&
+      (d.kind==='origin' ? resource===intakePrefix(sequence)+'origin:'+d.origin?.credentialDigest && hash(d.reservation)
+        : d.kind==='command' && resource===intakePrefix(sequence)+'command:'+d.command?.operationId));
+    return d;
+  }
+  async function intake(sequence:number):Promise<Item[]> {
+    check(await authorizeInventory(issuer)===true);
+    const items:Item[]=[];
+    for(const {resource} of await vault.livePrefix(owner,intakePrefix(sequence))) {
+      const data=await readIntake(resource,sequence);
+      check(data);
+      items.push({resource,data});
     }
+    return items.sort((a,b)=>order(a.resource,b.resource));
+  }
+  /** Write into the intake of `sequence` only while no act has closed it: one statement, no window. */
+  async function offer(resource:string,data:Intake) {
+    try { await vault.writeGuarded(owner,resource,data,{expectRev:-1,guard:{resource:closingKey(data.sequence),rev:-1}}); }
+    catch(e){if(!(e instanceof VaultRevConflictError))throw e;}
+    const kept=await readIntake(resource,data.sequence);
+    check(kept && same(kept,data));
+  }
+
+  /**
+   * The histories this intake produces over `rows`. Origins first, then each credential's commands in revision
+   * order; among commands for one revision a revoke goes first, so a revocation never loses a tie to a reinstatement.
+   * An origin was authorized when it was offered and is not asked again: by now its credential is delivered, and
+   * leaving it out would leave a live credential outside the inventory. A command is authorized again here, against
+   * the exact history it now changes; `asked` limits that to one command (the one being offered).
+   */
+  async function resolve(rows:readonly History[],items:readonly Item[],asked?:Hex32) {
+    const state=new Map<string,History>(rows.map(h=>[h.credentialDigest,h]));
+    const touched=new Set<string>();
+    const refused:StatusRefusal[]=[], accepted:Item[]=[], duplicates=new Set<string>();
+    for(const item of items) {
+      if(item.data.kind!=='origin')continue;
+      const initial=createCredentialStatusHistory(item.data.origin);
+      pair(initial.slots as Pair);
+      const held=state.get(initial.credentialDigest);
+      check(!held || same({...held,events:[]},initial));
+      if(!held)state.set(initial.credentialDigest,initial);
+      touched.add(initial.credentialDigest);
+      accepted.push(item);
+    }
+    const commands=items.flatMap(item=>item.data.kind==='command'?[{item,command:item.data.command}]:[]).sort((a,b)=>
+      order(a.command.credentialDigest,b.command.credentialDigest) || a.command.expectedRevision-b.command.expectedRevision ||
+      Number(a.command.action!=='revoke')-Number(b.command.action!=='revoke') || order(a.command.operationId,b.command.operationId));
+    for(const {item,command} of commands) {
+      const before=state.get(command.credentialDigest);
+      let reason:string|undefined;
+      if(!before)reason='history_missing';
+      else try {
+        const plan=planCredentialStatusChange(before,command);
+        if(plan.duplicate)duplicates.add(command.operationId);
+        else if(asked===undefined || asked===command.operationId) {
+          const permission=await authorizeStatus({request:structuredClone(command),priorDigest:digest(before) as Hex32,
+            nextDigest:digest(plan.history) as Hex32});
+          if(permission!=='authorized')reason=permission==='denied'?'authority_denied':'authority_indeterminate';
+        }
+        if(!reason)state.set(command.credentialDigest,plan.history);
+      } catch(e) {
+        if(!(e instanceof CredentialStatusHistoryError))throw e;
+        reason=e.reason;
+      }
+      if(reason)refused.push({operationId:command.operationId,reason});
+      else {touched.add(command.credentialDigest);accepted.push(item);}
+    }
+    return {state,touched,refused,accepted,duplicates};
+  }
+
+  /**
+   * Keep an issued credential's origin for the next scheduled act. This is the private inventory write an issuance
+   * makes; nothing public changes. It requires the exact reservation, the issued record and live authority, as the
+   * per-issuance act did. Safe to repeat: the same origin is the same record, and one already published is `published`.
+   */
+  async function enqueue(reservation:Hex32,origin:CredentialStatusOrigin):Promise<'queued'|'published'> {
+    const request=structuredClone(origin);
+    check(request.issuer===issuer && hash(reservation));
+    const allocation=Object.freeze({issuer,operation:reservation,policyDigest:request.policyDigest});
+    check(await authorizeReservation(allocation)===true);
+    const slots=await readReservation(allocation);
+    check(slots && same({slots},{slots:request.slots}));
+    const initial=createCredentialStatusHistory(request);
+    const snapshot=await store.load(request.credentialDigest);
+    check(snapshot.issuanceDigest===request.issuanceDigest);
+    if(snapshot.history) {
+      check(same({...snapshot.history,events:[]},initial));
+      return 'published';
+    }
+    check(await authorizeStatus({request:structuredClone(request),priorDigest:null,nextDigest:digest(initial) as Hex32})==='authorized');
+    const current=await journal.readFinalizedHead(issuer);
+    check(current && options.now()<current.freshUntilMs);
+    const sequence=current.head.sequence;
+    const resource=intakePrefix(sequence)+'origin:'+request.credentialDigest;
+    if(!await readIntake(resource,sequence))
+      check((await vault.livePrefix(owner,intakePrefix(sequence))).length<MAX_INTAKE);
+    await offer(resource,{type:'IssuerStatusIntakeV1',issuer,sequence,kind:'origin',reservation,origin:request});
+    return 'queued';
+  }
+
+  /**
+   * Keep a status command for the next scheduled act. It is planned against the history as the intake will leave it
+   * and authorized now; the scheduled act plans and authorizes it again before it is written.
+   */
+  async function defer(command:CredentialStatusCommand):
+    Promise<{outcome:'queued'|'duplicate';sequence:number}|{outcome:'refused';reason:string}> {
+    const request=structuredClone(command);
+    check(request.issuer===issuer && hash(request.operationId));
+    const current=await journal.readFinalizedHead(issuer);
+    check(current && options.now()<current.freshUntilMs);
+    const sequence=current.head.sequence;
+    const rows=await histories();
+    restoreCredentialStatusSlots(current.head,rows);
+    const resource=intakePrefix(sequence)+'command:'+request.operationId;
+    const data:Intake={type:'IssuerStatusIntakeV1',issuer,sequence,kind:'command',command:request};
+    const queued=(await intake(sequence)).filter(item=>item.resource!==resource);
+    check(queued.length<MAX_INTAKE);
+    const {refused,duplicates}=await resolve(rows,[...queued,{resource,data}],request.operationId);
+    const mine=refused.find(r=>r.operationId===request.operationId);
+    if(mine)return {outcome:'refused',reason:mine.reason};
+    if(duplicates.has(request.operationId))return {outcome:'duplicate',sequence};
+    await offer(resource,data);
+    return {outcome:'queued',sequence};
+  }
+
+  async function readBatch(sequence:number):Promise<Batch|null> {
+    const row=await vault.readStored(owner,batchKey(sequence));
+    if(!row)return null;
+    const b=row.data as Batch;
+    check(!row.deleted && row.rev===0 && b?.type==='IssuerScheduledBatchV1' && b.issuer===issuer && b.sequence===sequence &&
+      Array.isArray(b.items) && Array.isArray(b.refused));
+    return b;
+  }
+  /** Bring one credential's stored history to `target`, one revision per guarded write. */
+  async function bring(target:History) {
+    for(;;) {
+      const snapshot=await store.load(target.credentialDigest);
+      const held=snapshot.history as unknown as History|null;
+      const have=held?held.events.length:-1;
+      check(snapshot.issuanceDigest===target.issuanceDigest && have<=target.events.length &&
+        (!held || same(held,{...target,events:target.events.slice(0,have)})));
+      if(have===target.events.length)return;
+      check(await snapshot.commit({...target,events:target.events.slice(0,have+1)})==='written');
+    }
+  }
+
+  /**
+   * THE SCHEDULED ACT. Replace head `sequence` by head `sequence + 1` holding everything offered since. The caller
+   * is the operator's clock (or its explicit urgent path), never an issuance. Safe to repeat: the batch is fixed
+   * before the journal is blocked, and only the exact same successor can resume or be read again once it is final.
+   */
+  async function publish(sequence:number) {
+    check(Number.isSafeInteger(sequence) && sequence>=1);
     const previous=await journal.readFinalizedHead(issuer);
     const rows=await histories();
-    if(previous) {
+    let batch=await readBatch(sequence);
+    const done=!!batch && previous?.head.sequence===sequence+1;
+    if(previous && !done) {
       check(previous.head.sequence===sequence);
       restoreCredentialStatusSlots(previous.head,rows);
     }
-    for(const row of rows)pair(row.slots);
-    const proposal=(next:CredentialStatusHistoryV1)=>{
-      pair(next.slots);
-      const all=rows.filter(h=>h.credentialDigest!==next.credentialDigest).concat(next);
-      const head=credentialStatusHead(issuer,sequence+1,all);
-      const operation=digest({type:'IssuerStatusMutationV1',request,head});
-      return {operation,head,call:statusCommitmentCall(profile,head)};
-    };
-    let prepared:ReturnType<typeof proposal>|undefined;
-    const result=await commitCredentialStatus({
-      authorize:authorizeStatus,
-      async load(id) {
-        const snapshot=await store.load(id);
-        const prior=rows.find(h=>h.credentialDigest===id);
-        check(prior ? !!snapshot.history && digest(prior)===digest(snapshot.history) : snapshot.history===null);
-        return {...snapshot,async commit(next) {
-          prepared=proposal(next);
-          if(!previous)check(await journal.pending(prepared.operation,sequence));
-          // Block publication before the write. Only this exact request and
-          // complete successor can recover from an interrupted submission.
-          await journal.begin(prepared.operation,sequence,prepared.call.commitment);
-          return snapshot.commit(next);
-        }};
-      },
-    },request);
-    if(result.outcome==='refused')return result;
-    if(result.outcome==='duplicate') {
-      if(previous)return {...result,publication:'unchanged' as const};
-      const stored=rows.find(h=>h.credentialDigest===request.credentialDigest);
-      check(stored);
-      prepared=proposal(stored);
-      check(await journal.pending(prepared.operation,sequence));
-      await journal.begin(prepared.operation,sequence,prepared.call.commitment);
+    let state:Map<string,History>, touched:Set<string>;
+    if(!batch) {
+      check(previous);
+      // KEPT PROPERTY (`validIssuerInventory`): the only empty head any reader admits is the enrollment head. An
+      // issuer that has never issued therefore has no successor to publish, and its intake stays open. The first
+      // act after the first issuance is the first one that runs.
+      if(rows.length===0 && !(await vault.livePrefix(owner,intakePrefix(sequence)+'origin:')).length)return null;
+      // Close the intake, then read it. An offer made after this point fails and goes to the next sequence.
+      await immutable(closingKey(sequence),{issuer,sequence});
+      const chosen=await resolve(rows,await intake(sequence));
+      await immutable(batchKey(sequence),{type:'IssuerScheduledBatchV1',issuer,sequence,refused:chosen.refused,
+        items:chosen.accepted.map(({resource,data})=>({resource,digest:digest(data) as Hex32}))} satisfies Batch);
+      batch=await readBatch(sequence);
+      check(batch);
     }
-    check(prepared && digest(credentialStatusHead(issuer,sequence+1,await histories()))===digest(prepared.head));
-    return {...result,publication:'pending' as const,...prepared};
+    {
+      // Always from the kept batch, so a competing caller and a retry reach the same successor.
+      const items:Item[]=[];
+      for(const {resource,digest:expected} of batch.items) {
+        const data=await readIntake(resource,sequence);
+        check(data && digest(data)===expected);
+        items.push({resource,data});
+      }
+      const resolved=await resolve(rows,items);
+      check(resolved.refused.length===0);
+      ({state,touched}=resolved);
+    }
+    const all=[...state.values()];
+    for(const row of all)pair(row.slots as Pair);
+    const head=credentialStatusHead(issuer,sequence+1,all);
+    const operation=digest({type:'IssuerScheduledPublicationV1',batch,head}) as Hex32;
+    const call=statusCommitmentCall(profile,head);
+    const result={operation,head,call,items:batch.items.length,refused:batch.refused};
+    if(done) {
+      check(same(previous!.head,head));
+      return result;
+    }
+    if(!previous)check(await journal.pending(operation,sequence));
+    // Block publication before the first write. Only this exact batch and
+    // complete successor can recover from an interrupted act.
+    await journal.begin(operation,sequence,call.commitment);
+    for(const id of [...touched].sort())await bring(state.get(id)!);
+    check(same(credentialStatusHead(issuer,sequence+1,await histories()),head));
+    return result;
+  }
+
+  /**
+   * May this credential be delivered now? Only against the head whose public observation is confirmed and still
+   * fresh (`readLatestConfirmedHead`: the journal's own limits, nothing longer), and only when its reserved slots
+   * read "valid" in the lists published for that head: inside the fixed range every list covers, and either unused
+   * by that inventory (an unused entry is published as valid) with this credential kept in the open intake, or held
+   * by this credential in the valid state with no command waiting. A missing private record, a suspended or revoked credential, a head in
+   * the middle of an act, or a stale observation is a refusal. It asks no observer and writes nothing.
+   */
+  async function covers(credentialDigest:Hex32,slots:Pair) {
+    check(hash(credentialDigest));
+    pair(slots);
+    const confirmed=await journal.readLatestConfirmedHead(issuer);
+    check(confirmed);
+    const rows=await histories();
+    const used=restoreCredentialStatusSlots(confirmed.head,rows);
+    const own=rows.find(h=>h.credentialDigest===credentialDigest);
+    if(own)check(same({slots:own.slots},{slots}));
+    else {
+      const kept=await readIntake(intakePrefix(confirmed.head.sequence)+'origin:'+credentialDigest,confirmed.head.sequence);
+      check(kept?.kind==='origin' && kept.origin.credentialDigest===credentialDigest && same({slots:kept.origin.slots},{slots}));
+    }
+    for(const slot of slots) {
+      const hit=used.find(u=>u.list===slot.list && u.index===slot.index);
+      check(own ? hit?.status==='valid' : !hit);
+    }
+    // A suspension or revocation already kept for the next act: the lists still read valid, the issuer does not.
+    check(!(await intake(confirmed.head.sequence)).some(item=>item.data.kind==='command' &&
+      item.data.command.credentialDigest===credentialDigest));
+    check(options.now()<confirmed.freshUntilMs);
+    return {receiptDigest:confirmed.receiptDigest,sequence:confirmed.head.sequence,freshUntilMs:confirmed.freshUntilMs};
   }
 
   return {
-    reserve,
-    initialize:(operation:Hex32,origin:CredentialStatusOrigin,sequence:number)=>write(origin,sequence,operation),
-    change:(command:CredentialStatusCommand,sequence:number)=>write(command,sequence),
+    reserve,enqueue,defer,publish,covers,
     async finalize(operation:Hex32,head:CredentialStatusHeadV1) {
       const proposed=structuredClone(head);
       restoreCredentialStatusSlots(proposed,await histories());

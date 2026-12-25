@@ -148,3 +148,35 @@ test('the sender signs nothing when the account has moved past the pinned nonce'
   await assert.rejects(send(hex('1'), { to: hex('2'), data: '0x' }, 'publish', { nonce: 6n }), /moved past the recorded nonce/);
   assert.deepEqual([signed, submitted], [0, 0]);
 });
+
+// ── the issuer's clock (Ring 0 spec 465 §6.2.0) ─────────────────────────────────────────────────────────────────
+import { publicationClock } from './estate-membership-host.mts';
+
+test('the publication clock ticks at fixed wall-clock times, one tick at a time, and never for a request', async (t) => {
+  assert.throws(() => publicationClock({ tick: async () => {} }, 500), /publication_clock_invalid/);
+  // A retained observation lives five minutes: a clock that slow could never keep one fresh.
+  assert.throws(() => publicationClock({ tick: async () => {} }, 300_000), /publication_clock_invalid/);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let time = 1_800_000_030_000, ticks = 0;
+  let release: (() => void) | undefined;
+  const stop = publicationClock({ tick: () => { ticks++; return new Promise<void>((r) => { release = r; }); } }, 120_000, () => time);
+  const advance = async (ms: number) => { time += ms; t.mock.timers.tick(ms); await new Promise((r) => setImmediate(r)); };
+  assert.equal(ticks, 0);                             // constructing it publishes nothing
+  await advance(29_999);
+  assert.equal(ticks, 0);
+  await advance(60_001);                              // 1_800_000_120_000 is the first multiple of two minutes
+  assert.equal(ticks, 1);
+  await advance(240_000);                             // the first tick has not returned: no second one beside it
+  assert.equal(ticks, 1);
+  release!();
+  await advance(0);                                   // it returns; the next fixed time is armed
+  await advance(119_999);
+  assert.equal(ticks, 1);
+  await advance(1);
+  assert.equal(ticks, 2);
+  release!();
+  await advance(0);
+  stop();
+  await advance(600_000);
+  assert.equal(ticks, 2);
+});

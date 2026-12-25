@@ -2,6 +2,12 @@
 // estate's pinned membership profile and serves the estate runtime's one caller. The operator supplies every
 // authority port: the vault under its external key, the live authorization readers, the finality reader, the
 // observer, the roster decision and the issuer's transaction ceremony. Nothing here holds a signing key.
+//
+// Two separate things run here (Ring 0 spec 465 §6.2.0, silent issuance):
+//   `endpoint`      the runtime's three membership calls. An issuance writes in the issuer vault only. It sends no
+//                   transaction, moves no head and asks no observer.
+//   `publication`   the issuer's clock. The host calls `publication.tick()` at fixed times, whether or not anything
+//                   was issued or revoked (`publicationClock`). It alone uses `submit` and `observe`.
 import { createServer } from 'node:http';
 import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import type { Address, Hex } from 'viem';
@@ -15,30 +21,37 @@ import type { SendAsAgent } from './agent-userop.mts';
 import { createIssuerStatusActs, type IssuerActOptions } from '../../apps/vault/src/credential-status-acts.ts';
 import { createPublicationJournal } from '../../apps/vault/src/issuer-publication-journal.ts';
 import { createMembershipIssuance, membershipIssuanceEndpoint, type MembershipIssuanceOptions } from '../../apps/vault/src/estate-membership-issuance.ts';
+import { createScheduledPublication, type ScheduledPublicationOptions } from '../../apps/vault/src/issuer-scheduled-publication.ts';
 import { approvedMembershipBadge, membershipBadge, type MembershipIssuerSettings } from '../../apps/agent-runtime/src/estate-membership-issuer.ts';
 import { estateMembershipProfile } from '../../apps/agent-runtime/src/estate-membership.ts';
 
 export interface MembershipHostAuthority extends IssuerActOptions,
-  Pick<MembershipIssuanceOptions, 'acceptMember' | 'submit' | 'observe'> {
+  Pick<MembershipIssuanceOptions, 'acceptMember'>, Pick<ScheduledPublicationOptions, 'submit' | 'observe' | 'periodMs'> {
   /** The vc+jwt facet's public key, pinned from the approved installation. */
   publicKeyJwk: MembershipIssuanceOptions['pins']['publicKeyJwk'];
 }
 
 export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
-  const { acceptMember, submit, observe, publicKeyJwk, ...status } = authority;
+  const { acceptMember, submit, observe, periodMs, publicKeyJwk, ...status } = authority;
   const issuer = settings.issuer.toLowerCase();
   if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
     throw Error('membership_host_pins');
   const { pins } = estateMembershipProfile(settings.homeOrigin);
   const journal = createPublicationJournal(status);
+  const acts = createIssuerStatusActs(status);
   const service = createMembershipIssuance({
-    acts: createIssuerStatusActs(status), finalizedHead: () => journal.readFinalizedHead('eip155:' + settings.chainId + ':' + issuer),
-    vault: status.vault, now: status.now, acceptMember, submit, observe,
+    acts, vault: status.vault, now: status.now, acceptMember,
     pins: { estate: settings.estate, chainId: settings.chainId, issuer, policyDigest: pins.policyDigest, publicKeyJwk },
     badge: (connection, slots) => membershipBadge(settings, connection, slots),
   });
+  const publication = createScheduledPublication({
+    acts, finalizedHead: () => journal.readFinalizedHead('eip155:' + settings.chainId + ':' + issuer),
+    vault: status.vault, issuer, chainId: settings.chainId, now: status.now, periodMs, submit, observe,
+  });
   return {
     service,
+    /** The issuer's clock: `tick()` at fixed times; `change(command, { urgent })` for a suspension or revocation. */
+    publication,
     /** Mount on the private service the runtime's `ESTATE_MEMBERSHIP_ISSUER` binding reaches. */
     endpoint: membershipIssuanceEndpoint(service, callerSha256),
     /** For the independent approver's `readApprovedBadge`, with the facet the approver resolved itself. */
@@ -83,6 +96,28 @@ export function memberCustodyRule(pins: { estate: string; chainId: number }, rea
   return async (connection: MembershipConnection, custody: MemberCustody): Promise<boolean> =>
     connection.estate === pins.estate && connection.chainId === pins.chainId &&
     await credentialCustodies(reader, connection.member as Address, custody as ActorCredential);
+}
+
+/**
+ * The host's timer for `publication.tick()`. It fires on the wall clock at every multiple of `everyMs` (so the times
+ * are fixed and do not drift with how long a tick took), never in response to a request, and one tick at a time.
+ * `everyMs` must be shorter than the five minutes a retained observation lives, or nothing can be delivered between
+ * ticks. Publications themselves happen once per `periodMs` of the host authority. Returns the stop function.
+ */
+export function publicationClock(publication: { tick(): Promise<unknown> }, everyMs: number, now: () => number = Date.now) {
+  if (!Number.isSafeInteger(everyMs) || everyMs < 1000 || everyMs >= 300_000) throw Error('publication_clock_invalid');
+  let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, running = false;
+  const arm = () => { if (!stopped) timer = setTimeout(fire, everyMs - (now() % everyMs)); };
+  const fire = async () => {
+    if (!running) {
+      running = true;
+      try { await publication.tick(); } catch { /* the next fixed time resumes; nothing about a tick is logged */ }
+      running = false;
+    }
+    arm();
+  };
+  arm();
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
 }
 
 /**

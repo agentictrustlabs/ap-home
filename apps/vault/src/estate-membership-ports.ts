@@ -1,4 +1,4 @@
-// THE ISSUER'S TWO CHAIN-SIDE PORTS for estate membership (apps/vault estate-membership-issuance.ts `submit` and
+// THE ISSUER'S TWO CHAIN-SIDE PORTS for estate membership (apps/vault issuer-scheduled-publication.ts `submit` and
 // `observe`; docs/runbooks/connect-credential-acts.md). Private issuer harness only. Pure over its ports, so every
 // refusal is tested without a chain. Nothing here holds a key or decides who is a member.
 //

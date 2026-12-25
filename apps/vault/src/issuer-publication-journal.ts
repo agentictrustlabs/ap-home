@@ -245,5 +245,16 @@ export function createPublicationJournal(options:JournalOptions) {
     // exact independently observed publication supplied by the verifier.
     readConfirmedHead:(account:string,receiptDigest:Hex32)=>
       hash(receiptDigest) ? current(account,receiptDigest) : Promise.resolve(null),
+    /** The current head under the observation last confirmed for it (spec 465 §6.2.0), with that receipt's digest.
+     * The same checks and the same limits as `readConfirmedHead`: null while an act is pending, the head has no
+     * confirmation, finality is stale or the retained observation has aged out. Nothing here asks the observer. */
+    async readLatestConfirmedHead(account:string) {
+      try {
+        const receiptDigest=(await load())?.s.confirmation;
+        if (!hash(receiptDigest)) return null;
+        const head=await current(account,receiptDigest);
+        return head ? {...head,receiptDigest} : null;
+      } catch { return null; }
+    },
   };
 }

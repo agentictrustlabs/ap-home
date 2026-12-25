@@ -4,10 +4,15 @@
 //   - the connection as first observed (fixed times, never refreshed by a read),
 //   - the two reserved status slots,
 //   - the signed credential once the runtime returns it, and the issuer's `ap.issuance.v1` record,
-//   - how far its status has been published.
-// Delivery stays pending until an independent observer has confirmed the public status. No member identifier leaves
-// the vault: the public lists carry bits at reserved indexes and nothing else.
-import { credentialDigestOf as digest, type CredentialStatusHeadV1, type CredentialStatusOrigin, type Hex32 } from '@agenticprimitives/verifiable-credentials';
+//   - the confirmed publication it was delivered against.
+//
+// ISSUANCE IS SILENT IN PUBLIC (Ring 0 spec 465 §6.2.0). Nothing here sends a transaction, re-signs a list, moves the
+// issuer's head or asks the observer. The status lists are published with every unused entry already reading
+// "valid", so a new credential needs no public change to be checkable. An issuance writes two private records (the
+// `ap.issuance.v1` record and the origin kept for the next scheduled act) and is delivered against the publication
+// that is confirmed NOW, or stays pending. The head moves only on the operator's clock
+// (issuer-scheduled-publication.ts). No member identifier leaves the vault.
+import { credentialDigestOf as digest, type CredentialStatusOrigin, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { VaultRevConflictError } from './db.js';
 import { issuerStatusResources, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import type { createIssuerStatusActs } from './credential-status-acts.js';
@@ -15,8 +20,6 @@ import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
 type Acts = ReturnType<typeof createIssuerStatusActs>;
 type Slots = CredentialStatusOrigin['slots'];
-/** The status act awaiting its on-chain commitment. The exact call is `statusCommitmentCall(profile, head)`. */
-type Publication = { operation: Hex32; head: CredentialStatusHeadV1; commitment: Hex32 };
 
 export interface MembershipConnection { estate: string; chainId: number; member: string; operation: Hex32; observedAt: number; expiresAt: number }
 /** The credential the member's session was proved by, as the chain names it: a custodian address or a passkey digest.
@@ -31,11 +34,8 @@ export interface MembershipDelivery {
   custody: MemberCustody;
   slots: Slots;
   signed?: { credential: string; credentialDigest: Hex32; issuedAt: number; until: number };
-  /** The publication sequence the status act was started at, kept so an interrupted act resumes as itself. */
-  sequence?: number;
-  publication?: Publication | 'unchanged';
-  finalized?: true;
-  confirmed?: { receiptDigest: Hex32; at: number };
+  /** Delivered: the observer's receipt and the head sequence of the confirmed publication it was delivered against. */
+  confirmed?: { receiptDigest: Hex32; sequence: number; at: number };
 }
 export type MembershipIssuanceReply =
   | { state: 'open'; connection: MembershipConnection; slots: Slots }
@@ -43,9 +43,8 @@ export type MembershipIssuanceReply =
   | { state: 'delivered'; operation: Hex32; credential: string };
 
 export interface MembershipIssuanceOptions {
-  acts: Pick<Acts, 'reserve' | 'initialize' | 'finalize' | 'confirm' | 'readConfirmedHead'>;
-  /** The journal's current finalized head; null while an act is pending or finality is stale. */
-  finalizedHead(): Promise<{ head: CredentialStatusHeadV1 } | null>;
+  /** `enqueue` is the private inventory write; `covers` reads the confirmed publication. Neither changes the head. */
+  acts: Pick<Acts, 'reserve' | 'enqueue' | 'covers'>;
   vault: Pick<DemoVault, 'readStored' | 'writeGuarded'>;
   /** Operator pins. `issuer` is the Connect agent's address; the chain is the estate's. */
   pins: { estate: string; chainId: number; issuer: string; policyDigest: Hex32; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
@@ -56,11 +55,6 @@ export interface MembershipIssuanceOptions {
   /** The unsecured credential these records require: `membershipBadge` over the estate's pinned profile. The
    *  independent approver rebuilds the same one from the same records. */
   badge(connection: MembershipConnection, slots: Slots): Record<string, unknown>;
-  /** The issuer's delegated transaction ceremony for the exact zero-value resolver call of this head. It looks an
-   *  uncertain transaction up before any retry, and answers `final` only for the finalized matching commitment. */
-  submit(publication: Publication): Promise<'final' | 'pending'>;
-  /** The independent observer's retained receipt for this head, or null while there is none. */
-  observe(head: CredentialStatusHeadV1): Promise<Hex32 | null>;
 }
 
 const refuse = (code: string): never => { throw Error(code); };
@@ -138,7 +132,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     return { connection, custody, reservation: { operation, issuer, policyDigest: pins.policyDigest, slots }, credential: options.badge(connection, slots) };
   }
 
-  /** Keep the credential the runtime signed, if it is exactly the one these records require, then publish its status. */
+  /** Keep the credential the runtime signed, if it is exactly the one these records require, then deliver it if it can be. */
   async function record(input: { operation: Hex32; credential: string }): Promise<MembershipIssuanceReply> {
     const { operation, credential } = input;
     if (!hash(operation) || typeof credential !== 'string' || credential.length > 16_384) refuse('membership_record_invalid');
@@ -158,49 +152,36 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     return advance(operation);
   }
 
-  /** Move one issuance as far as it can go now. Safe to repeat; every step is the same act on a retry. */
+  /**
+   * Deliver one issuance if it can be delivered now. Safe to repeat. It makes no public write and waits for none:
+   *   1. the issuer's `ap.issuance.v1` record and the origin for the next scheduled act are written in the vault.
+   *      If either write fails, nothing is delivered;
+   *   2. the credential is delivered only against the latest CONFIRMED publication while that is still fresh, and
+   *      only if its reserved slots read "valid" in the lists published for it (`acts.covers`).
+   * A stale or missing confirmation, an act in progress, or a slot the published lists do not cover leaves it pending.
+   */
   async function advance(operation: Hex32): Promise<MembershipIssuanceReply> {
     if (!hash(operation)) refuse('membership_record_invalid');
-    let { d, rev } = (await load(operation)) ?? refuse('membership_delivery_missing');
+    const { d, rev } = (await load(operation)) ?? refuse('membership_delivery_missing');
     const signed = d.signed ?? refuse('membership_not_signed');
     const pending: MembershipIssuanceReply = { state: 'pending', operation };
-    const step = async (change: Partial<MembershipDelivery>) => { d = await save(operation, rev, { ...d, ...change }); rev += 1; };
     if (d.confirmed) return { state: 'delivered', operation, credential: signed.credential };
     try {
-      if (!d.publication) {
-        const { issued } = issuerStatusResources(signed.credentialDigest);
-        const receipt = { type: 'ap.issuance.v1', digest: signed.credentialDigest, issuedAt: new Date(signed.issuedAt * 1000).toISOString(),
-          policyDigest: pins.policyDigest, credentialType: 'urn:ap:EstateMembership', issuerKeyId: d.slots[0]!.list };
-        try { await vault.writeGuarded(owner, issued, receipt, { expectRev: -1 }); }
-        catch (e) { if (!(e instanceof VaultRevConflictError)) throw e; }
-        const head = await options.finalizedHead();
-        const sequence = head ? head.head.sequence : d.sequence;
-        if (sequence === undefined) return pending;
-        if (sequence !== d.sequence) await step({ sequence });
-        const origin: CredentialStatusOrigin = { issuer, credentialDigest: signed.credentialDigest, policyDigest: pins.policyDigest,
-          issuanceDigest: digest(receipt) as Hex32, issuedAt: signed.issuedAt, slots: d.slots };
-        const result = await acts.initialize(operation, origin, sequence);
-        if (result.outcome === 'refused') return pending;
-        await step({ publication: result.publication === 'pending'
-          ? { operation: result.operation, head: result.head, commitment: result.call.commitment } : 'unchanged' });
-      }
-      if (!d.finalized) {
-        if (d.publication !== 'unchanged') {
-          if (await options.submit(structuredClone(d.publication!)) !== 'final') return pending;
-          await acts.finalize(d.publication!.operation, d.publication!.head);
-        }
-        await step({ finalized: true });
-      }
-      const current = await options.finalizedHead();
-      if (!current) return pending;
-      const receiptDigest = await options.observe(structuredClone(current.head));
-      if (!receiptDigest) return pending;
-      await acts.confirm(receiptDigest);
-      if (!await acts.readConfirmedHead(issuer, receiptDigest)) return pending;
-      await step({ confirmed: { receiptDigest, at: seconds() } });
+      const { issued } = issuerStatusResources(signed.credentialDigest);
+      const receipt = { type: 'ap.issuance.v1', digest: signed.credentialDigest, issuedAt: new Date(signed.issuedAt * 1000).toISOString(),
+        policyDigest: pins.policyDigest, credentialType: 'urn:ap:EstateMembership', issuerKeyId: d.slots[0]!.list };
+      try { await vault.writeGuarded(owner, issued, receipt, { expectRev: -1 }); }
+      catch (e) { if (!(e instanceof VaultRevConflictError)) throw e; }
+      const origin: CredentialStatusOrigin = { issuer, credentialDigest: signed.credentialDigest, policyDigest: pins.policyDigest,
+        issuanceDigest: digest(receipt) as Hex32, issuedAt: signed.issuedAt, slots: d.slots };
+      // The private inventory write. It throws unless the origin is kept (or already published) exactly as given.
+      await acts.enqueue(operation, origin);
+      const covered = await acts.covers(signed.credentialDigest, d.slots);
+      await save(operation, rev, { ...d, confirmed: { receiptDigest: covered.receiptDigest, sequence: covered.sequence, at: seconds() } });
       return { state: 'delivered', operation, credential: signed.credential };
     } catch {
-      // A busy journal, stale finality or a lost race: nothing is delivered, and the next call resumes from the record.
+      // A failed private write, no fresh confirmed publication, an act in progress or a lost race: nothing is
+      // delivered, and the next call starts again from the record.
       return pending;
     }
   }
