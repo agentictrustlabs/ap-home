@@ -41,3 +41,20 @@ export function credentialIssuerDeps(env: CredentialIssuerEnv): Pick<CredentialI
     thumbprintOf: (jwk) => p256JwkThumbprint(jwk),
   };
 }
+
+/**
+ * The dependencies for the ESTATE's own credential types (Ring 0 spec 465 §6.2.3), by the installation.
+ *
+ * Where the estate authority is bound (`ESTATE_CREDENTIAL_EVIDENCE`), the authority's answer is the issuing
+ * signature itself: the estate station on the operator's host asked the key service. This Worker then needs no
+ * issuing caller, and has none for the estate's keys. `issuingSign` exists only to refuse: an answer that asks this
+ * Worker to sign is not that authority's answer.
+ *
+ * Where it is not bound, nothing changes: `credentialIssuerDeps`, or null.
+ */
+export function estateBadgeDeps(env: CredentialIssuerEnv): Pick<CredentialIssueDeps, 'issuingSign' | 'prepareIssuance'> | null {
+  if (!env.ESTATE_CREDENTIAL_EVIDENCE) return credentialIssuerDeps(env);
+  const prepareIssuance = externalIssuance(env);
+  if (!prepareIssuance) return null;
+  return { prepareIssuance, issuingSign: async () => { throw Error('estate_badge_evidence'); } };
+}

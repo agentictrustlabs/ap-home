@@ -15,7 +15,7 @@ import {
 import { estateIssuerKeyId, statusListUrl } from '@ap-home/shared/estate-issuer-names';
 import {
   ESTATE_CREDENTIAL_TYPE_IDS, ESTATE_VC_FACET_CREDENTIAL_TYPES, estateCredentialTypeById, isReceiptJws,
-  type EstateCredentialTypeId, type EstateCredentialTypeRow, type EstateEvidencePorts,
+  type EstateCredentialTypeId, type EstateCredentialTypeRow, type EstateEvidencePorts, type MembershipCustody,
 } from '../estate-credential-types.js';
 import type { EstateBadgeOrder } from './client.js';
 
@@ -53,13 +53,14 @@ export interface ApprovedEstateBadge {
     slots: readonly { list: string; index: number }[];
   };
 }
-/** What the approver read for one issuance. The fixed observation, plus the row's evidence as the approver found it:
- *  for a `custody-session` row its own chain read (`custody`), for a `mailbox-challenge` row its own check of the
- *  kept receipt (`mailbox`) and the receipt itself, so the next layer checks it again with its own verifier. */
+/** What the approver read for one issuance. The fixed observation, plus the row's evidence as the approver found it,
+ *  and the evidence itself so the next layer checks it again with its own reader: for a `custody-session` row the
+ *  approver's own chain read (`custody`) and the credential it read custody of (`credential`); for a
+ *  `mailbox-challenge` row its own check of the kept receipt (`mailbox`) and the receipt. */
 export type EstateConnection = {
   estate: string; chainId: number; member: string; operation: string;
   accepted: boolean; observedAt: number; expiresAt: number;
-} & ({ custody: boolean } | { mailbox: boolean; receipt: string });
+} & ({ custody: boolean; credential: MembershipCustody } | { mailbox: boolean; receipt: string });
 
 const slot = z.strictObject({ list: z.string(), index: z.number().int().nonnegative() });
 const seconds = z.number().int().positive();
@@ -67,8 +68,12 @@ const observed = { estate: z.string(), chainId: seconds, member: address, operat
   accepted: z.literal(true), observedAt: seconds, expiresAt: seconds };
 // The approval's connection, per evidence kind. Closed: a connection that states another kind's evidence, or none,
 // does not parse, so a type is never approved on another type's proof.
+const custodyCredential = z.union([
+  z.strictObject({ kind: z.literal('eoa'), address }),
+  z.strictObject({ kind: z.literal('passkey'), digest }),
+]);
 const connections = {
-  'custody-session': z.strictObject({ ...observed, custody: z.literal(true) }),
+  'custody-session': z.strictObject({ ...observed, custody: z.literal(true), credential: custodyCredential }),
   'mailbox-challenge': z.strictObject({ ...observed, mailbox: z.literal(true), receipt: z.string().refine(isReceiptJws) }),
 };
 const connectionOf = (row: EstateCredentialTypeRow) => {
@@ -145,25 +150,28 @@ export function checkEstateBadge(order: EstateBadgeOrder, chainId: number, pins:
 }
 
 /**
- * THE ROW'S EVIDENCE, CHECKED AGAIN BY THE LAYER THAT HOLDS THE APPROVAL: the evidence authority, and the broker
- * before it signs evidence (Ring 0 spec 465 §6.2.3). Call it beside `checkEstateBadge`, on the same approval.
+ * THE ROW'S EVIDENCE, CHECKED AGAIN BY THE LAYER THAT HOLDS THE APPROVAL (Ring 0 spec 465 §6.2.3: "the custody fact
+ * is checked twice, by the approver and by the authority, each through the operator's own chain reader"). Call it
+ * beside `checkEstateBadge`, on the same approval.
  *
- *   custody-session     The approval states the approver's own chain read (`custody: true`), which `checkEstateBadge`
- *                       requires. This layer holds no credential to read custody of, so that statement is its check.
+ *   custody-session     The approval carries the credential the session was proved by. This layer reads custody of
+ *                       the member's agent ITSELF (`ports.custodies`, its own chain reader). The approver's
+ *                       `custody: true` is required by `checkEstateBadge` and is not this layer's check.
  *   mailbox-challenge   The approval carries the receipt. This layer verifies it with ITS OWN pinned verifier and
- *                       spends its `jti` in ITS OWN ledger, through the row's evidence check. A layer with no
- *                       verifier or no ledger refuses: an approver's word that a mailbox was confirmed is not enough.
+ *                       spends its `jti` in ITS OWN ledger, through the row's evidence check.
  *
+ * A layer with no reader for the row's evidence refuses: another layer's word is not enough.
  * Throws `estate_badge_denied`; returns nothing.
  */
 export async function checkEstateBadgeEvidence(order: EstateBadgeOrder, chainId: number, pins: EstateBadgePolicy,
-  approval: unknown, ports: Pick<EstateEvidencePorts, 'mailbox'> | undefined, now: number): Promise<void> {
+  approval: unknown, ports: Pick<EstateEvidencePorts, 'mailbox' | 'custodies'> | undefined, now: number): Promise<void> {
   const row = rowOf(order);
   const { connection } = badgeResponse(row).parse(approval);
-  if ('custody' in connection) return;
-  requireBadge(ports?.mailbox && ports.mailbox.origin === pins.homeOrigin);
+  const custody = 'custody' in connection;
+  requireBadge(custody ? typeof ports?.custodies === 'function' : ports?.mailbox && ports.mailbox.origin === pins.homeOrigin);
   const verdict = await row.evidence({ estate: pins.estate, chainId, member: order.member, operation: order.operation,
-    observedAt: connection.observedAt, evidence: { kind: row.evidenceKind, receipt: connection.receipt } },
-  { now: () => now, mailbox: ports.mailbox });
+    observedAt: connection.observedAt,
+    evidence: custody ? { kind: row.evidenceKind, custody: connection.credential } : { kind: row.evidenceKind, receipt: connection.receipt } },
+  { now: () => now, ...(custody ? { custodies: ports!.custodies! } : { mailbox: ports!.mailbox! }) });
   requireBadge(verdict === true);
 }

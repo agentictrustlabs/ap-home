@@ -46,7 +46,7 @@ describe('the independent approval', () => {
     const policy = { estate: 'hope', homeOrigin: settings.homeOrigin, ...pins, publicKeyJwk: jwk };
     const order = { kind: 'estate-membership' as const, credentialType: 'urn:ap:EstateMembership' as const, subject: settings.issuer, member,
       keyId: settings.keyId, akcsKeyId: 'key-1', operation: attempt };
-    const connection = { estate: 'hope', chainId: 22, member, operation: attempt, accepted: true, custody: true, observedAt: 1_000, expiresAt: 1_300 };
+    const connection = { estate: 'hope', chainId: 22, member, operation: attempt, accepted: true, custody: true, credential: { kind: 'eoa' as const, address: hex('7') }, observedAt: 1_000, expiresAt: 1_300 };
     const reservation = { operation: attempt, issuer: 'eip155:22:' + settings.issuer, policyDigest: pins.policyDigest, slots };
     const live = { ...facet, publicKeyJwk: jwk } as never;
     const badge = approvedMembershipBadge(settings, { connection, reservation }, live);

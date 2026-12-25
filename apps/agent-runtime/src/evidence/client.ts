@@ -4,6 +4,10 @@ import type { EstateCredentialTypeId } from '@ap-home/shared/estate-credential-t
 
 export interface EvidenceEnv {
   CREDENTIAL_EVIDENCE?: string;
+  /** The estate's own evidence authority (evidence/estate-authority-worker.ts), a private service binding. Bound, an
+   *  order for one of the estate's credential types goes to it, under the same issuer caller token, and never to
+   *  `CREDENTIAL_EVIDENCE.url`. Unbound, nothing changes: every order goes to the URL as before. */
+  ESTATE_CREDENTIAL_EVIDENCE?: { fetch(request: Request): Promise<Response> };
   AKCS_TENANT_ID?: string;
   CHAIN_ID?: string;
 }
@@ -46,8 +50,14 @@ export type EstateBadgeOrder = {
   operation: `0x${string}`;
 };
 export type IssueOrder = OpenAcOrder | WalletOrder | EstateBadgeOrder;
-export type PreparedIssue = { input: string; evidenceToken: string; disclosures: string[] };
+/** `signature` only for an estate credential whose authority asks the estate station (base64url, 64 bytes): the
+ *  issuing signature over `input`, with no evidence token. Otherwise `evidenceToken` is the evidence for the caller's
+ *  own signature request. Exactly one of the two is present. */
+export type PreparedIssue = { input: string; evidenceToken: string; disclosures: string[]; signature?: string };
 export type PrepareIssuance = (request: IssueOrder) => Promise<PreparedIssue>;
+
+/** The estate authority Worker's internal origin (evidence/estate-authority-worker.ts `AUTHORITY_ORIGIN`). */
+export const ESTATE_AUTHORITY_ORIGIN = 'https://credential-evidence.internal';
 
 export function evidenceCaller(env: EvidenceEnv, role: 'issuer' | 'holder') {
   try {
@@ -68,16 +78,29 @@ export function evidenceCaller(env: EvidenceEnv, role: 'issuer' | 'holder') {
 export function externalIssuance(env: EvidenceEnv): PrepareIssuance | null {
   const caller = evidenceCaller(env, 'issuer');
   if (!caller) return null;
+  const estate = env.ESTATE_CREDENTIAL_EVIDENCE;
   return async request => {
     const { url, token, chainId, tenantId } = caller;
     try {
-      const response = await fetch(url + '/v1/credential-evidence', {
-        method: 'POST', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(25_000),
+      const init = {
+        method: 'POST', redirect: 'error' as const, credentials: 'omit' as const, signal: AbortSignal.timeout(25_000),
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify({ chainId, tenantId, request }),
-      });
+      };
+      // One authority per order kind, chosen by the installation's bindings. A bound authority that refuses or
+      // fails is the answer: an estate order is never then sent to the URL.
+      const response = request.kind === 'estate-membership' && estate
+        ? await estate.fetch(new Request(ESTATE_AUTHORITY_ORIGIN + '/v1/credential-evidence', init))
+        : await fetch(url + '/v1/credential-evidence', init);
       if (response.status !== 200 || response.redirected) throw Error();
-      const { input, evidenceToken, disclosures } = await response.json() as PreparedIssue;
+      const { input, evidenceToken, disclosures, signature } = await response.json() as Partial<PreparedIssue>;
+      // The estate authority's answer is the issuing signature itself. Only that authority may answer so.
+      if (signature !== undefined) {
+        if (request.kind !== 'estate-membership' || !estate || evidenceToken !== undefined || typeof input !== 'string' ||
+            !/^[\w-]+\.[\w-]+$/.test(input) || typeof signature !== 'string' || !/^[\w-]{86}$/.test(signature) ||
+            !Array.isArray(disclosures) || disclosures.length) throw Error();
+        return { input, evidenceToken: '', disclosures: [], signature };
+      }
       if (typeof input !== 'string' || !/^[\w-]+\.[\w-]+$/.test(input) ||
           typeof evidenceToken !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]{86}$/.test(evidenceToken) ||
           !Array.isArray(disclosures) || (request.kind === 'estate-membership' ? disclosures.length !== 0 : !disclosures.length) ||

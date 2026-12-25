@@ -14,6 +14,7 @@ import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
+import { estateBadgeDeps } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
 import { estateHeartbeat, heartbeatAuthorized } from './ops-heartbeat.js';
@@ -1533,7 +1534,7 @@ app.post('/session/estate-membership', async (c) => {
     // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
     const menv = env as unknown as MembershipEnv & CredentialIssuerEnv;
     const jose = publish.issuer.facets.find((f) => f.suite === 'es256-vc-jose');
-    const signing = credentialIssuerDeps(menv);
+    const signing = estateBadgeDeps(menv);
     const callerToken = menv.ESTATE_MEMBERSHIP_ISSUER_TOKEN?.trim();
     const issuer = menv.ESTATE_MEMBERSHIP_ISSUER && callerToken && signing && jose && publish.issuer.statusMode === 'vault' &&
         ![menv.AKCS_TOKEN, menv.AKCS_ISSUER_TOKEN, menv.AKCS_HOLDER_TOKEN, menv.AKCS_CREDENTIAL_ISSUE_TOKEN].some((t) => t?.trim() === callerToken)
