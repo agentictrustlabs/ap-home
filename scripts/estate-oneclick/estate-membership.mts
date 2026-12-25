@@ -12,6 +12,10 @@
 //                                        (apps/agent-runtime/src/estate-membership-trust-worker.ts)
 //   vault    ISSUER_CLOCK (Durable Object IssuerPublicationClock) · TOWN_FINALITY · MEMBERSHIP_ACCREDITATION ·
 //            ISSUER_SENDER · ESTATE_ISSUER_HOST · COMMONS_FINALITY_URL · ISSUER_OBSERVER_URL   (stageIssuerHost)
+//            and, when the estate publishes its own lists: ESTATE_ISSUER_RECORD · ISSUER_REVISION ·
+//            REVISION_EVIDENCE (a VPC service: the operator's revision evidence broker)
+//   runtime  ISSUER_SENDER (var: the sender's pins) · TOWN_FINALITY · ISSUER_PUBLISHED → <estate>-vault, entrypoint
+//            IssuerPublicStatus                                                         (stageIssuerRuntime)
 //
 // The settings are never copied from a sibling estate (env-blocks.mts drops them) and never taken from an override.
 const ID = /^[a-z][a-z0-9-]{1,30}$/;
@@ -26,6 +30,15 @@ export const ISSUER_HOST_ENTRYPOINT = 'EstateMembershipHost';
 export const ISSUER_CLOCK = { binding: 'ISSUER_CLOCK', className: 'IssuerPublicationClock' } as const;
 /** Worker secrets the operator sets on the VAULT for the issuer host. Named here; no value is ever staged. */
 export const ISSUER_HOST_SECRETS = ['COMMONS_RPC_URL'] as const;
+/** The runtime's private entrypoint that sends the issuer agent's status commitment, and the vault's token for it. */
+export const ISSUER_SENDER_ENTRYPOINT = 'IssuerSender';
+export const ISSUER_SENDER_SECRET = 'ISSUER_SENDER_TOKEN';
+/** The vault's private entrypoint the runtime serves the public status documents from. */
+export const ISSUER_PUBLISHED = { binding: 'ISSUER_PUBLISHED', entrypoint: 'IssuerPublicStatus' } as const;
+/** Worker secrets the operator sets on the VAULT for the list publisher: the two status callers' tokens in the key
+ *  service and this estate's caller token for the operator's revision evidence broker. */
+export const LIST_PUBLISHER_SECRETS = ['AKCS_ISSUER_TOKEN', 'AKCS_ISSUER_REVISION_TOKEN', 'REVISION_EVIDENCE_TOKEN'] as const;
+export const REVISION_EVIDENCE_BINDING = 'REVISION_EVIDENCE';
 export const membershipServices = (estate: string, vault = estate + '-vault') => {
   requireThat(ID.test(estate) && /^[a-z0-9-]{1,63}$/.test(vault), 'invalid_estate');
   return { ESTATE_MEMBERSHIP_ISSUER: vault, ESTATE_MEMBERSHIP_TRUST: estate + '-membership-trust' } as const;
@@ -71,7 +84,17 @@ export interface IssuerHostInput {
   accreditationService: string;
   /** The Worker that sends the issuer agent's own operation: `send({ sender, to, data, nonce })`. */
   senderService: string;
+  /** Set when the sender is a named entrypoint of that Worker (the estate runtime's `IssuerSender`). */
+  senderEntrypoint?: string;
+  /**
+   * The list publisher (apps/vault/src/issuer-list-publisher.ts). Absent, the vault publishes no lists. All public:
+   * the issuer's record (the runtime's `ISSUER` value, status mode `vault`), the revision key's public pins, and the
+   * id of the VPC service that reaches the operator's revision evidence broker.
+   */
+  publisher?: { record: Record<string, unknown>; revision: { keyId: string; akcsKeyId: string; publicKeyJwk: Record<string, unknown> }; evidenceVpcServiceId: string };
 }
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const noSecret = (text: string) => !text.includes("'") && !/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 const httpsOrigin = (u: unknown) => typeof u === 'string' && u.startsWith('https://') && new URL(u).origin === u;
 
 /**
@@ -90,12 +113,23 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
     new Set([input.townFinalityService, input.accreditationService, input.senderService]).size === 3 &&
     httpsOrigin(input.commonsFinalityUrl) && httpsOrigin(input.observerUrl) && input.commonsFinalityUrl !== input.observerUrl &&
     // TOML literal string: no single quote. And nothing shaped like a bearer token or a private key.
-    !text.includes("'") && !/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text), 'invalid_issuer_host');
+    noSecret(text) && (input.senderEntrypoint === undefined || /^[A-Za-z][A-Za-z0-9]{1,63}$/.test(input.senderEntrypoint)), 'invalid_issuer_host');
+  const publisher = input.publisher;
+  const record = publisher ? JSON.stringify(publisher.record) : '', revision = publisher ? JSON.stringify(publisher.revision) : '';
+  if (publisher) {
+    const jwk = publisher.revision?.publicKeyJwk;
+    requireThat(publisher.record?.['type'] === 'ap.estate-issuer.v1' && publisher.record['statusMode'] === 'vault' &&
+      String(publisher.record['agent']).toLowerCase() === input.pins['issuer'] && publisher.record['chainId'] === input.pins['chainId'] &&
+      Object.keys(publisher.revision).sort().join() === 'akcsKeyId,keyId,publicKeyJwk' && UUID.test(publisher.revision.akcsKeyId) &&
+      /^issuer-publication:[A-Za-z0-9._:-]{1,190}$/.test(publisher.revision.keyId) && !!jwk && Object.keys(jwk).sort().join() === 'crv,kty,x,y' &&
+      UUID.test(publisher.evidenceVpcServiceId) && noSecret(record) && noSecret(revision), 'invalid_list_publisher');
+  }
   let sections = own(source, estate);
   let toml = source;
   const append = (block: string) => { toml = toml.trimEnd() + '\n\n' + block + '\n'; };
 
-  const vars: [string, string][] = [['ESTATE_ISSUER_HOST', "'" + text + "'"], ['COMMONS_FINALITY_URL', '"' + input.commonsFinalityUrl + '"'], ['ISSUER_OBSERVER_URL', '"' + input.observerUrl + '"']];
+  const vars: [string, string][] = [['ESTATE_ISSUER_HOST', "'" + text + "'"], ['COMMONS_FINALITY_URL', '"' + input.commonsFinalityUrl + '"'], ['ISSUER_OBSERVER_URL', '"' + input.observerUrl + '"'],
+    ...(publisher ? [['ESTATE_ISSUER_RECORD', "'" + record + "'"], ['ISSUER_REVISION', "'" + revision + "'"]] as [string, string][] : [])];
   const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
   let stamped = table.trimEnd();
   for (const [key, value] of vars) {
@@ -120,10 +154,59 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
   sections = own(toml, estate);
   for (const [binding, service] of [['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
-    const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + service + '"';
+    const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + service + '"' +
+      (binding === 'ISSUER_SENDER' && input.senderEntrypoint ? '\nentrypoint = "' + input.senderEntrypoint + '"' : '');
     const had = bindingOf(sections, estate, 'binding', binding);
     requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
+  }
+  if (publisher) {
+    const want = '[[env.' + estate + '.vpc_services]]\nbinding = "' + REVISION_EVIDENCE_BINDING + '"\nservice_id = "' + publisher.evidenceVpcServiceId + '"';
+    const had = bindingOf(sections, estate, 'binding', REVISION_EVIDENCE_BINDING);
+    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
+    if (!had.length) append(want);
+  }
+  return toml;
+}
+
+export interface IssuerRuntimeInput {
+  estate: string;
+  /** The sender's pins (apps/agent-runtime/src/issuer-sender.ts `IssuerSenderPins`): public values and one digest. */
+  senderPins: Record<string, unknown>;
+  townFinalityService: string;
+  /** This estate's vault Worker. Default `<estate>-vault`. */
+  vault?: string;
+  /** Bind the vault's public status documents (`ISSUER_PUBLISHED`). Only for an estate whose vault publishes lists. */
+  published: boolean;
+}
+
+/**
+ * Stage the issuer's part of this estate's RUNTIME block: the sender's pins, the town's finality service, and the
+ * binding the public status documents are served from. Idempotent; a different value already there stops the build.
+ * With `published`, the runtime must hold no status caller of its own: the operator removes its `AKCS_ISSUER_TOKEN`
+ * secret (the token moves to the vault), or the runtime answers `conflicting_publication_bindings`.
+ */
+export function stageIssuerRuntime(source: string, input: IssuerRuntimeInput) {
+  const { estate } = input;
+  const vault = input.vault ?? estate + '-vault';
+  const text = JSON.stringify(input.senderPins);
+  requireThat(ID.test(estate) && /^[a-z0-9-]{1,63}$/.test(vault) && /^[a-z0-9-]{1,63}$/.test(input.townFinalityService) && vault !== input.townFinalityService &&
+    Object.keys(input.senderPins).sort().join() === 'callerSha256,chainId,entryPoint,issuer,predicate,resolver,townEpoch' &&
+    /^[0-9a-f]{64}$/.test(String(input.senderPins['callerSha256'])) && noSecret(text), 'invalid_issuer_runtime');
+  let sections = own(source, estate);
+  let toml = source;
+  const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
+  const line = /^\s*ISSUER_SENDER\s*=\s*(.*)$/m.exec(table);
+  requireThat(!line || line[1]!.trim() === "'" + text + "'", 'conflicting_issuer_runtime_setting');
+  if (!line) toml = toml.replace(table, () => table.trimEnd() + "\nISSUER_SENDER = '" + text + "'\n\n");
+  sections = own(toml, estate);
+  const wanted: [string, string][] = [['TOWN_FINALITY', 'service = "' + input.townFinalityService + '"'],
+    ...(input.published ? [[ISSUER_PUBLISHED.binding, 'service = "' + vault + '"\nentrypoint = "' + ISSUER_PUBLISHED.entrypoint + '"']] as [string, string][] : [])];
+  for (const [binding, target] of wanted) {
+    const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\n' + target;
+    const had = bindingOf(sections, estate, 'binding', binding);
+    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_runtime_service');
+    if (!had.length) toml = toml.trimEnd() + '\n\n' + want + '\n';
   }
   return toml;
 }

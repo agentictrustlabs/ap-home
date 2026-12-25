@@ -15,7 +15,7 @@
 //   the operator (`enrol`, `change`)      enrolment at sequence 1 and status commands. Only these and the clock may
 //                                         move the journal; an issuance asking to is refused by `authorize`.
 import {
-  credentialDigestOf as digest, credentialStatusHead, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
+  credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
 import type { Address, Hex } from 'viem';
 import type { IssuerActOptions } from './credential-status-acts.js';
@@ -28,6 +28,7 @@ import { createPublicationJournal, createStatusFinalityReader, statusCommitmentC
 import { createPublicationObserver } from './issuer-publication-observer.js';
 import { DEFAULT_PERIOD_MS, tickInterval } from './issuer-publication-clock.js';
 import { createIssuerStatusReceiptStore, type IssuerStatusReceiptOptions } from './issuer-status-receipt.js';
+import { createVaultStatusSource } from './issuer-status-projection.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import type { PinnedChainPort } from './verified-chain.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
@@ -117,8 +118,20 @@ export interface EstateIssuerPorts {
   /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
   send: SendAsAgent | null;
   verdicts: VerdictCache;
+  /**
+   * The public status set (issuer-list-publisher.ts), bound in the clock only. Called on every scheduled tick with a
+   * final head, BEFORE the observer is asked, so the observer reads the documents of the head it is asked about.
+   * Absent, this host publishes no lists.
+   */
+  publishLists?: (publication: ListPublicationPorts) => Promise<void>;
   /** The mailbox challenge as this host pins it. Absent, the email row is refused at `open`. */
   mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
+}
+
+/** What the list publisher is given: the projection of the issuer's histories into slots, and the release check. */
+export interface ListPublicationPorts {
+  source: ReturnType<typeof createVaultStatusSource>;
+  authorizeRelease(head: { issuer: string; sequence: number; count: number; inventoryDigest: string; freshUntilMs: number }): Promise<boolean>;
 }
 
 export type EnrolmentReply = { state: 'enrolled'; sequence: number } | { state: 'pending' };
@@ -241,13 +254,39 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     ? statusSubmission({ profile, vault, now, reader: town, send,
         nonce: entryPointNonce({ readContract: (input) => town.readAtHead<bigint>(input) }, pins.entryPoint, owner) })
     : async () => { say('sender_not_bound'); return 'pending' as const; };
-  const observe = observer
+  // ── the public status set ───────────────────────────────────────────────────────────────────────────────
+  // The projection of the issuer's private histories into list slots, and the check made at each release. Both
+  // answer the clock only: an issuance or an operator call cannot enumerate the histories or have a list signed.
+  // (An urgent status command by the operator moves the chain at once; its lists follow at the next tick.)
+  // There is no separate publisher agent in this composition, so no delegation and no ledger entitlement is consulted:
+  // the vault opens these records for the issuer itself (its own key binding, per record), exactly as for the
+  // journal. The external-host shape, where another agent publishes under a grant, is issuer-publication.ts and is
+  // unchanged.
+  const source = createVaultStatusSource({ vault, owner, chainId: pins.chainId, expectedLists: pins.facets, now,
+    restoreSlots: restoreCredentialStatusSlots, readFinalizedHead: (account) => journal.readFinalizedHead(account),
+    authorizeRead: async (request) => request.issuer === caip && acting === 'clock' });
+  const authorizeRelease = async (requested: { issuer: string; sequence: number; count: number; inventoryDigest: string; freshUntilMs: number }) => {
+    if (acting !== 'clock' || requested.issuer !== caip) return false;
+    const active = await journal.readFinalizedHead(caip).catch(() => null);
+    return !!active && active.authenticated === true && active.finalized === true && active.pending === false &&
+      active.head.sequence === requested.sequence && active.head.count === requested.count && active.head.inventoryDigest === requested.inventoryDigest &&
+      now() < Math.min(active.freshUntilMs, requested.freshUntilMs);
+  };
+
+  const lists = async () => {
+    if (!ports.publishLists || acting !== 'clock') return;
+    // A set that could not be signed does not stop the tick: the set kept before stays served until it expires.
+    try { await ports.publishLists({ source, authorizeRelease }); }
+    catch (e) { say(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published'); }
+  };
+  const observeHead = observer
     ? retainedObservation({ issuer: caip, receipts, commitment: commitmentOf, async read(question) {
         const readback = await observer.observe(question);
         if (!readback) say('observer_no_readback');
         return readback;
       } })
     : async (head: CredentialStatusHeadV1) => { say('observer_not_bound'); return noObserver(head); };
+  const observe = async (head: CredentialStatusHeadV1) => { await lists(); return observeHead(head); };
 
   const host = estateMembershipHost(
     { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },

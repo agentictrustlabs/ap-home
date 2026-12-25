@@ -360,6 +360,7 @@ export { PresenceDO } from './presence-do.js';
 export { ProviderMeterDO } from './provider-meter-do.js';
 export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
+import { relayIssuerOperator } from './estate-issuer-operator.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
 import { estateCredentialActions, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
@@ -1375,6 +1376,9 @@ app.get('/auth/csrf', (c) => {
 
 // Spec 434 §10.2 / 436 §5.3 — THE ESTATE'S HEARTBEAT to its town: counts over the last 24h from the operator index and the
 // registry's public facets, under the town's token. Never a name; the per-agent truth stays here, behind a steward's session.
+// The operator's status read and enrolment of this estate's issuer host (estate-issuer-operator.ts). The host checks
+// the operator's own token; this Worker only holds the binding.
+app.post('/ops/estate-issuer/:act', async (c) => relayIssuerOperator(c.env as never, c.req.raw, c.req.param('act')));
 app.get('/ops/heartbeat', async (c) => {
   const auth = heartbeatAuthorized(c.env as never, c.req.header('authorization') ?? null);
   if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status);

@@ -422,6 +422,8 @@ async function openIssuerVault(env: Env, owner: string, resource: string, op: 'r
 const issuerWorker = estateIssuerWorker<Env>(openIssuerVault);
 export const EstateMembershipHost = issuerWorker.EstateMembershipHost;
 export const IssuerPublicationClock = issuerWorker.IssuerPublicationClock;
+// The public status documents the clock published, for the Worker that serves them at the Home's origin.
+export const IssuerPublicStatus = issuerWorker.IssuerPublicStatus;
 
 /** Private operator binding. Keep this outside public Worker RPC and MCP tools. */
 export function installIssuerPublication(env: Env, installation: PublicationInstallation) {

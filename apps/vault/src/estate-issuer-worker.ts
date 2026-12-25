@@ -15,13 +15,20 @@
 //
 // The classes are made by a factory because the per-record gate lives in index.ts, which exports them.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import type { CredentialStatusCommand, Hex32, VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import { createAkcsEs256Signer, staticTokenProvider, loadSecret, type AgenticKmsConfig, type AkcsProtectionLevel } from '@agenticprimitives/key-custody';
+import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand, type Hex32, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
+import { facetLiveness, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
+import { createPublicClient, http } from 'viem';
 import { composeEstateIssuer, estateIssuerPins, tokenMatches, type AccreditationService, type EstateIssuer, type EstateIssuerPins,
-  type EstateIssuerPorts, type VerdictCache } from './estate-issuer-composition.js';
+  type EstateIssuerPorts, type ListPublicationPorts, type VerdictCache } from './estate-issuer-composition.js';
 import { issuerObserver } from './issuer-observer-port.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
+import { createListPublisher, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
+import { revisionEvidenceClient } from '../../agent-runtime/src/evidence/revision-broker.js';
+import { createBrokeredPublication } from '../../agent-runtime/src/issuer-publication-brokered.js';
 import type { DemoVault } from './vault.js';
 
 type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
@@ -59,6 +66,77 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   /** This host's caller token for the sender (a Worker secret). The sender pins its SHA-256. */
   ISSUER_SENDER_TOKEN?: string;
   ISSUER_CLOCK?: DurableObjectNamespace;
+
+  // ── the list publisher (issuer-list-publisher.ts). All unset: this Worker publishes no lists. Some set: it says
+  //    `list_publisher_not_configured` on every tick and publishes nothing. ─────────────────────────────────────────
+  /** The issuer's public record, `ap.estate-issuer.v1` with `statusMode: "vault"`: the same JSON as the runtime's
+   *  `ISSUER` var (the two facets, their key ids in the key service and their anchored documents). */
+  ESTATE_ISSUER_RECORD?: string;
+  /** The revision key, public values only: `{ keyId: "issuer-publication:…", akcsKeyId, publicKeyJwk }`. */
+  ISSUER_REVISION?: string;
+  /** The key service (the vault's existing settings) and this estate's two status callers' tokens (secrets):
+   *  `<estate>-issuer` signs lists, `<estate>-issuer-revision` signs the revision with the broker's evidence. */
+  AKCS_BASE_URL?: string;
+  AKCS_TENANT_ID?: string;
+  AKCS_ACCEPTED_PROTECTION_LEVELS?: string;
+  AKCS_ISSUER_TOKEN?: string;
+  AKCS_ISSUER_REVISION_TOKEN?: string;
+  /** The operator's revision evidence broker: a private VPC service, and this estate's caller token for it (secret). */
+  REVISION_EVIDENCE?: { fetch(input: string, init?: RequestInit): Promise<Response> };
+  REVISION_EVIDENCE_TOKEN?: string;
+  /** For the facets' liveness check (the issuer's ERC-1271 signature over each facet document). */
+  UNIVERSAL_SIGNATURE_VALIDATOR?: string;
+}
+
+const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'AKCS_ISSUER_TOKEN', 'AKCS_ISSUER_REVISION_TOKEN', 'REVISION_EVIDENCE', 'REVISION_EVIDENCE_TOKEN'] as const;
+
+/**
+ * The list publisher from this installation's settings, for the clock. Null when none of its settings is present;
+ * `list_publisher_not_configured` when only some are, or when the record names another issuer, Home or pair of
+ * facets than the host's own pins.
+ */
+export interface ListPublisherSeams {
+  /** Which declared facets are live on chain. Default: read from the estate's chain (`facetLiveness`). */
+  liveness?: (record: NonNullable<ReturnType<typeof parseEstateIssuer>>) => ReturnType<typeof facetLiveness>;
+  /** The key service's ES256 signer. Default: `createAkcsEs256Signer`. */
+  createSigner?: Parameters<typeof createBrokeredPublication>[0]['core']['createAkcsEs256Signer'];
+}
+export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: ListPublicationPorts, pins: EstateIssuerPins,
+  store: { get(): Promise<PublishedStatusSet | undefined>; put(set: PublishedStatusSet): Promise<void> }, now: () => number = Date.now, seams: ListPublisherSeams = {}) {
+  const present = PUBLISHER_SETTINGS.filter((k) => env[k] !== undefined && env[k] !== '');
+  if (!present.length) return null;
+  const bad = (): never => { throw Error('list_publisher_not_configured'); };
+  if (present.length !== PUBLISHER_SETTINGS.length || !env.AKCS_BASE_URL?.trim() || !env.AKCS_TENANT_ID?.trim() || !env.UNIVERSAL_SIGNATURE_VALIDATOR?.trim()) bad();
+  let record: NonNullable<ReturnType<typeof parseEstateIssuer>>;
+  let revision: { keyId: string; akcsKeyId: string; publicKeyJwk: { kty: string; crv: string; x: string; y: string } };
+  try { record = parseEstateIssuer(env.ESTATE_ISSUER_RECORD)!; revision = JSON.parse(env.ISSUER_REVISION!); } catch { return bad(); }
+  const jose = record?.facets.find((f) => f.suite === 'es256-vc-jose'), sdJwt = record?.facets.find((f) => f.suite === 'es256-sd-jwt');
+  if (!record || record.statusMode !== 'vault' || record.agent.toLowerCase() !== pins.issuer || record.chainId !== pins.chainId || record.facets.length !== 2 ||
+      jose?.document.facet.keyId !== pins.facets[0] || sdJwt?.document.facet.keyId !== pins.facets[1] ||
+      !revision || Object.keys(revision).sort().join() !== 'akcsKeyId,keyId,publicKeyJwk' ||
+      // The revision key is named for the issuer's JOSE facet, as the builder creates it (`issuer-publication:<estate>-connect-1`).
+      revision.keyId !== 'issuer-publication:' + pins.facets[0].split(':').at(-1)) return bad();
+  const levels = (env.AKCS_ACCEPTED_PROTECTION_LEVELS ?? 'CVM_DERIVED,CVM_WRAPPED').split(',').map((v) => v.trim()).filter(Boolean) as AkcsProtectionLevel[];
+  const caller = (token: string): AgenticKmsConfig => ({ baseUrl: env.AKCS_BASE_URL!.trim(), tenantId: env.AKCS_TENANT_ID!.trim(),
+    tokenProvider: staticTokenProvider(loadSecret<'akcs-token'>(token)), acceptedProtectionLevels: levels });
+  const client = createPublicClient({ transport: http(env.RPC_URL.trim()) });
+  const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR!.trim() });
+  const { source, authorizeRelease } = publication;
+  let service: ReturnType<typeof createBrokeredPublication>;
+  try {
+    service = createBrokeredPublication({
+      publisher: { issuer: record, homeOrigin: pins.homeOrigin, now,
+        liveness: () => seams.liveness ? seams.liveness(record) : facetLiveness(record, { client: client as never, signatures, nowMs: now() }) },
+      source, authorizeRelease,
+      core: { createAkcsEs256Signer: seams.createSigner ?? createAkcsEs256Signer as never, issueStatusRevision: issueStatusRevision as never, verifyStatusRevision: verifyStatusRevision as never },
+      lists: caller(env.AKCS_ISSUER_TOKEN!), revisions: caller(env.AKCS_ISSUER_REVISION_TOKEN!),
+      keyId: revision.akcsKeyId, publicationKeyId: revision.keyId, publicKeyJwk: revision.publicKeyJwk,
+      evidence: revisionEvidenceClient(env.REVISION_EVIDENCE, env.REVISION_EVIDENCE_TOKEN, pins.estate),
+    });
+  } catch { return bad(); }
+  const publisher = createListPublisher({ now, issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, urls: statusSetUrls(pins.homeOrigin, pins.facets), store,
+    current: () => service.current(), publish: () => service.publish() });
+  return publisher;
 }
 
 /** The vault's own gate for one record operation of the issuer's (index.ts). Throws unless it is authorized. */
@@ -118,21 +196,26 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
 }
 
 const VERDICT = 'verdict';
+const PUBLISHED = 'published-status-set';
+const PUBLISHED_STATUS = 'published-status';
 interface ClockRpc {
   ensure(): Promise<number>;
   read(): Promise<ClockStatus>;
   verdict(receiptDigest: Hex32): Promise<Verdict | null>;
+  published(): Promise<PublishedStatusSet | null>;
+  lists(): Promise<ListPublicationStatus | null>;
 }
 
 /** The two classes as the Worker exports them. Their methods are the ones documented on the classes below. */
 export interface EstateIssuerWorker<E> {
   EstateMembershipHost: new (ctx: ExecutionContext, env: E) => WorkerEntrypoint<E>;
   IssuerPublicationClock: new (ctx: DurableObjectState, env: E) => DurableObject<E>;
+  IssuerPublicStatus: new (ctx: ExecutionContext, env: E) => WorkerEntrypoint<E>;
   /** From the Worker's own cron: arm the clock of a configured issuer. Nothing happens for an estate without one. */
   ensureClock(env: E): Promise<void>;
 }
 
-export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVault<E>): EstateIssuerWorker<E> {
+export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVault<E>, seams: ListPublisherSeams = {}): EstateIssuerWorker<E> {
   const clockOf = (env: E, pins: EstateIssuerPins): ClockRpc | null => {
     const ns = env.ISSUER_CLOCK;
     return ns ? ns.get(ns.idFromName(pins.issuer)) as unknown as ClockRpc : null;
@@ -151,7 +234,20 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
         now: Date.now, everyMs: pins.tickMs,
         storage: { get: (k) => storage.get(k), put: (k, v) => storage.put(k, v), getAlarm: () => storage.getAlarm(), setAlarm: (at) => storage.setAlarm(at) },
         async tick(words) {
-          const issuer = composeEstateIssuer(estateIssuerPorts(env, open, verdicts));
+          // The public lists are published inside the tick, on the clock and never on an issuance. What the publisher
+          // did is kept for the operator's status read.
+          const publishLists = async (publication: ListPublicationPorts) => {
+            const atMs = Date.now();
+            try {
+              const publisher = listPublisher(env, publication, pins, { get: () => storage.get<PublishedStatusSet>(PUBLISHED), put: (set) => storage.put(PUBLISHED, set) }, Date.now, seams);
+              if (publisher) await storage.put(PUBLISHED_STATUS, { atMs, ...(await publisher.run()) } satisfies ListPublicationStatus);
+            } catch (e) {
+              const error = e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published';
+              await storage.put(PUBLISHED_STATUS, { atMs, state: 'failed', error } satisfies ListPublicationStatus);
+              throw Error(error);
+            }
+          };
+          const issuer = composeEstateIssuer({ ...estateIssuerPorts(env, open, verdicts), publishLists });
           if (env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: 'pending' }; }
           return issuer.tick(words);
         },
@@ -166,6 +262,10 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     /** Arm the alarm if it is not armed. Returns the time of the next tick. */
     async ensure(): Promise<number> { return this.#clock().ensure(); }
     async read(): Promise<ClockStatus> { return this.#clock().read(); }
+    /** The public status set the clock last published: bytes any stranger may read. */
+    async published(): Promise<PublishedStatusSet | null> { return (await this.ctx.storage.get<PublishedStatusSet>(PUBLISHED)) ?? null; }
+    /** What the list publisher did on the last tick, for the operator. */
+    async lists(): Promise<ListPublicationStatus | null> { return (await this.ctx.storage.get<ListPublicationStatus>(PUBLISHED_STATUS)) ?? null; }
     /** The verdict the clock kept for this observation, for an issuance in another isolate. */
     async verdict(receiptDigest: Hex32): Promise<Verdict | null> {
       const kept = await this.ctx.storage.get<Verdict>(VERDICT);
@@ -207,7 +307,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
         const text = await request.text();
         if (text.length > 20_000) return refused();
         const body = (text ? JSON.parse(text) : {}) as { command?: CredentialStatusCommand; urgent?: unknown };
-        if (act === 'status') return json({ issuer: await issuer.read(), clock: clock ? await clock.read() : null });
+        if (act === 'status') return json({ issuer: await issuer.read(), clock: clock ? await clock.read() : null, lists: clock ? await clock.lists() : null });
         if (act === 'enrol') return json(await issuer.enrol());
         if (Object.keys(body).sort().join() !== 'command' && Object.keys(body).sort().join() !== 'command,urgent') return refused();
         return json(await issuer.change(body.command!, { urgent: body.urgent === true }));
@@ -244,7 +344,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     /** The operator's status read: the issuer (enrolled, founded, the schedule's record) and the clock. */
     async read(token: string) {
       const { issuer, clock } = await this.#caller(token, (p) => p.operatorSha256);
-      return { issuer: await issuer.read(), clock: clock ? await clock.read() : null };
+      return { issuer: await issuer.read(), clock: clock ? await clock.read() : null, lists: clock ? await clock.lists() : null };
     }
     async enrol(token: string) { return (await this.#caller(token, (p) => p.operatorSha256)).issuer.enrol(); }
     async change(command: CredentialStatusCommand, mode: { urgent?: boolean }, token: string) {
@@ -252,8 +352,28 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     }
   }
 
+  /**
+   * THE PUBLIC STATUS DOCUMENTS, for the Worker that serves them at the Home's origin (the estate runtime binds this
+   * as `ISSUER_PUBLISHED`, `entrypoint = "IssuerPublicStatus"`). Public bytes only, so it takes no token: the kept
+   * set, or a refusal. It signs nothing, reads no vault record and calls no service.
+   */
+  class IssuerPublicStatus extends WorkerEntrypoint<E> {
+    override async fetch(): Promise<Response> { return new Response(null, { status: 404 }); }
+    /** `path` is `/status/revision` or `/status/<facetKeyId>/<purpose>/0`. */
+    async get(path: string): Promise<ServedStatus> {
+      try {
+        const pins = estateIssuerPins(this.env.ESTATE_ISSUER_HOST);
+        const clock = clockOf(this.env, pins);
+        if (typeof path !== 'string' || path.length > 512 || !clock) return { status: 404, body: '{"error":"not_found"}', contentType: 'application/json' };
+        return servePublishedStatus(await clock.published(), { issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, homeOrigin: pins.homeOrigin, path, nowMs: Date.now() });
+      } catch {
+        return { status: 503, body: '{"error":"status_not_published"}', contentType: 'application/json' };
+      }
+    }
+  }
+
   return {
-    EstateMembershipHost, IssuerPublicationClock,
+    EstateMembershipHost, IssuerPublicationClock, IssuerPublicStatus,
     async ensureClock(env: E): Promise<void> {
       if (!env.ESTATE_ISSUER_HOST || !env.ISSUER_CLOCK) return;
       await clockOf(env, estateIssuerPins(env.ESTATE_ISSUER_HOST))!.ensure();
