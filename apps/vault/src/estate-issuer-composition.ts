@@ -18,7 +18,7 @@ import {
   credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
 import type { Address, Hex } from 'viem';
-import { createIssuerStatusActs, type IssuerActOptions } from './credential-status-acts.js';
+import type { IssuerActOptions } from './credential-status-acts.js';
 import { issuerStatusStore, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VaultRevConflictError } from './db.js';
 import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, memberSettledAt, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
@@ -144,7 +144,10 @@ export interface EstateIssuerPorts {
    * freshness limit. Nothing is kept after the request, and nothing is shared between two requests. `report`
    * receives the request's durations and counts by fixed name (numbers only).
    */
-  request?: { report: Record<string, number>; background?(work: Promise<unknown>): void };
+  request?: { report: Record<string, number> };
+  /** The clock's kept proofs, read by a request; and the clock's own keeping of them (credential-status-acts.ts). */
+  proofs?: IssuerActOptions['proofs'];
+  proven?: IssuerActOptions['proven'];
   /** The pause while an `open` waits for another request's signature. Default: a timer. */
   wait?(ms: number): Promise<void>;
   /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
@@ -311,6 +314,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   const approvedCommand = (operationId: string) => VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'approved-command:' + operationId;
   const status: IssuerActOptions = {
     profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets, said: (word: string) => say(word), count: (name) => span(name, 1),
+    ...(ports.proofs ? { proofs: ports.proofs } : {}), ...(ports.proven ? { proven: ports.proven } : {}),
     // The journal: anybody may read it. Only the clock and the operator move it, and only the operator enrols.
     authorize: async (request) => request.issuer === caip &&
       (request.action === 'read' || (acting !== null && (request.action !== 'enroll' || acting === 'operator'))),
@@ -401,9 +405,6 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     void readFinal().catch(() => undefined);
     const row = key ? ESTATE_CREDENTIAL_ROWS.find((r) => r.key === key) : undefined;
     if (row) void accredited(row).catch(() => undefined);
-    // An `open` names its row. Its credential is stored a few seconds later, and that needs the head's inventory
-    // proven: it is proven beside this request, and may finish after its answer. It says nothing about the person.
-    if (key) ports.request.background?.(createIssuerStatusActs(status).prove().catch(() => undefined));
   };
   const host = estateMembershipHost(
     { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },

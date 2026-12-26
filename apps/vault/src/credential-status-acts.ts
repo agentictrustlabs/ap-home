@@ -49,7 +49,11 @@ export interface IssuerActOptions extends JournalOptions {
   authorizeInventory(issuer:string): Promise<boolean>;
   authorizeStatus: CredentialStatusPorts['authorize'];
   /** Counts by fixed name, for the operator's log. */
-  count?(name:'inventory_replays'|'inventory_reused'|'inventory_prepared'):void;
+  count?(name:'inventory_replays'|'inventory_reused'|'inventory_shared'):void;
+  /** The proofs the issuer's clock keeps (`ProvenPart`), for an isolate that has not proven this head itself. */
+  proofs?:{ read(head:string,credentialDigest:Hex32,slots:readonly string[]):Promise<ProvenPart|null> };
+  /** The clock only: a proof just made, to keep. */
+  proven?(head:string,inventory:ProvenInventory):void;
 }
 /** The issuance record `enqueue` keeps itself, so its writes and its checks can overlap (spec 466 §2). */
 export interface IssuanceToKeep {
@@ -82,6 +86,19 @@ export interface IssuanceToKeep {
 type Inventory = { slots:Map<string,CredentialStatusValue>; credentials:Map<string,{ slots:Pair; history:string }> };
 export const MAX_KEPT_INVENTORIES = 2;
 const inventories = new Map<string,Inventory>();
+/** A whole proof in a form that can be stored. */
+export interface ProvenInventory { slots:[string,CredentialStatusValue][]; credentials:[string,{ slots:Pair; history:string }][] }
+/**
+ * What a delivery needs of a head's proof: this credential's entry (null when the head does not hold it), and the
+ * state of each slot asked about (null when the head does not hold it). The issuer's clock makes the proof in every
+ * act, before that head can be confirmed, and answers under the head's exact key or not at all. It is a cache of a
+ * result the head determines: without an answer the delivery replays the rows itself.
+ */
+export interface ProvenPart { own:{ slots:Pair; history:string }|null; states:(CredentialStatusValue|null)[] }
+const partOf=(i:Inventory,credentialDigest:string,slots:readonly string[]):ProvenPart=>
+  ({own:i.credentials.get(credentialDigest)??null,states:slots.map(s=>i.slots.get(s)??null)});
+export const provenPart=(kept:ProvenInventory,credentialDigest:string,slots:readonly string[]):ProvenPart=>
+  partOf({slots:new Map(kept.slots),credentials:new Map(kept.credentials)},credentialDigest,slots);
 /** What a new isolate starts with: nothing kept. */
 export const forgetInventories = () => inventories.clear();
 const inventoryKey = (h:CredentialStatusHeadV1) => [h.issuer,h.sequence,h.count,h.inventoryDigest].join(' ');
@@ -119,6 +136,7 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     inventories.delete(key);
     inventories.set(key,kept);
     while(inventories.size>MAX_KEPT_INVENTORIES)inventories.delete(inventories.keys().next().value!);
+    options.proven?.(key,{slots:[...kept.slots],credentials:[...kept.credentials]});
     return kept;
   }
   const pair=(slots:Pair)=>{
@@ -452,14 +470,15 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     check(confirmed && live?.sequence===confirmed.head.sequence);
     const sequence=confirmed.head.sequence;
     let waiting=await live.items;
-    let inventory=inventories.get(inventoryKey(confirmed.head));
-    if(!inventory) {
+    const key=inventoryKey(confirmed.head), ids=slots.map(slotId), here=inventories.get(key);
+    let part=here?partOf(here,credentialDigest,ids):await options.proofs?.read(key,credentialDigest,ids).catch(()=>null)??null;
+    if(!part) {
       options.count?.('inventory_replays');
-      inventory=restore(confirmed.head,await histories());
+      part=partOf(restore(confirmed.head,await histories()),credentialDigest,ids);
       waiting=await intake(sequence);
     } else {
-      options.count?.('inventory_reused');
-      const known=inventory.credentials.get(credentialDigest);
+      options.count?.(here?'inventory_reused':'inventory_shared');
+      const known=part.own;
       if(known) {
         // Its own two records, live: still there, not withdrawn, and the history the head commits to.
         const [snapshot,items]=await Promise.all([store.load(credentialDigest),intake(sequence)]);
@@ -467,14 +486,14 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
         waiting=items;
       }
     }
-    const own=inventory.credentials.get(credentialDigest);
+    const own=part.own;
     if(own)check(same({slots:own.slots},{slots}));
     else {
       const kept=waiting.find(i=>i.resource===intakePrefix(sequence)+'origin:'+credentialDigest)?.data;
       check(kept?.kind==='origin' && kept.origin.credentialDigest===credentialDigest && same({slots:kept.origin.slots},{slots}));
     }
-    for(const slot of slots) {
-      const hit=inventory.slots.get(slotId(slot));
+    check(part.states.length===slots.length);
+    for(const hit of part.states) {
       check(own ? hit==='valid' : !hit);
     }
     // A suspension or revocation already kept for the next act: the lists still read valid, the issuer does not.
@@ -484,20 +503,8 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     return {receiptDigest:confirmed.receiptDigest,sequence:confirmed.head.sequence,freshUntilMs:confirmed.freshUntilMs};
   }
 
-  /**
-   * Prove the inventory of the current confirmed head now, if this isolate has not, so a delivery a few seconds later
-   * finds it (spec 466). The same replay under the same checks as `covers` makes; it decides nothing and tells nothing.
-   * A refused replay is not kept: the delivery makes its own and meets the same refusal.
-   */
-  async function prove():Promise<void> {
-    const confirmed=await journal.readLatestConfirmedHead(issuer);
-    if(!confirmed || inventories.has(inventoryKey(confirmed.head)))return;
-    options.count?.('inventory_prepared');
-    restore(confirmed.head,await histories());
-  }
-
   return {
-    reserve,enqueue,defer,publish,covers,prove,
+    reserve,enqueue,defer,publish,covers,
     async finalize(operation:Hex32,head:CredentialStatusHeadV1) {
       const proposed=structuredClone(head);
       restore(proposed,await histories());

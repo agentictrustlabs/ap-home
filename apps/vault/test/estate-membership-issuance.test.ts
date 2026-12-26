@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStatusBitstring, credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, setStatusBit,
   type CredentialStatusCommand, type CredentialStatusHeadV1, type CredentialStatusHistoryV1, type Hex32 } from '@agenticprimitives/verifiable-credentials';
-import { createIssuerStatusActs, forgetInventories, type IssuerActOptions } from '../src/credential-status-acts.js';
+import { createIssuerStatusActs, forgetInventories, provenPart, type IssuerActOptions, type ProvenInventory, type ProvenPart } from '../src/credential-status-acts.js';
 import { issuerStatusStore } from '../src/credential-status-store.js';
 import { createPublicationJournal, statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
@@ -147,7 +147,7 @@ async function setup(owner: `0x${string}` = OWNER) {
         return vault.writeGuarded(o, resource, data, cond);
       } } as never });
   };
-  return { written, counts, exec: db.exec, service, raced, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
+  return { options, written, counts, exec: db.exec, service, raced, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
     publicOutputs, calls, pass: (ms: number) => { time += ms; } };
 }
 
@@ -602,6 +602,37 @@ describe.runIf(sqliteAvailable)('the inventory behind a delivery', () => {
     const { inventory_replays } = w.counts;
     await expect(w.acts.covers(w.b.credentialDigest, w.b.slots)).rejects.toThrow();
     expect(w.counts.inventory_replays).toBe(inventory_replays + 1);
+  });
+
+  it('takes a kept proof only under this exact head, and replays without one', async () => {
+    const w = await published();
+    let kept: { head: string; inventory: ProvenInventory } | null = null;
+    const asked: string[] = [];
+    let answer: (head: string, d: string, s: readonly string[]) => Promise<ProvenPart | null> = async (head, d, s) => kept?.head === head ? provenPart(kept.inventory, d, s) : null;
+    const acts = createIssuerStatusActs({ ...w.options, count: (n) => { asked.push(n); }, proven: (head, inventory) => { kept = { head, inventory: structuredClone(inventory) }; },
+      proofs: { read: (...a) => answer(...a) } });
+    const covers = async (x: typeof w.a, slots = x.slots) => { forgetInventories(); asked.length = 0; const r = await acts.covers(x.credentialDigest, slots).then(() => 'covered', () => 'refused'); return [r, ...asked]; };
+    // Nothing kept: it proves the head itself, and the proof is offered to be kept.
+    expect(await covers(w.a)).toEqual(['covered', 'inventory_replays']);
+    expect(await covers(w.a)).toEqual(['covered', 'inventory_shared']);
+    // Another credential's slots, and a credential the head does not hold and nothing waits for.
+    expect(await covers(w.a, w.b.slots)).toEqual(['refused', 'inventory_shared']);
+    forgetInventories();
+    await expect(acts.covers(hash('9'), w.a.slots)).rejects.toThrow();
+    // A clock that cannot be reached, or has another head's proof only: the delivery replays.
+    const reads = answer;
+    answer = async () => { throw Error('unreachable'); };
+    expect(await covers(w.a)).toEqual(['covered', 'inventory_replays']);
+    answer = (head, d, s) => reads('another ' + head, d, s);
+    expect(await covers(w.a)).toEqual(['covered', 'inventory_replays']);
+    answer = reads;
+    // A revocation that waits for the next act stops the delivery although the kept proof says valid.
+    expect(await covers(w.a)).toEqual(['covered', 'inventory_shared']);
+    expect(await w.acts.defer(w.revoke(w.a.credentialDigest))).toMatchObject({ outcome: 'queued' });
+    expect(await covers(w.a)).toEqual(['refused', 'inventory_shared']);
+    // The credential's own records are still read live.
+    await w.vault.tombstone(owner, statusOf(w.b.credentialDigest));
+    expect(await covers(w.b)).toEqual(['refused', 'inventory_shared']);
   });
 
   it('with the head already proven, still reads the delivered credential’s own records live', async () => {

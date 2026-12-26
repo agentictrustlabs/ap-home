@@ -135,15 +135,13 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     return input + '.' + b64u(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(input))));
   };
   const settings = { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: 41, issuer, keyId: pins.keyId, akcsKeyId: 'k' };
-  /** The runtime's part: open, sign the credential the records require, hand it back. `between`: what happens while the
-   *  authority signs (seconds, live). */
-  async function issue(to: string = member, operation: Hex32 = hex('a', 64) as Hex32, between?: () => Promise<void>) {
+  /** The runtime's part: open, sign the credential the records require, hand it back. */
+  async function issue(to: string = member, operation: Hex32 = hex('a', 64) as Hex32) {
     const at = Math.floor(Date.now() / 1000);
     const openedReply = await post('/v1/estate-membership/open', { member: to, custody: { kind: 'eoa', address: eoa }, operation, observedAt: at, expiresAt: at + 300 }, tokens.caller);
     if (openedReply.status !== 200) return { status: openedReply.status, state: 'refused' };
     const reply = await openedReply.json() as { state: string; connection: { member: string; operation: string; observedAt: number }; slots: { list: string; index: number }[] };
     if (reply.state !== 'open') return { status: 200, ...reply };
-    await between?.();
     const credential = await sign(estateCredential(ESTATE_CREDENTIAL_TYPES.member, settings, reply.connection, reply.slots));
     const recorded = await post('/v1/estate-membership/record', { operation: reply.connection.operation, credential }, tokens.caller);
     return { status: recorded.status, ...(await recorded.json() as { state: string; credential?: string }), operation: reply.connection.operation };
@@ -168,7 +166,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   }
   const outside = () => ({ commitment: town.commitment(), sent: out.sent.length, observer: out.observer.length, commons: commons.s.calls.length,
     schedule: JSON.stringify(store.sqlite.prepare("SELECT rev FROM vault_objects WHERE resource LIKE '%credential.publication:journal:%'").all()) });
-  return { store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
+  return { clockStore: storage, store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
 }
 
 describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint', () => {
@@ -495,29 +493,28 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       await w.clock().alarm();
       await w.tick();
     };
-    /** The trips of one issuance's two requests. `cold`: in an isolate that has proven no head yet. */
-    const trips = async (cold: boolean, elsewhere = false) => {
+    /** The trips of one issuance's two requests. `cold`: in an isolate that has proven no head yet. `lost`: and the
+     *  clock has no proof of it either. */
+    const trips = async (cold: boolean, lost = false) => {
       lines.length = 0;
       if (cold) forgetInventories();
-      // `open`'s proof is done by the time the signature is. `elsewhere`: the record reaches an isolate that has none.
-      const signing = async () => { await Promise.all(w.waiting); if (elsewhere) forgetInventories(); };
-      expect(await w.issue(at(issued, 40), at(issued, 64), signing)).toMatchObject({ state: 'delivered' });
+      if (lost) w.clockStore.delete('proven-inventories');
+      expect(await w.issue(at(issued, 40), at(issued, 64))).toMatchObject({ state: 'delivered' });
       issued++;
       const of = (step: string) => lines.find((l) => l.kind === 'issuer_request' && l.step === step)!.spans!;
-      return { open: of('open').vault_trips, record: of('record').vault_trips, replays: of('record').inventory_replays ?? 0 };
+      return { open: of('open').vault_trips, record: of('record').vault_trips, replays: of('record').inventory_replays ?? 0, shared: of('record').inventory_shared ?? 0 };
     };
     try {
       await upTo(5);
-      const few = [await trips(true), await trips(false), await trips(true, true)];
+      const few = [await trips(true), await trips(true, true), await trips(false)];
       await upTo(200);
-      const many = [await trips(true), await trips(false), await trips(true, true)];
-      for (const [cold, warm, elsewhere] of [few, many]) {
+      const many = [await trips(true), await trips(true, true), await trips(false)];
+      for (const [cold, lost, warm] of [few, many]) {
         expect(warm).toMatchObject({ record: 16, replays: 0 });
-        expect(cold).toMatchObject({ record: 16, replays: 0 });     // `open` proved the inventory, beside its own work
-        expect(elsewhere).toMatchObject({ record: 18, replays: 1 });  // it proves the inventory itself, and reads the intake again after it
+        expect(cold).toMatchObject({ record: 16, replays: 0, shared: 1 });   // the clock's proof of this head
+        expect(lost).toMatchObject({ record: 18, replays: 1, shared: 0 });   // the inventory, and the intake again after it
         // Ten, and one more for each index that turned out to be taken.
-        expect(warm!.open).toBeGreaterThanOrEqual(10); expect(warm!.open).toBeLessThanOrEqual(14);   // with the look at which head is current
-        expect(cold!.open).toBeLessThanOrEqual(16);                 // the proof's reads, the same few however many credentials
+        for (const { open } of [cold!, lost!, warm!]) { expect(open).toBeGreaterThanOrEqual(10); expect(open).toBeLessThanOrEqual(12); }
       }
     } finally { log.mockRestore(); }
   }, 60_000);
