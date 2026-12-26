@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeAbiParameters, recoverAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, sign } from 'viem/accounts';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
-import { A2A_ANY_SKILL, checkSessionWireShape, skillSelector } from '@agenticprimitives/a2a';
+import { A2A_ANY_SKILL, checkSessionWireShape, parseSessionWrappedSignature, skillSelector } from '@agenticprimitives/a2a';
 import { CHAIN_ID, CONTRACTS } from '../lib/chain';
 import { issueOrgConsultRoutingDelegation, issueServiceLibraryReadWire, LIBRARY_GRANTED_READ_SKILL, SERVICE_READ_WIRE_VALIDITY_SECONDS, type DelegationWire } from '../lib/delegation';
 import { parseWorkspaceReadRequest, workspaceReadAdmission, workspaceReadRefusal, workspaceReadReturnUrl } from '../lib/workspace-read-ceremony';
@@ -44,7 +44,7 @@ describe('issueServiceLibraryReadWire — the wire the custodian signs', () => {
 
   it('is signed by the CUSTODIAN over the EIP-712 delegation digest — what the service SA\'s ERC-1271 checks (never session-wrapped)', async () => {
     const d = await issueServiceLibraryReadWire(SVC, SESSION_KEY, PUB, signer);
-    expect(d.signature.startsWith('0x51')).toBe(false);
+    expect(parseSessionWrappedSignature(d.signature)).toBeNull(); // not its first byte: 1 in 256 plain signatures begins with 0x51
     const digest = hashDelegation({ ...d, signature: '0x' }, CHAIN_ID, CONTRACTS.delegationManager);
     expect((await recoverAddress({ hash: digest, signature: d.signature })).toLowerCase()).toBe(SVC);
   });
