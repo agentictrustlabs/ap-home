@@ -435,6 +435,24 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   });
 
   /**
+   * THE TOWN'S DECISION IS KEPT CURRENT BY BEING ASKED (spec 466 L16). The town's accreditation service keeps a
+   * decision current, on its own clock and at its own final heads, for as long as somebody keeps asking for it
+   * (three minutes after the last question); a question after that is answered by a new walk of the chain, which
+   * takes about seven seconds. On an estate where people arrive minutes apart, every issuance paid for that walk.
+   * So the clock asks, once per tick and for each row this issuer issues: the same question an issuance asks, about
+   * the issuer and the row, never about a person, on the schedule and never because of an issuance.
+   * The answer is NOT kept here and decides nothing here: every issuance still asks the town itself, and the town
+   * still answers from its own verified state. A failed question changes nothing and is asked again next tick.
+   */
+  async function keepAccreditationCurrent(): Promise<void> {
+    if (acting !== 'clock' || !accreditation) return;
+    const issued = ESTATE_CREDENTIAL_ROWS.filter((row) => row.key === 'member' || !!ports.mailbox);
+    // A "not accredited" or an unavailable town is said in the tick's words, as an issuance would meet it. The tick
+    // itself has not failed.
+    await Promise.all(issued.map((row) => askAccredited(row).catch(() => 'unknown')));
+  }
+
+  /**
    * THE RECEIPTS ARE BOUNDED (spec 466 L10). Every confirmed reading leaves one receipt record, about one every two
    * minutes, and nothing removed them. A receipt is used by the journal and by delivery only inside its life: five
    * minutes from its observation (`observation` in the journal refuses it after that, whatever is stored). So the
@@ -469,6 +487,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     async tick(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
       words = said; spans = report; verified = new Map();
       const reply = await as('clock', () => host.publication.tick());
+      await as('clock', keepAccreditationCurrent);
       // Only after a tick that confirmed a reading: the journal then names a receipt written in this run.
       if (reply.state === 'observed') await as('clock', pruneReceipts);
       return reply;
