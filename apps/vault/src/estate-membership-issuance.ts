@@ -103,6 +103,8 @@ export interface MembershipIssuanceOptions {
 /** How long an `open` that lost the row to another `open` waits for the winner's signed credential: tries × pause. */
 export const OPEN_JOIN_TRIES = 10;
 export const OPEN_JOIN_WAIT_MS = 3_000;
+/** An unsigned issuance observed less than this long ago is taken to be in the hands of the request that opened it. */
+export const OPEN_JOIN_YOUNG_SECONDS = 60;
 const refuse = (code: string): never => { throw Error(code); };
 const hash = (v: unknown): v is Hex32 => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
 const custodyOf = (v: unknown): MemberCustody | null => {
@@ -183,8 +185,15 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (row?.deleted) refuse('membership_delivery_invalid');
     const current = row ? await load((row.data as { operation: Hex32 }).operation) : null;
     if (row && (!current || current.key !== key)) refuse('membership_delivery_invalid');
-    if (current && usable(current.d)) return current.d.signed ? advance(current.d.connection.operation) :
-      { state: 'open', connection: current.d.connection, slots: current.d.slots };
+    if (current && usable(current.d)) {
+      if (current.d.signed) return advance(current.d.connection.operation);
+      // Opened moments ago and not signed yet: another request is signing it now (the request made at sign-in, or
+      // the other half of a race). This one waits for that signature and goes on from the record, instead of asking
+      // for a second signature over the same document (spec 466 L7). Older than that, the first request has stopped,
+      // and this one is handed the connection to sign.
+      if (seconds() - current.d.connection.observedAt < OPEN_JOIN_YOUNG_SECONDS) return join(pointer, key);
+      return { state: 'open', connection: current.d.connection, slots: current.d.slots };
+    }
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
     if (await t.accept(structuredClone(connection), structuredClone(evidence)) !== true) {
       // A "no" that only waits for the chain is said apart (spec 466 L6). A failed read here is a refusal.

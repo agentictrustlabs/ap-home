@@ -105,7 +105,7 @@ export interface VerdictCache {
   put(receiptDigest: Hex32, verdict: Verdict): Promise<void>;
 }
 
-/** Receipt records: kept for three lives, the newest always, and removed a bounded number per tick (spec 466 L10). */
+/** Receipt records: kept for three lives, the newest always, and removed a bounded number per tick (spec 466 L17). */
 export const RECEIPT_KEEP_MS = 15 * 60_000;
 export const RECEIPT_KEEP_NEWEST = 8;
 export const RECEIPT_PRUNE_MAX = 24;
@@ -145,6 +145,8 @@ export interface EstateIssuerPorts {
    * receives the request's durations and counts by fixed name (numbers only).
    */
   request?: { report: Record<string, number> };
+  /** The pause while an `open` waits for another request's signature. Default: a timer. */
+  wait?(ms: number): Promise<void>;
   /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
   send: SendAsAgent | null;
   verdicts: VerdictCache;
@@ -402,7 +404,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   };
   const host = estateMembershipHost(
     { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },
-    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), memberSettled: memberSettledAt(town), submit, observe, begin,
+    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), memberSettled: memberSettledAt(town), submit, observe, begin, ...(ports.wait ? { wait: ports.wait } : {}),
       periodMs: pins.periodMs ?? DEFAULT_PERIOD_MS, publicKeyJwk: pins.publicKeyJwk, ...(ports.mailbox ? { mailbox: ports.mailbox } : {}) },
     pins.callerSha256);
   const store = issuerStatusStore(vault, owner, pins.chainId);
@@ -453,7 +455,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
 
   /**
-   * THE RECEIPTS ARE BOUNDED (spec 466 L10). Every confirmed reading leaves one receipt record, about one every two
+   * THE RECEIPTS ARE BOUNDED (spec 466 L17). Every confirmed reading leaves one receipt record, about one every two
    * minutes, and nothing removed them. A receipt is used by the journal and by delivery only inside its life: five
    * minutes from its observation (`observation` in the journal refuses it after that, whatever is stored). So the
    * clock removes receipts that can no longer be used:

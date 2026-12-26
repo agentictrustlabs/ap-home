@@ -1592,6 +1592,9 @@ app.post('/session/estate-membership', async (c) => {
       const receipt = asked === undefined ? undefined : relayed;
       return {
         ...settings, issuer: services.issuer, verify: services.verifyFor(row), row, receipt, now: Date.now, custody,
+        // Spec 466 L7: only these two answers mean "her vault is not ready for this Home yet".
+        vaultNotReady: (e) => e instanceof CredentialFailure && (e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required'),
+        background: (work) => { try { c.executionCtx.waitUntil(work); } catch { /* no execution context (a test) */ } },
         read: () => credentialStep('credential_vault_unavailable', async () => {
           const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, [row.holderFlag]: true });
           if (read.ok !== true || read.recordType !== recordType || read.data === undefined) throw Error('vault_read_failed');

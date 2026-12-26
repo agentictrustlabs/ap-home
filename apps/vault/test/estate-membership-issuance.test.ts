@@ -114,9 +114,11 @@ async function setup() {
     email: { policyDigest: hash('5'), accept: accepted, badge: emailBadge, interval: (c: Record<string, unknown>) => ({ from: Number(c.from), until: Number(c.until) }) },
   };
   const pins = { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: { kty, crv, x, y } };
-  const service = createMembershipIssuance({ acts, vault, pins, now: () => time, types });
+  // A request that finds a young unsigned issuance waits for its signature (spec 466 L7). Here the wait is instant.
+  const wait = async () => {};
+  const service = createMembershipIssuance({ acts, vault, pins, now: () => time, types, wait });
   /** The same issuer with the member row only, as on a host that has no mailbox verifier. */
-  const memberOnly = () => createMembershipIssuance({ acts, vault, pins, now: () => time, types: { member: types.member } });
+  const memberOnly = () => createMembershipIssuance({ acts, vault, pins, now: () => time, types: { member: types.member }, wait });
   const propose = (m = member, operation = hash('a')) => ({ member: m, custody: { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) }, operation, observedAt: at(), expiresAt: at() + 300 });
   const receipt = 'aGVhZGVy.cGF5bG9hZA.c2ln';
   const proposeEmail = (m = member, operation = hash('d')) => ({ type: 'email' as const, member: m, receipt, operation, observedAt: at(), expiresAt: at() + 300 });
@@ -174,6 +176,32 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     expect(waits).toHaveLength(10);
     expect(joined).toEqual(winner);                                 // the same connection and slots: the same document
     expect(joined).toMatchObject({ state: 'open', connection: { operation: hash('b') } });
+  });
+
+  it('a request that finds an issuance opened moments ago and not signed waits for its signature; an old one it signs itself (spec 466 L7)', async () => {
+    const { service, raced, propose, sign, badge, pass } = await setup();
+    const first = await service.open(propose());
+    if (first.state !== 'open') throw Error();
+    // Opened moments ago by another request, which signs while this one waits.
+    const waits: number[] = [];
+    const waiter = raced(async () => {}, async (ms) => {
+      waits.push(ms);
+      if (waits.length === 2) await service.record({ operation: hash('a'), credential: await sign(badge(first.connection, first.slots)) });
+    });
+    const joined = await waiter.open(propose(member, hash('c')));
+    expect(waits).toEqual([3_000, 3_000]);
+    expect(joined).toMatchObject({ operation: hash('a') });
+    expect(['pending', 'delivered']).toContain(joined.state);          // it went on from the signed record: no second signature asked
+
+    // Opened over a minute ago and still not signed: that request has stopped. This one is handed the connection.
+    const b = await setup();
+    const stale = await b.service.open(b.propose());
+    b.pass(61_000);
+    const none: number[] = [];
+    const later = await b.raced(async () => {}, async (ms) => { none.push(ms); }).open(b.propose(member, hash('c')));
+    expect(none).toEqual([]);
+    expect(later).toEqual(stale);
+    void pass;
   });
 
   it('keeps the first observation and one reservation per member across retries', async () => {

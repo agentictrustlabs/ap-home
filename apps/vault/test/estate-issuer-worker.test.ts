@@ -92,7 +92,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     if (owner !== issuer) throw Error('issuer_vault_key_unauthorized');
     out.opens.push(op + ' ' + resource);
     return stamped;
-  }, seams);
+  }, { wait: async () => {}, ...seams });
   const env: EstateIssuerEnv = {
     ESTATE_ISSUER_HOST: JSON.stringify(pins), RPC_URL: 'https://town-rpc.example', COMMONS_RPC_URL: 'https://commons-rpc.example',
     TOWN_FINALITY: town.finality, COMMONS_FINALITY_URL: undefined, COMMONS_FINALITY: commons.finality, ISSUER_OBSERVER_URL: 'https://observer.example',
@@ -492,7 +492,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(w.out.accreditation).toBeGreaterThan(asked);
   });
 
-  it('keeps a bounded number of observation receipts: the clock removes those past their use, never the ones in use (spec 466 L10)', async () => {
+  it('keeps a bounded number of observation receipts: the clock removes those past their use, never the ones in use (spec 466 L17)', async () => {
     const w = await world();
     await w.enrol();
     const receipts = async () => (await w.store.vault.livePrefix(issuer, 'vault:credential.publication:0x')).length;

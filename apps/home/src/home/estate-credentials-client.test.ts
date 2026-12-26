@@ -42,6 +42,20 @@ describe('the one request for the estate’s credentials', () => {
     await requestEstateCredentials('session-a', 'connect');
     expect(calls).toHaveLength(2);
   });
+  it('does not keep the refusal of the request made at sign-in, before the vault is ready (spec 466 L7)', async () => {
+    answer = (n) => n === 1 ? { status: 409, body: { error: 'credential_vault_grant_required' } }
+      : { status: 200, body: { enabled: true, emailOffered: true, results: { member, email } } };
+    expect(await requestEstateCredentials('session-a', 'connect', 0, true)).toEqual({ kind: 'blocked', reason: 'renew-grant' });
+    // Nothing was kept: the page's own request (a recent answer would be reused) asks again and shows the views.
+    expect(await requestEstateCredentials('session-a', 'connect', 5_000)).toMatchObject({ kind: 'ready' });
+    expect(calls).toHaveLength(2);
+    // A returning person's early request IS the answer: it is kept and reused.
+    forgetEstateCredentials();
+    answer = () => ({ status: 200, body: { enabled: true, emailOffered: true, results: { member, email } } });
+    await requestEstateCredentials('session-b', 'connect', 0, true);
+    await requestEstateCredentials('session-b', 'connect', 5_000);
+    expect(calls).toHaveLength(3);
+  });
   it('never lets a read stand in for a connection', async () => {
     answer = () => ({ status: 200, body: { enabled: true, emailOffered: false, results: { member: { held: false } } } });
     await requestEstateCredentials('session-a', 'status');

@@ -82,6 +82,36 @@ describe('the membership ceremony', () => {
     expect(one.worlds.email.writes).toHaveLength(1);
     expect(ESTATE_CREDENTIAL_TYPES.email.key).toBe('email');
   });
+  it('begins the estate’s part when the only thing wrong is that the person’s vault is not ready, and still fails as before (spec 466 L7)', async () => {
+    const notReady = Error('credential_vault_grant_required');
+    const make = (over: Partial<MembershipHomePorts> = {}) => {
+      const issue = vi.fn(async () => ({ pending: true as const, signed: true as const }));
+      const kept: Promise<unknown>[] = [];
+      const w = world(null, { issue });
+      const ports: MembershipHomePorts = { ...w.ports, read: async () => { throw notReady; },
+        vaultNotReady: (e) => e === notReady, background: (work) => { kept.push(work); }, ...over };
+      return { issue, kept, w, act: (action: string) => membershipAction(ports, { action }) };
+    };
+    const a = make();
+    await expect(a.act('connect')).rejects.toBe(notReady);                       // the request fails exactly as before
+    expect(a.issue).toHaveBeenCalledWith({ member: expected.member, custody: a.w.ports.custody, chainId: 22, operation: membershipOperation('hope', expected, 0) });
+    expect(a.kept).toHaveLength(1);                                             // and the estate's part is left running
+    await Promise.all(a.kept);
+    expect(a.w.writes).toHaveLength(0);                                         // nothing kept, nothing delivered
+    // Not on a read (`status`), not for any other failure, not without a way to keep it running, not without custody.
+    for (const [over, action] of [[{}, 'status'], [{ read: async () => { throw Error('vault_read_failed'); } }, 'connect'],
+      [{ background: undefined }, 'connect'], [{ custody: undefined }, 'connect']] as const) {
+      const b = make(over as Partial<MembershipHomePorts>);
+      await expect(b.act(action)).rejects.toThrow();
+      expect(b.issue).not.toHaveBeenCalled();
+    }
+  });
+  it('carries "signed" on a pending view only when the estate holds the signed credential', async () => {
+    const signed = world(null, { issue: async () => ({ pending: true as const, signed: true as const }) });
+    expect(await signed.act('connect')).toEqual({ held: false, pending: true, signed: true });
+    const checking = world(null, { issue: async () => ({ pending: true as const }) });
+    expect(await checking.act('connect')).toEqual({ held: false, pending: true });
+  });
   it('says pending while the estate has not published the status yet, with the same operation on the retry', async () => {
     const issue = vi.fn(async () => ({ pending: true as const }));
     const w = world(null, { issue });

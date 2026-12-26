@@ -37,6 +37,8 @@ export type { MembershipIssuerSettings };
 export interface MembershipHostAuthority extends IssuerActOptions, Pick<ScheduledPublicationOptions, 'submit' | 'observe' | 'periodMs'> {
   /** The estate's member rule, read by the operator now (`memberCustodyRule`). The runtime's word alone is not acceptance. */
   acceptMember(connection: MembershipConnection, custody: MemberCustody): Promise<boolean>;
+  /** The pause while an `open` waits for another request's signature (estate-membership-issuance.ts `wait`). */
+  wait?(ms: number): Promise<void>;
   /** The start of an issuance request (estate-membership-issuance.ts `begin`). */
   begin?(key?: EstateCredentialTypeKey): void;
   /** Is the member's agent on the estate's chain at a verified final head? Asked only after the member rule said no,
@@ -51,7 +53,7 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
 }
 
 export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
-  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, begin, ...status } = authority;
+  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, begin, wait, ...status } = authority;
   const issuer = settings.issuer.toLowerCase();
   if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
     throw Error('membership_host_pins');
@@ -74,7 +76,7 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) => await memberSettled(connection.member) === false } : {}),
   });
   const service = createMembershipIssuance({
-    acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}),
+    acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}), ...(wait ? { wait } : {}),
     pins: { estate: settings.estate, chainId: settings.chainId, issuer, publicKeyJwk },
     types: { member: entry(ESTATE_CREDENTIAL_TYPES.member), ...(mailbox ? { email: entry(ESTATE_CREDENTIAL_TYPES.email) } : {}) },
   });

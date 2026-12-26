@@ -279,12 +279,20 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const cancel = () => { active = false; };
     // A linked email can grant sign-in only. After activation settles, even
     // a failed key bind must let the endpoint ask for custody confirmation.
-    void Promise.all([vaultReady, interactionsReady]).then(() => {
+    // Ring 0 spec 466 L7: the estate's part of an issuance (custody at a final head, approval, evidence, signature)
+    // does not touch her vault, so it is begun NOW, beside the vault's setup, by the same request. For a new person
+    // the runtime answers that her vault is not ready (as it must: nothing can be kept yet) and leaves the estate's
+    // part running; the request below, made once the vault is ready, goes on from it. For a returning person whose
+    // vault is ready this is already the whole request. The endpoint enforces custody and consent either way.
+    const early = requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
+    void Promise.all([vaultReady, interactionsReady]).then(async () => {
       if (!active) return;
       setPreparedSession(session);
       // Ring 0 spec 465 §6.3: one request, right after sign-in, for the credentials this estate issues (Estate Member,
       // and Email Verified from the sign-in code's receipt, which is good for five minutes). Nothing for the person to
       // do, safe to repeat, and an estate that issues none answers that it does not. The Credentials page shows it.
+      const first = await early;
+      if (!active || first?.kind === 'ready' || first?.kind === 'off') return;
       void requestEstateCredentials(session.token, 'connect').catch(() => undefined);
     });
     // ap-town spec 431 D2 — every person has a treasury with 1,000 SHQ. Made here, once per agent per browser, only

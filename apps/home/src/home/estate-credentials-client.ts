@@ -53,8 +53,9 @@ const tell = () => { for (const l of listeners) l(); };
  * Ask the estate for the person's credentials (`connect`), or only read what is held (`status`). Safe to repeat: the
  * runtime asks the issuer only when nothing usable is held. A request already in flight for this session is shared,
  * and a read newer than `maxAgeMs` is returned as it is, so sign-in and the page opening make one request, not two.
+ * `early` marks the request made at sign-in beside the vault's setup: an answer that is not a view is not kept.
  */
-export function requestEstateCredentials(token: string, action: 'connect' | 'status' = 'connect', maxAgeMs = 0): Promise<EstateCredentialsRead> {
+export function requestEstateCredentials(token: string, action: 'connect' | 'status' = 'connect', maxAgeMs = 0, early = false): Promise<EstateCredentialsRead> {
   const entry = entryFor(token);
   if (entry.inflight) {
     // A read in flight does not stand in for a connection: the connection is made once the read has answered.
@@ -65,7 +66,12 @@ export function requestEstateCredentials(token: string, action: 'connect' | 'sta
   if (entry.read && maxAgeMs > 0 && Date.now() - entry.at < maxAgeMs && (action === 'status' || entry.last === 'connect')) return Promise.resolve(entry.read);
   entry.asking = action;
   const run = ask(token, action).catch((): EstateCredentialsRead => ({ kind: 'blocked', reason: 'unavailable' })).then((read) => {
-    if (current?.entry === entry) { entry.read = read; entry.at = Date.now(); entry.last = action; entry.inflight = null; tell(); }
+    if (current?.entry === entry) {
+      // The request made at sign-in, before the person's vault is ready (spec 466 L7), only starts the estate's part.
+      // Its refusal is expected and is not what the page shows: the request made once the vault is ready is.
+      if (!(early && read.kind !== 'ready' && read.kind !== 'off')) { entry.read = read; entry.at = Date.now(); entry.last = action; }
+      entry.inflight = null; tell();
+    }
     return read;
   });
   entry.inflight = run;

@@ -22,7 +22,7 @@ export interface MembershipIssuer {
   /** The credential for this connection, or `pending` while the issuer's status is not publicly confirmed. Null = refused.
    *  `type` names a row of the estate's table and is absent for the member row, whose order is unchanged. Any other
    *  row's order carries that row's evidence too: for `email`, the mailbox challenge `receipt` (a compact JWS). */
-  issue(order: { type?: EstateCredentialTypeKey; member: string; custody: MembershipCustody; receipt?: string; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true } | null>;
+  issue(order: { type?: EstateCredentialTypeKey; member: string; custody: MembershipCustody; receipt?: string; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true; signed?: true } | null>;
 }
 
 export interface MembershipHomePorts {
@@ -40,6 +40,11 @@ export interface MembershipHomePorts {
   row?: EstateCredentialTypeRow;
   /** The mailbox challenge receipt the request carried, for a row whose evidence it is. Relayed, never read here. */
   receipt?: string;
+  /** Is this failure of `read` only "the person's vault is not ready for this Home yet" (a new person, moments after
+   *  sign-in)? Then, and only then, the estate's issuance is begun without waiting for the vault (spec 466 L7). */
+  vaultNotReady?(error: unknown): boolean;
+  /** Keep a promise running after the reply (the Worker's `waitUntil`). Absent: nothing is begun early. */
+  background?(work: Promise<unknown>): void;
 }
 
 /** One operation per connection and type, the same on every retry; a new one only after a credential was kept (a
@@ -55,7 +60,25 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
     throw new Error('invalid_action');
   const { estate, expected, verify } = ports;
   const row = ports.row ?? ESTATE_CREDENTIAL_TYPES.member;
-  const record = await ports.read();
+  let record: MembershipRecordV1 | null;
+  try { record = await ports.read(); }
+  catch (e) {
+    // BEGUN AT SIGN-IN, BESIDE THE VAULT'S SETUP (spec 466 L7). A new person's vault is not ready for some seconds
+    // after sign-in, and the estate's part of an issuance (custody at a final head, approval, evidence, signature,
+    // the issuer's own records) does not touch her vault at all. So when the only thing wrong is that her vault is
+    // not ready, the estate's part is begun now and left running; this request still fails exactly as before. The
+    // request the Home makes once the vault is ready finds the issuance in flight or signed and goes on from it:
+    // one issuance, one mechanism. Nothing is delivered, kept or shown by this.
+    // A person who has no vault can hold nothing, so there is no kept credential this could be asked over; a person
+    // whose credential the issuer already delivered is handed that same one again, never a second.
+    const order = action === 'connect' && ports.issuer && ports.custody && ports.background && ports.vaultNotReady?.(e) === true && estateEvidenceFor(row, ports)
+      ? row.key === 'member'
+        ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
+        : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
+      : null;
+    if (order) ports.background!(ports.issuer!.issue(order).then(() => undefined, () => undefined));
+    throw e;
+  }
   if (action === 'export') {
     const out = await exportMembership(record, estate, expected, verify, row);
     if (!out) throw new Error('not_exportable');
@@ -80,7 +103,7 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
     ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation }
     : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation });
   if (!answer) return view;
-  if ('pending' in answer) return { ...view, pending: true };
+  if ('pending' in answer) return { ...view, pending: true, ...(answer.signed ? { signed: true as const } : {}) };
   const next = await acceptMembership(record, estate, answer.credential, expected, verify, ports.now(), row);
   if (!next) return view;
   await ports.write(next);
