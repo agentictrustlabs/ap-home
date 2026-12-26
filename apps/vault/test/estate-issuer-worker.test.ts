@@ -509,9 +509,10 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       const many = [await trips(true), await trips(false)];
       for (const [cold, warm] of [few, many]) {
         expect(warm).toMatchObject({ record: 16, replays: 0 });
-        expect(cold).toMatchObject({ record: 18, replays: 1 });     // the inventory, and the intake again after it
+        expect(cold).toMatchObject({ record: 16, replays: 0 });     // `open` proved the inventory, beside its own work
         // Ten, and one more for each index that turned out to be taken.
-        for (const { open } of [cold!, warm!]) { expect(open).toBeGreaterThanOrEqual(10); expect(open).toBeLessThanOrEqual(12); }
+        expect(warm!.open).toBeGreaterThanOrEqual(10); expect(warm!.open).toBeLessThanOrEqual(12);
+        expect(cold!.open).toBeLessThanOrEqual(16);                 // the proof's reads, the same few however many credentials
       }
     } finally { log.mockRestore(); }
   }, 60_000);
