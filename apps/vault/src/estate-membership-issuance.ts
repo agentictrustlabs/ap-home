@@ -90,6 +90,10 @@ export interface MembershipIssuanceOptions {
   /** Operator pins. `issuer` is the Connect agent's address; the chain is the estate's. */
   pins: { estate: string; chainId: number; issuer: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
   now(): number; // ms
+  /** Called once at the start of a request, before anything is decided: the host may begin the readings every
+   *  request needs (the chain's final state, the row's accreditation) so they run beside the first checks instead of
+   *  after them. It decides nothing, returns nothing, and must not throw. `key` is the row an `open` names. */
+  begin?(key?: EstateCredentialTypeKey): void;
   /** The pause while an `open` waits for the request that won the row. Default: a timer. */
   wait?(ms: number): Promise<void>;
   /** The rows this issuer issues. A type with no entry here is refused: nothing is opened, kept or reserved for it. */
@@ -172,6 +176,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(String(member)) || member === owner || !hash(operation) ||
         !Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) || observedAt > at || at - observedAt > 30 ||
         expiresAt <= at || expiresAt - observedAt > 300) refuse('membership_connection_invalid');
+    options.begin?.(key);
     // Keyed by (type, member). The member row's pointer is the key it always had: `delivery:member:<member>`.
     const pointer = base + key + ':' + member;
     const row = await vault.readStored(owner, pointer);
@@ -242,6 +247,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
   async function record(input: { operation: Hex32; credential: string }): Promise<MembershipIssuanceReply> {
     const { operation, credential } = input;
     if (!hash(operation) || typeof credential !== 'string' || credential.length > 16_384) refuse('membership_record_invalid');
+    options.begin?.();
     const found = (await load(operation)) ?? refuse('membership_delivery_missing');
     const parts = credential.split('.');
     const expected = found.t.badge(found.d.connection, found.d.slots);

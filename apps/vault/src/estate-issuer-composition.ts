@@ -32,7 +32,7 @@ import { createVaultStatusSource } from './issuer-status-projection.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import type { PinnedChainPort } from './verified-chain.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
-import { ESTATE_CREDENTIAL_ROWS, type EstateCredentialTypeRow, type VerifyMailboxReceipt } from '../../agent-runtime/src/estate-credential-types.js';
+import { ESTATE_CREDENTIAL_ROWS, type EstateCredentialTypeKey, type EstateCredentialTypeRow, type VerifyMailboxReceipt } from '../../agent-runtime/src/estate-credential-types.js';
 
 type Jwk = { kty: 'EC'; crv: 'P-256'; x: string; y: string };
 type Verdict = NonNullable<Awaited<ReturnType<IssuerStatusReceiptOptions['verifyObserver']>>>;
@@ -383,9 +383,20 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     : async (head: CredentialStatusHeadV1) => { say('observer_not_bound'); return noObserver(head); };
   const observe = async (head: CredentialStatusHeadV1) => { await lists(); return observeHead(head); };
 
+  // THE READINGS EVERY REQUEST NEEDS, BEGUN AT ITS START (spec 466 L15). An issuance request reads the chain's final
+  // state once and asks about its row's accreditation once (L5). Both used to start only when the step that needs
+  // them was reached, one after the other, behind the custody read. They are begun here, beside the first checks; the
+  // steps that need them await the same reading and the same answer. Nothing is decided here, nothing about the
+  // person is in either question, and a failure is the failure the step itself would have met.
+  const begin = (key?: EstateCredentialTypeKey) => {
+    if (!ports.request || acting !== null) return;
+    void readFinal().catch(() => undefined);
+    const row = key ? ESTATE_CREDENTIAL_ROWS.find((r) => r.key === key) : undefined;
+    if (row) void accredited(row).catch(() => undefined);
+  };
   const host = estateMembershipHost(
     { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },
-    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), memberSettled: memberSettledAt(town), submit, observe,
+    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), memberSettled: memberSettledAt(town), submit, observe, begin,
       periodMs: pins.periodMs ?? DEFAULT_PERIOD_MS, publicKeyJwk: pins.publicKeyJwk, ...(ports.mailbox ? { mailbox: ports.mailbox } : {}) },
     pins.callerSha256);
   const store = issuerStatusStore(vault, owner, pins.chainId);

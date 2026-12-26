@@ -27,6 +27,7 @@ import { createScheduledPublication, type ScheduledPublicationOptions } from './
 import { approvedMembershipBadge, estateCredential, type MembershipIssuerSettings } from '../../agent-runtime/src/estate-membership-issuer.js';
 import {
   ESTATE_CREDENTIAL_TYPES, type EstateCredentialTypeRow, type EstateEvidencePorts, type VerifyMailboxReceipt,
+  type EstateCredentialTypeKey,
 } from '../../agent-runtime/src/estate-credential-types.js';
 
 /** The issuer agent's sender (scripts/lib/agent-userop.mts `SendAsAgent`, or a bound service with the same call). */
@@ -36,6 +37,8 @@ export type { MembershipIssuerSettings };
 export interface MembershipHostAuthority extends IssuerActOptions, Pick<ScheduledPublicationOptions, 'submit' | 'observe' | 'periodMs'> {
   /** The estate's member rule, read by the operator now (`memberCustodyRule`). The runtime's word alone is not acceptance. */
   acceptMember(connection: MembershipConnection, custody: MemberCustody): Promise<boolean>;
+  /** The start of an issuance request (estate-membership-issuance.ts `begin`). */
+  begin?(key?: EstateCredentialTypeKey): void;
   /** Is the member's agent on the estate's chain at a verified final head? Asked only after the member rule said no,
    *  to tell "the agent's deployment is not final yet" from a refusal (spec 466 L6). Absent: every no is a refusal. */
   memberSettled?(member: string): Promise<boolean>;
@@ -48,7 +51,7 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
 }
 
 export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
-  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, ...status } = authority;
+  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, begin, ...status } = authority;
   const issuer = settings.issuer.toLowerCase();
   if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
     throw Error('membership_host_pins');
@@ -71,7 +74,7 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) => await memberSettled(connection.member) === false } : {}),
   });
   const service = createMembershipIssuance({
-    acts, vault: status.vault, now: status.now,
+    acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}),
     pins: { estate: settings.estate, chainId: settings.chainId, issuer, publicKeyJwk },
     types: { member: entry(ESTATE_CREDENTIAL_TYPES.member), ...(mailbox ? { email: entry(ESTATE_CREDENTIAL_TYPES.email) } : {}) },
   });
