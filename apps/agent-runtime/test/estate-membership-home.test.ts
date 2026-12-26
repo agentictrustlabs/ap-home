@@ -41,6 +41,47 @@ describe('the membership ceremony', () => {
     await w.act('connect');
     expect(issue).toHaveBeenCalledTimes(1);
   });
+  it('asks for the estate’s types together, each from its own record, and fails only once every one has settled (spec 466 L4)', async () => {
+    const { estateCredentialActions } = await import('../src/estate-membership-home');
+    const { ESTATE_CREDENTIAL_TYPES } = await import('../src/estate-credential-types');
+    const receipt = ['aGVhZGVy', 'cGF5bG9hZA', 'c2ln'].join('.');
+    const make = (fail?: 'member') => {
+      const started: string[] = [], finished: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const worlds = { member: world(null, { issue: vi.fn() }), email: world(null, { issue: vi.fn() }) };
+      const portsFor = (row: { key: string }, r: string | undefined): MembershipHomePorts => {
+        const key = row.key as 'member' | 'email';
+        return { ...worlds[key].ports, ...(r ? { receipt: r } : {}), issuer: { issue: async () => {
+          started.push(key);
+          await gate;                                  // neither answers until both have been asked
+          if (fail === key) { finished.push(key + ':failed'); throw Error('vault_unavailable'); }
+          await new Promise((r2) => setTimeout(r2, key === 'member' ? 5 : 20));
+          finished.push(key);
+          return { credential: token('valid') };
+        } } };
+      };
+      const run = estateCredentialActions(portsFor as never, { action: 'connect', types: ['member', 'email'], receipt });
+      return { run, started, finished, release, worlds };
+    };
+    const both = make();
+    await vi.waitFor(() => expect(both.started.sort()).toEqual(['email', 'member']));   // the second did not wait for the first
+    both.release();
+    const out = await both.run as { results: Record<string, MembershipView> };
+    expect(Object.keys(out.results)).toEqual(['member', 'email']);                      // in the order asked
+    expect(out.results.member).toMatchObject({ held: true });
+    expect(out.results.email).toMatchObject({ held: true });
+    expect(both.worlds.member.writes).toHaveLength(1);
+    expect(both.worlds.email.writes).toHaveLength(1);
+    // One fails: the other still finishes and keeps its credential before the command fails.
+    const one = make('member');
+    await vi.waitFor(() => expect(one.started).toHaveLength(2));
+    one.release();
+    await expect(one.run).rejects.toThrow('vault_unavailable');
+    expect(one.finished).toEqual(['member:failed', 'email']);
+    expect(one.worlds.email.writes).toHaveLength(1);
+    expect(ESTATE_CREDENTIAL_TYPES.email.key).toBe('email');
+  });
   it('says pending while the estate has not published the status yet, with the same operation on the retry', async () => {
     const issue = vi.fn(async () => ({ pending: true as const }));
     const w = world(null, { issue });

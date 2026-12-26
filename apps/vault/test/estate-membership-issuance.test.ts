@@ -131,11 +131,51 @@ async function setup() {
   const revoke = (credentialDigest: Hex32): CredentialStatusCommand => ({ issuer, credentialDigest, policyDigest: hash('3'), actor: issuer,
     action: 'revoke', at: at(), expectedRevision: 0, operationId: digest({ revoke: credentialDigest }) as Hex32,
     mandateDigest: hash('6'), evidenceDigest: hash('7'), reasonRef: hash('8') });
-  return { service, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
+  /** A second request for the same row that gets in just before this service moves the row's pointer. */
+  const raced = (between: () => Promise<void>, wait: (ms: number) => Promise<void>) => {
+    let fired = false;
+    return createMembershipIssuance({ acts, pins, now: () => time, types, wait, vault: { readStored: vault.readStored,
+      async writeGuarded(o, resource, data, cond) {
+        if (!fired && resource.includes(':delivery:member:')) { fired = true; await between(); }
+        return vault.writeGuarded(o, resource, data, cond);
+      } } as never });
+  };
+  return { service, raced, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
     publicOutputs, calls, pass: (ms: number) => { time += ms; } };
 }
 
 describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault', () => {
+  it('two opens for one row: the one that lost the row waits for the winner’s signed credential and goes on from it (spec 466 L4)', async () => {
+    const { service, raced, propose, sign, badge } = await setup();
+    // The winner opens, and signs while the loser waits.
+    let winner: Awaited<ReturnType<typeof service.open>> | undefined;
+    const waits: number[] = [];
+    const loser = raced(async () => { winner = await service.open(propose(member, hash('b'))); }, async (ms) => {
+      waits.push(ms);
+      if (waits.length === 2 && winner?.state === 'open')
+        await service.record({ operation: hash('b'), credential: await sign(badge(winner.connection, winner.slots)) });
+    });
+    const joined = await loser.open(propose(member, hash('a')));
+    expect(winner).toMatchObject({ state: 'open' });
+    expect(waits).toEqual([3_000, 3_000]);
+    // It continues from the winner's record: the winner's operation, never its own, and no refusal.
+    expect(joined).toMatchObject({ operation: hash('b') });
+    expect(['pending', 'delivered']).toContain(joined.state);
+    // The row is the winner's: a later request for this member is answered from it, whatever it proposes.
+    expect(await service.open(propose(member, hash('c')))).toMatchObject({ operation: hash('b') });
+  });
+
+  it('two opens for one row: a winner that never signs hands its connection to the one that waited, after a bounded wait', async () => {
+    const { service, raced, propose } = await setup();
+    let winner: Awaited<ReturnType<typeof service.open>> | undefined;
+    const waits: number[] = [];
+    const loser = raced(async () => { winner = await service.open(propose(member, hash('b'))); }, async (ms) => { waits.push(ms); });
+    const joined = await loser.open(propose(member, hash('a')));
+    expect(waits).toHaveLength(10);
+    expect(joined).toEqual(winner);                                 // the same connection and slots: the same document
+    expect(joined).toMatchObject({ state: 'open', connection: { operation: hash('b') } });
+  });
+
   it('keeps the first observation and one reservation per member across retries', async () => {
     const { service, propose, pass } = await setup();
     const first = await service.open(propose());
