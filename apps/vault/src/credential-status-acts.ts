@@ -104,17 +104,19 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     // No final head now (a scheduled act is in flight, or finality could not be read): not a refusal of this
     // reservation, and said apart so the caller may ask again (spec 466 L6). Nothing was claimed.
     if(!current)throw Error(HEAD_NOT_FINAL);
-    const inventory=await histories();
-    const used=restoreCredentialStatusSlots(current.head,inventory);
+    // NO INVENTORY REPLAY HERE (spec 466 L15). Every slot any credential holds was claimed by the unique insert
+    // below, when it was reserved, and a slot record is never deleted or recycled. So the insert alone decides
+    // whether an index is free: an index held by a published credential, a waiting one or an abandoned reservation
+    // already has its record, and the insert fails. Reading every history to learn the same thing cost two vault
+    // reads per credential ever issued, on every new reservation. The inventory is still replayed and authenticated
+    // against the head where a decision depends on it: at delivery (`covers`), at a status command (`defer`) and
+    // in the scheduled act (`publish`, `finalize`).
     const slots=[];
     for(const list of facets) {
-      const occupied=new Set(used.filter(s=>s.list===list).map(s=>s.index));
-      const index=await allocateStatusListIndex({maxAttempts:128,isAllocated:async i=>{
-        if(occupied.has(i))return true;
+      const index=await allocateStatusListIndex({maxAttempts:128,isAllocated:async i=>
         // The unique insert is the claim. Never recycle an abandoned slot,
         // even if a competing retry won the operation or the process stopped.
-        return !await immutable(slotKey(list,i),input);
-      }});
+        !await immutable(slotKey(list,i),input)});
       slots.push({list,index});
     }
     check(options.now()<current.freshUntilMs && await authorizeReservation(input)===true);

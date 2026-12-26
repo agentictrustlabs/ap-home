@@ -447,13 +447,16 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       decodeFunctionData({ abi: SIM_ABI, data: (c.params[0] as { data: Hex }).data }).functionName === 'getBytes32Property').length;
     try {
       const at = Math.floor(Date.now() / 1000);
-      const reads0 = commitments(), asks0 = w.out.accreditation;
+      await w.issue(hex('9'), hex('e', 64) as Hex32);               // one credential is already in the inventory
+      const reads0 = commitments(), asks0 = w.out.accreditation, replays0 = w.out.opens.filter((o) => o === 'read vault:credential.status:').length;
       const opened = await w.post('/v1/estate-membership/open',
         { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
       expect(await opened.json()).toMatchObject({ state: 'open' });
       // One reading is the commitment at the final block and at the tip: two calls. One request, one reading.
       expect(commitments() - reads0).toBe(2);
       expect(w.out.accreditation - asks0).toBe(1);
+      // A reservation reads no credential's history: the unique slot record is the claim (spec 466 L15).
+      expect(w.out.opens.filter((o) => o === 'read vault:credential.status:').length).toBe(replays0);
       // The next request reads the chain for itself: nothing was kept.
       const reads1 = commitments(), asks1 = w.out.accreditation;
       const again = await w.post('/v1/estate-membership/open',
@@ -463,7 +466,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       expect(w.out.accreditation - asks1).toBe(1);
       // The operator's line: the step, the status, numbers by fixed name, and nothing about the person.
       const line = lines.find((l) => l.kind === 'issuer_request')!;
-      expect(line).toMatchObject({ step: 'open', status: 200, spans: { town_readings: 1, accreditation_asks: 1, accreditation_reused: 1 } });
+      expect(line).toMatchObject({ step: 'open', status: 200, spans: { town_readings: 1, accreditation_asks: 1 } });
       expect(Object.keys(line.spans!).every((k) => /^[a-z_]+$/.test(k)) && Object.values(line.spans!).every((v) => typeof v === 'number')).toBe(true);
       expect(JSON.stringify(line)).not.toContain(member.slice(2));
     } finally { log.mockRestore(); }
