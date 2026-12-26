@@ -9,7 +9,7 @@
 // for Estate Member where that station still offers it.
 import { useEffect } from 'react';
 import { useSession } from '../../context/session';
-import { useEstateCredentials } from '../../home/estate-credentials-client';
+import { useEstateCredentials } from '../../home/use-estate-credentials';
 import { whitelabel } from '../../whitelabel/config';
 import { CredentialCards } from './CredentialCards';
 import { beginFederatedStatus } from './FederatedCredentials';

@@ -2,7 +2,6 @@
 // (`POST /connect/estate-credentials`), which adds the sign-in code's receipt and asks the person's agent runtime for
 // Estate Member and Email Verified together. Only views come back. Nothing is kept in the browser beyond this page's
 // memory: the latest read per session, so the request made right after sign-in and the Credentials page share it.
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import type { MembershipView } from '@ap-home/shared/estate-membership';
 import { ensureCsrfToken, resetCsrf } from '../csrf';
 
@@ -112,20 +111,6 @@ export function finishEstateCredentials(token: string): Promise<EstateCredential
 /** Forget the read (sign-out, tests). */
 export function forgetEstateCredentials(): void { current = null; begun = null; tell(); }
 
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
-
-/**
- * The estate's credentials for this session. `connect` makes the request when the component mounts (the Credentials
- * page: opening it is a connection); without it the hook only shows what a request elsewhere found, and asks once
- * with `status` if none has been made.
- */
-export function useEstateCredentials(token: string | null, connect = false): { read: EstateCredentialsRead | null; refresh: (action?: 'connect' | 'status') => Promise<EstateCredentialsRead | null> } {
-  const read = useSyncExternalStore(subscribe, () => (token && current?.token === token ? current.entry.read : null), () => null);
-  useEffect(() => {
-    if (!token) return;
-    // Sign-in asked a moment ago: use that answer rather than asking the estate twice in one page load.
-    void requestEstateCredentials(token, connect ? 'connect' : 'status', connect ? 5_000 : Number.MAX_SAFE_INTEGER);
-  }, [token, connect]);
-  const refresh = useCallback(async (action: 'connect' | 'status' = 'connect') => (token ? requestEstateCredentials(token, action) : null), [token]);
-  return { read, refresh };
-}
+/** For the hook (use-estate-credentials.ts): be told of a new read, and this session's latest one. */
+export const subscribeEstateCredentials = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+export const latestEstateCredentials = (token: string | null): EstateCredentialsRead | null => (token && current?.token === token ? current.entry.read : null);
