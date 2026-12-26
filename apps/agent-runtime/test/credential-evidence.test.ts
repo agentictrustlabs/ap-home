@@ -101,7 +101,7 @@ describe('external issuance release', () => {
       iss: 'https://release.example.invalid', aud: 'akcs-instance-1', sub: subject, exp: time + 60 });
     expect(bodyOf(input).cnf.jwk).toEqual(holderKey);
     expect(disclosures.length).toBe(1);
-    expect(ports.grant.mock.calls).toHaveLength(3);
+    expect(ports.grant.mock.calls).toHaveLength(2);     // before the signature and after it (spec 466 L9)
     expect(ports.grant).toHaveBeenCalledWith(grant.id, expect.objectContaining({ actor, request: order }));
     const restart = createEvidenceAuthority({ ...ports, ...evidenceLedger(db) });
     await expect(restart(issuer, envelope(order))).rejects.toThrow();
@@ -234,7 +234,8 @@ it('fetches live signed decisions from one approved issuer and fails closed if a
   await expect(resolve(grant.id, intent)).rejects.toThrow();
   send.mockResolvedValueOnce(Response.json({ id: grant.id, wire })).mockResolvedValueOnce(new Response(null, { status: 403 }));
   await expect(createEvidenceAuthority({ ...ports, grant: resolve })(issuer, envelope(order))).rejects.toThrow();
-  expect(sign).not.toHaveBeenCalled();
+  // The read after the signature changed: what was signed is dropped here and never released (spec 466 L9).
+  expect(sign).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledTimes(3);
 });
 
@@ -460,13 +461,13 @@ describe('estate Open Badges evidence', () => {
     const f = await estateFixture();
     const result = await f.client(f.order);
     expect(JSON.parse(String(f.send.mock.calls[0]![1].body))).toEqual(envelope(f.order));
-    expect(f.readConnection).toHaveBeenCalledTimes(3);
-    expect(f.readApprovedBadge).toHaveBeenCalledTimes(3);
-    expect(f.accredited).toHaveBeenCalledTimes(3);
-    expect(f.mandate).toHaveBeenCalledTimes(3);
+    expect(f.readConnection).toHaveBeenCalledTimes(2);
+    expect(f.readApprovedBadge).toHaveBeenCalledTimes(2);
+    expect(f.accredited).toHaveBeenCalledTimes(2);
+    expect(f.mandate).toHaveBeenCalledTimes(2);
     expect(f.mandate).toHaveBeenCalledWith({ actor, order: f.order, step: f.step, now: time });
     // The authority read custody itself, for the credential the session was opened with, at every check.
-    expect(f.custodies).toHaveBeenCalledTimes(3);
+    expect(f.custodies).toHaveBeenCalledTimes(2);
     expect(f.custodies).toHaveBeenCalledWith(f.member, f.custodyCredential);
     const compact = await issueVcJwt(f.badge.credential, { facet: f.badge.facet, signer: f.signingKey });
     expect(result.input).toBe(compact.split('.').slice(0, 2).join('.'));
@@ -542,7 +543,9 @@ describe('estate Open Badges evidence', () => {
     f.readApprovedBadge.mockResolvedValueOnce(f.badge).mockResolvedValueOnce(changed);
     await expect(f.client(f.order)).rejects.toThrow();
     expect(f.mandate).toHaveBeenCalledTimes(2);
-    expect(f.sign).not.toHaveBeenCalled();
+    // The change came after the judgement that preceded the signature: the judgement after it refuses, and nothing
+    // that was signed is released.
+    expect(f.sign).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed on withdrawal during signing', async () => {
@@ -702,10 +705,11 @@ describe('the estate issuance chain at the authority', () => {
     const blind = await estateFixture();
     const release = createEvidenceAuthority({ ...blind.estatePorts, estateEvidence: {} });
     await expect(release(issuer, envelope(blind.order))).rejects.toThrow();
-    // Custody lost between the checks and the signature.
+    // Custody lost while the key was signing: the judgement after the signature refuses, and nothing is released.
     const lost = await estateFixture();
     lost.custodies.mockResolvedValueOnce(true).mockResolvedValue(false);
-    await refused(lost);
+    await expect(lost.client(lost.order)).rejects.toThrow('credential_evidence_unavailable');
+    expect(lost.custodies).toHaveBeenCalledTimes(2);
   });
 
   it('refuses a receipt another issuance spent, in the authority’s own ledger', async () => {
@@ -758,7 +762,7 @@ describe('estate Email Verified evidence (the authority layer)', () => {
       credential_type: 'urn:ap:EstateEmailVerified', suite: 'es256-vc-jose', credential_digest: f.credentialDigest });
     expect(result.disclosures).toEqual([]);
     // Verified at every live check, for this agent at this Home, by the authority itself.
-    expect(pins.verifyMailboxReceipt).toHaveBeenCalledTimes(3);
+    expect(pins.verifyMailboxReceipt).toHaveBeenCalledTimes(2);
     expect(pins.verifyMailboxReceipt).toHaveBeenCalledWith(receiptJws, { estate: f.estate, origin: f.homeOrigin, audience: 'estate-issuance',
       agent: 'eip155:' + chainId + ':' + f.member, now: time });
     expect(f.sign).toHaveBeenCalledTimes(1);
