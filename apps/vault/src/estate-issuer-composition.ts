@@ -21,7 +21,7 @@ import type { Address, Hex } from 'viem';
 import type { IssuerActOptions } from './credential-status-acts.js';
 import { issuerStatusStore, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VaultRevConflictError } from './db.js';
-import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
+import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, memberSettledAt, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
 import { noObserver, retainedObservation } from './estate-membership-ports.js';
 import type { IssuerObserver } from './issuer-observer-port.js';
 import { createPublicationJournal, createStatusFinalityReader, statusCommitmentCall, type StatusProfile } from './issuer-publication-journal.js';
@@ -350,7 +350,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
 
   const host = estateMembershipHost(
     { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },
-    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), submit, observe,
+    { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), memberSettled: memberSettledAt(town), submit, observe,
       periodMs: pins.periodMs ?? DEFAULT_PERIOD_MS, publicKeyJwk: pins.publicKeyJwk, ...(ports.mailbox ? { mailbox: ports.mailbox } : {}) },
     pins.callerSha256);
   const store = issuerStatusStore(vault, owner, pins.chainId);

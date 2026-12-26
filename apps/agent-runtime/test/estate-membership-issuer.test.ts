@@ -81,6 +81,46 @@ describe('issuing for a verified connection', () => {
     expect(pending.sign).not.toHaveBeenCalled();
     expect(done.sign).not.toHaveBeenCalled();
   });
+  it('asks again while the issuer says "not yet", each time as a new proposal, and never fails the person for it (spec 466 L6)', async () => {
+    const notYet: HarnessReply = { state: 'not_yet', reason: 'custody_not_final' };
+    const make = (replies: HarnessReply[]) => {
+      const w = world();
+      let time = 1_000_500;
+      const waits: number[] = [];
+      w.harness.open.mockImplementation(async () => replies.shift() ?? notYet);
+      const issuer = createMembershipIssuer({ settings, now: () => time, harness: w.harness, facet: async () => facet as never, sign: w.sign,
+        wait: async (ms) => { waits.push(ms); time += ms; } });
+      return { w, waits, issue: () => issuer.issue({ member, custody, chainId: 22, operation }) };
+    };
+    // Twice "not yet", then open: the issuance goes on in the same request.
+    const third = make([notYet, notYet, open()]);
+    expect(await third.issue()).toEqual({ pending: true });                       // signed and recorded; the harness said pending
+    expect(third.waits).toEqual([10_000, 10_000]);
+    expect(third.w.sign).toHaveBeenCalledTimes(1);
+    const proposals = third.w.harness.open.mock.calls.map((c) => (c as unknown as [{ observedAt: number; operation: string }])[0]);
+    expect(proposals.map((p) => p.observedAt)).toEqual([1_000, 1_010, 1_020]);    // its own time each ask
+    expect(new Set(proposals.map((p) => p.operation)).size).toBe(3);              // and its own attempt
+    // Never open: six asks, five pauses, and the answer is "pending", which the page asks about again by itself.
+    const never = make([]);
+    expect(await never.issue()).toEqual({ pending: true });
+    expect(never.w.harness.open).toHaveBeenCalledTimes(6);
+    expect(never.waits).toEqual([10_000, 10_000, 10_000, 10_000, 10_000]);
+    expect(never.w.sign).not.toHaveBeenCalled();
+    // A refusal is still a refusal, at once: the harness throws, nothing is asked twice.
+    const refused = make([]);
+    refused.w.harness.open.mockImplementation(async () => { throw Error('membership_issue_refused'); });
+    expect(await refused.issue()).toBeNull();
+    expect(refused.w.harness.open).toHaveBeenCalledTimes(1);
+    expect(refused.waits).toEqual([]);
+  });
+  it('takes "not yet" from the harness only for `open`, with a reason', async () => {
+    const h = (body: unknown) => membershipHarness({ fetch: async () => Response.json(body) }, 't'.repeat(43));
+    expect(await h({ state: 'not_yet', reason: 'custody_not_final' }).open({ member, custody, operation: attempt, observedAt: 1, expiresAt: 2 }))
+      .toEqual({ state: 'not_yet', reason: 'custody_not_final' });
+    await expect(h({ state: 'not_yet' }).open({ member, custody, operation: attempt, observedAt: 1, expiresAt: 2 })).rejects.toThrow('membership_issue_refused');
+    await expect(h({ state: 'not_yet', reason: 'custody_not_final' }).advance(attempt)).rejects.toThrow('membership_issue_refused');
+    await expect(h({ state: 'not_yet', reason: 'custody_not_final' }).record({ operation: attempt, credential: 'a.b.c' })).rejects.toThrow('membership_issue_refused');
+  });
   it('refuses another member’s connection, another chain, a facet that is not live, and a declined signature', async () => {
     const other = world(open({ connection: { member: hex('3'), operation: attempt, observedAt: 1_000, expiresAt: 1_300 } }));
     expect(await other.issue()).toBeNull();

@@ -22,7 +22,7 @@ import { ESTATE_CREDENTIAL_TYPE_NAMES, isEstateCredentialTypeKey, type EstateCre
 import { credentialDigestOf as digest, type CredentialStatusOrigin, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { VaultRevConflictError } from './db.js';
 import { issuerStatusResources, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
-import type { createIssuerStatusActs } from './credential-status-acts.js';
+import { HEAD_NOT_FINAL, type createIssuerStatusActs } from './credential-status-acts.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
 type Acts = ReturnType<typeof createIssuerStatusActs>;
@@ -52,8 +52,16 @@ export interface MembershipDelivery {
   /** Delivered: the observer's receipt and the head sequence of the confirmed publication it was delivered against. */
   confirmed?: { receiptDigest: Hex32; sequence: number; at: number };
 }
+/** Why an issuance could not be opened YET (spec 466 L6). Fixed words. Nothing was kept or reserved. */
+export type NotYetReason =
+  /** The member's agent is not on the estate's chain at a final head yet (it was deployed in a block not yet final). */
+  | 'custody_not_final'
+  /** The issuer has no final head to reserve a slot under at the moment (a scheduled act is in flight). */
+  | 'head_not_final';
 export type MembershipIssuanceReply =
   | { state: 'open'; connection: MembershipConnection; slots: Slots }
+  /** Only from `open`: not a refusal. The same proposal, made again a little later, may be accepted. */
+  | { state: 'not_yet'; reason: NotYetReason }
   | { state: 'pending'; operation: Hex32 }
   | { state: 'delivered'; operation: Hex32; credential: string };
 
@@ -65,6 +73,10 @@ export interface IssuanceType {
    *  custodies the member's agent on the estate's chain; for the email row the receipt is the estate's own, for this
    *  agent, fresh, and spent for no other issuance. The runtime's word alone is not acceptance. */
   accept(connection: MembershipConnection, evidence: IssuanceEvidence): Promise<boolean>;
+  /** Asked only after `accept` said no: is that "no" only because the estate's chain has not made what the rule
+   *  reads final yet? The operator's own read at a verified head. It never accepts anything: true turns a refusal
+   *  into "not yet", and the next `open` runs the rule again from the start. Absent: every "no" is a refusal. */
+  notYet?(connection: MembershipConnection, evidence: IssuanceEvidence): Promise<boolean>;
   /** The unsecured credential these records require: the row's builder over the estate's pinned profile. The
    *  independent approver rebuilds the same one from the same records. */
   badge(connection: MembershipConnection, slots: Slots): Record<string, unknown>;
@@ -164,9 +176,19 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (current && usable(current.d)) return current.d.signed ? advance(current.d.connection.operation) :
       { state: 'open', connection: current.d.connection, slots: current.d.slots };
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
-    if (await t.accept(structuredClone(connection), structuredClone(evidence)) !== true) refuse('membership_not_accepted');
+    if (await t.accept(structuredClone(connection), structuredClone(evidence)) !== true) {
+      // A "no" that only waits for the chain is said apart (spec 466 L6). A failed read here is a refusal.
+      if (t.notYet && await t.notYet(structuredClone(connection), structuredClone(evidence)).catch(() => false) === true)
+        return { state: 'not_yet', reason: 'custody_not_final' };
+      refuse('membership_not_accepted');
+    }
     if (await load(operation)) refuse('membership_operation_reused');
-    const slots = await acts.reserve(operation, t.policyDigest);
+    let slots: Slots;
+    try { slots = await acts.reserve(operation, t.policyDigest); }
+    catch (e) {
+      if (e instanceof Error && e.message === HEAD_NOT_FINAL) return { state: 'not_yet', reason: 'head_not_final' };
+      throw e;
+    }
     const d: MembershipDelivery = { type: 'EstateMembershipDeliveryV1', issuer, policyDigest: t.policyDigest, connection,
       ...(custody ? { custody } : { credentialType: key as OtherType, receipt: receipt! }), slots };
     await save(operation, -1, d);

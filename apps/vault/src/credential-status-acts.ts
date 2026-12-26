@@ -39,6 +39,8 @@ type Batch = { type:'IssuerScheduledBatchV1'; issuer:string; sequence:number;
   items:{ resource:string; digest:Hex32 }[]; refused:StatusRefusal[] };
 /** Most items one sequence takes. A later one waits for the next scheduled act (its delivery stays pending). */
 export const MAX_INTAKE = 256;
+/** `reserve` throws this, and only this, when there is no final head to reserve under at the moment. */
+export const HEAD_NOT_FINAL = 'issuer_head_not_final';
 export interface IssuerActOptions extends JournalOptions {
   vault: Pick<DemoVault,'readStored'|'writeGuarded'|'livePrefix'>;
   /** Ordered, operator-pinned Connect keys. Each facet has an independent list. */
@@ -99,7 +101,9 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     const existing=await readReservation(input);
     if(existing)return existing;
     const current=await journal.readFinalizedHead(issuer);
-    check(current);
+    // No final head now (a scheduled act is in flight, or finality could not be read): not a refusal of this
+    // reservation, and said apart so the caller may ask again (spec 466 L6). Nothing was claimed.
+    if(!current)throw Error(HEAD_NOT_FINAL);
     const inventory=await histories();
     const used=restoreCredentialStatusSlots(current.head,inventory);
     const slots=[];
