@@ -23,7 +23,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
 import { WorkingBar } from '../onboarding/WorkingBar';
-import { secureHomeNoName, activateVault, signHashFor } from '../../home/onboarding';
+import { secureHomeNoName, signHashFor } from '../../home/onboarding';
 import { addPasskeyCredential, claimName, fetchProfile } from '../../connect-client';
 import { CENTRAL_AUTH_DOMAIN, nameLabel } from '../../lib/domain';
 import { seedImpactProfileFields } from '../../profile-store';
@@ -184,9 +184,8 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
           // derives + holds the per-subject key — no device gesture), then open the session so the portal
           // loads a deployed, resolvable home.
           setNote('Securing your home…');
-          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'email' });
+          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'email', playbookLater: true });
           if (!res.ok) throw new Error(res.error);
-          void activateVault(res.home.address, 'email', { token: d.token }); // spec 278 — best-effort vault
           await routeAfterIssued(d.token, { name: res.home.name || null, addr: res.home.address });
           return;
         }

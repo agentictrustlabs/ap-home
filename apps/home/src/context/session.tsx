@@ -9,7 +9,7 @@ import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declare
 import { loadImpactProfile, isProfilePhoto } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
-import { requestEstateCredentials } from '../home/estate-credentials-client';
+import { estateCredentialsBegun, finishEstateCredentials, requestEstateCredentials } from '../home/estate-credentials-client';
 import { nameLabel, parseAgentSubdomain } from '../lib/domain';
 import { setSsoCookie, readSsoCookie, clearSsoCookie } from '../lib/sso-cookie';
 import { isAllowedRelyingOrigin } from '../lib/oidc-clients';
@@ -61,7 +61,7 @@ import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { partnerReviewRequest } from '../lib/partner-review';
 import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesInPlace, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
@@ -230,7 +230,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const via = resolveVia((profile as { credential?: string } | null)?.credential, session.via);
     // A sign-up's plane wires (approved inside its deploy) are stored with this, its first session, BEFORE the refresh
     // looks — so the refresh finds the grant and asks for nothing.
-    const interactionsReady = flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
+    // An agent made a moment ago by onboarding, with both planes put in place there: nothing to read back.
+    const inPlace = personPlanesInPlace(session.token);
+    const interactionsReady = inPlace ? Promise.resolve() : flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
       .then(() => activateInteractionsIfNeeded(addr as Address, via, { token: session.token }))
       .then((r) => { if (r && !r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
     // Spec 448 §0 / §D — the organizations this person stewards get the same coverage check, so a grant missing a scope
@@ -266,7 +268,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // never ran onboarding here, so her first vault write (the treasury link below) failed closed with
     // vault_key_unauthorized (found on fr-estate-8: Grace's treasury deployed, its link was refused). Promptless custody
     // only, like the rest of this block; idempotent (is-bound first), so a settled person costs one read.
-    const vaultReady = (async () => {
+    const vaultReady = inPlace ? Promise.resolve(true) : (async () => {
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
       if (!promptless) return true;
       const bound = await activateVaultIfNeeded(addr as Address, via, { token: session.token });
@@ -284,13 +286,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // the runtime answers that her vault is not ready (as it must: nothing can be kept yet) and leaves the estate's
     // part running; the request below, made once the vault is ready, goes on from it. For a returning person whose
     // vault is ready this is already the whole request. The endpoint enforces custody and consent either way.
-    const early = requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
+    // A NEW person's was already begun when her agent was made (home/onboarding.ts): it is not made twice, and the
+    // request that keeps the credentials does not wait for it.
+    const begun = estateCredentialsBegun(session.token);
+    const early = begun ? null : requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
     void Promise.all([vaultReady, interactionsReady]).then(async () => {
       if (!active) return;
       setPreparedSession(session);
       // Ring 0 spec 465 §6.3: one request, right after sign-in, for the credentials this estate issues (Estate Member,
       // and Email Verified from the sign-in code's receipt, which is good for five minutes). Nothing for the person to
       // do, safe to repeat, and an estate that issues none answers that it does not. The Credentials page shows it.
+      if (begun) { void finishEstateCredentials(session.token); return; }
       const first = await early;
       if (!active || first?.kind === 'ready' || first?.kind === 'off') return;
       void requestEstateCredentials(session.token, 'connect').catch(() => undefined);

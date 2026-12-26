@@ -106,6 +106,34 @@ describe('the membership ceremony', () => {
       expect(b.issue).not.toHaveBeenCalled();
     }
   });
+  it('a request made to begin (a new agent) starts every type and is held open until each has settled, then refuses as before', async () => {
+    const { estateCredentialActions } = await import('../src/estate-membership-home');
+    const receipt = ['aGVhZGVy', 'cGF5bG9hZA', 'c2ln'].join('.');
+    const notReady = Error('credential_vault_grant_required');
+    const make = (command: Record<string, unknown>) => {
+      const started: string[] = [];
+      let release!: () => void, answered = false;
+      const gate = new Promise<void>((r) => { release = r; });
+      const run = estateCredentialActions((row, asked) => ({ ...world(null).ports, row, ...(asked ? { receipt: asked } : {}),
+        read: async () => { throw notReady; }, vaultNotReady: (e: unknown) => e === notReady, background: () => {},
+        issuer: { issue: async () => { started.push(row.key); await gate; return { pending: true as const }; } } }) as MembershipHomePorts, command)
+        .catch((e: unknown) => e).finally(() => { answered = true; });
+      return { run, started, release, answered: () => answered };
+    };
+    const connect = { action: 'connect', types: ['member', 'email'], receipt };
+    const begin = make({ ...connect, begin: true });
+    await vi.waitFor(() => expect([...begin.started].sort()).toEqual(['email', 'member']));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(begin.answered()).toBe(false);
+    begin.release();
+    expect(await begin.run).toBe(notReady);
+    const plain = make(connect);                          // any other request is answered at once, as before
+    expect(await plain.run).toBe(notReady);
+    expect(plain.started).toHaveLength(2);
+    plain.release();
+    for (const bad of [{ action: 'status', types: ['member'], begin: true }, { ...connect, begin: false }, { action: 'connect', begin: true }])
+      expect(await make(bad).run).toMatchObject({ message: 'invalid_action' });
+  });
   it('carries "signed" on a pending view only when the estate holds the signed credential', async () => {
     const signed = world(null, { issue: async () => ({ pending: true as const, signed: true as const }) });
     expect(await signed.act('connect')).toEqual({ held: false, pending: true, signed: true });

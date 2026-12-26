@@ -727,6 +727,8 @@ export async function secureHomeWithGoogle(
   sessionToken: string,
   base: string,
   onStep?: (s: string) => void,
+  /** Called once, as soon as a NEW agent exists on chain (never for one that already did). */
+  onCreated?: (agent: Address) => void,
 ): Promise<{ ok: true; agent: Address; name: string } | { ok: false; error: string }> {
   onStep?.('Finding a free name…');
   // spec 346 — a person's home claims the PERSON root (`.me` where claimable), not the legacy parent.
@@ -754,6 +756,7 @@ export async function secureHomeWithGoogle(
   if (!res.ok || !body.ok || !body.agent) {
     return { ok: false, error: [body.error, body.detail].filter(Boolean).join(' — ') || `secure-home failed (HTTP ${res.status})` };
   }
+  if (!body.alreadyDeployed) onCreated?.(body.agent);
   if (bought && typed.tld) {
     onStep?.('Buying your name…');
     const buy = await buyNameWithGoogle({ sessionToken, person: body.agent, owner: body.agent, label: picked.label, tld: typed.tld, onStep });
@@ -777,6 +780,8 @@ export async function secureHomeWithGoogle(
 export async function secureHomeGoogleNoName(
   sessionToken: string,
   onStep?: (s: string) => void,
+  /** As in {@link secureHomeWithGoogle}. */
+  onCreated?: (agent: Address) => void,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   onStep?.('Securing your home on the network…');
   await ensureCsrfToken();
@@ -786,10 +791,11 @@ export async function secureHomeGoogleNoName(
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
     body: JSON.stringify({ session: sessionToken }),
   });
-  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; agent?: Address; error?: string; detail?: string };
+  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; agent?: Address; alreadyDeployed?: boolean; error?: string; detail?: string };
   if (!res.ok || !body.ok || !body.agent) {
     return { ok: false, error: [body.error, body.detail].filter(Boolean).join(' — ') || `secure-home failed (HTTP ${res.status})` };
   }
+  if (!body.alreadyDeployed) onCreated?.(body.agent);
   return { ok: true, agent: body.agent };
 }
 

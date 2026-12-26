@@ -45,6 +45,10 @@ export interface MembershipHomePorts {
   vaultNotReady?(error: unknown): boolean;
   /** Keep a promise running after the reply (the Worker's `waitUntil`). Absent: nothing is begun early. */
   background?(work: Promise<unknown>): void;
+  /** The request was made only to begin (`begin: true`): when the vault is not ready, answer after the estate's part has
+   *  settled. A Worker keeps `waitUntil` work for at most 30 s after its reply, and an issuance can take longer than
+   *  that; an open request has no such end. The answer itself is the same refusal. */
+  hold?: boolean;
 }
 
 /** One operation per connection and type, the same on every retry; a new one only after a credential was kept (a
@@ -76,7 +80,11 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
         ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
         : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
       : null;
-    if (order) ports.background!(ports.issuer!.issue(order).then(() => undefined, () => undefined));
+    if (order) {
+      const work = ports.issuer!.issue(order).then(() => undefined, () => undefined);
+      ports.background!(work);
+      if (ports.hold) await work;
+    }
     throw e;
   }
   if (action === 'export') {
@@ -116,6 +124,8 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
  *   { action }                         Estate Member only. The reply is one view (or one export), as it always was.
  *   { action, types: [...] }           One result per type asked: `{ results: { member: …, email: … } }`.
  *   { action: 'connect', types, receipt }   `receipt` is the mailbox challenge receipt the `email` row is issued from.
+ *   { action: 'connect', types, begin: true }   The Home's request at the birth of an agent (spec 466 L7): the same
+ *                                      connect, answered only after the estate's part has settled if the vault is not ready.
  *
  * Each type runs the one ceremony above over its own record and verifier (`portsFor`). A type the request did not
  * name is not read. An `export` that cannot be given is `{ error: 'not_exportable' }` for that type only.
@@ -123,10 +133,11 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
 export async function estateCredentialActions(
   portsFor: (row: EstateCredentialTypeRow, receipt: string | undefined) => MembershipHomePorts, command: unknown,
 ): Promise<MembershipView | MembershipExport | EstateCredentialResults> {
-  const c = command as { action?: unknown; types?: unknown; receipt?: unknown } | null;
-  if (!c || typeof c !== 'object' || Array.isArray(c) || Object.keys(c).some((k) => !['action', 'types', 'receipt'].includes(k)) ||
+  const c = command as { action?: unknown; types?: unknown; receipt?: unknown; begin?: unknown } | null;
+  if (!c || typeof c !== 'object' || Array.isArray(c) || Object.keys(c).some((k) => !['action', 'types', 'receipt', 'begin'].includes(k)) ||
       !['status', 'connect', 'export'].includes(String(c.action))) throw new Error('invalid_action');
-  const { action, types, receipt } = c;
+  const { action, types, receipt, begin } = c;
+  if (begin !== undefined && (begin !== true || action !== 'connect' || types === undefined)) throw new Error('invalid_action');
   if (types === undefined) {
     if (receipt !== undefined) throw new Error('invalid_action');
     return membershipAction(portsFor(ESTATE_CREDENTIAL_TYPES.member, undefined), { action });
@@ -140,7 +151,7 @@ export async function estateCredentialActions(
   // so no issuance is abandoned half way by its neighbour's error. Results are given in the order asked.
   const keys = types as EstateCredentialTypeKey[];
   const settled = await Promise.allSettled(keys.map(async (key) => {
-    const ports = portsFor(ESTATE_CREDENTIAL_TYPES[key], receipt as string | undefined);
+    const ports = { ...portsFor(ESTATE_CREDENTIAL_TYPES[key], receipt as string | undefined), ...(begin ? { hold: true } : {}) };
     try { return await membershipAction(ports, { action }); }
     catch (e) {
       if (!(e instanceof Error && e.message === 'not_exportable')) throw e;

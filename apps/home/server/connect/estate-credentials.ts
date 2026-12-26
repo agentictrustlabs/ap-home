@@ -1,7 +1,8 @@
 // POST /connect/estate-credentials — ONE request for the credentials this estate issues to the signed-in person
 // (Ring 0 spec 465 D11, D12, §6.3: "one email, one code, two credentials").
 //
-//   body   { action: 'connect' | 'status' }
+//   body   { action: 'connect' | 'status' }, or { action: 'connect', begin: true } at the birth of an agent (spec 466 L7):
+//          the runtime then keeps the request open while the estate's part runs, before the person's vault is ready
 //   reply  { enabled: true, emailOffered, results: { member: <view>, email?: <view> } }
 //          or the runtime's own refusal, unchanged: 404 not_configured (this estate issues nothing), 401, 403, 409, 503.
 //
@@ -112,9 +113,10 @@ export function makeEstateCredentials(deps: EstateCredentialsDeps = estateCreden
     const e = env as EstateCredentialsEnv;
     const token = /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
     if (!token) return json({ error: 'session_required' }, 401);
-    const body = (await request.json().catch(() => null)) as { action?: unknown } | null;
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).join() !== 'action' ||
-        (body.action !== 'connect' && body.action !== 'status')) return json({ error: 'invalid_action' }, 400);
+    const body = (await request.json().catch(() => null)) as { action?: unknown; begin?: unknown } | null;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((k) => k !== 'action' && k !== 'begin') ||
+        (body.action !== 'connect' && body.action !== 'status') ||
+        (Object.hasOwn(body, 'begin') && (body.begin !== true || body.action !== 'connect'))) return json({ error: 'invalid_action' }, 400);
     const action = body.action;
     const sub = await deps.session(request, e, token).catch(() => null);
     const agent = sub ? receiptAgent(sub) : null;
@@ -130,7 +132,7 @@ export function makeEstateCredentials(deps: EstateCredentialsDeps = estateCreden
       fresh = await readMailboxReceipt(e.AUTH_CODES, e, agent, deps.now());
       receipt = fresh ?? await waitingReceipt(e.AUTH_CODES, agent);
     }
-    const command = { action, types: emailOffered ? ['member', 'email'] : ['member'], ...(receipt ? { receipt } : {}) };
+    const command = { action, types: emailOffered ? ['member', 'email'] : ['member'], ...(receipt ? { receipt } : {}), ...(body.begin === true ? { begin: true } : {}) };
 
     let answer: Response;
     try {

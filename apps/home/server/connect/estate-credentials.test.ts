@@ -139,6 +139,21 @@ describe('one request after an email sign-in', () => {
     expect([...e.env.AUTH_CODES.m.keys()].sort()).toEqual(before);
   });
 
+  it('a new agent’s first request says so to the runtime, with the receipt; only `connect` may (spec 466 L7)', async () => {
+    const e = await estate();
+    const token = await signInWithEmail(e);
+    const rt = runtime(() => ({ status: 409, json: { error: 'credential_vault_grant_required' } }));
+    const kept = [...e.env.AUTH_CODES.m.keys()].sort();
+    const r = await ask(route(rt.deps), e.env, token, { action: 'connect', begin: true });
+    expect([r.status, await r.json()]).toEqual([409, { error: 'credential_vault_grant_required' }]);
+    expect(rt.sent[0]!.body).toEqual({ action: 'connect', types: ['member', 'email'], begin: true,
+      receipt: await readMailboxReceipt(e.env.AUTH_CODES, e.env as never, AGENT) });
+    expect([...e.env.AUTH_CODES.m.keys()].sort()).toEqual(kept);      // the receipt stays for the request that follows
+    for (const bad of [{ action: 'status', begin: true }, { action: 'connect', begin: false }, { action: 'connect', begin: 'yes' }, { begin: true }])
+      expect((await ask(route(rt.deps), e.env, token, bad)).status).toBe(400);
+    expect(rt.sent).toHaveLength(1);
+  });
+
   it('`status` reads both types and presents no receipt', async () => {
     const e = await estate();
     const token = await signInWithEmail(e);

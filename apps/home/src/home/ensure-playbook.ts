@@ -23,6 +23,13 @@ import { reconcileRolePacks, recomposePlaybook, type ComposedAssignmentRecord } 
 const done = new Set<string>();
 /** In flight right now — a second render must not start the same work, latch or no latch. */
 const running = new Set<string>();
+/** A new agent's first assignment, still being written by onboarding: waited for here, never made a second time. */
+const beingBorn = new Map<string, Promise<boolean>>();
+export function playbookBeingBorn(agent: string, assigned: Promise<boolean>): void {
+  const key = agent.toLowerCase();
+  beingBorn.set(key, assigned);
+  void assigned.catch(() => false).then(() => { if (beingBorn.get(key) === assigned) beingBorn.delete(key); });
+}
 
 export async function ensurePlaybook(agent: string, token: string): Promise<void> {
   const key = agent.toLowerCase();
@@ -32,6 +39,7 @@ export async function ensurePlaybook(agent: string, token: string): Promise<void
   // choice, healed, or just now assigned. A refusal is NOT settled.
   const settle = () => { done.add(key); };
   try {
+    if (await beingBorn.get(key)?.catch(() => false)) { settle(); return; }
     const r = await fetch('/connect/channels', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ action: 'archetypeAssignmentGet', communityId: key }) });
     const b = (await r.json().catch(() => ({}))) as { ok?: boolean; record?: { archetypeId?: string; definitionDigest?: string; definition?: AgentHarnessDefinitionV1; composedFrom?: ComposedAssignmentRecord['composedFrom'] } | null };
     if (!r.ok) { console.warn('[playbook] assignment could not be read; not assigning a default over an unknown'); return; }  // unsettled: retried next load

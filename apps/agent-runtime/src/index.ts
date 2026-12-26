@@ -1520,6 +1520,7 @@ app.post('/session/federated-credentials', async (c) => {
 //   { action, types: ['member', 'email'] }                  Reply: { results: { member: view, email: view } }.
 //   { action: 'connect', types: [...], receipt: '<jws>' }   `receipt` is the mailbox challenge receipt the `email`
 //                                                           type is issued from. Without one, email is not asked for.
+//   { ..., begin: true }                                    A new agent's first request: held open while the estate's part runs.
 app.post('/session/estate-membership', async (c) => {
   c.header('cache-control', 'private, no-store');
   const env = c.env;
