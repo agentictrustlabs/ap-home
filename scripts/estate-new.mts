@@ -254,7 +254,7 @@ const steps: Step[] = [
     kind: 'operator',
     title: `a WRITE-capable app token on the town's chain gateway for ${ID}-runtime (RPC_URL secret)`,
     why: 'a runtime that relays userOps needs writeRps > 0 on its gateway token (one-click trap 12); a read-only row fails exactly like a missing signing purpose, in front of it, and nothing names the cause',
-    command: `cd ../ap-town/apps/chain-gateway && TOKEN=$(openssl rand -base64 32 | tr -d '=/+') && pnpm exec wrangler kv key put --binding TOKENS --env ${decl.town === 'faithchain' ? 'faithnet' : decl.town} "t:$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)" '{"app":"${ID}-runtime","readRps":20,"writeRps":20}'\n` +
+    command: `cd ../ap-town/apps/chain-gateway && TOKEN=$(openssl rand -base64 32 | tr -d '=/+') && pnpm exec wrangler kv key put --binding TOKENS --env ${decl.town === 'faithchain' ? 'faithnet' : decl.town} "t:$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)" '{"app":"${ID}-runtime","readRps":200,"writeRps":20}'\n` +
       `  (then: cd apps/agent-runtime && pnpm exec wrangler secret put RPC_URL --env ${ID}   # <gateway host>/?k=$TOKEN)`,
     done: () => {
       try {
