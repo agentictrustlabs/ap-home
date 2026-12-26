@@ -3,6 +3,8 @@ import { credentialDigestOf, type Hex32 } from '@agenticprimitives/verifiable-cr
 import { createPublicationJournal, createStatusFinalityReader, statusCommitmentCall,
   type StatusProfile, type ProfileReader, type JournalOptions } from '../src/issuer-publication-journal.js';
 import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
+import { PUBLICATION_RECORD_PREFIX } from '../src/credential-status-store.js';
+import { VAULT_RECORD_PREFIX } from '../src/vault.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const hash=(c:string)=>('0x'+c.repeat(64)) as Hex32;
@@ -160,5 +162,50 @@ describe.skipIf(!sqliteAvailable)('private publication journal',()=>{
     await expect(j.confirm(digest)).rejects.toThrow('receipt_stale');
     expect(await j.readConfirmedHead(issuer,digest)).toBeNull();
     expect(words()).toEqual(['receipt_stale','receipt_stale']);
+  });
+  it('makes a head read again when the journal is written during it, three times at most (spec 466)',async()=>{
+    const {stage,mine,vault,now,options}=db();
+    const resource=VAULT_RECORD_PREFIX+PUBLICATION_RECORD_PREFIX+'journal:41';
+    const setup=createPublicationJournal(options);
+    await setup.begin(hash('1'),0);
+    stage(statusCommitmentCall(pin,head).commitment);mine();
+    await setup.finalize(hash('1'),head);
+    const h=(c:string)=>'sha256:'+c.repeat(64);
+    const receipt=(n:string)=>({type:'IssuerStatusReadbackV1',issuer,sequence:1,revisionDigest:h(n),
+      listDigests:{revocation:h('2'),suspension:h('3'),token:h('4')},issuedAt:time/1000,expiresAt:time/1000+3600,observedAtMs:time});
+    const store=createIssuerStatusReceiptStore({vault,owner:pin.issuer,chainId:41,observerId,now,authorize:async()=>true,verifyObserver:options.verifyObserver});
+    const [first,second]=[receipt('1'),receipt('5')].map(r=>credentialDigestOf(r));
+    await store.retain(receipt('1'));await store.retain(receipt('5'));
+    await setup.confirm(first);
+    // A clock's write lands during a finality reading: the journal's row moves under the read.
+    let moves=0, readings=0;
+    const said:string[]=[];
+    const reader=(move:(row:{data:unknown;rev:number})=>unknown)=>createPublicationJournal({...options,said:w=>said.push(w),readFinal:async()=>{
+      readings++;
+      if (moves-->0) { const row=(await vault.readStored(pin.issuer,resource))!; await vault.writeGuarded(pin.issuer,resource,move(row) as never,{expectRev:row.rev}); }
+      return options.readFinal();
+    }});
+    // The same confirmation written again (the row's revision moves, nothing else): the second read answers.
+    const same=reader(row=>row.data);
+    moves=1;
+    expect((await same.readFinalizedHead(issuer))?.head).toEqual(head);
+    expect({readings,said}).toEqual({readings:2,said:[]});
+    moves=1; readings=0;
+    expect(await same.readConfirmedHead(issuer,first)).toMatchObject({head});
+    expect(readings).toBe(2);
+    // A new reading confirmed during the read: the latest confirmed head is read again under the new confirmation.
+    const confirming=reader(row=>({...(row.data as object),confirmation:second}));
+    moves=1; readings=0;
+    expect(await confirming.readLatestConfirmedHead(issuer)).toMatchObject({head,receiptDigest:second});
+    expect(readings).toBe(2);
+    // A journal that keeps moving is refused after three reads, with its word.
+    moves=9; readings=0; said.length=0;
+    expect(await same.readFinalizedHead(issuer)).toBeNull();
+    expect({readings,said}).toEqual({readings:3,said:['journal_moved']});
+    // An act that began during the read: the second read finds the journal pending, and answers nothing.
+    const beginning=reader(row=>({...(row.data as object),pending:true,confirmation:null,operation:hash('7')}));
+    moves=1; readings=0; said.length=0;
+    expect(await beginning.readLatestConfirmedHead(issuer)).toBeNull();
+    expect({readings,said}).toEqual({readings:1,said:['journal_pending']});
   });
 });

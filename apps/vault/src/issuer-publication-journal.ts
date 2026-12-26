@@ -181,22 +181,34 @@ export function createPublicationJournal(options:JournalOptions) {
     if (!Number.isSafeInteger(at) || at<receipt.observedAtMs || at>=deadline) throw Error('receipt_stale');
     return deadline;
   }
+  // THE SAME READ, MADE AGAIN (spec 466 §3.1). A head read compares the journal before and after its finality
+  // reading, and the clock writes a confirmation into the journal on every tick. A read that straddles that write is
+  // refused, which says nothing against the head: an issuance that asked at that moment stayed pending until its
+  // caller asked again. That one refusal is answered by making the whole read again, at most `HEAD_READS` times in
+  // all. Nothing of the refused read is kept: the journal, the observation and finality are all read anew, so a
+  // journal that moved because an act began is `journal_pending` on the second read.
+  const HEAD_READS = 3;
   const current = async (account:string,expected:Hex32|null=null) => {
     if (account!==issuer) return null;
     try {
-      const r=await load();
-      if (!r || r.s.pending || !r.s.head) return stop('journal_pending');
-      if (expected!==null && expected!==r.s.confirmation) return stop('journal_not_confirmed');
-      const deadline=expected ? await observation(expected,r.s.sequence) : Infinity;
-      // The finality reader says its own word when it refuses; it is not said twice.
-      let f:Snapshot;
-      try { f=await readFinal(); } catch { return null; }
-      const last=await load();
-      if (!last || last.rev!==r.rev) return stop('journal_moved');
-      if (now()>=deadline) return stop('receipt_stale');
-      matches(f,r.s);
-      return {head:validateHead(pin,r.s.head),authenticated:true,finalized:true,pending:false,
-        observedAtMs:f.observedAtMs,freshUntilMs:Math.min(f.freshUntilMs,deadline)};
+      for (let reading=1; ; reading++) {
+        const r=await load();
+        if (!r || r.s.pending || !r.s.head) return stop('journal_pending');
+        if (expected!==null && expected!==r.s.confirmation) return stop('journal_not_confirmed');
+        const deadline=expected ? await observation(expected,r.s.sequence) : Infinity;
+        // The finality reader says its own word when it refuses; it is not said twice.
+        let f:Snapshot;
+        try { f=await readFinal(); } catch { return null; }
+        const last=await load();
+        if (!last || last.rev!==r.rev) {
+          if (reading<HEAD_READS) continue;
+          return stop('journal_moved');
+        }
+        if (now()>=deadline) return stop('receipt_stale');
+        matches(f,r.s);
+        return {head:validateHead(pin,r.s.head),authenticated:true,finalized:true,pending:false,
+          observedAtMs:f.observedAtMs,freshUntilMs:Math.min(f.freshUntilMs,deadline)};
+      }
     } catch (e) { say(e); return null; }
   };
   return {
@@ -288,10 +300,16 @@ export function createPublicationJournal(options:JournalOptions) {
      * confirmation, finality is stale or the retained observation has aged out. Nothing here asks the observer. */
     async readLatestConfirmedHead(account:string) {
       try {
-        const receiptDigest=(await load())?.s.confirmation;
-        if (!hash(receiptDigest)) return null;
-        const head=await current(account,receiptDigest);
-        return head ? {...head,receiptDigest} : null;
+        // The confirmation is read here and compared again inside `current`. A tick that confirms a new reading
+        // between the two is the same benign move: the read is made again with the confirmation as it now stands.
+        for (let reading=1; ; reading++) {
+          const receiptDigest=(await load())?.s.confirmation;
+          if (!hash(receiptDigest)) return null;
+          const head=await current(account,receiptDigest);
+          if (head) return {...head,receiptDigest};
+          const after=(await load())?.s.confirmation;
+          if (reading>=HEAD_READS || after===receiptDigest) return null;
+        }
       } catch { return null; }
     },
   };
