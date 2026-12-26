@@ -479,6 +479,27 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     } finally { log.mockRestore(); }
   });
 
+  it('an ordinary run proves the head once when no proof is kept, and not again (spec 466)', async () => {
+    const w = await world();
+    await w.enrol();
+    await w.tick();
+    expect(await w.issue()).toMatchObject({ state: 'delivered' });
+    w.pass(3_600_000);
+    await w.clock().alarm();                                       // the act keeps its own proof
+    await w.tick();
+    const proofs = () => (w.clockStore.get('proven-inventories') ?? []) as { head: string }[];
+    const kept = proofs()[0];
+    expect(kept).toBeDefined();
+    w.clockStore.delete('proven-inventories');                     // lost, or never made: a deploy between two acts
+    forgetInventories();
+    const count = async () => { const n = w.out.opens.length; expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed' } }); return w.out.opens.length - n; };
+    const first = await count();
+    expect(proofs()).toEqual([kept]);
+    const second = await count();
+    expect(second).toBeLessThan(first);                            // it reads no inventory when the proof is there
+    expect(await w.issue(hex('5'), hex('e', 64) as Hex32)).toMatchObject({ state: 'delivered' });
+  });
+
   it('makes the same number of vault trips per credential with 5 credentials and with 200, and says it in the operator’s line (spec 466 §2)', async () => {
     const w = await world();
     await w.enrol();
