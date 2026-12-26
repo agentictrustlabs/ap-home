@@ -101,8 +101,8 @@ export interface MembershipIssuanceOptions {
 }
 
 /** How long an `open` that lost the row to another `open` waits for the winner's signed credential: tries × pause. */
-export const OPEN_JOIN_TRIES = 10;
-export const OPEN_JOIN_WAIT_MS = 3_000;
+export const OPEN_JOIN_TRIES = 60;
+export const OPEN_JOIN_WAIT_MS = 500;
 /** An unsigned issuance observed less than this long ago is taken to be in the hands of the request that opened it. */
 export const OPEN_JOIN_YOUNG_SECONDS = 60;
 const quiet = <T>(p: Promise<T>) => { p.catch(() => {}); return p; };

@@ -7,7 +7,7 @@ import { createPublicationJournal, statusCommitmentCall } from '../src/issuer-pu
 import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
 import { createScheduledPublication } from '../src/issuer-scheduled-publication.js';
 import { retainedObservation } from '../src/estate-membership-ports.js';
-import { createMembershipIssuance, membershipIssuanceEndpoint, type MembershipConnection } from '../src/estate-membership-issuance.js';
+import { OPEN_JOIN_TRIES, OPEN_JOIN_WAIT_MS, createMembershipIssuance, membershipIssuanceEndpoint, type MembershipConnection } from '../src/estate-membership-issuance.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const hash = (n: string) => ('0x' + n.repeat(64)) as Hex32;
@@ -164,7 +164,7 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     });
     const joined = await loser.open(propose(member, hash('a')));
     expect(winner).toMatchObject({ state: 'open' });
-    expect(waits).toEqual([3_000, 3_000]);
+    expect(waits).toEqual([OPEN_JOIN_WAIT_MS, OPEN_JOIN_WAIT_MS]);
     // It continues from the winner's record: the winner's operation, never its own, and no refusal.
     expect(joined).toMatchObject({ operation: hash('b') });
     expect(['pending', 'delivered']).toContain(joined.state);
@@ -178,7 +178,8 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     const waits: number[] = [];
     const loser = raced(async () => { winner = await service.open(propose(member, hash('b'))); }, async (ms) => { waits.push(ms); });
     const joined = await loser.open(propose(member, hash('a')));
-    expect(waits).toHaveLength(10);
+    expect(waits).toHaveLength(OPEN_JOIN_TRIES);
+    expect(waits.reduce((a, b) => a + b)).toBe(30_000);   // looking more often is not waiting longer
     expect(joined).toEqual(winner);                                 // the same connection and slots: the same document
     expect(joined).toMatchObject({ state: 'open', connection: { operation: hash('b') } });
   });
@@ -194,7 +195,7 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
       if (waits.length === 2) await service.record({ operation: hash('a'), credential: await sign(badge(first.connection, first.slots)) });
     });
     const joined = await waiter.open(propose(member, hash('c')));
-    expect(waits).toEqual([3_000, 3_000]);
+    expect(waits).toEqual([OPEN_JOIN_WAIT_MS, OPEN_JOIN_WAIT_MS]);
     expect(joined).toMatchObject({ operation: hash('a') });
     expect(['pending', 'delivered']).toContain(joined.state);          // it went on from the signed record: no second signature asked
 
