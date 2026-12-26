@@ -548,6 +548,11 @@ compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 name = "ap1-estate-vault"
 workers_dev = true
 
+# The vault runs beside its D1 database (running_in_region ENAM). One vault call makes five or six D1 trips in series;
+# from the caller's side of the country each cost ~185 ms (Ring 0 spec 466). Applies to the default `fetch` only.
+[env.ap1-estate.placement]
+region = "aws:us-east-1"
+
 [env.ap1-estate.triggers]
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
