@@ -95,5 +95,17 @@
   "callers": {
     "validFrom": 1798224443,
     "expiresAt": 1806000743
-  }
+  },
+  "signer": {
+    "worker": "ap1-estate-issuance-signer",
+    "tenantId": "ap1-estate-issuer-v1",
+    "callers": {
+      "issue": "ap1-estate-signer-issue",
+      "status": "ap1-estate-signer-status",
+      "revision": "ap1-estate-signer-revision",
+      "accreditor": "ap1-estate-signer-accreditor"
+    },
+    "release": "01a2af80-f58d-7d00-8781-718a8da48276"
+  },
+  "signing": "direct"
 }

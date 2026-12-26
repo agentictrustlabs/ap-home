@@ -16,7 +16,7 @@ MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"IIygyl4W7c5K238sv9crq7GfFS
 MAILBOX_RECEIPT_ESTATE = "ap1-estate"
 MAILBOX_RECEIPT_ORIGIN = "https://ap1.agenticprimitives.net"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:ap1-estate"
-BROKER_STATION = "estate"
+BROKER_STATION = "estate-direct"
 
 [[services]]
 binding = "ESTATE_APPROVER"
@@ -26,9 +26,9 @@ service = "ap1-estate-issuance-approver"
 binding = "TOWN_FINALITY"
 service = "fr-town-2-finality"
 
-[[vpc_services]]
-binding = "BROKER_VPC"
-service_id = "01a2ae4d-0f3c-75f1-8a8a-584056c93d29"
+[[services]]
+binding = "ESTATE_SIGNER"
+service = "ap1-estate-issuance-signer"
 
 [[durable_objects.bindings]]
 name = "AUTHORITY_LEDGER"
