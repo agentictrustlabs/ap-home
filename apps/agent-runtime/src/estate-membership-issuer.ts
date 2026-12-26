@@ -90,10 +90,12 @@ export interface MembershipIssuerPorts {
   wait?(ms: number): Promise<void>;
 }
 
-/** How often an issuance that is "not yet" is asked again inside one request, and the pause between two asks
- *  (spec 466 L6). A new agent's deployment is final within about one block of the estate's chain. */
-export const NOT_YET_TRIES = 6;
-export const NOT_YET_WAIT_MS = 10_000;
+/** How often an issuance that is "not yet" is asked again inside one request, and the pause before each new ask
+ *  (spec 466 L6). The common case is the issuer's finality reader one block behind this runtime's own reading, on a
+ *  chain that seals a block two seconds after a transaction: the first asks are close together. The later ones cover
+ *  an issuer whose own act is in flight. 30 s in all. */
+export const NOT_YET_WAITS_MS = [2_000, 3_000, 5_000, 10_000, 10_000] as const;
+export const NOT_YET_TRIES = NOT_YET_WAITS_MS.length + 1;
 
 /**
  * Issue for a connection the route has just verified (a custody-grade session whose credential custodies the member's
@@ -138,7 +140,7 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
             ...(/^[a-z][a-z0-9_]{0,63}$/.test(opened.reason) ? { reason: opened.reason } : {}) }));
           return { pending: true as const };
         }
-        await (ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(NOT_YET_WAIT_MS);
+        await (ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(NOT_YET_WAITS_MS[attempt - 1]!);
       }
       if (opened.state !== 'open') return answer(opened);
       const { connection, slots } = opened;

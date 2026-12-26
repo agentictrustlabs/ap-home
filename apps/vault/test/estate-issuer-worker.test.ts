@@ -530,9 +530,17 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(early.status).toBe(200);
     expect(await early.json()).toEqual({ state: 'not_yet', reason: 'custody_not_final' });
     expect(writes()).toBe(before);
-    // The agent is on the final chain and the credential does not custody it: a refusal, as before.
+    // The agent is on the final chain, and the credential does not custody it at a head older than the runtime's
+    // observation: the credential may have been added in a block this operator has not verified yet. Still "not yet".
     w.town.s.undeployed.clear();
-    expect((await ask(hex('a', 64) as Hex32)).status).toBe(403);
+    vi.setSystemTime(Date.now() + 2_000);                           // the runtime observes; no newer block is final here
+    expect(await (await ask(hex('a', 64) as Hex32)).json()).toEqual({ state: 'not_yet', reason: 'custody_not_final' });
+    expect(writes()).toBe(before);
+    // A final head at or after the observation, and still no custody: a refusal, as before.
+    const observed = at();
+    w.town.advance(observed);
+    expect((await w.post('/v1/estate-membership/open',
+      { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: observed, expiresAt: observed + 300 }, tokens.caller)).status).toBe(403);
     // No verified head at all: the settled read cannot be made, and an unreadable chain is never "not yet".
     w.town.s.undeployed.add(member);
     w.town.s.down = true;

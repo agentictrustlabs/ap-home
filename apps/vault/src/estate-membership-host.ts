@@ -43,7 +43,7 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
   begin?(key?: EstateCredentialTypeKey): void;
   /** Is the member's agent on the estate's chain at a verified final head? Asked only after the member rule said no,
    *  to tell "the agent's deployment is not final yet" from a refusal (spec 466 L6). Absent: every no is a refusal. */
-  memberSettled?(member: string): Promise<boolean>;
+  memberSettled?(member: string, observedAt: number): Promise<boolean>;
   /** The vc+jwt facet's public key, pinned from the approved installation. */
   publicKeyJwk: MembershipIssuanceOptions['pins']['publicKeyJwk'];
   /** The mailbox challenge as this host pins it: the receipt's audience and the verifier bound to the challenge
@@ -73,7 +73,7 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     accept: async (connection, evidence) => await row.evidence({ estate: connection.estate, chainId: connection.chainId, member: connection.member,
       operation: connection.operation, observedAt: connection.observedAt, evidence }, evidencePorts(connection)) === true,
     // Only the member row reads the chain for its evidence, so only it can be waiting for a block to be final.
-    ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) => await memberSettled(connection.member) === false } : {}),
+    ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) => await memberSettled(connection.member, connection.observedAt) === false } : {}),
   });
   const service = createMembershipIssuance({
     acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}), ...(wait ? { wait } : {}),
@@ -151,21 +151,31 @@ export function memberCustodyRule(pins: { estate: string; chainId: number }, rea
 }
 
 /**
- * `memberSettled`: does the member's agent exist at the verified final head? One finality reading and one code read
- * through the operator's own reader, the same head the member rule read. An unreadable chain throws, which the
- * caller treats as a refusal: only a clear "no code at the final head" is "not yet".
+ * `memberSettled`: has the final chain this operator can verify reached the proposal? The member rule's "no" is
+ * final only when it was read at a head that could hold what the runtime observed. Two things make it "not yet":
+ *   - the member's agent has no code at the verified final head (it was deployed in a block not final here yet);
+ *   - the verified final head is OLDER than the runtime's observation (`observedAt`). A person's custody is often
+ *     changed after her agent is deployed (the sign-in that follows the deployment adds its credential), and the
+ *     operator's finality reader follows the chain a block or two behind the runtime's own reading. Found on AP1
+ *     when the request began at sign-in (spec 466 L7): the agent's code was final, the credential was not yet.
+ * The runtime's `observedAt` decides nothing here but whether to ask again: the rule is read again, at a final head,
+ * by this operator, every time. On an idle chain a true "no" is said again until a block newer than the observation
+ * is final (at most one empty-block period), inside the runtime's bound.
+ * One finality reading and one code read through the operator's own reader. An unreadable chain throws, which the
+ * caller treats as a refusal.
  */
 export function memberSettledAt(reader: {
-  getBlock(input: { blockTag: 'finalized' } | { blockNumber: bigint }): Promise<{ number: bigint; hash: string }>;
+  getBlock(input: { blockTag: 'finalized' } | { blockNumber: bigint }): Promise<{ number: bigint; hash: string; timestamp?: bigint }>;
   getCode(input: { address: Address; blockNumber: bigint }): Promise<string | undefined>;
 }) {
-  return async (member: string): Promise<boolean> => {
-    if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(member)) throw Error('membership_connection_invalid');
+  return async (member: string, observedAt: number): Promise<boolean> => {
+    if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(member) || !Number.isSafeInteger(observedAt)) throw Error('membership_connection_invalid');
     const head = await reader.getBlock({ blockTag: 'finalized' });
+    if (typeof head.timestamp !== 'bigint') throw Error('head_without_time');
     const code = await reader.getCode({ address: member as Address, blockNumber: head.number });
     // Entry and exit, as every read at the head: the reader must still hold that block at that height.
     if ((await reader.getBlock({ blockNumber: head.number })).hash !== head.hash) throw Error('head_not_canonical');
-    return typeof code === 'string' && /^0x[0-9a-fA-F]{2,}$/.test(code);
+    return typeof code === 'string' && /^0x[0-9a-fA-F]{2,}$/.test(code) && head.timestamp >= BigInt(observedAt);
   };
 }
 
