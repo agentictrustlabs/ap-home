@@ -336,7 +336,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
   }
 
   /** The issuer for a request outside the clock. It can read the clock's verdict and cannot replace it. */
-  function issuerFor(env: E, report?: Record<string, number>, background?: (work: Promise<unknown>) => void): { issuer: EstateIssuer; pins: EstateIssuerPins; clock: ClockRpc | null } {
+  function issuerFor(env: E, report?: Record<string, number>): { issuer: EstateIssuer; pins: EstateIssuerPins; clock: ClockRpc | null } {
     const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
     const clock = clockOf(env, pins);
     const verdicts: VerdictCache = {
@@ -345,7 +345,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     };
     const ports = { ...estateIssuerPorts(env, open, verdicts), ...(seams.wait ? { wait: seams.wait } : {}) };
     if (!report) return { issuer: composeEstateIssuer(ports), pins, clock };
-    return { issuer: composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, report), request: { report, ...(background ? { background } : {}) } }), pins, clock };
+    return { issuer: composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, report), request: { report } }), pins, clock };
   }
 
   class EstateMembershipHost extends WorkerEntrypoint<E> {
@@ -363,7 +363,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
         if (url.origin !== 'https://estate-membership-issuer.internal' || request.method !== 'POST') return refused();
         const step = /^\/v1\/estate-membership\/(open|record|advance)$/.exec(url.pathname)?.[1];
         const report: Record<string, number> = {};
-        const { issuer, pins, clock } = issuerFor(this.env, step ? report : undefined, (work) => this.ctx.waitUntil(work));
+        const { issuer, pins, clock } = issuerFor(this.env, step ? report : undefined);
         // First use arms the clock. It also runs from the Worker's cron, so it never depends on an issuance.
         if (clock) this.ctx.waitUntil(clock.ensure().catch(() => undefined));
         if (step) {

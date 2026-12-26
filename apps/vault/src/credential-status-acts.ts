@@ -49,7 +49,7 @@ export interface IssuerActOptions extends JournalOptions {
   authorizeInventory(issuer:string): Promise<boolean>;
   authorizeStatus: CredentialStatusPorts['authorize'];
   /** Counts by fixed name, for the operator's log. */
-  count?(name:'inventory_replays'|'inventory_reused'|'inventory_prepared'):void;
+  count?(name:'inventory_replays'|'inventory_reused'):void;
 }
 /** The issuance record `enqueue` keeps itself, so its writes and its checks can overlap (spec 466 §2). */
 export interface IssuanceToKeep {
@@ -484,20 +484,8 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     return {receiptDigest:confirmed.receiptDigest,sequence:confirmed.head.sequence,freshUntilMs:confirmed.freshUntilMs};
   }
 
-  /**
-   * Prove the inventory of the current confirmed head now, if this isolate has not, so a delivery a few seconds later
-   * finds it (spec 466). The same replay under the same checks as `covers` makes; it decides nothing and tells nothing.
-   * A refused replay is not kept: the delivery makes its own and meets the same refusal.
-   */
-  async function prove():Promise<void> {
-    const confirmed=await journal.readLatestConfirmedHead(issuer);
-    if(!confirmed || inventories.has(inventoryKey(confirmed.head)))return;
-    options.count?.('inventory_prepared');
-    restore(confirmed.head,await histories());
-  }
-
   return {
-    reserve,enqueue,defer,publish,covers,prove,
+    reserve,enqueue,defer,publish,covers,
     async finalize(operation:Hex32,head:CredentialStatusHeadV1) {
       const proposed=structuredClone(head);
       restore(proposed,await histories());
