@@ -23,6 +23,10 @@
 // approver signed the child and the authority Worker judged the order. This signer adds no approval. It holds no
 // key-service caller, so alone it can sign nothing an issuer key would sign.
 //
+//   presentation evidence (Ring 0 spec 467) is written only for a PRESENTER: a separate Worker with a token of its own
+//     and no issuing or publishing right. It names one digest, one verifier and one request, never an issuer facet, so
+//     no issuing key accepts it; and a presenter's token gets nothing else from this process.
+//
 // Adding an estate is one more row in the configuration file and a reload. No unit, port, network service or key.
 //
 // Pure over its ports; no Node module. The process is release-server.ts.
@@ -37,6 +41,8 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ACCOUNT = /^eip155:[1-9][0-9]{0,18}:0x(?!0{40}$)[0-9a-f]{40}$/;
 const FACET = /^issuer-key:[A-Za-z0-9_.:-]{1,189}$/;
 const PUBLICATION = /^issuer-publication:[A-Za-z0-9._:-]{1,190}$/;
+/** A verifier as OpenID4VP names it: a DID it proves with the key in its document. */
+const VENUE = /^decentralized_identifier:did:web:[a-z0-9.-]{3,253}(?::[A-Za-z0-9._-]{1,128}){0,8}$/;
 const WORD = /^[A-Za-z0-9._:-]{1,160}$/;
 /** The types the issuing purpose never signs (faithkms akcs-auth evidence.rs `STATUS_LIST_TYPES`). */
 const STATUS_TYPES = ['BitstringStatusListCredential', 'BitstringStatusList', 'TokenStatusList', 'StatusList2021Credential', 'statuslist+jwt', 'ap-status-revision+jwt'];
@@ -45,11 +51,13 @@ const REVISION_PURPOSE = 'ES256_STATUS_REVISION_SHA256';
 const BACKDATE_S = 15;
 const REVISION_LIFETIME_S = 60;
 const ISSUANCE_LIFETIME_S = 30;
+const PRESENTATION_LIFETIME_S = 30;
 
 /** The loopback address the shared private network service fronts. Plain HTTP: the service is the private link. */
 export const RELEASE_SIGNER_ORIGIN = 'http://127.0.0.1:' + releaseSignerPort;
 export const RELEASE_ISSUANCE_PATH = '/v1/release/issuance';
 export const RELEASE_REVISION_PATH = '/v1/release/revision';
+export const RELEASE_PRESENTATION_PATH = '/v1/release/presentation';
 
 const keys = (v: unknown, want: string) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join() === want;
 const point = (v: unknown): v is Jwk => keys(v, 'crv,kty,x,y') && (v as Jwk).kty === 'EC' && (v as Jwk).crv === 'P-256' &&
@@ -66,18 +74,24 @@ export interface ReleaseEstateRow {
   /** The estate's tenant at the key service, its revision key there, that key's publication key id and the issuer account. */
   revision: { tenantId: string; keyId: string; publicationKeyId: string; issuer: string };
 }
+/** One estate's presenter (Ring 0 spec 467): who may ask for presentation evidence. All public. */
+export interface ReleasePresenterRow { estate: string; tokenHash: string; validFrom: number; expiresAt: number }
 export interface ReleaseSignerConfig {
   /** The key service's `[authority_evidence]` and `[revision_evidence]` issuer and audience, and each key's public half. */
   evidence: { issuer: string; audience: string; publicKeyJwk: Jwk };
   revision: { issuer: string; audience: string; publicKeyJwk: Jwk };
   estates: ReleaseEstateRow[];
+  /** Absent: no presentation evidence is written for anyone. */
+  presenters?: ReleasePresenterRow[];
 }
 
 /** Check the configuration (the authorities' public halves and the rows). Throws `release_not_configured`. */
 export function releaseSignerConfig(value: unknown): ReleaseSignerConfig {
   const bad = (): never => { throw Error('release_not_configured'); };
   const c = value as ReleaseSignerConfig;
-  if (!keys(c, 'estates,evidence,revision') || !Array.isArray(c.estates) || c.estates.length > 256) return bad();
+  if (!(keys(c, 'estates,evidence,revision') || keys(c, 'estates,evidence,presenters,revision')) || !Array.isArray(c.estates) || c.estates.length > 256) return bad();
+  const presenters = c.presenters ?? [];
+  if (!Array.isArray(presenters) || presenters.length > 256) return bad();
   for (const a of [c.evidence, c.revision])
     if (!keys(a, 'audience,issuer,publicKeyJwk') || !httpsOrigin(a.issuer) || typeof a.audience !== 'string' || !WORD.test(a.audience) || !point(a.publicKeyJwk)) return bad();
   // Two authorities, two keys: an issuance evidence token is never a revision approval (the key service requires it too).
@@ -93,6 +107,12 @@ export function releaseSignerConfig(value: unknown): ReleaseSignerConfig {
         // The revision's issuer is the issuance's subject: one issuer agent per estate.
         !r.revision.issuer.endsWith(':' + r.issuance.subject)) return bad();
   }
+  for (const p of presenters)
+    if (!keys(p, 'estate,expiresAt,tokenHash,validFrom') || !ID.test(p.estate) || !SHA.test(p.tokenHash) || !Number.isSafeInteger(p.validFrom) ||
+        !Number.isSafeInteger(p.expiresAt) || p.validFrom < 1 || p.validFrom >= p.expiresAt || p.expiresAt > 1e11) return bad();
+  // One presenter per estate, and no token that is good for issuing is good for presenting.
+  if (new Set(presenters.map((p) => p.estate)).size !== presenters.length ||
+      new Set([...c.estates, ...presenters].map((r) => r.tokenHash)).size !== c.estates.length + presenters.length) return bad();
   const distinct = (of: (r: ReleaseEstateRow) => string) => new Set(c.estates.map(of)).size === c.estates.length;
   // One estate, one token, one facet, one publication key, one revision key: a row never answers for another's.
   if (!distinct((r) => r.estate) || !distinct((r) => r.tokenHash) || !distinct((r) => r.issuance.issuerKeyId) ||
@@ -117,13 +137,13 @@ export async function releaseKeyId(jwk: Jwk): Promise<string> {
   return b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })))));
 }
 
-async function tokenRow(config: ReleaseSignerConfig, token: string | undefined, now: number): Promise<ReleaseEstateRow> {
+async function tokenRow<R extends ReleasePresenterRow>(rows: readonly R[], token: string | undefined, now: number): Promise<R> {
   const refuse = (): never => { throw Error('release_refused'); };
   if (typeof token !== 'string' || !/^[\w-]{43,256}$/.test(token)) return refuse();
   const seen = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   // Every row is compared, in full, whichever matches.
-  let found: ReleaseEstateRow | undefined;
-  for (const row of config.estates) {
+  let found: R | undefined;
+  for (const row of rows) {
     let differ = 0;
     for (let i = 0; i < 64; i++) differ |= seen.charCodeAt(i) ^ row.tokenHash.charCodeAt(i);
     if (differ === 0) found = row;
@@ -152,7 +172,7 @@ export function createReleaseSigner(configured: ReleaseSignerConfig, ports: Rele
     /** Issuance evidence for one credential of the caller's own estate: its facet, its issuer agent, one of its types. */
     async issuance(token: string | undefined, request: unknown): Promise<{ evidenceToken: string; expiresAt: number }> {
       const now = ports.now();
-      const row = await tokenRow(config, token, now);
+      const row = await tokenRow(config.estates, token, now);
       const r = request as { claims?: Record<string, unknown>; until?: unknown };
       if (!keys(r, 'claims,until') || !r.claims || typeof r.claims !== 'object' || Array.isArray(r.claims) || !Number.isSafeInteger(r.until)) return refuse();
       const { digest, issuer_key_id, credential_type, suite, credential_digest, ...rest } = r.claims;
@@ -169,7 +189,7 @@ export function createReleaseSigner(configured: ReleaseSignerConfig, ports: Rele
     /** A publication approval for one revision of the caller's own estate: its tenant, its revision key, its issuer. */
     async revision(token: string | undefined, request: unknown): Promise<{ evidenceToken: string }> {
       const now = ports.now();
-      const row = await tokenRow(config, token, now);
+      const row = await tokenRow(config.estates, token, now);
       const r = request as { sequence?: unknown; digest?: unknown };
       if (!keys(r, 'digest,sequence') || !Number.isSafeInteger(r.sequence) || (r.sequence as number) < 1 || typeof r.digest !== 'string' || !HEX32.test(r.digest)) return refuse();
       const iat = now - BACKDATE_S;
@@ -177,6 +197,19 @@ export function createReleaseSigner(configured: ReleaseSignerConfig, ports: Rele
         tenant_id: row.revision.tenantId, key_id: row.revision.keyId, publication_key_id: row.revision.publicationKeyId,
         status_sequence: String(r.sequence), signing_purpose: REVISION_PURPOSE, digest: r.digest };
       return { evidenceToken: await signed(ports.revision, (await kid())[1], body) };
+    },
+    /** Presentation evidence for one signature: the digest, the verifier it is for and the request it answers. */
+    async presentation(token: string | undefined, request: unknown): Promise<{ evidenceToken: string; expiresAt: number }> {
+      const now = ports.now();
+      await tokenRow(config.presenters ?? [], token, now);
+      const r = request as Record<string, unknown>;
+      if (!keys(r, 'digest,holder,request,until,venue') || typeof r.digest !== 'string' || !HEX32.test(r.digest) || typeof r.request !== 'string' || !HEX32.test(r.request) ||
+          typeof r.holder !== 'string' || !ADDRESS.test(r.holder) || typeof r.venue !== 'string' || !VENUE.test(r.venue) || !Number.isSafeInteger(r.until)) return refuse();
+      const exp = Math.min(now + PRESENTATION_LIFETIME_S, r.until as number);
+      if (exp <= now) return refuse();
+      const body = { digest: r.digest, venue: r.venue, predicate_digest: r.request, iss: config.evidence.issuer, aud: config.evidence.audience,
+        sub: r.holder, iat: now, nbf: now, exp, jti: crypto.randomUUID() };
+      return { evidenceToken: await signed(ports.evidence, (await kid())[0], body), expiresAt: exp };
     },
   };
 }
@@ -226,14 +259,15 @@ export async function releaseSignerRequest(request: Request, signer: () => Relea
   try {
     const path = request.url.startsWith(RELEASE_SIGNER_ORIGIN + '/') ? request.url.slice(RELEASE_SIGNER_ORIGIN.length) : '';
     const token = /^Bearer ([\w-]{43,256})$/.exec(request.headers.get('x-ap-authorization') ?? '')?.[1];
-    if (request.method !== 'POST' || (path !== RELEASE_ISSUANCE_PATH && path !== RELEASE_REVISION_PATH) || !token ||
+    if (request.method !== 'POST' || ![RELEASE_ISSUANCE_PATH, RELEASE_REVISION_PATH, RELEASE_PRESENTATION_PATH].includes(path) || !token ||
         !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) throw Error('release_refused');
     const text = await request.text();
     if (text.length > 4096) throw Error('release_refused');
     let body: unknown;
     try { body = JSON.parse(text); } catch { throw Error('release_refused'); }
     const release = await signer();
-    return Response.json(path === RELEASE_ISSUANCE_PATH ? await release.issuance(token, body) : await release.revision(token, body), { headers });
+    return Response.json(path === RELEASE_ISSUANCE_PATH ? await release.issuance(token, body)
+      : path === RELEASE_REVISION_PATH ? await release.revision(token, body) : await release.presentation(token, body), { headers });
   } catch (e) {
     const said = e instanceof Error && (e.message === 'release_unavailable' || e.message === 'release_not_configured') ? e.message : 'release_refused';
     console.warn(JSON.stringify({ kind: 'release_signer_refused', error: said }));
@@ -272,6 +306,12 @@ export function releaseClient(binding: ReleaseBinding | undefined, token: string
     async approve(input: { sequence: number; digest: string }): Promise<string> {
       const out = await ask(RELEASE_REVISION_PATH, { sequence: input.sequence, digest: input.digest });
       if (Object.keys(out).length !== 1) throw Error('release_unavailable');
+      return out.evidenceToken as string;
+    },
+    /** The presenter's evidence (presenter.ts): one signature, for one verifier and one request. */
+    async presentation(input: { digest: string; venue: string; request: string; holder: string; until: number }): Promise<string> {
+      const out = await ask(RELEASE_PRESENTATION_PATH, input);
+      if (!Number.isSafeInteger(out.expiresAt) || Object.keys(out).length !== 2) throw Error('release_unavailable');
       return out.evidenceToken as string;
     },
   };

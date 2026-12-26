@@ -248,6 +248,9 @@ importers:
       '@agenticprimitives/verification-receipts':
         specifier: 0.0.0-alpha.24
         version: 0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50)
+      '@ap-federation/credential-request':
+        specifier: file:../../vendor/ap-federation-credential-request-0.1.0.tgz
+        version: file:vendor/ap-federation-credential-request-0.1.0.tgz(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@ap-home/shared':
         specifier: workspace:*
         version: link:../shared
@@ -472,6 +475,9 @@ importers:
       '@agenticprimitives/verifiable-credentials':
         specifier: 0.0.0-alpha.51
         version: 0.0.0-alpha.51(@agenticprimitives/ontology@1.0.0-alpha.50)(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+      '@ap-federation/credential-request':
+        specifier: file:../../vendor/ap-federation-credential-request-0.1.0.tgz
+        version: file:vendor/ap-federation-credential-request-0.1.0.tgz(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@ap-home/shared':
         specifier: workspace:*
         version: link:../shared
@@ -1141,6 +1147,10 @@ packages:
 
   '@antfu/install-pkg@2.1.0':
     resolution: {integrity: sha512-sdg9NxU3zR4Mnawfbc/x6GB5Wf17WYud5qOuEuxXjaKpYpMkISSJEjItGebXJ2bQ4DIcly4NYH23mtkGJjvKUw==}
+
+  '@ap-federation/credential-request@file:vendor/ap-federation-credential-request-0.1.0.tgz':
+    resolution: {integrity: sha512-/Wsb3vsrL0BAV9f4ZCPoqZu6MaZE+6EnPbJFRRFh4nFmPuW1r6l2vG8kCAQBDtE3tIcZBB3pUCsZxA1AFXLGlA==, tarball: file:vendor/ap-federation-credential-request-0.1.0.tgz}
+    version: 0.1.0
 
   '@ast-grep/napi-darwin-arm64@0.45.3':
     resolution: {integrity: sha512-rMZJ6frSpR/xSbeV4hiA9WR5hHqk3rVYX8lOqEoUCaUnjEuFXvHdGN4WawJ8pVDq/IqM1UnTtsDSYgUdVmO5DA==}
@@ -4425,6 +4435,9 @@ packages:
   jose@6.2.19:
     resolution: {integrity: sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q==}
 
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
+
   json-schema-traverse@1.0.0:
     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
 
@@ -6416,6 +6429,14 @@ snapshots:
       '@noble/hashes': 2.4.0
       viem: 2.52.2(typescript@5.7.3)(zod@4.6.7)
 
+  '@agenticprimitives/verifiable-credentials@0.0.0-alpha.51(@agenticprimitives/ontology@1.0.0-alpha.50)(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))':
+    dependencies:
+      '@agenticprimitives/ontology': 1.0.0-alpha.50
+      '@agenticprimitives/situations': 0.0.0-alpha.38
+      '@agenticprimitives/types': 1.0.0-alpha.54
+      '@noble/hashes': 2.4.0
+      viem: 2.52.2(typescript@5.7.3)(zod@4.6.7)
+
   '@agenticprimitives/verification-receipts@0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.50)':
     dependencies:
       '@agenticprimitives/types': 1.0.0-alpha.50
@@ -6424,6 +6445,15 @@ snapshots:
     dependencies:
       package-manager-detector: 1.10.0
       tinyexec: 1.4.0
+
+  '@ap-federation/credential-request@file:vendor/ap-federation-credential-request-0.1.0.tgz(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))':
+    dependencies:
+      '@agenticprimitives/types': 1.0.0-alpha.54
+      '@agenticprimitives/verifiable-credentials': 0.0.0-alpha.51(@agenticprimitives/ontology@1.0.0-alpha.50)(@agenticprimitives/types@1.0.0-alpha.54)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+      jose: 6.3.1
+    transitivePeerDependencies:
+      - '@agenticprimitives/ontology'
+      - viem
 
   '@ast-grep/napi-darwin-arm64@0.45.3':
     optional: true
@@ -11511,6 +11541,8 @@ snapshots:
       ws: 8.23.1
 
   jose@6.2.19: {}
+
+  jose@6.3.1: {}
 
   json-schema-traverse@1.0.0: {}
 

@@ -1929,6 +1929,9 @@ crons = ["17 * * * *"]
 binding = "AI"
 
 [env.ap1-estate.vars]
+# Credential requests from other agents (Ring 0 spec 467): the key that signs what a person approved. Public values; made by
+# scripts/estate-oneclick/presenter.mts. It works with the CREDENTIAL_PRESENTER service and its token, and only with both.
+CREDENTIAL_PRESENTATION = '{"actor":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"poarbMMzedhNAaod5wf8-6mHc-ng5NI6uq92R1K3mPM","y":"B_Yj7545jutd4-cM_H6_-oC7vnrUYxnKJqS0H6b9c70"}}'
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:ap1-estate"
 MAILBOX_RECEIPT_ORIGIN = "https://ap1.agenticprimitives.net"
 MAILBOX_RECEIPT_ESTATE = "ap1-estate"
@@ -2067,6 +2070,10 @@ id = "5dac75781d854e9a992dec5f190a69ee"
 [[env.ap1-estate.kv_namespaces]]
 binding = "RELEASED_CARDS"
 id = "de3f860fc9f04dcdb1d711290dfa6e40"
+
+[[env.ap1-estate.services]]
+binding = "CREDENTIAL_PRESENTER"
+service = "ap1-estate-presenter"
 
 [[env.ap1-estate.services]]
 binding = "MCP"

@@ -37,6 +37,7 @@ import { CONTACT_FIELD_ARGS, contactField, precisionOf } from '@agenticprimitive
 import { createPublicClient, http, decodeAbiParameters, type Address, type Hex } from 'viem';
 import { chainFor, chainIdOf } from './chain';
 import { isInteractionsOp } from './interactions-op.js';
+import { waitingRequests, type WaitingCall } from './credential-requests.js';
 import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
 import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
@@ -3052,6 +3053,12 @@ export class InteractionsDO {
         }, Date.now, memberIssuer(this.env));
         return json({ok:true,...out});
       }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
+    // Credential requests waiting for this person (Ring 0 spec 467). Serving-plane state: lost, a verifier asks again.
+    if (op === 'internal.holder.requests') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST') return json({ ok: false, error: 'Private holder service' }, 403);
+      return this.serialize(async () => json({ ok: true, ...await waitingRequests(this.state.storage, body as unknown as WaitingCall, Math.floor(Date.now() / 1000)) }))
+        .catch(() => json({ ok: false, error: 'Private holder service' }, 403));
     }
     if (op === 'internal.holder.mailbox' || op === 'internal.holder.grant') {
       if (!isInternalCall(request, this.env) || request.method !== 'POST' ||
