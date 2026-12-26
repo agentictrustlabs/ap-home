@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { VAULT_PAGE_ROWS } from '../src/db.js';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 import { readVaultRecordData, writeVaultRecord } from '../src/catalog-store.js';
-import { issuerStatusStore } from '../src/credential-status-store.js';
+import { issuerStatusStore, sealedRecords } from '../src/credential-status-store.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const owner = '0x' + 'ab'.repeat(20);
@@ -71,5 +72,41 @@ describe.skipIf(!sqliteAvailable)('issuer status in the encrypted vault', () => 
     await (await store.load(digest)).commit(initial);
     await vault.write({owner,resource,data:null});
     await expect(store.load(digest)).rejects.toThrow('status_history_deleted');
+  });
+  it('reads every live record under a prefix in one statement per page, with its companion, and nothing beside it', async () => {
+    const { vault, sqlite, exec } = await fixture();
+    const [sealed] = (sqlite.prepare('SELECT * FROM vault_objects LIMIT 1').all()) as Record<string, string>[];
+    const put = (o: string, name: string) => exec('INSERT INTO vault_objects (owner_address, resource, classification, ciphertext_b64, wrapped_dek_b64, crypto_meta) VALUES (?,?,?,?,?,?)',
+      o, name, sealed!.classification!, sealed!.ciphertext_b64!, sealed!.wrapped_dek_b64!, sealed!.crypto_meta!);
+    const n = VAULT_PAGE_ROWS * 2 + 2, id = (i: number) => String(i).padStart(5, '0');
+    for (let i = 0; i < n; i++) { put(owner, 'vault:p:' + id(i)); if (i % 2) put(owner, 'vault:q:' + id(i)); }
+    await vault.tombstone(owner, 'vault:p:' + id(3));
+    for (const beside of ['vault:p', 'vault:p;', 'vault:pp:1', 'vault:o:1', 'vault:q:x']) put(owner, beside);
+    put('0x' + 'cd'.repeat(20), 'vault:p:' + id(0) + 'x');
+    const page = vi.spyOn(vault, 'page');
+    const rows = await sealedRecords(vault, owner, 'vault:p:', 'vault:q:');
+    expect(page).toHaveBeenCalledTimes(3);
+    expect(rows.map((r) => r.resource)).toEqual(Array.from({ length: n }, (_, i) => 'vault:p:' + id(i)).filter((r) => r !== 'vault:p:' + id(3)));
+    expect(rows.every((r) => { const i = Number(r.resource.slice(8)); return i % 2 ? r.companion?.resource === 'vault:q:' + id(i) : r.companion === null; })).toBe(true);
+    // Bytes stored under a name they were not sealed for do not open.
+    await expect(rows[0]!.open()).rejects.toThrow();
+    // The key range is served by the primary key, not by reading the owner's whole vault.
+    exec('CREATE INDEX idx_vault_objects_owner ON vault_objects (owner_address) WHERE deleted_at IS NULL');   // as migration 0005
+    const prepare = vi.spyOn(sqlite, 'prepare');
+    await vault.page(owner, 'vault:p:', { companion: 'vault:q:' });
+    const sql = prepare.mock.calls[0]![0];
+    prepare.mockRestore();
+    const plan = JSON.stringify(sqlite.prepare('EXPLAIN QUERY PLAN ' + sql).all('vault:q:', 9, owner, 'vault:p:', 'vault:p;', '', 5));
+    expect(plan).toMatch(/SEARCH s .*owner_address=\? AND resource>\? AND resource<\?/);
+    expect(plan).toMatch(/SEARCH c .*owner_address=\? AND resource=\?/);
+  });
+  it('opens a page’s records with the checks of a single read: a tombstoned companion says it is deleted', async () => {
+    const { store, vault } = await fixture();
+    await (await store.load(digest)).commit(initial);
+    await vault.write({ owner, resource: issued, data: null });
+    const [row] = await sealedRecords(vault, owner, 'vault:credential.status:', 'vault:credential.issued:');
+    expect(await row!.companion!.open()).toEqual({ data: null, rev: -2, deleted: true });
+    expect(await row!.open()).toEqual(await vault.readStored(owner, resource));
+    await expect(store.histories()).rejects.toThrow('status_issuance_missing');
   });
 });

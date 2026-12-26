@@ -21,7 +21,7 @@
 import { ESTATE_CREDENTIAL_TYPE_NAMES, isEstateCredentialTypeKey, type EstateCredentialTypeKey } from '@ap-home/shared/estate-credential-types';
 import { credentialDigestOf as digest, type CredentialStatusOrigin, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { VaultRevConflictError } from './db.js';
-import { issuerStatusResources, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
+import { PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { HEAD_NOT_FINAL, type createIssuerStatusActs } from './credential-status-acts.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
@@ -105,6 +105,7 @@ export const OPEN_JOIN_TRIES = 10;
 export const OPEN_JOIN_WAIT_MS = 3_000;
 /** An unsigned issuance observed less than this long ago is taken to be in the hands of the request that opened it. */
 export const OPEN_JOIN_YOUNG_SECONDS = 60;
+const quiet = <T>(p: Promise<T>) => { p.catch(() => {}); return p; };
 const refuse = (code: string): never => { throw Error(code); };
 const hash = (v: unknown): v is Hex32 => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
 const custodyOf = (v: unknown): MemberCustody | null => {
@@ -186,7 +187,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const current = row ? await load((row.data as { operation: Hex32 }).operation) : null;
     if (row && (!current || current.key !== key)) refuse('membership_delivery_invalid');
     if (current && usable(current.d)) {
-      if (current.d.signed) return advance(current.d.connection.operation);
+      if (current.d.signed) return deliver(current);
       // Opened moments ago and not signed yet: another request is signing it now (the request made at sign-in, or
       // the other half of a race). This one waits for that signature and goes on from the record, instead of asking
       // for a second signature over the same document (spec 466 L7). Older than that, the first request has stopped,
@@ -195,15 +196,21 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
       return { state: 'open', connection: current.d.connection, slots: current.d.slots };
     }
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
-    if (await t.accept(structuredClone(connection), structuredClone(evidence)) !== true) {
+    // The reads of the reservation run beside the acceptance. Nothing is claimed until the row's rule has said yes and
+    // this operation is known to be unused.
+    const accepting = quiet(t.accept(structuredClone(connection), structuredClone(evidence)));
+    const held = quiet(load(operation));
+    const cleared = quiet(Promise.all([accepting, held]).then(([yes, used]) => { if (yes !== true || used) refuse('membership_not_accepted'); }));
+    const reserving = quiet(acts.reserve(operation, t.policyDigest, cleared));
+    if (await accepting !== true) {
       // A "no" that only waits for the chain is said apart (spec 466 L6). A failed read here is a refusal.
       if (t.notYet && await t.notYet(structuredClone(connection), structuredClone(evidence)).catch(() => false) === true)
         return { state: 'not_yet', reason: 'custody_not_final' };
       refuse('membership_not_accepted');
     }
-    if (await load(operation)) refuse('membership_operation_reused');
+    if (await held) refuse('membership_operation_reused');
     let slots: Slots;
-    try { slots = await acts.reserve(operation, t.policyDigest); }
+    try { slots = await reserving; }
     catch (e) {
       if (e instanceof Error && e.message === HEAD_NOT_FINAL) return { state: 'not_yet', reason: 'head_not_final' };
       throw e;
@@ -235,7 +242,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     for (let tries = 0; ; tries++) {
       const winner = await load(operation as Hex32);
       if (!winner || winner.key !== key || !usable(winner.d)) refuse('membership_delivery_changed');
-      if (winner!.d.signed) return advance(operation as Hex32);
+      if (winner!.d.signed) return deliver(winner!);
       if (tries >= OPEN_JOIN_TRIES) return { state: 'open', connection: winner!.d.connection, slots: winner!.d.slots };
       await (options.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(OPEN_JOIN_WAIT_MS);
     }
@@ -261,7 +268,8 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const parts = credential.split('.');
     const expected = found.t.badge(found.d.connection, found.d.slots);
     if (parts.length !== 3 || digest(JSON.parse(new TextDecoder().decode(b64u(parts[1]!)))) !== digest(expected)) refuse('membership_credential_mismatch');
-    if (!found.d.signed) {
+    if (found.d.signed) return deliver(found);
+    {
       const key = await crypto.subtle.importKey('jwk', pins.publicKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
       if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b64u(parts[2]!), new TextEncoder().encode(parts[0] + '.' + parts[1])))
         refuse('membership_credential_mismatch');
@@ -269,9 +277,14 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
       const issuedAt = Number(valid?.from), until = Number(valid?.until);
       if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(until) || issuedAt !== found.d.connection.observedAt) refuse('membership_credential_mismatch');
       // The first signed copy is the one kept and delivered; a later signature over the same document changes nothing.
-      await save(operation, found.rev, { ...found.d, signed: { credential, credentialDigest: digest(expected) as Hex32, issuedAt, until } });
+      const d = { ...found.d, signed: { credential, credentialDigest: digest(expected) as Hex32, issuedAt, until } };
+      const saved = quiet(save(operation, found.rev, d));
+      // The delivery's reads run beside this write; its own writes wait for it. The record is not read again: the
+      // guarded write that succeeded stored exactly this, at the next revision.
+      const reply = deliver({ ...found, d, rev: found.rev + 1 }, saved);
+      await saved;
+      return reply;
     }
-    return advance(operation);
   }
 
   /**
@@ -284,21 +297,26 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
    */
   async function advance(operation: Hex32): Promise<MembershipIssuanceReply> {
     if (!hash(operation)) refuse('membership_record_invalid');
-    const { d, rev, key } = (await load(operation)) ?? refuse('membership_delivery_missing');
+    return deliver((await load(operation)) ?? refuse('membership_delivery_missing'));
+  }
+  /** `advance` from a record already read. `saved` is the write that stores it, when that is still in progress. */
+  async function deliver({ d, rev, key }: NonNullable<Awaited<ReturnType<typeof load>>>, saved?: Promise<unknown>): Promise<MembershipIssuanceReply> {
+    const operation = d.connection.operation;
     const signed = d.signed ?? refuse('membership_not_signed');
     const pending: MembershipIssuanceReply = { state: 'pending', operation };
     if (d.confirmed) return { state: 'delivered', operation, credential: signed.credential };
     try {
-      const { issued } = issuerStatusResources(signed.credentialDigest);
       const receipt = { type: 'ap.issuance.v1', digest: signed.credentialDigest, issuedAt: new Date(signed.issuedAt * 1000).toISOString(),
         policyDigest: d.policyDigest, credentialType: ESTATE_CREDENTIAL_TYPE_NAMES[key].typeId, issuerKeyId: d.slots[0]!.list };
-      try { await vault.writeGuarded(owner, issued, receipt, { expectRev: -1 }); }
-      catch (e) { if (!(e instanceof VaultRevConflictError)) throw e; }
       const origin: CredentialStatusOrigin = { issuer, credentialDigest: signed.credentialDigest, policyDigest: d.policyDigest,
         issuanceDigest: digest(receipt) as Hex32, issuedAt: signed.issuedAt, slots: d.slots };
-      // The private inventory write. It throws unless the origin is kept (or already published) exactly as given.
-      await acts.enqueue(operation, origin);
-      const covered = await acts.covers(signed.credentialDigest, d.slots);
+      // The private inventory write: the issued record, then the origin. It throws unless both are kept (or already
+      // published) exactly as given. `covers` starts reading beside it and makes its last readings after it. Both are
+      // waited for whatever the other says: a credential that stays pending has still been kept for the next act.
+      const kept = quiet(acts.enqueue(operation, origin, { record: receipt, ...(saved ? { after: saved, fresh: true } : {}) }));
+      const covering = quiet(acts.covers(signed.credentialDigest, d.slots, kept));
+      await kept;
+      const covered = await covering;
       await save(operation, rev, { ...d, confirmed: { receiptDigest: covered.receiptDigest, sequence: covered.sequence, at: seconds() } });
       return { state: 'delivered', operation, credential: signed.credential };
     } catch {
@@ -318,8 +336,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
       if (typeof jti !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(jti) || !hash(operation) || !Number.isSafeInteger(expiresAt)) return false;
       const key = base + 'receipt:' + digest({ type: 'MailboxReceiptUseV1', jti });
       const held = async () => { const row = await vault.readStored(owner, key); return row && !row.deleted ? (row.data as { operation?: string }).operation === operation : row ? false : null; };
-      const seen = await held();
-      if (seen !== null) return seen;
+      // The unique insert is the claim. Only a receipt that is already recorded has to be read.
       try { await vault.writeGuarded(owner, key, { type: 'MailboxReceiptUseV1', operation, expiresAt }, { expectRev: -1 }); return true; }
       catch (e) { if (e instanceof VaultRevConflictError) return await held() === true; throw e; }
     },

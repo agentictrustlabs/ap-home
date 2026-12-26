@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStatusBitstring, credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, setStatusBit,
   type CredentialStatusCommand, type CredentialStatusHeadV1, type CredentialStatusHistoryV1, type Hex32 } from '@agenticprimitives/verifiable-credentials';
-import { createIssuerStatusActs, type IssuerActOptions } from '../src/credential-status-acts.js';
+import { createIssuerStatusActs, forgetInventories, type IssuerActOptions } from '../src/credential-status-acts.js';
 import { issuerStatusStore } from '../src/credential-status-store.js';
 import { createPublicationJournal, statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
@@ -12,10 +12,10 @@ import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const hash = (n: string) => ('0x' + n.repeat(64)) as Hex32;
 const sha = (n: string) => 'sha256:' + n.repeat(64);
-const owner = '0x1111111111111111111111111111111111111111';
+const OWNER = '0x1111111111111111111111111111111111111111', owner = OWNER;
 const issuer = 'eip155:41:' + owner;
 const observerId = 'eip155:42:0x' + 'b'.repeat(40);
-const pin = { issuer: owner, resolver: '0x2222222222222222222222222222222222222222', chainId: 41, predicate: hash('1') } as const;
+const PIN = { issuer: owner, resolver: '0x2222222222222222222222222222222222222222', chainId: 41, predicate: hash('1') } as const;
 const facets = ['issuer-key:vc-jose:pilot-connect-1', 'issuer-key:sd-jwt:pilot-connect-1'] as const;
 const member = '0x' + '3'.repeat(40), other = '0x' + '4'.repeat(40);
 const opened: ReturnType<typeof sqliteVault>[] = [];
@@ -28,27 +28,32 @@ const PERIOD = 3_600_000;
  * everything PUBLIC: the chain (every commitment call that was made), the published lists and the revision document.
  * `publicOutputs()` is all of it, so a test can require an act to leave the public world byte for byte as it was.
  */
-async function setup() {
+async function setup(owner: `0x${string}` = OWNER) {
+  const issuer = 'eip155:41:' + owner, pin = { ...PIN, issuer: owner };
   const db = sqliteVault();
   opened.push(db);
   const { vault } = db;
   let time = 1_800_000_000_000, block = 1n, commitment = hash('0');
   const calls: { to: string; data: string }[] = [];
   const mine = (value: Hex32) => { commitment = value; block++; };
-  const world = { accept: true, mined: true, observed: true, inventoryWrites: true };
+  const world = { accept: true, mined: true, observed: true, inventoryWrites: true, failing: null as string | null };
+  const written: string[] = [];
   const observations = vi.fn();
+  const counts = { inventory_replays: 0, inventory_reused: 0 };
   const verifyObserver: IssuerActOptions['verifyObserver'] = async (b) => ({ ...b, observerRef: sha('c'), authenticated: true,
     independent: true, finalized: true, pending: false, observedAtMs: time, freshUntilMs: time + 60000 });
   // The acts' vault, with one switch: the private inventory write (the intake) can be made to fail.
-  const guarded: IssuerActOptions['vault'] = { readStored: vault.readStored, livePrefix: vault.livePrefix,
+  const guarded: IssuerActOptions['vault'] = { readStored: vault.readStored, livePrefix: vault.livePrefix, page: vault.page,
     async writeGuarded(o, resource, data, cond) {
       if (!world.inventoryWrites && resource.includes(':intake:')) throw Error('vault_unavailable');
-      return vault.writeGuarded(o, resource, data, cond);
+      if (world.failing && resource.includes(world.failing)) throw Error('vault_unavailable');
+      await vault.writeGuarded(o, resource, data, cond);
+      written.push(/delivery:.*|issued|origin/.exec(resource)?.[0] ?? resource);
     } };
   const options: IssuerActOptions = {
     profile: pin, vault: guarded, now: () => time, observerId,
     readFinal: async () => ({ block, blockHash: hash('f'), observedAtMs: time, freshUntilMs: time + 60000, commitment }),
-    authorize: async () => true, verifyObserver, facets,
+    authorize: async () => true, verifyObserver, facets, count: (name) => { counts[name]++; },
     authorizeInventory: async () => true, authorizeReservation: async () => true, authorizeStatus: async () => 'authorized',
   };
   const journal = createPublicationJournal(options);
@@ -116,7 +121,7 @@ async function setup() {
   const pins = { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: { kty, crv, x, y } };
   // A request that finds a young unsigned issuance waits for its signature (spec 466 L7). Here the wait is instant.
   const wait = async () => {};
-  const service = createMembershipIssuance({ acts, vault, pins, now: () => time, types, wait });
+  const service = createMembershipIssuance({ acts, vault: guarded, pins, now: () => time, types, wait });
   /** The same issuer with the member row only, as on a host that has no mailbox verifier. */
   const memberOnly = () => createMembershipIssuance({ acts, vault, pins, now: () => time, types: { member: types.member }, wait });
   const propose = (m = member, operation = hash('a')) => ({ member: m, custody: { kind: 'eoa' as const, address: '0x' + '7'.repeat(40) }, operation, observedAt: at(), expiresAt: at() + 300 });
@@ -142,7 +147,7 @@ async function setup() {
         return vault.writeGuarded(o, resource, data, cond);
       } } as never });
   };
-  return { service, raced, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
+  return { written, counts, exec: db.exec, service, raced, memberOnly, accepted, emailBadge, proposeEmail, receipt, acts, vault, sign, badge, keys, world, submit, observations, journal, publication, propose, issue, revoke, at,
     publicOutputs, calls, pass: (ms: number) => { time += ms; } };
 }
 
@@ -549,5 +554,132 @@ describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () 
     expect((await publicOutputs()).chain).toEqual(now.chain);
     expect((await publication.read())).toMatchObject({ urgent: true, sequence: 3, finalized: true });
     expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 4, count: 2 });
+  });
+});
+
+// Spec 466 §2: the inventory is read in one statement, and a result proven for a head is reused for that head only.
+describe.runIf(sqliteAvailable)('the inventory behind a delivery', () => {
+  const statusOf = (d: string) => 'vault:credential.status:' + d, issuedOf = (d: string) => 'vault:credential.issued:' + d;
+  /** Two published credentials, then a third delivered against that head. */
+  async function published(as?: `0x${string}`) {
+    const w = await setup(as);
+    await w.publication.tick();
+    const a = await w.issue(), b = await w.issue(other, hash('c'));
+    w.pass(PERIOD);
+    expect(await w.publication.tick()).toEqual({ state: 'observed', sequence: 2 });
+    return { ...w, a, b };
+  }
+
+  it.each<[string, (w: Awaited<ReturnType<typeof published>>) => Promise<unknown> | unknown]>([
+    ['a history that is missing', (w) => w.exec('DELETE FROM vault_objects WHERE resource = ?', statusOf(w.a.credentialDigest))],
+    ['a history that was deleted', (w) => w.vault.tombstone(owner, statusOf(w.a.credentialDigest))],
+    ['an issuance record that is missing', (w) => w.exec('DELETE FROM vault_objects WHERE resource = ?', issuedOf(w.a.credentialDigest))],
+    ['an issuance record that was withdrawn', (w) => w.vault.tombstone(owner, issuedOf(w.a.credentialDigest))],
+    ['a history rewritten at the same revision', async (w) => {
+      const kept = (await w.vault.readStored(owner, statusOf(w.a.credentialDigest)))!.data as CredentialStatusHistoryV1;
+      w.exec('DELETE FROM vault_objects WHERE resource = ?', statusOf(w.a.credentialDigest));
+      await w.vault.writeGuarded(owner, statusOf(w.a.credentialDigest), { ...kept, issuedAt: kept.issuedAt + 1 }, { expectRev: -1 });
+    }],
+    ['a history whose stored revision moved', (w) => w.exec('UPDATE vault_objects SET rev = rev + 1 WHERE resource = ?', statusOf(w.a.credentialDigest))],
+    ['one record’s bytes under another’s name', (w) => w.exec(`UPDATE vault_objects SET (ciphertext_b64, wrapped_dek_b64, crypto_meta) =
+      (SELECT ciphertext_b64, wrapped_dek_b64, crypto_meta FROM vault_objects WHERE resource = ?) WHERE resource = ?`, statusOf(w.b.credentialDigest), statusOf(w.a.credentialDigest))],
+    ['a history the head does not hold', async (w) => {
+      const kept = (await w.vault.readStored(owner, statusOf(w.a.credentialDigest)))!.data as CredentialStatusHistoryV1;
+      const record = { type: 'ap.issuance.v1', digest: hash('9') };
+      await w.vault.write({ owner, resource: issuedOf(hash('9')), data: record });
+      await w.vault.writeGuarded(owner, statusOf(hash('9')), { ...kept, credentialDigest: hash('9'), issuanceDigest: digest(record), slots: kept.slots.map((s) => ({ ...s, index: s.index === 0 ? 1 : 0 })) }, { expectRev: -1 });
+    }],
+  ])('refuses every delivery on a replay that finds %s', async (_what, damage) => {
+    const w = await published();
+    forgetInventories();
+    await expect(w.acts.covers(w.b.credentialDigest, w.b.slots)).resolves.toMatchObject({ sequence: 2 });
+    await damage(w);
+    // A new isolate replays: the whole inventory is refused, for the credential whose records are untouched too.
+    forgetInventories();
+    await expect(w.acts.covers(w.b.credentialDigest, w.b.slots)).rejects.toThrow();
+    // A refused replay is not kept as an answer.
+    const { inventory_replays } = w.counts;
+    await expect(w.acts.covers(w.b.credentialDigest, w.b.slots)).rejects.toThrow();
+    expect(w.counts.inventory_replays).toBe(inventory_replays + 1);
+  });
+
+  it('with the head already proven, still reads the delivered credential’s own records live', async () => {
+    for (const damage of ['tombstone', 'delete', 'rewrite'] as const) for (const name of [statusOf, issuedOf]) {
+      const w = await published();
+      await expect(w.acts.covers(w.a.credentialDigest, w.a.slots)).resolves.toMatchObject({ sequence: 2 });
+      const { inventory_replays } = w.counts, resource = name(w.a.credentialDigest);
+      const kept = (await w.vault.readStored(owner, resource))!.data as object;
+      if (damage === 'tombstone') await w.vault.tombstone(owner, resource);
+      else {
+        w.exec('DELETE FROM vault_objects WHERE resource = ?', resource);
+        if (damage === 'rewrite') await w.vault.writeGuarded(owner, resource, { ...kept, issuedAt: 1 }, { expectRev: -1 });
+      }
+      await expect(w.acts.covers(w.a.credentialDigest, w.a.slots)).rejects.toThrow();
+      expect(w.counts.inventory_replays).toBe(inventory_replays);
+    }
+  });
+
+  it('refuses a suspended, a revoked and a waiting credential from a proven head, and lets the others through', async () => {
+    const w = await published();
+    const suspend = { ...w.revoke(w.a.credentialDigest), action: 'suspend' as const };
+    await expect(w.acts.covers(w.a.credentialDigest, w.a.slots)).resolves.toMatchObject({ sequence: 2 });
+    expect(await w.publication.change(suspend)).toMatchObject({ outcome: 'queued' });
+    await expect(w.acts.covers(w.a.credentialDigest, w.a.slots)).rejects.toThrow();       // waiting for the next act
+    w.pass(PERIOD);
+    expect(await w.publication.tick()).toEqual({ state: 'observed', sequence: 3 });
+    await expect(w.acts.covers(w.a.credentialDigest, w.a.slots)).rejects.toThrow();       // suspended
+    expect(await w.publication.change({ ...w.revoke(w.a.credentialDigest), expectedRevision: 1, operationId: hash('f') })).toMatchObject({ outcome: 'queued' });
+    w.pass(PERIOD);
+    expect(await w.publication.tick()).toEqual({ state: 'observed', sequence: 4 });
+    await expect(w.acts.covers(w.a.credentialDigest, w.a.slots)).rejects.toThrow();       // revoked
+    await expect(w.acts.covers(w.b.credentialDigest, w.b.slots)).resolves.toMatchObject({ sequence: 4 });
+    // A credential that is only in the open intake, with a command waiting for it in the same intake.
+    const c = await w.issue('0x' + '6'.repeat(40), hash('d'));
+    expect(c.reply.state).toBe('delivered');
+    expect(await w.publication.change(w.revoke(c.credentialDigest))).toMatchObject({ outcome: 'queued' });
+    const replays = w.counts.inventory_replays;
+    await expect(w.acts.covers(c.credentialDigest, c.slots)).rejects.toThrow();
+    expect(w.counts.inventory_replays).toBe(replays);
+  });
+
+  it('never answers from another head or another issuer: each is replayed once, then reused', async () => {
+    forgetInventories();
+    const w = await published(), x = await published('0x2222222222222222222222222222222222222221');
+    forgetInventories();
+    const ask = async (v: typeof w) => { const before = { ...v.counts }; await v.acts.covers(v.b.credentialDigest, v.b.slots);
+      return [v.counts.inventory_replays - before.inventory_replays, v.counts.inventory_reused - before.inventory_reused]; };
+    expect(await ask(w)).toEqual([1, 0]);
+    expect(await ask(x)).toEqual([1, 0]);
+    expect(await ask(w)).toEqual([0, 1]);
+    expect(await ask(x)).toEqual([0, 1]);
+    // The other issuer's credential is not covered by this issuer's proven head.
+    await expect(w.acts.covers(x.b.credentialDigest, x.b.slots)).rejects.toThrow();
+    // The head moves with nothing issued: another sequence is another digest.
+    w.pass(PERIOD);
+    expect(await w.publication.tick()).toEqual({ state: 'observed', sequence: 3 });
+    forgetInventories();
+    expect(await ask(w)).toEqual([1, 0]);
+    // Bounded: a third head drops the oldest.
+    expect(await ask(x)).toEqual([1, 0]);
+    const y = await published('0x2222222222222222222222222222222222222223');
+    expect(await ask(y)).toEqual([0, 1]);                        // proven by its own scheduled act a moment ago
+    expect(await ask(w)).toEqual([1, 0]);
+  });
+
+  it('writes the signed copy, the issued record, the origin and the delivery in that order, and nothing after a write that fails', async () => {
+    for (const fail of [null, 'delivery:' + hash('a'), 'credential.issued:', 'intake:'] as const) {
+      const w = await setup();
+      await w.publication.tick();
+      const o = await w.service.open(w.propose());
+      if (o.state !== 'open') throw Error();
+      w.world.failing = fail;
+      w.written.length = 0;
+      const recorded = w.service.record({ operation: hash('a'), credential: await w.sign(w.badge(o.connection, o.slots)) });
+      if (fail === 'delivery:' + hash('a')) await expect(recorded).rejects.toThrow('vault_unavailable');
+      else expect((await recorded).state).toBe(fail ? 'pending' : 'delivered');
+      await new Promise((r) => setTimeout(r, 5));
+      const all = ['delivery:' + hash('a'), 'issued', 'origin', 'delivery:' + hash('a')];
+      expect(w.written).toEqual(all.slice(0, fail === null ? 4 : fail === 'intake:' ? 2 : fail === 'credential.issued:' ? 1 : 0));
+    }
   });
 });

@@ -24,6 +24,18 @@ const fixtureDigest = (sequence: number, histories: readonly unknown[]) => crede
 const opened: ReturnType<typeof sqliteVault>[] = [];
 afterEach(() => { for (const db of opened.splice(0)) db.sqlite.close(); });
 
+/** The names of the records opened from every page this vault returns. Fetching a page opens nothing. */
+function recordOpens(vault: ReturnType<typeof sqliteVault>['vault']) {
+  const names: string[] = [];
+  const page = vault.page;
+  const noted = <T extends { resource: string; open(): Promise<unknown> }>(row: T): T => ({ ...row, open: () => { names.push(row.resource); return row.open(); } });
+  vi.spyOn(vault, 'page').mockImplementation(async (...args) => {
+    const got = await page(...args);
+    return { ...got, rows: got.rows.map((row) => ({ ...noted(row), companion: row.companion && noted(row.companion) })) };
+  });
+  return names;
+}
+
 async function fixture(history = initial) {
   const db = sqliteVault();
   opened.push(db);
@@ -76,9 +88,9 @@ describe.skipIf(!sqliteAvailable)('issuer vault status projection', () => {
   });
   it('replays the complete inventory on a cache hit and exposes slots only to restore', async () => {
     const { source, expected, vault, access, finality, replay, evidence } = await fixture();
-    const opened = vi.spyOn(vault, 'readStored');
+    const opened = recordOpens(vault), single = vi.spyOn(vault, 'readStored');
     expect(await source.current()).toEqual(expected);
-    expect(opened.mock.calls).toEqual([[owner, issued], [owner, status]]);
+    expect(opened).toEqual([issued, status]);
     expect(replay).toHaveBeenCalledWith(evidence.head, [initial]);
     expect(access.mock.calls.map(([g]) => [g.phase, g.resource])).toEqual([
       ['current', 'vault:credential.status:'], ['enumerate', 'vault:credential.status:'],
@@ -88,14 +100,17 @@ describe.skipIf(!sqliteAvailable)('issuer vault status projection', () => {
     expect(await source.restore(expected)).toEqual([
       { list: 'jose', index: 3, status: 'suspended' }, { list: 'token', index: 9, status: 'suspended' },
     ]);
-    expect(opened).toHaveBeenCalledTimes(4);
+    expect(opened).toHaveLength(4);
+    // One statement per replay, and no read of a single record.
+    expect(vault.page).toHaveBeenCalledTimes(2);
+    expect(single).not.toHaveBeenCalled();
     expect(replay).toHaveBeenCalledTimes(2);
     expect(finality.mock.calls).toEqual([[issuer], [issuer], [issuer], [issuer]]);
   });
 
   it('refuses unverified, stale, future, overlong or pending observations before accessing storage', async () => {
     const { source, evidence, vault, finality, access } = await fixture();
-    const enumerate = vi.spyOn(vault, 'livePrefix');
+    const enumerate = vi.spyOn(vault, 'page');
     for (const observation of [
       null, ...[{ authenticated: false }, { finalized: false }, { pending: true }, { observedAtMs: at + 1 },
         { freshUntilMs: at }, { freshUntilMs: at + 300_001 }, { observedAtMs: at - 300_000 }]
@@ -112,16 +127,15 @@ describe.skipIf(!sqliteAvailable)('issuer vault status projection', () => {
 
   it('rechecks prefix and both exact grants before opening either record and rejects withdrawal before release', async () => {
     const { source, expected, access, vault } = await fixture();
-    const enumerate = vi.spyOn(vault, 'livePrefix');
-    const opened = vi.spyOn(vault, 'readStored');
+    const opened = recordOpens(vault), enumerate = vi.mocked(vault.page);
     for (const denied of ['current', 'enumerate', issued, status, 'release']) {
       access.mockImplementation(async ({ phase, resource }) => resource !== denied && phase !== denied);
       expect(await source.current()).toBeNull();
       await expect(source.restore(expected)).rejects.toThrow('status_projection_unavailable');
       if (denied === 'current' || denied === 'enumerate') expect(enumerate).not.toHaveBeenCalled();
-      if (denied !== 'release') expect(opened).not.toHaveBeenCalled();
+      if (denied !== 'release') expect(opened).toEqual([]);
     }
-    expect(opened).toHaveBeenCalledTimes(4);
+    expect(opened).toHaveLength(4);
   });
 
   it('rejects rollback, conflicting finalized inventory at one revision, and stale handles', async () => {
@@ -256,7 +270,8 @@ it.skipIf(!sqliteAvailable)('requires current vault key, publisher delegation, l
   await journal.finalize(digest,head);
   const current=await source.current();
   expect(current?.inventoryDigest).toBe(head.inventoryDigest);
-  expect(open).toHaveBeenCalledWith(owner,issued,'read');
+  // One enumeration, then each record opened under its own grant.
+  for(const resource of ['vault:credential.status:',issued,status])expect(open).toHaveBeenCalledWith(owner,resource,'read');
   expect(await authorizeRelease(current!)).toBe(true);
   expect(resolve.mock.lastCall?.[0]).toMatchObject({actor:publisher,principal:owner,audience,
     resource:'vault:credential.publication:release:'+publicationKeyId,action:'write'});

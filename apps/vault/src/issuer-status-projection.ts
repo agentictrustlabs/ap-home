@@ -2,7 +2,7 @@
 // histories. The publisher receives an authenticated head and list slots.
 import { validIssuerInventory } from '@ap-home/shared/estate-issuer';
 import { credentialStatusHead, MIN_STATUS_LIST_ENTRIES, type CredentialStatusValue, type Hex32 } from '@agenticprimitives/verifiable-credentials';
-import { eachInOrder, issuerStatusResources, issuerStatusStore, STATUS_RECORD_PREFIX } from './credential-status-store.js';
+import { eachInOrder, issuerStatusStore, STATUS_RECORD_PREFIX } from './credential-status-store.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
 const statusPrefix = VAULT_RECORD_PREFIX + STATUS_RECORD_PREFIX;
@@ -17,7 +17,7 @@ type PublishedHead = Readonly<{
 }>;
 
 export interface VaultStatusSourceOptions {
-  vault: Pick<DemoVault, 'readStored' | 'livePrefix'>;
+  vault: Pick<DemoVault, 'readStored' | 'page'>;
   owner: string;
   chainId: number;
   expectedLists: readonly string[];
@@ -81,7 +81,7 @@ export function createVaultStatusSource(options: VaultStatusSourceOptions) {
   const { vault, owner, chainId, now, authorizeRead, readFinalizedHead, restoreSlots } = options;
   const store = issuerStatusStore({
     readStored: (address, resource) => vault.readStored(address, resource),
-    livePrefix: (address, prefix) => vault.livePrefix(address, prefix),
+    page: (address, prefix, opts) => vault.page(address, prefix, opts),
     async writeGuarded() { throw Error('status_projection_read_only'); },
   }, owner, chainId);
   const address = owner.toLowerCase();
@@ -138,20 +138,15 @@ export function createVaultStatusSource(options: VaultStatusSourceOptions) {
     };
     await requireAccess('current');
     await requireAccess('enumerate');
-    const rows = await vault.livePrefix(address, statusPrefix);
+    const rows = await store.inventory();
     if (rows.length !== head.count || new Set(rows.map(r => r.resource)).size !== rows.length)
       throw Error('incomplete_status_inventory');
 
-    // Each record keeps its own two access checks before it is opened; records are read a few at a time.
+    // The records arrive sealed, in one read. Each keeps its own two access checks before it is opened.
     const histories: Inventory = await eachInOrder(rows, async (row) => {
-      if (!row.resource.startsWith(statusPrefix)) throw Error('invalid_status_record');
-      const digest = row.resource.slice(statusPrefix.length) as Hex32;
-      const { resource, issued } = issuerStatusResources(digest);
-      await requireAccess('read', issued);
-      await requireAccess('read', resource);
-      const { history } = await store.load(digest);
-      if (!history) throw Error('missing_status_record');
-      return history;
+      await requireAccess('read', row.issued);
+      await requireAccess('read', row.resource);
+      return row.read();
     });
     const slots = project(histories, lists, restoreSlots(head, histories));
     await requireAccess('release');

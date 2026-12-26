@@ -5,12 +5,12 @@ import { createPublicationJournal, createStatusFinalityReader, type ProfileReade
 import { createVaultStatusSource, type VaultStatusSourceOptions } from './issuer-status-projection.js';
 import { createPublicationObserver, type PublicationObserverOptions } from './issuer-publication-observer.js';
 import { createIssuerStatusReceiptStore } from './issuer-status-receipt.js';
-import type { DemoVault } from './vault.js';
+import type { DemoVault, SealedVaultRecord } from './vault.js';
 
 type Act=Parameters<JournalOptions['authorize']>[0];
 type Published=Parameters<ReturnType<typeof createVaultStatusSource>['restore']>[0];
 type Op='read'|'write';
-type Vault=Pick<DemoVault,'readStored'|'livePrefix'|'writeGuarded'>;
+type Vault=Pick<DemoVault,'readStored'|'page'|'writeGuarded'>;
 export interface PublicationInstallation {
   profile:StatusProfile;
   chain:ProfileReader;
@@ -55,7 +55,12 @@ export function bindIssuerPublication(options:PublicationInstallation, host:Publ
   // Re-authorize at the point of use. Never retain a decrypted vault handle across requests.
   const vault:Vault={
     async readStored(a,r){return (await open(a,r,'read')).readStored(a,r);},
-    async livePrefix(a,r){return (await open(a,r,'read')).livePrefix(a,r);},
+    // The enumeration grant fetches the rows sealed; each record is opened only under its own grant, asked at that moment.
+    async page(a,r,opts){
+      const gated=(row:SealedVaultRecord):SealedVaultRecord=>({resource:row.resource,open:async()=>{await open(a,row.resource,'read');return row.open();}});
+      const {rows,next}=await (await open(a,r,'read')).page(a,r,opts);
+      return {next,rows:rows.map(row=>({...gated(row),companion:row.companion && gated(row.companion)}))};
+    },
     async writeGuarded(a,r,data,cond){return (await open(a,r,'write')).writeGuarded(a,r,data,cond);},
   };
   const journal:ReturnType<typeof createPublicationJournal>=createPublicationJournal({vault,profile,observerId,now,

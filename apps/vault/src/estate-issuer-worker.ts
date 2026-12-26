@@ -31,7 +31,7 @@ import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
 import type { DemoVault } from './vault.js';
 
-type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'> & Partial<Pick<DemoVault, 'remove'>>;
+type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>>;
 type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
 
 /** What the operator binds on the vault Worker for an estate that issues. All optional: unset, the host is not installed. */
@@ -145,6 +145,33 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
 /** The vault's own gate for one record operation of the issuer's (index.ts). Throws unless it is authorized. */
 export type OpenIssuerVault<E> = (env: E, owner: string, resource: string, op: 'read' | 'write') => Promise<Vault>;
 
+/**
+ * The same vault with its operations counted and timed into `report` by fixed name (numbers only), for the operator's
+ * log. `vault_trips` counts every operation, `vault_wall_ms` the time during which at least one was in progress. The
+ * `_ms` of one kind is a sum, so operations that overlap count twice there. An operation is one record statement plus
+ * what the vault's own gate reads (the key binding and the kept verdict on its authorization).
+ */
+function countedVault(vault: Vault, report: Record<string, number>): Vault {
+  const add = (name: string, by: number) => { report[name] = (report[name] ?? 0) + by; };
+  let running = 0, since = 0;
+  const counted = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const started = Date.now();
+    add(name, 1); add('vault_trips', 1);
+    if (running++ === 0) since = started;
+    try { return await run(); } finally {
+      add(name + '_ms', Date.now() - started);
+      if (--running === 0) add('vault_wall_ms', Date.now() - since);
+    }
+  };
+  return {
+    readStored: (a, r) => counted('vault_reads', () => vault.readStored(a, r)),
+    livePrefix: (a, r) => counted('vault_lists', () => vault.livePrefix(a, r)),
+    page: (a, r, opts) => counted('vault_pages', () => vault.page(a, r, opts)),
+    writeGuarded: (a, r, data, cond) => counted('vault_writes', () => vault.writeGuarded(a, r, data, cond)),
+    ...(vault.remove ? { remove: (a: string, r: string) => counted('vault_removes', () => vault.remove!(a, r)) } : {}),
+  };
+}
+
 /** A retained observation receipt: the publication prefix and the receipt's digest, nothing between them. */
 const RECEIPT_RESOURCE = /^vault:credential\.publication:0x[0-9a-f]{64}$/;
 const refused = () => Response.json({ error: 'membership_issue_refused' }, { status: 403, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
@@ -176,6 +203,12 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
   const vault: Vault = {
     async readStored(a, r) { return (await open(env, a, r, 'read')).readStored(a, r); },
     async livePrefix(a, r) { return (await open(env, a, r, 'read')).livePrefix(a, r); },
+    // One statement, one authorization: for EVERY record under the prefix (`<prefix>*`, which a key binding allows only
+    // with a pattern that covers them all), and for the companions' prefix as well.
+    async page(a, r, opts) {
+      const [vault] = await Promise.all([r, ...(opts?.companion ? [opts.companion] : [])].map((p) => open(env, a, p + '*', 'read')));
+      return vault!.page(a, r, opts);
+    },
     async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
     // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L17). Any other
     // resource is refused here, whatever the caller. Authorized as a write of that exact record.
@@ -268,7 +301,8 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
         const started = Date.now(), spans: Record<string, number> = {};
         let state: string = 'failed';
         try {
-          const issuer = composeEstateIssuer({ ...estateIssuerPorts(env, open, verdicts), publishLists });
+          const ports = estateIssuerPorts(env, open, verdicts);
+          const issuer = composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, spans), publishLists });
           if (kind === 'tick' && env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: state = 'pending' }; }
           const reply = kind === 'tick' ? await issuer.tick(words, spans) : await issuer.confirmAgain(words, spans);
           state = reply.state;
@@ -311,19 +345,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     };
     const ports = { ...estateIssuerPorts(env, open, verdicts), ...(seams.wait ? { wait: seams.wait } : {}) };
     if (!report) return { issuer: composeEstateIssuer(ports), pins, clock };
-    // One issuance request: its vault operations are counted and timed by kind (numbers only; concurrent operations
-    // overlap, so the sum can exceed the request's own duration).
-    const counted = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
-      const started = Date.now();
-      report[name] = (report[name] ?? 0) + 1;
-      try { return await run(); } finally { report[name + '_ms'] = (report[name + '_ms'] ?? 0) + Date.now() - started; }
-    };
-    const vault: Vault = {
-      readStored: (a, r) => counted('vault_reads', () => ports.vault.readStored(a, r)),
-      livePrefix: (a, r) => counted('vault_lists', () => ports.vault.livePrefix(a, r)),
-      writeGuarded: (a, r, data, cond) => counted('vault_writes', () => ports.vault.writeGuarded(a, r, data, cond)),
-    };
-    return { issuer: composeEstateIssuer({ ...ports, vault, request: { report } }), pins, clock };
+    return { issuer: composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, report), request: { report } }), pins, clock };
   }
 
   class EstateMembershipHost extends WorkerEntrypoint<E> {
