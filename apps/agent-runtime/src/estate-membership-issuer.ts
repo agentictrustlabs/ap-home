@@ -96,8 +96,9 @@ export interface MembershipIssuerPorts {
  *  an issuer whose own act is in flight. 30 s in all. */
 export const NOT_YET_WAITS_MS = [2_000, 3_000, 5_000, 10_000, 10_000] as const;
 /** A signed credential whose delivery is not settled yet: most often another request of the same person is storing it at
- *  this moment. It is asked for again here (`advance`, the same question a page would ask), this often and no more. */
-export const SETTLING_WAITS_MS = [1_000, 1_500] as const;
+ *  this moment, and has finished by the time this answer arrives: so the first ask is made at once. It is asked for again
+ *  here (`advance`, the same question a page would ask), this often and no more. */
+export const SETTLING_WAITS_MS = [0, 700, 1_800] as const;
 export const NOT_YET_TRIES = NOT_YET_WAITS_MS.length + 1;
 
 /**
