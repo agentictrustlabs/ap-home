@@ -344,3 +344,32 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     else process.env.CSRF_SECRET=prior;
   }
 });
+
+it('saves the next revision without reading back its own last save, and reads again after a failed or foreign write (spec 466 L20)', async () => {
+  for (const [recordType, flag, type, first] of [
+    ['credential.federated:home', 'federatedHome', 'ap.home-federated-credentials.v1', 1],
+    ['credential.membership:home', 'estateMembership', 'ap.home-estate-membership.v1', 0]] as const) {
+    const w = world('current');
+    const read = () => w.reads.filter((r) => r === recordType).length;
+    const save = (revision: number) => w.op('internal.coordination.vaultWrite', { recordType, [flag]: true,
+      record: { type, subject: 'eip155:84532:' + PERSON, estate: 'test-estate', origin: 'https://home.example', revision } });
+    expect((await save(first)).ok).toBe(true);
+    expect(read()).toBe(1);
+    expect((await save(first + 1)).ok).toBe(true);
+    expect((await save(first + 1)).ok).toBe(false); // an older or repeated revision is still refused
+    expect((await save(first + 3)).ok).toBe(false);
+    expect(read()).toBe(1);
+    // A write whose outcome is unknown: the next save asks the vault what it holds.
+    w.fail.write = true;
+    expect((await save(first + 2)).ok).toBe(false);
+    w.fail.write = false;
+    expect((await save(first + 2)).ok).toBe(true);
+    expect(read()).toBe(2);
+    // After a minute the vault is asked again, so a record changed elsewhere is not overwritten.
+    vi.useFakeTimers({ now: Date.now() + 60_001, toFake: ['Date'] });
+    w.records.set(recordType, { ...(w.records.get(recordType) as object), revision: first + 7 });
+    expect((await save(first + 3)).ok).toBe(false);
+    expect((await save(first + 8)).ok).toBe(true);
+    vi.useRealTimers();
+  }
+});
