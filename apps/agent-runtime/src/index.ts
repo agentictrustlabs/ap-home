@@ -9024,6 +9024,8 @@ async function buildAccountCall(
       },
     });
   } catch (e) {
+    // The raw estimation text (the reverted call) is the operator's evidence: a page shows its own plain sentence.
+    console.error('build_call_userop_failed', String(e).slice(0, 4000));
     return c.json({ error: 'buildCallUserOp failed', detail: String(e) }, 500);
   }
 }

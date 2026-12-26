@@ -397,10 +397,22 @@ export function buildDirectNameCalls(coin: FederationCoinConfig, person: Address
 /** "Front Range Faith covers this" — the estate's name, or this Home's brand when the declaration names none. */
 export const estateDisplayName = (credits: { estateName: string | null } | null, brand: string): string => credits?.estateName ?? brand;
 
+/** The gate's refusal when the estate's treasury cannot pay now (its allowance to EstateCredits, or its balance, is
+ *  below the price). One code, one sentence: no amounts, no addresses. */
+export const ESTATE_FUNDS_SPENT = 'estate_funds_spent';
+export const estateSpentLine = (estate: string, kind: ServiceKind): string =>
+  `${estate} has used up what it set aside for ${kind === 'naming' ? 'names' : 'these services'}. Ask the estate’s operator to top it up, then try again.`;
+
+/** What a person reads when their agent's operation could not be prepared (the build step failed: the call would
+ *  revert, or the chain could not be asked). The raw estimation text stays in the server's log. */
+export const PAYMENT_NOT_PREPARED = 'This payment could not be prepared, so nothing was sent and nothing was charged. Try again in a moment. If it keeps failing, tell the estate’s operator.';
+export const plainPaymentError = (error: string): string => /buildCallUserOp|build-call failed|could not be estimated/i.test(error) ? PAYMENT_NOT_PREPARED : error;
+
 export type Coverage =
   | { state: 'none' }                                       // no rule covers this service here
   | { state: 'covers'; left: bigint }                       // the estate pays, with `left` remaining for the person
   | { state: 'short'; left: bigint }                        // a rule covers it but too little is left for this price
+  | { state: 'spent'; line: string }                        // the estate's treasury cannot pay it now (the gate's sentence)
   | { state: 'badge'; badge: BadgeId; need: 'email' | 'verify' | 'demo' }; // the badge is not shown (yet) for the person
 
 /** The one line under a covered payment. */
@@ -413,18 +425,20 @@ export function coverageLine(estate: string, c: Coverage, price: bigint | null):
       ? `${estate} pays for this for people with a verified email on this Home — name yours below.`
       : 'That is not a verified email of yours on this Home. Add it under Security, verify the code, then come back.';
     case 'short': return `${estate} covers ${aprim(c.left)} more ${APRIM_SYMBOL} of services for you — not enough for this one${price !== null ? ` (${aprim(price)} ${APRIM_SYMBOL})` : ''}.`;
+    case 'spent': return c.line;
     case 'covers': return `${estate} covers this. It covers ${aprim(c.left)} more ${APRIM_SYMBOL} of services for you.`;
   }
 }
 
 /** Coverage from the gate's answer (a preview). */
-export function coverageFrom(answer: { ok: boolean; left?: string; error?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' } | null, price: bigint | null): Coverage {
+export function coverageFrom(answer: { ok: boolean; left?: string; error?: string; detail?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' } | null, price: bigint | null): Coverage {
   if (!answer) return { state: 'none' };
   if (answer.ok && answer.left != null) {
     const left = BigInt(answer.left);
     return price !== null && left < price ? { state: 'short', left } : { state: 'covers', left };
   }
   if (answer.error === 'over_limit' && answer.left != null) return { state: 'short', left: BigInt(answer.left) };
+  if (answer.error === ESTATE_FUNDS_SPENT) return { state: 'spent', line: answer.detail ?? 'The estate cannot pay for this just now. Ask the estate’s operator, then try again.' };
   if (answer.error === 'badge_required' && answer.badge) return { state: 'badge', badge: answer.badge, need: answer.need ?? 'email' };
   return { state: 'none' };
 }
