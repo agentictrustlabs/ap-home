@@ -478,6 +478,20 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     } finally { log.mockRestore(); }
   });
 
+  it('asks the town about each row it issues once per tick, so the town keeps its decision current, and keeps no answer itself (spec 466 L16)', async () => {
+    const w = await world();
+    await w.enrol();
+    const before = w.out.accreditation;
+    expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed' } });
+    const perTick = w.out.accreditation - before;
+    expect(perTick).toBeGreaterThanOrEqual(1);                    // one question per row this issuer issues
+    expect(perTick).toBeLessThanOrEqual(2);
+    // An issuance still asks the town itself: the clock's question answered nothing for it.
+    const asked = w.out.accreditation;
+    expect(await w.issue()).toMatchObject({ state: 'delivered' });
+    expect(w.out.accreditation).toBeGreaterThan(asked);
+  });
+
   it('keeps a bounded number of observation receipts: the clock removes those past their use, never the ones in use (spec 466 L10)', async () => {
     const w = await world();
     await w.enrol();
