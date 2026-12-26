@@ -166,7 +166,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   }
   const outside = () => ({ commitment: town.commitment(), sent: out.sent.length, observer: out.observer.length, commons: commons.s.calls.length,
     schedule: JSON.stringify(store.sqlite.prepare("SELECT rev FROM vault_objects WHERE resource LIKE '%credential.publication:journal:%'").all()) });
-  return { store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
+  return { clockStore: storage, store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
 }
 
 describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint', () => {
@@ -493,25 +493,28 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       await w.clock().alarm();
       await w.tick();
     };
-    /** The trips of one issuance's two requests. `cold`: in an isolate that has proven no head yet. */
-    const trips = async (cold: boolean) => {
+    /** The trips of one issuance's two requests. `cold`: in an isolate that has proven no head yet. `lost`: and the
+     *  clock has no proof of it either. */
+    const trips = async (cold: boolean, lost = false) => {
       lines.length = 0;
       if (cold) forgetInventories();
+      if (lost) w.clockStore.delete('proven-inventories');
       expect(await w.issue(at(issued, 40), at(issued, 64))).toMatchObject({ state: 'delivered' });
       issued++;
       const of = (step: string) => lines.find((l) => l.kind === 'issuer_request' && l.step === step)!.spans!;
-      return { open: of('open').vault_trips, record: of('record').vault_trips, replays: of('record').inventory_replays ?? 0 };
+      return { open: of('open').vault_trips, record: of('record').vault_trips, replays: of('record').inventory_replays ?? 0, shared: of('record').inventory_shared ?? 0 };
     };
     try {
       await upTo(5);
-      const few = [await trips(true), await trips(false)];
+      const few = [await trips(true), await trips(true, true), await trips(false)];
       await upTo(200);
-      const many = [await trips(true), await trips(false)];
-      for (const [cold, warm] of [few, many]) {
+      const many = [await trips(true), await trips(true, true), await trips(false)];
+      for (const [cold, lost, warm] of [few, many]) {
         expect(warm).toMatchObject({ record: 16, replays: 0 });
-        expect(cold).toMatchObject({ record: 18, replays: 1 });     // the inventory, and the intake again after it
+        expect(cold).toMatchObject({ record: 16, replays: 0, shared: 1 });   // the clock's proof of this head
+        expect(lost).toMatchObject({ record: 18, replays: 1, shared: 0 });   // the inventory, and the intake again after it
         // Ten, and one more for each index that turned out to be taken.
-        for (const { open } of [cold!, warm!]) { expect(open).toBeGreaterThanOrEqual(10); expect(open).toBeLessThanOrEqual(12); }
+        for (const { open } of [cold!, lost!, warm!]) { expect(open).toBeGreaterThanOrEqual(10); expect(open).toBeLessThanOrEqual(12); }
       }
     } finally { log.mockRestore(); }
   }, 60_000);

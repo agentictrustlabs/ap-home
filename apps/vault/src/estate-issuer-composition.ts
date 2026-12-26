@@ -145,6 +145,9 @@ export interface EstateIssuerPorts {
    * receives the request's durations and counts by fixed name (numbers only).
    */
   request?: { report: Record<string, number> };
+  /** The clock's kept proofs, read by a request; and the clock's own keeping of them (credential-status-acts.ts). */
+  proofs?: IssuerActOptions['proofs'];
+  proven?: IssuerActOptions['proven'];
   /** The pause while an `open` waits for another request's signature. Default: a timer. */
   wait?(ms: number): Promise<void>;
   /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
@@ -311,6 +314,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   const approvedCommand = (operationId: string) => VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'approved-command:' + operationId;
   const status: IssuerActOptions = {
     profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets, said: (word: string) => say(word), count: (name) => span(name, 1),
+    ...(ports.proofs ? { proofs: ports.proofs } : {}), ...(ports.proven ? { proven: ports.proven } : {}),
     // The journal: anybody may read it. Only the clock and the operator move it, and only the operator enrols.
     authorize: async (request) => request.issuer === caip &&
       (request.action === 'read' || (acting !== null && (request.action !== 'enroll' || acting === 'operator'))),

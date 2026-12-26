@@ -22,6 +22,7 @@ import { createPublicClient, http } from 'viem';
 import { composeEstateIssuer, estateIssuerPins, keepVerdict, tokenMatches, type AccreditationService, type EstateIssuer, type EstateIssuerPins,
   type EstateIssuerPorts, type ListPublicationPorts, type VerdictCache } from './estate-issuer-composition.js';
 import { issuerObserver } from './issuer-observer-port.js';
+import { MAX_KEPT_INVENTORIES, provenPart, type ProvenInventory, type ProvenPart } from './credential-status-acts.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
@@ -244,12 +245,16 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
 // One verdict per reading (spec 466 L1). `verdict` is the single slot of the first version: deleted, never read.
 const VERDICTS = 'verdicts';
 const OLD_VERDICT = 'verdict';
+// The proofs of the last two heads (credential-status-acts.ts `ProvenPart`). Rebuilt by the next act if lost.
+const PROOFS = 'proven-inventories';
+type KeptProof = { head: string; inventory: ProvenInventory };
 const PUBLISHED = 'published-status-set';
 const PUBLISHED_STATUS = 'published-status';
 interface ClockRpc {
   ensure(): Promise<number>;
   read(): Promise<ClockStatus>;
   verdict(receiptDigest: Hex32): Promise<Verdict | null>;
+  proof(head: string, credentialDigest: Hex32, slots: readonly string[]): Promise<ProvenPart | null>;
   published(): Promise<PublishedStatusSet | null>;
   lists(): Promise<ListPublicationStatus | null>;
 }
@@ -299,15 +304,22 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
         // One line per run for the operator's log (spec 466 L11): the answer, its duration, durations and counts by
         // fixed name, and the fixed words. No address, digest or request value.
         const started = Date.now(), spans: Record<string, number> = {};
-        let state: string = 'failed';
+        let state: string = 'failed', keeping: Promise<void> = Promise.resolve();
         try {
           const ports = estateIssuerPorts(env, open, verdicts);
-          const issuer = composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, spans), publishLists });
+          // Kept once per head. A proof too large to store is not kept, and a delivery then makes its own.
+          const proven = (head: string, inventory: ProvenInventory) => {
+            keeping = keeping.then(async () => {
+              const kept = (await storage.get<KeptProof[]>(PROOFS)) ?? [];
+              if (!kept.some((p) => p.head === head)) await storage.put(PROOFS, [{ head, inventory }, ...kept].slice(0, MAX_KEPT_INVENTORIES));
+            }).catch(() => { words.push('proof_not_kept'); });
+          };
+          const issuer = composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, spans), publishLists, proven });
           if (kind === 'tick' && env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: state = 'pending' }; }
           const reply = kind === 'tick' ? await issuer.tick(words, spans) : await issuer.confirmAgain(words, spans);
           state = reply.state;
           return reply;
-        } finally { console.log(JSON.stringify({ kind: 'issuer_' + kind, state, ms: Date.now() - started, spans, words: [...words] })); }
+        } finally { await keeping; console.log(JSON.stringify({ kind: 'issuer_' + kind, state, ms: Date.now() - started, spans, words: [...words] })); }
       }
       return createPublicationClock({
         now: Date.now, everyMs: pins.tickMs,
@@ -333,6 +345,11 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     async verdict(receiptDigest: Hex32): Promise<Verdict | null> {
       return (await this.ctx.storage.get<Verdict[]>(VERDICTS))?.find((v) => v.receiptDigest === receiptDigest) ?? null;
     }
+    /** What a delivery needs of the proof this clock made for exactly this head; null when it has none. */
+    async proof(head: string, credentialDigest: Hex32, slots: readonly string[]): Promise<ProvenPart | null> {
+      const kept = (await this.ctx.storage.get<KeptProof[]>(PROOFS))?.find((p) => p.head === head);
+      return kept ? provenPart(kept.inventory, credentialDigest, slots) : null;
+    }
   }
 
   /** The issuer for a request outside the clock. It can read the clock's verdict and cannot replace it. */
@@ -343,7 +360,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
       get: async (receiptDigest) => clock ? clock.verdict(receiptDigest) : null,
       put: async () => { /* only the clock keeps a verdict */ },
     };
-    const ports = { ...estateIssuerPorts(env, open, verdicts), ...(seams.wait ? { wait: seams.wait } : {}) };
+    const ports = { ...estateIssuerPorts(env, open, verdicts), ...(clock ? { proofs: { read: (...asked: Parameters<ClockRpc['proof']>) => clock.proof(...asked) } } : {}), ...(seams.wait ? { wait: seams.wait } : {}) };
     if (!report) return { issuer: composeEstateIssuer(ports), pins, clock };
     return { issuer: composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, report), request: { report } }), pins, clock };
   }
