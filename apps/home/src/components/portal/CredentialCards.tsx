@@ -22,7 +22,7 @@ import type { FederationParts } from './FederatedCredentials';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from './theme';
 
 /** How long to wait before each further check while a credential is being issued. The last one repeats. */
-export const PENDING_CHECK_DELAYS_MS: readonly number[] = [10_000];   // flat (spec 466 L8): a pending credential is usually seconds from delivery
+export const PENDING_CHECK_DELAYS_MS: readonly number[] = [1_500, 2_500, 4_000, 10_000];   // spec 466 L8: a pending credential is usually seconds from delivery
 /** Checks made by the page itself before it leaves the rest to the "Check now" button. */
 const PENDING_CHECKS_MAX = 40;
 

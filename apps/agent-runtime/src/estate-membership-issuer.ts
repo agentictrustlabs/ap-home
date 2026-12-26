@@ -95,6 +95,9 @@ export interface MembershipIssuerPorts {
  *  chain that seals a block two seconds after a transaction: the first asks are close together. The later ones cover
  *  an issuer whose own act is in flight. 30 s in all. */
 export const NOT_YET_WAITS_MS = [2_000, 3_000, 5_000, 10_000, 10_000] as const;
+/** A signed credential whose delivery is not settled yet: most often another request of the same person is storing it at
+ *  this moment. It is asked for again here (`advance`, the same question a page would ask), this often and no more. */
+export const SETTLING_WAITS_MS = [1_000, 1_500] as const;
 export const NOT_YET_TRIES = NOT_YET_WAITS_MS.length + 1;
 
 /**
@@ -106,6 +109,17 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
   const { settings, harness } = ports;
   const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' ? { pending: true as const, signed: true as const }   // the harness holds the signed credential
     : r.state === 'not_yet' ? { pending: true as const } : null;
+  const wait = ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const settled = async (reply: HarnessReply): Promise<HarnessReply> => {
+    let r = reply;
+    for (const ms of SETTLING_WAITS_MS) {
+      if (r.state !== 'pending') break;
+      await wait(ms);
+      // The credential is signed and kept, whatever this ask says: a failed ask leaves the answer "pending".
+      try { r = await harness.advance(r.operation); } catch { break; }
+    }
+    return r;
+  };
   return { async issue(order) {
     // Which step answered nothing, for the operator's log: a fixed word, never a member, a receipt or an answer.
     let stage = 'order';
@@ -140,9 +154,9 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
             ...(/^[a-z][a-z0-9_]{0,63}$/.test(opened.reason) ? { reason: opened.reason } : {}) }));
           return { pending: true as const };
         }
-        await (ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(NOT_YET_WAITS_MS[attempt - 1]!);
+        await wait(NOT_YET_WAITS_MS[attempt - 1]!);
       }
-      if (opened.state !== 'open') return answer(opened);
+      if (opened.state !== 'open') return answer(await settled(opened));
       const { connection, slots } = opened;
       if (connection.member !== order.member) return none('open_other_member');
       stage = 'facet';
@@ -155,7 +169,7 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
         member: connection.member as `0x${string}`, keyId: settings.keyId, akcsKeyId: settings.akcsKeyId, operation: connection.operation }, credential, facet);
       if (signed.digest !== credentialDigestOf(credential)) return none('signed_other_credential');
       stage = 'record';
-      return answer(await harness.record({ operation: connection.operation, credential: signed.jwt }));
+      return answer(await settled(await harness.record({ operation: connection.operation, credential: signed.jwt })));
     } catch (e) {
       // Declined, unavailable or raced: nothing is held, and the next connection resumes from the harness's record.
       return none(stage, e);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { credentialDigestOf, matchesOpenBadge } from '@agenticprimitives/verifiable-credentials';
-import { approvedMembershipBadge, createMembershipIssuer, membershipBadge, membershipCredentialId, membershipHarness, type HarnessReply, type MembershipIssuerSettings } from '../src/estate-membership-issuer';
+import { approvedMembershipBadge, createMembershipIssuer, membershipBadge, membershipCredentialId, membershipHarness, SETTLING_WAITS_MS, type HarnessReply, type MembershipIssuerSettings } from '../src/estate-membership-issuer';
 import { estateMembershipProfile } from '../src/estate-membership';
 import { checkEstateBadge } from '../src/evidence/estate-badge';
 import { ESTATE_VC_FACET_CREDENTIAL_TYPES } from '../src/estate-credential-types';
@@ -15,9 +15,10 @@ const facet = { subjectAgent: settings.issuer, keyId: settings.keyId, suite: 'es
 const open = (over: object = {}): HarnessReply => ({ state: 'open', connection: { member, operation: attempt, observedAt: 1_000, expiresAt: 1_300 }, slots, ...over } as HarnessReply);
 
 function world(first: HarnessReply = open()) {
-  const harness = { open: vi.fn(async () => first), record: vi.fn(async (): Promise<HarnessReply> => ({ state: 'pending', operation: attempt })), advance: vi.fn() };
+  const harness = { open: vi.fn(async () => first), record: vi.fn(async (): Promise<HarnessReply> => ({ state: 'pending', operation: attempt })),
+    advance: vi.fn(async (_operation: string): Promise<HarnessReply> => ({ state: 'pending', operation: attempt })) };
   const sign = vi.fn(async (_o: unknown, credential: Record<string, unknown>) => ({ jwt: 'h.p.s', digest: credentialDigestOf(credential) }));
-  const issuer = createMembershipIssuer({ settings, now: () => 1_000_500, harness, facet: async () => facet as never, sign });
+  const issuer = createMembershipIssuer({ settings, now: () => 1_000_500, harness, facet: async () => facet as never, sign, wait: async () => {} });
   return { harness, sign, issue: () => issuer.issue({ member, custody, chainId: 22, operation }) };
 }
 
@@ -81,6 +82,21 @@ describe('issuing for a verified connection', () => {
     expect(pending.sign).not.toHaveBeenCalled();
     expect(done.sign).not.toHaveBeenCalled();
   });
+  it('asks a signed credential twice more before it answers "pending", so a request that meets another one storing it gets it (spec 466 L8)', async () => {
+    const w = world({ state: 'pending', operation: attempt });
+    w.harness.advance.mockResolvedValueOnce({ state: 'pending', operation: attempt }).mockResolvedValueOnce({ state: 'delivered', operation: attempt, credential: 'x.y.z' });
+    expect(await w.issue()).toEqual({ credential: 'x.y.z' });
+    expect(w.harness.advance.mock.calls).toEqual([[attempt], [attempt]]);
+    // It stops after its two asks, and an ask that fails leaves the answer as it was.
+    const still = world({ state: 'pending', operation: attempt });
+    expect(await still.issue()).toEqual({ pending: true, signed: true });
+    expect(still.harness.advance).toHaveBeenCalledTimes(SETTLING_WAITS_MS.length);
+    const down = world({ state: 'pending', operation: attempt });
+    down.harness.advance.mockRejectedValue(new Error('membership_issue_refused'));
+    expect(await down.issue()).toEqual({ pending: true, signed: true });
+    expect(down.harness.advance).toHaveBeenCalledTimes(1);
+    expect(w.sign).not.toHaveBeenCalled();
+  });
   it('asks again while the issuer says "not yet", each time as a new proposal, and never fails the person for it (spec 466 L6)', async () => {
     const notYet: HarnessReply = { state: 'not_yet', reason: 'custody_not_final' };
     const make = (replies: HarnessReply[]) => {
@@ -95,7 +111,7 @@ describe('issuing for a verified connection', () => {
     // Twice "not yet", then open: the issuance goes on in the same request.
     const third = make([notYet, notYet, open()]);
     expect(await third.issue()).toEqual({ pending: true, signed: true });         // signed and recorded; the harness said pending
-    expect(third.waits).toEqual([2_000, 3_000]);
+    expect(third.waits).toEqual([2_000, 3_000, ...SETTLING_WAITS_MS]);
     expect(third.w.sign).toHaveBeenCalledTimes(1);
     const proposals = third.w.harness.open.mock.calls.map((c) => (c as unknown as [{ observedAt: number; operation: string }])[0]);
     expect(proposals.map((p) => p.observedAt)).toEqual([1_000, 1_002, 1_005]);    // its own time each ask
