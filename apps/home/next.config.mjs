@@ -81,6 +81,11 @@ const nextConfig = {
   // bundles their (ESM) source/dist consistently across server + client.
   // EXT-004: the list grows with every consumed package; a future cleanup wave
   // collapses thin wrappers (EXT-003) which will shrink this list naturally.
+  // `@ap-federation/credential-request` ships TypeScript source that names its modules `./x.js`, as Node's own rules ask.
+  webpack: (config) => {
+    config.resolve.extensionAlias = { ...config.resolve.extensionAlias, '.js': ['.ts', '.tsx', '.js'] };
+    return config;
+  },
   transpilePackages: [
     // the product-shared module ships TypeScript source (spec 399 §4); Next transpiles it like the workspace packages
     '@ap-home/shared',
