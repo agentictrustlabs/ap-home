@@ -13,6 +13,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./presentation-approval": {
+      "types": "./src/presentation-approval.ts",
+      "import": "./src/presentation-approval.ts"
+    },
     "./network-mandate": {
       "types": "./src/network-mandate.ts",
       "import": "./src/network-mandate.ts"
@@ -61,10 +65,6 @@
       "types": "./src/paymaster-service.ts",
       "import": "./src/paymaster-service.ts"
     },
-    "./federated-home": {
-      "types": "./src/federated-home.ts",
-      "import": "./src/federated-home.ts"
-    },
     "./pairwise-status": {
       "types": "./src/pairwise-status.ts",
       "import": "./src/pairwise-status.ts"
@@ -102,20 +102,20 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@agenticprimitives/a2a": "0.0.0-alpha.52",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.55",
+    "@agenticprimitives/attestations": "0.0.0-alpha.48",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
     "@agenticprimitives/context": "0.0.0-alpha.33",
     "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/fabric": "0.0.0-alpha.44",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
-    "viem": "2.52.2",
-    "@agenticprimitives/attestations": "0.0.0-alpha.48",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.50",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
-    "@agenticprimitives/a2a": "0.0.0-alpha.52"
+    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "viem": "2.52.2"
   },
   "devDependencies": {
-    "typescript": "5.7.3"
+    "typescript": "~5.7.3"
   }
 }

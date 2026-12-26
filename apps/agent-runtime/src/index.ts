@@ -364,6 +364,8 @@ export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 import { relayIssuerOperator } from './estate-issuer-operator.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
+import { credentialRequestAction, heldCredentials, presentationSettings, presenterClient, publicVerifierPorts, receiveCredentialRequest, withCredentialRequests,
+  type PresentationEnv, type WaitingAnswer, type WaitingCall } from './credential-requests.js';
 import { estateCredentialActions, estateRecordReads, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
@@ -1405,6 +1407,56 @@ async function credentialStep<T>(code: CredentialStageFailure, run: () => Promis
   catch (e) { throw e instanceof CredentialFailure ? e : new CredentialFailure(code); }
 }
 
+/** The person's own waiting requests, in her agent's object. */
+function credentialRequestPorts(env: Env, person: string) {
+  return { ...publicVerifierPorts(), waiting: (call: WaitingCall) => callInteractionsInternal(env, person, 'internal.holder.requests', call) as unknown as Promise<WaitingAnswer> };
+}
+
+// Ring 0 spec 467 — THE PERSON ANSWERS A CREDENTIAL REQUEST. Her own Home session and live custody of her agent, as the
+// credential ceremonies above; and for an approval, her signature over the verifier, the request and the credentials,
+// which the presenter judges. This route decides nothing about it.
+//   { action: 'list' } · { action: 'approve', id, approval, statement } · { action: 'decline', id }
+app.post('/session/credential-requests', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env, settings = presentationSettings(env as unknown as PresentationEnv);
+  if (!settings) return c.json({ error: 'not_configured' }, 404);
+  const origin = c.req.header('origin');
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin)) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
+  if (!who.ok || who.principal.role !== 'custody-grade' ||
+      who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
+    return c.json({ error: 'custody_required' }, 403);
+  if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
+  const body = await c.req.text();
+  if (!body || body.length > 32_768) return c.json({ error: 'invalid_action' }, 400);
+  try {
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
+      return c.json({ error: 'custody_required' }, 403);
+    const person = who.sa.toLowerCase();
+    const read = async (payload: Record<string, unknown>) => {
+      const out = await callInteractionsInternal(env, person, 'internal.coordination.vaultRead', payload);
+      if (out.ok !== true) throw Error('vault_read_failed');
+      return out;
+    };
+    const { status, body: answer } = await credentialRequestAction(JSON.parse(body), {
+      settings, person, chainId: Number(env.CHAIN_ID), ...credentialRequestPorts(env, person),
+      held: (typeIds) => credentialStep('credential_vault_unavailable', () => heldCredentials(typeIds, settings.nameTypeId, {
+        estate: async (row) => (await read({ recordType: row.holderRecord, [row.holderFlag]: true })).data,
+        federated: async () => (await read({ recordType: FEDERATED_HOME, federatedHome: true })).data,
+      })),
+      present: presenterClient(env as unknown as PresentationEnv),
+    });
+    return c.json(answer, status);
+  } catch (e) {
+    const code = e instanceof CredentialFailure ? e.code : 'credential_request_unavailable';
+    console.warn(JSON.stringify({ kind: 'credential_request_failed', code }));
+    return c.json({ error: code }, code === 'credential_vault_grant_required' ? 409 : 503);
+  }
+});
+
 // Spec 462. Direct person-to-agent ceremony, separate from login, ask,
 // relying-app sessions and model-visible tools. Global CSRF protection applies.
 app.post('/session/federated-credentials', async (c) => {
@@ -2012,7 +2064,8 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
       );
     }
   }
-  const card = standardCardFor(await liveCardFor(c.env, ctx)) as unknown as AgentCardV1;
+  const presents = presentationSettings(c.env as unknown as PresentationEnv);
+  const card = withCredentialRequests(standardCardFor(await liveCardFor(c.env, ctx)) as unknown as AgentCardV1, !!presents);
   // The chain checks behind an AGENT's session wire (spec 372 S3c): the wire must ERC-1271-verify against
   // the agent that issued it and be UNREVOKED — a custodian's revoke kills the caller at its next request.
   // Fail-closed by construction: a read that throws denies (ADR-0013), and no validator configured means
@@ -2023,6 +2076,10 @@ async function serveStandardA2a(c: Context<{ Bindings: Env }>, ctx: AgentHostCon
   const validator = c.env.UNIVERSAL_SIGNATURE_VALIDATOR as Address | undefined;
   const server = standardServerFor(agent, card, host, {
     env: c.env as never,
+    // Ring 0 spec 467 — read and checked after the reply, so the reply says nothing about what was found.
+    ...(presents ? { credentialRequest: ({ agent: who, ref }) => c.executionCtx.waitUntil(
+      receiveCredentialRequest(ref, credentialRequestPorts(c.env, who.toLowerCase()))
+        .catch(() => console.warn(JSON.stringify({ kind: 'credential_request_dropped' })))) } : {}),
     appFetch: async (req, env) => app.fetch(req, env as Env, c.executionCtx),
     /**
      * WHO IS ASKING, from either kind of token this Home issues.
@@ -7317,12 +7374,16 @@ export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYM
  * The estate's account client. `signedInBrowser`: the ops it builds go back to a person to sign in the browser, so the
  * town's paymaster signature is asked to stay good for an hour (BROWSER_SIGNED_CONTEXT), not the gateway's ten minutes.
  */
+/** How often a sent transaction's receipt is asked for. */
+const RECEIPT_EVERY_MS = 250;
 export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): AgentAccountClient {
   const client = new AgentAccountClient({
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
     factory: env.AGENT_ACCOUNT_FACTORY as Address,
+    // The chain has a block two seconds after a transaction. The default asks every two to four (spec 466 L12).
+    pollingIntervalMs: RECEIPT_EVERY_MS,
   });
   // THE ONE SUBMIT PATH, BEHIND THE CEILING (userop-fee-cap.ts; ported from global-church/gcid 30bc1213, 8860fd0f,
   // b9fe6f1a). Every op this Worker submits goes through these two methods, whichever route built it, so none can
@@ -9396,7 +9457,7 @@ app.post('/session/direct-deploy', async (c) => {
       functionName: 'createAgentAccount',
       args: [params, timelockOverrides, salt],
     });
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     // A reverted deploy created nothing — never `ok` (review B-4).
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'direct_deploy_reverted', deployedAddress: predicted, transactionHash: hash, status: receipt.status }, 502);
     return c.json({
@@ -10243,7 +10304,7 @@ async function commitThenRevealCall(env: Env, a: { subregistry: Address; label: 
   const pub = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const wallet = createWalletClient({ account: relayer, chain: chainFor(env), transport: http(env.RPC_URL) });
   const hash = await wallet.sendTransaction({ to: commit.to, data: commit.data, value: 0n } as never);
-  const receipt = await pub.waitForTransactionReceipt({ hash });
+  const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
   if (receipt.status !== 'success') throw new Error(`the name commitment reverted on chain (tx ${hash})`);
   const committedAt = (await pub.getBlock({ blockNumber: receipt.blockNumber })).timestamp;
   const matureAt = committedAt + BigInt(SUBREGISTRY_MIN_COMMIT_AGE_SECONDS);
@@ -11321,7 +11382,7 @@ app.post('/session/custody-schedule', async (c) => {
       functionName: 'scheduleCustodyChange',
       args: [account, action, args, quorumSigs],
     });
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_schedule_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
@@ -11367,7 +11428,7 @@ app.post('/session/custody-apply', async (c) => {
       functionName: 'applyCustodyChange',
       args: [account, changeId, quorumSigs],
     });
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_apply_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
@@ -12542,7 +12603,7 @@ app.post('/admin/topup-paymaster', async (c) => {
       console.error('[demo-a2a] topup write failed:', e);
       return c.json({ ok: false, error: 'topup_send_failed', detail: String(e) }, 500);
     }
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'topup_reverted', transactionHash: hash, status: receipt.status }, 502);
     // Poll for the new deposit to propagate — even with the same RPC,
     // balanceOf can lag the tx by a block or two and report stale.

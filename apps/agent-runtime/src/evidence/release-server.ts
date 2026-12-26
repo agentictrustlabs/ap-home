@@ -12,7 +12,8 @@
 // release.json (0600, public values only):
 //   { evidence: { issuer, audience, managed: { keyUrl, clientId, publicKeyJwk } },
 //     revision: { issuer, audience, managed: { keyUrl, clientId, publicKeyJwk } },
-//     estates:  [ one row per estate: release-signer.ts `ReleaseEstateRow` ] }
+//     estates:  [ one row per estate: release-signer.ts `ReleaseEstateRow` ],
+//     presenters: [ optional, one per estate that signs presentations: `ReleasePresenterRow` ] }
 //
 // Adding an estate: append its row and `systemctl reload` (SIGHUP). A reload takes new rows and nothing else: a
 // file that does not parse, or that names another issuer, audience or key, is refused and the running rows stay.
@@ -39,11 +40,11 @@ const exact=(v:unknown,want:string)=>!!v && typeof v==='object' && !Array.isArra
 /** The file: the two authorities with their managed keys, and the rows. The managed key's public half is the one the
  *  tokens' `kid` is made from and the one the key service pins. */
 function load():{config:ReleaseSignerConfig;managed:{evidence:Managed;revision:Managed}} {
-  const raw=JSON.parse(readFileSync(join(dir,file),'utf8')) as {evidence:Authority;revision:Authority;estates:unknown};
-  check(exact(raw,'estates,evidence,revision'));
+  const raw=JSON.parse(readFileSync(join(dir,file),'utf8')) as {evidence:Authority;revision:Authority;estates:unknown;presenters?:unknown};
+  check(exact(raw,'estates,evidence,revision')||exact(raw,'estates,evidence,presenters,revision'));
   for(const a of [raw.evidence,raw.revision]) check(exact(a,'audience,issuer,managed') && exact(a.managed,'clientId,keyUrl,publicKeyJwk'));
   const authority=(a:Authority)=>({issuer:a.issuer,audience:a.audience,publicKeyJwk:a.managed.publicKeyJwk});
-  const config=releaseSignerConfig({evidence:authority(raw.evidence),revision:authority(raw.revision),estates:raw.estates});
+  const config=releaseSignerConfig({evidence:authority(raw.evidence),revision:authority(raw.revision),estates:raw.estates,...(raw.presenters===undefined?{}:{presenters:raw.presenters})});
   // Two managed keys, never one key under two names.
   check(raw.evidence.managed.keyUrl!==raw.revision.managed.keyUrl);
   return {config,managed:{evidence:raw.evidence.managed,revision:raw.revision.managed}};

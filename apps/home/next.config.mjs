@@ -84,6 +84,7 @@ const nextConfig = {
   transpilePackages: [
     // the product-shared module ships TypeScript source (spec 399 §4); Next transpiles it like the workspace packages
     '@ap-home/shared',
+    '@ap-federation/credential-request',
     '@agenticprimitives/types',
     '@agenticprimitives/connect',
     '@agenticprimitives/connect-auth',

@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import type { TownProfile } from './town.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyId, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 
-type Kms = TownProfile['kms'];
+export type Kms = TownProfile['kms'];
 /** Runs one shell script on the CVM and returns its output (az vm run-command … --query value[0].message -o tsv). */
 export type CvmRun = (script: string, o?: { secret?: boolean }) => string;
 

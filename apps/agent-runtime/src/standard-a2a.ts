@@ -1,3 +1,5 @@
+import { OID4VP_EXTENSION_URI, authorizationRequestOf, type AuthorizationRequestRef } from '@ap-federation/credential-request';
+import { CREDENTIAL_REQUEST_REPLY } from './credential-requests.js';
 import { studioClient, studioProfileAsk, studioProfileReply, studioProfileHistory } from './studio-library.js';
 // THE STANDARD A2A 1.0 SURFACE, MOUNTED — spec 372 S2 (session-bearer mode).
 //
@@ -130,6 +132,9 @@ export interface StandardMountDeps {
    *  caller with no credential. Reads only what the owner marked public. Absent ⇒ the lane is closed (every anonymous
    *  request stays 401). */
   publicRead?: (input: { agent: Address; skill: string; args: Record<string, unknown> }) => Promise<Record<string, unknown>>;
+  /** Ring 0 spec 467 — A CREDENTIAL REQUEST from an agent with no session here. It is authenticated by the verifier's own
+   *  signature on the request it names, and it is only put to the person. Absent ⇒ such a message stays 401. */
+  credentialRequest?: (input: { agent: Address; ref: AuthorizationRequestRef }) => void;
 }
 
 /** Spec 412 — the data-part shape a stranger sends: `{ skill: 'library.public.list' | 'library.public.read', ...args }`. */
@@ -210,10 +215,17 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
     canSeeTask: (task,principal) => principal?.clientId !== studioClient && task.metadata?.studioProfile !== true && canSeeDelegatedOrOwnTask(task, principal),
     // Spec 412 — THE PUBLIC LANE: a stranger's `SendMessage` whose data part names a public shelf read is answered
     // with a message (no task) from what the owner marked public. The package admits the shape; this agent answers.
-    ...(deps.publicRead ? {
+    ...(deps.publicRead || deps.credentialRequest ? {
       public: {
-        admits: (m: MessageV1) => publicLaneSkillOf(m) !== null,
+        admits: (m: MessageV1) => (!!deps.credentialRequest && authorizationRequestOf(m) !== null) || (!!deps.publicRead && publicLaneSkillOf(m) !== null),
         answer: async (m: MessageV1) => {
+          // Spec 467 §5 — one answer for every request: whether this person exists here, holds anything, or was asked
+          // at all is not the verifier's to learn from this reply. The answer goes to the address in the signed request.
+          const asked = deps.credentialRequest ? authorizationRequestOf(m) : null;
+          if (asked) {
+            if (!('refused' in asked)) deps.credentialRequest!({ agent, ref: asked });
+            return { messageId: crypto.randomUUID(), role: 'ROLE_AGENT' as const, parts: [{ text: CREDENTIAL_REQUEST_REPLY }], extensions: [OID4VP_EXTENSION_URI] } as never;
+          }
           const q = publicLaneSkillOf(m)!;
           const result = await deps.publicRead!({ agent, skill: q.skill, args: q.args });
           const said = typeof result.answer === 'string' ? result.answer : '';
