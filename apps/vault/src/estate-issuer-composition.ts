@@ -131,6 +131,14 @@ export interface EstateIssuerPorts {
   /** The independent observer; null when none is bound (nothing is ever observed, so nothing is delivered). */
   observer: IssuerObserver | null;
   accreditation: AccreditationService | null;
+  /**
+   * Set for ONE issuance request (`open`, `record`, `advance`), never for the clock or an operator call (spec 466 L5).
+   * Inside that one request the chain is read once and the town is asked about a row's accreditation once: the
+   * reading and the answer are reused by the steps of the same request, the reading only while it is inside its own
+   * freshness limit. Nothing is kept after the request, and nothing is shared between two requests. `report`
+   * receives the request's durations and counts by fixed name (numbers only).
+   */
+  request?: { report: Record<string, number> };
   /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
   send: SendAsAgent | null;
   verdicts: VerdictCache;
@@ -164,7 +172,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // Fixed words for the operator's status read. Never a value from a request, a record or an answer.
   let words: string[] = [];
   // Durations and counts of one run of the clock, by fixed name (spec 466 L11). Numbers only.
-  let spans: Record<string, number> = {};
+  let spans: Record<string, number> = ports.request?.report ?? {};
   const span = (name: string, by: number) => { if (Number.isFinite(by)) spans[name] = (spans[name] ?? 0) + by; };
   async function timed<T>(name: string, run: () => Promise<T>): Promise<T> {
     const started = now();
@@ -182,10 +190,23 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
 
   const finality = createStatusFinalityReader(profile, town, now);
-  const readFinal = async () => {
+  const readTown = async () => {
     span('town_readings', 1);
     try { return await timed('town', finality); }
     catch (e) { say(e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? 'town_' + e.message : 'town_read_failed'); throw e; }
+  };
+  // ONE READING PER REQUEST (spec 466 L5). An issuance request asks for the final state of the chain three or four
+  // times within a few seconds (reserve; enqueue; covers). Inside one request the first complete reading answers the
+  // others, while it is inside its own freshness limit: the limit every use of a reading already checks. A refused
+  // reading is never kept. The clock and the operator make every reading themselves, as before.
+  let reading: ReturnType<typeof readTown> | null = null;
+  const readFinal = async () => {
+    if (!ports.request || acting !== null) return readTown();
+    const kept = await reading?.catch(() => null);
+    if (kept && now() < kept.freshUntilMs) { span('town_readings_reused', 1); return kept; }
+    const next = readTown();
+    reading = next;
+    try { return await next; } catch (e) { if (reading === next) reading = null; throw e; }
   };
 
   // ── the observer's evidence ────────────────────────────────────────────────────────────────────────────────────
@@ -255,8 +276,21 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
 
   // ── authority ──────────────────────────────────────────────────────────────────────────────────────────────────
   /** Is the Connect issuer accredited for this row now? The town's walk decides; null, a throw and any other answer are no. */
+  // ONE ANSWER PER ROW PER REQUEST (spec 466 L5): a "yes" or a "no" the town gave this request is the answer for
+  // the rest of it. "Unknown" is asked again. Nothing outlives the request.
+  const answers = new Map<string, Promise<'yes' | 'no' | 'unknown'>>();
   async function accredited(row: EstateCredentialTypeRow): Promise<'yes' | 'no' | 'unknown'> {
+    if (!ports.request || acting !== null) return askAccredited(row);
+    const kept = answers.get(row.typeId);
+    if (kept && await kept !== 'unknown') { span('accreditation_reused', 1); return kept; }
+    const next = askAccredited(row);
+    answers.set(row.typeId, next);
+    return next;
+  }
+  async function askAccredited(row: EstateCredentialTypeRow): Promise<'yes' | 'no' | 'unknown'> {
     if (!accreditation) { say('accreditation_not_bound'); return 'unknown'; }
+    span('accreditation_asks', 1);
+    const started = now();
     try {
       const answer = await accreditation.resolve({ issuer: caip, accreditation: { ...pins.accreditation }, credentialType: row.typeId,
         typeDefinition: row.profile(pins.homeOrigin).pins.definitionDigest, at: Math.floor(now() / 1000), rootDigest: pins.rootDigest });
@@ -264,6 +298,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
       say('issuer_not_accredited');
       return answer?.decision === 'indeterminate' || !answer ? 'unknown' : 'no';
     } catch { say('accreditation_unavailable'); return 'unknown'; }
+    finally { span('accreditation_ms', now() - started); }
   }
   const approvedCommand = (operationId: string) => VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'approved-command:' + operationId;
   const status: IssuerActOptions = {
