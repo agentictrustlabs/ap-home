@@ -114,8 +114,12 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
   if ('pending' in answer) return { ...view, pending: true, ...(answer.signed ? { signed: true as const } : {}) };
   const next = await acceptMembership(record, estate, answer.credential, expected, verify, ports.now(), row);
   if (!next) return view;
-  await ports.write(next);
-  return membershipView(next, estate, expected, verify, row);
+  // Saved, and read for the page, side by side (spec 466 L22): the view is a check of this same record and says nothing
+  // until the save is confirmed. Both are waited for, so no write is left running behind an answer.
+  const [saved, shown] = await Promise.allSettled([ports.write(next), membershipView(next, estate, expected, verify, row)]);
+  if (saved.status === 'rejected') throw saved.reason;
+  if (shown.status === 'rejected') throw shown.reason;
+  return shown.value;
 }
 
 /**

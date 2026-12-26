@@ -69,7 +69,7 @@ export function CredentialRequests() {
               {shown.map((c) => (
                 <li key={c.typeId} style={{ overflowWrap: 'anywhere' }}>
                   <strong>{c.title}</strong>{c.detail && `: ${c.detail}`}
-                  {c.expires && <Meta>Expires {c.expires}</Meta>}
+                  {c.expires && <Meta>{" "}Expires {c.expires}</Meta>}
                   {!c.held && <Meta>You do not have this one, or it has expired.</Meta>}
                 </li>
               ))}
