@@ -135,13 +135,15 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     return input + '.' + b64u(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(input))));
   };
   const settings = { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: 41, issuer, keyId: pins.keyId, akcsKeyId: 'k' };
-  /** The runtime's part: open, sign the credential the records require, hand it back. */
-  async function issue(to: string = member, operation: Hex32 = hex('a', 64) as Hex32) {
+  /** The runtime's part: open, sign the credential the records require, hand it back. `between`: what happens while the
+   *  authority signs (seconds, live). */
+  async function issue(to: string = member, operation: Hex32 = hex('a', 64) as Hex32, between?: () => Promise<void>) {
     const at = Math.floor(Date.now() / 1000);
     const openedReply = await post('/v1/estate-membership/open', { member: to, custody: { kind: 'eoa', address: eoa }, operation, observedAt: at, expiresAt: at + 300 }, tokens.caller);
     if (openedReply.status !== 200) return { status: openedReply.status, state: 'refused' };
     const reply = await openedReply.json() as { state: string; connection: { member: string; operation: string; observedAt: number }; slots: { list: string; index: number }[] };
     if (reply.state !== 'open') return { status: 200, ...reply };
+    await between?.();
     const credential = await sign(estateCredential(ESTATE_CREDENTIAL_TYPES.member, settings, reply.connection, reply.slots));
     const recorded = await post('/v1/estate-membership/record', { operation: reply.connection.operation, credential }, tokens.caller);
     return { status: recorded.status, ...(await recorded.json() as { state: string; credential?: string }), operation: reply.connection.operation };
@@ -494,24 +496,27 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       await w.tick();
     };
     /** The trips of one issuance's two requests. `cold`: in an isolate that has proven no head yet. */
-    const trips = async (cold: boolean) => {
+    const trips = async (cold: boolean, elsewhere = false) => {
       lines.length = 0;
       if (cold) forgetInventories();
-      expect(await w.issue(at(issued, 40), at(issued, 64))).toMatchObject({ state: 'delivered' });
+      // `open`'s proof is done by the time the signature is. `elsewhere`: the record reaches an isolate that has none.
+      const signing = async () => { await Promise.all(w.waiting); if (elsewhere) forgetInventories(); };
+      expect(await w.issue(at(issued, 40), at(issued, 64), signing)).toMatchObject({ state: 'delivered' });
       issued++;
       const of = (step: string) => lines.find((l) => l.kind === 'issuer_request' && l.step === step)!.spans!;
       return { open: of('open').vault_trips, record: of('record').vault_trips, replays: of('record').inventory_replays ?? 0 };
     };
     try {
       await upTo(5);
-      const few = [await trips(true), await trips(false)];
+      const few = [await trips(true), await trips(false), await trips(true, true)];
       await upTo(200);
-      const many = [await trips(true), await trips(false)];
-      for (const [cold, warm] of [few, many]) {
+      const many = [await trips(true), await trips(false), await trips(true, true)];
+      for (const [cold, warm, elsewhere] of [few, many]) {
         expect(warm).toMatchObject({ record: 16, replays: 0 });
         expect(cold).toMatchObject({ record: 16, replays: 0 });     // `open` proved the inventory, beside its own work
+        expect(elsewhere).toMatchObject({ record: 18, replays: 1 });  // it proves the inventory itself, and reads the intake again after it
         // Ten, and one more for each index that turned out to be taken.
-        expect(warm!.open).toBeGreaterThanOrEqual(10); expect(warm!.open).toBeLessThanOrEqual(12);
+        expect(warm!.open).toBeGreaterThanOrEqual(10); expect(warm!.open).toBeLessThanOrEqual(14);   // with the look at which head is current
         expect(cold!.open).toBeLessThanOrEqual(16);                 // the proof's reads, the same few however many credentials
       }
     } finally { log.mockRestore(); }
