@@ -120,7 +120,7 @@ import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hm
 // Hoisted-function import from index.js — the documented safe cycle (see a2a-task-do.ts:38).
 import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSignPersonal, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, harnessDeps, keyServiceCustodianOf, type Env, type IncomingDelegation } from './index.js';
 import { mayActFor, stewardshipOver, sessionCredentialOf, type Actor, type ActorCredential, type MayActForDeps } from './stands-for.js';
-import { checkSessionWireShape } from '@agenticprimitives/a2a';
+import { checkSessionWireShape, parseSessionWrappedSignature } from '@agenticprimitives/a2a';
 import { namedTargetOr } from './wire-target.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering, type ServiceSigningWireRecord } from './agent-signing-wire.js';
 import { APP_WORK_OPS, handleAppWorkOp } from './app-work.js';
@@ -2544,7 +2544,8 @@ export class InteractionsDO {
     const w = incoming!;
     const target = serviceWireTarget(w, atEnf)!; // the shape check above proved it names exactly one
     const prior = (await this.state.storage.get(serviceWireKey(target))) as ServiceSigningWireRecord | undefined;
-    if (w.signature.toLowerCase().startsWith('0x51')) return json({ error: 'the signing wire must be signed by the service agent\'s custodian (ERC-1271), never session-wrapped' }, 400);
+    // The whole wrapped form, not its first byte: 1 in 256 ordinary signatures begins with 0x51.
+    if (parseSessionWrappedSignature(w.signature)) return json({ error: 'the signing wire must be signed by the service agent\'s custodian (ERC-1271), never session-wrapped' }, 400);
     const d: Delegation = { ...w, salt: BigInt(w.salt), caveats: w.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
     const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
     if (!(await this.erc1271(principal as Address, digest, w.signature as Hex))) {
