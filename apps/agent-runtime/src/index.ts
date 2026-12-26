@@ -1,4 +1,5 @@
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
+import { askRelay, type FederationRelay } from './relay-nudge.js';
 import { liveBearer, mailboxCall, nameCall } from './federated-holder-runtime.js';
 export { NameHolderSession, NameHolderCustody, NameHolderPolicy, NameHolderEnrolment, NameHolderSigning, NameHolderRelease } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
@@ -521,6 +522,8 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
    *  or rate bucket (rpc-proxy.ts). Unset: `/rpc` forwards under RPC_URL, with the route's own refusals only. */
   RPC_URL_BROWSER?: string;
   CHAIN_ID: string;
+  /** The federation's bridge relay, asked to look when a payment leaves for another chain (relay-nudge.ts). */
+  FEDERATION_RELAY?: FederationRelay;
   ALLOWED_ORIGINS: string;
   MCP_URL: string;
   /** The deployment's vault server id — the `server` of every grant this runtime issues (`vault-server-id.ts`). */
@@ -9197,6 +9200,8 @@ async function submitAccountCall(c: Context<{ Bindings: Env }>, body: { userOp?:
         500,
       );
     }
+    // A payment that left for another chain: have the federation's relay look now, not at its next minute.
+    c.executionCtx.waitUntil(askRelay(c.env.FEDERATION_RELAY, Number(c.env.CHAIN_ID), receipt.logs));
     return c.json({
       ok: true,
       transactionHash: receipt.transactionHash,

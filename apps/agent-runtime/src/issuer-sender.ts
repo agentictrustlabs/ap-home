@@ -135,7 +135,7 @@ export interface IssuerSenderPorts {
 
 export function createIssuerSender(ports: IssuerSenderPorts) {
   const { pins, chain } = ports;
-  const settle = ports.settle ?? { tries: 4, waitMs: 2_000, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+  const settle = ports.settle ?? { tries: 10, waitMs: 700, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
   if (!Number.isSafeInteger(settle.tries) || settle.tries < 1 || settle.tries > 10) throw Error('issuer_sender_not_configured');
 
   /** The verified head, and the two values read at it by block hash: the commitment and the issuer's nonce. */

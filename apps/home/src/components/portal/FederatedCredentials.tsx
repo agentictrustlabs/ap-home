@@ -108,14 +108,16 @@ class RetryStatus extends Error {}
 /** Home could not verify the offer yet. The issuer's published status can trail a new credential. */
 class SaveNotReady extends Error {}
 
-// The same save, asked again: at most four more times, six seconds apart.
+// The same save, asked again for about 24 seconds: close together first, because the issuer's status is usually only
+// a moment behind.
+const SAVE_AGAIN_MS = [500, 1_000, 1_500, 2_000, 4_000, 6_000, 9_000] as const;
 // Saving is idempotent, and nothing else is tried in its place.
 async function saveOffer(token: string, type: BadgeType, current: () => boolean) {
   for (let retries = 0; ; retries++) {
     try { return await request(token, { action: 'accept', type }); }
     catch (failure) {
-      if (!(failure instanceof SaveNotReady) || retries >= 4) throw failure;
-      await new Promise(resolve => setTimeout(resolve, 6000));
+      if (!(failure instanceof SaveNotReady) || retries >= SAVE_AGAIN_MS.length) throw failure;
+      await new Promise(resolve => setTimeout(resolve, SAVE_AGAIN_MS[retries]));
       if (!current()) throw failure;
     }
   }
@@ -331,13 +333,16 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setEngaged(true);
     setProblem(false);
     setNaming(name);
+    // How long the same question is asked, not how often: a slow answer never shortens it.
+    const began = Date.now();
+    let refusals = 0;
     try {
-      for (let attempt = 0; ; attempt++) {
+      for (;;) {
         let next: JourneyView | Gate;
         try { next = await request(token, { action: 'enrol', name }); }
         catch (failure) {
-          if (!(failure instanceof NameNotOwned) || !justClaimed || attempt >= 8) throw failure;
-          await pause(8000);
+          if (!(failure instanceof NameNotOwned) || !justClaimed || Date.now() - began > 75_000) throw failure;
+          await pause(1000);
           if (!live()) return;
           continue;
         }
@@ -352,8 +357,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
         // Still confirming, or refused on one of the first tries: the issuer's
         // own checks may not have been current yet. The same question is asked again.
         const state = next.enrolment?.state;
-        if (next.name !== 'none' || attempt >= 12 || !(state === 'pending' || (state === 'refused' && attempt < 3))) return;
-        await pause(8000);
+        if (next.name !== 'none' || Date.now() - began > 120_000 || !(state === 'pending' || (state === 'refused' && ++refusals <= 3))) return;
+        await pause(state === 'refused' ? 3000 : 1000);
         if (!live()) return;
       }
     } catch (failure) {

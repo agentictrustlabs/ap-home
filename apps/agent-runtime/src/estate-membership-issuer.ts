@@ -93,8 +93,9 @@ export interface MembershipIssuerPorts {
 /** How often an issuance that is "not yet" is asked again inside one request, and the pause before each new ask
  *  (spec 466 L6). The common case is the issuer's finality reader one block behind this runtime's own reading, on a
  *  chain that seals a block two seconds after a transaction: the first asks are close together. The later ones cover
- *  an issuer whose own act is in flight. 30 s in all. */
-export const NOT_YET_WAITS_MS = [2_000, 3_000, 5_000, 10_000, 10_000] as const;
+ *  an issuer whose own act is in flight. 30 s in all. Never under a second: an attempt's id names the
+ *  second it was made in, so two asks in one second would be the same attempt. */
+export const NOT_YET_WAITS_MS = [1_000, 1_000, 1_500, 2_000, 3_000, 5_000, 8_000, 8_500] as const;
 /** A signed credential whose delivery is not settled yet: most often another request of the same person is storing it at
  *  this moment, and has finished by the time this answer arrives: so the first ask is made at once. It is asked for again
  *  here (`advance`, the same question a page would ask), this often and no more. */
