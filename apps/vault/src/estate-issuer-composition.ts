@@ -145,6 +145,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
 
   // Fixed words for the operator's status read. Never a value from a request, a record or an answer.
   let words: string[] = [];
+  let steps: Record<string, number> = {};
   const say = (word: string) => { if (!words.includes(word)) words.push(word); };
   // Who is acting. An issuance is `null`: it may read the journal and nothing else.
   let acting: null | 'clock' | 'operator' = null;
@@ -165,6 +166,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // closes over the current head's: the witness is asked for by the same three fields as the read-back.
   const witnessed = createPublicationObserver({
     issuer: caip, observerId: pins.observerId, now,
+    said: (word) => say(word),
+    timed: (step, ms) => { steps[step] = (steps[step] ?? 0) + ms; },
     chain: {
       getChainId: () => commons.getChainId(),
       getBlock: async (input) => { try { return await commons.getBlock(input); } catch (e) { say('commons_' + (e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? e.message : 'read_failed')); throw e; } },
@@ -193,7 +196,11 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   const verifyObserver: IssuerStatusReceiptOptions['verifyObserver'] = async (binding) => {
     if (binding.issuer !== caip || binding.observerId !== pins.observerId || !hash(binding.receiptDigest)) return null;
     if (acting === 'clock') {
+      steps = {};
+      const before = words.length, started = now();
       const verdict = await witnessed(binding);
+      // One line per verification for the operator's log (spec 466 L11): step names, durations and fixed words.
+      console.log(JSON.stringify({ kind: 'issuer_witness_check', ok: !!verdict, ms: now() - started, steps, words: words.slice(before) }));
       if (!verdict) { say('observer_witness_refused'); return null; }
       await verdicts.put(binding.receiptDigest, verdict);
       return verdict;
@@ -217,7 +224,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
   const approvedCommand = (operationId: string) => VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'approved-command:' + operationId;
   const status: IssuerActOptions = {
-    profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets,
+    profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets, said: (word: string) => say(word),
     // The journal: anybody may read it. Only the clock and the operator move it, and only the operator enrols.
     authorize: async (request) => request.issuer === caip &&
       (request.action === 'read' || (acting !== null && (request.action !== 'enroll' || acting === 'operator'))),
@@ -243,7 +250,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     },
   };
   const journal: ReturnType<typeof createPublicationJournal> = createPublicationJournal(status);
-  const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: pins.chainId, observerId: pins.observerId, now, verifyObserver,
+  const receipts = createIssuerStatusReceiptStore({ vault, owner, chainId: pins.chainId, observerId: pins.observerId, now, verifyObserver, said: (word) => say(word),
     // The receipt store is written by the clock only.
     authorize: async (r) => r.issuer === caip && r.observerId === pins.observerId && (r.phase === 'read' || acting === 'clock') });
 

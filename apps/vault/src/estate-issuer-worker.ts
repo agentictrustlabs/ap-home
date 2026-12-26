@@ -247,7 +247,11 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
           };
           const issuer = composeEstateIssuer({ ...estateIssuerPorts(env, open, verdicts), publishLists });
           if (env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: 'pending' }; }
-          return issuer.tick(words);
+          // One line per tick for the operator's log (spec 466 L11): the answer, its duration and the fixed words.
+          const started = Date.now();
+          let state: string = 'failed';
+          try { const reply = await issuer.tick(words); state = reply.state; return reply; }
+          finally { console.log(JSON.stringify({ kind: 'issuer_tick', state, ms: Date.now() - started, words: [...words] })); }
         },
       });
     }

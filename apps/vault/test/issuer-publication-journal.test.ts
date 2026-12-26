@@ -128,4 +128,37 @@ describe.skipIf(!sqliteAvailable)('private publication journal',()=>{
     await j.begin(hash('3'),1);
     expect(await restart().readFinalizedHead(issuer)).toBeNull();
   });
+  it('says one fixed word when a head read or a confirmation stops (spec 466 L1)',async()=>{
+    const {stage,mine,vault,now,options}=db();
+    const said:string[]=[];
+    const j=createPublicationJournal({...options,said:w=>said.push(w)});
+    const words=()=>said.splice(0);
+    expect(await j.readFinalizedHead(issuer)).toBeNull();
+    expect(words()).toEqual(['journal_pending']);
+    await j.begin(hash('1'),0);
+    stage(statusCommitmentCall(pin,head).commitment);mine();
+    await j.finalize(hash('1'),head);
+    expect(await j.readFinalizedHead(issuer)).not.toBeNull();
+    expect(await j.readConfirmedHead(issuer,hash('f'))).toBeNull();
+    expect(words()).toEqual(['journal_not_confirmed']);
+    const h=(c:string)=>'sha256:'+c.repeat(64);
+    const receipt={type:'IssuerStatusReadbackV1',issuer,sequence:1,revisionDigest:h('1'),
+      listDigests:{revocation:h('2'),suspension:h('3'),token:h('4')},
+      issuedAt:time/1000,expiresAt:time/1000+3600,observedAtMs:time};
+    const digest=credentialDigestOf(receipt);
+    await expect(j.confirm(digest)).rejects.toThrow('receipt_unconfirmed');
+    expect(words()).toEqual(['receipt_unconfirmed']);
+    await createIssuerStatusReceiptStore({vault,owner:pin.issuer,chainId:41,observerId,now,
+      authorize:async()=>true,verifyObserver:options.verifyObserver}).retain({...receipt});
+    // A refused finality reading is the reader's own word: the journal adds none.
+    await expect(createPublicationJournal({...options,said:w=>said.push(w),readFinal:async()=>{throw Error('publication_not_final');}})
+      .confirm(digest)).rejects.toThrow('publication_not_final');
+    expect(words()).toEqual([]);
+    await j.confirm(digest);
+    expect(words()).toEqual([]);
+    now.mockReturnValue(time+60000);
+    await expect(j.confirm(digest)).rejects.toThrow('receipt_stale');
+    expect(await j.readConfirmedHead(issuer,digest)).toBeNull();
+    expect(words()).toEqual(['receipt_stale','receipt_stale']);
+  });
 });

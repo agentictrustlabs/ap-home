@@ -115,12 +115,17 @@ export interface JournalOptions {
   /** The enrollment grant is independent of the regular mutation grant. */
   authorize:(request:{issuer:string;resource:string;action:'read'|'enroll'|'begin'|'finalize'|'confirm';
     sequence:number; operation?:Hex32; commitment?:Hex32})=>Promise<boolean>;
+  /** Why a head read answered null or a confirmation stopped: one fixed word (spec 466 L1). Never a stored value. */
+  said?(word:string):void;
 }
 export function createPublicationJournal(options:JournalOptions) {
   const {vault,authorize,readFinal,verifyObserver,now} = options;
   const pin = Object.freeze({...options.profile});
   const issuer = validate(pin), owner = pin.issuer.toLowerCase();
   const observerId=options.observerId;
+  // The journal's own refusals carry fixed messages (`journal_*`, `receipt_*`); anything else is not repeated.
+  const say=(e:unknown)=>{ try { options.said?.(e instanceof Error && /^(?:journal|receipt)_[a-z_]{1,40}$/.test(e.message) ? e.message : 'journal_read_failed'); } catch { /* a word decides nothing */ } };
+  const stop=(word:string)=>{ say(Error(word)); return null; };
   const observer=parseEip155Caip10(observerId);
   if (!observer || !address(observer.address) || !Number.isSafeInteger(observer.chainId) || observer.chainId<=0 ||
       observer.address.toLowerCase()===owner || observerId!=='eip155:'+observer.chainId+':'+observer.address.toLowerCase())
@@ -180,15 +185,19 @@ export function createPublicationJournal(options:JournalOptions) {
     if (account!==issuer) return null;
     try {
       const r=await load();
-      if (!r || r.s.pending || !r.s.head || (expected!==null && expected!==r.s.confirmation)) return null;
+      if (!r || r.s.pending || !r.s.head) return stop('journal_pending');
+      if (expected!==null && expected!==r.s.confirmation) return stop('journal_not_confirmed');
       const deadline=expected ? await observation(expected,r.s.sequence) : Infinity;
-      const f=await readFinal();
+      // The finality reader says its own word when it refuses; it is not said twice.
+      let f:Snapshot;
+      try { f=await readFinal(); } catch { return null; }
       const last=await load();
-      if (!last || last.rev!==r.rev || now()>=deadline) return null;
+      if (!last || last.rev!==r.rev) return stop('journal_moved');
+      if (now()>=deadline) return stop('receipt_stale');
       matches(f,r.s);
       return {head:validateHead(pin,r.s.head),authenticated:true,finalized:true,pending:false,
         observedAtMs:f.observedAtMs,freshUntilMs:Math.min(f.freshUntilMs,deadline)};
-    } catch { return null; }
+    } catch (e) { say(e); return null; }
   };
   return {
     /** Persist before running commitCredentialStatus. Interrupted operations
@@ -247,16 +256,28 @@ export function createPublicationJournal(options:JournalOptions) {
     /** A separate observer's vault record is required before completion. */
     async confirm(receiptDigest:Hex32) {
       if (!hash(receiptDigest)) throw Error('invalid_confirmation');
-      const r=await load();
-      if (!r || r.s.pending || !r.s.head) throw Error('journal_pending');
-      const sequence=r.s.sequence;
-      const deadline=await observation(receiptDigest,sequence);
-      const f=await readFinal();
-      await check({action:'confirm',operation:r.s.operation,sequence,commitment:f.commitment});
-      matches(f,r.s);
-      if (now()>=deadline) throw Error('receipt_stale');
-      if (r.s.confirmation!==receiptDigest)
-        await vault.writeGuarded(owner,resource,{...r.s,confirmation:receiptDigest},{expectRev:r.rev});
+      // `own` is true while a port that says its own word is running (the finality reader, the guarded write).
+      let own=false;
+      try {
+        const r=await load();
+        if (!r || r.s.pending || !r.s.head) throw Error('journal_pending');
+        const sequence=r.s.sequence;
+        const deadline=await observation(receiptDigest,sequence);
+        own=true;
+        const f=await readFinal();
+        own=false;
+        await check({action:'confirm',operation:r.s.operation,sequence,commitment:f.commitment});
+        matches(f,r.s);
+        if (now()>=deadline) throw Error('receipt_stale');
+        if (r.s.confirmation!==receiptDigest) {
+          own=true;
+          try { await vault.writeGuarded(owner,resource,{...r.s,confirmation:receiptDigest},{expectRev:r.rev}); }
+          catch (e) { say(Error('journal_write_refused')); throw e; }
+        }
+      } catch (e) {
+        if (!own) say(e);
+        throw e;
+      }
     },
     // Different renewals can share a sequence. Bind each decision to the
     // exact independently observed publication supplied by the verifier.

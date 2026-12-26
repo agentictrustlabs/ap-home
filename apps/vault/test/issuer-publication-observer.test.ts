@@ -68,3 +68,44 @@ it('fails closed on chain mismatch, stale finality, reorg, unavailable reads and
   options.now=vi.fn().mockReturnValueOnce(time).mockReturnValue(time+60_000);
   expect(await check()).toBeNull();
 });
+
+it('says one fixed word for each refused step, and none when it verifies (spec 466 L1)',async()=>{
+  const {options,read}=fixture();
+  const get=options.chain.getBlock;
+  const word=async(change:Partial<PublicationObserverOptions>,chain:Partial<PublicationObserverOptions['chain']>={},ask=binding)=>{
+    const said:string[]=[];
+    const answer=await createPublicationObserver({...options,...change,chain:{...options.chain,...chain},said:w=>said.push(w)})(ask);
+    return answer ? ['verified',...said] : said;
+  };
+  const witness=(change:object)=>({readObservation:async()=>({...body,signature,...change})});
+  expect(await word({})).toEqual(['verified']);
+  expect(await word({},{},{...binding,sequence:0})).toEqual(['witness_request_invalid']);
+  // No witness at all is the asked port's word, not the verifier's.
+  expect(await word({readObservation:async()=>null})).toEqual([]);
+  expect(await word(witness({extra:1}))).toEqual(['witness_malformed']);
+  expect(await word(witness({receiptDigest:hash('2')}))).toEqual(['witness_for_another_head']);
+  expect(await word(witness({observedAtMs:time+1}))).toEqual(['witness_dated_ahead']);
+  expect(await word(witness({freshUntilMs:time}))).toEqual(['witness_expired']);
+  expect(await word(witness({freshUntilMs:time+300_001}))).toEqual(['witness_life_too_long']);
+  expect(await word({},{getChainId:async()=>41})).toEqual(['commons_wrong_chain']);
+  expect(await word({},{getBlock:async q=>({...await get(q),number:0n})})).toEqual(['commons_head_invalid']);
+  expect(await word({},{getBlock:async q=>({...await get(q),timestamp:BigInt(time/1000+1)})})).toEqual(['commons_head_ahead']);
+  expect(await word({},{getBlock:async q=>({...await get(q),timestamp:BigInt(time/1000-300)})})).toEqual(['commons_head_stale']);
+  expect(await word({},{getCode:async()=>undefined})).toEqual(['commons_account_not_contract']);
+  read.mockResolvedValueOnce('0xffffffff');
+  expect(await word({})).toEqual(['commons_signature_refused']);
+  expect(await word({readFinalizedHead:async()=>null})).toEqual(['town_head_unavailable']);
+  const local=await options.readFinalizedHead(issuer);
+  expect(await word({readFinalizedHead:async()=>({...local!,head:{...local!.head,sequence:8}})})).toEqual(['town_head_moved']);
+  // A Commons block that arrives during the verification: the second `latest` is another block.
+  let tips=0;
+  expect(await word({},{getBlock:async q=>'blockTag' in q && q.blockTag==='latest' && ++tips>1
+    ? {number:11n,hash:hash('e'),timestamp:BigInt(time/1000-5)} : get(q)})).toEqual(['commons_head_moved']);
+  expect(await word({readFinalizedHead:async()=>({...local!,freshUntilMs:time})})).toEqual(['witness_aged_out']);
+  expect(await word({},{getBlock:async()=>{throw Error('RPC unavailable');}})).toEqual(['witness_verifier_failed']);
+  // A port that throws while saying a word changes no answer.
+  expect(await createPublicationObserver({...options,said:()=>{throw Error('x');},timed:()=>{throw Error('y');}})(binding)).not.toBeNull();
+  const steps:string[]=[];
+  await createPublicationObserver({...options,timed:s=>steps.push(s)})(binding);
+  expect(steps).toEqual(['witness_read','commons_head','commons_signature','town_head','commons_exit']);
+});
