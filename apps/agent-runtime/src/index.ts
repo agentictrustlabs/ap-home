@@ -1543,11 +1543,15 @@ app.post('/session/estate-membership', async (c) => {
     if (!settings || 'status' in publish) return c.json({ error: 'not_configured' }, 404);
     // The credential pins the Home's own origin. A named Home may open the session but not this ceremony.
     if (origin !== settings.expected.homeOrigin) return c.json({ error: 'canonical_home_required', home: settings.expected.homeOrigin }, 409);
+    // One reading per key facet for this request, at a verified final head, for the facet in use only (spec 466 V3).
+    const liveFacet = requestIssuerKeyReadings(publish.issuer, () => issuerKeyReadingPorts(env as unknown as IssuerKeyReadingEnv, publish.issuer.chainId));
+    // Begun beside the custody check (spec 466): it says nothing about the person, and whoever needs it awaits this one
+    // reading and meets its failure there.
+    const inUse = publish.issuer.facets.find((f) => f.suite === 'es256-vc-jose');
+    if (inUse) void liveFacet(inUse.document.facet.keyId).catch(() => undefined);
     const actor = await actorOfSession(env, who, session);
     if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
       return c.json({ error: 'custody_required' }, 403);
-    // One reading per key facet for this request, at a verified final head, for the facet in use only (spec 466 V3).
-    const liveFacet = requestIssuerKeyReadings(publish.issuer, () => issuerKeyReadingPorts(env as unknown as IssuerKeyReadingEnv, publish.issuer.chainId));
     // Issuance needs all of: the private harness and its own caller token, the issuing key with independent evidence,
     // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
     const menv = env as unknown as MembershipEnv & CredentialIssuerEnv;
@@ -9742,6 +9746,10 @@ app.post('/custody/oidc/bootstrap', async (c) => {
 
     // Idempotent: if already deployed (named or nameless), the home exists.
     const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
+    // The relayer's account is needed twice below (the paymaster's signature, the submit): fetched once, beside this read.
+    // Fetching it signs nothing.
+    const relayer = getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
+    relayer.catch(() => undefined);
     const code = await pub.getBytecode({ address: sa });
     if (code && code !== '0x') {
       return c.json({ ok: true, agent: sa, agentId: caip10(Number(c.env.CHAIN_ID), sa), alreadyDeployed: true });
@@ -9749,7 +9757,7 @@ app.post('/custody/oidc/bootstrap', async (c) => {
 
     let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
     if (c.env.PAYMASTER_VERIFYING_SIGNER) {
-      const kmsAccount = await getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
+      const kmsAccount = await relayer;
       verifyingPaymaster = { signFn: async (hash) => (await kmsAccount.signMessage({ message: { raw: hash } })) as Hex };
     }
 
@@ -9764,7 +9772,7 @@ app.post('/custody/oidc/bootstrap', async (c) => {
     }
 
     const signature = await sign(userOpHash);
-    const relayerAccount = await getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
+    const relayerAccount = await relayer;
     // DEPLOY-RACE RECOVERY: the getBytecode pre-check can read a stale '0x' (lagging RPC), or a
     // concurrent/double-submitted bootstrap can deploy this deterministic SA first. Either way the
     // account then EXISTS, so this deploy userOp reverts with AA25 (nonce mismatch) / AA10 (already
