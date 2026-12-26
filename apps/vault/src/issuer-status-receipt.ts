@@ -24,6 +24,8 @@ export interface IssuerStatusReceiptOptions {
     observerRef: string; authenticated: boolean; independent: boolean;
     finalized: boolean; pending: boolean; observedAtMs: number; freshUntilMs: number;
   }) | null>;
+  /** Why a receipt was not retained: one fixed word (spec 466 L1). The throw stays `status_receipt_refused`. */
+  said?(word: 'receipt_readback_invalid' | 'receipt_window_closed' | 'receipt_denied' | 'receipt_evidence_mismatch' | 'receipt_record_mismatch'): void;
 }
 
 function requireValid(ok: unknown): asserts ok {
@@ -70,9 +72,13 @@ export function createIssuerStatusReceiptStore(options: IssuerStatusReceiptOptio
     observerId === 'eip155:' + observer.chainId + ':' + observer.address.toLowerCase() &&
     observer.address.toLowerCase() !== address && !/^0x0{40}$/i.test(observer.address));
   let highest = 0;
+  const say = (word: Parameters<NonNullable<IssuerStatusReceiptOptions['said']>>[0]) => { try { options.said?.(word); } catch { /* a word decides nothing */ } };
+  /** `requireValid` with the word for this step. */
+  function need(ok: unknown, word: Parameters<typeof say>[0]): asserts ok { if (!ok) { say(word); requireValid(false); } }
 
   async function retain(input: unknown): Promise<'recorded' | 'duplicate'> {
-    const receipt = snapshot(input, issuer);
+    let receipt: ReturnType<typeof snapshot>;
+    try { receipt = snapshot(input, issuer); } catch (e) { say('receipt_readback_invalid'); throw e; }
     const { sequence, observedAtMs, expiresAt } = receipt;
     const receiptDigest = credentialDigestOf(receipt);
     const binding = Object.freeze({ issuer, observerId, sequence, receiptDigest });
@@ -83,22 +89,24 @@ export function createIssuerStatusReceiptStore(options: IssuerStatusReceiptOptio
     let observerRef: string | undefined;
     function clock() {
       const at = now();
-      requireValid(uint(at) && at >= previous && at < deadline && sequence >= highest);
+      need(uint(at) && at >= previous && at < deadline && sequence >= highest, 'receipt_window_closed');
       previous = at;
       return at;
     }
     async function check(phase: 'read' | 'write') {
       clock();
-      requireValid(await authorize({ ...binding, phase, resource }) === true);
+      need(await authorize({ ...binding, phase, resource }) === true, 'receipt_denied');
       const evidence = await verifyObserver(binding);
+      // No evidence: the verifier said its own word.
+      requireValid(evidence);
       const at = clock();
-      requireValid(evidence && evidence.authenticated === true && evidence.independent === true &&
+      need(evidence.authenticated === true && evidence.independent === true &&
         evidence.finalized === true && evidence.pending === false && evidence.issuer === issuer &&
         evidence.sequence === sequence && evidence.receiptDigest === receiptDigest && evidence.observerId === observerId &&
         sha256(evidence.observerRef) && (!observerRef || observerRef === evidence.observerRef) &&
         uint(evidence.observedAtMs) && lastEvidence <= evidence.observedAtMs && evidence.observedAtMs <= at &&
         uint(evidence.freshUntilMs) && at < evidence.freshUntilMs &&
-        evidence.freshUntilMs - evidence.observedAtMs <= maxAgeMs);
+        evidence.freshUntilMs - evidence.observedAtMs <= maxAgeMs, 'receipt_evidence_mismatch');
       highest = sequence;
       lastEvidence = evidence.observedAtMs;
       deadline = Math.min(deadline, evidence.freshUntilMs);
@@ -121,10 +129,12 @@ export function createIssuerStatusReceiptStore(options: IssuerStatusReceiptOptio
         stored = await vault.readStored(address, resource);
       }
     }
-    requireValid(stored && !stored.deleted && stored.rev === 0);
-    exact(stored.data, 'receipt observerId observerRef');
-    requireValid(stored.data.observerId === observerId && stored.data.observerRef === observerRef &&
-      credentialDigestOf(snapshot(stored.data.receipt, issuer)) === receiptDigest);
+    try {
+      requireValid(stored && !stored.deleted && stored.rev === 0);
+      exact(stored.data, 'receipt observerId observerRef');
+      requireValid(stored.data.observerId === observerId && stored.data.observerRef === observerRef &&
+        credentialDigestOf(snapshot(stored.data.receipt, issuer)) === receiptDigest);
+    } catch (e) { say('receipt_record_mismatch'); throw e; }
     await check('read');
     return 'duplicate';
   }
