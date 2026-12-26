@@ -111,15 +111,24 @@ export async function estateCredentialActions(
   if (!Array.isArray(types) || !types.length || types.length > Object.keys(ESTATE_CREDENTIAL_TYPES).length ||
       !types.every(isEstateCredentialTypeKey) || new Set(types).size !== types.length ||
       (receipt !== undefined && (action !== 'connect' || !isReceiptJws(receipt)))) throw new Error('invalid_action');
-  const results: EstateCredentialResults['results'] = {};
-  // One at a time, in the order asked: each is its own record, its own issuance and its own vault write.
-  for (const key of types as EstateCredentialTypeKey[]) {
+  // TOGETHER (spec 466 L4). Each type is its own record, its own issuance (its own approval, evidence and signature)
+  // and its own vault write, and none reads another's: they run side by side, and the person waits for the slowest,
+  // not for the sum. A failure in one does not stop another; the command fails only once every type has settled,
+  // so no issuance is abandoned half way by its neighbour's error. Results are given in the order asked.
+  const keys = types as EstateCredentialTypeKey[];
+  const settled = await Promise.allSettled(keys.map(async (key) => {
     const ports = portsFor(ESTATE_CREDENTIAL_TYPES[key], receipt as string | undefined);
-    try { results[key] = await membershipAction(ports, { action }); }
+    try { return await membershipAction(ports, { action }); }
     catch (e) {
       if (!(e instanceof Error && e.message === 'not_exportable')) throw e;
-      results[key] = { error: 'not_exportable' };
+      return { error: 'not_exportable' as const };
     }
+  }));
+  const results: EstateCredentialResults['results'] = {};
+  for (const [i, key] of keys.entries()) {
+    const one = settled[i]!;
+    if (one.status === 'rejected') throw one.reason;
+    results[key] = one.value;
   }
   return { results };
 }

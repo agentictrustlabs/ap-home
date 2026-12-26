@@ -90,10 +90,15 @@ export interface MembershipIssuanceOptions {
   /** Operator pins. `issuer` is the Connect agent's address; the chain is the estate's. */
   pins: { estate: string; chainId: number; issuer: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
   now(): number; // ms
+  /** The pause while an `open` waits for the request that won the row. Default: a timer. */
+  wait?(ms: number): Promise<void>;
   /** The rows this issuer issues. A type with no entry here is refused: nothing is opened, kept or reserved for it. */
   types: Partial<Record<EstateCredentialTypeKey, IssuanceType>>;
 }
 
+/** How long an `open` that lost the row to another `open` waits for the winner's signed credential: tries × pause. */
+export const OPEN_JOIN_TRIES = 10;
+export const OPEN_JOIN_WAIT_MS = 3_000;
 const refuse = (code: string): never => { throw Error(code); };
 const hash = (v: unknown): v is Hex32 => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
 const custodyOf = (v: unknown): MemberCustody | null => {
@@ -194,8 +199,32 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     await save(operation, -1, d);
     // The pointer moves last and only from the state that was read: two connections cannot both become current.
     try { await vault.writeGuarded(owner, pointer, { operation }, { expectRev: row?.rev ?? -1 }); }
-    catch (e) { if (e instanceof VaultRevConflictError) refuse('membership_delivery_changed'); throw e; }
+    catch (e) {
+      if (!(e instanceof VaultRevConflictError)) throw e;
+      // TWO OPENS FOR ONE ROW (spec 466 L4). Another request moved the pointer first. That is not a refusal of this
+      // person: the other request is issuing the same credential for them. This one joins it.
+      return join(pointer, key);
+    }
     return { state: 'open', connection, slots };
+  }
+
+  /**
+   * The request that lost the pointer joins the one that won. It waits, a bounded time, for the winner's credential to
+   * be signed and kept, then goes on from that record exactly as a retry would (`advance`). If the winner never signs
+   * (it stopped), this request is handed the winner's connection and slots and signs them itself: the same document,
+   * and the first signed copy is the one kept. What this request reserved is never used; a slot is never recycled.
+   */
+  async function join(pointer: string, key: EstateCredentialTypeKey): Promise<MembershipIssuanceReply> {
+    const row = await vault.readStored(owner, pointer);
+    const operation = row && !row.deleted ? (row.data as { operation?: unknown }).operation : null;
+    if (!hash(operation)) refuse('membership_delivery_changed');
+    for (let tries = 0; ; tries++) {
+      const winner = await load(operation as Hex32);
+      if (!winner || winner.key !== key || !usable(winner.d)) refuse('membership_delivery_changed');
+      if (winner!.d.signed) return advance(operation as Hex32);
+      if (tries >= OPEN_JOIN_TRIES) return { state: 'open', connection: winner!.d.connection, slots: winner!.d.slots };
+      await (options.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(OPEN_JOIN_WAIT_MS);
+    }
   }
 
   /** Read for the independent approver: the connection and reservation as kept, only while they can still be used. */
