@@ -78,7 +78,8 @@ async function open(t, { estate, federation, email = () => ({ status: 400, json:
     if (r.method() === 'POST' && path === '/connect/estate-credentials' && r.headers()['x-csrf-token'] === csrf) {
       const body = r.postDataJSON();
       seen.estate.push([token, body]);
-      return route.fulfill(estate(token, body, seen.estate.filter(([name]) => name === token).length));
+      // An answer may be a promise: a test holds the estate's answer back to see what else the page has begun.
+      return Promise.resolve(estate(token, body, seen.estate.filter(([name]) => name === token).length)).then(answer => route.fulfill(answer));
     }
     if (r.method() === 'POST' && path === '/a2a/session/federated-credentials' && r.headers()['x-csrf-token'] === csrf) {
       const body = r.postDataJSON();
@@ -144,6 +145,28 @@ test('three cards in order, each with what it says, who issued it, when it expir
   await expect(page.getByRole('region', { name: 'Federation credentials' })).toHaveCount(0);
   await expect(page.getByText(/\b(VC|facet|attestation)\b/i)).toHaveCount(0);
   assert.equal((await list.innerText()).includes('example.test'), false, 'the list never shows an address by itself');
+  assert.deepEqual(seen.failures, []);
+});
+
+test('the name card\'s read starts beside the estate\'s, not after it, and is made once (spec 466 V2)', async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { page, seen, show } = await open(t, {
+    estate: () => held.then(() => ready({ member: MEMBER, email: EMAIL })),
+    federation: () => ({ json: { ...journey, name: 'valid', nameValidUntil: '2027-06-01T00:00:00.000Z', nameEnrolment: true,
+      enrolment: { name: 'sample.me', state: 'recorded' } } }),
+  });
+  await show({ token: 'beside', agentName: 'sample.me', signInEmail: 'person@example.test' });
+  // The estate has not answered. The federation's read has already been made.
+  await expect.poll(() => seen.federation.length).toBe(1);
+  assert.equal(seen.estate.length, 1);
+  await expect(page.getByTestId('credential-list')).toHaveCount(0);
+  release();
+  await expect(page.getByTestId('credential-estate-member')).toHaveAttribute('data-state', 'issued');
+  await expect(page.getByTestId('credential-name-registered')).toHaveAttribute('data-state', 'issued');
+  // The card took the read that was begun: nothing was asked twice.
+  assert.deepEqual(seen.federation.map(([, body]) => body.action), ['status']);
+  assert.deepEqual(seen.estate, [['beside', { action: 'connect' }]]);
   assert.deepEqual(seen.failures, []);
 });
 

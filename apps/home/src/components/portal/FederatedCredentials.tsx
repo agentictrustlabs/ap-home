@@ -123,10 +123,29 @@ async function saveOffer(token: string, type: BadgeType, current: () => boolean)
 /** AP Commons shows another owner, or no owner, for the name that was asked about. */
 class NameNotOwned extends Error {}
 
+// THE FIRST READ MAY BE BEGUN BEFORE THIS COMPONENT MOUNTS (Ring 0 spec 466 V2). The Credentials page of an estate
+// that issues its own credentials mounts this ceremony only once the estate's answer is in, so the name card's read
+// used to start after the estate's had finished. The page now begins it beside the estate's. It is the same request
+// this component would make, for the same session; the component takes it when it mounts and nothing is asked twice.
+// One use, one session, and only while it is recent: after that the component makes its own read as before.
+const BEGUN_STATUS_MAX_AGE_MS = 15_000;
+let begun: { token: string; at: number; read: Promise<JourneyView | Gate> } | null = null;
+export function beginFederatedStatus(token: string): void {
+  if (begun?.token === token && Date.now() - begun.at < BEGUN_STATUS_MAX_AGE_MS) return;
+  const read = request(token, { action: 'status' });
+  read.catch(() => undefined);   // judged by whoever takes it
+  begun = { token, at: Date.now(), read };
+}
+function firstStatus(token: string): Promise<JourneyView | Gate> {
+  const taken = begun;
+  begun = null;
+  return taken && taken.token === token && Date.now() - taken.at < BEGUN_STATUS_MAX_AGE_MS ? taken.read : request(token, { action: 'status' });
+}
+
 // Only the initial read may retry. Never replay a consent, code, or credential action.
 async function initialStatus(token: string, current: () => boolean) {
   try {
-    const result = await request(token, { action: 'status' });
+    const result = await firstStatus(token);
     if (typeof result !== 'string' || !Object.hasOwn(unavailable, result)) return result;
   } catch (error) {
     if (!(error instanceof RetryStatus || error instanceof TypeError)) throw error;
