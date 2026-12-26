@@ -18,7 +18,7 @@ import {
   credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
 import type { Address, Hex } from 'viem';
-import type { IssuerActOptions } from './credential-status-acts.js';
+import { createIssuerStatusActs, type IssuerActOptions } from './credential-status-acts.js';
 import { issuerStatusStore, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VaultRevConflictError } from './db.js';
 import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, memberSettledAt, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
@@ -148,6 +148,8 @@ export interface EstateIssuerPorts {
   /** The clock's kept proofs, read by a request; and the clock's own keeping of them (credential-status-acts.ts). */
   proofs?: IssuerActOptions['proofs'];
   proven?: IssuerActOptions['proven'];
+  /** The clock's: is a proof of this head kept? */
+  proofKept?(head: string): Promise<boolean>;
   /** The pause while an `open` waits for another request's signature. Default: a timer. */
   wait?(ms: number): Promise<void>;
   /** The issuer agent's transaction ceremony; null when none is bound (no commitment is ever sent). */
@@ -493,6 +495,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     async tick(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
       words = said; spans = report; verified = new Map();
       const reply = await as('clock', () => host.publication.tick());
+      // Deliveries of the next minutes need this head's proof (spec 466). It decides nothing about this run's answer.
+      if (ports.proofKept) await createIssuerStatusActs(status).prove(ports.proofKept).catch(() => say('inventory_not_proven'));
       await as('clock', keepAccreditationCurrent);
       // Only after a tick that confirmed a reading: the journal then names a receipt written in this run.
       if (reply.state === 'observed') await as('clock', pruneReceipts);

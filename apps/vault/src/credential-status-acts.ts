@@ -503,8 +503,17 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     return {receiptDigest:confirmed.receiptDigest,sequence:confirmed.head.sequence,freshUntilMs:confirmed.freshUntilMs};
   }
 
+  /**
+   * The clock, after a run: prove the confirmed head's inventory if no proof of it is kept (the first run after a
+   * deploy, or a lost one). An act keeps its own. The proof is handed to `proven` by `restore`; a refusal keeps nothing.
+   */
+  async function prove(isKept:(head:string)=>Promise<boolean>):Promise<void> {
+    const confirmed=await journal.readLatestConfirmedHead(issuer);
+    if(confirmed && !await isKept(inventoryKey(confirmed.head)))restore(confirmed.head,await histories());
+  }
+
   return {
-    reserve,enqueue,defer,publish,covers,
+    reserve,enqueue,defer,publish,covers,prove,
     async finalize(operation:Hex32,head:CredentialStatusHeadV1) {
       const proposed=structuredClone(head);
       restore(proposed,await histories());

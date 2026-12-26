@@ -314,7 +314,8 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
               if (!kept.some((p) => p.head === head)) await storage.put(PROOFS, [{ head, inventory }, ...kept].slice(0, MAX_KEPT_INVENTORIES));
             }).catch(() => { words.push('proof_not_kept'); });
           };
-          const issuer = composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, spans), publishLists, proven });
+          const issuer = composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, spans), publishLists, proven,
+            proofKept: async (head) => { await keeping; return ((await storage.get<KeptProof[]>(PROOFS)) ?? []).some((p) => p.head === head); } });
           if (kind === 'tick' && env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: state = 'pending' }; }
           const reply = kind === 'tick' ? await issuer.tick(words, spans) : await issuer.confirmAgain(words, spans);
           state = reply.state;
