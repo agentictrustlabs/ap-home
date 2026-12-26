@@ -1,5 +1,5 @@
 // The journey for a name the person already owns (ap-federation spec 464):
-// locate, record, enrol, registered, accept. Each step is saved before the next.
+// locate, record, enrol, registered, collect, in one request. Each step is saved before the issuer is asked for it.
 import { expect, it, vi } from 'vitest';
 import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
 import { createHomeCredentialJourney, credentialEnd, enrolmentIds, registrationWire, type JourneyOptions, type RegistrationWire } from '../src/federated-credentials';
@@ -39,10 +39,11 @@ it('takes an owned name from location to a saved credential, one proof per issue
   const f = fixture();
   expect(await f.act({ action: 'status' })).toMatchObject({ name: 'none', nameEnrolment: true });
   const view = await f.act({ action: 'enrol', name: 'sample.me' });
-  expect(view).toMatchObject({ name: 'offered', enrolment: { name: 'sample.me', state: 'recorded' } });
+  expect(view).toMatchObject({ name: 'valid', enrolment: { name: 'sample.me', state: 'recorded' } });
   expect(JSON.stringify(view)).not.toContain(ids.operationId);
-  // located → enrolled → offer recorded: three checkpoints, in that order.
-  expect(f.writes.map((w: any) => [w.enrolment.state, !!w.NameRegistered])).toEqual([['located', false], ['enrolled', false], ['enrolled', true]]);
+  // located → enrolled → offer recorded → credential held: four checkpoints, in that order.
+  expect(f.writes.map((w: any) => [w.enrolment.state, !!w.NameRegistered, !!w.NameRegistered?.held])).toEqual([
+    ['located', false, false], ['enrolled', false, false], ['enrolled', true, false], ['enrolled', true, true]]);
   const held = f.record().enrolment;
   expect(held).toMatchObject({ ...ids, name: 'sample.me', registration });
   expect(held.holder).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -50,19 +51,42 @@ it('takes an owned name from location to a saved credential, one proof per issue
   expect(f.proof.mock.calls.map(([cmd, e]) => [cmd.operation, cmd.purpose, cmd.operationId, cmd.reference, e])).toEqual([
     ['enrol', 'name.register', ids.operationId, ids.operationId, enrolled],
     ['registered', 'name.register', ids.operationId, ids.operationId, enrolled],
+    ['offer', 'name.register', ids.operationId, f.offerRef, enrolled],
   ]);
   expect(f.enrol).toHaveBeenCalledWith(expect.stringContaining('"operation":"enrol"'), registration);
   expect(f.registered).toHaveBeenCalledWith(expect.stringContaining('"operation":"registered"'), ids.operationId);
 
-  // Accepting reads the offer under its own proof and verifies it for this name.
-  expect(await f.act({ action: 'accept', type: 'NameRegistered' })).toMatchObject({ name: 'valid' });
+  // The offer is read under its own proof and verified for this name.
   expect(f.proof.mock.calls[2]![0]).toMatchObject({ operation: 'offer', reference: f.offerRef, operationId: ids.operationId });
   expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({ credential: 'private.name.jwt' }),
     expect.objectContaining({ type: 'NameRegistered', operationId: ids.operationId, name: 'sample.me', offerRef: f.offerRef, subject }));
-  // A repeat changes nothing and asks no one.
-  const calls = [f.locate, f.enrol, f.registered].map(m => m.mock.calls.length);
+  // A repeat changes nothing. Only the public lookup, made while the vault is read, is asked again.
+  const calls = [f.enrol, f.registered, f.offer, f.proof].map(m => m.mock.calls.length), written = f.writes.length;
   await f.act({ action: 'enrol', name: 'sample.me' });
-  expect([f.locate, f.enrol, f.registered].map(m => m.mock.calls.length)).toEqual(calls);
+  expect([f.enrol, f.registered, f.offer, f.proof].map(m => m.mock.calls.length)).toEqual(calls);
+  expect(f.writes.length).toBe(written);
+});
+
+it('asks the issuer nothing before the step is saved, and nothing at all when the save fails', async () => {
+  const f = fixture(), write = f.opts.vault.write;
+  const order: string[] = [];
+  f.opts.vault.write = async (k, v) => { await new Promise(r => setTimeout(r, 5)); await write(k, v); order.push('saved'); };
+  f.enrol.mockImplementation(async () => { order.push('enrol'); return { state: 'enrolled' }; });
+  f.registered.mockImplementation(async () => { order.push('registered'); return { state: 'recorded', offerRef: f.offerRef }; });
+  await f.act({ action: 'enrol', name: 'sample.me' });
+  expect(order).toEqual(['saved', 'enrol', 'saved', 'registered', 'saved', 'saved']);
+  const g = fixture();
+  g.opts.vault.write = async () => { throw Error('vault down'); };
+  await expect(g.act({ action: 'enrol', name: 'sample.me' })).rejects.toThrow('vault down');
+  expect(g.enrol).not.toHaveBeenCalled();
+});
+
+it('stays offered when the credential does not verify yet, and accept finishes it', async () => {
+  const f = fixture();
+  f.verify.mockResolvedValueOnce('unknown' as never);
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'offered', enrolment: { state: 'recorded' } });
+  expect(f.record().NameRegistered.held).toBeUndefined();
+  expect(await f.act({ action: 'accept', type: 'NameRegistered' })).toMatchObject({ name: 'valid' });
 });
 
 it('resumes after an interruption without repeating a finished step', async () => {
@@ -74,8 +98,8 @@ it('resumes after an interruption without repeating a finished step', async () =
   f.registered.mockResolvedValueOnce({ state: 'pending' });
   expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'none', enrolment: { state: 'pending' } });
   expect(f.record().enrolment).toMatchObject({ state: 'enrolled', holder });
-  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'offered' });
-  expect(f.locate).toHaveBeenCalledOnce();
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'valid' });
+  expect(f.record().enrolment.holder).toBe(holder);
   expect(f.enrol).toHaveBeenCalledTimes(2);
   expect(f.registered).toHaveBeenCalledTimes(2);
 });
@@ -114,7 +138,7 @@ it('lets a refused enrolment be tried again, with the same holder handle for the
   expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'none', enrolment: { state: 'refused' } });
   expect(f.registered).not.toHaveBeenCalled();
   const first = f.record().enrolment.holder;
-  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'offered' });
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'valid' });
   expect(f.locate).toHaveBeenCalledTimes(2);
   expect(f.record().enrolment.holder).toBe(first);
 });
@@ -141,6 +165,7 @@ it('shows when a verified credential ends, as a date read from the credential, a
   // The view carries the date only for a credential that verified in this read.
   const f = fixture();
   f.offer.mockResolvedValue({ type: 'NameRegistered', format: 'vc+jwt', credential: jwt({ validUntil: '2027-01-24T00:00:00.000Z' }) });
+  f.verify.mockResolvedValueOnce('unknown' as never);
   expect(await f.act({ action: 'enrol', name: 'sample.me' })).not.toHaveProperty('nameValidUntil');
   expect(await f.act({ action: 'accept', type: 'NameRegistered' })).toMatchObject({ name: 'valid', nameValidUntil: '2027-01-24T00:00:00.000Z' });
   f.verify.mockResolvedValue('unknown' as never);

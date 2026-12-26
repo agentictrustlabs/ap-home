@@ -67,21 +67,23 @@ function setup(change: { locate?: Response; enrol?: Response; member?: object | 
 it('enrols an owned name through the naming holder and issuer only', async () => {
   const f = setup();
   const view = await f.home().act({ action: 'enrol', name: 'sample.me' });
+  // This fixture's offer is another type's credential: it is read, refused, and the name stays offered.
   expect(view).toMatchObject({ name: 'offered', nameEnrolment: true, enrolment: { name: 'sample.me', state: 'recorded' } });
-  expect(f.issuerCalls.map(c => c.path)).toEqual(['/locate-name', '/enrol-name', '/registered']);
+  expect(f.issuerCalls.map(c => c.path)).toEqual(['/locate-name', '/enrol-name', '/registered', '/offer']);
   expect(f.issuerCalls[0]!.body).toEqual({ name: 'sample.me', subject: scope.subject });
   expect(f.issuerCalls[1]!.body).toEqual({ proof: 'proof-1', registration });
   expect(f.issuerCalls[2]!.body).toEqual({ proof: 'proof-2', operationId: ids.operationId });
-  // Two consents, each for one exact intent with the recorded enrolment.
+  // Three consents, each for one exact intent with the recorded enrolment.
   const enrolled = { ...ids, name: 'sample.me', holder: f.record().enrolment.holder };
   expect(f.consent.mock.calls.map(([intent, e]) => [(intent as any).action, (intent as any).operationId, e])).toEqual([
     [{ issuer: nameIssuer, purpose: 'name.register', operation: 'enrol', reference: ids.operationId }, ids.operationId, enrolled],
     [{ issuer: nameIssuer, purpose: 'name.register', operation: 'registered', reference: ids.operationId }, ids.operationId, enrolled],
+    [{ issuer: nameIssuer, purpose: 'name.register', operation: 'offer', reference: f.offerRef }, ids.operationId, enrolled],
   ]);
   // Each handle is used once, and the Home session token never leaves.
   const handles = await Promise.all(f.consent.mock.results.map(r => r.value));
   expect(f.holderCalls.map(c => c.session)).toEqual(handles);
-  expect(new Set(handles).size).toBe(2);
+  expect(new Set(handles).size).toBe(3);
   expect(JSON.stringify([f.holderCalls, f.issuerCalls])).not.toContain(session);
   expect(f.holderCalls[0]!.scope).toEqual({ ...scope, audience, operation: 'enrol', reference: ids.operationId,
     purpose: 'name.register', operationId: ids.operationId });

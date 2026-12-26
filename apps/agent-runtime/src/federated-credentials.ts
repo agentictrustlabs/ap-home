@@ -173,6 +173,10 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
   requireThat(account(subject) && /^0x[0-9a-f]{40}$/.test(audience) && /^[a-z][a-z0-9-]{1,62}$/.test(estate) &&
     new URL(origin).origin === origin && origin.startsWith('https://'));
   async function act(input: JourneyAction): Promise<JourneyView> {
+    // A name is looked up while the vault is read: neither needs the other, and the answer is public.
+    const locating = input.action === 'enrol' && enrolments && typeof input.name === 'string' && namePattern.test(input.name)
+      ? { name: input.name, found: enrolments.locate(input.name, scope) } : undefined;
+    locating?.found.catch(() => undefined);
     const record = await vault.read(FEDERATED_HOME) as RecordV1 | null;
     requireThat(record === null || (record.type === 'ap.home-federated-credentials.v1' && record.subject === subject &&
       record.estate === estate && record.audience === audience && record.origin === origin &&
@@ -186,6 +190,16 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       data.revision++;
       wrote = true;
       await vault.write(FEDERATED_HOME, structuredClone(data));
+    };
+    // Save what a proof is about while that proof is made. The issuer hears nothing until BOTH are done, so a step is
+    // still saved before anyone is asked for it (Ring 0 spec 466 L22). Both are waited for even when one fails: a
+    // write must not be left running behind an answer.
+    const savedWhile = async <T>(make: () => Promise<T>): Promise<T> => {
+      const saving = save();
+      const [saved, made] = await Promise.allSettled([saving, make()]);
+      if (saved.status === 'rejected') throw saved.reason;
+      if (made.status === 'rejected') throw made.reason;
+      return made.value;
     };
     const enrolled = (e: Enrolment | undefined): Enrolled => {
       requireThat(e && operation(e.operationId) && operation(e.quoteDigest) && namePattern.test(e.name) && opaque(e.holder));
@@ -247,6 +261,11 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       requireThat(await standing(type, badge, offer) === 'valid');
       badge.held ??= { type, format: 'vc+jwt', credential: offer.credential };
       verified = type;
+    };
+    // Save a new offer, and keep its credential now when it verifies. Otherwise it stays offered and `accept` finishes
+    // it: the issuer's published status may not include it yet.
+    const keep = async (type: BadgeType, badge: Badge) => {
+      if (await savedWhile(() => hold(type, badge).then(() => true, () => false))) await save();
     };
     const display = async (type: BadgeType): Promise<Display> => {
       const b = data[type];
@@ -465,11 +484,12 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         exact(input, ['action', 'name']);
         requireThat(enrolments && !purchase && typeof input.name === 'string' && namePattern.test(input.name));
         let e = data.enrolment;
+        let unsaved = false;
         // Another name may replace one that never reached the issuer or was refused.
         requireThat(!e || e.name === input.name || (!data.NameRegistered && e.state !== 'enrolled'));
         if (data.NameRegistered) break;
         if (!e || e.name !== input.name || e.state === 'refused') {
-          const found = await enrolments.locate(input.name, scope);
+          const found = await (locating?.name === input.name ? locating.found : enrolments.locate(input.name, scope));
           if (found === null) throw new Error('name_not_owned');
           const registration = registrationWire(found, input.name, subject);
           const ids = enrolmentIds(enrolments.digest, registration);
@@ -481,23 +501,29 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
             opaque(e.holder) ? e.holder : reference();
           e = data.enrolment = { ...ids, name: input.name, holder: kept, state: 'located', registration };
           requireThat(opaque(e.holder));
-          await save();
+          unsaved = true;
         }
+        const nameProof = async (step: 'enrol' | 'registered', about: string) => {
+          const make = () => proof('NameRegistered', { operation: step, reference: about });
+          if (!unsaved) return make();
+          unsaved = false;
+          return savedWhile(make);
+        };
         if (e.state === 'located') {
-          const result = await enrolments.enrol(
-            await proof('NameRegistered', { operation: 'enrol', reference: e.operationId }), structuredClone(e.registration));
+          const result = await enrolments.enrol(await nameProof('enrol', e.operationId), structuredClone(e.registration));
           requireThat(result.state === 'enrolled' || result.state === 'refused');
           e.state = result.state;
-          await save();
-          if (e.state === 'refused') break;
+          if (e.state === 'refused') { await save(); break; }
+          unsaved = true;
         }
-        const result = await issuers.registered(
-          await proof('NameRegistered', { operation: 'registered', reference: e.operationId }), e.operationId);
+        const result = await issuers.registered(await nameProof('registered', e.operationId), e.operationId);
         if (result.state === 'pending') break;
         if (result.state === 'refused') e.state = 'refused';
         else {
           requireThat(result.state === 'recorded' && opaque(result.offerRef));
           data.NameRegistered = { offerRef: result.offerRef };
+          await keep('NameRegistered', data.NameRegistered);
+          break;
         }
         await save();
         break;
@@ -513,25 +539,24 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         if (!badge) {
           const operationId = members.digest({ type: 'estate.member.v1', subject, estate, origin });
           requireThat(operation(operationId));
+          let fresh = false;
           if (!data.membership) {
             // Saved before the first proof: the issuer's reservation names this handle.
             data.membership = { operationId, holder: reference() };
             membership();
-            await save();
+            fresh = true;
           }
           const member = membership();
-          const result = await issuers.member(await proof('EstateMember', { operation: 'member', reference: member.operationId }));
+          const make = () => proof('EstateMember', { operation: 'member', reference: member.operationId });
+          const result = await issuers.member(await (fresh ? savedWhile(make) : make()));
           if (result.state === 'pending') break;
           requireThat(result.state === 'recorded' && opaque(result.offerRef) && result.offerRef.startsWith('b') &&
             result.offerRef !== member.operationId && result.offerRef !== member.holder);
           badge = data.EstateMember = { offerRef: result.offerRef };
-          await save();
+          await keep('EstateMember', badge);
+          break;
         }
-        // Keep it now when it verifies. Otherwise it stays offered and `accept`
-        // finishes it: the issuer's published status may not include it yet.
-        let kept = false;
-        try { await hold('EstateMember', badge); kept = true; } catch { /* still offered */ }
-        if (kept) await save();
+        if (await hold('EstateMember', badge).then(() => true, () => false)) await save();
         break;
       }
       default: throw new Error('credential_action_refused');
