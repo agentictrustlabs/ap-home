@@ -103,7 +103,7 @@
   },
   "dependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.55",
     "@agenticprimitives/attestations": "0.0.0-alpha.48",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",

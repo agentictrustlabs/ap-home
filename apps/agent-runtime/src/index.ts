@@ -7374,12 +7374,16 @@ export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYM
  * The estate's account client. `signedInBrowser`: the ops it builds go back to a person to sign in the browser, so the
  * town's paymaster signature is asked to stay good for an hour (BROWSER_SIGNED_CONTEXT), not the gateway's ten minutes.
  */
+/** How often a sent transaction's receipt is asked for. */
+const RECEIPT_EVERY_MS = 250;
 export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): AgentAccountClient {
   const client = new AgentAccountClient({
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
     factory: env.AGENT_ACCOUNT_FACTORY as Address,
+    // The chain has a block two seconds after a transaction. The default asks every two to four (spec 466 L12).
+    pollingIntervalMs: RECEIPT_EVERY_MS,
   });
   // THE ONE SUBMIT PATH, BEHIND THE CEILING (userop-fee-cap.ts; ported from global-church/gcid 30bc1213, 8860fd0f,
   // b9fe6f1a). Every op this Worker submits goes through these two methods, whichever route built it, so none can
@@ -9453,7 +9457,7 @@ app.post('/session/direct-deploy', async (c) => {
       functionName: 'createAgentAccount',
       args: [params, timelockOverrides, salt],
     });
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     // A reverted deploy created nothing — never `ok` (review B-4).
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'direct_deploy_reverted', deployedAddress: predicted, transactionHash: hash, status: receipt.status }, 502);
     return c.json({
@@ -10300,7 +10304,7 @@ async function commitThenRevealCall(env: Env, a: { subregistry: Address; label: 
   const pub = createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) });
   const wallet = createWalletClient({ account: relayer, chain: chainFor(env), transport: http(env.RPC_URL) });
   const hash = await wallet.sendTransaction({ to: commit.to, data: commit.data, value: 0n } as never);
-  const receipt = await pub.waitForTransactionReceipt({ hash });
+  const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
   if (receipt.status !== 'success') throw new Error(`the name commitment reverted on chain (tx ${hash})`);
   const committedAt = (await pub.getBlock({ blockNumber: receipt.blockNumber })).timestamp;
   const matureAt = committedAt + BigInt(SUBREGISTRY_MIN_COMMIT_AGE_SECONDS);
@@ -11378,7 +11382,7 @@ app.post('/session/custody-schedule', async (c) => {
       functionName: 'scheduleCustodyChange',
       args: [account, action, args, quorumSigs],
     });
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_schedule_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
@@ -11424,7 +11428,7 @@ app.post('/session/custody-apply', async (c) => {
       functionName: 'applyCustodyChange',
       args: [account, changeId, quorumSigs],
     });
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     // Custody is security-relevant: a reverted transaction scheduled/applied NOTHING, and says so (review B-4).
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'custody_apply_reverted', transactionHash: hash, status: receipt.status }, 502);
     return c.json({ ok: true, transactionHash: hash, status: receipt.status });
@@ -12599,7 +12603,7 @@ app.post('/admin/topup-paymaster', async (c) => {
       console.error('[demo-a2a] topup write failed:', e);
       return c.json({ ok: false, error: 'topup_send_failed', detail: String(e) }, 500);
     }
-    const receipt = await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash, pollingInterval: RECEIPT_EVERY_MS });
     if (receipt.status !== 'success') return c.json({ ok: false, error: 'topup_reverted', transactionHash: hash, status: receipt.status }, 502);
     // Poll for the new deposit to propagate — even with the same RPC,
     // balanceOf can lag the tx by a block or two and report stale.
