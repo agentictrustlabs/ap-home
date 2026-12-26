@@ -19,6 +19,8 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
   const batches: string[][] = [];
   const scopedOut = new Set<string>();
   const fail = { write: false };
+  /** A record whose write waits here, so a test can see what does not wait for it. */
+  const held = new Map<string, Promise<void>>();
   const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   const deps: InteractionsDeps = {
     async erc1271() { return true; },
@@ -26,6 +28,7 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
       const a = args as { recordType?: string; data?: unknown };
       if (tool === 'set_vault_record') {
         if (fail.write) return new Response(JSON.stringify({ error: 'vault refused' }), { status: 500 });
+        await held.get(String(a.recordType));
         records.set(String(a.recordType), a.data);
         return ok({ ok: true });
       }
@@ -54,7 +57,7 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
   );
   const op = async (name: string, body: Record<string, unknown>) =>
     (await (await obj.fetch(new Request(`https://do/interactions/${PERSON}/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': MARKER }, body: JSON.stringify(body) }))).json()) as Record<string, unknown>;
-  return { records, reads, batches, scopedOut, fail, op, obj };
+  return { records, reads, batches, scopedOut, fail, held, op, obj };
 }
 
 describe("the person's Library records, served from their object", () => {
@@ -137,6 +140,18 @@ it('keeps the estate membership record to its own ceremony, one revision at a ti
   expect((await write({ revision: 2 }, {})).ok).toBe(false);
   expect((await write({ revision: 2 }, { federatedHome: true })).ok).toBe(false);
   expect((w.records.get(recordType) as { revision: number }).revision).toBe(1);
+});
+it('keeps the two estate credentials side by side: a slow write of one does not hold the other, and one record still has one writer (spec 466)', async () => {
+  const w = world('email');
+  const common = { subject: 'eip155:84532:' + PERSON, estate: 'test-estate', origin: 'https://home.example', revision: 0 };
+  const member = () => w.op('internal.coordination.vaultWrite', { recordType: 'credential.membership:home', estateMembership: true, record: { ...common, type: 'ap.home-estate-membership.v1' } });
+  let release!: () => void;
+  w.held.set('credential.membership:home', new Promise<void>((r) => { release = r; }));
+  const slow = member(), again = member();
+  expect((await w.op('internal.coordination.vaultWrite', { recordType: 'credential.estate-email:home', estateEmail: true, record: { ...common, type: 'ap.home-estate-email.v1' } })).ok).toBe(true);
+  expect(w.records.has('credential.membership:home')).toBe(false);
+  release();
+  expect([await slow, await again].filter((r) => r.ok)).toHaveLength(1);
 });
 // The second row of the estate's credential type table (Ring 0 spec 465 D1): its own record, its own additive scope,
 // its own ceremony flag. A grant issued before the row existed still serves the member record and nothing else.

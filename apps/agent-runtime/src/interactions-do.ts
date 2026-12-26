@@ -731,6 +731,15 @@ export class InteractionsDO {
   }
 
 
+  /** The same queue, for ONE record that only its own ceremony reads and writes: its check of the revision and its
+   *  write still never interleave with another write of that record, and other records do not wait for them. */
+  private readonly recordQueues = new Map<string, Promise<unknown>>();
+  private serializeRecord<T>(recordType: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.recordQueues.get(recordType) ?? Promise.resolve()).then(fn, fn);
+    this.recordQueues.set(recordType, run.then(() => undefined, () => undefined));
+    return run;
+  }
+
   private pub() {
     return createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) });
   }
@@ -3703,7 +3712,8 @@ export class InteractionsDO {
                 next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
                 !this.env.ESTATE_ID || next.estate !== this.env.ESTATE_ID ||
                 !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
-            return this.serialize(async () => {
+            // The person's two estate credentials are kept side by side (spec 466): one record, one queue.
+            return this.serializeRecord(recordType, async () => {
               const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
               if (next.revision !== (current === null ? 0 : current.revision + 1))
                 return json({ ok: false, error: 'holder record changed' }, 409);
